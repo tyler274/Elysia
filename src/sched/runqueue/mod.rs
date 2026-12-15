@@ -127,8 +127,8 @@ impl RunQueue {
                     self.total_weight = self.total_weight.saturating_sub(cur_task.weight() as u64);
                     drop(cur_task);
 
-                    if !work.state.finalize_deactivation() {
-                        // Woken concurrently — re-enqueue.
+                    if !work.state.finalize_deactivation() && !work.state.is_finished() {
+                        // Woken concurrently (and not terminated) — re-enqueue.
                         self.add_work(work);
                     }
                 }
@@ -222,6 +222,9 @@ impl RunQueue {
 
     /// Inserts `new_task` into this CPU's run-queue.
     pub fn add_work(&mut self, new_task: Arc<Work>) {
+        if new_task.state.is_finished() {
+            return;
+        }
         let mut new_task = new_task.into_runnable();
 
         new_task.inserting_into_runqueue(self.v_clock.now());

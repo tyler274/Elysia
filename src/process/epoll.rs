@@ -19,12 +19,20 @@ pub const EPOLL_CTL_ADD: i32 = 1;
 pub const EPOLL_CTL_DEL: i32 = 2;
 pub const EPOLL_CTL_MOD: i32 = 3;
 
-#[repr(C)]
+#[cfg_attr(target_arch = "x86_64", repr(C, packed))]
+#[cfg_attr(not(target_arch = "x86_64"), repr(C))]
 #[derive(Clone, Copy, Debug)]
 pub struct EpollEvent {
     pub events: u32,
     pub data: u64,
 }
+
+const _: () = {
+    #[cfg(target_arch = "x86_64")]
+    assert!(core::mem::size_of::<EpollEvent>() == 12);
+    #[cfg(not(target_arch = "x86_64"))]
+    assert!(core::mem::size_of::<EpollEvent>() == 16);
+};
 
 unsafe impl UserCopyable for EpollEvent {}
 

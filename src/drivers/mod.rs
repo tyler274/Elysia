@@ -31,6 +31,8 @@ pub mod rng;
 pub mod rtc;
 pub mod timer;
 pub mod uart;
+#[cfg(target_arch = "x86_64")]
+pub mod virtio;
 mod virtio_hal;
 
 #[repr(u64)]

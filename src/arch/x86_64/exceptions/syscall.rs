@@ -106,7 +106,7 @@ use crate::{
             Fd,
             dup::{sys_dup, sys_dup3},
             fcntl::sys_fcntl,
-            select::{sys_ppoll, sys_pselect6},
+            select::{sys_poll, sys_ppoll, sys_pselect6},
         },
         inotify::{sys_inotify_add_watch, sys_inotify_init1, sys_inotify_rm_watch},
         pidfd::sys_pidfd_open,
@@ -273,32 +273,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
-        7 => {
-            // poll(fds, nfds, timeout_ms) -> ppoll(fds, nfds, ts, null, 0)
-            // Note: negative timeout = infinite (NULL timespec); non-negative = timeout.
-            if (arg3 as i32) < 0 {
-                sys_ppoll(
-                    &ctx,
-                    TUA::from_value(arg1 as _),
-                    arg2 as _,
-                    TUA::from_value(0),
-                    TUA::from_value(0),
-                    0,
-                )
-                .await
-            } else {
-                // Delegate zero/short timeout via ppoll with null timespec when immediate poll isn't needed.
-                sys_ppoll(
-                    &ctx,
-                    TUA::from_value(arg1 as _),
-                    arg2 as _,
-                    TUA::from_value(0),
-                    TUA::from_value(0),
-                    0,
-                )
-                .await
-            }
-        }
+        7 => sys_poll(&ctx, TUA::from_value(arg1 as _), arg2 as _, arg3 as _).await,
         8 => sys_lseek(&ctx, arg1.into(), arg2 as _, arg3 as _).await,
         9 => sys_mmap(&ctx, arg1, arg2, arg3, arg4, arg5.into(), arg6).await,
         10 => sys_mprotect(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3 as _),

@@ -127,9 +127,19 @@ fn do_copy_from_user(
 }
 
 pub fn try_copy_from_user(src: UA, dst: *mut (), len: usize) -> Result<()> {
-    match do_copy_from_user(src, dst, len, 0).0 {
+    let (status, work_ptr, work_vtable, _) = do_copy_from_user(src, dst, len, 0);
+    match status {
         UAccessResult::Ok => Ok(()),
-        UAccessResult::AbortDenied | UAccessResult::AbortDeferred => Err(KernelError::Fault),
+        UAccessResult::AbortDenied => Err(KernelError::Fault),
+        UAccessResult::AbortDeferred => {
+            // SAFETY: When the page-fault fixup returns `AbortDeferred`, it boxed a
+            // deferred fault `Fut` and returned its raw pointer + vtable in
+            // `(work_ptr, work_vtable)`. Reconstruct and drop it so it never leaks.
+            let ptr: *mut Fut =
+                unsafe { transmute((work_ptr as *mut (), work_vtable as *const ())) };
+            drop(unsafe { Box::from_raw(ptr) });
+            Err(KernelError::Fault)
+        }
     }
 }
 

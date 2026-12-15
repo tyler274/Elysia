@@ -33,8 +33,8 @@ use super::{
 
 /// First IDT vector assigned to IOAPIC external IRQs (`Spi(0..IRQ_SPI_COUNT)`).
 pub const IRQ_SPI_BASE_VECTOR: u8 = 0x20;
-/// Number of IOAPIC IRQ vectors routed (`0x20..=0x2F`).
-pub const IRQ_SPI_COUNT: usize = 16;
+/// Number of IOAPIC IRQ vectors routed (`0x20..=0x37`, covering all 24 IOAPIC pins).
+pub const IRQ_SPI_COUNT: usize = 24;
 /// Local APIC one-shot timer interrupt vector (`InterruptDescriptor::Ppi(0)`).
 pub const APIC_TIMER_VECTOR: u8 = 0xEC;
 /// Cross-CPU kernel IPI vector (`InterruptDescriptor::Ipi(0)` for `cpu_messenger`).

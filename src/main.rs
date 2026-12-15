@@ -20,15 +20,18 @@ use alloc::{
 };
 use arch::{Arch, ArchImpl};
 use core::panic::PanicInfo;
-use drivers::{fdt_prober::get_fdt, fs::register_fs_drivers};
+#[cfg(not(target_arch = "x86_64"))]
+use drivers::fdt_prober::get_fdt;
+use drivers::fs::register_fs_drivers;
 use fs::VFS;
 use getargs::{Opt, Options};
 use libkernel::{
     CpuOps,
-    fs::{
-        BlockDevice, OpenFlags, attr::FilePermissions, blk::ramdisk::RamdiskBlkDev, path::Path,
-        pathbuf::PathBuf,
-    },
+    fs::{BlockDevice, OpenFlags, attr::FilePermissions, path::Path, pathbuf::PathBuf},
+};
+#[cfg(not(target_arch = "x86_64"))]
+use libkernel::{
+    fs::blk::ramdisk::RamdiskBlkDev,
     memory::{
         address::{PA, VA},
         address_space::VirtualMemory,
@@ -97,6 +100,7 @@ fn on_panic(info: &PanicInfo) -> ! {
     ArchImpl::power_off();
 }
 
+#[cfg(not(target_arch = "x86_64"))]
 async fn launch_init(mut ctx: ProcessCtx, mut opts: KOptions) {
     let init = opts
         .init
@@ -212,11 +216,110 @@ async fn launch_init(mut ctx: ProcessCtx, mut opts: KOptions) {
         .expect("Could not launch init process");
 }
 
+#[cfg(target_arch = "x86_64")]
+async fn launch_x86_64_init(
+    mut ctx: ProcessCtx,
+    mut opts: KOptions,
+    blk_dev: Box<dyn BlockDevice>,
+) {
+    let init = opts.init.unwrap_or_else(|| PathBuf::from("/bin/usertest"));
+
+    let root_fs = opts.root_fs.unwrap_or_else(|| "ext4fs".to_string());
+
+    VFS.mount_root(&root_fs, Some(blk_dev))
+        .await
+        .unwrap_or_else(|e| panic!("Failed to mount x86_64 root FS ({root_fs}): {e}"));
+
+    if opts.automounts.is_empty() {
+        for (path, fs_name) in [
+            ("/dev", "devfs"),
+            ("/tmp", "tmpfs"),
+            ("/proc", "procfs"),
+            ("/sys", "sysfs"),
+        ] {
+            if let Ok(mount_point) = VFS
+                .resolve_path_absolute(Path::new(path), VFS.root_inode())
+                .await
+            {
+                VFS.mount(mount_point, fs_name, None)
+                    .await
+                    .unwrap_or_else(|e| panic!("Default automount {path} ({fs_name}) failed: {e}"));
+            }
+        }
+    } else {
+        for (path, fs_name) in opts.automounts.iter() {
+            let mount_point = VFS
+                .resolve_path_absolute(path, VFS.root_inode())
+                .await
+                .unwrap_or_else(|e| {
+                    panic!("Could not find automount path: {}. {e}", path.as_str())
+                });
+
+            VFS.mount(mount_point, fs_name, None)
+                .await
+                .unwrap_or_else(|e| panic!("Automount failed: {e}"));
+        }
+    }
+
+    let inode = VFS
+        .resolve_path_absolute(&init, VFS.root_inode())
+        .await
+        .unwrap_or_else(|e| panic!("Unable to find init {}: {e}", init.as_str()));
+
+    let task = ctx.shared().clone();
+    assert!(task.process.tgid.is_init());
+
+    *task.cwd.lock_save_irq() = (VFS.root_inode(), PathBuf::from("/"));
+    *task.root.lock_save_irq() = (VFS.root_inode(), PathBuf::from("/"));
+
+    let console = VFS
+        .open(
+            Path::new("/dev/console"),
+            OpenFlags::O_RDWR,
+            VFS.root_inode(),
+            FilePermissions::empty(),
+            &task,
+        )
+        .await
+        .expect("Could not open /dev/console for x86_64 init process");
+
+    {
+        let mut fd_table = task.fd_table.lock_save_irq();
+        fd_table.insert(console.clone()).expect("stdin fd");
+        fd_table.insert(console.clone()).expect("stdout fd");
+        fd_table.insert(console).expect("stderr fd");
+    }
+
+    drop(task);
+
+    let mut init_args = vec![init.as_str().to_string()];
+    init_args.append(&mut opts.init_args);
+
+    process::exec::kernel_exec(&mut ctx, init.as_path(), inode, init_args, vec![])
+        .await
+        .expect("Could not launch x86_64 init process");
+}
+
 struct KOptions {
     init: Option<PathBuf>,
     root_fs: Option<String>,
     automounts: Vec<(PathBuf, String)>,
     init_args: Vec<String>,
+}
+
+fn normalize_rootfs_name(name: &str) -> String {
+    match name {
+        "ext4" => "ext4fs".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn push_automount(automounts: &mut Vec<(PathBuf, String)>, spec: &str) {
+    if let Some((path, fs)) = spec.split_once(',') {
+        automounts.push((PathBuf::from(path), fs.to_string()));
+    } else {
+        error!("Ignoring malformed automount spec: {spec}");
+    }
 }
 
 fn parse_args(args: &str) -> KOptions {
@@ -227,21 +330,42 @@ fn parse_args(args: &str) -> KOptions {
         init_args: Vec::new(),
     };
 
-    let mut opts = Options::new(args.split(" "));
+    // Separate Moss `--option` arguments from standard Linux/Firecracker
+    // positional key=value tokens (`console=ttyS0`, `virtio_mmio.device=...`,
+    // `root=/dev/vda`, `init=/bin/usertest`) so `getargs` does not stop early
+    // on non-option tokens.
+    let mut moss_tokens: Vec<&str> = Vec::new();
+    let mut iter = args.split_whitespace();
+    while let Some(tok) = iter.next() {
+        if tok.starts_with('-') {
+            moss_tokens.push(tok);
+            if !tok.contains('=')
+                && matches!(tok, "--init" | "--init-arg" | "--rootfs" | "--automount")
+                && let Some(val) = iter.next()
+            {
+                moss_tokens.push(val);
+            }
+        } else if let Some(val) = tok.strip_prefix("init=") {
+            kopts.init = Some(PathBuf::from(val));
+        } else if let Some(val) = tok.strip_prefix("root=")
+            && val.starts_with("/dev/vd")
+            && kopts.root_fs.is_none()
+        {
+            kopts.root_fs = Some("ext4fs".to_string());
+        }
+    }
 
+    let mut opts = Options::new(moss_tokens.into_iter());
     loop {
         match opts.next_opt() {
             Ok(Some(arg)) => match arg {
                 Opt::Long("init") => kopts.init = Some(PathBuf::from(opts.value().unwrap())),
                 Opt::Long("init-arg") => kopts.init_args.push(opts.value().unwrap().to_string()),
-                Opt::Long("rootfs") => kopts.root_fs = Some(opts.value().unwrap().to_string()),
+                Opt::Long("rootfs") => {
+                    kopts.root_fs = Some(normalize_rootfs_name(opts.value().unwrap()));
+                }
                 Opt::Long("automount") => {
-                    let string = opts.value().unwrap();
-                    let mut split = string.split(",");
-                    let path = split.next().unwrap();
-                    let fs = split.next().unwrap();
-
-                    kopts.automounts.push((PathBuf::from(path), fs.to_string()));
+                    push_automount(&mut kopts.automounts, opts.value().unwrap());
                 }
                 Opt::Long(x) => warn!("Unknown option {x}"),
                 Opt::Short(x) => warn!("Unknown option {x}"),
@@ -266,8 +390,11 @@ pub fn kmain(args: String, ctx_frame: *mut UserCtx) {
             kopts.root_fs.as_deref(),
         );
         arch::x86_64::boot::smp::run_elymalloc_smp_stress_test();
+        drivers::virtio::probe_x86_64(&args);
 
-        // Transition all CPUs into Moss's EEVDF scheduler and launch Ring-3 ELF64 init smoke.
+        // Transition all CPUs into Moss's EEVDF scheduler and launch init from the
+        // attached VirtIO block rootfs (or fall back to the embedded Ring-3 smoke
+        // ELF64 on tmpfs when booted with `--no-rootfs`).
         ArchImpl::disable_interrupts();
         sched_init();
         arch::x86_64::boot::smp::enter_scheduler_on_aps();
@@ -275,10 +402,14 @@ pub fn kmain(args: String, ctx_frame: *mut UserCtx) {
         {
             let mut ctx = unsafe { ProcessCtx::from_current() };
             let ctx2 = unsafe { ctx.clone() };
-            spawn_kernel_work(
-                &mut ctx,
-                arch::x86_64::boot::ring3_smoke::launch_ring3_smoke_init(ctx2),
-            );
+            if let Some(blk_dev) = drivers::virtio::primary_block_device() {
+                spawn_kernel_work(&mut ctx, launch_x86_64_init(ctx2, kopts, blk_dev));
+            } else {
+                spawn_kernel_work(
+                    &mut ctx,
+                    arch::x86_64::boot::ring3_smoke::launch_ring3_smoke_init(ctx2),
+                );
+            }
         }
 
         dispatch_userspace_task(ctx_frame);

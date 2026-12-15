@@ -298,8 +298,10 @@ fn test_signalfd_epoll_readiness() {
             "epoll_wait failed: {}",
             std::io::Error::last_os_error()
         );
-        assert_eq!(ready[0].u64, 0x51A1_FD);
-        assert_ne!(ready[0].events & libc::EPOLLIN as u32, 0);
+        let ready_data = ready[0].u64;
+        let ready_events = ready[0].events;
+        assert_eq!(ready_data, 0x51A1_FD);
+        assert_ne!(ready_events & libc::EPOLLIN as u32, 0);
 
         let info = read_one(fd);
         assert_eq!(info.ssi_signo, libc::SIGUSR1 as u32);

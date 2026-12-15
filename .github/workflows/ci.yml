@@ -83,3 +83,33 @@ jobs:
           cargo hack test -p libkernel
           --target x86_64-unknown-linux-gnu
           --feature-powerset --keep-going
+
+  tier1-x86_64-firecracker:
+    name: Tier 1 — x86_64 usertest ext4 rootfs & Firecracker SMP boot
+    needs: tier0-lint-and-unit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Build x86_64 release kernel and ext4 usertest rootfs image
+        run: |
+          cargo build --release --target x86_64-unknown-none
+          ./scripts/create-image-x86_64.sh
+
+      - name: Run live 4-vCPU Firecracker x86_64 smoke and usertest (when KVM + Firecracker are available)
+        run: |
+          if [ ! -w /dev/kvm ]; then
+            echo "::notice::Skipping live Firecracker execution: /dev/kvm is unavailable on this runner."
+            exit 0
+          fi
+          if ! command -v curie-firecracker >/dev/null 2>&1 && ! command -v firecracker >/dev/null 2>&1; then
+            echo "::notice::Skipping live Firecracker execution: neither curie-firecracker nor firecracker is installed on PATH."
+            exit 0
+          fi
+          ./scripts/run_firecracker_x86_64.sh --no-rootfs --timeout 15
+          ./scripts/run_firecracker_x86_64.sh --timeout 45

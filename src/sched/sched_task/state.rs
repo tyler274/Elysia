@@ -90,14 +90,28 @@ impl TaskStateMachine {
         self.0.load(ordering)
     }
 
-    /// Scheduler is about to execute this task (-> Running).
+    /// Scheduler is about to execute this task (`Runnable` -> `Running`).
+    ///
+    /// Preserves concurrent `Woken` and `Finished` transitions from other CPUs.
     pub fn activate(&self) {
-        self.0.store(TaskState::Running, Ordering::Relaxed);
+        let _ = self.0.compare_exchange(
+            TaskState::Runnable,
+            TaskState::Running,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
 
-    /// Task placed on a run queue (-> Runnable).
+    /// Task placed on a run queue (`Running` -> `Runnable`).
+    ///
+    /// Preserves concurrent `Woken` and `Finished` transitions from other CPUs.
     pub fn mark_runnable(&self) {
-        self.0.store(TaskState::Runnable, Ordering::Relaxed);
+        let _ = self.0.compare_exchange(
+            TaskState::Running,
+            TaskState::Runnable,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
 
     /// Scheduler finalizes deactivation after dropping RunnableTask.
