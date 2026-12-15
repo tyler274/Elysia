@@ -22,6 +22,7 @@ use super::{
     gdt::{USER_CS, USER_DS},
     memory::{
         fault::{handle_user_page_fault, try_handle_kernel_uaccess_pf},
+        tlb,
         uaccess::USER_VA_LIMIT,
     },
     serial,
@@ -35,11 +36,28 @@ unsafe extern "C" {
     fn __x86_64_enter_userspace(frame: *mut X86_64ExceptionState) -> !;
 }
 
+/// 512-byte 16-byte-aligned x87/MMX/SSE `FXSAVE64`/`FXRSTOR64` state image.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct FxSaveArea {
+    pub bytes: [u8; 512],
+}
+
+impl Default for FxSaveArea {
+    fn default() -> Self {
+        let mut bytes = [0u8; 512];
+        // Intel SDM default x87 FCW (0x037F) and SSE MXCSR (0x1F80: all exceptions masked).
+        bytes[0..2].copy_from_slice(&0x037F_u16.to_le_bytes());
+        bytes[24..28].copy_from_slice(&0x1F80_u32.to_le_bytes());
+        Self { bytes }
+    }
+}
+
 /// Saved CPU register state across x86_64 interrupts, exceptions, and syscalls.
 ///
 /// Layout mirrors the Linux x86_64 `pt_regs` convention so signal frames and
-/// ptrace regsets map directly onto it.
-#[repr(C)]
+/// ptrace regsets map directly onto it, followed by the task's `FXSAVE64` state.
+#[repr(C, align(16))]
 #[derive(Clone, Copy, Default)]
 pub struct X86_64ExceptionState {
     pub r15: u64,
@@ -64,10 +82,13 @@ pub struct X86_64ExceptionState {
     pub rsp: u64,
     pub ss: u64,
     pub fs_base: u64,
+    pub fxsave: FxSaveArea,
 }
 
 const _: () = {
-    assert!(size_of::<X86_64ExceptionState>() == 22 * 8);
+    assert!(size_of::<FxSaveArea>() == 512);
+    assert!(core::mem::align_of::<FxSaveArea>() == 16);
+    assert!(size_of::<X86_64ExceptionState>() == 22 * 8 + 512);
     assert!(offset_of!(X86_64ExceptionState, r15) == 0);
     assert!(offset_of!(X86_64ExceptionState, orig_rax) == 15 * 8);
     assert!(offset_of!(X86_64ExceptionState, rip) == 16 * 8);
@@ -76,6 +97,8 @@ const _: () = {
     assert!(offset_of!(X86_64ExceptionState, rsp) == 19 * 8);
     assert!(offset_of!(X86_64ExceptionState, ss) == 20 * 8);
     assert!(offset_of!(X86_64ExceptionState, fs_base) == 21 * 8);
+    assert!(offset_of!(X86_64ExceptionState, fxsave) == 22 * 8);
+    assert!(offset_of!(X86_64ExceptionState, fxsave).is_multiple_of(16));
     assert!(size_of::<X86_64ExceptionState>().is_multiple_of(16));
 };
 
@@ -150,7 +173,7 @@ const _: () = {
 
 impl X86_64ExceptionFrame {
     fn to_user_state(&self, fs_base: u64) -> X86_64ExceptionState {
-        X86_64ExceptionState {
+        let mut state = X86_64ExceptionState {
             r15: self.r15,
             r14: self.r14,
             r13: self.r13,
@@ -173,7 +196,12 @@ impl X86_64ExceptionFrame {
             rsp: self.rsp,
             ss: self.ss,
             fs_base,
+            fxsave: FxSaveArea::default(),
+        };
+        unsafe {
+            cpu_ops::fxsave(state.fxsave.bytes.as_mut_ptr());
         }
+        state
     }
 
     fn apply_user_state(&mut self, state: &X86_64ExceptionState) {
@@ -233,6 +261,8 @@ fn read_cr3() -> u64 {
 pub unsafe fn enter_userspace(frame: *mut X86_64ExceptionState) -> ! {
     unsafe {
         cpu_ops::write_fs_base((*frame).fs_base);
+        cpu_ops::fxrstor((*frame).fxsave.bytes.as_ptr());
+        tlb::prepare_return_to_userspace();
         __x86_64_enter_userspace(frame)
     }
 }
@@ -243,10 +273,13 @@ pub unsafe fn enter_userspace(frame: *mut X86_64ExceptionState) -> ! {
 /// return via `iretq` (e.g. after signals, `fork`, `execve`, or preemption).
 #[unsafe(no_mangle)]
 extern "C" fn x86_64_syscall_handler(frame_ptr: *mut X86_64ExceptionState) -> u64 {
-    // Capture the user's current `IA32_FS_BASE` into the saved frame.
+    tlb::enter_kernel();
+
+    // Capture the user's current `IA32_FS_BASE` and x87/SSE state into the saved frame.
     let fs_base = cpu_ops::read_fs_base();
     unsafe {
         (*frame_ptr).fs_base = fs_base;
+        cpu_ops::fxsave((*frame_ptr).fxsave.bytes.as_mut_ptr());
     }
 
     // SAFETY: Entered from Ring 3; no in-flight kernel work can concurrently access `OwnedTask`.
@@ -260,6 +293,9 @@ extern "C" fn x86_64_syscall_handler(frame_ptr: *mut X86_64ExceptionState) -> u6
 
     let frame = unsafe { &*frame_ptr };
     cpu_ops::write_fs_base(frame.fs_base);
+    unsafe {
+        cpu_ops::fxrstor(frame.fxsave.bytes.as_ptr());
+    }
 
     // Use fast `sysretq` only when all Intel/AMD safety preconditions hold:
     // canonical lower-half user RIP, standard user CS/SS, no TF, and RCX/R11 match RIP/RFLAGS.
@@ -270,6 +306,7 @@ extern "C" fn x86_64_syscall_handler(frame_ptr: *mut X86_64ExceptionState) -> u6
         && (frame.rflags & RFLAGS_TF) == 0
         && (frame.rip as usize) < USER_VA_LIMIT;
 
+    tlb::prepare_return_to_userspace();
     u64::from(can_sysret)
 }
 
@@ -300,7 +337,18 @@ fn exception_name(vector: u64) -> &'static str {
 /// Rust CPU exception and hardware IRQ dispatcher invoked by `stubs.S`.
 #[unsafe(no_mangle)]
 extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
+    // Fast lock-free cross-CPU TLB shootdown IPI: handle directly without
+    // touching scheduler state, locks, or `in_kernel`.
+    if frame.vector == apic::APIC_TLB_SHOOTDOWN_VECTOR as u64 {
+        tlb::handle_shootdown_ipi();
+        apic::send_eoi();
+        return;
+    }
+
     let from_user = (frame.cs & 3) != 0;
+    if from_user {
+        tlb::enter_kernel();
+    }
 
     // Hardware IRQ vectors (>= 32) route to the APIC/IOAPIC dispatcher.
     if frame.vector >= 32 {
@@ -313,7 +361,11 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
 
             dispatch_userspace_task(&raw mut user_state);
             cpu_ops::write_fs_base(user_state.fs_base);
+            unsafe {
+                cpu_ops::fxrstor(user_state.fxsave.bytes.as_ptr());
+            }
             frame.apply_user_state(&user_state);
+            tlb::prepare_return_to_userspace();
         } else {
             apic::dispatch_irq(frame.vector as u8);
         }
@@ -332,7 +384,11 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
 
             dispatch_userspace_task(&raw mut user_state);
             cpu_ops::write_fs_base(user_state.fs_base);
+            unsafe {
+                cpu_ops::fxrstor(user_state.fxsave.bytes.as_ptr());
+            }
             frame.apply_user_state(&user_state);
+            tlb::prepare_return_to_userspace();
             return;
         } else if try_handle_kernel_uaccess_pf(fault_addr, frame.error_code, frame) {
             return;
@@ -360,12 +416,28 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
         };
         let mut user_state = frame.to_user_state(cpu_ops::read_fs_base());
         let mut ctx = unsafe { ProcessCtx::from_current() };
+        if ctx.task().process.tgid.is_init() {
+            log::warn!(
+                "Ring-3 trap on PID 1: {} (vec={}, err=0x{:x}) at RIP=0x{:x}, RSP=0x{:x}, CR2=0x{:x} -> {:?}",
+                exception_name(frame.vector),
+                frame.vector,
+                frame.error_code,
+                frame.rip,
+                frame.rsp,
+                read_cr2(),
+                sig,
+            );
+        }
         ctx.task_mut().ctx.save_user_ctx(&raw const user_state);
         ctx.task().process.deliver_signal(sig);
 
         dispatch_userspace_task(&raw mut user_state);
         cpu_ops::write_fs_base(user_state.fs_base);
+        unsafe {
+            cpu_ops::fxrstor(user_state.fxsave.bytes.as_ptr());
+        }
         frame.apply_user_state(&user_state);
+        tlb::prepare_return_to_userspace();
         return;
     }
 

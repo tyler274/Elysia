@@ -4,8 +4,8 @@ use core::{arch::asm, cell::SyncUnsafeCell, mem::size_of};
 
 use super::{
     apic::{
-        APIC_IPI_VECTOR, APIC_SPURIOUS_VECTOR, APIC_TIMER_VECTOR, IRQ_SPI_BASE_VECTOR,
-        IRQ_SPI_COUNT,
+        APIC_IPI_VECTOR, APIC_SPURIOUS_VECTOR, APIC_TIMER_VECTOR, APIC_TLB_SHOOTDOWN_VECTOR,
+        IRQ_SPI_BASE_VECTOR, IRQ_SPI_COUNT,
     },
     gdt::{DOUBLE_FAULT_IST_INDEX, KERNEL_CS},
 };
@@ -73,7 +73,7 @@ static IDT: SyncUnsafeCell<Idt> = SyncUnsafeCell::new(Idt([IdtEntry::missing(); 
 unsafe extern "C" {
     static __x86_64_exception_stub_table: [usize; 32];
     static __x86_64_irq_stub_table: [usize; IRQ_SPI_COUNT];
-    static __x86_64_apic_stub_table: [usize; 3];
+    static __x86_64_apic_stub_table: [usize; 4];
 }
 
 /// Loads the already-populated shared IDT register on the current CPU via `lidt`.
@@ -122,8 +122,10 @@ pub unsafe fn init() {
             IdtEntry::interrupt_gate(apic_stubs.add(0).read(), KERNEL_CS, 0);
         idt.0[APIC_IPI_VECTOR as usize] =
             IdtEntry::interrupt_gate(apic_stubs.add(1).read(), KERNEL_CS, 0);
-        idt.0[APIC_SPURIOUS_VECTOR as usize] =
+        idt.0[APIC_TLB_SHOOTDOWN_VECTOR as usize] =
             IdtEntry::interrupt_gate(apic_stubs.add(2).read(), KERNEL_CS, 0);
+        idt.0[APIC_SPURIOUS_VECTOR as usize] =
+            IdtEntry::interrupt_gate(apic_stubs.add(3).read(), KERNEL_CS, 0);
 
         load();
     }

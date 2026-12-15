@@ -2,12 +2,14 @@ use crate::arch::{Arch, ArchImpl};
 use crate::memory::PageOffsetTranslator;
 use core::ptr::NonNull;
 use libkernel::memory::PAGE_SIZE;
-use libkernel::memory::address::{PA, TPA};
+use libkernel::memory::address::PA;
+#[cfg(not(target_arch = "x86_64"))]
+use libkernel::memory::address::TPA;
 use libkernel::memory::region::PhysMemoryRegion;
 use log::trace;
 use virtio_drivers::{BufferDirection, Hal, PhysAddr};
 
-pub(super) struct VirtioHal;
+pub(crate) struct VirtioHal;
 
 impl VirtioHal {
     #[inline]
@@ -65,19 +67,49 @@ unsafe impl Hal for VirtioHal {
         0
     }
 
-    unsafe fn mmio_phys_to_virt(paddr: PhysAddr, _size: usize) -> NonNull<u8> {
-        let vaddr = TPA::from_value(paddr as usize)
-            .to_va::<PageOffsetTranslator>()
-            .as_ptr_mut();
-        NonNull::new(vaddr).unwrap()
+    unsafe fn mmio_phys_to_virt(paddr: PhysAddr, size: usize) -> NonNull<u8> {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use libkernel::memory::address_space::{KernAddressSpace, VirtualMemory};
+
+            let page_offset = (paddr as usize) & (PAGE_SIZE - 1);
+            let phys_base = (paddr as usize) & !(PAGE_SIZE - 1);
+            let map_size = (size + page_offset)
+                .next_multiple_of(PAGE_SIZE)
+                .max(PAGE_SIZE);
+            let mapped = ArchImpl::kern_address_space()
+                .lock_save_irq()
+                .map_mmio(PhysMemoryRegion::new(PA::from_value(phys_base), map_size))
+                .expect("virtio mmio_phys_to_virt: map_mmio failed");
+            NonNull::new((mapped.value() + page_offset) as *mut u8).unwrap()
+        }
+
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let _ = size;
+            let vaddr = TPA::from_value(paddr as usize)
+                .to_va::<PageOffsetTranslator>()
+                .as_ptr_mut();
+            NonNull::new(vaddr).unwrap()
+        }
     }
 
     unsafe fn share(buffer: NonNull<[u8]>, _direction: BufferDirection) -> PhysAddr {
-        // We're assuming that all ram is DMA-coherent in QEMU.
-        // We don't need to adjust page table mapping properties to disable caching and the like to make this work.
+        // We're assuming that all RAM is DMA-coherent under QEMU/KVM/Firecracker.
         let vaddr = buffer.as_ptr() as *mut u8 as usize;
 
-        // Buffer must be in the direct map for this fast translation.
+        // On x86_64, higher-half kernel image symbols and the BSP boot stack live at
+        // `VMA = LMA + KERNEL_VMA_OFFSET` (`0xffff_ffff_8000_0000`), above `PAGE_OFFSET`.
+        #[cfg(target_arch = "x86_64")]
+        {
+            const KERNEL_VMA_OFFSET: usize = 0xffff_ffff_8000_0000;
+            if vaddr >= KERNEL_VMA_OFFSET {
+                return (vaddr - KERNEL_VMA_OFFSET) as PhysAddr;
+            }
+        }
+
+        // Heap allocations (ElyMalloc), buddy frames, and AP stacks reside in the
+        // direct physical mapping window starting at `PAGE_OFFSET`.
         if vaddr < ArchImpl::PAGE_OFFSET {
             panic!("virtio share: buffer VA is not in direct map: {vaddr:#x}");
         }

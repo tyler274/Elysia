@@ -59,6 +59,7 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
         idt::init();
     }
     super::exceptions::syscall::init_for_current_cpu();
+    cpu_ops::enable_sse();
     serial::write_fmt(format_args!(
         "[moss-x86_64] GDT + TSS (IST1 #DF) + GSBASE (cpu=0, apic={bsp_apic_id}) + 256-entry IDT loaded\n"
     ));
@@ -141,8 +142,13 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
         X86_64::cpu_count(),
     );
 
-    // 7. Initialize per-CPU storage for all discovered CPUs, run driver initcalls,
-    //    and register COM1 as `/dev/ttyS0` + `/dev/console`.
+    // 7. Pre-populate the shared MMIO PML4 root BEFORE `setup_percpu` creates idle
+    //    task address spaces, initialize per-CPU storage, run driver initcalls, and
+    //    register COM1 as `/dev/ttyS0` + `/dev/console`.
+    <X86_64 as libkernel::memory::address_space::VirtualMemory>::kern_address_space()
+        .lock_save_irq()
+        .ensure_mmio_root()
+        .unwrap_or_else(|e| panic!("Failed to pre-allocate MMIO PML4 root: {e}"));
     unsafe {
         setup_percpu(X86_64::cpu_count());
         run_initcalls();

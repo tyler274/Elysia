@@ -9,6 +9,7 @@ use libkernel::{
     memory::{
         address::VA,
         address_space::{AccessKind, UserAddressSpace},
+        paging::permissions::PtePermissions,
         region::VirtMemoryRegion,
     },
 };
@@ -21,7 +22,10 @@ use crate::{
     sync::SpinLock,
 };
 
-use super::uaccess::{UAccessResult, USER_VA_LIMIT};
+use super::{
+    tlb,
+    uaccess::{UAccessResult, USER_VA_LIMIT},
+};
 
 // x86_64 Page Fault error-code bits (Intel SDM Vol. 3A §4.7).
 const PF_ERR_PRESENT: u64 = 1 << 0;
@@ -56,6 +60,18 @@ fn access_kind_from_pf_error(error_code: u64) -> AccessKind {
     }
 }
 
+#[inline]
+fn pte_allows_user_access(perms: PtePermissions, access_kind: AccessKind) -> bool {
+    if !perms.is_user() {
+        return false;
+    }
+    match access_kind {
+        AccessKind::Read => perms.is_read(),
+        AccessKind::Write => perms.is_write(),
+        AccessKind::Execute => perms.is_execute(),
+    }
+}
+
 fn run_mem_fault_handler(
     proc_vm: Arc<SpinLock<ProcVM>>,
     fault_addr: VA,
@@ -71,8 +87,20 @@ fn run_mem_fault_handler(
     } else {
         let mut vm = proc_vm.lock_save_irq();
         let Some(pg_info) = vm.mm_mut().address_space_mut().translate(fault_addr) else {
-            return Ok(FaultResolution::Denied);
+            // Another CPU sharing this address space unmapped the page concurrently;
+            // flush any stale local TLB entry and re-evaluate as a demand fault.
+            drop(vm);
+            tlb::invlpg(fault_addr.value());
+            return handle_demand_fault(proc_vm, fault_addr, access_kind);
         };
+
+        // Benign SMP race: another `CLONE_VM` thread resolved CoW or upgraded
+        // PTE permissions while this CPU still held a stale TLB entry.
+        if pte_allows_user_access(pg_info.perms, access_kind) {
+            tlb::invlpg(fault_addr.value());
+            return Ok(FaultResolution::Resolved);
+        }
+
         handle_protection_fault(&mut vm, fault_addr, access_kind, pg_info)
     }
 }

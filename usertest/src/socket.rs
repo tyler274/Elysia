@@ -41,9 +41,9 @@ pub fn test_unix_socket_basic_functions() {
     let sockaddr = libc::sockaddr_un {
         sun_family: AF_UNIX as u16,
         sun_path: {
-            let mut path_array = [0u8; 108];
+            let mut path_array = [0 as libc::c_char; 108];
             for (i, &b) in path.as_bytes().iter().enumerate() {
-                path_array[i] = b;
+                path_array[i] = b as libc::c_char;
             }
             path_array
         },
@@ -83,9 +83,9 @@ pub fn test_unix_socket_fork_msg_passing() {
     let sockaddr = libc::sockaddr_un {
         sun_family: AF_UNIX as u16,
         sun_path: {
-            let mut path_array = [0u8; 108];
+            let mut path_array = [0 as libc::c_char; 108];
             for (i, &b) in path.as_bytes().iter().enumerate() {
-                path_array[i] = b;
+                path_array[i] = b as libc::c_char;
             }
             path_array
         },

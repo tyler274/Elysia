@@ -29,7 +29,9 @@ pub struct CpuLocal {
     pub apic_id: u32,
     /// Vector currently being dispatched by `InterruptManager` (`0` when idle).
     pub active_irq_vector: AtomicU8,
-    _pad: [u8; 3],
+    /// `true` while executing in Ring 0 (`IF=0`), `false` while executing in Ring 3 (`IF=1`).
+    pub in_kernel: AtomicBool,
+    _pad: [u8; 2],
     /// Number of Local APIC timer interrupts handled on this CPU.
     pub timer_irqs: AtomicU64,
     /// Number of kernel IPIs handled on this CPU.
@@ -38,9 +40,14 @@ pub struct CpuLocal {
     pub kernel_rsp: u64,
     /// Temporary scratch slot saving user `RSP` on `SYSCALL` entry (`gs:[48]`).
     pub user_rsp_scratch: u64,
-    _pad2: u64,
+    /// Physical address of the active user PML4 loaded in `CR3` (`0` when using kernel PML4).
+    pub active_pml4: AtomicU64,
     /// Direct `GSBASE`-backed per-CPU TLS slots for `ElyMalloc` (`Theap` ownership).
     pub elymalloc_tls: [AtomicPtr<c_void>; MAX_KERNEL_TLS_KEYS],
+    /// Monotonic cross-CPU TLB shootdown request counter (on its own cache line).
+    pub tlb_req: AtomicU64,
+    /// Monotonic local TLB flush acknowledgment counter (`tlb_ack == tlb_req` when clean).
+    pub tlb_ack: AtomicU64,
 }
 
 impl CpuLocal {
@@ -50,13 +57,16 @@ impl CpuLocal {
             cpu_id: 0,
             apic_id: 0,
             active_irq_vector: AtomicU8::new(0),
-            _pad: [0; 3],
+            in_kernel: AtomicBool::new(true),
+            _pad: [0; 2],
             timer_irqs: AtomicU64::new(0),
             ipi_irqs: AtomicU64::new(0),
             kernel_rsp: 0,
             user_rsp_scratch: 0,
-            _pad2: 0,
+            active_pml4: AtomicU64::new(0),
             elymalloc_tls: [const { AtomicPtr::new(ptr::null_mut()) }; MAX_KERNEL_TLS_KEYS],
+            tlb_req: AtomicU64::new(0),
+            tlb_ack: AtomicU64::new(0),
         }
     }
 }
@@ -72,8 +82,11 @@ const _: () = {
     assert!(offset_of!(CpuLocal, apic_id) == 16);
     assert!(CPU_LOCAL_KERNEL_RSP_OFF == 40);
     assert!(CPU_LOCAL_USER_RSP_SCRATCH_OFF == 48);
+    assert!(offset_of!(CpuLocal, active_pml4) == 56);
     assert!(offset_of!(CpuLocal, elymalloc_tls) == 64);
-    assert!(size_of::<CpuLocal>() == 128);
+    assert!(offset_of!(CpuLocal, tlb_req) == 128);
+    assert!(offset_of!(CpuLocal, tlb_ack) == 136);
+    assert!(size_of::<CpuLocal>() == 192);
     assert!(align_of::<CpuLocal>() == 64);
 };
 
@@ -135,6 +148,12 @@ pub unsafe fn init_for_cpu(cpu_id: usize, apic_id: u32) {
     if cpu_id == 0 {
         GSBASE_INITIALIZED.store(true, Ordering::Release);
     }
+}
+
+/// Returns `true` once BSP per-CPU `GSBASE` storage has been initialized.
+#[inline]
+pub fn is_initialized() -> bool {
+    GSBASE_INITIALIZED.load(Ordering::Acquire)
 }
 
 /// Returns the dense logical CPU ID (`0..cpu_count`) in `O(1)` via `gs:[8]`.

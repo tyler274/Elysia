@@ -37,7 +37,8 @@ fn test_epoll_add_wait() {
         let mut events = [libc::epoll_event { events: 0, u64: 0 }; 1];
         let res = libc::epoll_wait(epfd, events.as_mut_ptr(), 1, 100);
         assert_eq!(res, 1);
-        assert_eq!(events[0].u64, 42);
+        let ev_data = events[0].u64;
+        assert_eq!(ev_data, 42);
 
         libc::close(fds[0]);
         libc::close(fds[1]);

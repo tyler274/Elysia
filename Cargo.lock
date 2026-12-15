@@ -640,6 +640,7 @@ dependencies = [
  "time",
  "tock-registers",
  "virtio-drivers",
+ "zerocopy",
 ]
 
 [[package]]

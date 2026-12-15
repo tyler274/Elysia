@@ -102,6 +102,8 @@ fn do_copy_from_user(
         return (UAccessResult::AbortDenied, 0, 0, bytes_copied);
     }
 
+    super::tlb::flush_if_pending();
+
     let status: u64;
     let work_ptr: usize;
     let work_vtable: usize;
@@ -127,9 +129,19 @@ fn do_copy_from_user(
 }
 
 pub fn try_copy_from_user(src: UA, dst: *mut (), len: usize) -> Result<()> {
-    match do_copy_from_user(src, dst, len, 0).0 {
+    let (status, work_ptr, work_vtable, _) = do_copy_from_user(src, dst, len, 0);
+    match status {
         UAccessResult::Ok => Ok(()),
-        UAccessResult::AbortDenied | UAccessResult::AbortDeferred => Err(KernelError::Fault),
+        UAccessResult::AbortDenied => Err(KernelError::Fault),
+        UAccessResult::AbortDeferred => {
+            // SAFETY: When the page-fault fixup returns `AbortDeferred`, it boxed a
+            // deferred fault `Fut` and returned its raw pointer + vtable in
+            // `(work_ptr, work_vtable)`. Reconstruct and drop it so it never leaks.
+            let ptr: *mut Fut =
+                unsafe { transmute((work_ptr as *mut (), work_vtable as *const ())) };
+            drop(unsafe { Box::from_raw(ptr) });
+            Err(KernelError::Fault)
+        }
     }
 }
 
@@ -206,6 +218,7 @@ impl Future for X86_64CopyStrnFromUser {
                 if this.src.value() == 0 || this.src.value() >= USER_VA_LIMIT {
                     return (UAccessResult::AbortDenied, 0, 0, bytes_copied);
                 }
+                super::tlb::flush_if_pending();
                 let max_len = this.len.min(USER_VA_LIMIT - this.src.value());
                 let status: u64;
                 let work_ptr: usize;
@@ -269,6 +282,8 @@ impl Future for X86_64CopyToUser {
                 if !user_range_valid(this.dst.value(), this.len) {
                     return (UAccessResult::AbortDenied, 0, 0, bytes_copied);
                 }
+
+                super::tlb::flush_if_pending();
 
                 let status: u64;
                 let work_ptr: usize;

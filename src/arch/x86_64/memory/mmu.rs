@@ -8,8 +8,8 @@ use crate::{
 };
 use libkernel::{
     arch::x86_64::memory::{
-        pg_descriptors::MemoryType,
-        pg_tables::{MapAttributes, PML4Table, map_range},
+        pg_descriptors::{MemoryType, PML4E},
+        pg_tables::{MapAttributes, PDPTable, PML4Table, map_range},
         pg_walk::get_pte,
     },
     error::Result,
@@ -17,8 +17,8 @@ use libkernel::{
         address::{PA, TPA, TVA, VA},
         address_space::KernAddressSpace,
         paging::{
-            PaMapper, PageAllocator, PageTableMapper, PagingContext, PgTable, PgTableArray,
-            permissions::PtePermissions,
+            PaMapper, PageAllocator, PageTableEntry, PageTableMapper, PagingContext, PgTable,
+            PgTableArray, TableMapper, permissions::PtePermissions,
         },
         region::{PhysMemoryRegion, VirtMemoryRegion},
     },
@@ -89,6 +89,26 @@ impl X86_64KernelAddressSpace {
 
     pub fn pml4_pa(&self) -> TPA<PgTableArray<PML4Table>> {
         self.kernel_pml4
+    }
+
+    /// Pre-populates the top-level PML4 entry covering `MMIO_BASE` (`512 GiB` window)
+    /// so every per-process and idle `X86_64ProcessAddressSpace` created from this
+    /// point onward shares the same MMIO PDPT subtree, even for devices mapped later
+    /// (IOAPIC, VirtIO-MMIO, VirtIO-PCI).
+    pub fn ensure_mmio_root(&mut self) -> Result<()> {
+        let mut allocator = PageTableAllocator::new();
+        let mut mapper = PageOffsetPgTableMapper;
+        let invalidator = LocalTlbInvalidator::new();
+        unsafe {
+            mapper.with_page_table(self.kernel_pml4, |pml4_va| -> Result<()> {
+                let pml4 = PML4Table::from_ptr(pml4_va);
+                if !pml4.get_desc(MMIO_BASE).is_valid() {
+                    let pdpt_pa = allocator.allocate_page_table::<PDPTable>()?;
+                    pml4.set_desc(MMIO_BASE, PML4E::new_next_table(pdpt_pa), &invalidator);
+                }
+                Ok(())
+            })?
+        }
     }
 }
 

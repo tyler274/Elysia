@@ -273,6 +273,21 @@ pub struct PollFd {
 
 unsafe impl UserCopyable for PollFd {}
 
+#[cfg(target_arch = "x86_64")]
+pub async fn sys_poll(
+    ctx: &ProcessCtx,
+    ufds: TUA<PollFd>,
+    nfds: u32,
+    timeout_ms: i32,
+) -> Result<usize> {
+    let duration = if timeout_ms < 0 {
+        None
+    } else {
+        Some(core::time::Duration::from_millis(timeout_ms as u64))
+    };
+    ppoll_with_timeout(ctx, ufds, nfds, duration).await
+}
+
 pub async fn sys_ppoll(
     ctx: &ProcessCtx,
     ufds: TUA<PollFd>,
@@ -281,15 +296,28 @@ pub async fn sys_ppoll(
     _sigmask: TUA<SigSet>,
     _sigset_len: usize,
 ) -> Result<usize> {
+    let duration = if timeout.is_null() {
+        None
+    } else {
+        Some(copy_from_user(timeout).await?.into())
+    };
+    ppoll_with_timeout(ctx, ufds, nfds, duration).await
+}
+
+async fn ppoll_with_timeout(
+    ctx: &ProcessCtx,
+    ufds: TUA<PollFd>,
+    nfds: u32,
+    timeout: Option<core::time::Duration>,
+) -> Result<usize> {
     let task = ctx.shared();
 
     let mut poll_fds = copy_obj_array_from_user(ufds, nfds as _).await?;
 
-    let mut timeout_fut = if timeout.is_null() {
-        None
-    } else {
-        let duration = copy_from_user(timeout).await?.into();
+    let mut timeout_fut = if let Some(duration) = timeout {
         Some(pin!(sleep(duration)))
+    } else {
+        None
     };
 
     let fds = {

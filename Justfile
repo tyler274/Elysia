@@ -3,6 +3,9 @@
 create-image:
     ./scripts/create-image.sh
 
+create-image-x86_64:
+    ./scripts/create-image-x86_64.sh
+
 run:
     #!/usr/bin/env sh
     # Create moss.img if it doesn't exist
@@ -18,9 +21,15 @@ build-arm64:
 build-x86_64:
     cargo build --target x86_64-unknown-none
 
+build-x86_64-release:
+    cargo build --release --target x86_64-unknown-none
+
 # Link the x86_64 bare-metal kernel with ElyLD (override binary via ELYLD=/path/to/elyld)
 build-x86_64-elyld elyld="${ELYLD:-elyld}":
     RUSTFLAGS='-C relocation-model=static -C code-model=kernel -C linker-flavor=ld -C linker={{elyld}} -C link-arg=-z -C link-arg=max-page-size=0x1000 --cfg chacha20_backend="soft"' cargo build --target x86_64-unknown-none
+
+build-x86_64-release-elyld elyld="${ELYLD:-elyld}":
+    RUSTFLAGS='-C relocation-model=static -C code-model=kernel -C linker-flavor=ld -C linker={{elyld}} -C link-arg=-z -C link-arg=max-page-size=0x1000 --cfg chacha20_backend="soft"' cargo build --release --target x86_64-unknown-none
 
 # Run host unit tests for libkernel (includes both arm64 and x86_64 paging suites)
 test-unit:
@@ -58,3 +67,23 @@ test-kunit:
 
 test-userspace:
     cargo run -r -- --init /bin/usertest
+
+# Run x86_64 Ring-3 embedded /bin/init_smoke fallback in 4-vCPU Firecracker (--no-rootfs)
+test-smoke-x86_64:
+    cargo build --release --target x86_64-unknown-none
+    ./scripts/run_firecracker_x86_64.sh --no-rootfs --timeout 10
+
+# Run x86_64 usertest suite on ext4 rootfs over virtio-blk in 4-vCPU Firecracker
+# Pass an optional substring filter (e.g. `just test-userspace-x86_64 socket` for a sub-second run)
+test-userspace-x86_64 filter="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -f moss-x86_64.img ]; then
+        ./scripts/create-image-x86_64.sh
+    fi
+    cargo build --release --target x86_64-unknown-none
+    if [ -n "{{filter}}" ]; then
+        ./scripts/run_firecracker_x86_64.sh --filter "{{filter}}" --timeout 15
+    else
+        ./scripts/run_firecracker_x86_64.sh --timeout 30
+    fi

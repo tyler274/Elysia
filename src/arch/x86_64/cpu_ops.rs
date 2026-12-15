@@ -53,6 +53,14 @@ pub fn local_irq_restore(flags: u64) {
     }
 }
 
+/// Disables maskable interrupts (`cli`).
+#[inline]
+pub fn disable_interrupts() {
+    unsafe {
+        asm!("cli", options(nomem, nostack, preserves_flags));
+    }
+}
+
 /// Enables maskable interrupts (`sti`).
 #[inline]
 pub fn enable_interrupts() {
@@ -206,6 +214,61 @@ pub fn write_fs_base(val: u64) {
     unsafe { wrmsr(IA32_FS_BASE, val) }
 }
 
+/// Enables x87 FPU and SSE/SSE2 instructions on the current CPU (`CR0.MP|NE`,
+/// clears `CR0.EM|TS`, sets `CR4.OSFXSR|OSXMMEXCPT`, initializes x87 + MXCSR).
+pub fn enable_sse() {
+    const CR0_MP: u64 = 1 << 1;
+    const CR0_EM: u64 = 1 << 2;
+    const CR0_TS: u64 = 1 << 3;
+    const CR0_NE: u64 = 1 << 5;
+    const CR4_OSFXSR: u64 = 1 << 9;
+    const CR4_OSXMMEXCPT: u64 = 1 << 10;
+    let default_mxcsr: u32 = 0x1F80;
+
+    unsafe {
+        let mut cr0: u64;
+        asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
+        cr0 = (cr0 & !(CR0_EM | CR0_TS)) | CR0_MP | CR0_NE;
+        asm!("mov cr0, {}", in(reg) cr0, options(nomem, nostack, preserves_flags));
+
+        let mut cr4: u64;
+        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+        cr4 |= CR4_OSFXSR | CR4_OSXMMEXCPT;
+        asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags));
+
+        asm!(
+            "fninit",
+            "ldmxcsr [{}]",
+            in(reg) &raw const default_mxcsr,
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
+/// Saves the current CPU's x87/MMX/SSE register state into a 16-byte-aligned 512-byte buffer.
+///
+/// # Safety
+/// `buf` must point to a valid, 16-byte-aligned 512-byte writable memory region.
+#[inline]
+pub unsafe fn fxsave(buf: *mut u8) {
+    debug_assert!(buf.addr().is_multiple_of(16));
+    unsafe {
+        asm!("fxsave64 [{}]", in(reg) buf, options(nostack, preserves_flags));
+    }
+}
+
+/// Restores the current CPU's x87/MMX/SSE register state from a 16-byte-aligned 512-byte buffer.
+///
+/// # Safety
+/// `buf` must point to a valid, 16-byte-aligned 512-byte FXSAVE image with legal MXCSR bits.
+#[inline]
+pub unsafe fn fxrstor(buf: *const u8) {
+    debug_assert!(buf.addr().is_multiple_of(16));
+    unsafe {
+        asm!("fxrstor64 [{}]", in(reg) buf, options(nostack, preserves_flags));
+    }
+}
+
 /// Writes a 16-bit word to an x86 I/O port (`out dx, ax`).
 ///
 /// # Safety
@@ -220,4 +283,38 @@ pub unsafe fn outw(port: u16, value: u16) {
             options(nomem, nostack, preserves_flags),
         );
     }
+}
+
+/// Writes a 32-bit dword to an x86 I/O port (`out dx, eax`).
+///
+/// # Safety
+/// Writing to hardware I/O ports can reconfigure or reset system devices.
+#[inline]
+pub unsafe fn outl(port: u16, value: u32) {
+    unsafe {
+        asm!(
+            "out dx, eax",
+            in("dx") port,
+            in("eax") value,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+/// Reads a 32-bit dword from an x86 I/O port (`in eax, dx`).
+///
+/// # Safety
+/// Reading from hardware I/O ports can have device-specific side effects.
+#[inline]
+pub unsafe fn inl(port: u16) -> u32 {
+    let value: u32;
+    unsafe {
+        asm!(
+            "in eax, dx",
+            in("dx") port,
+            out("eax") value,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    value
 }

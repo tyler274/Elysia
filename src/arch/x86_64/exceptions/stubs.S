@@ -78,7 +78,7 @@ EXC_WITH_ERR 29  /* #VC VMM Communication */
 EXC_WITH_ERR 30  /* #SX Security Exception */
 EXC_NO_ERR   31
 
-/* Hardware IRQ stubs: IOAPIC external IRQs (32..47), APIC timer (236), IPI (240), spurious (255). */
+/* Hardware IRQ stubs: IOAPIC external IRQs (32..55), APIC timer (236), IPI (240), spurious (255). */
 EXC_NO_ERR   32
 EXC_NO_ERR   33
 EXC_NO_ERR   34
@@ -95,8 +95,17 @@ EXC_NO_ERR   44
 EXC_NO_ERR   45
 EXC_NO_ERR   46
 EXC_NO_ERR   47
+EXC_NO_ERR   48
+EXC_NO_ERR   49
+EXC_NO_ERR   50
+EXC_NO_ERR   51
+EXC_NO_ERR   52
+EXC_NO_ERR   53
+EXC_NO_ERR   54
+EXC_NO_ERR   55
 EXC_NO_ERR   236 /* APIC Timer (0xEC) */
 EXC_NO_ERR   240 /* Kernel IPI (0xF0) */
+EXC_NO_ERR   241 /* TLB Shootdown IPI (0xF1) */
 EXC_NO_ERR   255 /* APIC Spurious (0xFF) */
 
 .p2align 4
@@ -173,7 +182,9 @@ __x86_64_syscall_entry:
     movq %rsp, %gs:CPU_LOCAL_USER_RSP_SCRATCH_OFF
     movq %gs:CPU_LOCAL_KERNEL_RSP_OFF, %rsp
 
-    /* Build `X86_64ExceptionState` on the per-CPU kernel stack (176 bytes). */
+    /* Build `X86_64ExceptionState` on the per-CPU kernel stack (176 + 512 bytes).
+       Reserve the 512-byte 16-byte-aligned `FxSaveArea` at the tail (`+0xb0..+0x2b0`). */
+    subq $512, %rsp
     pushq $0                                    /* +0xa8: fs_base (populated in Rust) */
     pushq $USER_DS_SEL                          /* +0xa0: ss */
     pushq %gs:CPU_LOCAL_USER_RSP_SCRATCH_OFF    /* +0x98: rsp */
@@ -313,10 +324,19 @@ __x86_64_irq_stub_table:
     .quad __exc_stub_45
     .quad __exc_stub_46
     .quad __exc_stub_47
+    .quad __exc_stub_48
+    .quad __exc_stub_49
+    .quad __exc_stub_50
+    .quad __exc_stub_51
+    .quad __exc_stub_52
+    .quad __exc_stub_53
+    .quad __exc_stub_54
+    .quad __exc_stub_55
 
 .p2align 3
 .global __x86_64_apic_stub_table
 __x86_64_apic_stub_table:
     .quad __exc_stub_236
     .quad __exc_stub_240
+    .quad __exc_stub_241
     .quad __exc_stub_255
