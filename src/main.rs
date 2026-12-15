@@ -37,9 +37,9 @@ use libkernel::{
 };
 use log::{error, warn};
 use process::ctx::UserCtx;
-use sched::{
-    sched_init, spawn_kernel_work, syscall_ctx::ProcessCtx, uspc_ret::dispatch_userspace_task,
-};
+use sched::syscall_ctx::ProcessCtx;
+#[cfg(not(target_arch = "x86_64"))]
+use sched::{sched_init, spawn_kernel_work, uspc_ret::dispatch_userspace_task};
 
 extern crate alloc;
 extern crate moss_macros;
@@ -64,6 +64,24 @@ fn on_panic(info: &PanicInfo) -> ! {
     ArchImpl::disable_interrupts();
 
     let panic_msg = info.message();
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        if let Some(location) = info.location() {
+            arch::x86_64::serial::emergency_write_fmt(format_args!(
+                "Kernel panicked at {}:{}:{}: {}\n",
+                location.file(),
+                location.line(),
+                location.column(),
+                panic_msg
+            ));
+        } else {
+            arch::x86_64::serial::emergency_write_fmt(format_args!(
+                "Kernel panicked at unknown location: {panic_msg}\n"
+            ));
+        }
+        arch::x86_64::serial::emergency_write_fmt(format_args!("CURIE_FC_EXIT=1\n"));
+    }
 
     if let Some(location) = info.location() {
         error!(
@@ -236,20 +254,40 @@ fn parse_args(args: &str) -> KOptions {
 }
 
 pub fn kmain(args: String, ctx_frame: *mut UserCtx) {
-    sched_init();
-
-    register_fs_drivers();
-
-    let kopts = parse_args(&args);
-
+    #[cfg(target_arch = "x86_64")]
     {
-        // SAFETY: kmain is called prior to init being launched. Thefore, we
-        // will be the only access to `ctx` at this point.
-        let mut ctx = unsafe { ProcessCtx::from_current() };
-        let ctx2 = unsafe { ctx.clone() };
-
-        spawn_kernel_work(&mut ctx, launch_init(ctx2, kopts));
+        let _ = ctx_frame;
+        register_fs_drivers();
+        let kopts = parse_args(&args);
+        log::info!(
+            "Moss kmain online on {} ({}), cmdline=\"{}\", init={:?}, rootfs={:?}",
+            ArchImpl::name(),
+            env!("MOSS_VERSION"),
+            args,
+            kopts.init.as_ref().map(|p| p.as_str()),
+            kopts.root_fs.as_deref(),
+        );
+        arch::x86_64::serial::write_fmt(format_args!("CURIE_FC_EXIT=0\n"));
+        ArchImpl::power_off();
     }
 
-    dispatch_userspace_task(ctx_frame);
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        sched_init();
+
+        register_fs_drivers();
+
+        let kopts = parse_args(&args);
+
+        {
+            // SAFETY: kmain is called prior to init being launched. Thefore, we
+            // will be the only access to `ctx` at this point.
+            let mut ctx = unsafe { ProcessCtx::from_current() };
+            let ctx2 = unsafe { ctx.clone() };
+
+            spawn_kernel_work(&mut ctx, launch_init(ctx2, kopts));
+        }
+
+        dispatch_userspace_task(ctx_frame);
+    }
 }
