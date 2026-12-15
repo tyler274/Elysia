@@ -1,0 +1,138 @@
+//! Error types for `moss-zfs`.
+
+use core::fmt;
+
+/// Errors returned while decoding or validating OpenZFS on-disk structures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZfsError {
+    /// Requested read range exceeds the underlying block device size or overflows `u64`.
+    OutOfBounds {
+        offset: u64,
+        len: usize,
+        device_size: u64,
+    },
+    /// Underlying block device I/O error (opaque status code).
+    IoError(i32),
+    /// Device is smaller than the minimum size required for four 256 KiB vdev labels.
+    DeviceTooSmall { device_size: u64, min_size: u64 },
+    /// Label index is outside `0..4`.
+    InvalidLabelIndex(usize),
+    /// Buffer length is too short or misaligned for the requested structure or checksum.
+    InvalidBufferLength { expected: usize, actual: usize },
+    /// `zio_eck_t` magic did not match `ZEC_MAGIC` in either byte order.
+    BadEckMagic(u64),
+    /// Checksum verification failed.
+    ChecksumMismatch {
+        expected: [u64; 4],
+        actual: [u64; 4],
+    },
+    /// Unsupported checksum algorithm identifier.
+    UnsupportedChecksum(u8),
+    /// Missing 32-byte checksum salt for a salted checksum algorithm (such as BLAKE3).
+    MissingChecksumSalt,
+    /// XDR nvlist encoding header is unsupported or malformed.
+    InvalidNvListHeader { encoding: u8, endian: u8 },
+    /// XDR nvlist version is unsupported (OpenZFS expects version `0`).
+    UnsupportedNvListVersion(i32),
+    /// XDR nvlist input ended unexpectedly.
+    UnexpectedEof,
+    /// XDR nvlist exceeded maximum allowed recursion depth.
+    RecursionLimitExceeded { max_depth: usize },
+    /// XDR nvlist contained an unsupported or unknown `data_type_t` tag.
+    UnsupportedNvDataType(i32),
+    /// XDR nvlist contained invalid UTF-8 in a pair name or string value.
+    InvalidUtf8,
+    /// XDR nvlist pair length, element count, or padding was invalid or out of bounds.
+    MalformedNvPair,
+    /// Required label configuration key was missing or had an unexpected type.
+    MissingConfigField(&'static str),
+    /// Invalid `ashift` value (OpenZFS allows `9..=16`).
+    InvalidAshift(u64),
+    /// Uberblock magic did not match `UBERBLOCK_MAGIC` (`0x00bab10c`).
+    BadUberblockMagic(u64),
+    /// Uberblock SPA version is invalid or unsupported.
+    UnsupportedSpaVersion(u64),
+    /// Uberblock has `ub_txg == 0` (unused slot).
+    EmptyUberblock,
+    /// No valid vdev label could be decoded from any of L0..L3.
+    NoValidLabel,
+    /// No valid active uberblock could be elected from any label ring.
+    NoValidUberblock,
+}
+
+impl fmt::Display for ZfsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OutOfBounds {
+                offset,
+                len,
+                device_size,
+            } => write!(
+                f,
+                "read out of bounds: offset={offset:#x}, len={len}, device_size={device_size:#x}"
+            ),
+            Self::IoError(code) => write!(f, "block device I/O error: {code}"),
+            Self::DeviceTooSmall {
+                device_size,
+                min_size,
+            } => write!(
+                f,
+                "device too small for ZFS vdev labels: {device_size} bytes < {min_size} bytes"
+            ),
+            Self::InvalidLabelIndex(idx) => {
+                write!(f, "invalid vdev label index {idx} (expected 0..4)")
+            }
+            Self::InvalidBufferLength { expected, actual } => {
+                write!(
+                    f,
+                    "invalid buffer length: expected {expected}, got {actual}"
+                )
+            }
+            Self::BadEckMagic(magic) => write!(f, "invalid zio_eck_t magic: {magic:#018x}"),
+            Self::ChecksumMismatch { expected, actual } => write!(
+                f,
+                "checksum mismatch: expected {:016x}:{:016x}:{:016x}:{:016x}, got {:016x}:{:016x}:{:016x}:{:016x}",
+                expected[0],
+                expected[1],
+                expected[2],
+                expected[3],
+                actual[0],
+                actual[1],
+                actual[2],
+                actual[3]
+            ),
+            Self::UnsupportedChecksum(id) => write!(f, "unsupported checksum algorithm id: {id}"),
+            Self::MissingChecksumSalt => {
+                write!(
+                    f,
+                    "missing 32-byte checksum salt for salted checksum algorithm"
+                )
+            }
+            Self::InvalidNvListHeader { encoding, endian } => write!(
+                f,
+                "invalid nvlist stream header: encoding={encoding}, endian={endian}"
+            ),
+            Self::UnsupportedNvListVersion(v) => write!(f, "unsupported nvlist version: {v}"),
+            Self::UnexpectedEof => write!(f, "unexpected end of XDR nvlist buffer"),
+            Self::RecursionLimitExceeded { max_depth } => {
+                write!(f, "nvlist recursion depth exceeded limit of {max_depth}")
+            }
+            Self::UnsupportedNvDataType(tag) => write!(f, "unsupported nvpair data type: {tag}"),
+            Self::InvalidUtf8 => write!(f, "invalid UTF-8 in XDR nvlist string"),
+            Self::MalformedNvPair => write!(f, "malformed XDR nvpair framing or element count"),
+            Self::MissingConfigField(name) => {
+                write!(f, "missing or mistyped vdev label config field: {name}")
+            }
+            Self::InvalidAshift(ashift) => {
+                write!(f, "invalid ashift {ashift} (OpenZFS supports 9..=16)")
+            }
+            Self::BadUberblockMagic(magic) => write!(f, "invalid uberblock magic: {magic:#018x}"),
+            Self::UnsupportedSpaVersion(ver) => write!(f, "unsupported SPA version: {ver}"),
+            Self::EmptyUberblock => write!(f, "uberblock slot is empty (txg == 0)"),
+            Self::NoValidLabel => write!(f, "no valid vdev label found in L0..L3"),
+            Self::NoValidUberblock => write!(f, "no valid uberblock found across L0..L3"),
+        }
+    }
+}
+
+impl core::error::Error for ZfsError {}
