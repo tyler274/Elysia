@@ -40,7 +40,7 @@ mod boot;
 mod cpu_ops;
 mod exceptions;
 mod fdt;
-mod memory;
+pub mod memory;
 mod proc;
 pub mod psci;
 pub mod ptrace;

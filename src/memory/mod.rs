@@ -13,6 +13,7 @@ use libkernel::memory::{
 
 pub mod brk;
 pub mod fault;
+pub mod heap;
 pub mod mincore;
 pub mod mmap;
 pub mod page;

@@ -267,6 +267,7 @@ pub fn kmain(args: String, ctx_frame: *mut UserCtx) {
             kopts.init.as_ref().map(|p| p.as_str()),
             kopts.root_fs.as_deref(),
         );
+        arch::x86_64::boot::smp::run_elymalloc_smp_stress_test();
         arch::x86_64::serial::write_fmt(format_args!("CURIE_FC_EXIT=0\n"));
         ArchImpl::power_off();
     }
