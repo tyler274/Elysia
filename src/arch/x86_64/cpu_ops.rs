@@ -130,6 +130,32 @@ pub fn initial_apic_id() -> u32 {
     cpuid(1, 0).ebx >> 24
 }
 
+/// Attempts to read a 64-bit hardware random number via `RDRAND` (up to 10 retries).
+///
+/// Returns `None` if `CPUID.01H:ECX[30]` (`RDRAND`) is unsupported or all retries fail.
+pub fn rdrand64() -> Option<u64> {
+    if (cpuid(1, 0).ecx & (1 << 30)) == 0 {
+        return None;
+    }
+    for _ in 0..10 {
+        let val: u64;
+        let ok: u8;
+        unsafe {
+            asm!(
+                "rdrand {val}",
+                "setc {ok}",
+                val = out(reg) val,
+                ok = out(reg_byte) ok,
+                options(nomem, nostack),
+            );
+        }
+        if ok != 0 {
+            return Some(val);
+        }
+    }
+    None
+}
+
 /// Reads a 64-bit Model-Specific Register (`rdmsr`).
 ///
 /// # Safety

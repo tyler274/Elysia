@@ -255,9 +255,37 @@ async fn launch_x86_64_init(
                     panic!("Could not find automount path: {}. {e}", path.as_str())
                 });
 
-            VFS.mount(mount_point, fs_name, None)
+            let blk = if fs_name == "squashfs" {
+                drivers::virtio::block_device(1)
+            } else {
+                None
+            };
+
+            VFS.mount(mount_point, fs_name, blk)
                 .await
                 .unwrap_or_else(|e| panic!("Automount failed: {e}"));
+        }
+    }
+
+    // If a secondary VirtIO block device carries a SquashFS 4.0 image (`hsqs`)
+    // and `/nix/store` exists on the rootfs without an explicit squashfs
+    // automount, mount it automatically so NixOS closures are immediately usable.
+    if !opts.automounts.iter().any(|(_, fs)| fs == "squashfs")
+        && let Some(extra_blk) = drivers::virtio::block_device(1)
+        && let Ok(nix_store_mp) = VFS
+            .resolve_path_absolute(Path::new("/nix/store"), VFS.root_inode())
+            .await
+    {
+        let mut magic_buf = vec![0u8; extra_blk.block_size()];
+        if extra_blk.read(0, &mut magic_buf).await.is_ok()
+            && magic_buf.len() >= 4
+            && u32::from_le_bytes([magic_buf[0], magic_buf[1], magic_buf[2], magic_buf[3]])
+                == libkernel::fs::filesystems::squashfs::SQUASHFS_MAGIC
+        {
+            VFS.mount(nix_store_mp, "squashfs", Some(extra_blk))
+                .await
+                .unwrap_or_else(|e| panic!("Auto-mount /nix/store (squashfs on vdb) failed: {e}"));
+            log::info!("Auto-mounted SquashFS /nix/store from secondary virtio-blk (vdb)");
         }
     }
 

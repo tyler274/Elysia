@@ -4,6 +4,7 @@ use dev::DevFsDriver;
 use ext4::Ext4FsDriver;
 use fat32::Fat32FsDriver;
 use proc::ProcFsDriver;
+use squashfs::SquashFsDriver;
 use sys::SysFsDriver;
 use tmpfs::TmpFsDriver;
 
@@ -15,6 +16,7 @@ pub mod ext4;
 pub mod fat32;
 pub mod pidfs;
 pub mod proc;
+pub mod squashfs;
 pub mod sys;
 pub mod tmpfs;
 
@@ -23,6 +25,7 @@ pub fn register_fs_drivers() {
 
     dm.insert_driver(Arc::new(Ext4FsDriver::new()));
     dm.insert_driver(Arc::new(Fat32FsDriver::new()));
+    dm.insert_driver(Arc::new(SquashFsDriver::new()));
     dm.insert_driver(Arc::new(DevFsDriver::new()));
     dm.insert_driver(Arc::new(ProcFsDriver::new()));
     dm.insert_driver(Arc::new(SysFsDriver::new()));

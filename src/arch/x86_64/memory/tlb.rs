@@ -66,6 +66,16 @@ pub fn flush_all_local() {
     }
 }
 
+/// Reads the current physical PML4 root address from `CR3` (4 KiB page-aligned).
+#[inline]
+pub fn read_cr3() -> usize {
+    let cr3: usize;
+    unsafe {
+        asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
+    }
+    cr3 & !0xFFF
+}
+
 /// Loads `cr3_pa` as the active PML4 root on the current CPU.
 #[inline]
 pub unsafe fn write_cr3(cr3_pa: usize) {

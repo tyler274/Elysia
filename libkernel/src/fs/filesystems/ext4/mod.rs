@@ -271,24 +271,28 @@ where
     }
 
     async fn write_at(&self, offset: u64, buf: &[u8]) -> Result<usize> {
+        let fs = self.fs_ref.upgrade().unwrap();
+        // Serialize block-bitmap / extent allocation across concurrent writers
+        // on distinct inodes while preserving `namespace -> inode` lock order.
+        let _namespace = fs.namespace.lock().await;
         let mut inner = self.inner.lock().await;
         // Must be a regular file.
         if inner.file_type() != ext4plus::FileType::Regular {
             return Err(KernelError::NotSupported);
         }
 
-        let fs = self.fs_ref.upgrade().unwrap();
         let total_written = write_at(&fs.inner, &mut inner, buf, offset).await?;
 
         Ok(total_written)
     }
 
     async fn truncate(&self, size: u64) -> Result<()> {
+        let fs = self.fs_ref.upgrade().unwrap();
+        let _namespace = fs.namespace.lock().await;
         let mut inner = self.inner.lock().await;
         if inner.file_type() != ext4plus::FileType::Regular {
             return Err(KernelError::NotSupported);
         }
-        let fs = self.fs_ref.upgrade().unwrap();
         // The library frees whole blocks but leaves the retained EOF block's
         // tail unchanged. Clear it before shrinking, without allocating holes.
         if size < inner.size_in_bytes() && !size.is_multiple_of(fs.disk.block_size) {

@@ -32,7 +32,7 @@ use crate::memory::PAGE_ALLOC;
 
 use super::{
     mmu::{KERN_ADDR_SPC, PageOffsetPgTableMapper, PageTableAllocator},
-    tlb::{LocalTlbInvalidator, shootdown_address_space, switch_cr3},
+    tlb::{LocalTlbInvalidator, read_cr3, shootdown_address_space, switch_cr3},
 };
 
 pub struct X86_64ProcessAddressSpace {
@@ -258,6 +258,14 @@ impl UserAddressSpace for X86_64ProcessAddressSpace {
 
 impl Drop for X86_64ProcessAddressSpace {
     fn drop(&mut self) {
+        // Never tear down the PML4 that is currently loaded in `CR3` (e.g. when
+        // `execve` replaces `current_task.vm` before activating the new address
+        // space): clearing upper-half slots 256..512 in the active `CR3` would
+        // unmap the kernel itself and trigger an immediate triple fault.
+        if read_cr3() == self.pml4_table.value() {
+            self.deactivate();
+        }
+
         let mut mapper = PageOffsetPgTableMapper;
         let invalidator = LocalTlbInvalidator::new();
 

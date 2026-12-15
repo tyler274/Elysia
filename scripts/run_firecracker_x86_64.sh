@@ -14,11 +14,13 @@ mem_mib=512
 timeout_secs=30
 init_path="/bin/usertest"
 filter=""
+nix_store_img=""
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --kernel) kernel="$2"; shift 2 ;;
         --rootfs) rootfs="$2"; use_rootfs=1; shift 2 ;;
+        --nix-store) nix_store_img="$2"; shift 2 ;;
         --no-rootfs) use_rootfs=0; shift ;;
         --vcpus) vcpus="$2"; shift 2 ;;
         --mem-mib) mem_mib="$2"; shift 2 ;;
@@ -26,7 +28,7 @@ while [ "$#" -gt 0 ]; do
         --init) init_path="$2"; shift 2 ;;
         --filter) filter="$2"; shift 2 ;;
         -h|--help)
-            echo "Usage: $0 [--kernel ELF] [--rootfs IMG | --no-rootfs] [--vcpus N] [--mem-mib N] [--timeout S] [--init PATH] [--filter STR]"
+            echo "Usage: $0 [--kernel ELF] [--rootfs IMG | --no-rootfs] [--nix-store SQUASHFS] [--vcpus N] [--mem-mib N] [--timeout S] [--init PATH] [--filter STR]"
             exit 0
             ;;
         *)
@@ -61,6 +63,13 @@ if [ "$use_rootfs" -eq 1 ]; then
     scratch_img="$tmpdir/moss-x86_64-run.img"
     cp "$rootfs" "$scratch_img"
     extra_args="--init=$init_path --rootfs=ext4fs --automount=/dev,devfs --automount=/tmp,tmpfs --automount=/proc,procfs --automount=/sys,sysfs"
+    if [ -n "$nix_store_img" ]; then
+        if [ ! -f "$nix_store_img" ]; then
+            echo "Nix store SquashFS image not found: $nix_store_img" >&2
+            exit 1
+        fi
+        extra_args="$extra_args --automount=/nix/store,squashfs"
+    fi
     if [ -n "$filter" ]; then
         extra_args="$extra_args --init-arg=$filter"
     fi
@@ -70,15 +79,27 @@ fi
 if [ -n "${CURIE_FIRECRACKER:-}" ] || command -v curie-firecracker &> /dev/null; then
     runner="${CURIE_FIRECRACKER:-curie-firecracker}"
     if [ "$use_rootfs" -eq 1 ]; then
-        exec $runner \
-            --kernel "$kernel" \
-            --no-initrd \
-            --no-rootfs \
-            --scratch-disk "$scratch_img" \
-            --vcpus "$vcpus" \
-            --mem-mib "$mem_mib" \
-            --timeout "$timeout_secs" \
-            --extra-boot-args="$extra_args"
+        if [ -n "$nix_store_img" ]; then
+            exec $runner \
+                --kernel "$kernel" \
+                --no-initrd \
+                --rw-rootfs "$scratch_img" \
+                --ro-drive "$nix_store_img" \
+                --vcpus "$vcpus" \
+                --mem-mib "$mem_mib" \
+                --timeout "$timeout_secs" \
+                --extra-boot-args="$extra_args"
+        else
+            exec $runner \
+                --kernel "$kernel" \
+                --no-initrd \
+                --no-rootfs \
+                --scratch-disk "$scratch_img" \
+                --vcpus "$vcpus" \
+                --mem-mib "$mem_mib" \
+                --timeout "$timeout_secs" \
+                --extra-boot-args="$extra_args"
+        fi
     else
         exec $runner \
             --kernel "$kernel" \
@@ -101,7 +122,11 @@ full_boot_args="$boot_args"
 drives_json="[]"
 if [ "$use_rootfs" -eq 1 ]; then
     full_boot_args="$boot_args $extra_args"
-    drives_json="[{\"drive_id\":\"rootfs\",\"path_on_host\":\"$scratch_img\",\"is_root_device\":false,\"is_read_only\":false}]"
+    if [ -n "$nix_store_img" ]; then
+        drives_json="[{\"drive_id\":\"rootfs\",\"path_on_host\":\"$scratch_img\",\"is_root_device\":false,\"is_read_only\":false},{\"drive_id\":\"nix_store\",\"path_on_host\":\"$nix_store_img\",\"is_root_device\":false,\"is_read_only\":true}]"
+    else
+        drives_json="[{\"drive_id\":\"rootfs\",\"path_on_host\":\"$scratch_img\",\"is_root_device\":false,\"is_read_only\":false}]"
+    fi
 fi
 
 cat > "$tmpdir/config.json" <<EOF

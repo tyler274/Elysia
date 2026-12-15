@@ -206,8 +206,20 @@ pub async fn fill_random_bytes(buf: &mut [u8]) {
 }
 
 const GETRANDOM_CHUNK: usize = 256;
+const GRND_NONBLOCK: u32 = 0x0001;
 
-pub async fn sys_getrandom(ubuf: TUA<u8>, size: isize, _flags: u32) -> Result<usize> {
+pub async fn sys_getrandom(ubuf: TUA<u8>, size: isize, flags: u32) -> Result<usize> {
+    if size < 0 {
+        return Err(libkernel::error::KernelError::InvalidValue);
+    }
+    if (flags & GRND_NONBLOCK) != 0 && !CPU_RNG.borrow().seeded {
+        if let Some(seed) = entropy_pool().try_extract_seed() {
+            CPU_RNG.borrow_mut().apply_seed(seed);
+        } else {
+            return Err(libkernel::error::KernelError::TryAgain);
+        }
+    }
+
     let total = size as usize;
     let mut buf = [0u8; GETRANDOM_CHUNK];
     let mut offset = 0;

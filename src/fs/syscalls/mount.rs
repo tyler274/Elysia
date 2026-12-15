@@ -88,9 +88,15 @@ pub async fn sys_mount(
         "devtmpfs" => "devfs",
         "sysfs" => "sysfs",
         "cgroup2" => "cgroupfs",
+        "ext4" => "ext4fs",
+        "squashfs" => "squashfs",
         s => s,
     };
 
-    VFS.mount(mount_point, fs_name, None).await?;
+    #[cfg(target_arch = "x86_64")]
+    let blkdev = dev_name.and_then(crate::drivers::virtio::block_device_by_name);
+    #[cfg(not(target_arch = "x86_64"))]
+    let blkdev = None;
+    VFS.mount(mount_point, fs_name, blkdev).await?;
     Ok(0)
 }
