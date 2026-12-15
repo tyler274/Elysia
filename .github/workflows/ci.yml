@@ -37,24 +37,33 @@ jobs:
       - name: Run clippy (x86_64 kernel)
         run: cargo clippy --target x86_64-unknown-none -- -D warnings
 
+      - name: Run clippy (x86_64 UEFI EFI-stub)
+        run: |
+          cargo clippy -p moss-uefi --target x86_64-unknown-uefi -- -D warnings
+          cargo clippy -p moss-uefi --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
+
       - name: Run clippy for libkernel (all features, including tests)
         run: >
           cargo clippy -p libkernel
           --target x86_64-unknown-linux-gnu
           --all-features --all-targets -- -D warnings
 
-      - name: Run libkernel unit tests (arm64 + x86_64 paging & core)
+      - name: Run libkernel & moss-uefi unit tests (arm64 + x86_64 paging, core & UEFI)
         run: |
           cargo test -p libkernel --all-features --target x86_64-unknown-linux-gnu
           cargo test -p libkernel --all-features --target x86_64-unknown-linux-gnu arch::arm64
           cargo test -p libkernel --all-features --target x86_64-unknown-linux-gnu arch::x86_64
+          cargo test -p moss-uefi --target x86_64-unknown-linux-gnu
 
-      - name: Build and verify x86_64 bare-metal ELF (higher-half + PVH note)
+      - name: Build and verify x86_64 bare-metal ELF and UEFI PE32+ UKI
         run: |
           cargo build --target x86_64-unknown-none
           readelf -h -l -n target/x86_64-unknown-none/debug/moss
           readelf -n target/x86_64-unknown-none/debug/moss | grep -q "Xen"
+          readelf -n target/x86_64-unknown-none/debug/moss | grep -q "Moss"
           readelf -l target/x86_64-unknown-none/debug/moss | grep -q "0xffffffff80"
+          ./scripts/build-uefi-x86_64.sh --debug --kernel-elf target/x86_64-unknown-none/debug/moss --out build/moss-x86_64-debug.efi
+          head -c 2 build/moss-x86_64-debug.efi | grep -q "MZ"
 
   libkernel-features:
     runs-on: ubuntu-latest

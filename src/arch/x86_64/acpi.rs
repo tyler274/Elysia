@@ -9,8 +9,8 @@ use core::{
 
 use super::{cpu_ops, percpu::MAX_CPUS};
 
-/// Upper bound of the early bootstrap 1 GiB identity mapping.
-const EARLY_IDENTITY_LIMIT: usize = 0x4000_0000;
+/// Upper bound of the early bootstrap 4 GiB identity mapping.
+const EARLY_IDENTITY_LIMIT: usize = 0x1_0000_0000;
 
 /// Default x86 Local APIC physical MMIO base.
 pub const DEFAULT_LAPIC_PHYS: u64 = 0xFEE0_0000;

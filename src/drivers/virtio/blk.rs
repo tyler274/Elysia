@@ -68,7 +68,7 @@ impl VirtioBlkDevice {
         irq: Option<usize>,
         label: &str,
     ) -> Result<Arc<Self>> {
-        let mut blk = VirtIOBlk::<VirtioHal, _>::new(transport)
+        let blk = VirtIOBlk::<VirtioHal, _>::new(transport)
             .map_err(|_| KernelError::Other("virtio-blk init failed"))?;
         let capacity_sectors = blk.capacity();
         let num_blocks = capacity_sectors / SECTORS_PER_BLOCK;
@@ -82,24 +82,45 @@ impl VirtioBlkDevice {
             })
         };
 
+        let mut blk_slot = Some(blk);
+        let mut effective_irq = irq;
+
         let device = if let Some(gsi) = irq
             && let Some(root_irq) = get_interrupt_root()
         {
-            blk.enable_interrupts();
-            root_irq.claim_interrupt(
+            blk_slot.as_mut().unwrap().enable_interrupts();
+            match root_irq.claim_interrupt(
                 InterruptConfig {
                     descriptor: InterruptDescriptor::Spi(gsi),
                     trigger: TriggerMode::EdgeRising,
                 },
                 |claimed| Self {
-                    state: make_state(blk),
+                    state: make_state(blk_slot.take().unwrap()),
                     num_blocks,
                     readonly,
                     irq_count: AtomicU64::new(0),
                     _claimed_irq: Some(claimed),
                 },
-            )?
+            ) {
+                Ok(dev) => dev,
+                Err(KernelError::InUse) => {
+                    // Shared legacy PCI INTx line already claimed by another device;
+                    // fall back cleanly to polled VirtIO completions until MSI-X is wired.
+                    let mut blk = blk_slot.take().unwrap();
+                    blk.disable_interrupts();
+                    effective_irq = None;
+                    Arc::new(Self {
+                        state: make_state(blk),
+                        num_blocks,
+                        readonly,
+                        irq_count: AtomicU64::new(0),
+                        _claimed_irq: None,
+                    })
+                }
+                Err(e) => return Err(e),
+            }
         } else {
+            let mut blk = blk_slot.take().unwrap();
             blk.disable_interrupts();
             Arc::new(Self {
                 state: make_state(blk),
@@ -119,7 +140,7 @@ impl VirtioBlkDevice {
             num_blocks,
             BLOCK_SIZE,
             if readonly { "ro" } else { "rw" },
-            irq,
+            effective_irq,
         );
 
         Ok(device)

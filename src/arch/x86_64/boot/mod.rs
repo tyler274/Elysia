@@ -79,7 +79,12 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     let pvh_info = unsafe { pvh::parse_and_store(pvh_start_info_pa) }
         .unwrap_or_else(|e| panic!("Failed to parse Firecracker PVH hvm_start_info: {e:?}"));
     serial::write_fmt(format_args!(
-        "[moss-x86_64] PVH v{}: {} memmap entries, rsdp=0x{:x}, cmdline=\"{}\"\n",
+        "[moss-x86_64] {} v{}: {} memmap entries, rsdp=0x{:x}, cmdline=\"{}\"\n",
+        if pvh_info.is_uefi_boot() {
+            "UEFI->PVH"
+        } else {
+            "PVH"
+        },
         pvh_info.version,
         pvh_info.memmap_entries().len(),
         pvh_info.rsdp_paddr,

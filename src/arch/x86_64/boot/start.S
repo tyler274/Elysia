@@ -15,6 +15,16 @@
     .p2align 2
     .long _start32
 
+/* MOSS_ELFNOTE_ENTRY64 = 1: higher-half 64-bit entry VMA for UEFI EFI-stub handoff. */
+.section .note.Moss, "a", @note
+    .p2align 2
+    .long 5                 /* n_namesz = sizeof("Moss\0") */
+    .long 8                 /* n_descsz = sizeof(u64) */
+    .long 1                 /* n_type   = MOSS_ELFNOTE_ENTRY64 */
+    .asciz "Moss"
+    .p2align 2
+    .quad _start64
+
 .section .bss.boot.pgtables, "aw", @nobits
     .p2align 12
 .global __boot_pml4
@@ -25,7 +35,7 @@ __boot_pdpt_low:
 __boot_pdpt_high:
     .skip 4096
 __boot_pd:
-    .skip 4096
+    .skip 4096 * 4          /* 4 PDs = 2048 x 2 MiB hugepages covering [0, 4 GiB) */
 
 .section .rodata.boot, "a", @progbits
     .p2align 4
@@ -49,13 +59,13 @@ _start32:
     /* Preserve PVH hvm_start_info physical pointer in ESI across setup. */
     movl %ebx, %esi
 
-    /* Zero the 4 bootstrap page-table pages (4 * 4096 = 16384 bytes = 4096 dwords). */
+    /* Zero the 7 bootstrap page-table pages (7 * 4096 = 28672 bytes = 7168 dwords). */
     movl $__boot_pml4, %edi
     xorl %eax, %eax
-    movl $(4096), %ecx
+    movl $(7168), %ecx
     rep stosl
 
-    /* PML4[0]   -> __boot_pdpt_low  (identity map 0..1 GiB) */
+    /* PML4[0]   -> __boot_pdpt_low  (identity map 0..4 GiB) */
     movl $__boot_pdpt_low, %eax
     orl  $0x03, %eax
     movl %eax, __boot_pml4
@@ -65,18 +75,23 @@ _start32:
     orl  $0x03, %eax
     movl %eax, __boot_pml4 + (511 * 8)
 
-    /* PDPT_LOW[0]    -> __boot_pd (0x0000_0000_0000_0000..+1 GiB) */
+    /* PDPT_LOW[0..4] -> __boot_pd[0..4] (0x0000_0000_0000_0000..4 GiB) */
     movl $__boot_pd, %eax
     orl  $0x03, %eax
     movl %eax, __boot_pdpt_low
-
-    /* PDPT_HIGH[510] -> __boot_pd (0xffff_ffff_8000_0000..+1 GiB) */
+    /* PDPT_HIGH[510] -> __boot_pd[0] (0xffff_ffff_8000_0000..+1 GiB) */
     movl %eax, __boot_pdpt_high + (510 * 8)
+    addl $4096, %eax
+    movl %eax, __boot_pdpt_low + (1 * 8)
+    addl $4096, %eax
+    movl %eax, __boot_pdpt_low + (2 * 8)
+    addl $4096, %eax
+    movl %eax, __boot_pdpt_low + (3 * 8)
 
-    /* Populate __boot_pd with 512 x 2 MiB hugepages covering 0..1 GiB (P|RW|PS = 0x83). */
+    /* Populate __boot_pd[0..4] with 2048 x 2 MiB hugepages covering 0..4 GiB (P|RW|PS = 0x83). */
     movl $__boot_pd, %edi
     movl $0x00000083, %eax
-    movl $512, %ecx
+    movl $2048, %ecx
 1:
     movl %eax, (%edi)
     movl $0, 4(%edi)

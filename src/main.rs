@@ -12,8 +12,9 @@
 #![reexport_test_harness_main = "test_main"]
 #![test_runner(crate::testing::test_runner)]
 
+#[cfg(not(target_arch = "x86_64"))]
+use alloc::boxed::Box;
 use alloc::{
-    boxed::Box,
     string::{String, ToString},
     vec,
     vec::Vec,
@@ -25,9 +26,11 @@ use drivers::fdt_prober::get_fdt;
 use drivers::fs::register_fs_drivers;
 use fs::VFS;
 use getargs::{Opt, Options};
+#[cfg(not(target_arch = "x86_64"))]
+use libkernel::fs::BlockDevice;
 use libkernel::{
     CpuOps,
-    fs::{BlockDevice, OpenFlags, attr::FilePermissions, path::Path, pathbuf::PathBuf},
+    fs::{OpenFlags, attr::FilePermissions, path::Path, pathbuf::PathBuf},
 };
 #[cfg(not(target_arch = "x86_64"))]
 use libkernel::{
@@ -218,18 +221,46 @@ async fn launch_init(mut ctx: ProcessCtx, mut opts: KOptions) {
 }
 
 #[cfg(target_arch = "x86_64")]
-async fn launch_x86_64_init(
-    mut ctx: ProcessCtx,
-    mut opts: KOptions,
-    blk_dev: Box<dyn BlockDevice>,
-) {
+async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
     let init = opts.init.unwrap_or_else(|| PathBuf::from("/bin/usertest"));
 
+    let explicit_root_fs = opts.root_fs.is_some();
     let root_fs = opts.root_fs.unwrap_or_else(|| "ext4fs".to_string());
+    let uefi_boot = arch::x86_64::boot::pvh::is_uefi_boot();
 
-    VFS.mount_root(&root_fs, Some(blk_dev))
-        .await
-        .unwrap_or_else(|e| panic!("Failed to mount x86_64 root FS ({root_fs}): {e}"));
+    // Probe discovered VirtIO block devices in order. On UEFI boot, disk 0 (`vda`)
+    // is often the GPT FAT32 EFI System Partition (ESP), so scan remaining disks
+    // for a valid root filesystem and fall back to embedded Ring-3 smoke if only
+    // an ESP is attached.
+    let mut root_disk_idx: Option<usize> = None;
+    let mut last_mount_err = None;
+    let mut idx = 0usize;
+    while let Some(blk_dev) = drivers::virtio::block_device(idx) {
+        match VFS.mount_root(&root_fs, Some(blk_dev)).await {
+            Ok(()) => {
+                root_disk_idx = Some(idx);
+                if idx > 0 {
+                    log::info!("Mounted x86_64 root FS ({root_fs}) from virtio-blk disk #{idx}");
+                }
+                break;
+            }
+            Err(e) => {
+                last_mount_err = Some(e);
+                idx += 1;
+            }
+        }
+    }
+
+    let Some(mounted_root_idx) = root_disk_idx else {
+        if uefi_boot && !explicit_root_fs {
+            log::info!(
+                "UEFI boot: no {root_fs} rootfs on attached block device(s) (ESP-only); launching embedded Ring-3 smoke"
+            );
+            arch::x86_64::boot::ring3_smoke::launch_ring3_smoke_init(ctx).await;
+            return;
+        }
+        panic!("Failed to mount x86_64 root FS ({root_fs}): {last_mount_err:?}");
+    };
 
     if opts.automounts.is_empty() {
         for (path, fs_name) in [
@@ -257,7 +288,7 @@ async fn launch_x86_64_init(
                 });
 
             let blk = if fs_name == "squashfs" {
-                drivers::virtio::block_device(1)
+                drivers::virtio::block_device(mounted_root_idx + 1)
             } else {
                 None
             };
@@ -268,25 +299,35 @@ async fn launch_x86_64_init(
         }
     }
 
-    // If a secondary VirtIO block device carries a SquashFS 4.0 image (`hsqs`)
+    // If another VirtIO block device carries a SquashFS 4.0 image (`hsqs`)
     // and `/nix/store` exists on the rootfs without an explicit squashfs
     // automount, mount it automatically so NixOS closures are immediately usable.
     if !opts.automounts.iter().any(|(_, fs)| fs == "squashfs")
-        && let Some(extra_blk) = drivers::virtio::block_device(1)
         && let Ok(nix_store_mp) = VFS
             .resolve_path_absolute(Path::new("/nix/store"), VFS.root_inode())
             .await
     {
-        let mut magic_buf = vec![0u8; extra_blk.block_size()];
-        if extra_blk.read(0, &mut magic_buf).await.is_ok()
-            && magic_buf.len() >= 4
-            && u32::from_le_bytes([magic_buf[0], magic_buf[1], magic_buf[2], magic_buf[3]])
-                == libkernel::fs::filesystems::squashfs::SQUASHFS_MAGIC
-        {
-            VFS.mount(nix_store_mp, "squashfs", Some(extra_blk))
-                .await
-                .unwrap_or_else(|e| panic!("Auto-mount /nix/store (squashfs on vdb) failed: {e}"));
-            log::info!("Auto-mounted SquashFS /nix/store from secondary virtio-blk (vdb)");
+        let mut scan_idx = 0usize;
+        while let Some(extra_blk) = drivers::virtio::block_device(scan_idx) {
+            if scan_idx != mounted_root_idx {
+                let mut magic_buf = vec![0u8; extra_blk.block_size()];
+                if extra_blk.read(0, &mut magic_buf).await.is_ok()
+                    && magic_buf.len() >= 4
+                    && u32::from_le_bytes([magic_buf[0], magic_buf[1], magic_buf[2], magic_buf[3]])
+                        == libkernel::fs::filesystems::squashfs::SQUASHFS_MAGIC
+                {
+                    VFS.mount(nix_store_mp, "squashfs", Some(extra_blk))
+                        .await
+                        .unwrap_or_else(|e| {
+                            panic!(
+                                "Auto-mount /nix/store (squashfs on disk #{scan_idx}) failed: {e}"
+                            )
+                        });
+                    log::info!("Auto-mounted SquashFS /nix/store from virtio-blk disk #{scan_idx}");
+                    break;
+                }
+            }
+            scan_idx += 1;
         }
     }
 
@@ -441,8 +482,8 @@ pub fn kmain(args: String, ctx_frame: *mut UserCtx) {
         {
             let mut ctx = unsafe { ProcessCtx::from_current() };
             let ctx2 = unsafe { ctx.clone() };
-            if let Some(blk_dev) = drivers::virtio::primary_block_device() {
-                spawn_kernel_work(&mut ctx, launch_x86_64_init(ctx2, kopts, blk_dev));
+            if drivers::virtio::primary_block_device().is_some() {
+                spawn_kernel_work(&mut ctx, launch_x86_64_init(ctx2, kopts));
             } else {
                 spawn_kernel_work(
                     &mut ctx,

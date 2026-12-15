@@ -15,8 +15,11 @@ pub const XEN_HVM_START_MAGIC_VALUE: u32 = 0x336e_c578;
 /// E820 / PVH memory-map entry type for usable RAM.
 pub const HVM_MEMMAP_TYPE_RAM: u32 = 1;
 
+/// Optional `HvmStartInfo::flags` bit set when handed off from Moss's UEFI EFI-stub (`moss-uefi`).
+pub const MOSS_BOOT_FLAG_UEFI: u32 = 1 << 0;
+
 /// Maximum number of PVH memory-map entries copied during early boot.
-pub const MAX_MEMMAP_ENTRIES: usize = 64;
+pub const MAX_MEMMAP_ENTRIES: usize = 128;
 
 /// Maximum kernel command-line length copied during early boot.
 pub const MAX_CMDLINE_LEN: usize = 512;
@@ -64,6 +67,7 @@ const _: () = {
 /// switches onto the higher-half kernel page tables.
 pub struct PvhBootInfo {
     pub version: u32,
+    pub flags: u32,
     pub rsdp_paddr: u64,
     pub start_info_paddr: usize,
     pub memmap_paddr: usize,
@@ -78,6 +82,7 @@ impl PvhBootInfo {
     const fn empty() -> Self {
         Self {
             version: 0,
+            flags: 0,
             rsdp_paddr: 0,
             start_info_paddr: 0,
             memmap_paddr: 0,
@@ -105,6 +110,10 @@ impl PvhBootInfo {
     pub fn cmdline_bytes_len(&self) -> usize {
         self.cmdline_len
     }
+
+    pub fn is_uefi_boot(&self) -> bool {
+        (self.flags & MOSS_BOOT_FLAG_UEFI) != 0
+    }
 }
 
 static PVH_INFO_READY: AtomicBool = AtomicBool::new(false);
@@ -131,6 +140,7 @@ pub unsafe fn parse_and_store(pvh_start_info_pa: usize) -> Result<&'static PvhBo
 
     let mut parsed = PvhBootInfo::empty();
     parsed.version = raw_info.version;
+    parsed.flags = raw_info.flags;
     parsed.rsdp_paddr = raw_info.rsdp_paddr;
     parsed.start_info_paddr = pvh_start_info_pa;
 
@@ -178,4 +188,13 @@ pub fn get_cmdline() -> Option<&'static str> {
     }
     // SAFETY: `PVH_INFO` is immutable once `PVH_INFO_READY` is true.
     Some(unsafe { (&*PVH_INFO.get()).cmdline_str() })
+}
+
+/// Returns `true` when Moss was booted via the UEFI EFI-stub (`moss-uefi`).
+pub fn is_uefi_boot() -> bool {
+    if !PVH_INFO_READY.load(Ordering::Acquire) {
+        return false;
+    }
+    // SAFETY: `PVH_INFO` is immutable once `PVH_INFO_READY` is true.
+    unsafe { (&*PVH_INFO.get()).is_uefi_boot() }
 }

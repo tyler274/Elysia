@@ -55,6 +55,7 @@ SECTIONS
 
     .note.Xen : ALIGN(4) {
         KEEP(*(.note.Xen))
+        KEEP(*(.note.Moss))
     } :boot :note
 
     .rodata.boot : ALIGN(16) {
@@ -138,7 +139,7 @@ SECTIONS
 
         . = ALIGN(4K);
         __init_pages_start = .;
-        . += PAGE_SIZE * 64;
+        . += PAGE_SIZE * 256;
         __init_pages_end = .;
     } :data
 
