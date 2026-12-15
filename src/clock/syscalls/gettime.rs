@@ -16,8 +16,14 @@ pub async fn sys_clock_gettime(
     time_spec: TUA<TimeSpec>,
 ) -> Result<usize> {
     let time = match ClockId::try_from(clockid).map_err(|_| KernelError::InvalidValue)? {
-        ClockId::Realtime => date(),
-        ClockId::Monotonic => uptime(),
+        ClockId::Realtime | ClockId::RealtimeCoarse | ClockId::RealtimeAlarm | ClockId::Tai => {
+            date()
+        }
+        ClockId::Monotonic
+        | ClockId::MonotonicRaw
+        | ClockId::MonotonicCoarse
+        | ClockId::BootTime
+        | ClockId::BootTimeAlarm => uptime(),
         ClockId::ProcessCpuTimeId => {
             let task = ctx.shared();
             let total_time = task.process.stime.load(Ordering::Relaxed) as u64
@@ -39,7 +45,6 @@ pub async fn sys_clock_gettime(
             let delta = now - last_update;
             Duration::from(Instant::from_user_normalized(total_time)) + delta
         }
-        _ => return Err(KernelError::InvalidValue),
     };
 
     copy_to_user(time_spec, time.into()).await?;

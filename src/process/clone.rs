@@ -34,6 +34,7 @@ bitflags! {
         const CLONE_FS = 0x200;
         const CLONE_FILES = 0x400;
         const CLONE_SIGHAND = 0x800;
+        const CLONE_PIDFD = 0x1000;
         const CLONE_PTRACE = 0x2000;
         const CLONE_VFORK = 0x4000;
         const CLONE_PARENT = 0x8000;
@@ -66,6 +67,10 @@ pub async fn sys_clone(
 ) -> Result<usize> {
     let flags = CloneFlags::from_bits_truncate(flags);
 
+    if flags.contains(CloneFlags::CLONE_PIDFD) && flags.contains(CloneFlags::CLONE_PARENT_SETTID) {
+        return Err(KernelError::InvalidValue);
+    }
+
     let trace_point = if flags.contains(CloneFlags::CLONE_THREAD) {
         TracePoint::Clone
     } else {
@@ -90,13 +95,19 @@ pub async fn sys_clone(
             user_ctx.set_tls(tls);
         }
 
+        // Per Linux clone(2), a non-null `newsp` sets the child's stack pointer
+        // for any clone mode (including `CLONE_VM | CLONE_VFORK` used by glibc
+        // `posix_spawn`), not only `CLONE_THREAD`.
+        if !newsp.is_null() {
+            user_ctx.set_stack_pointer(newsp.value());
+        }
+
         let tg = if flags.contains(CloneFlags::CLONE_THREAD) {
-            if !flags.contains(CloneFlags::CLONE_SIGHAND & CloneFlags::CLONE_VM) {
+            if !flags.contains(CloneFlags::CLONE_SIGHAND | CloneFlags::CLONE_VM) {
                 // CLONE_THREAD requires both CLONE_SIGHAND and CLONE_VM to be
                 // set.
                 return Err(KernelError::InvalidValue);
             }
-            user_ctx.set_stack_pointer(newsp.value());
 
             // A new task within this thread group.
             current_task.process.clone()
@@ -221,8 +232,19 @@ pub async fn sys_clone(
 
     NUM_FORKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 
-    // Honour CLONE_*SETTID semantics for the parent and (shared-VM) child.
-    if flags.contains(CloneFlags::CLONE_PARENT_SETTID) && !parent_tidptr.is_null() {
+    // Honour CLONE_PIDFD and CLONE_*SETTID semantics for the parent and child.
+    if flags.contains(CloneFlags::CLONE_PIDFD) && !parent_tidptr.is_null() {
+        let pidfd_file = crate::process::pidfd::PidFile::new_open_file(
+            desc.tid,
+            crate::process::pidfd::PidfdFlags::empty(),
+        );
+        let pidfd = ctx
+            .shared()
+            .fd_table
+            .lock_save_irq()
+            .insert_with_flags(pidfd_file, crate::process::fd_table::FdFlags::CLOEXEC)?;
+        copy_to_user(parent_tidptr, pidfd.as_raw() as u32).await?;
+    } else if flags.contains(CloneFlags::CLONE_PARENT_SETTID) && !parent_tidptr.is_null() {
         copy_to_user(parent_tidptr, desc.tid.value()).await?;
     }
     if flags.contains(CloneFlags::CLONE_CHILD_SETTID) && !child_tidptr.is_null() {

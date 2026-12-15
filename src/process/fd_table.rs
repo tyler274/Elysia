@@ -137,6 +137,49 @@ impl FileDescriptorTable {
         Ok(())
     }
 
+    pub fn remove_flags(&mut self, fd: Fd, flags: FdFlags) -> Result<()> {
+        let entry = self
+            .entries
+            .get_mut(fd.0 as usize)
+            .and_then(|entry| entry.as_mut())
+            .ok_or(KernelError::BadFd)?;
+        entry.flags.remove(flags);
+        Ok(())
+    }
+
+    /// Marks every currently open descriptor in `[first, last]` as `CLOEXEC`.
+    pub fn set_cloexec_range(&mut self, first: u32, last: u32) {
+        let table_len = self.entries.len();
+        let start = first as usize;
+        if start >= table_len {
+            return;
+        }
+        let end = (last as usize).min(table_len - 1);
+        for entry in &mut self.entries[start..=end] {
+            if let Some(e) = entry.as_mut() {
+                e.flags.insert(FdFlags::CLOEXEC);
+            }
+        }
+    }
+
+    /// Removes and returns all open files in `[first, last]`, silently skipping
+    /// unused slots (Linux `close_range(2)` semantics).
+    pub fn remove_range(&mut self, first: u32, last: u32) -> Vec<Arc<OpenFile>> {
+        let table_len = self.entries.len();
+        let start = first as usize;
+        if start >= table_len {
+            return Vec::new();
+        }
+        let end = (last as usize).min(table_len - 1);
+        let mut files = Vec::new();
+        for idx in start..=end {
+            if let Some(file) = self.remove(Fd(idx as i32)) {
+                files.push(file);
+            }
+        }
+        files
+    }
+
     /// Removes a file descriptor from the table, returning the file if it
     /// existed.
     pub fn remove(&mut self, fd: Fd) -> Option<Arc<OpenFile>> {

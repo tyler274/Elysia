@@ -16,7 +16,7 @@ use libkernel::{
 };
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct RUsage {
     pub ru_utime: TimeSpec, // user time used
     pub ru_stime: TimeSpec, // system time used
@@ -36,6 +36,8 @@ pub struct RUsage {
     pub ru_nivcsw: i64,     // involuntary context switches
 }
 
+unsafe impl UserCopyable for RUsage {}
+
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug)]
     pub struct WaitFlags: u32 {
@@ -43,20 +45,46 @@ bitflags::bitflags! {
        const WSTOPPED   = 0x00000002;
        const WEXITED    = 0x00000004;
        const WCONTINUED = 0x00000008;
-       const WNOWAIT    = 0x10000000;
+       const WNOWAIT    = 0x01000000;
        const WNOTHREAD  = 0x20000000;
        const WALL       = 0x40000000;
        const WCLONE     = 0x80000000;
     }
 }
 
-// TODO: more fields needed for full compatibility
+/// Linux 64-bit `siginfo_t` layout (128 bytes) for `waitid(2)` / `SIGCHLD`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct SigInfo {
-    pub signo: i32,
-    pub code: i32,
-    pub errno: i32,
+    pub si_signo: i32,
+    pub si_errno: i32,
+    pub si_code: i32,
+    pub _pad0: i32,
+    pub si_pid: i32,
+    pub si_uid: u32,
+    pub si_status: i32,
+    pub _pad1: i32,
+    pub _rest: [u8; 96],
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<SigInfo>() == 128);
+};
+
+impl SigInfo {
+    const fn zeroed() -> Self {
+        Self {
+            si_signo: 0,
+            si_errno: 0,
+            si_code: 0,
+            _pad0: 0,
+            si_pid: 0,
+            si_uid: 0,
+            si_status: 0,
+            _pad1: 0,
+            _rest: [0; 96],
+        }
+    }
 }
 
 unsafe impl UserCopyable for SigInfo {}
@@ -282,11 +310,6 @@ pub async fn sys_wait4(
     // wait4 implies WEXITED.
     flags.insert(WaitFlags::WEXITED);
 
-    if !rusage.is_null() {
-        // TODO: Funky waiting.
-        return Err(KernelError::NotSupported);
-    }
-
     let task = ctx.shared();
 
     let child_proc_count = task.process.children.lock_save_irq().iter().count();
@@ -348,6 +371,10 @@ pub async fn sys_wait4(
         }
     }
 
+    if !rusage.is_null() {
+        copy_to_user(rusage, RUsage::default()).await?;
+    }
+
     Ok(ret_pid as _)
 }
 
@@ -359,6 +386,7 @@ pub enum IdType {
     P_ALL = 0,
     P_PID = 1,
     P_PGID = 2,
+    P_PIDFD = 3,
 }
 
 pub async fn sys_waitid(
@@ -373,10 +401,11 @@ pub async fn sys_waitid(
         0 => IdType::P_ALL,
         1 => IdType::P_PID,
         2 => IdType::P_PGID,
+        3 => IdType::P_PIDFD,
         _ => return Err(KernelError::InvalidValue),
     };
 
-    let flags = WaitFlags::from_bits_retain(options);
+    let mut flags = WaitFlags::from_bits_retain(options);
 
     if flags.contains_unknown_bits() {
         return Err(KernelError::InvalidValue);
@@ -396,36 +425,56 @@ pub async fn sys_waitid(
         return Err(KernelError::InvalidValue);
     }
 
-    if !rusage.is_null() {
-        todo!();
-    }
+    let task = ctx.shared();
 
     // Map which/id to pid selection used by our wait helpers
     let sel_pid: PidT = match which {
         IdType::P_ALL => -1,
         IdType::P_PID => id,
         IdType::P_PGID => -id.abs(), // negative means select by PGID in helpers
+        IdType::P_PIDFD => {
+            let open_file = task
+                .fd_table
+                .lock_save_irq()
+                .get(crate::process::fd_table::Fd(id))
+                .ok_or(KernelError::BadFd)?;
+            let mut guard = open_file.lock().await;
+            let pid = guard
+                .0
+                .as_pidfd()
+                .ok_or(KernelError::InvalidValue)?
+                .pid()
+                .value() as PidT;
+            if guard.1.flags.contains(libkernel::fs::OpenFlags::O_NONBLOCK) {
+                flags.insert(WaitFlags::WNOHANG);
+            }
+            pid
+        }
     };
-
-    let task = ctx.shared();
 
     let child_proc_count = task.process.children.lock_save_irq().iter().count();
 
     // Try immediate check if no children or WNOHANG
-    let event = if child_proc_count == 0 || flags.contains(WaitFlags::WNOHANG) {
-        let mut ret: Option<WaitEvent> = None;
+    let (pid, event) = if child_proc_count == 0 || flags.contains(WaitFlags::WNOHANG) {
+        let mut ret: Option<(PidT, WaitEvent)> = None;
 
         task.process.child_notifiers.inner.update(|s| {
             // Don't consume on WNOWAIT.
-            ret = find_event(s, sel_pid, flags, !flags.contains(WaitFlags::WNOWAIT))
-                .map(|(_, event)| event);
+            ret = find_event(s, sel_pid, flags, !flags.contains(WaitFlags::WNOWAIT));
             WakeupType::None
         });
 
         match ret {
             Some(ret) => ret,
             None if child_proc_count == 0 => return Err(KernelError::NoChildProcess),
-            None => return Ok(0),
+            None => {
+                // Linux waitid(WNOHANG) zeroes si_signo and si_pid when no
+                // waitable child state is available.
+                if !infop.is_null() {
+                    copy_to_user(infop, SigInfo::zeroed()).await?;
+                }
+                return Ok(0);
+            }
         }
     } else {
         // Wait until a child matches; first find key, then remove conditionally
@@ -437,38 +486,40 @@ pub async fn sys_waitid(
                 find_event(s, sel_pid, flags, !flags.contains(WaitFlags::WNOWAIT))
             })
             .await
-            .1
     };
 
     // Populate siginfo
     if !infop.is_null() {
-        let mut siginfo = SigInfo {
-            signo: SigId::SIGCHLD.user_id() as i32,
-            code: 0,
-            errno: 0,
-        };
+        let mut siginfo = SigInfo::zeroed();
+        siginfo.si_signo = SigId::SIGCHLD.user_id() as i32;
+        siginfo.si_pid = pid;
         match event {
             WaitEvent::Child(ChildState::NormalExit { code }) => {
-                siginfo.code = CLD_EXITED;
-                siginfo.errno = code as i32;
+                siginfo.si_code = CLD_EXITED;
+                siginfo.si_status = code as i32;
             }
             WaitEvent::Child(ChildState::SignalExit { signal, core }) => {
-                siginfo.code = if core { CLD_DUMPED } else { CLD_KILLED };
-                siginfo.errno = signal.user_id() as i32;
+                siginfo.si_code = if core { CLD_DUMPED } else { CLD_KILLED };
+                siginfo.si_status = signal.user_id() as i32;
             }
             WaitEvent::Child(ChildState::Stop { signal }) => {
-                siginfo.code = CLD_STOPPED;
-                siginfo.errno = signal.user_id() as i32;
+                siginfo.si_code = CLD_STOPPED;
+                siginfo.si_status = signal.user_id() as i32;
             }
             WaitEvent::Ptrace(TraceTrap { signal, .. }) => {
-                siginfo.code = CLD_TRAPPED;
-                siginfo.errno = signal.user_id() as i32;
+                siginfo.si_code = CLD_TRAPPED;
+                siginfo.si_status = signal.user_id() as i32;
             }
             WaitEvent::Child(ChildState::Continue) => {
-                siginfo.code = CLD_CONTINUED;
+                siginfo.si_code = CLD_CONTINUED;
+                siginfo.si_status = SigId::SIGCONT.user_id() as i32;
             }
         }
         copy_to_user(infop, siginfo).await?;
+    }
+
+    if !rusage.is_null() {
+        copy_to_user(rusage, RUsage::default()).await?;
     }
 
     // If WNOWAIT was specified, don't consume the state; our helpers already honored that

@@ -8,6 +8,10 @@ use libkernel::error::{KernelError, Result};
 use libkernel::memory::address::TUA;
 use libkernel::proc::caps::CapabilitiesFlags;
 
+const PR_SET_PDEATHSIG: i32 = 1;
+const PR_GET_PDEATHSIG: i32 = 2;
+const PR_GET_DUMPABLE: i32 = 3;
+const PR_SET_DUMPABLE: i32 = 4;
 const PR_CAPBSET_READ: i32 = 23;
 const PR_CAPBSET_DROP: i32 = 24;
 const PR_SET_NAME: i32 = 15;
@@ -109,6 +113,23 @@ async fn pr_cap_ambient(ctx: &ProcessCtx, op: u64, arg1: u64) -> Result<usize> {
 
 pub async fn sys_prctl(ctx: &ProcessCtx, op: i32, arg1: u64, arg2: u64) -> Result<usize> {
     match op {
+        PR_SET_PDEATHSIG => {
+            if arg1 > 64 {
+                return Err(KernelError::InvalidValue);
+            }
+            Ok(0)
+        }
+        PR_GET_PDEATHSIG => {
+            let zero: i32 = 0;
+            copy_to_user_slice(
+                &zero.to_ne_bytes(),
+                TUA::<i32>::from_value(arg1 as usize).to_untyped(),
+            )
+            .await?;
+            Ok(0)
+        }
+        PR_GET_DUMPABLE => Ok(1),
+        PR_SET_DUMPABLE => Ok(0),
         PR_SET_NAME => pr_set_name(ctx, TUA::from_value(arg1 as usize)).await,
         PR_GET_NAME => pr_get_name(ctx, TUA::from_value(arg1 as usize)).await,
         PR_CAPBSET_READ => pr_read_capbset(ctx, arg1 as usize),

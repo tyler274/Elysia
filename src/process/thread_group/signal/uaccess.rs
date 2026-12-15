@@ -8,6 +8,12 @@ use super::SigId;
 #[derive(Clone, Copy, Debug)]
 pub struct UserSigId(u32);
 
+impl UserSigId {
+    pub fn raw(self) -> u32 {
+        self.0
+    }
+}
+
 impl TryFrom<UserSigId> for SigId {
     type Error = KernelError;
 

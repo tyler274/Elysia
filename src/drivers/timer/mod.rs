@@ -1,16 +1,20 @@
 use super::Driver;
+use crate::arch::ArchImpl;
 use crate::interrupts::{InterruptDescriptor, InterruptHandler};
-use crate::per_cpu_private;
+use crate::per_cpu_shared;
 use crate::process::Tid;
-use crate::sync::OnceLock;
+use crate::sync::{OnceLock, SpinLock};
 use alloc::boxed::Box;
-use alloc::{collections::binary_heap::BinaryHeap, sync::Arc};
+use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::{
-    future::poll_fn,
+    future::Future,
     ops::{Add, Sub},
-    task::{Poll, Waker},
+    pin::Pin,
+    sync::atomic::{AtomicU64, Ordering},
+    task::{Context, Poll, Waker},
     time::Duration,
 };
+use libkernel::CpuOps;
 
 #[cfg(target_arch = "aarch64")]
 pub mod armv8_arch;
@@ -74,11 +78,8 @@ impl Ord for Instant {
 }
 
 enum WakeupKind {
-    ///  This scheduled wake up is for an async task.
+    /// This scheduled wake up is for an async task.
     Task(Waker),
-
-    /// This wake up is for the kernel's preemption mechanism.
-    Preempt,
 
     Timer(
         Tid,
@@ -90,29 +91,27 @@ enum WakeupKind {
 unsafe impl Send for WakeupKind {}
 unsafe impl Sync for WakeupKind {}
 
-struct WakeupEvent {
-    when: Instant,
-    what: WakeupKind,
+struct WakeupQueue {
+    events: BTreeMap<(Instant, u64), WakeupKind>,
+    preempt: Option<Instant>,
 }
 
-impl PartialEq for WakeupEvent {
-    fn eq(&self, other: &Self) -> bool {
-        self.when == other.when
+impl WakeupQueue {
+    const fn new() -> Self {
+        Self {
+            events: BTreeMap::new(),
+            preempt: None,
+        }
     }
-}
 
-impl Eq for WakeupEvent {}
-
-#[allow(clippy::non_canonical_partial_ord_impl)]
-impl PartialOrd for WakeupEvent {
-    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
-        Some(self.when.cmp(&other.when).reverse())
-    }
-}
-
-impl Ord for WakeupEvent {
-    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        self.partial_cmp(other).unwrap()
+    fn earliest_deadline(&self) -> Option<Instant> {
+        let first_ev = self.events.first_key_value().map(|(&(when, _), _)| when);
+        match (first_ev, self.preempt) {
+            (Some(a), Some(b)) => Some(if a <= b { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 }
 
@@ -120,11 +119,14 @@ impl Add<Duration> for Instant {
     type Output = Self;
 
     fn add(self, rhs: Duration) -> Self::Output {
-        let secs_tick = rhs.as_secs() * self.freq;
+        let secs_tick = rhs.as_secs().saturating_mul(self.freq);
         let nsecs_tick = ((self.freq as u128 * rhs.subsec_nanos() as u128) / 1_000_000_000) as u64;
 
         Self {
-            ticks: self.ticks + secs_tick + nsecs_tick,
+            ticks: self
+                .ticks
+                .saturating_add(secs_tick)
+                .saturating_add(nsecs_tick),
             freq: self.freq,
         }
     }
@@ -176,43 +178,122 @@ impl Driver for SysTimer {
 
 impl InterruptHandler for SysTimer {
     fn handle_irq(&self, _desc: InterruptDescriptor) {
-        let mut wake_q = WAKEUP_Q.borrow_mut();
+        let now = self.driver.now();
+        let mut due: Vec<WakeupKind> = Vec::new();
 
-        while let Some(next_event) = wake_q.peek() {
-            if next_event.when <= self.driver.now() {
-                let event = wake_q.pop().unwrap(); // We know it's there from peek()
+        {
+            let mut wake_q = WAKEUP_Q.get().lock_save_irq();
 
-                match event.what {
-                    WakeupKind::Task(waker) => waker.wake(),
-                    WakeupKind::Preempt => {
-                        // Do nothing, the IRQ return-to-userspace code will
-                        // call schedule() for us.
-                    }
-                    WakeupKind::Timer(tid, timer_id, callback) => {
-                        if let Some(next_instant) = callback(tid, timer_id) {
-                            // Re-schedule the timer for its next expiration.
-                            wake_q.push(WakeupEvent {
-                                when: next_instant,
-                                what: WakeupKind::Timer(tid, timer_id, callback),
-                            });
+            if let Some(preempt_when) = wake_q.preempt
+                && preempt_when <= now
+            {
+                // The IRQ return-to-userspace path invokes schedule().
+                wake_q.preempt = None;
+            }
+
+            while let Some(entry) = wake_q.events.first_entry() {
+                if entry.key().0 <= now {
+                    due.push(entry.remove());
+                } else {
+                    break;
+                }
+            }
+
+            let next_deadline = wake_q.earliest_deadline().or_else(|| {
+                // Fallback periodic preemption tick in 50 ms.
+                Some(self.driver.now() + Duration::from_millis(50))
+            });
+            self.driver.schedule_interrupt(next_deadline);
+        }
+
+        // Dispatch wakers and timer callbacks after dropping `wake_q` to
+        // preserve lock ordering with the scheduler runqueue lock.
+        for what in due {
+            match what {
+                WakeupKind::Task(waker) => waker.wake(),
+                WakeupKind::Timer(tid, timer_id, callback) => {
+                    if let Some(next_instant) = callback(tid, timer_id) {
+                        let id = NEXT_WAKE_ID.fetch_add(1, Ordering::Relaxed);
+                        let mut wake_q = WAKEUP_Q.get().lock_save_irq();
+                        wake_q.events.insert(
+                            (next_instant, id),
+                            WakeupKind::Timer(tid, timer_id, callback),
+                        );
+                        if let Some(next_deadline) = wake_q.earliest_deadline() {
+                            self.driver.schedule_interrupt(Some(next_deadline));
                         }
                     }
                 }
-            } else {
-                // The next event is in the future, so we're done.
-                break;
             }
         }
+    }
+}
 
-        // Always re-arm: either next task/event, or a periodic/preemption tick.
-        let next_deadline = wake_q.peek().map(|e| e.when).or_else(|| {
-            // fallback: schedule a preemption tick in 50 ms
-            // TODO: Remove when feeling more secure about scheduling
-            let when = self.driver.now() + Duration::from_millis(50);
-            Some(when)
-        });
+struct SleepFuture<'a> {
+    timer: &'a SysTimer,
+    when: Instant,
+    /// `(cpu_id, when, wake_id)` of the currently registered entry in
+    /// `WAKEUP_Q`, removed automatically on completion or cancellation (`Drop`).
+    registered: Option<(usize, Instant, u64)>,
+}
 
-        self.driver.schedule_interrupt(next_deadline);
+impl Future for SleepFuture<'_> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.timer.driver.now() >= self.when {
+            if let Some((cpu, when, id)) = self.registered.take() {
+                WAKEUP_Q
+                    .get_by_cpu(cpu)
+                    .lock_save_irq()
+                    .events
+                    .remove(&(when, id));
+            }
+            return Poll::Ready(());
+        }
+
+        // If already registered, update the waker in place rather than
+        // inserting a duplicate wakeup entry.
+        if let Some((cpu, when, id)) = self.registered {
+            let mut wake_q = WAKEUP_Q.get_by_cpu(cpu).lock_save_irq();
+            if let Some(WakeupKind::Task(old_waker)) = wake_q.events.get_mut(&(when, id)) {
+                old_waker.clone_from(cx.waker());
+                return Poll::Pending;
+            }
+            drop(wake_q);
+            self.registered = None;
+        }
+
+        // Disable IRQs before sampling `ArchImpl::id()` so the task cannot
+        // migrate between picking the CPU queue and arming that CPU's timer.
+        let irq_flags = ArchImpl::disable_interrupts();
+        let cpu = ArchImpl::id();
+        let id = NEXT_WAKE_ID.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut wake_q = WAKEUP_Q.get_by_cpu(cpu).lock_save_irq();
+            wake_q
+                .events
+                .insert((self.when, id), WakeupKind::Task(cx.waker().clone()));
+            if let Some(next_deadline) = wake_q.earliest_deadline() {
+                self.timer.driver.schedule_interrupt(Some(next_deadline));
+            }
+        }
+        ArchImpl::restore_interrupt_state(irq_flags);
+
+        self.registered = Some((cpu, self.when, id));
+        Poll::Pending
+    }
+}
+
+impl Drop for SleepFuture<'_> {
+    fn drop(&mut self) {
+        if let Some((cpu, when, id)) = self.registered.take() {
+            WAKEUP_Q
+                .get_by_cpu(cpu)
+                .lock_save_irq()
+                .events
+                .remove(&(when, id));
+        }
     }
 }
 
@@ -228,29 +309,13 @@ impl SysTimer {
         }
     }
 
-    pub async fn sleep(&self, duration: Duration) -> () {
+    pub async fn sleep(&self, duration: Duration) {
         let when = self.driver.now() + duration;
-
-        poll_fn(|cx| {
-            if self.driver.now() >= when {
-                Poll::Ready(())
-            } else {
-                let mut wakeup_q = WAKEUP_Q.borrow_mut();
-
-                wakeup_q.push(WakeupEvent {
-                    when,
-                    what: WakeupKind::Task(cx.waker().clone()),
-                });
-
-                // After pushing, we must update the hardware timer in case our
-                // new event is the earliest one.
-                if let Some(next_event) = wakeup_q.peek() {
-                    self.driver.schedule_interrupt(Some(next_event.when));
-                }
-
-                Poll::Pending
-            }
-        })
+        SleepFuture {
+            timer: self,
+            when,
+            registered: None,
+        }
         .await;
     }
 
@@ -261,53 +326,49 @@ impl SysTimer {
         callback: Box<dyn Fn(Tid, u64) -> Option<Instant> + Send + Sync>,
         when: Instant,
     ) {
-        let mut wakeup_q = WAKEUP_Q.borrow_mut();
-
-        wakeup_q.push(WakeupEvent {
-            when,
-            what: WakeupKind::Timer(tid, id, callback),
-        });
-
-        // After pushing, we must update the hardware timer in case our
-        // new event is the earliest one.
-        if let Some(next_event) = wakeup_q.peek() {
-            self.driver.schedule_interrupt(Some(next_event.when));
+        let irq_flags = ArchImpl::disable_interrupts();
+        let wake_id = NEXT_WAKE_ID.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut wakeup_q = WAKEUP_Q.get().lock_save_irq();
+            wakeup_q
+                .events
+                .insert((when, wake_id), WakeupKind::Timer(tid, id, callback));
+            if let Some(next_deadline) = wakeup_q.earliest_deadline() {
+                self.driver.schedule_interrupt(Some(next_deadline));
+            }
         }
+        ArchImpl::restore_interrupt_state(irq_flags);
     }
 
     pub fn remove_scheduled_timer(&self, tid: Tid, id: u64) {
-        let mut wakeup_q = WAKEUP_Q.borrow_mut();
-
-        // Remove any timers matching the given tid and id.
-        wakeup_q.retain(|event| {
-            if let WakeupKind::Timer(event_tid, event_id, _) = &event.what {
-                !(event_tid == &tid && event_id == &id)
-            } else {
-                true
+        let irq_flags = ArchImpl::disable_interrupts();
+        {
+            let mut wakeup_q = WAKEUP_Q.get().lock_save_irq();
+            wakeup_q.events.retain(|_, what| {
+                if let WakeupKind::Timer(event_tid, event_id, _) = what {
+                    !(*event_tid == tid && *event_id == id)
+                } else {
+                    true
+                }
+            });
+            if let Some(next_deadline) = wakeup_q.earliest_deadline() {
+                self.driver.schedule_interrupt(Some(next_deadline));
             }
-        });
-
-        // After removing, we must update the hardware timer in case we removed
-        // the earliest event.
-        if let Some(next_event) = wakeup_q.peek() {
-            self.driver.schedule_interrupt(Some(next_event.when));
         }
+        ArchImpl::restore_interrupt_state(irq_flags);
     }
 
     /// Schedule a preemption event for the current CPU.
     pub fn schedule_preempt(&self, when: Instant) {
-        let mut wake_q = WAKEUP_Q.borrow_mut();
-
-        // Insert the preemption event.
-        wake_q.push(WakeupEvent {
-            when,
-            what: WakeupKind::Preempt,
-        });
-
-        // Ensure the hardware timer is armed for the earliest event.
-        if let Some(next_event) = wake_q.peek() {
-            self.driver.schedule_interrupt(Some(next_event.when));
+        let irq_flags = ArchImpl::disable_interrupts();
+        {
+            let mut wake_q = WAKEUP_Q.get().lock_save_irq();
+            wake_q.preempt = Some(when);
+            if let Some(next_deadline) = wake_q.earliest_deadline() {
+                self.driver.schedule_interrupt(Some(next_deadline));
+            }
         }
+        ArchImpl::restore_interrupt_state(irq_flags);
     }
 
     /// Arms the hardware timer on the current CPU so that the next scheduled
@@ -315,14 +376,16 @@ impl SysTimer {
     /// Secondary CPUs should call this right after they have enabled their
     /// interrupt controller so that they start receiving timer interrupts.
     pub fn kick_current_cpu(&self) {
-        let wake_q = WAKEUP_Q.borrow_mut();
-
-        let next_deadline = wake_q.peek().map(|e| e.when).or_else(|| {
-            // Fallback: re-use the same 15 ms periodic tick as the primary CPU.
-            Some(self.driver.now() + Duration::from_millis(15))
-        });
-
-        self.driver.schedule_interrupt(next_deadline);
+        let irq_flags = ArchImpl::disable_interrupts();
+        {
+            let wake_q = WAKEUP_Q.get().lock_save_irq();
+            let next_deadline = wake_q.earliest_deadline().or_else(|| {
+                // Fallback: re-use the same 15 ms periodic tick as the primary CPU.
+                Some(self.driver.now() + Duration::from_millis(15))
+            });
+            self.driver.schedule_interrupt(next_deadline);
+        }
+        ArchImpl::restore_interrupt_state(irq_flags);
     }
 }
 
@@ -371,10 +434,8 @@ pub fn schedule_preempt(when: Instant) {
 
 pub static SYS_TIMER: OnceLock<Arc<SysTimer>> = OnceLock::new();
 
-per_cpu_private! {
-    static WAKEUP_Q: BinaryHeap<WakeupEvent> = BinaryHeap::new;
-}
+static NEXT_WAKE_ID: AtomicU64 = AtomicU64::new(1);
 
-per_cpu_private! {
-    static NEXT_WAKE_ID: u32 = u32::default;
+per_cpu_shared! {
+    static WAKEUP_Q: SpinLock<WakeupQueue> = || SpinLock::new(WakeupQueue::new());
 }

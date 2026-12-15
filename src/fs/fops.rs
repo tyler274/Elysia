@@ -161,4 +161,16 @@ pub trait FileOps: Send + Sync {
     fn as_inotify(&mut self) -> Option<&mut crate::process::inotify::Inotify> {
         None
     }
+
+    fn as_timerfd(&mut self) -> Option<&mut crate::clock::timerfd::TimerFd> {
+        None
+    }
+
+    fn as_memfd(&mut self) -> Option<&mut crate::fs::memfd::MemFd> {
+        None
+    }
+
+    fn as_pidfd(&mut self) -> Option<&mut crate::process::pidfd::PidFile> {
+        None
+    }
 }

@@ -81,6 +81,36 @@ pub trait SocketOps: Send + Sync {
         Err(KernelError::NotSupported)
     }
 
+    fn socket_domain(&self) -> i32 {
+        crate::net::AF_INET
+    }
+
+    fn socket_type(&self) -> i32 {
+        crate::net::SOCK_STREAM
+    }
+
+    fn is_listening(&self) -> bool {
+        false
+    }
+
+    fn passcred(&self) -> bool {
+        false
+    }
+
+    fn set_passcred(&mut self, _enabled: bool) {}
+
+    fn sndbuf(&self) -> usize {
+        212_992
+    }
+
+    fn set_sndbuf(&mut self, _size: usize) {}
+
+    fn rcvbuf(&self) -> usize {
+        212_992
+    }
+
+    fn set_rcvbuf(&mut self, _size: usize) {}
+
     fn as_file(self: Box<Self>) -> Box<dyn FileOps>;
 }
 

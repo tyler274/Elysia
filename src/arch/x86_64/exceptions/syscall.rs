@@ -22,11 +22,14 @@ use crate::{
             gdt::{KERNEL_CS, USER_CS, USER_DS},
         },
     },
-    clock::syscalls::{
-        gettime::sys_clock_gettime,
-        itimer::{sys_getitimer, sys_setitimer},
-        settime::sys_clock_settime,
-        timeofday::{sys_gettimeofday, sys_settimeofday},
+    clock::{
+        syscalls::{
+            gettime::sys_clock_gettime,
+            itimer::{sys_alarm, sys_getitimer, sys_setitimer},
+            settime::sys_clock_settime,
+            timeofday::{sys_gettimeofday, sys_settimeofday},
+        },
+        timerfd::{sys_timerfd_create, sys_timerfd_gettime, sys_timerfd_settime},
     },
     fs::{
         dir::sys_getdents64,
@@ -89,7 +92,8 @@ use crate::{
         recv::sys_recvfrom,
         send::sys_sendto,
         shutdown::sys_shutdown,
-        socket::sys_socket,
+        socket::{sys_socket, sys_socketpair},
+        sockopt::{sys_getsockopt, sys_setsockopt},
     },
     process::{
         caps::{sys_capget, sys_capset},
@@ -119,7 +123,7 @@ use crate::{
             rsrc_lim::sys_prlimit64,
             signal::{
                 SigId,
-                kill::{sys_kill, sys_tkill},
+                kill::{sys_kill, sys_tgkill, sys_tkill},
                 sigaction::sys_rt_sigaction,
                 sigaltstack::sys_sigaltstack,
                 signalfd::sys_signalfd4,
@@ -372,6 +376,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         33 => sys_dup2(&ctx, arg1.into(), arg2.into()),
         35 => sys_nanosleep(TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
         36 => sys_getitimer(&ctx, arg1 as _, TUA::from_value(arg2 as _)).await,
+        37 => sys_alarm(&ctx, arg1 as _).await,
         38 => {
             sys_setitimer(
                 &ctx,
@@ -431,6 +436,38 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         48 => sys_shutdown(&ctx, arg1.into(), arg2 as _).await,
         49 => sys_bind(&ctx, arg1.into(), UA::from_value(arg2 as _), arg3 as _).await,
         50 => sys_listen(&ctx, arg1.into(), arg2 as _).await,
+        53 => {
+            sys_socketpair(
+                &ctx,
+                arg1 as _,
+                arg2 as _,
+                arg3 as _,
+                UA::from_value(arg4 as _),
+            )
+            .await
+        }
+        54 => {
+            sys_setsockopt(
+                &ctx,
+                arg1.into(),
+                arg2 as _,
+                arg3 as _,
+                UA::from_value(arg4 as _),
+                arg5 as _,
+            )
+            .await
+        }
+        55 => {
+            sys_getsockopt(
+                &ctx,
+                arg1.into(),
+                arg2 as _,
+                arg3 as _,
+                UA::from_value(arg4 as _),
+                TUA::from_value(arg5 as _),
+            )
+            .await
+        }
         // --- Process lifecycle ---
         56 => {
             // Linux x86_64 clone(flags=rdi, newsp=rsi, ptid=rdx, ctid=r10, tls=r8).
@@ -832,6 +869,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        234 => sys_tgkill(&ctx, arg1 as _, arg2 as _, arg3.into()),
         247 => {
             sys_waitid(
                 &ctx,
@@ -979,6 +1017,18 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        283 => sys_timerfd_create(&ctx, arg1 as _, arg2 as _).await,
+        286 => {
+            sys_timerfd_settime(
+                &ctx,
+                arg1.into(),
+                arg2 as _,
+                TUA::from_value(arg3 as _),
+                TUA::from_value(arg4 as _),
+            )
+            .await
+        }
+        287 => sys_timerfd_gettime(&ctx, arg1.into(), TUA::from_value(arg2 as _)).await,
         288 => {
             sys_accept4(
                 &ctx,

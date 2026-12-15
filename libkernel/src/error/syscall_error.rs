@@ -49,6 +49,7 @@ pub const ELOOP: isize = -40;
 pub const EAFNOSUPPORT: isize = -97;
 pub const EOPNOTSUPP: isize = -95;
 pub const ETIMEDOUT: isize = -110;
+pub const ECANCELED: isize = -125;
 
 pub fn kern_err_to_syscall(err: KernelError) -> isize {
     match err {
@@ -82,6 +83,7 @@ pub fn kern_err_to_syscall(err: KernelError) -> isize {
         KernelError::Interrupted => EINTR,
         KernelError::NoProcess => ESRCH,
         KernelError::AddressFamilyNotSupported => EAFNOSUPPORT,
+        KernelError::Cancelled => ECANCELED,
         e => todo!("{e}"),
     }
 }

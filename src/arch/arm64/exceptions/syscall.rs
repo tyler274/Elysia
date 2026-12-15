@@ -1,10 +1,13 @@
 use crate::{
     arch::{Arch, ArchImpl},
-    clock::syscalls::{
-        gettime::sys_clock_gettime,
-        itimer::{sys_getitimer, sys_setitimer},
-        settime::sys_clock_settime,
-        timeofday::{sys_gettimeofday, sys_settimeofday},
+    clock::{
+        syscalls::{
+            gettime::sys_clock_gettime,
+            itimer::{sys_getitimer, sys_setitimer},
+            settime::sys_clock_settime,
+            timeofday::{sys_gettimeofday, sys_settimeofday},
+        },
+        timerfd::{sys_timerfd_create, sys_timerfd_gettime, sys_timerfd_settime},
     },
     fs::{
         dir::sys_getdents64,
@@ -66,7 +69,8 @@ use crate::{
         recv::sys_recvfrom,
         send::sys_sendto,
         shutdown::sys_shutdown,
-        socket::sys_socket,
+        socket::{sys_socket, sys_socketpair},
+        sockopt::{sys_getsockopt, sys_setsockopt},
     },
     process::{
         caps::{sys_capget, sys_capset},
@@ -94,7 +98,7 @@ use crate::{
             pid::{sys_getpgid, sys_getpid, sys_getppid, sys_setpgid},
             rsrc_lim::sys_prlimit64,
             signal::{
-                kill::{sys_kill, sys_tkill},
+                kill::{sys_kill, sys_tgkill, sys_tkill},
                 sigaction::sys_rt_sigaction,
                 sigaltstack::sys_sigaltstack,
                 signalfd::sys_signalfd4,
@@ -438,6 +442,18 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        0x55 => sys_timerfd_create(&ctx, arg1 as _, arg2 as _).await,
+        0x56 => {
+            sys_timerfd_settime(
+                &ctx,
+                arg1.into(),
+                arg2 as _,
+                TUA::from_value(arg3 as _),
+                TUA::from_value(arg4 as _),
+            )
+            .await
+        }
+        0x57 => sys_timerfd_gettime(&ctx, arg1.into(), TUA::from_value(arg2 as _)).await,
         0x4e => {
             sys_readlinkat(
                 &ctx,
@@ -562,6 +578,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         0x7c => sys_sched_yield(),
         0x81 => sys_kill(&ctx, arg1 as _, arg2.into()),
         0x82 => sys_tkill(&ctx, arg1 as _, arg2.into()),
+        0x83 => sys_tgkill(&ctx, arg1 as _, arg2 as _, arg3.into()),
         0x84 => sys_sigaltstack(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
         0x86 => {
             sys_rt_sigaction(
@@ -677,6 +694,38 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
                 arg4 as _,
                 UA::from_value(arg5 as _),
                 TUA::from_value(arg6 as _),
+            )
+            .await
+        }
+        0xc7 => {
+            sys_socketpair(
+                &ctx,
+                arg1 as _,
+                arg2 as _,
+                arg3 as _,
+                UA::from_value(arg4 as _),
+            )
+            .await
+        }
+        0xd0 => {
+            sys_setsockopt(
+                &ctx,
+                arg1.into(),
+                arg2 as _,
+                arg3 as _,
+                UA::from_value(arg4 as _),
+                arg5 as _,
+            )
+            .await
+        }
+        0xd1 => {
+            sys_getsockopt(
+                &ctx,
+                arg1.into(),
+                arg2 as _,
+                arg3 as _,
+                UA::from_value(arg4 as _),
+                TUA::from_value(arg5 as _),
             )
             .await
         }

@@ -1,6 +1,7 @@
 pub mod realtime;
 pub mod syscalls;
 pub mod timer;
+pub mod timerfd;
 pub mod timespec;
 
 use core::time::Duration;
