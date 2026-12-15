@@ -6,3 +6,4 @@ pub mod recv;
 pub mod send;
 pub mod shutdown;
 pub mod socket;
+pub mod sockopt;

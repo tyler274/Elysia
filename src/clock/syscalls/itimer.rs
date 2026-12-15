@@ -191,11 +191,65 @@ pub async fn sys_setitimer(
                         Box::new(itimer_irq_handler),
                         next,
                     );
+            } else {
+                timers.real = None;
             }
         }
         _ => unimplemented!(),
     }
     Ok(0)
+}
+
+/// <https://man7.org/linux/man-pages/man2/alarm.2.html>
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub async fn sys_alarm(ctx: &ProcessCtx, seconds: u32) -> libkernel::error::Result<usize> {
+    let current_task = ctx.shared();
+    let now_instant = now().unwrap();
+    let mut timers = current_task.i_timers.lock_save_irq();
+
+    let remaining_secs = timers
+        .real
+        .map(|t| {
+            let rem = t.next - now_instant;
+            let secs = rem.as_secs();
+            if rem.subsec_nanos() > 0 && secs == 0 {
+                1
+            } else {
+                secs
+            }
+        })
+        .unwrap_or(0);
+
+    if timers.real.is_some() {
+        crate::drivers::timer::SYS_TIMER
+            .get()
+            .unwrap()
+            .remove_scheduled_timer(
+                current_task.tid(),
+                make_timer_id(TimerNamespace::ITimer, ITimerType::Real as u32),
+            );
+    }
+
+    if seconds == 0 {
+        timers.real = None;
+    } else {
+        let next = now_instant + Duration::from_secs(seconds as u64);
+        timers.real = Some(ITimer {
+            interval: None,
+            next,
+        });
+        crate::drivers::timer::SYS_TIMER
+            .get()
+            .unwrap()
+            .schedule_timer(
+                current_task.tid(),
+                make_timer_id(TimerNamespace::ITimer, ITimerType::Real as u32),
+                Box::new(itimer_irq_handler),
+                next,
+            );
+    }
+
+    Ok(remaining_secs as usize)
 }
 
 /// Disarms all itimers for a task, used when exiting or execve

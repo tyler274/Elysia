@@ -13,7 +13,7 @@ const SYSNAME: &CStr = c"Moss";
 
 /// Systemd uses the release field to determine compatibility.
 /// It's also necessary for libc programs; otherwise they exit with an error Kernel too old.
-const RELEASE: &CStr = c"4.2.3";
+const RELEASE: &CStr = c"6.12.0";
 
 ///  POSIX specifies the order when using -a (equivalent to -snrvm):
 ///   1. sysname (-s) - OS name

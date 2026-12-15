@@ -108,6 +108,10 @@ pub struct UnixSocket {
     // Shutdown state
     rd_shutdown: SpinLock<bool>,
     wr_shutdown: SpinLock<bool>,
+    // Socket options
+    passcred: bool,
+    sndbuf: usize,
+    rcvbuf: usize,
 }
 
 impl UnixSocket {
@@ -122,6 +126,9 @@ impl UnixSocket {
             backlog: SpinLock::new(0),
             rd_shutdown: SpinLock::new(false),
             wr_shutdown: SpinLock::new(false),
+            passcred: false,
+            sndbuf: 212_992,
+            rcvbuf: 212_992,
         }
     }
 
@@ -133,6 +140,28 @@ impl UnixSocket {
     }
     pub fn new_seqpacket() -> Self {
         Self::new(SocketType::SeqPacket)
+    }
+
+    fn new_pair_with_type(socket_type: SocketType) -> (Self, Self) {
+        let a = Self::new(socket_type);
+        let b = Self::new(socket_type);
+        *a.peer_inbox.lock_save_irq() = Some(b.inbox.clone());
+        *b.peer_inbox.lock_save_irq() = Some(a.inbox.clone());
+        *a.connected.lock_save_irq() = true;
+        *b.connected.lock_save_irq() = true;
+        (a, b)
+    }
+
+    pub fn new_stream_pair() -> (Self, Self) {
+        Self::new_pair_with_type(SocketType::Stream)
+    }
+
+    pub fn new_datagram_pair() -> (Self, Self) {
+        Self::new_pair_with_type(SocketType::Datagram)
+    }
+
+    pub fn new_seqpacket_pair() -> (Self, Self) {
+        Self::new_pair_with_type(SocketType::SeqPacket)
     }
 
     fn path_bytes(saun: &crate::net::SockAddrUn) -> Option<Vec<u8>> {
@@ -402,6 +431,46 @@ impl SocketOps for UnixSocket {
             }
         }
         Ok(())
+    }
+
+    fn socket_domain(&self) -> i32 {
+        crate::net::AF_UNIX
+    }
+
+    fn socket_type(&self) -> i32 {
+        match self.socket_type {
+            SocketType::Stream => crate::net::SOCK_STREAM,
+            SocketType::Datagram => crate::net::SOCK_DGRAM,
+            SocketType::SeqPacket => crate::net::SOCK_SEQPACKET,
+        }
+    }
+
+    fn is_listening(&self) -> bool {
+        *self.listening.lock_save_irq()
+    }
+
+    fn passcred(&self) -> bool {
+        self.passcred
+    }
+
+    fn set_passcred(&mut self, enabled: bool) {
+        self.passcred = enabled;
+    }
+
+    fn sndbuf(&self) -> usize {
+        self.sndbuf
+    }
+
+    fn set_sndbuf(&mut self, size: usize) {
+        self.sndbuf = size;
+    }
+
+    fn rcvbuf(&self) -> usize {
+        self.rcvbuf
+    }
+
+    fn set_rcvbuf(&mut self, size: usize) {
+        self.rcvbuf = size;
     }
 
     fn as_file(self: Box<Self>) -> Box<dyn crate::fs::fops::FileOps> {

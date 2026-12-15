@@ -115,6 +115,9 @@ pub struct ThreadGroup {
     /// `true` while a parent is blocked in `CLONE_VFORK` waiting for this
     /// process to either `execve()` successfully or exit.
     pub vfork_blocked_parent: CondVar<bool>,
+    /// Set to `true` when the thread group exits; wakes `pidfd` `epoll`/`poll`
+    /// waiters.
+    pub exited: CondVar<bool>,
     pub utime: AtomicUsize,
     pub stime: AtomicUsize,
     pub last_account: AtomicUsize,

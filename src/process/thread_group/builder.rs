@@ -84,6 +84,7 @@ impl ThreadGroupBuilder {
             pending_signals: SpinLock::new(SigSet::empty()),
             child_notifiers: Notifiers::new(),
             vfork_blocked_parent: CondVar::new(false),
+            exited: CondVar::new(false),
             priority: SpinLock::new(self.pri.unwrap_or(0)),
             utime: AtomicUsize::new(0),
             stime: AtomicUsize::new(0),

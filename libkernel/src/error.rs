@@ -293,6 +293,10 @@ pub enum KernelError {
     #[error("Not a socket")]
     NotASocket,
 
+    /// Operation canceled (`ECANCELED`).
+    #[error("Operation canceled")]
+    Cancelled,
+
     /// Other error with a static description.
     #[error("{0}")]
     Other(&'static str),

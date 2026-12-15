@@ -1,5 +1,9 @@
 use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec::Vec};
-use core::{future::poll_fn, pin::pin, task::Poll};
+use core::{
+    future::{Future, poll_fn},
+    pin::{Pin, pin},
+    task::Poll,
+};
 use libkernel::{
     error::{FsError, KernelError, Result},
     fs::OpenFlags,
@@ -10,7 +14,11 @@ use crate::{
     drivers::timer::sleep,
     fs::{fops::FileOps, open_file::OpenFile},
     memory::uaccess::{UserCopyable, copy_from_user, copy_objs_to_user},
-    process::{fd_table::Fd, fd_table::select::PollFlags, thread_group::signal::SigSet},
+    process::{
+        fd_table::Fd,
+        fd_table::select::PollFlags,
+        thread_group::signal::{InterruptResult, Interruptable, SigSet},
+    },
     sched::syscall_ctx::ProcessCtx,
     sync::Mutex,
 };
@@ -90,16 +98,23 @@ impl FileOps for Epoll {
 }
 
 pub async fn sys_epoll_create1(ctx: &ProcessCtx, flags: u32) -> Result<usize> {
-    if flags & !0x80000 /* EPOLL_CLOEXEC */ != 0 {
+    const EPOLL_CLOEXEC: u32 = 0x80000;
+    if flags & !EPOLL_CLOEXEC != 0 {
         return Err(KernelError::InvalidValue);
     }
 
     let task = ctx.shared();
     let epoll = Box::new(Epoll::new());
     let file = Arc::new(OpenFile::new(epoll, OpenFlags::empty()));
-    let fd = task.fd_table.lock_save_irq().insert(file)?;
-
-    // We don't implement CLOEXEC yet, but returning success is enough.
+    let fd_flags = if flags & EPOLL_CLOEXEC != 0 {
+        crate::process::fd_table::FdFlags::CLOEXEC
+    } else {
+        crate::process::fd_table::FdFlags::empty()
+    };
+    let fd = task
+        .fd_table
+        .lock_save_irq()
+        .insert_with_flags(file, fd_flags)?;
 
     Ok(fd.as_raw() as usize)
 }
@@ -203,7 +218,7 @@ pub async fn sys_epoll_pwait(
     // we map over them and create polling futures.
 
     // TODO: Real implementation should perhaps be more efficient, but this works for now.
-    let mut fds_and_events = {
+    let fds_and_events = {
         let mut lock = epoll_file.lock().await;
         let ops = &mut lock.0;
         let epoll = ops.as_epoll().ok_or(KernelError::InvalidValue)?.get_epoll();
@@ -217,72 +232,72 @@ pub async fn sys_epoll_pwait(
         list
     };
 
-    loop {
-        // Evaluate all poll_futs for current events.
-        let mut ready_events: Vec<EpollEvent> = Vec::new();
-        let mut fds_to_poll = Vec::new();
+    // Construct and pin each watched file's readiness future *before* entering
+    // `poll_fn` so waker registrations (timerfd, signalfd, pidfd, pipes, etc.)
+    // stay alive across `Poll::Pending` suspensions instead of being dropped at
+    // the end of a single poll iteration.
+    type PollFut = Pin<Box<dyn Future<Output = Result<PollFlags>> + Send>>;
+    let mut poll_futs: Vec<(EpollEvent, PollFlags, Option<PollFut>)> =
+        Vec::with_capacity(fds_and_events.len());
+    for (_watch_fd, event, file, poll_flags) in fds_and_events {
+        let inner_fut = file.poll(poll_flags).await;
+        poll_futs.push((event, poll_flags, Some(Box::pin(inner_fut))));
+    }
 
-        for (watch_fd, event, file, poll_flags) in fds_and_events.iter_mut() {
-            fds_to_poll.push((*watch_fd, *event, file.clone(), *poll_flags));
-        }
-
-        // Wait a bit, or complete if timeout expires
-        let mut events_ready = false;
-        let yielded = poll_fn(|cx| {
-            let mut ready = false;
-            for (_watch_fd, event, file, poll_flags) in fds_to_poll.iter_mut() {
-                let poll_fut = file.poll(*poll_flags);
-                let mut pin_fut = core::pin::pin!(poll_fut);
-                // First poll: get the inner future
-                if let Poll::Ready(inner_fut) = pin_fut.as_mut().poll(cx) {
-                    let mut inner_pin = core::pin::pin!(inner_fut);
-                    // Second poll: actually poll the file readiness future with the context
-                    if let Poll::Ready(Ok(revents)) = inner_pin.as_mut().poll(cx)
-                        && (revents.intersects(*poll_flags) || !revents.is_empty())
-                    {
+    let mut ready_events: Vec<EpollEvent> = Vec::new();
+    let wait_res = poll_fn(|cx| {
+        for (event, poll_flags, fut_slot) in poll_futs.iter_mut() {
+            let Some(fut) = fut_slot.as_mut() else {
+                continue;
+            };
+            match fut.as_mut().poll(cx) {
+                Poll::Ready(Ok(revents)) => {
+                    *fut_slot = None;
+                    if revents.intersects(*poll_flags) || !revents.is_empty() {
                         let mut out_event = *event;
                         out_event.events = revents.bits() as u32;
                         ready_events.push(out_event);
-                        ready = true;
                         if ready_events.len() == maxevents as usize {
                             break;
                         }
                     }
                 }
+                Poll::Ready(Err(_)) => {
+                    *fut_slot = None;
+                }
+                Poll::Pending => {}
             }
-            if ready {
-                events_ready = true;
-                return Poll::Ready(true);
-            }
+        }
 
-            // TODO: handle timeouts better
-            if timeout == 0 {
-                return Poll::Ready(true);
-            }
+        if !ready_events.is_empty() {
+            return Poll::Ready(true);
+        }
 
-            if let Some(ref mut t) = timeout_fut
-                && t.as_mut().poll(cx).is_ready()
-            {
-                return Poll::Ready(true);
-            }
+        if timeout == 0 {
+            return Poll::Ready(false);
+        }
 
-            Poll::Pending
-        })
-        .await;
+        if let Some(ref mut t) = timeout_fut
+            && t.as_mut().poll(cx).is_ready()
+        {
+            return Poll::Ready(false);
+        }
 
-        if events_ready && !ready_events.is_empty() {
+        Poll::Pending
+    })
+    .interruptable()
+    .await;
+
+    if mask.is_some() {
+        task.sig_mask.store(old_sigmask);
+    }
+
+    match wait_res {
+        InterruptResult::Interrupted => Err(KernelError::Interrupted),
+        InterruptResult::Uninterrupted(true) => {
             copy_objs_to_user(&ready_events, events_ptr).await?;
-            if mask.is_some() {
-                task.sig_mask.store(old_sigmask);
-            }
-            return Ok(ready_events.len());
+            Ok(ready_events.len())
         }
-
-        if timeout == 0 || (timeout > 0 && yielded) {
-            if mask.is_some() {
-                task.sig_mask.store(old_sigmask);
-            }
-            return Ok(0);
-        }
+        InterruptResult::Uninterrupted(false) => Ok(0),
     }
 }

@@ -95,6 +95,11 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
         .child_notifiers
         .child_update(task.descriptor().tgid(), exit_code);
 
+    process.exited.update(|exited| {
+        *exited = true;
+        libkernel::sync::condvar::WakeupType::All
+    });
+
     parent.queue_signal(SigId::SIGCHLD);
 
     // 5. This thread is now finished.
