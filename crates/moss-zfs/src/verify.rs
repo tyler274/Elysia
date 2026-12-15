@@ -130,7 +130,6 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(18)]
     fn kani_xdr_nvlist_pair_framing_panic_free() {
         let buf: [u8; 24] = kani::any();
         let len: usize = kani::any();
@@ -138,6 +137,7 @@ mod kani_proofs {
         if let Ok(Some(hdr)) = parse_nvpair_header(&buf[..len]) {
             assert!(hdr.next_pos <= len);
             assert!(hdr.next_pos >= 20);
+            assert!(hdr.name_bytes.len() <= hdr.next_pos - 20);
         }
     }
 
