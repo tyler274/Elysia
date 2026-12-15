@@ -12,7 +12,11 @@
 //! - IRQ save/restore hooks wrap every allocator metadata spinlock via
 //!   `ArchImpl::disable_interrupts` / `ArchImpl::restore_interrupt_state`.
 
-use core::{ffi::c_void, ptr};
+use core::{
+    ffi::c_void,
+    fmt, ptr,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use elymalloc_core::{
     ElyMalloc,
@@ -40,6 +44,74 @@ const _: () = {
 /// Moss kernel global allocator powered by `ElyMalloc` (`MI_SECURE`).
 #[global_allocator]
 static K_HEAP: ElyMalloc = ElyMalloc;
+
+static VMM_ALLOC_CALLS: AtomicU64 = AtomicU64::new(0);
+static VMM_FREE_CALLS: AtomicU64 = AtomicU64::new(0);
+static VMM_PAGES_ALLOCATED: AtomicU64 = AtomicU64::new(0);
+static VMM_PAGES_FREED: AtomicU64 = AtomicU64::new(0);
+static VMM_OOM_COUNT: AtomicU64 = AtomicU64::new(0);
+static HEAP_CORRUPTION_EVENTS: AtomicU64 = AtomicU64::new(0);
+
+/// Panic-safe telemetry snapshot for `ElyMalloc` (`MI_SECURE`) and Moss's buddy allocator.
+#[derive(Clone, Copy, Debug)]
+pub struct HeapHealthSnapshot {
+    pub alloc_calls: u64,
+    pub free_calls: u64,
+    pub pages_allocated: u64,
+    pub pages_freed: u64,
+    pub live_pages: u64,
+    pub oom_count: u64,
+    pub corruption_events: u64,
+    pub buddy_total_pages: usize,
+    pub buddy_free_pages: usize,
+    pub mi_secure: bool,
+}
+
+/// Captures a lock-free telemetry snapshot of `ElyMalloc` VMM backing and buddy health.
+pub fn health_snapshot() -> HeapHealthSnapshot {
+    let pages_allocated = VMM_PAGES_ALLOCATED.load(Ordering::Relaxed);
+    let pages_freed = VMM_PAGES_FREED.load(Ordering::Relaxed);
+    let (buddy_total_pages, buddy_free_pages) = PAGE_ALLOC
+        .get()
+        .map_or((0, 0), |a| (a.total_pages(), a.free_pages()));
+
+    HeapHealthSnapshot {
+        alloc_calls: VMM_ALLOC_CALLS.load(Ordering::Relaxed),
+        free_calls: VMM_FREE_CALLS.load(Ordering::Relaxed),
+        pages_allocated,
+        pages_freed,
+        live_pages: pages_allocated.saturating_sub(pages_freed),
+        oom_count: VMM_OOM_COUNT.load(Ordering::Relaxed),
+        corruption_events: HEAP_CORRUPTION_EVENTS.load(Ordering::Relaxed),
+        buddy_total_pages,
+        buddy_free_pages,
+        mi_secure: true,
+    }
+}
+
+/// Formats a compact, zero-allocation heap health report suitable for panic dumps or `/proc/kdebug`.
+pub fn format_health_report(w: &mut impl fmt::Write) -> fmt::Result {
+    let s = health_snapshot();
+    writeln!(
+        w,
+        "elymalloc: mi_secure={} vmm_allocs={} vmm_frees={} live_pages={} (alloc={} free={}) oom={} corruptions={}",
+        s.mi_secure,
+        s.alloc_calls,
+        s.free_calls,
+        s.live_pages,
+        s.pages_allocated,
+        s.pages_freed,
+        s.oom_count,
+        s.corruption_events,
+    )?;
+    writeln!(
+        w,
+        "buddy: total_pages={} free_pages={} used_pages={}",
+        s.buddy_total_pages,
+        s.buddy_free_pages,
+        s.buddy_total_pages.saturating_sub(s.buddy_free_pages),
+    )
+}
 
 /// Zero-sized Moss VMM/PMM/SMP adapter for `elymalloc-core`'s kernel backend.
 struct MossKernelVmm;
@@ -76,9 +148,12 @@ unsafe impl KernelVmm for MossKernelVmm {
         }
 
         let Ok(allocation) = page_alloc.alloc_frames(order as u8) else {
+            VMM_OOM_COUNT.fetch_add(1, Ordering::Relaxed);
             return ptr::null_mut();
         };
         let region = allocation.leak();
+        VMM_ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+        VMM_PAGES_ALLOCATED.fetch_add((region.size() / PAGE_SIZE) as u64, Ordering::Relaxed);
         let va = region
             .start_address()
             .to_va::<PageOffsetTranslator>()
@@ -108,6 +183,8 @@ unsafe impl KernelVmm for MossKernelVmm {
         }
 
         let pa = PA::from_value(addr - ArchImpl::PAGE_OFFSET);
+        VMM_FREE_CALLS.fetch_add(1, Ordering::Relaxed);
+        VMM_PAGES_FREED.fetch_add(size.div_ceil(PAGE_SIZE) as u64, Ordering::Relaxed);
         // SAFETY: `ptr` originated from `MossKernelVmm::alloc_pages` via `PageAllocation::leak()`.
         // `FrameAllocatorInner::free_frames` reads the original buddy order from `AllocatedHead`.
         unsafe {
@@ -173,12 +250,19 @@ unsafe fn per_cpu_tls_set(key: usize, val: *mut c_void) {
 /// canary, encoded free-list, or double-free violation.
 fn heap_corruption_abort() -> ! {
     ArchImpl::disable_interrupts();
+    HEAP_CORRUPTION_EVENTS.fetch_add(1, Ordering::Relaxed);
     #[cfg(target_arch = "x86_64")]
     {
         crate::arch::x86_64::serial::emergency_write_fmt(format_args!(
-            "FATAL: ElyMalloc memory corruption detected on CPU {}\nCURIE_FC_EXIT=1\n",
+            "FATAL: ElyMalloc memory corruption detected on CPU {}\n",
             ArchImpl::id(),
         ));
+        crate::arch::x86_64::debug::dump_backtrace(
+            crate::arch::x86_64::debug::current_rbp(),
+            crate::arch::x86_64::debug::current_rip(),
+        );
+        crate::arch::x86_64::debug::dump_heap_health_emergency();
+        crate::arch::x86_64::serial::emergency_write_fmt(format_args!("CURIE_FC_EXIT=1\n"));
     }
     ArchImpl::power_off()
 }

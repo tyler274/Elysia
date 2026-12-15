@@ -1,7 +1,7 @@
 //! x86_64 page table entry (PTE) descriptor types and traits.
 
 use paste::paste;
-use tock_registers::interfaces::{ReadWriteable, Readable};
+use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::{register_bitfields, registers::InMemoryRegister};
 
 use crate::memory::address::{PA, TPA, VA};
@@ -14,14 +14,25 @@ use super::pg_tables::{PDPTable, PDTable, PTable};
 // bits [51:12]
 const ADDR_MASK: u64 = 0xFFFFFFFFFF000;
 
+/// Recommended `IA32_PAT` MSR (`0x277`) encoding placing Write-Combining (`WC = 0x01`)
+/// at PAT index 4 (`PAT=1, PCD=0, PWT=0`) while preserving power-on defaults at indices 0..3:
+/// - index 0 (`PAT=0, PCD=0, PWT=0`): `WB` (`0x06`)
+/// - index 1 (`PAT=0, PCD=0, PWT=1`): `WT` (`0x04`)
+/// - index 2 (`PAT=0, PCD=1, PWT=0`): `UC-` (`0x07`)
+/// - index 3 (`PAT=0, PCD=1, PWT=1`): `UC` (`0x00`)
+/// - index 4 (`PAT=1, PCD=0, PWT=0`): `WC` (`0x01`, for PCIe / GPU BAR1 framebuffers)
+pub const IA32_PAT_DEFAULT_WITH_WC: u64 = 0x0007_0401_0007_0406;
+
 /// The memory type attribute applied to a page table mapping.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryType {
-    /// Uncacheable memory.
+    /// Uncacheable memory (`PAT=0, PCD=1, PWT=0`, PAT index 2 `UC-` / MMIO BAR0).
     UC,
-    /// Write through (cached) memory,
+    /// Write-Combining memory (`PAT=1, PCD=0, PWT=0`, PAT index 4 `WC` / GPU BAR1).
+    WC,
+    /// Write-through (cached) memory (`PAT=0, PCD=0, PWT=1`, PAT index 1 `WT`).
     WT,
-    /// Write back (cached) memory.
+    /// Write-back (cached) memory (`PAT=0, PCD=0, PWT=0`, PAT index 0 `WB`).
     WB,
 }
 
@@ -170,6 +181,21 @@ macro_rules! impl_pa_mapper {
                         (self.0 & ADDR_MASK) as usize & !((1usize << Self::MAP_SHIFT) - 1)
                     )
                 }
+
+                /// Decodes the [`MemoryType`] (`WB`, `WT`, `UC`, or `WC`) from
+                /// `PAT`, `PCD`, and `PWT` bits on this leaf descriptor.
+                pub fn memory_type(self) -> MemoryType {
+                    let pat_bit = if Self::MAP_SHIFT == 12 { 7 } else { 12 };
+                    let pat = (self.0 & (1u64 << pat_bit)) != 0;
+                    let pcd = (self.0 & (1u64 << 4)) != 0;
+                    let pwt = (self.0 & (1u64 << 3)) != 0;
+                    match (pat, pcd, pwt) {
+                        (true, false, false) => MemoryType::WC,
+                        (_, true, _) => MemoryType::UC,
+                        (false, false, true) => MemoryType::WT,
+                        _ => MemoryType::WB,
+                    }
+                }
             }
 
             impl PaMapper for $name {
@@ -216,9 +242,14 @@ macro_rules! impl_pa_mapper {
 
                     use [<$name Fields>]::BlockPageFields;
 
+                    let pat_bit = if Self::MAP_SHIFT == 12 { 7 } else { 12 };
                     match memory_type {
                         MemoryType::UC => {
-                            reg.modify(BlockPageFields::PCD::NotCacheable);
+                            reg.modify(BlockPageFields::PCD::NotCacheable + BlockPageFields::PWT::WriteBack);
+                        }
+                        MemoryType::WC => {
+                            reg.modify(BlockPageFields::PCD::IsCacheable + BlockPageFields::PWT::WriteBack);
+                            reg.set(reg.get() | (1u64 << pat_bit));
                         }
                         MemoryType::WT => {
                             reg.modify(BlockPageFields::PCD::IsCacheable + BlockPageFields::PWT::WriteThrough);
@@ -663,5 +694,76 @@ mod tests {
         );
         assert!(!restored.permissions().is_cow());
         assert!(restored.permissions().is_write());
+    }
+
+    #[test]
+    fn test_pat_wc_and_uc_encoding_and_split_roundtrip() {
+        let pa_1g = PA::from_value(1 << 30);
+        let pa_2m = PA::from_value(1 << 21);
+        let pa_4k = PA::from_value(PAGE_SIZE);
+
+        for mt in [
+            MemoryType::WB,
+            MemoryType::WT,
+            MemoryType::UC,
+            MemoryType::WC,
+        ] {
+            let pte = PTE::new_map_pa(pa_4k, mt, PtePermissions::rw(false));
+            assert_eq!(pte.memory_type(), mt);
+            assert_eq!(pte.mapped_address(), Some(pa_4k));
+            assert_eq!((pte.as_raw() & (1 << 7)) != 0, mt == MemoryType::WC);
+
+            let pde = PDE::new_map_pa(pa_2m, mt, PtePermissions::rw(false));
+            assert_eq!(pde.memory_type(), mt);
+            assert_eq!((pde.as_raw() & (1 << 12)) != 0, mt == MemoryType::WC);
+
+            let pdpe = PDPE::new_map_pa(pa_1g, mt, PtePermissions::rw(false));
+            assert_eq!(pdpe.memory_type(), mt);
+            let split_pte = PTE::new_mapping(pa_4k, pdpe.mapping_attributes().unwrap());
+            assert_eq!(split_pte.memory_type(), mt);
+        }
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+    use crate::memory::PAGE_SHIFT;
+
+    #[kani::proof]
+    fn kani_pte_cow_and_pat_roundtrip() {
+        let pfn: u64 = kani::any();
+        kani::assume(pfn < (1u64 << 36));
+        let pa = PA::from_value((pfn as usize) << PAGE_SHIFT);
+
+        let write: bool = kani::any();
+        let execute: bool = kani::any();
+        let user: bool = kani::any();
+        let cow: bool = kani::any();
+        kani::assume(!(write && cow));
+
+        let mt_idx: u8 = kani::any();
+        kani::assume(mt_idx < 4);
+        let mt = match mt_idx {
+            0 => MemoryType::WB,
+            1 => MemoryType::WT,
+            2 => MemoryType::UC,
+            _ => MemoryType::WC,
+        };
+
+        let perms = PtePermissions::from_raw_bits(true, write, execute, user, cow);
+        let pte = PTE::new_map_pa(pa, mt, perms);
+        assert_eq!(pte.mapped_address(), Some(pa));
+        assert_eq!(pte.permissions(), perms);
+        assert_eq!(pte.memory_type(), mt);
+
+        if write {
+            let cow_pte = pte.set_permissions(perms.into_cow());
+            assert!(cow_pte.permissions().is_cow());
+            assert!(!cow_pte.permissions().is_write());
+            let back = cow_pte.set_permissions(cow_pte.permissions().from_cow());
+            assert_eq!(back.permissions(), perms);
+            assert_eq!(back.memory_type(), mt);
+        }
     }
 }

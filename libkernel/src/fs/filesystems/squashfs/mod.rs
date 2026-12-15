@@ -148,7 +148,11 @@ fn parse_superblock(buf: &[u8; SUPERBLOCK_SIZE]) -> Result<Superblock> {
         return Err(KernelError::NotSupported);
     }
 
-    if block_size == 0 || !block_size.is_power_of_two() || (1u32 << block_log) != block_size {
+    if block_size == 0
+        || !block_size.is_power_of_two()
+        || block_log >= 32
+        || (1u32 << block_log) != block_size
+    {
         return Err(FsError::InvalidFs.into());
     }
 
@@ -1133,5 +1137,69 @@ mod tests {
         let link = root.lookup("link").await.expect("lookup link");
         let target = link.readlink().await.expect("readlink");
         assert_eq!(target.as_str(), "hello.txt");
+    }
+
+    /// Host twin of `kani_squashfs_superblock_parse_panic_free`: exercises
+    /// malformed magic, out-of-range `block_log >= 32`, non-power-of-two
+    /// `block_size`, and mismatched versions without panicking.
+    #[test]
+    fn squashfs_malformed_superblocks_rejected_without_panic() {
+        let mut buf = [0u8; SUPERBLOCK_SIZE];
+        assert!(parse_superblock(&buf).is_err());
+
+        buf[0..4].copy_from_slice(&SQUASHFS_MAGIC.to_le_bytes());
+        buf[0x1C..0x1E].copy_from_slice(&4u16.to_le_bytes());
+        buf[0x1E..0x20].copy_from_slice(&0u16.to_le_bytes());
+        // block_log = 32 would shift-overflow if unguarded!
+        buf[0x0C..0x10].copy_from_slice(&4096u32.to_le_bytes());
+        buf[0x16..0x18].copy_from_slice(&32u16.to_le_bytes());
+        assert!(parse_superblock(&buf).is_err());
+
+        // block_log = 65535
+        buf[0x16..0x18].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert!(parse_superblock(&buf).is_err());
+
+        // Non-power-of-two block_size
+        buf[0x0C..0x10].copy_from_slice(&6000u32.to_le_bytes());
+        buf[0x16..0x18].copy_from_slice(&12u16.to_le_bytes());
+        assert!(parse_superblock(&buf).is_err());
+
+        // Wrong version 3.0
+        buf[0x0C..0x10].copy_from_slice(&4096u32.to_le_bytes());
+        buf[0x1C..0x1E].copy_from_slice(&3u16.to_le_bytes());
+        assert!(parse_superblock(&buf).is_err());
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_squashfs_superblock_parse_panic_free() {
+        let buf: [u8; SUPERBLOCK_SIZE] = kani::any();
+        if let Ok(sb) = parse_superblock(&buf) {
+            assert!(sb.block_size > 0);
+            assert!(sb.block_size.is_power_of_two());
+            let block_log = u16::from_le_bytes([buf[0x16], buf[0x17]]);
+            assert!(block_log < 32);
+            assert_eq!(1u32 << block_log, sb.block_size);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_squashfs_block_index_arithmetic_no_overflow() {
+        let block_log: u32 = kani::any();
+        kani::assume((12..=20).contains(&block_log));
+        let bs = 1u64 << block_log;
+        let file_size: u64 = kani::any();
+        kani::assume(file_size <= (1u64 << 40));
+        let has_frag: bool = kani::any();
+        // Exact power-of-two shift equivalents avoid a 64x64 symbolic divider in CBMC.
+        let floor_blocks = file_size >> block_log;
+        let ceil_blocks = (file_size + (bs - 1)) >> block_log;
+        let num_blocks = if has_frag { floor_blocks } else { ceil_blocks };
+        assert!(num_blocks <= floor_blocks + 1);
+        assert!((num_blocks << block_log) >= (file_size & !(bs - 1)));
     }
 }

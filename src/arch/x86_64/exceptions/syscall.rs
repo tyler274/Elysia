@@ -1168,6 +1168,20 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         Err(e) => kern_err_to_syscall(e),
     };
 
+    if crate::arch::x86_64::debug::trace_syscalls_enabled() {
+        log::info!(
+            "[trace-syscalls] pid={} tid={} cpu={} nr={} (0x{:x}, 0x{:x}, 0x{:x}) -> {}",
+            ctx.task().process.tgid.value(),
+            ctx.task().tid.value(),
+            <crate::arch::x86_64::X86_64 as libkernel::CpuOps>::id(),
+            nr,
+            arg1,
+            arg2,
+            arg3,
+            ret_val,
+        );
+    }
+
     ctx.task_mut().ctx.user_mut().rax = ret_val.cast_unsigned() as u64;
     ptrace_stop(&ctx, TracePoint::SyscallExit).await;
     ctx.task_mut().update_accounting(None);

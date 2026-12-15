@@ -19,6 +19,7 @@ use crate::{
 use super::{
     X86_64, apic,
     cpu_ops::{self, RFLAGS_TF},
+    debug,
     gdt::{USER_CS, USER_DS},
     memory::{
         fault::{handle_user_page_fault, try_handle_kernel_uaccess_pf},
@@ -416,9 +417,11 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
         };
         let mut user_state = frame.to_user_state(cpu_ops::read_fs_base());
         let mut ctx = unsafe { ProcessCtx::from_current() };
-        if ctx.task().process.tgid.is_init() {
+        if ctx.task().process.tgid.is_init() || debug::debug_faults_enabled() {
             log::warn!(
-                "Ring-3 trap on PID 1: {} (vec={}, err=0x{:x}) at RIP=0x{:x}, RSP=0x{:x}, CR2=0x{:x} -> {:?}",
+                "Ring-3 trap on pid={} tid={}: {} (vec={}, err=0x{:x}) at RIP=0x{:x}, RSP=0x{:x}, CR2=0x{:x} -> {:?}",
+                ctx.task().process.tgid.value(),
+                ctx.task().tid.value(),
                 exception_name(frame.vector),
                 frame.vector,
                 frame.error_code,
@@ -485,6 +488,9 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
             serial::emergency_write_fmt(format_args!("  [rsp+0x{:02x}] = 0x{:016x}\n", i * 8, val));
         }
     }
+
+    debug::dump_backtrace(frame.rbp, frame.rip);
+    debug::dump_heap_health_emergency();
 
     serial::emergency_write_fmt(format_args!("CURIE_FC_EXIT=1\n"));
     X86_64::power_off();

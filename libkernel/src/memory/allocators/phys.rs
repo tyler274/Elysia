@@ -1122,4 +1122,51 @@ pub mod tests {
         assert_eq!(fixture.free_pages(), initial_free);
         assert!(matches!(fixture.frame_state(pfn), FrameState::Free { .. }));
     }
+
+    /// Host twin of `kani_buddy_pfn_split_coalesce_invariants`.
+    #[test]
+    fn buddy_pfn_split_coalesce_invariants() {
+        for order in 0..=MAX_ORDER {
+            let block_pages = 1usize << order;
+            let parent_pages = 1usize << (order + 1);
+            for block_idx in 0..32usize {
+                let pfn = PageFrame::from_pfn(block_idx * block_pages);
+                let buddy = pfn.buddy(order);
+                assert_ne!(pfn, buddy);
+                assert_eq!(buddy.buddy(order), pfn);
+                let merged = min(pfn, buddy);
+                assert_eq!(merged.value() % parent_pages, 0);
+                assert_eq!(
+                    pfn.value().abs_diff(buddy.value()),
+                    block_pages,
+                    "buddies must be adjacent at order {order}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_buddy_pfn_split_coalesce_invariants() {
+        let order: usize = kani::any();
+        kani::assume(order <= MAX_ORDER);
+
+        let block_idx: usize = kani::any();
+        kani::assume(block_idx < (1usize << 20));
+
+        let block_pages = 1usize << order;
+        let parent_pages = 1usize << (order + 1);
+        let pfn = PageFrame::from_pfn(block_idx << order);
+        let buddy = pfn.buddy(order);
+
+        assert_ne!(pfn, buddy);
+        assert_eq!(buddy.buddy(order), pfn);
+        let merged = min(pfn, buddy);
+        assert_eq!(merged.value() & (parent_pages - 1), 0);
+        assert_eq!(pfn.value().abs_diff(buddy.value()), block_pages);
+    }
 }

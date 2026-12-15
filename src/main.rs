@@ -82,6 +82,7 @@ fn on_panic(info: &PanicInfo) -> ! {
                 "Kernel panicked at unknown location: {panic_msg}\n"
             ));
         }
+        arch::x86_64::debug::dump_panic_diagnostics();
         arch::x86_64::serial::emergency_write_fmt(format_args!("CURIE_FC_EXIT=1\n"));
     }
 
@@ -333,6 +334,10 @@ struct KOptions {
     root_fs: Option<String>,
     automounts: Vec<(PathBuf, String)>,
     init_args: Vec<String>,
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    trace_syscalls: bool,
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    debug_faults: bool,
 }
 
 fn normalize_rootfs_name(name: &str) -> String {
@@ -356,6 +361,8 @@ fn parse_args(args: &str) -> KOptions {
         root_fs: None,
         automounts: Vec::new(),
         init_args: Vec::new(),
+        trace_syscalls: false,
+        debug_faults: false,
     };
 
     // Separate Moss `--option` arguments from standard Linux/Firecracker
@@ -395,6 +402,8 @@ fn parse_args(args: &str) -> KOptions {
                 Opt::Long("automount") => {
                     push_automount(&mut kopts.automounts, opts.value().unwrap());
                 }
+                Opt::Long("trace-syscalls") => kopts.trace_syscalls = true,
+                Opt::Long("debug-faults") => kopts.debug_faults = true,
                 Opt::Long(x) => warn!("Unknown option {x}"),
                 Opt::Short(x) => warn!("Unknown option {x}"),
             },
@@ -409,6 +418,8 @@ pub fn kmain(args: String, ctx_frame: *mut UserCtx) {
     {
         register_fs_drivers();
         let kopts = parse_args(&args);
+        arch::x86_64::debug::set_trace_syscalls(kopts.trace_syscalls);
+        arch::x86_64::debug::set_debug_faults(kopts.debug_faults);
         log::info!(
             "Moss kmain online on {} ({}), cmdline=\"{}\", init={:?}, rootfs={:?}",
             ArchImpl::name(),
