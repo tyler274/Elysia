@@ -91,7 +91,6 @@ SECTIONS
     .rodata : AT(ADDR(.rodata) - KERNEL_VMA_OFFSET) ALIGN(4K) {
         __rodata_start = .;
         *(.rodata .rodata.*)
-        *(.got .got.*)
         . = ALIGN(8);
         __driver_inits_start = .;
         KEEP(*(.driver_inits*))
@@ -104,8 +103,18 @@ SECTIONS
         __rodata_end = .;
     } :rodata
 
-    .data : AT(ADDR(.data) - KERNEL_VMA_OFFSET) ALIGN(4K) {
-        __data_start = .;
+    . = ALIGN(4K);
+    __data_start = .;
+
+    .got : AT(ADDR(.got) - KERNEL_VMA_OFFSET) ALIGN(4K) {
+        *(.got .got.*)
+    } :data
+
+    .got.plt : AT(ADDR(.got.plt) - KERNEL_VMA_OFFSET) ALIGN(8) {
+        *(.got.plt)
+    } :data
+
+    .data : AT(ADDR(.data) - KERNEL_VMA_OFFSET) ALIGN(16) {
         *(.data .data.*)
         . = ALIGN(8);
         __percpu_start = .;

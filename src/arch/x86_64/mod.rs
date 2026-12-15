@@ -30,8 +30,11 @@ use super::Arch;
 mod boot;
 mod cpu_ops;
 mod exceptions;
+mod gdt;
+mod idt;
 mod memory;
 pub mod ptrace;
+pub mod serial;
 
 use exceptions::X86_64ExceptionState;
 use memory::{
@@ -126,8 +129,43 @@ impl Arch for X86_64 {
     }
 
     fn create_idle_task() -> OwnedTask {
-        // Implemented in TYL-158.
-        todo!("x86_64 create_idle_task (TYL-158)")
+        use crate::memory::{PageOffsetTranslator, page::ClaimedPage};
+        use libkernel::memory::{
+            address_space::UserAddressSpace,
+            paging::permissions::PtePermissions,
+            proc_vm::vmarea::{VMAPermissions, VMArea, VMAreaKind},
+            region::VirtMemoryRegion,
+        };
+
+        // Minimal x86_64 idle loop: `pause; jmp .-2` (F3 90 EB FC) so userspace
+        // CPL=3 never executes privileged `hlt`.
+        const IDLE_CODE: [u8; 4] = [0xF3, 0x90, 0xEB, 0xFC];
+
+        let code_page = ClaimedPage::alloc_zeroed().unwrap().leak();
+        let code_addr = VA::from_value(0xd00d_0000);
+
+        unsafe {
+            let dst = code_page
+                .pa()
+                .to_va::<PageOffsetTranslator>()
+                .cast::<u8>()
+                .as_ptr_mut();
+            core::ptr::copy_nonoverlapping(IDLE_CODE.as_ptr(), dst, IDLE_CODE.len());
+        }
+
+        let mut addr_space = <Self as VirtualMemory>::ProcessAddressSpace::new().unwrap();
+        addr_space
+            .map_page(code_page, code_addr, PtePermissions::rx(true))
+            .unwrap();
+
+        let ctx = Self::new_user_context(code_addr, VA::null());
+        let code_map = VMArea::new(
+            VirtMemoryRegion::new(code_addr, IDLE_CODE.len()),
+            VMAreaKind::Anon,
+            VMAPermissions::rx(),
+        );
+
+        OwnedTask::create_idle_task(addr_space, ctx, code_map)
     }
 
     fn power_off() -> ! {
@@ -146,8 +184,7 @@ impl Arch for X86_64 {
     }
 
     fn get_cmdline() -> Option<String> {
-        // Wired to PVH `hvm_start_info.cmdline_paddr` in TYL-157.
-        None
+        boot::pvh::get_cmdline().map(String::from)
     }
 
     fn do_signal(
