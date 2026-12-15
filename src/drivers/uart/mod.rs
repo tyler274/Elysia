@@ -254,6 +254,19 @@ pub fn uart_init(_bus: &mut PlatformBus, dm: &mut DriverManager) -> Result<()> {
     dm.register_char_driver(ReservedMajors::Uart as _, cdev)
 }
 
+/// Registers a console-backed UART instance as `/dev/ttyS<minor>` and, when
+/// `active_console` is true, attaches it as `/dev/console`.
+#[cfg(target_arch = "x86_64")]
+pub fn register_uart_console(
+    driver: Arc<dyn Console>,
+    active_console: bool,
+) -> Result<CharDevDescriptor> {
+    UART_CHAR_DEV
+        .get()
+        .ok_or(KernelError::Other("UART char driver not initialized"))?
+        .register_console(driver, active_console)
+}
+
 static UART_CHAR_DEV: OnceLock<Arc<UartCharDev>> = OnceLock::new();
 
 kernel_driver!(uart_init);

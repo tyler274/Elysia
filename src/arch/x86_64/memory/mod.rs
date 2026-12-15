@@ -6,8 +6,10 @@ use libkernel::{
 };
 
 pub mod address_space;
+pub mod fault;
 pub mod mmu;
 pub mod tlb;
+pub mod uaccess;
 
 /// Direct physical memory map (linear map) base in the canonical higher half.
 /// Mirrors Linux's x86_64 `PAGE_OFFSET` (PML4 index 273).

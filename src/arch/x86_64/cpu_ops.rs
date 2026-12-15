@@ -2,15 +2,32 @@
 
 use core::arch::asm;
 
+/// RFLAGS bit 8: Trap Flag (TF).
+pub const RFLAGS_TF: u64 = 1 << 8;
 /// RFLAGS bit 9: Interrupt Flag (IF).
 pub const RFLAGS_IF: u64 = 1 << 9;
+/// RFLAGS bit 10: Direction Flag (DF).
+pub const RFLAGS_DF: u64 = 1 << 10;
 
 /// IA32_APIC_BASE MSR.
 pub const IA32_APIC_BASE: u32 = 0x0000_001B;
+/// IA32_EFER MSR (Extended Feature Enable Register).
+pub const IA32_EFER: u32 = 0xC000_0080;
+/// IA32_STAR MSR (SYSCALL/SYSRET segment selectors).
+pub const IA32_STAR: u32 = 0xC000_0081;
+/// IA32_LSTAR MSR (64-bit SYSCALL target RIP).
+pub const IA32_LSTAR: u32 = 0xC000_0082;
+/// IA32_FMASK MSR (SYSCALL RFLAGS mask).
+pub const IA32_FMASK: u32 = 0xC000_0084;
+/// IA32_FS_BASE MSR (user TLS FS base).
+pub const IA32_FS_BASE: u32 = 0xC000_0100;
 /// IA32_GS_BASE MSR (active kernel GS base).
 pub const IA32_GS_BASE: u32 = 0xC000_0101;
 /// IA32_KERNEL_GS_BASE MSR (swapped via `swapgs`).
 pub const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
+
+/// IA32_EFER bit 0: System Call Extensions (SCE).
+pub const EFER_SCE: u64 = 1 << 0;
 
 /// Reads the current `RFLAGS` register and disables maskable interrupts (`cli`).
 #[inline]
@@ -175,6 +192,18 @@ pub unsafe fn outb(port: u16, value: u8) {
             options(nomem, nostack, preserves_flags),
         );
     }
+}
+
+/// Reads the current `IA32_FS_BASE` MSR (user TLS pointer).
+#[inline]
+pub fn read_fs_base() -> u64 {
+    unsafe { rdmsr(IA32_FS_BASE) }
+}
+
+/// Writes `IA32_FS_BASE` MSR (user TLS pointer).
+#[inline]
+pub fn write_fs_base(val: u64) {
+    unsafe { wrmsr(IA32_FS_BASE, val) }
 }
 
 /// Writes a 16-bit word to an x86 I/O port (`out dx, ax`).

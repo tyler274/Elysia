@@ -98,6 +98,15 @@ async fn exec_elf(
         .map_err(|_| ExecError::InvalidElfFormat)?;
     let endian = elf.endian().unwrap();
 
+    #[cfg(target_arch = "x86_64")]
+    const EXPECTED_MACHINE: u16 = elf::EM_X86_64;
+    #[cfg(target_arch = "aarch64")]
+    const EXPECTED_MACHINE: u16 = elf::EM_AARCH64;
+
+    if elf.e_machine.get(endian) != EXPECTED_MACHINE {
+        return Err(ExecError::InvalidElfFormat.into());
+    }
+
     // Read full program header table
     let ph_table_size = elf.e_phnum.get(endian) as usize * elf.e_phentsize.get(endian) as usize
         + elf.e_phoff.get(endian) as usize;

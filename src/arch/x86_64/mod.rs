@@ -6,7 +6,7 @@ use core::arch::asm;
 use libkernel::{
     CpuOps,
     arch::x86_64::memory::pg_tables::PML4Table,
-    error::{KernelError, Result},
+    error::Result,
     memory::{
         address::{UA, VA},
         address_space::VirtualMemory,
@@ -31,11 +31,12 @@ pub mod acpi;
 pub mod apic;
 pub mod boot;
 pub mod cpu_ops;
-mod exceptions;
-mod gdt;
+pub mod exceptions;
+pub mod gdt;
 mod idt;
 pub mod memory;
 pub mod percpu;
+pub mod proc;
 pub mod ptrace;
 pub mod serial;
 
@@ -121,13 +122,14 @@ impl Arch for X86_64 {
             rip: entry_point.value() as u64,
             rsp: stack_top.value() as u64,
             rflags: cpu_ops::RFLAGS_IF | 0x2,
+            cs: gdt::USER_CS as u64,
+            ss: gdt::USER_DS as u64,
             ..Default::default()
         }
     }
 
-    fn context_switch(_new: Arc<Task>) {
-        // Implemented in TYL-158 (x86_64 syscall, task switching, and signal delivery).
-        todo!("x86_64 context_switch (TYL-158)")
+    fn context_switch(new: Arc<Task>) {
+        proc::context_switch(new);
     }
 
     fn create_idle_task() -> OwnedTask {
@@ -219,47 +221,44 @@ impl Arch for X86_64 {
     }
 
     fn do_signal(
-        _ctx: ProcessCtx,
-        _sig: SigId,
-        _action: UserspaceSigAction,
+        ctx: ProcessCtx,
+        sig: SigId,
+        action: UserspaceSigAction,
     ) -> impl Future<Output = Result<<Self as Arch>::UserContext>> {
-        // Implemented in TYL-158.
-        core::future::ready(Err(KernelError::NotSupported))
+        proc::signal::do_signal(ctx, sig, action)
     }
 
     fn do_signal_return(
-        _ctx: ProcessCtx,
+        ctx: ProcessCtx,
     ) -> impl Future<Output = Result<<Self as Arch>::UserContext>> {
-        // Implemented in TYL-158.
-        core::future::ready(Err(KernelError::NotSupported))
+        proc::signal::do_signal_return(ctx)
     }
 
     unsafe fn copy_from_user(
-        _src: UA,
-        _dst: *mut (),
-        _len: usize,
+        src: UA,
+        dst: *mut (),
+        len: usize,
     ) -> impl Future<Output = Result<()>> {
-        // Implemented in TYL-158 (exception-table uaccess with SMAP/STAC/CLAC).
-        core::future::ready(Err(KernelError::NotSupported))
+        memory::uaccess::X86_64CopyFromUser::new(src, dst, len)
     }
 
-    unsafe fn try_copy_from_user(_src: UA, _dst: *mut (), _len: usize) -> Result<()> {
-        Err(KernelError::NotSupported)
+    unsafe fn try_copy_from_user(src: UA, dst: *mut (), len: usize) -> Result<()> {
+        memory::uaccess::try_copy_from_user(src, dst, len)
     }
 
     unsafe fn copy_to_user(
-        _src: *const (),
-        _dst: UA,
-        _len: usize,
+        src: *const (),
+        dst: UA,
+        len: usize,
     ) -> impl Future<Output = Result<()>> {
-        core::future::ready(Err(KernelError::NotSupported))
+        memory::uaccess::X86_64CopyToUser::new(src, dst, len)
     }
 
     unsafe fn copy_strn_from_user(
-        _src: UA,
-        _dst: *mut u8,
-        _len: usize,
+        src: UA,
+        dst: *mut u8,
+        len: usize,
     ) -> impl Future<Output = Result<usize>> {
-        core::future::ready(Err(KernelError::NotSupported))
+        memory::uaccess::X86_64CopyStrnFromUser::new(src, dst, len)
     }
 }

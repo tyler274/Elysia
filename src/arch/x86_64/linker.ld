@@ -131,15 +131,15 @@ SECTIONS
         . = ALIGN(16);
         __bss_end = .;
 
+        . = ALIGN(16);
+        __boot_stack_bottom = .;
+        . += PAGE_SIZE * 128;
+        __boot_stack = .;
+
         . = ALIGN(4K);
         __init_pages_start = .;
         . += PAGE_SIZE * 64;
         __init_pages_end = .;
-
-        . = ALIGN(16);
-        __boot_stack_bottom = .;
-        . += PAGE_SIZE * 4;
-        __boot_stack = .;
     } :data
 
     . = ALIGN(4K);

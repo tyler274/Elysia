@@ -38,7 +38,6 @@ use libkernel::{
 use log::{error, warn};
 use process::ctx::UserCtx;
 use sched::syscall_ctx::ProcessCtx;
-#[cfg(not(target_arch = "x86_64"))]
 use sched::{sched_init, spawn_kernel_work, uspc_ret::dispatch_userspace_task};
 
 extern crate alloc;
@@ -256,7 +255,6 @@ fn parse_args(args: &str) -> KOptions {
 pub fn kmain(args: String, ctx_frame: *mut UserCtx) {
     #[cfg(target_arch = "x86_64")]
     {
-        let _ = ctx_frame;
         register_fs_drivers();
         let kopts = parse_args(&args);
         log::info!(
@@ -268,8 +266,22 @@ pub fn kmain(args: String, ctx_frame: *mut UserCtx) {
             kopts.root_fs.as_deref(),
         );
         arch::x86_64::boot::smp::run_elymalloc_smp_stress_test();
-        arch::x86_64::serial::write_fmt(format_args!("CURIE_FC_EXIT=0\n"));
-        ArchImpl::power_off();
+
+        // Transition all CPUs into Moss's EEVDF scheduler and launch Ring-3 ELF64 init smoke.
+        ArchImpl::disable_interrupts();
+        sched_init();
+        arch::x86_64::boot::smp::enter_scheduler_on_aps();
+
+        {
+            let mut ctx = unsafe { ProcessCtx::from_current() };
+            let ctx2 = unsafe { ctx.clone() };
+            spawn_kernel_work(
+                &mut ctx,
+                arch::x86_64::boot::ring3_smoke::launch_ring3_smoke_init(ctx2),
+            );
+        }
+
+        dispatch_userspace_task(ctx_frame);
     }
 
     #[cfg(not(target_arch = "x86_64"))]

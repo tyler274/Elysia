@@ -70,6 +70,8 @@ macro_rules! define_descriptor {
                         D OFFSET(6) NUMBITS(1) [ Dirty = 1, Clean = 0 ],
                         $($bit7)*,
                         G OFFSET(8) NUMBITS(1) [ IsGlobal = 1, Local = 0 ],
+                        // Bit 9 is OS-available (AVL) on x86_64; used to track Copy-on-Write.
+                        COW OFFSET(9) NUMBITS(1) [ IsCow = 1, NotCow = 0 ],
                         NX OFFSET(63) NUMBITS(1) [ NoExecution = 1, ExecutionAllowed = 0 ],
                     ]
                 ];
@@ -82,6 +84,7 @@ macro_rules! define_descriptor {
                     let write = reg.is_set([<$name Fields>]::BlockPageFields::RW);
                     let user = reg.is_set([<$name Fields>]::BlockPageFields::US);
                     let nx = reg.is_set([<$name Fields>]::BlockPageFields::NX);
+                    let cow = reg.is_set([<$name Fields>]::BlockPageFields::COW);
 
                     let execute = !nx;
 
@@ -90,7 +93,7 @@ macro_rules! define_descriptor {
                         write,
                         execute,
                         user,
-                        false,
+                        cow,
                     )
                 }
 
@@ -115,6 +118,12 @@ macro_rules! define_descriptor {
                         reg.modify(BlockPageFields::NX::ExecutionAllowed);
                     } else {
                         reg.modify(BlockPageFields::NX::NoExecution);
+                    }
+
+                    if perms.is_cow() {
+                        reg.modify(BlockPageFields::COW::IsCow);
+                    } else {
+                        reg.modify(BlockPageFields::COW::NotCow);
                     }
 
                     Self(reg.get())
@@ -631,5 +640,28 @@ mod tests {
             PtePermissions::rw(false),
         );
         assert_ne!(pde.as_raw() & (1 << 7), 0, "PS must be set on PDE block");
+    }
+
+    #[test]
+    fn test_pte_cow_bit_roundtrip() {
+        let pa = PA::from_value(PAGE_SIZE);
+        let rw = PtePermissions::rw(USER_PERMS);
+        let cow = rw.into_cow();
+        assert!(cow.is_cow());
+        assert!(!cow.is_write());
+
+        let pte = PTE::new_map_pa(pa, MemoryType::WB, cow);
+        assert_ne!(pte.as_raw() & (1 << 9), 0, "AVL CoW bit (9) must be set");
+        assert!(pte.permissions().is_cow());
+        assert!(!pte.permissions().is_write());
+
+        let restored = pte.set_permissions(pte.permissions().from_cow());
+        assert_eq!(
+            restored.as_raw() & (1 << 9),
+            0,
+            "AVL CoW bit (9) must clear"
+        );
+        assert!(!restored.permissions().is_cow());
+        assert!(restored.permissions().is_write());
     }
 }
