@@ -4,6 +4,7 @@ pub mod pg_descriptors;
 pub mod pg_tables;
 pub mod pg_tear_down;
 pub mod pg_walk;
+pub mod tlb_model;
 
 /// Number of significant virtual address bits in 4-level x86_64 paging (48-bit).
 pub const CANONICAL_VA_BITS: u32 = 48;
@@ -99,5 +100,28 @@ mod tests {
         assert!(is_canonical_va_range(0xFFFF_8000_0000_0000, 0x1000));
         assert!(is_canonical_va_range(0xFFFF_FFFF_FFFF_F000, 0x1000));
         assert!(!is_canonical_va_range(0xFFFF_FFFF_FFFF_F000, 0x2000));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_canonical_va_bounds_and_hole_rejection() {
+        let addr: usize = kani::any();
+        let canonical = canonicalize_va(addr);
+        assert!(is_canonical_va(canonical));
+        assert!(canonical <= LOWER_HALF_MAX || canonical >= UPPER_HALF_MIN);
+
+        let start: usize = kani::any();
+        let size: usize = kani::any();
+        if is_canonical_va_range(start, size) && size > 0 {
+            let end = start + (size - 1);
+            assert!(is_canonical_va(start));
+            assert!(is_canonical_va(end));
+            // Must stay strictly inside one canonical half (never cross the hole).
+            assert_eq!(start <= LOWER_HALF_MAX, end <= LOWER_HALF_MAX);
+        }
     }
 }

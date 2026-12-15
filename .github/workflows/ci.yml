@@ -116,3 +116,23 @@ jobs:
           fi
           ./scripts/run_firecracker_x86_64.sh --no-rootfs --timeout 15
           ./scripts/run_firecracker_x86_64.sh --timeout 45
+
+  tier2-kani-verification:
+    name: Tier 2 — Kani formal verification (libkernel invariants)
+    needs: tier0-lint-and-unit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Install Kani verifier
+        run: |
+          cargo install --locked kani-verifier
+          cargo kani setup
+
+      - name: Run libkernel Kani formal proofs
+        run: cargo kani --package libkernel --all-features

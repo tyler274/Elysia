@@ -88,7 +88,7 @@ impl Log for ConsoleLogger {
 
     fn log(&self, record: &log::Record) {
         let uptime = uptime();
-        let _ = write_fmt(format_args!(
+        let args = format_args!(
             "[{:5}.{:06}] {}: {}\r\n",
             uptime.as_secs(),
             uptime.subsec_micros(),
@@ -97,7 +97,9 @@ impl Log for ConsoleLogger {
                 .map(|x| x.strip_prefix("moss::").unwrap_or(x))
                 .unwrap_or(""),
             *record.args()
-        ));
+        );
+        crate::kernel::kmsg::write_fmt(args);
+        let _ = write_fmt(args);
     }
 
     fn flush(&self) {}

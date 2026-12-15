@@ -1,6 +1,8 @@
 #![allow(clippy::module_name_repetitions)]
 
 mod cmdline;
+mod kdebug;
+mod kmsg;
 mod meminfo;
 mod root;
 mod stat;

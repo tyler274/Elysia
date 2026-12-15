@@ -26,10 +26,22 @@ build-x86_64-release:
 
 # Link the x86_64 bare-metal kernel with ElyLD (override binary via ELYLD=/path/to/elyld)
 build-x86_64-elyld elyld="${ELYLD:-elyld}":
-    RUSTFLAGS='-C relocation-model=static -C code-model=kernel -C linker-flavor=ld -C linker={{elyld}} -C link-arg=-z -C link-arg=max-page-size=0x1000 --cfg chacha20_backend="soft"' cargo build --target x86_64-unknown-none
+    RUSTFLAGS='-Zunstable-options --jobs-frontend=8 -C relocation-model=static -C code-model=kernel -C force-frame-pointers=yes -C linker-flavor=ld -C linker={{elyld}} -C link-arg=-z -C link-arg=max-page-size=0x1000 --cfg chacha20_backend="soft"' cargo build --target x86_64-unknown-none
 
 build-x86_64-release-elyld elyld="${ELYLD:-elyld}":
-    RUSTFLAGS='-C relocation-model=static -C code-model=kernel -C linker-flavor=ld -C linker={{elyld}} -C link-arg=-z -C link-arg=max-page-size=0x1000 --cfg chacha20_backend="soft"' cargo build --release --target x86_64-unknown-none
+    RUSTFLAGS='-Zunstable-options --jobs-frontend=8 -C relocation-model=static -C code-model=kernel -C force-frame-pointers=yes -C linker-flavor=ld -C linker={{elyld}} -C link-arg=-z -C link-arg=max-page-size=0x1000 --cfg chacha20_backend="soft"' cargo build --release --target x86_64-unknown-none
+
+# Fast edit-check loop using nightly parallel frontend (`--jobs-frontend=8`)
+check-fast:
+    #!/usr/bin/env sh
+    set -eu
+    host_target="$(rustc --version --verbose | awk -F': ' '/^host:/ {print $2; exit}')"
+    RUSTFLAGS='-Zunstable-options --jobs-frontend=8' cargo check -p libkernel --all-features --target "$host_target"
+    cargo check --target x86_64-unknown-none
+
+# Run Tier 2 Kani formal verification proofs on libkernel
+verify-kani:
+    cargo kani --package libkernel --all-features
 
 # Run host unit tests for libkernel (includes both arm64 and x86_64 paging suites)
 test-unit:

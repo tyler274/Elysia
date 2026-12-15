@@ -1,0 +1,151 @@
+//! Panic-safe, lock-free-friendly kernel message ring buffer (`kmsg`).
+//!
+//! Captures kernel log lines into a fixed 64 KiB circular buffer exposed via
+//! `/proc/kmsg` and dumpable from panic / fatal-exception paths without heap
+//! allocation or blocking spinlocks.
+
+use alloc::vec::Vec;
+use core::{
+    cell::SyncUnsafeCell,
+    fmt::{self, Write},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+
+/// Capacity of the circular kernel log buffer in bytes (64 KiB, power of two).
+pub const KMSG_CAPACITY: usize = 64 * 1024;
+const KMSG_MASK: usize = KMSG_CAPACITY - 1;
+
+const _: () = {
+    assert!(KMSG_CAPACITY.is_power_of_two());
+};
+
+struct KmsgRing {
+    buf: SyncUnsafeCell<[u8; KMSG_CAPACITY]>,
+    /// Monotonic total bytes written (wraps mod `KMSG_CAPACITY` for indexing).
+    write_pos: AtomicUsize,
+    /// Total bytes dropped because a concurrent panic/IRQ failed to acquire `lock`.
+    dropped_bytes: AtomicUsize,
+    /// Lightweight trylock guarding writes so panic/NMI contexts never deadlock.
+    lock: AtomicBool,
+}
+
+// SAFETY: `buf` writes are serialized by `lock`; `write_pos` and `dropped_bytes`
+// are atomic and readers snapshot under `lock` (or lock-free during emergency dump).
+unsafe impl Sync for KmsgRing {}
+
+static KMSG: KmsgRing = KmsgRing {
+    buf: SyncUnsafeCell::new([0u8; KMSG_CAPACITY]),
+    write_pos: AtomicUsize::new(0),
+    dropped_bytes: AtomicUsize::new(0),
+    lock: AtomicBool::new(false),
+};
+
+struct TryGuard;
+
+impl TryGuard {
+    fn try_acquire_bounded() -> Option<Self> {
+        for _ in 0..64 {
+            if KMSG
+                .lock
+                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                return Some(Self);
+            }
+            core::hint::spin_loop();
+        }
+        None
+    }
+}
+
+impl Drop for TryGuard {
+    fn drop(&mut self) {
+        KMSG.lock.store(false, Ordering::Release);
+    }
+}
+
+/// Appends raw bytes to the kernel message ring buffer without ever blocking
+/// indefinitely (safe to call from IRQ, exception, and panic handlers).
+pub fn write_bytes(bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    let Some(_guard) = TryGuard::try_acquire_bounded() else {
+        KMSG.dropped_bytes.fetch_add(bytes.len(), Ordering::Relaxed);
+        return;
+    };
+
+    let mut pos = KMSG.write_pos.load(Ordering::Relaxed);
+    // SAFETY: Exclusive write access is guaranteed by `_guard`.
+    let ring = unsafe { &mut *KMSG.buf.get() };
+    for &b in bytes {
+        ring[pos & KMSG_MASK] = b;
+        pos = pos.wrapping_add(1);
+    }
+    KMSG.write_pos.store(pos, Ordering::Release);
+}
+
+struct KmsgWriter;
+
+impl Write for KmsgWriter {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        write_bytes(s.as_bytes());
+        Ok(())
+    }
+}
+
+/// Appends formatted output into the kernel message ring buffer.
+pub fn write_fmt(args: fmt::Arguments<'_>) {
+    let _ = KmsgWriter.write_fmt(args);
+}
+
+/// Returns `(total_written_bytes, buffered_bytes, dropped_bytes)` telemetry.
+pub fn stats() -> (usize, usize, usize) {
+    let written = KMSG.write_pos.load(Ordering::Acquire);
+    let buffered = written.min(KMSG_CAPACITY);
+    let dropped = KMSG.dropped_bytes.load(Ordering::Relaxed);
+    (written, buffered, dropped)
+}
+
+/// Copies the current ring contents in chronological order into a `Vec<u8>`
+/// for `/proc/kmsg` readers.
+pub fn snapshot() -> Vec<u8> {
+    let _guard = TryGuard::try_acquire_bounded();
+    let written = KMSG.write_pos.load(Ordering::Acquire);
+    let len = written.min(KMSG_CAPACITY);
+    let mut out = Vec::with_capacity(len);
+    if len == 0 {
+        return out;
+    }
+
+    // SAFETY: Bounded snapshot of static ring storage; `_guard` serializes
+    // against normal writers.
+    let ring = unsafe { &*KMSG.buf.get() };
+    let start = written.wrapping_sub(len) & KMSG_MASK;
+    let first = (KMSG_CAPACITY - start).min(len);
+    out.extend_from_slice(&ring[start..start + first]);
+    if first < len {
+        out.extend_from_slice(&ring[..len - first]);
+    }
+    out
+}
+
+/// Emergency zero-allocation tail dump (up to `max_bytes`) for panic/fault
+/// diagnostics. Never blocks on locks or allocates heap memory.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub fn dump_tail_emergency(max_bytes: usize, mut sink: impl FnMut(&[u8])) {
+    let written = KMSG.write_pos.load(Ordering::Acquire);
+    let len = written.min(KMSG_CAPACITY).min(max_bytes);
+    if len == 0 {
+        return;
+    }
+
+    // SAFETY: Read-only best-effort emergency dump of static ring memory.
+    let ring = unsafe { &*KMSG.buf.get() };
+    let start = written.wrapping_sub(len) & KMSG_MASK;
+    let first = (KMSG_CAPACITY - start).min(len);
+    sink(&ring[start..start + first]);
+    if first < len {
+        sink(&ring[..len - first]);
+    }
+}

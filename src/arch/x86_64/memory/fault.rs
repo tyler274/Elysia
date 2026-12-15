@@ -145,6 +145,19 @@ pub fn handle_user_page_fault(ctx: &mut ProcessCtx, fault_addr: VA, error_code: 
     match run_mem_fault_handler(ctx.shared().vm.shared_vm(), fault_addr, error_code) {
         Ok(FaultResolution::Resolved) => {}
         Ok(FaultResolution::Denied) => {
+            if crate::arch::x86_64::debug::debug_faults_enabled() {
+                let state = ctx.task().ctx.user();
+                log::warn!(
+                    "[debug-faults] #PF denied pid={} tid={} cpu={} va=0x{:x} err=0x{:x} rip=0x{:x} rsp=0x{:x}",
+                    ctx.task().process.tgid.value(),
+                    ctx.task().tid.value(),
+                    <crate::arch::x86_64::X86_64 as libkernel::CpuOps>::id(),
+                    fault_addr.value(),
+                    error_code,
+                    state.rip,
+                    state.rsp,
+                );
+            }
             ctx.task().process.deliver_signal(SigId::SIGSEGV);
         }
         Ok(FaultResolution::Deferred(fut)) => spawn_kernel_work(ctx, async {
@@ -152,7 +165,15 @@ pub fn handle_user_page_fault(ctx: &mut ProcessCtx, fault_addr: VA, error_code: 
                 panic!("Deferred x86_64 page fault failed (SIGBUS)");
             }
         }),
-        Err(_) => {
+        Err(err) => {
+            if crate::arch::x86_64::debug::debug_faults_enabled() {
+                log::warn!(
+                    "[debug-faults] #PF error pid={} va=0x{:x} err=0x{:x}: {err}",
+                    ctx.task().process.tgid.value(),
+                    fault_addr.value(),
+                    error_code,
+                );
+            }
             ctx.task().process.deliver_signal(SigId::SIGSEGV);
         }
     }

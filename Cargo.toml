@@ -8,6 +8,9 @@ log = "0.4"
 paste = "1.0.15"
 rand = { version = "0.10", default-features = false }
 
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
 [workspace.lints.clippy]
 semicolon_if_nothing_returned = "warn"
 uninlined_format_args = "warn"

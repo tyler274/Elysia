@@ -1518,4 +1518,78 @@ mod tests {
             );
         }
     }
+
+    /// Host twin of `kani_smalloc_no_reservation_overlap_and_alignment`.
+    #[test]
+    fn smalloc_alloc_respects_alignment_and_avoids_reservations() {
+        for res_off in (0x0..=0x3000usize).step_by(0x400) {
+            for align_shift in 4..=10 {
+                let align = 1usize << align_shift;
+                let size = align;
+                let mut mem_buf = [PhysMemoryRegion::empty(); 16];
+                let mut res_buf = [PhysMemoryRegion::empty(); 16];
+                let mut sm = Smalloc::<IdentityTranslator>::new(
+                    RegionList::new(16, mem_buf.as_mut_ptr()),
+                    RegionList::new(16, res_buf.as_mut_ptr()),
+                );
+                let base = 0x10_0000usize;
+                sm.add_memory(PhysMemoryRegion::new(PA::from_value(base), 0x4000))
+                    .unwrap();
+                let res = PhysMemoryRegion::new(PA::from_value(base + res_off), 0x800);
+                sm.add_reservation(res).unwrap();
+
+                if let Ok(pa) = sm.alloc(size, align) {
+                    assert_eq!(pa.value() % align, 0);
+                    let allocated = PhysMemoryRegion::new(pa, size);
+                    assert!(allocated.intersection(res).is_none());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    struct IdTrans;
+    impl AddressTranslator<()> for IdTrans {
+        fn virt_to_phys(va: crate::memory::address::VA) -> PA {
+            PA::from_value(va.value())
+        }
+        fn phys_to_virt(pa: PA) -> crate::memory::address::VA {
+            crate::memory::address::VA::from_value(pa.value())
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn kani_smalloc_no_reservation_overlap_and_alignment() {
+        let mut mem_buf = [PhysMemoryRegion::empty(); 8];
+        let mut res_buf = [PhysMemoryRegion::empty(); 8];
+        let mut sm = Smalloc::<IdTrans>::new(
+            RegionList::new(8, mem_buf.as_mut_ptr()),
+            RegionList::new(8, res_buf.as_mut_ptr()),
+        );
+
+        let base = 0x10_0000usize;
+        sm.add_memory(PhysMemoryRegion::new(PA::from_value(base), 0x4000))
+            .unwrap();
+
+        let res_off: usize = kani::any();
+        kani::assume(res_off <= 0x3000 && (res_off & 0xFF) == 0);
+        let res = PhysMemoryRegion::new(PA::from_value(base + res_off), 0x800);
+        sm.add_reservation(res).unwrap();
+
+        let shift: u32 = kani::any();
+        kani::assume((4..=10).contains(&shift));
+        let align = 1usize << shift;
+        let size = align;
+
+        if let Ok(pa) = sm.alloc(size, align) {
+            assert_eq!(pa.value() % align, 0);
+            let allocated = PhysMemoryRegion::new(pa, size);
+            assert!(allocated.intersection(res).is_none());
+        }
+    }
 }
