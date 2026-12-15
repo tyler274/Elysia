@@ -31,6 +31,13 @@ build-x86_64-elyld elyld="${ELYLD:-elyld}":
 build-x86_64-release-elyld elyld="${ELYLD:-elyld}":
     RUSTFLAGS='-Zunstable-options --jobs-frontend=8 -C relocation-model=static -C code-model=kernel -C force-frame-pointers=yes -C linker-flavor=ld -C linker={{elyld}} -C link-arg=-z -C link-arg=max-page-size=0x1000 --cfg chacha20_backend="soft"' cargo build --release --target x86_64-unknown-none
 
+# Build the self-contained Moss x86_64 UEFI PE32+ UKI (`build/moss-x86_64.efi`)
+build-uefi-x86_64:
+    ./scripts/build-uefi-x86_64.sh --release
+
+build-uefi-x86_64-elyld elyld="${ELYLD:-elyld}":
+    ./scripts/build-uefi-x86_64.sh --release --uefi-linker {{elyld}} --out build/moss-x86_64-elyld.efi
+
 # Fast edit-check loop using nightly parallel frontend (`--jobs-frontend=8`)
 check-fast:
     #!/usr/bin/env sh
@@ -62,7 +69,7 @@ test-unit-x86_64:
     host_target="$(rustc --version --verbose | awk -F': ' '/^host:/ {print $2; exit}')"
     cargo test --package libkernel --all-features --target "$host_target" arch::x86_64
 
-# Fast Tier 0 checks: formatting, clippy (arm64 + x86_64 + libkernel), unit tests, and x86_64 link
+# Fast Tier 0 checks: formatting, clippy (arm64 + x86_64 + uefi + libkernel), unit tests, and x86_64/UEFI link
 ci-tier0:
     #!/usr/bin/env sh
     set -eu
@@ -70,9 +77,13 @@ ci-tier0:
     cargo fmt --all -- --check
     cargo clippy --target aarch64-unknown-none-softfloat -- -D warnings
     cargo clippy --target x86_64-unknown-none -- -D warnings
+    cargo clippy -p moss-uefi --target x86_64-unknown-uefi -- -D warnings
+    cargo clippy -p moss-uefi --target "$host_target" --all-targets -- -D warnings
     cargo clippy -p libkernel --target "$host_target" --all-features --all-targets -- -D warnings
     cargo test --package libkernel --all-features --target "$host_target"
+    cargo test --package moss-uefi --target "$host_target"
     cargo build --target x86_64-unknown-none
+    ./scripts/build-uefi-x86_64.sh --debug --kernel-elf target/x86_64-unknown-none/debug/moss --out build/moss-x86_64-debug.efi
 
 test-kunit:
     cargo test --release

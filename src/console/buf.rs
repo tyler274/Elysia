@@ -1,5 +1,12 @@
 use core::fmt::{self, Write};
 
+// On x86_64, COM1 serial is active from the first line of early boot and
+// becomes the active console immediately after heap init. Keeping the static
+// `.bss` buffer compact (64 KiB) keeps the physical kernel footprint well below
+// OVMF's 8 MiB ACPI NVS / SMM firmware window (`0x0080_0000+`).
+#[cfg(target_arch = "x86_64")]
+const BUF_CONSOLE_SZ: usize = 64 * 1024;
+#[cfg(not(target_arch = "x86_64"))]
 const BUF_CONSOLE_SZ: usize = 16 * 1024 * 1024;
 
 /// A fixed-size buffer console.

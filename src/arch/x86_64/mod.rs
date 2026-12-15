@@ -175,21 +175,23 @@ impl Arch for X86_64 {
 
     fn power_off() -> ! {
         Self::disable_interrupts();
-        // Deterministic exit sequence across Firecracker, QEMU, and bare metal:
-        // 1. Firecracker / i8042 keyboard controller reset/shutdown pulse (0x64 <- 0xFE),
+        // Deterministic exit sequence across QEMU, Firecracker, and bare metal:
+        // 1. QEMU / Bochs ACPI PM1a S5 power-off ports (0x604, 0xB004) & isa-debug-exit (0x501)
+        //    first — Firecracker ignores these ports, while QEMU/OVMF powers off cleanly
+        //    instead of rebooting via i8042.
+        // 2. Firecracker / i8042 keyboard controller reset/shutdown pulse (0x64 <- 0xFE),
         //    followed by a brief TSC pause so Firecracker's VMM thread can process the
-        //    reset eventfd before falling through to QEMU-specific I/O ports.
-        // 2. QEMU / Bochs ACPI PM1a S5 power-off ports (0x604, 0xB004) & isa-debug-exit (0x501).
+        //    reset eventfd.
         // 3. Guaranteed triple-fault reset (zero-length IDTR + `int3`) if I/O ports are ignored.
         unsafe {
+            cpu_ops::outw(0x604, 0x2000);
+            cpu_ops::outw(0xB004, 0x2000);
+            cpu_ops::outb(0x501, 0x00);
             cpu_ops::outb(0x64, 0xFE);
             let start = cpu_ops::rdtsc();
             while cpu_ops::rdtsc().wrapping_sub(start) < 100_000_000 {
                 cpu_ops::pause();
             }
-            cpu_ops::outw(0x604, 0x2000);
-            cpu_ops::outw(0xB004, 0x2000);
-            cpu_ops::outb(0x501, 0x00);
 
             #[repr(C, packed)]
             struct NullIdtr {

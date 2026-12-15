@@ -178,7 +178,12 @@ pub fn boot_secondaries(kernel_pml4_pa: usize) -> usize {
 
     let params_offset = unsafe { (&raw const __ap_trampoline_params_offset).read() };
     let params_va = tramp_dst_va + params_offset;
-    let boot_pml4_pa = (&raw const __boot_pml4).addr() as u64;
+    let boot_pml4_pa = (&raw const __boot_pml4).addr();
+    // On UEFI boot, `_start32` was bypassed so `.bss.boot.pgtables` may still be zeroed;
+    // ensure `__boot_pml4` holds a valid identity + higher-half 2 MiB bootstrap mapping
+    // before releasing secondary APs via INIT-SIPI-SIPI.
+    unsafe { ensure_ap_boot_pgtables(boot_pml4_pa) };
+    let boot_pml4_pa = boot_pml4_pa as u64;
     let entry_va = (__ap_entry64_high as *const ()).addr() as u64;
 
     let page_alloc = PAGE_ALLOC
@@ -230,6 +235,48 @@ pub fn boot_secondaries(kernel_pml4_pa: usize) -> usize {
     }
 
     online_cpus()
+}
+
+/// Populates the 4 low-memory bootstrap page-table pages rooted at `__boot_pml4`
+/// (layout from `start.S`: `pml4`, `pdpt_low`, `pdpt_high`, `pd[0]`) if they were
+/// not already initialized by `_start32` (e.g. direct 64-bit UEFI EFI-stub handoff).
+unsafe fn ensure_ap_boot_pgtables(boot_pml4_pa: usize) {
+    const PTE_PRESENT_RW: u64 = 0x003;
+    const PTE_HUGE_2M_RW: u64 = 0x083;
+
+    let pml4_va = PAGE_OFFSET + boot_pml4_pa;
+    let pml4 = ptr::with_exposed_provenance_mut::<u64>(pml4_va);
+    if unsafe { pml4.read_volatile() } != 0 {
+        return;
+    }
+
+    let pdpt_low_pa = (boot_pml4_pa + PAGE_SIZE) as u64;
+    let pdpt_high_pa = (boot_pml4_pa + 2 * PAGE_SIZE) as u64;
+    let pd0_pa = (boot_pml4_pa + 3 * PAGE_SIZE) as u64;
+
+    unsafe {
+        ptr::write_bytes(
+            ptr::with_exposed_provenance_mut::<u8>(pml4_va),
+            0,
+            4 * PAGE_SIZE,
+        );
+        pml4.write(pdpt_low_pa | PTE_PRESENT_RW);
+        pml4.add(511).write(pdpt_high_pa | PTE_PRESENT_RW);
+
+        let pdpt_low = ptr::with_exposed_provenance_mut::<u64>(PAGE_OFFSET + pdpt_low_pa as usize);
+        pdpt_low.write(pd0_pa | PTE_PRESENT_RW);
+
+        let pdpt_high =
+            ptr::with_exposed_provenance_mut::<u64>(PAGE_OFFSET + pdpt_high_pa as usize);
+        pdpt_high.add(510).write(pd0_pa | PTE_PRESENT_RW);
+
+        let pd0 = ptr::with_exposed_provenance_mut::<u64>(PAGE_OFFSET + pd0_pa as usize);
+        for i in 0..512usize {
+            pd0.add(i)
+                .write(((i as u64) * 0x0020_0000) | PTE_HUGE_2M_RW);
+        }
+    }
+    fence(Ordering::SeqCst);
 }
 
 fn wait_for_ap_ack(timeout_us: u64) -> bool {

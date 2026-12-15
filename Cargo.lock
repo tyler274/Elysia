@@ -255,7 +255,7 @@ dependencies = [
 [[package]]
 name = "elymalloc-core"
 version = "3.7.2"
-source = "git+https://github.com/tyler274/ElyMalloc.git?branch=feat%2Ftyl-146-kernel-backend#8dc32b0ac1ef37a96060cda977e37af32d670414"
+source = "git+https://github.com/tyler274/ElyMalloc.git?branch=main3#24892de8dabcbb42719cd6ee9872df2735a848f4"
 dependencies = [
  "libc",
  "windows-sys 0.59.0",
@@ -651,6 +651,10 @@ dependencies = [
  "quote",
  "syn 2.0.117",
 ]
+
+[[package]]
+name = "moss-uefi"
+version = "0.1.0"
 
 [[package]]
 name = "num-conv"
