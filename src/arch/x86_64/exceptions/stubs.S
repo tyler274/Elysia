@@ -1,7 +1,7 @@
 /*
- * x86_64 CPU exception entry stubs (vectors 0..31).
+ * x86_64 CPU exception, hardware IRQ, fast SYSCALL/SYSRET, and Ring-3 entry stubs.
  *
- * Stack layout passed to `x86_64_exception_handler(frame: &mut X86_64ExceptionFrame)`:
+ * Exception/IRQ frame (`X86_64ExceptionFrame`, 22 * 8 = 176 bytes):
  *   [rsp + 0x00] r15 .. [rsp + 0x70] rdi  (15 GPRs, 120 bytes)
  *   [rsp + 0x78] vector                   (u64)
  *   [rsp + 0x80] error_code               (u64, 0 if CPU does not push one)
@@ -11,11 +11,21 @@
  *   [rsp + 0xa0] rsp
  *   [rsp + 0xa8] ss
  *
- * Total frame size = 22 * 8 = 176 bytes (16-byte aligned; CPU pushes 5 or 6
- * qwords from a 16-byte aligned RSP, stub normalizes to 7 qwords = 56 bytes,
- * then 15 GPR pushes = 120 bytes -> 176 bytes total, keeping RSP 16-byte
- * aligned on `call x86_64_exception_handler`).
+ * Syscall / UserContext frame (`X86_64ExceptionState`, 22 * 8 = 176 bytes):
+ *   [rsp + 0x00] r15 .. [rsp + 0x70] rdi  (15 GPRs, 120 bytes)
+ *   [rsp + 0x78] orig_rax                 (u64)
+ *   [rsp + 0x80] rip
+ *   [rsp + 0x88] cs
+ *   [rsp + 0x90] rflags
+ *   [rsp + 0x98] rsp
+ *   [rsp + 0xa0] ss
+ *   [rsp + 0xa8] fs_base
  */
+
+.set USER_DS_SEL, 0x1b
+.set USER_CS_SEL, 0x23
+.set CPU_LOCAL_KERNEL_RSP_OFF, 40
+.set CPU_LOCAL_USER_RSP_SCRATCH_OFF, 48
 
 .section .text, "ax", @progbits
 .code64
@@ -91,6 +101,12 @@ EXC_NO_ERR   255 /* APIC Spurious (0xFF) */
 
 .p2align 4
 __x86_64_exception_common:
+    /* If interrupted from Ring 3 (CS & 3 != 0), swap to kernel GSBASE.
+       At this point stack has: [rsp+0]=vector, [rsp+8]=err, [rsp+16]=rip, [rsp+24]=cs. */
+    testq $3, 24(%rsp)
+    jz   1f
+    swapgs
+1:
     pushq %rdi
     pushq %rsi
     pushq %rdx
@@ -116,6 +132,9 @@ __x86_64_exception_common:
     call x86_64_exception_handler
     movq %rbx, %rsp
 
+    /* Ensure interrupts remain masked before checking CS & conditional swapgs. */
+    cli
+
     popq %r15
     popq %r14
     popq %r13
@@ -132,8 +151,110 @@ __x86_64_exception_common:
     popq %rsi
     popq %rdi
 
-    /* Drop vector and error_code, then return from interrupt. */
+    /* Drop vector and error_code; stack now has [rsp+0]=rip, [rsp+8]=cs. */
     addq $16, %rsp
+    testq $3, 8(%rsp)
+    jz   2f
+    swapgs
+2:
+    iretq
+
+/* -------------------------------------------------------------------------
+ * Fast x86_64 SYSCALL / SYSRET entry (`IA32_LSTAR` target).
+ *
+ * Entered from Ring 3 with:
+ *   RCX = user RIP, R11 = user RFLAGS, RSP = user RSP (not switched by CPU!),
+ *   RAX = syscall number, RDI/RSI/RDX/R10/R8/R9 = args 1..6, IF=0 (IA32_FMASK).
+ * ------------------------------------------------------------------------- */
+.p2align 4
+.global __x86_64_syscall_entry
+__x86_64_syscall_entry:
+    swapgs
+    movq %rsp, %gs:CPU_LOCAL_USER_RSP_SCRATCH_OFF
+    movq %gs:CPU_LOCAL_KERNEL_RSP_OFF, %rsp
+
+    /* Build `X86_64ExceptionState` on the per-CPU kernel stack (176 bytes). */
+    pushq $0                                    /* +0xa8: fs_base (populated in Rust) */
+    pushq $USER_DS_SEL                          /* +0xa0: ss */
+    pushq %gs:CPU_LOCAL_USER_RSP_SCRATCH_OFF    /* +0x98: rsp */
+    pushq %r11                                  /* +0x90: rflags */
+    pushq $USER_CS_SEL                          /* +0x88: cs */
+    pushq %rcx                                  /* +0x80: rip */
+    pushq %rax                                  /* +0x78: orig_rax */
+    pushq %rdi                                  /* +0x70: rdi */
+    pushq %rsi                                  /* +0x68: rsi */
+    pushq %rdx                                  /* +0x60: rdx */
+    pushq %rcx                                  /* +0x58: rcx */
+    pushq %rax                                  /* +0x50: rax */
+    pushq %r8                                   /* +0x48: r8 */
+    pushq %r9                                   /* +0x40: r9 */
+    pushq %r10                                  /* +0x38: r10 */
+    pushq %r11                                  /* +0x30: r11 */
+    pushq %rbx                                  /* +0x28: rbx */
+    pushq %rbp                                  /* +0x20: rbp */
+    pushq %r12                                  /* +0x18: r12 */
+    pushq %r13                                  /* +0x10: r13 */
+    pushq %r14                                  /* +0x08: r14 */
+    pushq %r15                                  /* +0x00: r15 */
+
+    movq %rsp, %rdi
+    movq %rsp, %rbx
+    andq $-16, %rsp
+    cld
+    call x86_64_syscall_handler
+    movq %rbx, %rsp
+
+    cli
+    /* x86_64_syscall_handler returns 1 in %rax if fast `sysretq` is safe, else 0 (`iretq`). */
+    testq %rax, %rax
+    jz   __x86_64_return_user_iretq
+
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbp
+    popq %rbx
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rax
+    popq %rcx
+    popq %rdx
+    popq %rsi
+    popq %rdi
+    /* Stack now points to +0x78 (`orig_rax`); user RSP is at +0x98 (`32(%rsp)`). */
+    movq 32(%rsp), %rsp
+    swapgs
+    sysretq
+
+.p2align 4
+.global __x86_64_enter_userspace
+__x86_64_enter_userspace:
+    cli
+    movq %rdi, %rsp
+
+.p2align 4
+__x86_64_return_user_iretq:
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbp
+    popq %rbx
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rax
+    popq %rcx
+    popq %rdx
+    popq %rsi
+    popq %rdi
+    /* Skip `orig_rax` so `[rsp]` is `[rip, cs, rflags, rsp, ss]`. */
+    addq $8, %rsp
+    swapgs
     iretq
 
 .section .rodata, "a", @progbits

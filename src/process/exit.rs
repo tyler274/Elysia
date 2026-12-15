@@ -17,6 +17,12 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
     let process = Arc::clone(&task.process);
 
     if process.tgid.is_init() {
+        #[cfg(target_arch = "x86_64")]
+        if let ChildState::NormalExit { code } = exit_code {
+            log::info!("Init process (PID 1) exited cleanly with status {code}");
+            crate::arch::x86_64::serial::write_fmt(format_args!("CURIE_FC_EXIT={code}\n"));
+            <crate::arch::ArchImpl as crate::arch::Arch>::power_off();
+        }
         panic!("Attempted to kill init");
     }
 

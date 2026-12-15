@@ -128,8 +128,10 @@ __ap_trampoline_params_offset:
 __ap_entry64_high:
     /* Switch CR3 from __boot_pml4 to permanent libkernel PML4 (maps PAGE_OFFSET). */
     movq %rdx, %cr3
-    /* Switch to the AP's allocated higher-half kernel stack (16-byte aligned). */
+    /* Switch to the AP's allocated higher-half kernel stack (16-byte aligned),
+       and pass stack_top as the 3rd SysV argument (%rdx) to ap_rust_entry. */
     movq %rcx, %rsp
+    movq %rcx, %rdx
     xorq %rbp, %rbp
     call ap_rust_entry
 

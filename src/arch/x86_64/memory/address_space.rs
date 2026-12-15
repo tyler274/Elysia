@@ -69,7 +69,18 @@ impl UserAddressSpace for X86_64ProcessAddressSpace {
             }
         }
 
-        Ok(Self { pml4_table })
+        let mut space = Self { pml4_table };
+
+        // Map the shared read-execute `rt_sigreturn` trampoline page at `SIGTRAMP_VA`.
+        if let Some(sigtramp) = crate::arch::x86_64::proc::clone_sigtramp_page() {
+            space.map_page(
+                sigtramp,
+                crate::arch::x86_64::proc::SIGTRAMP_VA,
+                PtePermissions::rx(true),
+            )?;
+        }
+
+        Ok(space)
     }
 
     fn activate(&self) {

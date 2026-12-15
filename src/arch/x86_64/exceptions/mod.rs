@@ -1,4 +1,5 @@
-//! x86_64 exception and syscall saved register frame and CPU fault handlers.
+//! x86_64 exception and syscall saved register frame, CPU fault/IRQ handlers,
+//! and Ring-3 `SYSCALL`/`SYSRET`/`IRETQ` transition glue.
 
 use core::{
     arch::{asm, global_asm},
@@ -7,11 +8,32 @@ use core::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use crate::arch::Arch;
+use libkernel::memory::address::VA;
 
-use super::{X86_64, apic, serial};
+use crate::{
+    arch::Arch,
+    process::thread_group::signal::SigId,
+    sched::{spawn_kernel_work, syscall_ctx::ProcessCtx, uspc_ret::dispatch_userspace_task},
+};
+
+use super::{
+    X86_64, apic,
+    cpu_ops::{self, RFLAGS_TF},
+    gdt::{USER_CS, USER_DS},
+    memory::{
+        fault::{handle_user_page_fault, try_handle_kernel_uaccess_pf},
+        uaccess::USER_VA_LIMIT,
+    },
+    serial,
+};
+
+pub mod syscall;
 
 global_asm!(include_str!("stubs.S"), options(att_syntax));
+
+unsafe extern "C" {
+    fn __x86_64_enter_userspace(frame: *mut X86_64ExceptionState) -> !;
+}
 
 /// Saved CPU register state across x86_64 interrupts, exceptions, and syscalls.
 ///
@@ -45,6 +67,15 @@ pub struct X86_64ExceptionState {
 }
 
 const _: () = {
+    assert!(size_of::<X86_64ExceptionState>() == 22 * 8);
+    assert!(offset_of!(X86_64ExceptionState, r15) == 0);
+    assert!(offset_of!(X86_64ExceptionState, orig_rax) == 15 * 8);
+    assert!(offset_of!(X86_64ExceptionState, rip) == 16 * 8);
+    assert!(offset_of!(X86_64ExceptionState, cs) == 17 * 8);
+    assert!(offset_of!(X86_64ExceptionState, rflags) == 18 * 8);
+    assert!(offset_of!(X86_64ExceptionState, rsp) == 19 * 8);
+    assert!(offset_of!(X86_64ExceptionState, ss) == 20 * 8);
+    assert!(offset_of!(X86_64ExceptionState, fs_base) == 21 * 8);
     assert!(size_of::<X86_64ExceptionState>().is_multiple_of(16));
 };
 
@@ -74,8 +105,8 @@ impl Display for X86_64ExceptionState {
         writeln!(f, "R14: 0x{:016x}, R15: 0x{:016x}", self.r14, self.r15)?;
         writeln!(
             f,
-            "RIP: 0x{:016x}, CS: 0x{:04x}, RFLAGS: 0x{:016x}, SS: 0x{:04x}",
-            self.rip, self.cs, self.rflags, self.ss
+            "RIP: 0x{:016x}, CS: 0x{:04x}, RFLAGS: 0x{:016x}, SS: 0x{:04x}, FSBASE: 0x{:016x}",
+            self.rip, self.cs, self.rflags, self.ss, self.fs_base
         )
     }
 }
@@ -114,7 +145,60 @@ const _: () = {
     assert!(offset_of!(X86_64ExceptionFrame, vector) == 15 * 8);
     assert!(offset_of!(X86_64ExceptionFrame, error_code) == 16 * 8);
     assert!(offset_of!(X86_64ExceptionFrame, rip) == 17 * 8);
+    assert!(offset_of!(X86_64ExceptionFrame, cs) == 18 * 8);
 };
+
+impl X86_64ExceptionFrame {
+    fn to_user_state(&self, fs_base: u64) -> X86_64ExceptionState {
+        X86_64ExceptionState {
+            r15: self.r15,
+            r14: self.r14,
+            r13: self.r13,
+            r12: self.r12,
+            rbp: self.rbp,
+            rbx: self.rbx,
+            r11: self.r11,
+            r10: self.r10,
+            r9: self.r9,
+            r8: self.r8,
+            rax: self.rax,
+            rcx: self.rcx,
+            rdx: self.rdx,
+            rsi: self.rsi,
+            rdi: self.rdi,
+            orig_rax: u64::MAX,
+            rip: self.rip,
+            cs: self.cs,
+            rflags: self.rflags,
+            rsp: self.rsp,
+            ss: self.ss,
+            fs_base,
+        }
+    }
+
+    fn apply_user_state(&mut self, state: &X86_64ExceptionState) {
+        self.r15 = state.r15;
+        self.r14 = state.r14;
+        self.r13 = state.r13;
+        self.r12 = state.r12;
+        self.rbp = state.rbp;
+        self.rbx = state.rbx;
+        self.r11 = state.r11;
+        self.r10 = state.r10;
+        self.r9 = state.r9;
+        self.r8 = state.r8;
+        self.rax = state.rax;
+        self.rcx = state.rcx;
+        self.rdx = state.rdx;
+        self.rsi = state.rsi;
+        self.rdi = state.rdi;
+        self.rip = state.rip;
+        self.cs = state.cs;
+        self.rflags = state.rflags;
+        self.rsp = state.rsp;
+        self.ss = state.ss;
+    }
+}
 
 static BREAKPOINT_HITS: AtomicUsize = AtomicUsize::new(0);
 
@@ -139,6 +223,54 @@ fn read_cr3() -> u64 {
         asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
     }
     cr3
+}
+
+/// Drops from Ring 0 into Ring 3 using `frame` (`swapgs` + `iretq`).
+///
+/// # Safety
+/// `frame` must contain valid Ring-3 `cs`/`ss`/`rip`/`rsp`/`rflags` and the
+/// target user address space must already be loaded in `CR3`.
+pub unsafe fn enter_userspace(frame: *mut X86_64ExceptionState) -> ! {
+    unsafe {
+        cpu_ops::write_fs_base((*frame).fs_base);
+        __x86_64_enter_userspace(frame)
+    }
+}
+
+/// Rust `SYSCALL` handler invoked from `__x86_64_syscall_entry` (`stubs.S`).
+///
+/// Returns `1` if the assembly stub may use the fast `sysretq` path, or `0` to
+/// return via `iretq` (e.g. after signals, `fork`, `execve`, or preemption).
+#[unsafe(no_mangle)]
+extern "C" fn x86_64_syscall_handler(frame_ptr: *mut X86_64ExceptionState) -> u64 {
+    // Capture the user's current `IA32_FS_BASE` into the saved frame.
+    let fs_base = cpu_ops::read_fs_base();
+    unsafe {
+        (*frame_ptr).fs_base = fs_base;
+    }
+
+    // SAFETY: Entered from Ring 3; no in-flight kernel work can concurrently access `OwnedTask`.
+    let mut ctx = unsafe { ProcessCtx::from_current() };
+    ctx.task_mut().ctx.save_user_ctx(frame_ptr);
+
+    let mut ctx2 = unsafe { ctx.clone() };
+    spawn_kernel_work(&mut ctx2, syscall::handle_syscall(ctx));
+
+    dispatch_userspace_task(frame_ptr);
+
+    let frame = unsafe { &*frame_ptr };
+    cpu_ops::write_fs_base(frame.fs_base);
+
+    // Use fast `sysretq` only when all Intel/AMD safety preconditions hold:
+    // canonical lower-half user RIP, standard user CS/SS, no TF, and RCX/R11 match RIP/RFLAGS.
+    let can_sysret = frame.rip == frame.rcx
+        && frame.rflags == frame.r11
+        && frame.cs == USER_CS as u64
+        && frame.ss == USER_DS as u64
+        && (frame.rflags & RFLAGS_TF) == 0
+        && (frame.rip as usize) < USER_VA_LIMIT;
+
+    u64::from(can_sysret)
 }
 
 fn exception_name(vector: u64) -> &'static str {
@@ -168,19 +300,72 @@ fn exception_name(vector: u64) -> &'static str {
 /// Rust CPU exception and hardware IRQ dispatcher invoked by `stubs.S`.
 #[unsafe(no_mangle)]
 extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
-    // Hardware IRQ vectors (>= 32) route directly to the APIC/IOAPIC dispatcher.
+    let from_user = (frame.cs & 3) != 0;
+
+    // Hardware IRQ vectors (>= 32) route to the APIC/IOAPIC dispatcher.
     if frame.vector >= 32 {
-        apic::dispatch_irq(frame.vector as u8);
+        if from_user {
+            let mut user_state = frame.to_user_state(cpu_ops::read_fs_base());
+            let mut ctx = unsafe { ProcessCtx::from_current() };
+            ctx.task_mut().ctx.save_user_ctx(&raw const user_state);
+
+            apic::dispatch_irq(frame.vector as u8);
+
+            dispatch_userspace_task(&raw mut user_state);
+            cpu_ops::write_fs_base(user_state.fs_base);
+            frame.apply_user_state(&user_state);
+        } else {
+            apic::dispatch_irq(frame.vector as u8);
+        }
         return;
     }
 
-    // Vector 3 (#BP Breakpoint): log and resume cleanly via `iretq`.
-    if frame.vector == 3 {
+    // Vector 14 (#PF Page Fault): demand paging, CoW, and `.exception_fixups` uaccess.
+    if frame.vector == 14 {
+        let fault_addr = VA::from_value(read_cr2() as usize);
+        if from_user {
+            let mut user_state = frame.to_user_state(cpu_ops::read_fs_base());
+            let mut ctx = unsafe { ProcessCtx::from_current() };
+            ctx.task_mut().ctx.save_user_ctx(&raw const user_state);
+
+            handle_user_page_fault(&mut ctx, fault_addr, frame.error_code);
+
+            dispatch_userspace_task(&raw mut user_state);
+            cpu_ops::write_fs_base(user_state.fs_base);
+            frame.apply_user_state(&user_state);
+            return;
+        } else if try_handle_kernel_uaccess_pf(fault_addr, frame.error_code, frame) {
+            return;
+        }
+    }
+
+    // Vector 3 (#BP Breakpoint): log and resume cleanly via `iretq` (kernel early self-test).
+    if frame.vector == 3 && !from_user {
         BREAKPOINT_HITS.fetch_add(1, Ordering::AcqRel);
         serial::emergency_write_fmt(format_args!(
             "[moss-x86_64] IDT #BP handled at RIP=0x{:016x}, CS=0x{:04x}, RSP=0x{:016x}\n",
             frame.rip, frame.cs, frame.rsp
         ));
+        return;
+    }
+
+    // Synchronous Ring-3 CPU traps deliver POSIX signals instead of halting the kernel.
+    if from_user {
+        let sig = match frame.vector {
+            0 | 16 | 19 => SigId::SIGFPE,
+            1 | 3 => SigId::SIGTRAP,
+            6 => SigId::SIGILL,
+            17 => SigId::SIGBUS,
+            _ => SigId::SIGSEGV,
+        };
+        let mut user_state = frame.to_user_state(cpu_ops::read_fs_base());
+        let mut ctx = unsafe { ProcessCtx::from_current() };
+        ctx.task_mut().ctx.save_user_ctx(&raw const user_state);
+        ctx.task().process.deliver_signal(sig);
+
+        dispatch_userspace_task(&raw mut user_state);
+        cpu_ops::write_fs_base(user_state.fs_base);
+        frame.apply_user_state(&user_state);
         return;
     }
 
@@ -217,7 +402,6 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
         frame.r13, frame.r14, frame.r15
     ));
 
-    // Dump top 8 stack qwords when RSP is canonical and 8-byte aligned.
     if libkernel::arch::x86_64::memory::is_canonical_va(frame.rsp as usize)
         && frame.rsp != 0
         && (frame.rsp & 0x7) == 0

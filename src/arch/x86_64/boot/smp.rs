@@ -39,8 +39,9 @@ global_asm!(include_str!("ap_trampoline.S"), options(att_syntax));
 const AP_TRAMPOLINE_PA: usize = 0x8000;
 const AP_TRAMPOLINE_VECTOR: u8 = (AP_TRAMPOLINE_PA / PAGE_SIZE) as u8;
 
-/// Buddy allocation order for per-AP kernel stacks (order 3 = 8 pages = 32 KiB).
-const AP_STACK_ORDER: u8 = 3;
+/// Buddy allocation order for per-AP kernel stacks (order 7 = 128 pages = 512 KiB,
+/// generous headroom for unoptimized debug async syscall futures).
+const AP_STACK_ORDER: u8 = 7;
 
 unsafe extern "C" {
     static __boot_pml4: u8;
@@ -84,17 +85,19 @@ pub fn online_cpus() -> usize {
 /// Rust entry point invoked on each secondary AP after `__ap_entry64_high`
 /// switches `CR3` to the permanent kernel PML4 and loads the AP's kernel stack.
 #[unsafe(no_mangle)]
-extern "C" fn ap_rust_entry(cpu_id: usize, apic_id: u64) -> ! {
+extern "C" fn ap_rust_entry(cpu_id: usize, apic_id: u64, stack_top: u64) -> ! {
     let apic_id_u32 = apic_id as u32;
 
     // 1. Install this AP's private GDT + TSS (non-busy TSS descriptor + IST1 #DF stack),
     //    then program `IA32_GS_BASE` (must happen AFTER `gdt::init_for_cpu` reloads `gs`),
-    //    then load the shared IDT.
+    //    configure TSS.rsp0 + SYSCALL kernel_rsp + SYSCALL/SYSRET MSRs, and load IDT.
     unsafe {
         gdt::init_for_cpu(cpu_id);
         percpu::init_for_cpu(cpu_id, apic_id_u32);
+        gdt::set_kernel_stack(cpu_id, stack_top);
         idt::load();
     }
+    crate::arch::x86_64::exceptions::syscall::init_for_current_cpu();
 
     // 2. Bind this AP's dedicated `ElyMalloc` `Theap` via `GSBASE` TLS slots.
     kernel_heap::init_for_this_cpu();
@@ -129,6 +132,16 @@ extern "C" fn ap_rust_entry(cpu_id: usize, apic_id: u64) -> ! {
             match phase {
                 1 => run_heap_stress_phase1(cpu_id, online_cpus()),
                 2 => run_heap_stress_phase2(cpu_id),
+                3 => {
+                    // Transition this AP into Moss's EEVDF scheduler and Ring-3 idle/task loop.
+                    X86_64::disable_interrupts();
+                    crate::sched::sched_init_secondary();
+                    AP_SCHED_READY.fetch_add(1, Ordering::AcqRel);
+                    let mut ap_frame =
+                        crate::arch::x86_64::exceptions::X86_64ExceptionState::default();
+                    crate::sched::uspc_ret::dispatch_userspace_task(&raw mut ap_frame);
+                    unsafe { crate::arch::x86_64::exceptions::enter_userspace(&raw mut ap_frame) }
+                }
                 _ => {}
             }
         }
@@ -355,6 +368,7 @@ struct RemoteFreeItem {
 static HEAP_STRESS_PHASE: AtomicUsize = AtomicUsize::new(0);
 static STRESS_PHASE1_DONE: AtomicUsize = AtomicUsize::new(0);
 static STRESS_PHASE2_DONE: AtomicUsize = AtomicUsize::new(0);
+static AP_SCHED_READY: AtomicUsize = AtomicUsize::new(0);
 static STRESS_LOCAL_ALLOCS: AtomicUsize = AtomicUsize::new(0);
 static STRESS_REMOTE_FREES: AtomicUsize = AtomicUsize::new(0);
 
@@ -531,4 +545,17 @@ pub fn run_elymalloc_smp_stress_test() {
     info!(
         "ElyMalloc SMP stress PASSED: {online} CPU(s), allocs={local_allocs}, cross_cpu_remote_frees={remote_frees}, align/usable_size/canary OK, vmm_ready=true"
     );
+}
+
+/// Signals all online secondary APs to initialize their EEVDF runqueues and
+/// enter Ring-3 userspace scheduling so forked tasks can migrate across CPUs.
+pub fn enter_scheduler_on_aps() {
+    let online = online_cpus();
+    if online <= 1 {
+        return;
+    }
+    AP_SCHED_READY.store(0, Ordering::Release);
+    HEAP_STRESS_PHASE.store(3, Ordering::Release);
+    wake_all_aps_for_stress(online);
+    wait_for_barrier(&AP_SCHED_READY, online - 1, "AP scheduler init");
 }

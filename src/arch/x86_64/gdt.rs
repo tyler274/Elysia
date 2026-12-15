@@ -110,6 +110,20 @@ fn encode_tss_descriptor(tss_base: u64, tss_limit: u32) -> (u64, u64) {
     (low, high)
 }
 
+/// Updates logical CPU `cpu_id`'s Ring-0 privilege stack (`TSS.rsp[0]`) and
+/// `SYSCALL` kernel stack (`CpuLocal::kernel_rsp`).
+///
+/// # Safety
+/// `stack_top` must be a valid 16-byte-aligned kernel stack top owned by `cpu_id`.
+pub unsafe fn set_kernel_stack(cpu_id: usize, stack_top: u64) {
+    assert!(cpu_id < MAX_CPUS, "cpu_id {cpu_id} exceeds MAX_CPUS");
+    debug_assert!(stack_top.is_multiple_of(16));
+    unsafe {
+        (*TSSS[cpu_id].get()).rsp[0] = stack_top;
+        super::percpu::set_kernel_rsp(cpu_id, stack_top);
+    }
+}
+
 /// Initializes logical CPU `cpu_id`'s private GDT + TSS (with its own IST1
 /// double-fault stack), reloads all segment registers, and executes `ltr`.
 ///

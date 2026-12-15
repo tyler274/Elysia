@@ -27,9 +27,14 @@ use super::{
 
 pub mod paging;
 pub mod pvh;
+pub mod ring3_smoke;
 pub mod smp;
 
 global_asm!(include_str!("start.S"), options(att_syntax));
+
+unsafe extern "C" {
+    static __boot_stack: u8;
+}
 
 /// Rust entry point invoked from `_start64` in the higher half with the
 /// physical address of Firecracker's `hvm_start_info` in `pvh_start_info_pa`.
@@ -46,11 +51,14 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     //    BSP `IA32_GS_BASE` (must happen AFTER `gdt::init_for_cpu` reloads `gs`),
     //    and load the shared 256-entry IDT.
     let bsp_apic_id = cpu_ops::initial_apic_id();
+    let bsp_stack_top = (&raw const __boot_stack).addr() as u64;
     unsafe {
         gdt::init_for_cpu(0);
         percpu::init_for_cpu(0, bsp_apic_id);
+        gdt::set_kernel_stack(0, bsp_stack_top);
         idt::init();
     }
+    super::exceptions::syscall::init_for_current_cpu();
     serial::write_fmt(format_args!(
         "[moss-x86_64] GDT + TSS (IST1 #DF) + GSBASE (cpu=0, apic={bsp_apic_id}) + 256-entry IDT loaded\n"
     ));
@@ -133,11 +141,14 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
         X86_64::cpu_count(),
     );
 
-    // 7. Initialize per-CPU storage for all discovered CPUs and run driver initcalls.
+    // 7. Initialize per-CPU storage for all discovered CPUs, run driver initcalls,
+    //    and register COM1 as `/dev/ttyS0` + `/dev/console`.
     unsafe {
         setup_percpu(X86_64::cpu_count());
         run_initcalls();
     }
+    crate::drivers::uart::register_uart_console(Arc::new(Com1Console), true)
+        .unwrap_or_else(|e| panic!("Failed to register COM1 /dev/ttyS0 console: {e}"));
 
     // 8. Initialize Local APIC / x2APIC + IOAPIC, TSC + APIC timer, and `cpu_messenger`.
     apic::init_bsp().unwrap_or_else(|e| panic!("Failed to initialize x86_64 APIC: {e}"));
@@ -149,10 +160,10 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     smp::boot_secondaries(mem_summary.kernel_pml4.value());
     smp::verify_smp_timer_and_ipis();
 
-    // 10. Hand off to Moss's architecture-independent Rust `kmain`.
+    // 10. Hand off to Moss's architecture-independent Rust `kmain` and enter Ring 3.
     let cmdline = X86_64::get_cmdline().unwrap_or_else(|| "".to_string());
     let mut boot_frame = X86_64ExceptionState::default();
     kmain(cmdline, &raw mut boot_frame);
 
-    X86_64::power_off()
+    unsafe { super::exceptions::enter_userspace(&raw mut boot_frame) }
 }

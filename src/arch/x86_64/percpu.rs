@@ -34,7 +34,11 @@ pub struct CpuLocal {
     pub timer_irqs: AtomicU64,
     /// Number of kernel IPIs handled on this CPU.
     pub ipi_irqs: AtomicU64,
-    _pad2: [u64; 3],
+    /// Top of this CPU's kernel stack loaded on `SYSCALL` entry (`gs:[40]`).
+    pub kernel_rsp: u64,
+    /// Temporary scratch slot saving user `RSP` on `SYSCALL` entry (`gs:[48]`).
+    pub user_rsp_scratch: u64,
+    _pad2: u64,
     /// Direct `GSBASE`-backed per-CPU TLS slots for `ElyMalloc` (`Theap` ownership).
     pub elymalloc_tls: [AtomicPtr<c_void>; MAX_KERNEL_TLS_KEYS],
 }
@@ -49,16 +53,25 @@ impl CpuLocal {
             _pad: [0; 3],
             timer_irqs: AtomicU64::new(0),
             ipi_irqs: AtomicU64::new(0),
-            _pad2: [0; 3],
+            kernel_rsp: 0,
+            user_rsp_scratch: 0,
+            _pad2: 0,
             elymalloc_tls: [const { AtomicPtr::new(ptr::null_mut()) }; MAX_KERNEL_TLS_KEYS],
         }
     }
 }
 
+/// Byte offset of `CpuLocal::kernel_rsp` read by `stubs.S` (`%gs:40`).
+pub const CPU_LOCAL_KERNEL_RSP_OFF: usize = offset_of!(CpuLocal, kernel_rsp);
+/// Byte offset of `CpuLocal::user_rsp_scratch` used by `stubs.S` (`%gs:48`).
+pub const CPU_LOCAL_USER_RSP_SCRATCH_OFF: usize = offset_of!(CpuLocal, user_rsp_scratch);
+
 const _: () = {
     assert!(offset_of!(CpuLocal, self_ptr) == 0);
     assert!(offset_of!(CpuLocal, cpu_id) == 8);
     assert!(offset_of!(CpuLocal, apic_id) == 16);
+    assert!(CPU_LOCAL_KERNEL_RSP_OFF == 40);
+    assert!(CPU_LOCAL_USER_RSP_SCRATCH_OFF == 48);
     assert!(offset_of!(CpuLocal, elymalloc_tls) == 64);
     assert!(size_of::<CpuLocal>() == 128);
     assert!(align_of::<CpuLocal>() == 64);
@@ -187,6 +200,18 @@ pub fn elymalloc_tls_set(key: usize, val: *mut c_void) {
         unsafe { &*CPU_LOCALS[0].get() }
     };
     local.elymalloc_tls[key].store(val, Ordering::Release);
+}
+
+/// Updates the per-CPU kernel stack top used on `SYSCALL` entry (`gs:[40]`).
+///
+/// # Safety
+/// `stack_top` must be a valid 16-byte-aligned top of the kernel stack for `cpu_id`.
+pub unsafe fn set_kernel_rsp(cpu_id: usize, stack_top: u64) {
+    assert!(cpu_id < MAX_CPUS, "cpu_id {cpu_id} exceeds MAX_CPUS");
+    debug_assert!(stack_top.is_multiple_of(16));
+    unsafe {
+        (*CPU_LOCALS[cpu_id].get()).kernel_rsp = stack_top;
+    }
 }
 
 /// Returns a reference to a specific logical CPU's `CpuLocal` block (for atomic telemetry).
