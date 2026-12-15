@@ -300,14 +300,18 @@ impl<'a> XdrReader<'a> {
         ]))
     }
 
-    fn read_string(&mut self) -> Result<String, ZfsError> {
+    fn read_str_slice(&mut self) -> Result<&'a str, ZfsError> {
         let len = self.read_u32()? as usize;
         let padded = align4(len).ok_or(ZfsError::MalformedNvPair)?;
         if padded > self.remaining() {
             return Err(ZfsError::UnexpectedEof);
         }
         let raw = self.read_bytes(padded)?;
-        let s = core::str::from_utf8(&raw[..len]).map_err(|_| ZfsError::InvalidUtf8)?;
+        core::str::from_utf8(&raw[..len]).map_err(|_| ZfsError::InvalidUtf8)
+    }
+
+    fn read_string(&mut self) -> Result<String, ZfsError> {
+        let s = self.read_str_slice()?;
         let mut out = String::new();
         out.push_str(s);
         Ok(out)
@@ -342,11 +346,17 @@ const fn align4(len: usize) -> Option<usize> {
     }
 }
 
-/// Decode a packed OpenZFS XDR `nvlist` (starting with the 4-byte `nvs_header_t`).
-///
-/// Returns the decoded [`NvList`] and the number of bytes consumed from `input`.
-/// Never panics on arbitrary input bytes.
-pub fn decode_xdr_nvlist(input: &[u8]) -> Result<(NvList, usize), ZfsError> {
+/// Zero-allocation parsed XDR `nvpair` header (used by `decode_nvlist_body` and Kani proofs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NvPairHeader<'a> {
+    pub name: &'a str,
+    pub data_type: NvDataType,
+    pub nelem: usize,
+    pub next_pos: usize,
+}
+
+/// Validate the 4-byte `nvs_header_t` + 8-byte `nvlist` `(version, flags)` prefix without heap allocation.
+pub(crate) fn parse_nvlist_stream_header(input: &[u8]) -> Result<(i32, u32, usize), ZfsError> {
     if input.len() < 4 {
         return Err(ZfsError::UnexpectedEof);
     }
@@ -355,7 +365,53 @@ pub fn decode_xdr_nvlist(input: &[u8]) -> Result<(NvList, usize), ZfsError> {
     if encoding != NV_ENCODE_XDR || endian > 1 {
         return Err(ZfsError::InvalidNvListHeader { encoding, endian });
     }
+    let mut reader = XdrReader::new(&input[4..]);
+    let version = reader.read_i32()?;
+    if version != NV_VERSION {
+        return Err(ZfsError::UnsupportedNvListVersion(version));
+    }
+    let flags = reader.read_u32()?;
+    Ok((version, flags, 4 + reader.pos))
+}
 
+/// Parse one XDR `nvpair` framing header (`encoded_size`, `decoded_size`, `name`, `data_type`, `nelem`)
+/// without heap allocation or recursion. Returns `Ok(None)` on the `(0, 0)` list terminator.
+pub(crate) fn parse_nvpair_header(buf: &[u8]) -> Result<Option<NvPairHeader<'_>>, ZfsError> {
+    let mut reader = XdrReader::new(buf);
+    let encoded_size = reader.read_i32()?;
+    let decoded_size = reader.read_i32()?;
+
+    if encoded_size == 0 && decoded_size == 0 {
+        return Ok(None);
+    }
+    if encoded_size <= 0 || decoded_size <= 0 {
+        return Err(ZfsError::MalformedNvPair);
+    }
+
+    let name = reader.read_str_slice()?;
+    let raw_type = reader.read_i32()?;
+    let raw_nelem = reader.read_i32()?;
+
+    let data_type =
+        NvDataType::from_i32(raw_type).ok_or(ZfsError::UnsupportedNvDataType(raw_type))?;
+    if raw_nelem < 0 {
+        return Err(ZfsError::MalformedNvPair);
+    }
+    let nelem = raw_nelem as usize;
+    Ok(Some(NvPairHeader {
+        name,
+        data_type,
+        nelem,
+        next_pos: reader.pos,
+    }))
+}
+
+/// Decode a packed OpenZFS XDR `nvlist` (starting with the 4-byte `nvs_header_t`).
+///
+/// Returns the decoded [`NvList`] and the number of bytes consumed from `input`.
+/// Never panics on arbitrary input bytes.
+pub fn decode_xdr_nvlist(input: &[u8]) -> Result<(NvList, usize), ZfsError> {
+    let _ = parse_nvlist_stream_header(input)?;
     let mut reader = XdrReader::new(&input[4..]);
     let nvl = decode_nvlist_body(&mut reader, 0)?;
     Ok((nvl, 4 + reader.pos))
@@ -377,28 +433,16 @@ fn decode_nvlist_body(reader: &mut XdrReader<'_>, depth: usize) -> Result<NvList
     let mut pairs = Vec::new();
 
     loop {
-        let encoded_size = reader.read_i32()?;
-        let decoded_size = reader.read_i32()?;
-
-        if encoded_size == 0 && decoded_size == 0 {
+        let Some(hdr) = parse_nvpair_header(&reader.data[reader.pos..])? else {
+            // Advance past the 8-byte `(0, 0)` terminator.
+            reader.pos += 8;
             break;
-        }
-        if encoded_size <= 0 || decoded_size <= 0 {
-            return Err(ZfsError::MalformedNvPair);
-        }
+        };
+        let mut name = String::new();
+        name.push_str(hdr.name);
+        reader.pos += hdr.next_pos;
 
-        let name = reader.read_string()?;
-        let raw_type = reader.read_i32()?;
-        let raw_nelem = reader.read_i32()?;
-
-        let data_type =
-            NvDataType::from_i32(raw_type).ok_or(ZfsError::UnsupportedNvDataType(raw_type))?;
-        if raw_nelem < 0 {
-            return Err(ZfsError::MalformedNvPair);
-        }
-        let nelem = raw_nelem as usize;
-
-        let value = decode_nvpair_value(reader, data_type, nelem, depth)?;
+        let value = decode_nvpair_value(reader, hdr.data_type, hdr.nelem, depth)?;
         pairs.push(NvPair { name, value });
     }
 

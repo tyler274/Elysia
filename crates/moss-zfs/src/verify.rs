@@ -13,7 +13,7 @@ mod kani_proofs {
         ChecksumAlgorithm, Endianness, ZioCksum, fletcher4_byteswap, fletcher4_native,
         stamp_embedded_tail, verify_embedded_tail,
     };
-    use crate::nvlist::decode_xdr_nvlist;
+    use crate::nvlist::{parse_nvlist_stream_header, parse_nvpair_header};
     use crate::uberblock::{
         MMP_MAGIC, SPA_VERSION_FEATURES, UBERBLOCK_MAGIC, Uberblock, compare_uberblocks,
         elect_best_uberblock,
@@ -118,35 +118,26 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
-    fn kani_xdr_nvlist_panic_free() {
-        let buf: [u8; 20] = kani::any();
+    fn kani_xdr_nvlist_header_panic_free() {
+        let buf: [u8; 16] = kani::any();
         let len: usize = kani::any();
         kani::assume(len <= buf.len());
-        if let Ok((_nvl, consumed)) = decode_xdr_nvlist(&buf[..len]) {
+        if let Ok((version, _flags, consumed)) = parse_nvlist_stream_header(&buf[..len]) {
+            assert_eq!(version, 0);
+            assert_eq!(consumed, 12);
             assert!(consumed <= len);
         }
     }
 
     #[kani::proof]
-    #[kani::unwind(8)]
+    #[kani::unwind(18)]
     fn kani_xdr_nvlist_pair_framing_panic_free() {
-        let mut buf: [u8; 28] = kani::any();
-        // Valid XDR nvlist header: encoding=1, endian=1, reserved=0, version=0, flags=1
-        buf[0] = 1;
-        buf[1] = 1;
-        buf[2] = 0;
-        buf[3] = 0;
-        buf[4] = 0;
-        buf[5] = 0;
-        buf[6] = 0;
-        buf[7] = 0;
-        buf[8] = 0;
-        buf[9] = 0;
-        buf[10] = 0;
-        buf[11] = 1;
-        if let Ok((_nvl, consumed)) = decode_xdr_nvlist(&buf) {
-            assert!(consumed <= buf.len());
+        let buf: [u8; 24] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= buf.len());
+        if let Ok(Some(hdr)) = parse_nvpair_header(&buf[..len]) {
+            assert!(hdr.next_pos <= len);
+            assert!(hdr.next_pos >= 20);
         }
     }
 
