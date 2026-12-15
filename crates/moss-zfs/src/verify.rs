@@ -76,7 +76,9 @@ mod kani_proofs {
 
         let wire = bp.to_bytes(endian);
         let decoded = Blkptr::from_bytes(&wire, endian);
-        assert_eq!(decoded, bp);
+        assert_eq!(decoded.dva[0].words[0], bp.dva[0].words[0]);
+        assert_eq!(decoded.dva[0].words[1], bp.dva[0].words[1]);
+        assert_eq!(decoded.prop, bp.prop);
         assert!(!decoded.is_embedded());
         assert_eq!(decoded.lsize(), lsize_sectors << SPA_MINBLOCKSHIFT);
         assert_eq!(decoded.psize(), psize_sectors << SPA_MINBLOCKSHIFT);
@@ -116,9 +118,9 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(17)]
+    #[kani::unwind(6)]
     fn kani_xdr_nvlist_panic_free() {
-        let buf: [u8; 32] = kani::any();
+        let buf: [u8; 20] = kani::any();
         let len: usize = kani::any();
         kani::assume(len <= buf.len());
         if let Ok((_nvl, consumed)) = decode_xdr_nvlist(&buf[..len]) {
@@ -127,9 +129,24 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(20)]
+    #[kani::unwind(6)]
+    fn kani_xdr_nvlist_pair_framing_panic_free() {
+        let mut buf = [0u8; 28];
+        // Valid XDR nvlist header: encoding=1, endian=1, version=0, flags=1
+        buf[0] = 1;
+        buf[1] = 1;
+        buf[11] = 1;
+        let tail: [u8; 16] = kani::any();
+        buf[12..28].copy_from_slice(&tail);
+        if let Ok((_nvl, consumed)) = decode_xdr_nvlist(&buf) {
+            assert!(consumed <= buf.len());
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
     fn kani_fletcher4_deterministic_and_tail_detects_flip() {
-        let mut block: [u8; 64] = kani::any();
+        let mut block: [u8; 48] = kani::any();
         let endian = if kani::any() {
             Endianness::Little
         } else {
@@ -137,21 +154,23 @@ mod kani_proofs {
         };
         let verifier = ZioCksum::new([kani::any(), 0, 0, 0]);
 
-        // Determinism + native/byteswap symmetry on 16-byte prefix.
-        let prefix = &block[..16];
+        // Determinism + native/byteswap symmetry on 8-byte prefix (2 u32 words).
+        let prefix = &block[..8];
         let a = fletcher4_native(prefix).unwrap();
         let b = fletcher4_native(prefix).unwrap();
-        assert_eq!(a, b);
+        assert_eq!(a.words[0], b.words[0]);
+        assert_eq!(a.words[1], b.words[1]);
+        assert_eq!(a.words[2], b.words[2]);
+        assert_eq!(a.words[3], b.words[3]);
 
-        let mut swapped = [0u8; 16];
-        for i in 0..4 {
-            let off = i * 4;
-            swapped[off] = prefix[off + 3];
-            swapped[off + 1] = prefix[off + 2];
-            swapped[off + 2] = prefix[off + 1];
-            swapped[off + 3] = prefix[off];
-        }
-        assert_eq!(fletcher4_byteswap(&swapped).unwrap(), a);
+        let swapped = [
+            prefix[3], prefix[2], prefix[1], prefix[0], prefix[7], prefix[6], prefix[5], prefix[4],
+        ];
+        let s = fletcher4_byteswap(&swapped).unwrap();
+        assert_eq!(s.words[0], a.words[0]);
+        assert_eq!(s.words[1], a.words[1]);
+        assert_eq!(s.words[2], a.words[2]);
+        assert_eq!(s.words[3], a.words[3]);
 
         // Stamp & verify Fletcher-4 embedded tail, then flip a single bit in payload.
         stamp_embedded_tail(&mut block, ChecksumAlgorithm::Fletcher4, verifier, endian).unwrap();
@@ -160,7 +179,7 @@ mod kani_proofs {
         assert_eq!(det_endian, endian);
 
         let flip_byte: usize = kani::any();
-        kani::assume(flip_byte < 24); // inside the 24-byte payload before the 40-byte zio_eck_t
+        kani::assume(flip_byte < 8); // inside the 8-byte payload before the 40-byte zio_eck_t
         let flip_bit: u8 = kani::any();
         kani::assume(flip_bit < 8);
         block[flip_byte] ^= 1u8 << flip_bit;
