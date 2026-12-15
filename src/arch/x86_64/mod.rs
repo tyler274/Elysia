@@ -29,7 +29,7 @@ use super::Arch;
 
 pub mod acpi;
 pub mod apic;
-mod boot;
+pub mod boot;
 pub mod cpu_ops;
 mod exceptions;
 mod gdt;
@@ -181,7 +181,7 @@ impl Arch for X86_64 {
         unsafe {
             cpu_ops::outb(0x64, 0xFE);
             let start = cpu_ops::rdtsc();
-            while cpu_ops::rdtsc().wrapping_sub(start) < 5_000_000 {
+            while cpu_ops::rdtsc().wrapping_sub(start) < 100_000_000 {
                 cpu_ops::pause();
             }
             cpu_ops::outw(0x604, 0x2000);

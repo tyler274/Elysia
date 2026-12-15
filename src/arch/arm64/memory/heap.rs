@@ -1,95 +1,67 @@
-use crate::{
-    arch::ArchImpl,
-    memory::{PageOffsetTranslator, page::PgAllocGetter},
-    sync::OnceLock,
-};
+//! Per-CPU `TPIDR_EL1`-backed TLS storage for `ElyMalloc` on `aarch64`.
+
 use core::{
     arch::asm,
-    ops::{Deref, DerefMut},
+    ffi::c_void,
     ptr,
-};
-use libkernel::{
-    CpuOps,
-    memory::allocators::slab::{
-        allocator::SlabAllocator,
-        cache::SlabCache,
-        heap::{KHeap, SlabCacheStorage, SlabGetter},
-    },
+    sync::atomic::{AtomicPtr, Ordering},
 };
 
-type SlabAlloc = SlabAllocator<ArchImpl, PgAllocGetter, PageOffsetTranslator>;
+use elymalloc_core::platform::kernel::{MAX_CPUS, MAX_KERNEL_TLS_KEYS};
+use libkernel::CpuOps;
 
-pub static SLAB_ALLOC: OnceLock<SlabAlloc> = OnceLock::new();
+use crate::arch::ArchImpl;
 
-pub struct StaticSlabGetter {}
-
-impl SlabGetter<ArchImpl, PgAllocGetter, PageOffsetTranslator> for StaticSlabGetter {
-    fn global_slab_alloc() -> &'static SlabAlloc {
-        SLAB_ALLOC.get().unwrap()
-    }
+#[repr(C, align(64))]
+struct Arm64CpuTls {
+    slots: [AtomicPtr<c_void>; MAX_KERNEL_TLS_KEYS],
 }
 
-pub struct PerCpuCache {
-    flags: u64,
-}
-
-impl PerCpuCache {
-    fn get_ptr() -> *mut SlabCache {
-        let mut cache: *mut SlabCache = ptr::null_mut();
-
-        unsafe { asm!("mrs {}, TPIDR_EL1", out(reg) cache, options(nostack, nomem)) };
-
-        if cache.is_null() {
-            panic!("Attempted to use alloc/free before CPU initalisation!");
+impl Arm64CpuTls {
+    const fn new() -> Self {
+        Self {
+            slots: [const { AtomicPtr::new(ptr::null_mut()) }; MAX_KERNEL_TLS_KEYS],
         }
-
-        cache
     }
 }
 
-impl SlabCacheStorage for PerCpuCache {
-    fn store(ptr: *mut SlabCache) {
-        #[allow(clippy::pointers_in_nomem_asm_block)]
-        unsafe {
-            asm!("msr TPIDR_EL1, {}", in(reg) ptr, options(nostack, nomem));
-        };
-    }
+static ARM64_CPU_TLS: [Arm64CpuTls; MAX_CPUS] = [const { Arm64CpuTls::new() }; MAX_CPUS];
 
-    fn get() -> impl DerefMut<Target = SlabCache> {
-        let flags = ArchImpl::disable_interrupts();
-
-        Self { flags }
-    }
-}
-
-impl Deref for PerCpuCache {
-    type Target = SlabCache;
-
-    fn deref(&self) -> &Self::Target {
-        // SAFETY: The pointer uses a CPU-banked register for access. We've
-        // disabled interrupts so we know we cannot be preempted, therefore
-        // mutable access to the cache is safe.
-        unsafe { &(*Self::get_ptr()) }
+/// Programs `TPIDR_EL1` on the current ARM64 core to point at its cache-line-padded
+/// `ElyMalloc` TLS slot block.
+pub fn init_tls_for_this_cpu() {
+    let cpu = ArchImpl::id() % MAX_CPUS;
+    let slot_ptr = &raw const ARM64_CPU_TLS[cpu];
+    #[allow(clippy::pointers_in_nomem_asm_block)]
+    // SAFETY: `TPIDR_EL1` is reserved for EL1 per-CPU kernel data.
+    unsafe {
+        asm!("msr TPIDR_EL1, {}", in(reg) slot_ptr, options(nostack, nomem));
     }
 }
 
-impl DerefMut for PerCpuCache {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        // SAFETY: The pointer uses a CPU-banked register for access. We've
-        // disabled interrupts so we know we cannot be preempted, therefore
-        // mutable access to the cache is safe.
-        unsafe { &mut (*Self::get_ptr()) }
+#[inline]
+fn current_tls_block() -> &'static Arm64CpuTls {
+    let mut ptr: *const Arm64CpuTls = ptr::null();
+    // SAFETY: Reading `TPIDR_EL1` at EL1 is side-effect free.
+    unsafe {
+        asm!("mrs {}, TPIDR_EL1", out(reg) ptr, options(nostack, nomem));
+    }
+    if ptr.is_null() {
+        &ARM64_CPU_TLS[ArchImpl::id() % MAX_CPUS]
+    } else {
+        // SAFETY: Populated exclusively from `&ARM64_CPU_TLS[cpu]` in `init_tls_for_this_cpu`.
+        unsafe { &*ptr }
     }
 }
 
-impl Drop for PerCpuCache {
-    fn drop(&mut self) {
-        ArchImpl::restore_interrupt_state(self.flags);
-    }
+/// Reads `ElyMalloc` per-CPU TLS slot `key` directly via `TPIDR_EL1`.
+#[inline]
+pub fn elymalloc_tls_get(key: usize) -> *mut c_void {
+    current_tls_block().slots[key].load(Ordering::Acquire)
 }
 
-pub type KernelHeap =
-    KHeap<ArchImpl, PerCpuCache, PgAllocGetter, PageOffsetTranslator, StaticSlabGetter>;
-
-#[global_allocator]
-static K_HEAP: KernelHeap = KernelHeap::new();
+/// Writes `ElyMalloc` per-CPU TLS slot `key` directly via `TPIDR_EL1`.
+#[inline]
+pub fn elymalloc_tls_set(key: usize, val: *mut c_void) {
+    current_tls_block().slots[key].store(val, Ordering::Release);
+}

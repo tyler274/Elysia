@@ -4,9 +4,7 @@ use alloc::{string::ToString, sync::Arc, vec::Vec};
 use core::arch::{asm, global_asm};
 
 use libkernel::{
-    CpuOps,
-    driver::CharDevDescriptor,
-    memory::allocators::{phys::FrameAllocator, slab::allocator::SlabAllocator},
+    CpuOps, driver::CharDevDescriptor, memory::allocators::phys::FrameAllocator,
     sync::per_cpu::setup_percpu,
 };
 use log::info;
@@ -17,15 +15,13 @@ use crate::{
     drivers::{ReservedMajors, init::run_initcalls, timer::x86_64_apic},
     interrupts::cpu_messenger::cpu_messenger_init,
     kmain,
-    memory::{INITAL_ALLOCATOR, PAGE_ALLOC},
+    memory::{INITAL_ALLOCATOR, PAGE_ALLOC, heap as kernel_heap},
 };
 
 use super::{
     X86_64, acpi, apic, cpu_ops,
     exceptions::{X86_64ExceptionState, breakpoint_hits},
-    gdt, idt,
-    memory::heap::{KernelHeap, SLAB_ALLOC},
-    percpu,
+    gdt, idt, percpu,
     serial::{self, Com1Console},
 };
 
@@ -102,19 +98,16 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
         mem_summary.total_ram_bytes / (1024 * 1024),
     ));
 
-    // 5. Transition from `smalloc` to the buddy `FrameAllocator` + `SlabAllocator` heap.
+    // 5. Transition from `smalloc` to the buddy `FrameAllocator` + `ElyMalloc` (`MI_SECURE`) heap.
     let smalloc = INITAL_ALLOCATOR
         .lock_save_irq()
         .take()
         .expect("Smalloc should not have been taken yet");
-    let (page_alloc, frame_list) = unsafe { FrameAllocator::init(smalloc) };
+    let (page_alloc, _frame_list) = unsafe { FrameAllocator::init(smalloc) };
     if PAGE_ALLOC.set(page_alloc).is_err() {
         panic!("Cannot setup physical memory allocator");
     }
-    if SLAB_ALLOC.set(SlabAllocator::new(frame_list)).is_err() {
-        panic!("Cannot setup slab allocator");
-    }
-    KernelHeap::init_for_this_cpu();
+    kernel_heap::init_bsp();
 
     // 6. Verify heap allocations and wire COM1 into Moss's Console + `log` subsystem.
     let mut heap_check: Vec<u64> = Vec::with_capacity(16);
@@ -134,7 +127,7 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     );
 
     info!(
-        "x86_64 buddy + GSBASE slab heap online (RAM={} MiB, PML4=0x{:x}, CPUs={})",
+        "x86_64 buddy + ElyMalloc (MI_SECURE, GSBASE TLS) heap online (RAM={} MiB, PML4=0x{:x}, CPUs={})",
         mem_summary.total_ram_bytes / (1024 * 1024),
         mem_summary.kernel_pml4.value(),
         X86_64::cpu_count(),

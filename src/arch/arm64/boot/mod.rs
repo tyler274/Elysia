@@ -1,10 +1,6 @@
 use super::{
     exceptions::{ExceptionState, secondary_exceptions_init},
-    memory::{
-        fixmap::FIXMAPS,
-        heap::{KernelHeap, SLAB_ALLOC},
-        mmu::setup_kern_addr_space,
-    },
+    memory::{fixmap::FIXMAPS, mmu::setup_kern_addr_space},
     proc::vdso::vdso_init,
 };
 use crate::drivers::timer::kick_current_cpu;
@@ -17,7 +13,7 @@ use crate::{
     },
     interrupts::{cpu_messenger::cpu_messenger_init, get_interrupt_root},
     kmain,
-    memory::{INITAL_ALLOCATOR, PAGE_ALLOC},
+    memory::{INITAL_ALLOCATOR, PAGE_ALLOC, heap as kernel_heap},
     sched::{sched_init_secondary, uspc_ret::dispatch_userspace_task},
 };
 use aarch64_cpu::{
@@ -31,7 +27,7 @@ use libkernel::{
     error::Result,
     memory::{
         address::{PA, TPA, VA},
-        allocators::{phys::FrameAllocator, slab::allocator::SlabAllocator},
+        allocators::phys::FrameAllocator,
         paging::PgTableArray,
     },
     sync::per_cpu::setup_percpu,
@@ -109,17 +105,13 @@ fn arch_init_stage2(frame: *mut ExceptionState) -> *mut ExceptionState {
         .take()
         .expect("Smalloc should not have been taken yet");
 
-    let (page_alloc, frame_list) = unsafe { FrameAllocator::init(smalloc) };
+    let (page_alloc, _frame_list) = unsafe { FrameAllocator::init(smalloc) };
 
     if PAGE_ALLOC.set(page_alloc).is_err() {
         panic!("Cannot setup physical memory allocator");
     }
 
-    if SLAB_ALLOC.set(SlabAllocator::new(frame_list)).is_err() {
-        panic!("Cannot setup slab allocator");
-    }
-
-    KernelHeap::init_for_this_cpu();
+    kernel_heap::init_bsp();
 
     // Don't trap wfi/wfe in el0.
     SCTLR_EL1.modify(SCTLR_EL1::NTWE::DontTrap + SCTLR_EL1::NTWI::DontTrap);
@@ -156,8 +148,8 @@ fn arch_init_secondary(ctx_frame: *mut ExceptionState) -> *mut ExceptionState {
     // Don't trap secondaries wfi/wfe in el0.
     SCTLR_EL1.modify(SCTLR_EL1::NTWE::DontTrap + SCTLR_EL1::NTWI::DontTrap);
 
-    // Setup heap per-cpu data.
-    KernelHeap::init_for_this_cpu();
+    // Setup ElyMalloc per-CPU TLS and Theap on this secondary core.
+    kernel_heap::init_for_this_cpu();
 
     // Enable interrupts and exceptions.
     secondary_exceptions_init();

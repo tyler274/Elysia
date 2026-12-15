@@ -1,6 +1,7 @@
 //! x86_64 SMP Application Processor (AP) bring-up via INIT-SIPI-SIPI and
-//! live multi-core timer + `cpu_messenger` IPI verification.
+//! live multi-core timer, `cpu_messenger` IPI, and `ElyMalloc` SMP stress verification.
 
+use alloc::{boxed::Box, vec::Vec};
 use core::{
     arch::global_asm,
     mem::{offset_of, size_of},
@@ -18,8 +19,8 @@ use crate::{
         Arch,
         x86_64::{
             X86_64, acpi, apic, cpu_ops, gdt, idt,
-            memory::{PAGE_OFFSET, heap::KernelHeap},
-            percpu,
+            memory::PAGE_OFFSET,
+            percpu::{self, MAX_CPUS},
         },
     },
     drivers::timer::{self, kick_current_cpu, x86_64_apic},
@@ -28,7 +29,8 @@ use crate::{
         get_interrupt_root,
     },
     kernel::cpu_id::CpuId,
-    memory::{PAGE_ALLOC, PageOffsetTranslator},
+    memory::{PAGE_ALLOC, PageOffsetTranslator, heap as kernel_heap},
+    sync::SpinLock,
 };
 
 global_asm!(include_str!("ap_trampoline.S"), options(att_syntax));
@@ -94,8 +96,8 @@ extern "C" fn ap_rust_entry(cpu_id: usize, apic_id: u64) -> ! {
         idt::load();
     }
 
-    // 2. Initialize this AP's private GSBASE-backed slab cache.
-    KernelHeap::init_for_this_cpu();
+    // 2. Bind this AP's dedicated `ElyMalloc` `Theap` via `GSBASE` TLS slots.
+    kernel_heap::init_for_this_cpu();
 
     // 3. Enable this AP's Local APIC and arm its per-CPU preemption timer.
     if let Some(root) = get_interrupt_root() {
@@ -118,8 +120,18 @@ extern "C" fn ap_rust_entry(cpu_id: usize, apic_id: u64) -> ! {
         if apic::is_x2apic() { "x2APIC" } else { "xAPIC" },
     );
 
-    // Park in interruptible `hlt` idle loop to service timer IRQs and IPIs.
+    // Park in interruptible `hlt` idle loop; service timer IRQs, IPIs, and SMP stress phases.
+    let mut last_phase = 0usize;
     loop {
+        let phase = HEAP_STRESS_PHASE.load(Ordering::Acquire);
+        if phase != last_phase {
+            last_phase = phase;
+            match phase {
+                1 => run_heap_stress_phase1(cpu_id, online_cpus()),
+                2 => run_heap_stress_phase2(cpu_id),
+                _ => {}
+            }
+        }
         cpu_ops::halt_once();
     }
 }
@@ -240,6 +252,17 @@ fn make_ipi_ping_waker() -> Waker {
     unsafe { Waker::from_raw(RawWaker::new(ptr::null(), &VTABLE)) }
 }
 
+fn make_noop_waker() -> Waker {
+    unsafe fn clone_fn(data: *const ()) -> RawWaker {
+        RawWaker::new(data, &VTABLE)
+    }
+    unsafe fn wake_fn(_data: *const ()) {}
+    unsafe fn drop_fn(_data: *const ()) {}
+
+    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone_fn, wake_fn, wake_fn, drop_fn);
+    unsafe { Waker::from_raw(RawWaker::new(ptr::null(), &VTABLE)) }
+}
+
 /// Verifies live SMP bring-up, per-CPU Local APIC timer interrupts, and
 /// cross-CPU `cpu_messenger` IPI round-trips across all online APs.
 pub fn verify_smp_timer_and_ipis() {
@@ -316,5 +339,196 @@ pub fn verify_smp_timer_and_ipis() {
         "x86_64 SMP + APIC verification PASSED: {online}/{expected} CPUs online, timer_irqs={total_timer_irqs} (uptime={}ms), cpu_messenger IPI round-trips={ipi_ok}/{} (ipi_irqs={total_ipi_irqs})",
         uptime.as_millis(),
         online.saturating_sub(1),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Live 4-vCPU ElyMalloc (`MI_SECURE`) SMP heap stress + cross-CPU remote-free test
+// ---------------------------------------------------------------------------
+
+struct RemoteFreeItem {
+    addr: usize,
+    size: usize,
+    tag: u8,
+}
+
+static HEAP_STRESS_PHASE: AtomicUsize = AtomicUsize::new(0);
+static STRESS_PHASE1_DONE: AtomicUsize = AtomicUsize::new(0);
+static STRESS_PHASE2_DONE: AtomicUsize = AtomicUsize::new(0);
+static STRESS_LOCAL_ALLOCS: AtomicUsize = AtomicUsize::new(0);
+static STRESS_REMOTE_FREES: AtomicUsize = AtomicUsize::new(0);
+
+static REMOTE_FREE_QUEUES: [SpinLock<Vec<RemoteFreeItem>>; MAX_CPUS] =
+    [const { SpinLock::new(Vec::new()) }; MAX_CPUS];
+
+const STRESS_SIZES: [usize; 7] = [16, 48, 128, 512, 2048, 8192, 32768];
+const STRESS_ALIGNS: [usize; 4] = [16, 64, 256, 4096];
+const STRESS_ROUNDS_PER_CPU: usize = 8;
+
+#[inline]
+fn fill_tag(cpu_id: usize, round: usize, idx: usize) -> u8 {
+    ((cpu_id as u8).wrapping_mul(37))
+        .wrapping_add((round as u8).wrapping_mul(13))
+        .wrapping_add(idx as u8)
+        ^ 0xA5
+}
+
+/// Phase 1: concurrent per-CPU allocations (`Vec`/`Box` + `elymalloc_core::malloc_aligned`),
+/// verifying higher-half VA bounds, alignment, `usable_size`, byte pattern/canary integrity,
+/// local frees, and staging cross-CPU remote-free payloads to `(cpu_id + 1) % total_cpus`.
+fn run_heap_stress_phase1(cpu_id: usize, total_cpus: usize) {
+    let target_cpu = (cpu_id + 1) % total_cpus;
+    let mut staged: Vec<RemoteFreeItem> = Vec::with_capacity(STRESS_ROUNDS_PER_CPU * 4);
+    let mut local_count = 0usize;
+
+    for round in 0..STRESS_ROUNDS_PER_CPU {
+        // Exercise Rust global allocator (`Box` / `Vec`) under SMP + timer IRQs.
+        let boxed = Box::new([cpu_id ^ round; 16]);
+        assert_eq!(boxed[0], cpu_id ^ round);
+        assert_eq!(boxed[15], cpu_id ^ round);
+        drop(boxed);
+
+        for (idx, &size) in STRESS_SIZES.iter().enumerate() {
+            let align = STRESS_ALIGNS[(round + idx) % STRESS_ALIGNS.len()];
+            let ptr = unsafe { elymalloc_core::malloc_aligned(size, align) };
+            assert!(
+                !ptr.is_null(),
+                "ElyMalloc malloc_aligned({size}, {align}) returned null on CPU {cpu_id}"
+            );
+            let addr = ptr.addr();
+            assert!(
+                addr >= X86_64::PAGE_OFFSET,
+                "ElyMalloc returned non-higher-half ptr 0x{addr:x} on CPU {cpu_id}"
+            );
+            assert!(
+                addr.is_multiple_of(align),
+                "ElyMalloc ptr 0x{addr:x} not {align}-byte aligned on CPU {cpu_id}"
+            );
+            let usable = elymalloc_core::usable_size(ptr);
+            assert!(
+                usable >= size,
+                "ElyMalloc usable_size({usable}) < requested({size}) on CPU {cpu_id}"
+            );
+
+            let tag = fill_tag(cpu_id, round, idx);
+            unsafe {
+                ptr::write_bytes(ptr.cast::<u8>(), tag, size);
+            }
+            local_count += 1;
+
+            if (round + idx).is_multiple_of(2) {
+                // Verify pattern and free locally on this CPU's Theap (validates canary).
+                let slice = unsafe { core::slice::from_raw_parts(ptr.cast::<u8>(), size) };
+                assert!(
+                    slice.iter().all(|&b| b == tag),
+                    "Pattern mismatch before local free on CPU {cpu_id}"
+                );
+                unsafe { elymalloc_core::free(ptr) };
+            } else {
+                // Hand off to next CPU for cross-CPU remote `thread_free`.
+                staged.push(RemoteFreeItem { addr, size, tag });
+            }
+        }
+    }
+
+    REMOTE_FREE_QUEUES[target_cpu]
+        .lock_save_irq()
+        .extend(staged);
+
+    STRESS_LOCAL_ALLOCS.fetch_add(local_count, Ordering::AcqRel);
+    STRESS_PHASE1_DONE.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Phase 2: drain allocations created on a remote CPU, verify intact payload &
+/// `usable_size`, and invoke `elymalloc_core::free` on this CPU's remote path.
+fn run_heap_stress_phase2(cpu_id: usize) {
+    let items: Vec<RemoteFreeItem> = {
+        let mut q = REMOTE_FREE_QUEUES[cpu_id].lock_save_irq();
+        core::mem::take(&mut *q)
+    };
+
+    let count = items.len();
+    for item in items {
+        let ptr = ptr::with_exposed_provenance_mut::<u8>(item.addr);
+        let usable = elymalloc_core::usable_size(ptr);
+        assert!(
+            usable >= item.size,
+            "Remote usable_size({usable}) < {} on CPU {cpu_id}",
+            item.size
+        );
+        let slice = unsafe { core::slice::from_raw_parts(ptr, item.size) };
+        assert!(
+            slice.iter().all(|&b| b == item.tag),
+            "Cross-CPU payload corruption detected on CPU {cpu_id}"
+        );
+        unsafe { elymalloc_core::free(ptr) };
+    }
+
+    STRESS_REMOTE_FREES.fetch_add(count, Ordering::AcqRel);
+    STRESS_PHASE2_DONE.fetch_add(1, Ordering::AcqRel);
+}
+
+fn wake_all_aps_for_stress(online: usize) {
+    for ap in 1..online {
+        message_cpu(
+            CpuId::from_value(ap),
+            Message::WakeupTask(make_noop_waker()),
+        )
+        .expect("Failed to wake AP via cpu_messenger for heap stress");
+    }
+}
+
+fn wait_for_barrier(counter: &AtomicUsize, target: usize, label: &str) {
+    let timeout = x86_64_apic::tsc_freq_hz() * 2; // 2 s generous upper bound
+    let start = cpu_ops::rdtsc();
+    while counter.load(Ordering::Acquire) < target {
+        assert!(
+            cpu_ops::rdtsc().wrapping_sub(start) < timeout,
+            "Timed out waiting for {label} ({}/{target})",
+            counter.load(Ordering::Relaxed),
+        );
+        cpu_ops::pause();
+    }
+}
+
+/// Executes a live multi-CPU `ElyMalloc` (`MI_SECURE`) heap stress + cross-CPU
+/// remote-free verification across all online CPUs during `kmain` self-test.
+pub fn run_elymalloc_smp_stress_test() {
+    let online = online_cpus();
+    assert!(
+        elymalloc_core::platform::kernel::is_vmm_ready(),
+        "ElyMalloc kernel VMM hooks must be active"
+    );
+
+    STRESS_PHASE1_DONE.store(0, Ordering::Release);
+    STRESS_PHASE2_DONE.store(0, Ordering::Release);
+    STRESS_LOCAL_ALLOCS.store(0, Ordering::Release);
+    STRESS_REMOTE_FREES.store(0, Ordering::Release);
+
+    // Phase 1: concurrent allocation & alignment/usable_size/canary verification across all CPUs.
+    HEAP_STRESS_PHASE.store(1, Ordering::Release);
+    wake_all_aps_for_stress(online);
+    run_heap_stress_phase1(0, online);
+    wait_for_barrier(&STRESS_PHASE1_DONE, online, "ElyMalloc stress phase 1");
+
+    // Phase 2: cross-CPU remote frees via ElyMalloc lock-free `thread_free`.
+    HEAP_STRESS_PHASE.store(2, Ordering::Release);
+    wake_all_aps_for_stress(online);
+    run_heap_stress_phase2(0);
+    wait_for_barrier(&STRESS_PHASE2_DONE, online, "ElyMalloc stress phase 2");
+
+    // Reclaim remote-freed blocks and verify counts.
+    unsafe {
+        elymalloc_core::collect(true);
+    }
+
+    let expected_allocs = online * STRESS_ROUNDS_PER_CPU * STRESS_SIZES.len();
+    let local_allocs = STRESS_LOCAL_ALLOCS.load(Ordering::Acquire);
+    let remote_frees = STRESS_REMOTE_FREES.load(Ordering::Acquire);
+    assert_eq!(local_allocs, expected_allocs);
+    assert!(remote_frees > 0);
+
+    info!(
+        "ElyMalloc SMP stress PASSED: {online} CPU(s), allocs={local_allocs}, cross_cpu_remote_frees={remote_frees}, align/usable_size/canary OK, vmm_ready=true"
     );
 }

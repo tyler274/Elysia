@@ -1,15 +1,17 @@
-//! Per-CPU `GSBASE` storage and zero-cost `IrqDisabled` guard tokens for x86_64 SMP.
+//! Per-CPU `GSBASE` storage, `ElyMalloc` TLS slots, and zero-cost `IrqDisabled`
+//! guard tokens for x86_64 SMP.
 
 use core::{
     arch::asm,
     cell::SyncUnsafeCell,
+    ffi::c_void,
     marker::PhantomData,
     mem::{offset_of, size_of},
     ptr,
     sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, Ordering},
 };
 
-use libkernel::memory::allocators::slab::cache::SlabCache;
+use elymalloc_core::platform::kernel::MAX_KERNEL_TLS_KEYS;
 
 use super::cpu_ops::{self, IA32_GS_BASE, IA32_KERNEL_GS_BASE};
 
@@ -28,12 +30,13 @@ pub struct CpuLocal {
     /// Vector currently being dispatched by `InterruptManager` (`0` when idle).
     pub active_irq_vector: AtomicU8,
     _pad: [u8; 3],
-    /// Per-CPU slab cache pointer owned by `PerCpuCache`.
-    pub slab_cache: AtomicPtr<SlabCache>,
     /// Number of Local APIC timer interrupts handled on this CPU.
     pub timer_irqs: AtomicU64,
     /// Number of kernel IPIs handled on this CPU.
     pub ipi_irqs: AtomicU64,
+    _pad2: [u64; 3],
+    /// Direct `GSBASE`-backed per-CPU TLS slots for `ElyMalloc` (`Theap` ownership).
+    pub elymalloc_tls: [AtomicPtr<c_void>; MAX_KERNEL_TLS_KEYS],
 }
 
 impl CpuLocal {
@@ -44,9 +47,10 @@ impl CpuLocal {
             apic_id: 0,
             active_irq_vector: AtomicU8::new(0),
             _pad: [0; 3],
-            slab_cache: AtomicPtr::new(ptr::null_mut()),
             timer_irqs: AtomicU64::new(0),
             ipi_irqs: AtomicU64::new(0),
+            _pad2: [0; 3],
+            elymalloc_tls: [const { AtomicPtr::new(ptr::null_mut()) }; MAX_KERNEL_TLS_KEYS],
         }
     }
 }
@@ -55,7 +59,8 @@ const _: () = {
     assert!(offset_of!(CpuLocal, self_ptr) == 0);
     assert!(offset_of!(CpuLocal, cpu_id) == 8);
     assert!(offset_of!(CpuLocal, apic_id) == 16);
-    assert!(size_of::<CpuLocal>() == 64);
+    assert!(offset_of!(CpuLocal, elymalloc_tls) == 64);
+    assert!(size_of::<CpuLocal>() == 128);
     assert!(align_of::<CpuLocal>() == 64);
 };
 
@@ -157,6 +162,31 @@ pub fn current() -> &'static CpuLocal {
         );
         &*ptr
     }
+}
+
+/// Reads `ElyMalloc` per-CPU TLS slot `key` directly via `IA32_GS_BASE`
+/// (with CPU 0 fallback if called before BSP `GSBASE` setup).
+#[inline]
+pub fn elymalloc_tls_get(key: usize) -> *mut c_void {
+    let local = if GSBASE_INITIALIZED.load(Ordering::Acquire) {
+        current()
+    } else {
+        // SAFETY: Early single-core BSP fallback before `GSBASE` is programmed.
+        unsafe { &*CPU_LOCALS[0].get() }
+    };
+    local.elymalloc_tls[key].load(Ordering::Acquire)
+}
+
+/// Writes `ElyMalloc` per-CPU TLS slot `key` directly via `IA32_GS_BASE`.
+#[inline]
+pub fn elymalloc_tls_set(key: usize, val: *mut c_void) {
+    let local = if GSBASE_INITIALIZED.load(Ordering::Acquire) {
+        current()
+    } else {
+        // SAFETY: Early single-core BSP fallback before `GSBASE` is programmed.
+        unsafe { &*CPU_LOCALS[0].get() }
+    };
+    local.elymalloc_tls[key].store(val, Ordering::Release);
 }
 
 /// Returns a reference to a specific logical CPU's `CpuLocal` block (for atomic telemetry).
