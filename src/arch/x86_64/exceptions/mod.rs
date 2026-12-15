@@ -22,6 +22,7 @@ use super::{
     gdt::{USER_CS, USER_DS},
     memory::{
         fault::{handle_user_page_fault, try_handle_kernel_uaccess_pf},
+        tlb,
         uaccess::USER_VA_LIMIT,
     },
     serial,
@@ -261,6 +262,7 @@ pub unsafe fn enter_userspace(frame: *mut X86_64ExceptionState) -> ! {
     unsafe {
         cpu_ops::write_fs_base((*frame).fs_base);
         cpu_ops::fxrstor((*frame).fxsave.bytes.as_ptr());
+        tlb::prepare_return_to_userspace();
         __x86_64_enter_userspace(frame)
     }
 }
@@ -271,6 +273,8 @@ pub unsafe fn enter_userspace(frame: *mut X86_64ExceptionState) -> ! {
 /// return via `iretq` (e.g. after signals, `fork`, `execve`, or preemption).
 #[unsafe(no_mangle)]
 extern "C" fn x86_64_syscall_handler(frame_ptr: *mut X86_64ExceptionState) -> u64 {
+    tlb::enter_kernel();
+
     // Capture the user's current `IA32_FS_BASE` and x87/SSE state into the saved frame.
     let fs_base = cpu_ops::read_fs_base();
     unsafe {
@@ -302,6 +306,7 @@ extern "C" fn x86_64_syscall_handler(frame_ptr: *mut X86_64ExceptionState) -> u6
         && (frame.rflags & RFLAGS_TF) == 0
         && (frame.rip as usize) < USER_VA_LIMIT;
 
+    tlb::prepare_return_to_userspace();
     u64::from(can_sysret)
 }
 
@@ -332,7 +337,18 @@ fn exception_name(vector: u64) -> &'static str {
 /// Rust CPU exception and hardware IRQ dispatcher invoked by `stubs.S`.
 #[unsafe(no_mangle)]
 extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
+    // Fast lock-free cross-CPU TLB shootdown IPI: handle directly without
+    // touching scheduler state, locks, or `in_kernel`.
+    if frame.vector == apic::APIC_TLB_SHOOTDOWN_VECTOR as u64 {
+        tlb::handle_shootdown_ipi();
+        apic::send_eoi();
+        return;
+    }
+
     let from_user = (frame.cs & 3) != 0;
+    if from_user {
+        tlb::enter_kernel();
+    }
 
     // Hardware IRQ vectors (>= 32) route to the APIC/IOAPIC dispatcher.
     if frame.vector >= 32 {
@@ -349,6 +365,7 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
                 cpu_ops::fxrstor(user_state.fxsave.bytes.as_ptr());
             }
             frame.apply_user_state(&user_state);
+            tlb::prepare_return_to_userspace();
         } else {
             apic::dispatch_irq(frame.vector as u8);
         }
@@ -371,6 +388,7 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
                 cpu_ops::fxrstor(user_state.fxsave.bytes.as_ptr());
             }
             frame.apply_user_state(&user_state);
+            tlb::prepare_return_to_userspace();
             return;
         } else if try_handle_kernel_uaccess_pf(fault_addr, frame.error_code, frame) {
             return;
@@ -419,6 +437,7 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
             cpu_ops::fxrstor(user_state.fxsave.bytes.as_ptr());
         }
         frame.apply_user_state(&user_state);
+        tlb::prepare_return_to_userspace();
         return;
     }
 

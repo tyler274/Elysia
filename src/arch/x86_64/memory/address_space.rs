@@ -32,7 +32,7 @@ use crate::memory::PAGE_ALLOC;
 
 use super::{
     mmu::{KERN_ADDR_SPC, PageOffsetPgTableMapper, PageTableAllocator},
-    tlb::{LocalTlbInvalidator, write_cr3},
+    tlb::{LocalTlbInvalidator, shootdown_address_space, switch_cr3},
 };
 
 pub struct X86_64ProcessAddressSpace {
@@ -86,14 +86,14 @@ impl UserAddressSpace for X86_64ProcessAddressSpace {
     fn activate(&self) {
         // SAFETY: `self.pml4_table` is a valid, page-aligned PML4 containing the
         // mirrored higher-half kernel mappings.
-        unsafe { write_cr3(self.pml4_table.value()) };
+        unsafe { switch_cr3(self.pml4_table.value(), true) };
     }
 
     fn deactivate(&self) {
         // Switch back to the kernel's own PML4 when no user process is active.
         if let Some(kern) = KERN_ADDR_SPC.get() {
             let kern_pa = kern.lock_save_irq().pml4_pa().value();
-            unsafe { write_cr3(kern_pa) };
+            unsafe { switch_cr3(kern_pa, false) };
         }
     }
 
@@ -136,7 +136,10 @@ impl UserAddressSpace for X86_64ProcessAddressSpace {
 
         walk_and_modify_region(self.pml4_table, va_range, &mut walk_ctx, |_, desc| {
             desc.set_permissions(perms)
-        })
+        })?;
+
+        shootdown_address_space(self.pml4_table.value());
+        Ok(())
     }
 
     fn unmap_range(&mut self, va_range: VirtMemoryRegion) -> Result<Vec<PageFrame>> {
@@ -155,6 +158,7 @@ impl UserAddressSpace for X86_64ProcessAddressSpace {
             PTE::invalid()
         })?;
 
+        shootdown_address_space(self.pml4_table.value());
         Ok(claimed_pages)
     }
 
@@ -177,6 +181,8 @@ impl UserAddressSpace for X86_64ProcessAddressSpace {
                 PTE::new_map_pa(new_page.pa(), MemoryType::WB, perms)
             },
         )?;
+
+        shootdown_address_space(self.pml4_table.value());
 
         old_pte
             .and_then(|pte| pte.mapped_address())
@@ -243,7 +249,10 @@ impl UserAddressSpace for X86_64ProcessAddressSpace {
             } else {
                 pte
             }
-        })
+        })?;
+
+        shootdown_address_space(self.pml4_table.value());
+        Ok(())
     }
 }
 

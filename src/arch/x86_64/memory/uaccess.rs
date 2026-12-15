@@ -102,6 +102,8 @@ fn do_copy_from_user(
         return (UAccessResult::AbortDenied, 0, 0, bytes_copied);
     }
 
+    super::tlb::flush_if_pending();
+
     let status: u64;
     let work_ptr: usize;
     let work_vtable: usize;
@@ -216,6 +218,7 @@ impl Future for X86_64CopyStrnFromUser {
                 if this.src.value() == 0 || this.src.value() >= USER_VA_LIMIT {
                     return (UAccessResult::AbortDenied, 0, 0, bytes_copied);
                 }
+                super::tlb::flush_if_pending();
                 let max_len = this.len.min(USER_VA_LIMIT - this.src.value());
                 let status: u64;
                 let work_ptr: usize;
@@ -279,6 +282,8 @@ impl Future for X86_64CopyToUser {
                 if !user_range_valid(this.dst.value(), this.len) {
                     return (UAccessResult::AbortDenied, 0, 0, bytes_copied);
                 }
+
+                super::tlb::flush_if_pending();
 
                 let status: u64;
                 let work_ptr: usize;

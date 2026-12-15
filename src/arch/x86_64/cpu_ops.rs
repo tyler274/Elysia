@@ -53,6 +53,14 @@ pub fn local_irq_restore(flags: u64) {
     }
 }
 
+/// Disables maskable interrupts (`cli`).
+#[inline]
+pub fn disable_interrupts() {
+    unsafe {
+        asm!("cli", options(nomem, nostack, preserves_flags));
+    }
+}
+
 /// Enables maskable interrupts (`sti`).
 #[inline]
 pub fn enable_interrupts() {
