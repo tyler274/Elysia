@@ -68,6 +68,27 @@ EXC_WITH_ERR 29  /* #VC VMM Communication */
 EXC_WITH_ERR 30  /* #SX Security Exception */
 EXC_NO_ERR   31
 
+/* Hardware IRQ stubs: IOAPIC external IRQs (32..47), APIC timer (236), IPI (240), spurious (255). */
+EXC_NO_ERR   32
+EXC_NO_ERR   33
+EXC_NO_ERR   34
+EXC_NO_ERR   35
+EXC_NO_ERR   36
+EXC_NO_ERR   37
+EXC_NO_ERR   38
+EXC_NO_ERR   39
+EXC_NO_ERR   40
+EXC_NO_ERR   41
+EXC_NO_ERR   42
+EXC_NO_ERR   43
+EXC_NO_ERR   44
+EXC_NO_ERR   45
+EXC_NO_ERR   46
+EXC_NO_ERR   47
+EXC_NO_ERR   236 /* APIC Timer (0xEC) */
+EXC_NO_ERR   240 /* Kernel IPI (0xF0) */
+EXC_NO_ERR   255 /* APIC Spurious (0xFF) */
+
 .p2align 4
 __x86_64_exception_common:
     pushq %rdi
@@ -151,3 +172,30 @@ __x86_64_exception_stub_table:
     .quad __exc_stub_29
     .quad __exc_stub_30
     .quad __exc_stub_31
+
+.p2align 3
+.global __x86_64_irq_stub_table
+__x86_64_irq_stub_table:
+    .quad __exc_stub_32
+    .quad __exc_stub_33
+    .quad __exc_stub_34
+    .quad __exc_stub_35
+    .quad __exc_stub_36
+    .quad __exc_stub_37
+    .quad __exc_stub_38
+    .quad __exc_stub_39
+    .quad __exc_stub_40
+    .quad __exc_stub_41
+    .quad __exc_stub_42
+    .quad __exc_stub_43
+    .quad __exc_stub_44
+    .quad __exc_stub_45
+    .quad __exc_stub_46
+    .quad __exc_stub_47
+
+.p2align 3
+.global __x86_64_apic_stub_table
+__x86_64_apic_stub_table:
+    .quad __exc_stub_236
+    .quad __exc_stub_240
+    .quad __exc_stub_255

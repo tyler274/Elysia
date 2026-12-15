@@ -17,6 +17,7 @@
 
 .section .bss.boot.pgtables, "aw", @nobits
     .p2align 12
+.global __boot_pml4
 __boot_pml4:
     .skip 4096
 __boot_pdpt_low:
