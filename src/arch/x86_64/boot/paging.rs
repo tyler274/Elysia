@@ -179,7 +179,22 @@ pub unsafe fn setup_memory_and_paging(pvh: &PvhBootInfo) -> Result<MemorySetupSu
         invalidator: &NullTlbInvalidator {},
     };
 
-    // 1. Linear physical map at `PAGE_OFFSET` for all usable RAM regions.
+    // 1a. Map low physical memory [0, 1 MiB) at `PAGE_OFFSET` so the BSP can
+    //     stage the 16-bit SMP AP SIPI trampoline (0x8000) after CR3 switches,
+    //     without exposing low memory to `smalloc`/buddy page allocation.
+    let low_mem_region = PhysMemoryRegion::new(PA::from_value(0), LOW_MEM_RESERVE_END);
+    map_range(
+        kernel_pml4,
+        MapAttributes {
+            phys: low_mem_region,
+            virt: low_mem_region.map_via::<PageOffsetTranslator>(),
+            mem_type: MemoryType::WB,
+            perms: PtePermissions::rw(false),
+        },
+        &mut ctx,
+    )?;
+
+    // 1b. Linear physical map at `PAGE_OFFSET` for all usable RAM regions.
     {
         let alloc_guard = INITAL_ALLOCATOR.lock_save_irq();
         let alloc = alloc_guard.as_ref().ok_or(KernelError::NoMemory)?;

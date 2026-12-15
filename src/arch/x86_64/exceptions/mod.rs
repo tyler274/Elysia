@@ -9,7 +9,7 @@ use core::{
 
 use crate::arch::Arch;
 
-use super::{X86_64, serial};
+use super::{X86_64, apic, serial};
 
 global_asm!(include_str!("stubs.S"), options(att_syntax));
 
@@ -165,9 +165,15 @@ fn exception_name(vector: u64) -> &'static str {
     }
 }
 
-/// Rust CPU exception dispatcher invoked by `stubs.S` for vectors 0..31.
+/// Rust CPU exception and hardware IRQ dispatcher invoked by `stubs.S`.
 #[unsafe(no_mangle)]
 extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
+    // Hardware IRQ vectors (>= 32) route directly to the APIC/IOAPIC dispatcher.
+    if frame.vector >= 32 {
+        apic::dispatch_irq(frame.vector as u8);
+        return;
+    }
+
     // Vector 3 (#BP Breakpoint): log and resume cleanly via `iretq`.
     if frame.vector == 3 {
         BREAKPOINT_HITS.fetch_add(1, Ordering::AcqRel);

@@ -1,29 +1,28 @@
-//! x86_64 kernel global heap allocator wired to `libkernel`'s slab allocator.
+//! x86_64 kernel global heap allocator wired to `libkernel`'s slab allocator
+//! with per-CPU `GSBASE`-backed slab caches.
 
 use core::{
     ops::{Deref, DerefMut},
-    ptr,
-    sync::atomic::{AtomicPtr, Ordering},
+    sync::atomic::Ordering,
 };
 
-use libkernel::{
-    CpuOps,
-    memory::allocators::slab::{
-        allocator::SlabAllocator,
-        cache::SlabCache,
-        heap::{KHeap, SlabCacheStorage, SlabGetter},
-    },
+use libkernel::memory::allocators::slab::{
+    allocator::SlabAllocator,
+    cache::SlabCache,
+    heap::{KHeap, SlabCacheStorage, SlabGetter},
 };
 
 use crate::{
-    arch::ArchImpl,
+    arch::{
+        ArchImpl,
+        x86_64::percpu::{self, IrqDisabled},
+    },
     memory::{PageOffsetTranslator, page::PgAllocGetter},
     sync::OnceLock,
 };
 
 type SlabAlloc = SlabAllocator<ArchImpl, PgAllocGetter, PageOffsetTranslator>;
 
-#[allow(dead_code)]
 pub static SLAB_ALLOC: OnceLock<SlabAlloc> = OnceLock::new();
 
 pub struct StaticSlabGetter;
@@ -34,16 +33,18 @@ impl SlabGetter<ArchImpl, PgAllocGetter, PageOffsetTranslator> for StaticSlabGet
     }
 }
 
-/// BSP slab cache pointer; upgraded to per-CPU `GS_BASE` storage in TYL-160 (SMP).
-static LOCAL_SLAB_CACHE: AtomicPtr<SlabCache> = AtomicPtr::new(ptr::null_mut());
+/// Zero-sized storage tag for `KHeap` backed by `IA32_GS_BASE`.
+pub struct PerCpuCache;
 
-pub struct PerCpuCache {
-    flags: u64,
+/// RAII guard borrowing the current CPU's `SlabCache` with local IRQs masked
+/// via `IrqDisabled` (`!Send`, `!Sync`).
+pub struct PerCpuCacheGuard {
+    _irq_guard: IrqDisabled,
 }
 
-impl PerCpuCache {
+impl PerCpuCacheGuard {
     fn get_ptr() -> *mut SlabCache {
-        let cache = LOCAL_SLAB_CACHE.load(Ordering::Acquire);
+        let cache = percpu::current().slab_cache.load(Ordering::Acquire);
         if cache.is_null() {
             panic!("Attempted to use alloc/free before x86_64 CPU heap initialization!");
         }
@@ -53,34 +54,29 @@ impl PerCpuCache {
 
 impl SlabCacheStorage for PerCpuCache {
     fn store(ptr: *mut SlabCache) {
-        LOCAL_SLAB_CACHE.store(ptr, Ordering::Release);
+        percpu::current().slab_cache.store(ptr, Ordering::Release);
     }
 
     fn get() -> impl DerefMut<Target = SlabCache> {
-        let flags = ArchImpl::disable_interrupts();
-        Self { flags }
+        PerCpuCacheGuard {
+            _irq_guard: IrqDisabled::new(),
+        }
     }
 }
 
-impl Deref for PerCpuCache {
+impl Deref for PerCpuCacheGuard {
     type Target = SlabCache;
 
     fn deref(&self) -> &Self::Target {
-        // SAFETY: Interrupts are masked while `PerCpuCache` is live.
+        // SAFETY: Interrupts are masked via `_irq_guard` and each CPU owns its own `SlabCache`.
         unsafe { &*Self::get_ptr() }
     }
 }
 
-impl DerefMut for PerCpuCache {
+impl DerefMut for PerCpuCacheGuard {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        // SAFETY: Interrupts are masked while `PerCpuCache` is live.
+        // SAFETY: Interrupts are masked via `_irq_guard` and each CPU owns its own `SlabCache`.
         unsafe { &mut *Self::get_ptr() }
-    }
-}
-
-impl Drop for PerCpuCache {
-    fn drop(&mut self) {
-        ArchImpl::restore_interrupt_state(self.flags);
     }
 }
 

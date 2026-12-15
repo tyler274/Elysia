@@ -1,9 +1,16 @@
-//! Low-level x86_64 CPU interrupt and halt primitives.
+//! Low-level x86_64 CPU interrupt, MSR, CPUID, TSC, and I/O port primitives.
 
 use core::arch::asm;
 
 /// RFLAGS bit 9: Interrupt Flag (IF).
 pub const RFLAGS_IF: u64 = 1 << 9;
+
+/// IA32_APIC_BASE MSR.
+pub const IA32_APIC_BASE: u32 = 0x0000_001B;
+/// IA32_GS_BASE MSR (active kernel GS base).
+pub const IA32_GS_BASE: u32 = 0xC000_0101;
+/// IA32_KERNEL_GS_BASE MSR (swapped via `swapgs`).
+pub const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
 
 /// Reads the current `RFLAGS` register and disables maskable interrupts (`cli`).
 #[inline]
@@ -45,24 +52,143 @@ pub fn halt_once() {
     }
 }
 
-/// Reads the initial APIC ID from CPUID leaf 1 (`EBX[31:24]`).
+/// Executes a spin-loop hint (`pause`).
 #[inline]
-pub fn initial_apic_id() -> usize {
+pub fn pause() {
+    core::hint::spin_loop();
+}
+
+/// Result of a `CPUID` query.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CpuidResult {
+    pub eax: u32,
+    pub ebx: u32,
+    pub ecx: u32,
+    pub edx: u32,
+}
+
+/// Executes `cpuid` with the given `leaf` (`EAX`) and `subleaf` (`ECX`).
+#[inline]
+pub fn cpuid(leaf: u32, subleaf: u32) -> CpuidResult {
+    let eax: u32;
     let ebx: u32;
+    let ecx: u32;
+    let edx: u32;
     unsafe {
         // Save/restore RBX because LLVM reserves RBX in some codegen modes.
         asm!(
             "push rbx",
-            "mov eax, 1",
             "cpuid",
-            "mov {0:e}, ebx",
+            "mov {ebx_out:e}, ebx",
             "pop rbx",
-            out(reg) ebx,
-            out("eax") _,
-            out("ecx") _,
-            out("edx") _,
+            inout("eax") leaf => eax,
+            inout("ecx") subleaf => ecx,
+            ebx_out = out(reg) ebx,
+            lateout("edx") edx,
             options(nomem, preserves_flags),
         );
     }
-    (ebx >> 24) as usize
+    CpuidResult { eax, ebx, ecx, edx }
+}
+
+/// Reads the initial 8-bit APIC ID from CPUID leaf 1 (`EBX[31:24]`), or the full
+/// 32-bit x2APIC ID from leaf `0x0B` when supported.
+#[inline]
+pub fn initial_apic_id() -> u32 {
+    let max_leaf = cpuid(0, 0).eax;
+    if max_leaf >= 0x0B {
+        let leaf_b = cpuid(0x0B, 0);
+        if leaf_b.ebx != 0 {
+            return leaf_b.edx;
+        }
+    }
+    cpuid(1, 0).ebx >> 24
+}
+
+/// Reads a 64-bit Model-Specific Register (`rdmsr`).
+///
+/// # Safety
+/// `msr` must be a valid readable MSR on the current CPU.
+#[inline]
+pub unsafe fn rdmsr(msr: u32) -> u64 {
+    let lo: u32;
+    let hi: u32;
+    unsafe {
+        asm!(
+            "rdmsr",
+            in("ecx") msr,
+            out("eax") lo,
+            out("edx") hi,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    ((hi as u64) << 32) | (lo as u64)
+}
+
+/// Writes a 64-bit Model-Specific Register (`wrmsr`).
+///
+/// # Safety
+/// `msr` must be a valid writable MSR and `value` must not violate CPU invariants.
+#[inline]
+pub unsafe fn wrmsr(msr: u32, value: u64) {
+    let lo = value as u32;
+    let hi = (value >> 32) as u32;
+    unsafe {
+        asm!(
+            "wrmsr",
+            in("ecx") msr,
+            in("eax") lo,
+            in("edx") hi,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+/// Reads the serialized Time-Stamp Counter (`lfence; rdtsc`).
+#[inline]
+pub fn rdtsc() -> u64 {
+    let lo: u32;
+    let hi: u32;
+    unsafe {
+        asm!(
+            "lfence",
+            "rdtsc",
+            out("eax") lo,
+            out("edx") hi,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    ((hi as u64) << 32) | (lo as u64)
+}
+
+/// Writes a byte to an x86 I/O port (`out dx, al`).
+///
+/// # Safety
+/// Writing to hardware I/O ports can reconfigure or reset system devices.
+#[inline]
+pub unsafe fn outb(port: u16, value: u8) {
+    unsafe {
+        asm!(
+            "out dx, al",
+            in("dx") port,
+            in("al") value,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+/// Writes a 16-bit word to an x86 I/O port (`out dx, ax`).
+///
+/// # Safety
+/// Writing to hardware I/O ports can reconfigure or reset system devices.
+#[inline]
+pub unsafe fn outw(port: u16, value: u16) {
+    unsafe {
+        asm!(
+            "out dx, ax",
+            in("dx") port,
+            in("ax") value,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
 }

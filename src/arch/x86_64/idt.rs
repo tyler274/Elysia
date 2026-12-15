@@ -1,8 +1,14 @@
-//! x86_64 Interrupt Descriptor Table (IDT) setup.
+//! x86_64 Interrupt Descriptor Table (IDT) setup (CPU exceptions + APIC/IOAPIC IRQs).
 
 use core::{arch::asm, cell::SyncUnsafeCell, mem::size_of};
 
-use super::gdt::{DOUBLE_FAULT_IST_INDEX, KERNEL_CS};
+use super::{
+    apic::{
+        APIC_IPI_VECTOR, APIC_SPURIOUS_VECTOR, APIC_TIMER_VECTOR, IRQ_SPI_BASE_VECTOR,
+        IRQ_SPI_COUNT,
+    },
+    gdt::{DOUBLE_FAULT_IST_INDEX, KERNEL_CS},
+};
 
 const IDT_ENTRIES: usize = 256;
 
@@ -66,33 +72,59 @@ static IDT: SyncUnsafeCell<Idt> = SyncUnsafeCell::new(Idt([IdtEntry::missing(); 
 
 unsafe extern "C" {
     static __x86_64_exception_stub_table: [usize; 32];
+    static __x86_64_irq_stub_table: [usize; IRQ_SPI_COUNT];
+    static __x86_64_apic_stub_table: [usize; 3];
 }
 
-/// Populates CPU exception gates 0..32 (with IST1 for `#DF`, vector 8) and
-/// loads the IDT register via `lidt`.
+/// Loads the already-populated shared IDT register on the current CPU via `lidt`.
 ///
 /// # Safety
-/// Must be called after `gdt::init()` during early single-core BSP boot.
-pub unsafe fn init() {
+/// Must be called after `init()` has populated `IDT` and `gdt::init_for_cpu()` has run.
+pub unsafe fn load() {
+    let idtr = DescriptorTablePointer {
+        limit: (size_of::<Idt>() - 1) as u16,
+        base: IDT.get().addr() as u64,
+    };
     unsafe {
-        let idt = &mut *IDT.get();
-        let stubs_ptr = (&raw const __x86_64_exception_stub_table).cast::<usize>();
-
-        for (vec, entry) in idt.0.iter_mut().enumerate().take(32) {
-            let stub_addr = stubs_ptr.add(vec).read();
-            let ist = if vec == 8 { DOUBLE_FAULT_IST_INDEX } else { 0 };
-            *entry = IdtEntry::interrupt_gate(stub_addr, KERNEL_CS, ist);
-        }
-
-        let idtr = DescriptorTablePointer {
-            limit: (size_of::<Idt>() - 1) as u16,
-            base: IDT.get().addr() as u64,
-        };
-
         asm!(
             "lidt [{0}]",
             in(reg) &raw const idtr,
             options(readonly, nostack, preserves_flags),
         );
+    }
+}
+
+/// Populates CPU exception gates 0..32 (with IST1 for `#DF`, vector 8) and
+/// hardware IRQ gates (IOAPIC 32..47, APIC timer 236, IPI 240, spurious 255),
+/// then loads the IDT register via `lidt`.
+///
+/// # Safety
+/// Must be called after `gdt::init_for_cpu(0)` during early single-core BSP boot.
+pub unsafe fn init() {
+    unsafe {
+        let idt = &mut *IDT.get();
+        let exc_stubs = (&raw const __x86_64_exception_stub_table).cast::<usize>();
+        for (vec, entry) in idt.0.iter_mut().enumerate().take(32) {
+            let stub_addr = exc_stubs.add(vec).read();
+            let ist = if vec == 8 { DOUBLE_FAULT_IST_INDEX } else { 0 };
+            *entry = IdtEntry::interrupt_gate(stub_addr, KERNEL_CS, ist);
+        }
+
+        let irq_stubs = (&raw const __x86_64_irq_stub_table).cast::<usize>();
+        for i in 0..IRQ_SPI_COUNT {
+            let vec = IRQ_SPI_BASE_VECTOR as usize + i;
+            let stub_addr = irq_stubs.add(i).read();
+            idt.0[vec] = IdtEntry::interrupt_gate(stub_addr, KERNEL_CS, 0);
+        }
+
+        let apic_stubs = (&raw const __x86_64_apic_stub_table).cast::<usize>();
+        idt.0[APIC_TIMER_VECTOR as usize] =
+            IdtEntry::interrupt_gate(apic_stubs.add(0).read(), KERNEL_CS, 0);
+        idt.0[APIC_IPI_VECTOR as usize] =
+            IdtEntry::interrupt_gate(apic_stubs.add(1).read(), KERNEL_CS, 0);
+        idt.0[APIC_SPURIOUS_VECTOR as usize] =
+            IdtEntry::interrupt_gate(apic_stubs.add(2).read(), KERNEL_CS, 0);
+
+        load();
     }
 }

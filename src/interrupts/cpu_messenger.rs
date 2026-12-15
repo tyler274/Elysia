@@ -23,7 +23,7 @@ use log::warn;
 
 pub enum Message {
     EnqueueWork(Arc<Work>),
-    #[expect(unused)]
+    #[cfg_attr(not(target_arch = "x86_64"), expect(unused))]
     WakeupTask(Waker),
 }
 

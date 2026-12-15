@@ -27,12 +27,15 @@ use crate::{
 
 use super::Arch;
 
+pub mod acpi;
+pub mod apic;
 mod boot;
-mod cpu_ops;
+pub mod cpu_ops;
 mod exceptions;
 mod gdt;
 mod idt;
-mod memory;
+pub mod memory;
+pub mod percpu;
 pub mod ptrace;
 pub mod serial;
 
@@ -51,7 +54,7 @@ impl CpuOps for X86_64 {
     type InterruptFlags = u64;
 
     fn id() -> usize {
-        cpu_ops::initial_apic_id()
+        percpu::current_cpu_id()
     }
 
     fn halt() -> ! {
@@ -109,8 +112,7 @@ impl Arch for X86_64 {
     }
 
     fn cpu_count() -> usize {
-        // Single BSP until ACPI MADT / SMP bring-up in TYL-160.
-        1
+        acpi::cpu_count()
     }
 
     fn new_user_context(entry_point: VA, stack_top: VA) -> Self::UserContext {
@@ -170,16 +172,45 @@ impl Arch for X86_64 {
 
     fn power_off() -> ! {
         Self::disable_interrupts();
-        // Firecracker / QEMU i8042 keyboard-controller reset/shutdown pulse,
-        // followed by QEMU isa-debug-exit / ACPI S5 fallback, then halt loop.
+        // Deterministic exit sequence across Firecracker, QEMU, and bare metal:
+        // 1. Firecracker / i8042 keyboard controller reset/shutdown pulse (0x64 <- 0xFE),
+        //    followed by a brief TSC pause so Firecracker's VMM thread can process the
+        //    reset eventfd before falling through to QEMU-specific I/O ports.
+        // 2. QEMU / Bochs ACPI PM1a S5 power-off ports (0x604, 0xB004) & isa-debug-exit (0x501).
+        // 3. Guaranteed triple-fault reset (zero-length IDTR + `int3`) if I/O ports are ignored.
         unsafe {
-            // QEMU PIIX4 / Firecracker i8042 reset port 0x64 <- 0xFE.
-            asm!("out 0x64, al", in("al") 0xfe_u8, options(nomem, nostack));
+            cpu_ops::outb(0x64, 0xFE);
+            let start = cpu_ops::rdtsc();
+            while cpu_ops::rdtsc().wrapping_sub(start) < 5_000_000 {
+                cpu_ops::pause();
+            }
+            cpu_ops::outw(0x604, 0x2000);
+            cpu_ops::outw(0xB004, 0x2000);
+            cpu_ops::outb(0x501, 0x00);
+
+            #[repr(C, packed)]
+            struct NullIdtr {
+                limit: u16,
+                base: u64,
+            }
+            let null_idtr = NullIdtr { limit: 0, base: 0 };
+            asm!(
+                "lidt [{0}]",
+                "int3",
+                in(reg) &raw const null_idtr,
+                options(nostack),
+            );
         }
         Self::halt()
     }
 
     fn restart() -> ! {
+        Self::disable_interrupts();
+        unsafe {
+            // i8042 CPU reset line, then PCI CF9 full reset, then triple-fault fallback.
+            cpu_ops::outb(0x64, 0xFE);
+            cpu_ops::outb(0xCF9, 0x06);
+        }
         Self::power_off()
     }
 

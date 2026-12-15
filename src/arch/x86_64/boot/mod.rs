@@ -4,6 +4,7 @@ use alloc::{string::ToString, sync::Arc, vec::Vec};
 use core::arch::{asm, global_asm};
 
 use libkernel::{
+    CpuOps,
     driver::CharDevDescriptor,
     memory::allocators::{phys::FrameAllocator, slab::allocator::SlabAllocator},
     sync::per_cpu::setup_percpu,
@@ -13,21 +14,24 @@ use log::info;
 use crate::{
     arch::Arch,
     console::{set_active_console, setup_console_logger},
-    drivers::{ReservedMajors, init::run_initcalls},
+    drivers::{ReservedMajors, init::run_initcalls, timer::x86_64_apic},
+    interrupts::cpu_messenger::cpu_messenger_init,
     kmain,
     memory::{INITAL_ALLOCATOR, PAGE_ALLOC},
 };
 
 use super::{
-    X86_64,
+    X86_64, acpi, apic, cpu_ops,
     exceptions::{X86_64ExceptionState, breakpoint_hits},
     gdt, idt,
     memory::heap::{KernelHeap, SLAB_ALLOC},
+    percpu,
     serial::{self, Com1Console},
 };
 
 pub mod paging;
 pub mod pvh;
+pub mod smp;
 
 global_asm!(include_str!("start.S"), options(att_syntax));
 
@@ -42,13 +46,17 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
         env!("MOSS_VERSION"),
     ));
 
-    // 2. Load permanent 64-bit GDT + TSS (with IST1 double-fault stack) and IDT.
+    // 2. Load BSP private GDT + TSS (with IST1 double-fault stack), initialize
+    //    BSP `IA32_GS_BASE` (must happen AFTER `gdt::init_for_cpu` reloads `gs`),
+    //    and load the shared 256-entry IDT.
+    let bsp_apic_id = cpu_ops::initial_apic_id();
     unsafe {
-        gdt::init();
+        gdt::init_for_cpu(0);
+        percpu::init_for_cpu(0, bsp_apic_id);
         idt::init();
     }
     serial::write_fmt(format_args!(
-        "[moss-x86_64] GDT + TSS (IST1 #DF stack) + 256-entry IDT loaded\n"
+        "[moss-x86_64] GDT + TSS (IST1 #DF) + GSBASE (cpu=0, apic={bsp_apic_id}) + 256-entry IDT loaded\n"
     ));
 
     // Exercise the IDT live with a software breakpoint (#BP, vector 3).
@@ -61,7 +69,8 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
         "IDT #BP self-test did not invoke exception handler"
     );
 
-    // 3. Parse Firecracker PVH hvm_start_info while early 1 GiB identity map is active.
+    // 3. Parse Firecracker PVH hvm_start_info and discover SMP/APIC topology
+    //    (ACPI MADT or Intel MP table) while the early 1 GiB identity map is active.
     let pvh_info = unsafe { pvh::parse_and_store(pvh_start_info_pa) }
         .unwrap_or_else(|e| panic!("Failed to parse Firecracker PVH hvm_start_info: {e:?}"));
     serial::write_fmt(format_args!(
@@ -70,6 +79,16 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
         pvh_info.memmap_entries().len(),
         pvh_info.rsdp_paddr,
         pvh_info.cmdline_str()
+    ));
+
+    let topo = unsafe { acpi::discover_early(pvh_info.rsdp_paddr as usize) };
+    serial::write_fmt(format_args!(
+        "[moss-x86_64] SMP topology ({:?}): {} CPU(s) {:?}, lapic=0x{:x}, ioapic=0x{:x}\n",
+        topo.source,
+        topo.cpu_count,
+        topo.apic_ids(),
+        topo.lapic_phys,
+        topo.ioapic_phys,
     ));
 
     // 4. Populate `smalloc`, build W^X higher-half + PAGE_OFFSET 4-level PML4 via
@@ -115,18 +134,29 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     );
 
     info!(
-        "x86_64 buddy + slab heap online (RAM={} MiB, PML4=0x{:x})",
+        "x86_64 buddy + GSBASE slab heap online (RAM={} MiB, PML4=0x{:x}, CPUs={})",
         mem_summary.total_ram_bytes / (1024 * 1024),
         mem_summary.kernel_pml4.value(),
+        X86_64::cpu_count(),
     );
 
-    // 7. Initialize per-CPU storage and kernel driver initcalls.
+    // 7. Initialize per-CPU storage for all discovered CPUs and run driver initcalls.
     unsafe {
         setup_percpu(X86_64::cpu_count());
         run_initcalls();
     }
 
-    // 8. Hand off to Moss's architecture-independent Rust `kmain`.
+    // 8. Initialize Local APIC / x2APIC + IOAPIC, TSC + APIC timer, and `cpu_messenger`.
+    apic::init_bsp().unwrap_or_else(|e| panic!("Failed to initialize x86_64 APIC: {e}"));
+    x86_64_apic::init_bsp().unwrap_or_else(|e| panic!("Failed to initialize x86_64 timer: {e}"));
+    cpu_messenger_init(X86_64::cpu_count());
+    X86_64::enable_interrupts();
+
+    // 9. Bring up all secondary APs via INIT-SIPI-SIPI and verify timer + IPI delivery.
+    smp::boot_secondaries(mem_summary.kernel_pml4.value());
+    smp::verify_smp_timer_and_ipis();
+
+    // 10. Hand off to Moss's architecture-independent Rust `kmain`.
     let cmdline = X86_64::get_cmdline().unwrap_or_else(|| "".to_string());
     let mut boot_frame = X86_64ExceptionState::default();
     kmain(cmdline, &raw mut boot_frame);
