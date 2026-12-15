@@ -128,11 +128,15 @@ jobs:
 
       - name: Install Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
 
       - name: Install Kani verifier
         run: |
-          cargo install --locked kani-verifier
+          cargo install --locked --target x86_64-unknown-linux-gnu kani-verifier
           cargo kani setup
 
       - name: Run libkernel Kani formal proofs
+        env:
+          CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: cargo kani --package libkernel --all-features
