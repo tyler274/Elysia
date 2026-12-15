@@ -1587,7 +1587,7 @@ mod kani_proofs {
         let size = align;
 
         if let Ok(pa) = sm.alloc(size, align) {
-            assert_eq!(pa.value() % align, 0);
+            assert_eq!(pa.value() & (align - 1), 0);
             let allocated = PhysMemoryRegion::new(pa, size);
             assert!(allocated.intersection(res).is_none());
         }

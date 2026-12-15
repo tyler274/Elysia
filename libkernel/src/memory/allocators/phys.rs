@@ -1160,13 +1160,13 @@ mod kani_proofs {
 
         let block_pages = 1usize << order;
         let parent_pages = 1usize << (order + 1);
-        let pfn = PageFrame::from_pfn(block_idx * block_pages);
+        let pfn = PageFrame::from_pfn(block_idx << order);
         let buddy = pfn.buddy(order);
 
         assert_ne!(pfn, buddy);
         assert_eq!(buddy.buddy(order), pfn);
         let merged = min(pfn, buddy);
-        assert_eq!(merged.value() % parent_pages, 0);
+        assert_eq!(merged.value() & (parent_pages - 1), 0);
         assert_eq!(pfn.value().abs_diff(buddy.value()), block_pages);
     }
 }

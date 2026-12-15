@@ -121,6 +121,7 @@ jobs:
     name: Tier 2 — Kani formal verification (libkernel invariants)
     needs: tier0-lint-and-unit
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository

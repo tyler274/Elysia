@@ -1195,11 +1195,11 @@ mod kani_proofs {
         let file_size: u64 = kani::any();
         kani::assume(file_size <= (1u64 << 40));
         let has_frag: bool = kani::any();
-        let num_blocks = if has_frag {
-            file_size / bs
-        } else {
-            file_size.div_ceil(bs)
-        };
-        assert!(num_blocks <= (file_size / bs) + 1);
+        // Exact power-of-two shift equivalents avoid a 64x64 symbolic divider in CBMC.
+        let floor_blocks = file_size >> block_log;
+        let ceil_blocks = (file_size + (bs - 1)) >> block_log;
+        let num_blocks = if has_frag { floor_blocks } else { ceil_blocks };
+        assert!(num_blocks <= floor_blocks + 1);
+        assert!((num_blocks << block_log) >= (file_size & !(bs - 1)));
     }
 }

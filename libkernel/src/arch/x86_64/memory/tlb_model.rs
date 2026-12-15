@@ -131,6 +131,7 @@ mod kani_proofs {
     use super::*;
 
     #[kani::proof]
+    #[kani::unwind(4)]
     fn kani_dekker_tlb_no_missed_flush_and_no_abba_deadlock() {
         let target_pml4: u64 = 0x2000;
         let in_kernel: bool = kani::any();
