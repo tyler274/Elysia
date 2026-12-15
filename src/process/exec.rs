@@ -14,7 +14,10 @@ use crate::{
 use alloc::borrow::ToOwned;
 use alloc::{string::String, vec};
 use alloc::{string::ToString, sync::Arc, vec::Vec};
-use auxv::{AT_BASE, AT_ENTRY, AT_NULL, AT_PAGESZ, AT_PHDR, AT_PHENT, AT_PHNUM, AT_RANDOM};
+use auxv::{
+    AT_BASE, AT_CLKTCK, AT_EGID, AT_ENTRY, AT_EUID, AT_EXECFN, AT_GID, AT_NULL, AT_PAGESZ, AT_PHDR,
+    AT_PHENT, AT_PHNUM, AT_RANDOM, AT_SECURE, AT_UID,
+};
 use core::{ffi::c_char, mem, slice};
 use libkernel::memory::address_space::{UserAddressSpace, VirtualMemory};
 use libkernel::{
@@ -157,12 +160,21 @@ async fn exec_elf(
 
     let mut vmas = Vec::new();
 
-    // Process the binary program headers.
-    if let Some(hdr_addr) =
+    // Process the binary program headers. Prefer an explicit `PT_PHDR` entry
+    // when present (standard for dynamically linked glibc binaries), falling
+    // back to the `p_offset == 0` `PT_LOAD` mapping + `e_phoff`.
+    let explicit_phdr = hdrs
+        .iter()
+        .find(|hdr| hdr.p_type(endian) == elf::PT_PHDR)
+        .map(|hdr| VA::from_value(hdr.p_vaddr(endian) as usize + main_bias.unwrap_or(0)));
+
+    let fallback_phdr =
         process_prog_headers(hdrs, &mut vmas, main_bias, inode.clone(), path, endian)
-    {
+            .map(|hdr_addr| hdr_addr.add_bytes(elf.e_phoff(endian) as _));
+
+    if let Some(phdr_va) = explicit_phdr.or(fallback_phdr) {
         auxv.push(AT_PHDR);
-        auxv.push(hdr_addr.add_bytes(elf.e_phoff(endian) as _).value() as _);
+        auxv.push(phdr_va.value() as _);
     }
 
     let main_entry = VA::from_value(elf.e_entry(endian) as usize + main_bias.unwrap_or(0));
@@ -170,6 +182,28 @@ async fn exec_elf(
     // AT_ENTRY is the same in the static and interp case.
     auxv.push(AT_ENTRY);
     auxv.push(main_entry.value() as _);
+
+    {
+        let creds = ctx.shared().creds.lock_save_irq();
+        let uid: u32 = creds.uid().into();
+        let euid: u32 = creds.euid().into();
+        let gid: u32 = creds.gid().into();
+        let egid: u32 = creds.egid().into();
+        auxv.extend_from_slice(&[
+            AT_UID,
+            uid as u64,
+            AT_EUID,
+            euid as u64,
+            AT_GID,
+            gid as u64,
+            AT_EGID,
+            egid as u64,
+            AT_CLKTCK,
+            100,
+            AT_SECURE,
+            0,
+        ]);
+    }
 
     let entry_addr = if let Some(path) = interp_path {
         auxv.push(AT_BASE);
@@ -308,14 +342,20 @@ fn setup_user_stack(
     let mut string_addrs = Vec::new();
     let mut total_string_size = 0;
 
-    // We add strings to the stack from top-down.
+    // Reserve 16 dedicated bytes at the top of the user stack for `AT_RANDOM`
+    // so they never overlap `argv`/`envp` strings (glibc uses these bytes for
+    // `__stack_chk_guard` and `PTR_MANGLE`).
+    const AT_RANDOM_SIZE: usize = 16;
+    let random_va = STACK_END - AT_RANDOM_SIZE;
+
+    // We add strings to the stack from top-down below `random_va`.
     for s in envp.iter().chain(argv.iter()) {
         let len = s.len() + 1; // +1 for null terminator
         total_string_size += len;
         string_addrs.push(len); // Temporarily store length
     }
 
-    let mut current_va = STACK_END;
+    let mut current_va = random_va;
     for len in string_addrs.iter_mut().rev() {
         // Now calculate the final virtual address of each string.
         current_va -= *len;
@@ -335,8 +375,11 @@ fn setup_user_stack(
     auxv.push(AT_PAGESZ);
     auxv.push(PAGE_SIZE as u64);
     auxv.push(AT_RANDOM);
-    // TODO: SECURITY: Actually make this a random value.
-    auxv.push(STACK_END as u64 - 0x10);
+    auxv.push(random_va as u64);
+    if let Some(&execfn_addr) = argv_addrs.first() {
+        auxv.push(AT_EXECFN);
+        auxv.push(execfn_addr as u64);
+    }
     auxv.push(AT_NULL);
     auxv.push(0);
 
@@ -346,7 +389,7 @@ fn setup_user_stack(
 
     // The top of the info block must be 16-byte aligned. The stack pointer on
     // entry to the new process must also be 16-byte aligned.
-    let strings_base_va = STACK_END - total_string_size;
+    let strings_base_va = random_va - total_string_size;
     let final_sp_unaligned = strings_base_va - info_block_size;
     let final_sp_val = final_sp_unaligned & !0xF; // Align down to 16 bytes
 
@@ -357,8 +400,24 @@ fn setup_user_stack(
 
     let mut stack_image = vec![0u8; total_stack_size];
 
-    // Write strings into the image
-    let mut string_cursor = STACK_END;
+    // Populate the 16-byte `AT_RANDOM` block with non-zero entropy derived
+    // from system uptime + stack address so glibc stack canaries are active.
+    let random_offset = total_stack_size - AT_RANDOM_SIZE;
+    let mut seed = crate::drivers::timer::uptime().as_nanos() as u64 ^ (final_sp_val as u64);
+    if seed == 0 {
+        seed = 0x9e37_79b9_7f4a_7c15;
+    }
+    let mut rand_bytes = [0u8; AT_RANDOM_SIZE];
+    for chunk in rand_bytes.as_chunks_mut::<8>().0 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        *chunk = seed.to_le_bytes();
+    }
+    stack_image[random_offset..random_offset + AT_RANDOM_SIZE].copy_from_slice(&rand_bytes);
+
+    // Write strings into the image below the `AT_RANDOM` block
+    let mut string_cursor = random_va;
     for s in envp.iter().chain(argv.iter()).rev() {
         string_cursor -= s.len() + 1;
         let offset = total_stack_size - (STACK_END - string_cursor);

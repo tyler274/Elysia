@@ -212,11 +212,28 @@ pub fn parse_virtio_mmio_cmdline(cmdline: &str) -> Vec<VirtioMmioSpec> {
 
 /// Returns the first discovered VirtIO block device (`vda`) as a `BlockDevice`.
 pub fn primary_block_device() -> Option<Box<dyn BlockDevice>> {
+    block_device(0)
+}
+
+/// Returns the `index`-th discovered VirtIO block device (`0 = vda`, `1 = vdb`, ...).
+pub fn block_device(index: usize) -> Option<Box<dyn BlockDevice>> {
     BLK_DEVICES
         .lock_save_irq()
-        .first()
+        .get(index)
         .cloned()
         .map(|dev| Box::new(VirtioBlkHandle(dev)) as Box<dyn BlockDevice>)
+}
+
+/// Resolves a VirtIO block device name such as `/dev/vda`, `vda`, `/dev/vdb`, or `vdb`.
+pub fn block_device_by_name(name: &str) -> Option<Box<dyn BlockDevice>> {
+    let short = name.strip_prefix("/dev/").unwrap_or(name);
+    let suffix = short.strip_prefix("vd")?;
+    let bytes = suffix.as_bytes();
+    if bytes.len() == 1 && bytes[0].is_ascii_lowercase() {
+        let idx = (bytes[0] - b'a') as usize;
+        return block_device(idx);
+    }
+    None
 }
 
 /// Returns the number of discovered VirtIO block devices.

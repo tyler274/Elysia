@@ -156,9 +156,10 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     crate::drivers::uart::register_uart_console(Arc::new(Com1Console), true)
         .unwrap_or_else(|e| panic!("Failed to register COM1 /dev/ttyS0 console: {e}"));
 
-    // 8. Initialize Local APIC / x2APIC + IOAPIC, TSC + APIC timer, and `cpu_messenger`.
+    // 8. Initialize Local APIC / x2APIC + IOAPIC, TSC + APIC timer, entropy source, and `cpu_messenger`.
     apic::init_bsp().unwrap_or_else(|e| panic!("Failed to initialize x86_64 APIC: {e}"));
     x86_64_apic::init_bsp().unwrap_or_else(|e| panic!("Failed to initialize x86_64 timer: {e}"));
+    register_x86_64_entropy_source();
     cpu_messenger_init(X86_64::cpu_count());
     X86_64::enable_interrupts();
 
@@ -172,4 +173,40 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     kmain(cmdline, &raw mut boot_frame);
 
     unsafe { super::exceptions::enter_userspace(&raw mut boot_frame) }
+}
+
+/// Hardware `RDRAND` (with TSC fallback) entropy source feeding Moss's global `EntropyPool`.
+struct X86_64CpuEntropy;
+
+impl crate::kernel::rand::EntropySource for X86_64CpuEntropy {
+    fn get_entropy(&self, buf: &mut [u8]) -> (usize, usize) {
+        let mut written = 0usize;
+        let mut bits = 0usize;
+        for chunk in buf.as_chunks_mut::<8>().0 {
+            if let Some(val) = super::cpu_ops::rdrand64() {
+                *chunk = val.to_le_bytes();
+                bits += 64;
+            } else {
+                // Fallback for CPUs/VMs without RDRAND: mix TSC with splitmix64.
+                let mut x = super::cpu_ops::rdtsc().wrapping_add(0x9e37_79b9_7f4a_7c15);
+                x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                x ^= x >> 31;
+                *chunk = x.to_le_bytes();
+                bits += 32;
+            }
+            written += 8;
+        }
+        (written, bits)
+    }
+}
+
+fn register_x86_64_entropy_source() {
+    let source = Arc::new(X86_64CpuEntropy);
+    let mut seed = [0u8; 32];
+    let (n, bits) = crate::kernel::rand::EntropySource::get_entropy(source.as_ref(), &mut seed);
+    crate::kernel::rand::register_entropy_source(source);
+    if n > 0 {
+        crate::kernel::rand::entropy_pool().add_entropy(&seed[..n], bits.max(256));
+    }
 }

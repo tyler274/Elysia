@@ -634,6 +634,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         108 => sys_getegid(&ctx).map_err(|e| match e {}),
         109 => sys_setpgid(&ctx, arg1 as _, Pgid(arg2 as _)),
         110 => sys_getppid(&ctx).map_err(|e| match e {}),
+        111 => sys_getpgid(&ctx, 0),
         112 => sys_setsid(&ctx).await,
         113 => sys_setreuid(&ctx, arg1 as _, arg2 as _),
         114 => sys_setregid(&ctx, arg1 as _, arg2 as _),
@@ -1104,6 +1105,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        334 => Err(KernelError::NotSupported), // rseq -> glibc falls back cleanly
         434 => sys_pidfd_open(&ctx, arg1 as _, arg2 as _).await,
         435 => Err(KernelError::NotSupported), // clone3 -> libc falls back to clone(2)
         436 => sys_close_range(&ctx, arg1.into(), arg2.into(), arg3 as _).await,
