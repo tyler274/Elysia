@@ -46,7 +46,7 @@ impl From<UserSigAltStack> for Option<AltSigStack> {
     }
 }
 
-const MIN_STACK_SZ: usize = 128;
+const MIN_STACK_SZ: usize = 2048;
 
 impl From<Option<AltSigStack>> for UserSigAltStack {
     fn from(value: Option<AltSigStack>) -> Self {
@@ -90,6 +90,11 @@ pub async fn sys_sigaltstack(
         let old_ss_value = signals.alt_stack.clone();
 
         if let Some(ss) = ss {
+            // SS_AUTODISARM requires delivery and sigreturn support.
+            if ss.ss_flags.bits() & !SigAltStackFlags::SS_DISABLE.bits() != 0 {
+                Err(KernelError::InvalidValue)?;
+            }
+
             // Disabling ignores ss_sp/ss_size, including the zero-sized
             // disabled state returned when no alternate stack is installed.
             if !ss.ss_flags.contains(SigAltStackFlags::SS_DISABLE) && ss.ss_size < MIN_STACK_SZ {

@@ -4,12 +4,12 @@
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use core::{
     ptr,
-    sync::atomic::{Ordering, fence},
+    sync::atomic::{AtomicU64, Ordering, fence},
 };
 
 use libkernel::{
     error::{KernelError, Result},
-    memory::{PAGE_SIZE, allocators::phys::PageAllocation},
+    memory::{PAGE_SIZE, address::PA, allocators::phys::PageAllocation},
 };
 use libkernel_vmm::{
     VmmError,
@@ -25,6 +25,7 @@ use crate::{
         dma::DmaBuffer,
         iommu::amd_vi::{self, AmdViDomain},
     },
+    memory::PageOffsetTranslator,
 };
 
 fn vmm_err_to_kernel(err: VmmError) -> KernelError {
@@ -113,6 +114,77 @@ impl NptPageTable {
         self.iommu_domain.as_ref()
     }
 
+    /// Resolves a 4 KiB-aligned guest `gpa` to `(hpa, readonly)` if backed by a slot.
+    pub fn translate_gpa(&self, gpa: u64) -> Option<(u64, bool)> {
+        let page_gpa = gpa & !NPT_PAGE_MASK;
+        self.slots
+            .iter()
+            .find_map(|s| s.translate_page(page_gpa).map(|hpa| (hpa, s.readonly)))
+    }
+
+    /// An L1 NPT entry is a guest address, never a host table pointer. Keep
+    /// the slot pin alive for the entire atomic read or A/D compare-exchange.
+    fn guest_entry(&self, gpa: u64, write: bool) -> Option<&AtomicU64> {
+        let (hpa, readonly) = self.translate_gpa(gpa)?;
+        if gpa & 7 != 0 || (write && readonly) {
+            return None;
+        }
+        let addr = hpa | (gpa & NPT_PAGE_MASK);
+        let ptr = PA::from_value(addr as usize)
+            .to_va::<PageOffsetTranslator>()
+            .as_ptr_mut();
+        // SAFETY: An aligned u64 fits in this pinned page. The returned borrow
+        // cannot outlive the slot lock and all entry accesses here are atomic.
+        Some(unsafe { AtomicU64::from_ptr(ptr.cast()) })
+    }
+
+    pub fn read_guest_entry(&self, gpa: u64) -> Option<u64> {
+        Some(self.guest_entry(gpa, false)?.load(Ordering::Acquire))
+    }
+
+    pub fn mark_guest_entry(&self, gpa: u64, old: u64, new: u64) -> bool {
+        self.guest_entry(gpa, true).is_some_and(|entry| {
+            entry
+                .compare_exchange(old, new, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        })
+    }
+
+    /// Reads one 4 KiB guest page at `gpa` into `dst` via the kernel direct map.
+    pub fn read_guest_page(&self, gpa: u64, dst: &mut [u8; PAGE_SIZE]) -> Result<()> {
+        if (gpa & NPT_PAGE_MASK) != 0 {
+            return Err(KernelError::InvalidValue);
+        }
+        let (hpa, _) = self.translate_gpa(gpa).ok_or(KernelError::Fault)?;
+        let ptr = PA::from_value(hpa as usize)
+            .to_va::<PageOffsetTranslator>()
+            .as_ptr() as *const u8;
+        // SAFETY: `hpa` belongs to a pinned `PageAllocation` inside `self.slots` and `PAGE_SIZE == 4096`.
+        unsafe {
+            ptr::copy_nonoverlapping(ptr, dst.as_mut_ptr(), PAGE_SIZE);
+        }
+        Ok(())
+    }
+
+    /// Writes one 4 KiB guest page at `gpa` from `src`, rejecting read-only slots.
+    pub fn write_guest_page(&self, gpa: u64, src: &[u8; PAGE_SIZE]) -> Result<()> {
+        if (gpa & NPT_PAGE_MASK) != 0 {
+            return Err(KernelError::InvalidValue);
+        }
+        let (hpa, readonly) = self.translate_gpa(gpa).ok_or(KernelError::Fault)?;
+        if readonly {
+            return Err(KernelError::NotPermitted);
+        }
+        let ptr = PA::from_value(hpa as usize)
+            .to_va::<PageOffsetTranslator>()
+            .as_ptr_mut() as *mut u8;
+        // SAFETY: `hpa` belongs to a pinned writable `PageAllocation` inside `self.slots`.
+        unsafe {
+            ptr::copy_nonoverlapping(src.as_ptr(), ptr, PAGE_SIZE);
+        }
+        Ok(())
+    }
+
     #[inline]
     fn read_entry(&self, table_idx: usize, slot: usize) -> u64 {
         let ptr = self.tables[table_idx].as_slice().as_ptr() as *const u64;
@@ -125,6 +197,15 @@ impl NptPageTable {
         let ptr = self.tables[table_idx].as_mut_ptr() as *mut u64;
         // SAFETY: `table_idx < tables.len()` and `slot < 512` within 4 KiB page.
         unsafe { ptr::write_volatile(ptr.add(slot), val.to_le()) };
+    }
+
+    /// Discard a stopped vCPU's private shadow mappings, retaining its root PA.
+    pub fn clear_shadow(&mut self) {
+        debug_assert!(self.slots.is_empty() && self.iommu_domain.is_none());
+        self.tables[0].as_mut_slice().fill(0);
+        self.tables.truncate(1);
+        let root = self.root_pa();
+        self.pa_to_idx.retain(|pa, _| *pa == root);
     }
 
     /// Installs or updates a 4 KiB NPT leaf PTE (`W^X` enforced via `libkernel_vmm`).
