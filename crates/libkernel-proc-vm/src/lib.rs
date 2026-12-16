@@ -20,6 +20,9 @@ use vmarea::{FaultValidation, VMAPermissions, VMArea, VMAreaKind};
 #[cfg(all(test, loom))]
 mod loom_tests;
 
+#[cfg(kani)]
+mod kani_proofs;
+
 pub mod memory_map;
 pub mod vmarea;
 
