@@ -53,6 +53,8 @@ pub const ZFS_IOC_POOL_STATS: u32 = ZFS_IOC_BASE + 5;
 pub const ZFS_IOC_POOL_TRYIMPORT: u32 = ZFS_IOC_BASE + 6;
 /// OpenZFS `ZFS_IOC_POOL_SCAN` (scrub/resilver).
 pub const ZFS_IOC_POOL_SCAN: u32 = ZFS_IOC_BASE + 7;
+/// OpenZFS `ZFS_IOC_POOL_SCRUB` (`ZFS_IOC_BASE + 0x57`).
+pub const ZFS_IOC_POOL_SCRUB: u32 = ZFS_IOC_BASE + 0x57;
 /// OpenZFS `ZFS_IOC_OBJSET_STATS`.
 pub const ZFS_IOC_OBJSET_STATS: u32 = ZFS_IOC_BASE + 0x12;
 /// OpenZFS `ZFS_IOC_DATASET_LIST_NEXT`.
@@ -108,6 +110,8 @@ pub enum ZfsIoctlCmd {
     LoadKey = ZFS_IOC_LOAD_KEY,
     /// `ZFS_IOC_UNLOAD_KEY`
     UnloadKey = ZFS_IOC_UNLOAD_KEY,
+    /// `ZFS_IOC_POOL_SCRUB`
+    PoolScrub = ZFS_IOC_POOL_SCRUB,
 }
 
 impl ZfsIoctlCmd {
@@ -128,6 +132,7 @@ impl ZfsIoctlCmd {
             ZFS_IOC_RECV => Ok(Self::Recv),
             ZFS_IOC_LOAD_KEY => Ok(Self::LoadKey),
             ZFS_IOC_UNLOAD_KEY => Ok(Self::UnloadKey),
+            ZFS_IOC_POOL_SCRUB => Ok(Self::PoolScrub),
             _ => Err(IoctlError::UnknownCommand(raw)),
         }
     }
@@ -414,6 +419,12 @@ pub enum ZfsIoctlRequest {
     PoolStats(PoolStatsReq),
     /// `ZFS_IOC_POOL_SCAN`
     PoolScan(PoolScanReq),
+    /// `ZFS_IOC_OBJSET_STATS`
+    ObjsetStats(String),
+    /// `ZFS_IOC_DATASET_LIST_NEXT`
+    DatasetListNext(String),
+    /// `ZFS_IOC_SNAPSHOT_LIST_NEXT`
+    SnapshotListNext(String),
     /// `ZFS_IOC_CREATE`
     Create(DatasetCreateReq),
     /// `ZFS_IOC_DESTROY`
@@ -430,6 +441,8 @@ pub enum ZfsIoctlRequest {
     LoadKey(KeyLoadReq),
     /// `ZFS_IOC_UNLOAD_KEY`
     UnloadKey(String),
+    /// `ZFS_IOC_POOL_SCRUB`
+    PoolScrub(PoolScanReq),
 }
 
 impl ZfsIoctlRequest {
@@ -439,6 +452,9 @@ impl ZfsIoctlRequest {
             Self::PoolImport(_) => ZfsIoctlCmd::PoolImport,
             Self::PoolStats(_) => ZfsIoctlCmd::PoolStats,
             Self::PoolScan(_) => ZfsIoctlCmd::PoolScan,
+            Self::ObjsetStats(_) => ZfsIoctlCmd::ObjsetStats,
+            Self::DatasetListNext(_) => ZfsIoctlCmd::DatasetListNext,
+            Self::SnapshotListNext(_) => ZfsIoctlCmd::SnapshotListNext,
             Self::Create(_) => ZfsIoctlCmd::Create,
             Self::Destroy(_) => ZfsIoctlCmd::Destroy,
             Self::Snapshot(_) => ZfsIoctlCmd::Snapshot,
@@ -447,6 +463,7 @@ impl ZfsIoctlRequest {
             Self::Recv(_) => ZfsIoctlCmd::Recv,
             Self::LoadKey(_) => ZfsIoctlCmd::LoadKey,
             Self::UnloadKey(_) => ZfsIoctlCmd::UnloadKey,
+            Self::PoolScrub(_) => ZfsIoctlCmd::PoolScrub,
         }
     }
 
@@ -464,10 +481,14 @@ impl ZfsIoctlRequest {
                 validate_zfs_name(&r.pool_name)?;
                 push_str(&mut payload, &r.pool_name)?;
             }
-            Self::PoolScan(r) => {
+            Self::PoolScan(r) | Self::PoolScrub(r) => {
                 validate_zfs_name(&r.pool_name)?;
                 push_str(&mut payload, &r.pool_name)?;
                 payload.extend_from_slice(&(r.mode as u32).to_le_bytes());
+            }
+            Self::ObjsetStats(ds) | Self::DatasetListNext(ds) | Self::SnapshotListNext(ds) => {
+                validate_zfs_name(ds)?;
+                push_str(&mut payload, ds)?;
             }
             Self::Create(r) => {
                 validate_zfs_name(&r.dataset_name)?;
@@ -578,6 +599,12 @@ impl ZfsIoctlRequest {
                 let mode = ScanMode::from_raw(take_u32(&mut cursor)?)?;
                 Self::PoolScan(PoolScanReq { pool_name, mode })
             }
+            ZfsIoctlCmd::PoolScrub => {
+                let pool_name = take_str(&mut cursor)?;
+                validate_zfs_name(&pool_name)?;
+                let mode = ScanMode::from_raw(take_u32(&mut cursor)?)?;
+                Self::PoolScrub(PoolScanReq { pool_name, mode })
+            }
             ZfsIoctlCmd::Create => {
                 let dataset_name = take_str(&mut cursor)?;
                 validate_zfs_name(&dataset_name)?;
@@ -656,10 +683,20 @@ impl ZfsIoctlRequest {
                 validate_zfs_name(&ds)?;
                 Self::UnloadKey(ds)
             }
-            ZfsIoctlCmd::ObjsetStats
-            | ZfsIoctlCmd::DatasetListNext
-            | ZfsIoctlCmd::SnapshotListNext => {
-                return Err(IoctlError::UnknownCommand(hdr.cmd.to_raw()));
+            ZfsIoctlCmd::ObjsetStats => {
+                let ds = take_str(&mut cursor)?;
+                validate_zfs_name(&ds)?;
+                Self::ObjsetStats(ds)
+            }
+            ZfsIoctlCmd::DatasetListNext => {
+                let ds = take_str(&mut cursor)?;
+                validate_zfs_name(&ds)?;
+                Self::DatasetListNext(ds)
+            }
+            ZfsIoctlCmd::SnapshotListNext => {
+                let ds = take_str(&mut cursor)?;
+                validate_zfs_name(&ds)?;
+                Self::SnapshotListNext(ds)
             }
         };
         if !cursor.is_empty() {

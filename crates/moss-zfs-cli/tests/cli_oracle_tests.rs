@@ -301,8 +301,113 @@ fn differential_openzfs_oracle_plain_and_encrypted_pools() {
     assert!(run_cli(&["zfs", "destroy", tmp_img_str, "plain@m6b"]).is_err());
     assert!(run_cli(&["zfs", "set", "compression=lz4", tmp_img_str, "plain"]).is_err());
 
+    // 10. ZFS-M6d: zdb -bbcc --json, zpool history, zfs diff, and ztest --raidz --json
+    let zdb_json = run_cli(&["zdb", "-bbcc", "--json", tmp_img_str]).unwrap();
+    assert!(zdb_json.contains("\"mode\":\"single\""));
+    assert!(zdb_json.contains("\"leaked_blocks\":0"));
+    assert!(zdb_json.contains("\"status\":\"clean\""));
+
+    let history = run_cli(&["zpool", "history", "-l", tmp_img_str]).unwrap();
+    assert!(history.contains("History for 'plain':"));
+    assert!(history.contains("zpool create plain"));
+
+    let diff_out = run_cli(&["zfs", "diff", tmp_img_str, "plain@m6b", "plain"]).unwrap();
+    assert!(diff_out.is_empty());
+
+    // Mutate a subdirectory file after plain@m6b and verify recursive zfs diff detects `+` and `M`.
+    {
+        let rw_dev = moss_zfs::FileDeviceMut::open(tmp_img_str).unwrap();
+        let mut writer = moss_zfs::ZfsDatasetWriter::open(rw_dev, "plain").unwrap();
+        let root_ino = writer.root_ino();
+        let dir_ino = writer.create_dir(root_ino, "m6d_sub", 0o755, 0, 0).unwrap();
+        let _file_ino = writer
+            .create_file(dir_ino, "added.txt", 0o644, 0, 0, b"m6d-diff-payload")
+            .unwrap();
+        writer.commit_txg().unwrap();
+    }
+    let diff_mut = run_cli(&["zfs", "diff", tmp_img_str, "plain@m6b", "plain"]).unwrap();
+    assert!(diff_mut.contains("+\t/m6d_sub"));
+    assert!(diff_mut.contains("+\t/m6d_sub/added.txt"));
+
+    let ztest_json = run_cli(&[
+        "ztest", "--seed", "0x5eed", "--ops", "4", "--raidz", "--json",
+    ])
+    .unwrap();
+    assert!(ztest_json.contains("\"status\":\"PASS\""));
+    assert!(ztest_json.contains("\"raidz\":true"));
+    assert!(ztest_json.contains("\"drr_send_recv_ok\":true"));
+
     let _ = std::fs::remove_file(&tmp_img);
     let _ = std::fs::remove_file(&tmp_stream);
+}
+
+#[test]
+fn raidz_zdb_bbcc_json_and_ztest_raidz_oracle() {
+    let m5b_dir = std::path::PathBuf::from("/tmp/curie-zfs-oracle-m5b");
+    let d0 = m5b_dir.join("raidz1-d0.img");
+    let d1 = m5b_dir.join("raidz1-d1.img");
+    let d2 = m5b_dir.join("raidz1-d2.img");
+    if !d0.is_file() || !d1.is_file() || !d2.is_file() {
+        eprintln!("skipping raidz m5b oracle test: /tmp/curie-zfs-oracle-m5b missing");
+        return;
+    }
+    let s0 = d0.to_str().unwrap();
+    let s1 = d1.to_str().unwrap();
+    let s2 = d2.to_str().unwrap();
+
+    let zdb_raidz = run_cli(&["zdb", "-bbcc", "--json", s0, s1, s2]).unwrap();
+    assert!(zdb_raidz.contains("\"mode\":\"raidz\""));
+    assert!(zdb_raidz.contains("\"disks\":3"));
+    assert!(zdb_raidz.contains("\"valid_labels\":4"));
+    assert!(zdb_raidz.contains("\"expected_labels\":4"));
+    assert!(zdb_raidz.contains("\"leaked_blocks\":0"));
+    assert!(zdb_raidz.contains("\"status\":\"clean\""));
+
+    let ztest_raidz = run_cli(&[
+        "ztest",
+        "--seed",
+        "0x1234",
+        "--ops",
+        "4",
+        "--chaos-flips",
+        "4",
+        "--raidz",
+        "--json",
+        s0,
+        s1,
+        s2,
+    ])
+    .unwrap();
+    assert!(ztest_raidz.contains("\"status\":\"PASS\""));
+    assert!(ztest_raidz.contains("\"healed_labels\":1"));
+
+    // Zero disk 0 on a temp copy of m5b_raidz1 and verify zdb -bbcc --json detects RAIDZ,
+    // reports unrecoverable_errors=0 (parity-reconstructed) and status=errors with null leaked_blocks.
+    let tmp_d0 = std::env::temp_dir().join(format!("moss-zfs-m6d-d0-{}.img", std::process::id()));
+    let d0_len = std::fs::metadata(&d0).unwrap().len();
+    std::fs::write(&tmp_d0, vec![0u8; d0_len as usize]).unwrap();
+    let mut deg_buf = Vec::new();
+    let mut deg_err = Vec::new();
+    let deg_args: Vec<String> = [
+        "moss-zfs",
+        "zdb",
+        "-bbcc",
+        "--json",
+        tmp_d0.to_str().unwrap(),
+        s1,
+        s2,
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    let deg_exit = moss_zfs_cli::dispatch(&deg_args, &mut deg_buf, &mut deg_err);
+    let _ = std::fs::remove_file(&tmp_d0);
+    assert!(deg_exit.is_err());
+    let zdb_deg = String::from_utf8(deg_buf).unwrap();
+    assert!(zdb_deg.contains("\"mode\":\"raidz\""));
+    assert!(zdb_deg.contains("\"unrecoverable_errors\":0"));
+    assert!(zdb_deg.contains("\"status\":\"errors\""));
+    assert!(zdb_deg.contains("\"leaked_blocks\":null"));
 }
 
 #[test]

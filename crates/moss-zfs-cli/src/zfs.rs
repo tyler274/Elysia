@@ -11,7 +11,7 @@ use crate::key::SecretKeyMaterial;
 pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let Some(sub) = args.first().map(String::as_str) else {
         return Err(String::from(
-            "usage: zfs <list|get|ls|cat|snapshot|clone|destroy|set|send|recv> [args...]",
+            "usage: zfs <list|get|ls|cat|snapshot|clone|destroy|set|diff|send|recv> [args...]",
         ));
     };
     let rest = &args[1..];
@@ -19,7 +19,7 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         "-h" | "--help" => {
             let _ = writeln!(
                 out,
-                "usage: zfs <list|get|ls|cat|snapshot|clone|destroy|set|send|recv> [args...]"
+                "usage: zfs <list|get|ls|cat|snapshot|clone|destroy|set|diff|send|recv> [args...]"
             );
             Ok(())
         }
@@ -31,6 +31,7 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         "clone" => cmd_clone(rest, out),
         "destroy" => cmd_destroy(rest, out),
         "set" => cmd_set(rest, out),
+        "diff" => cmd_diff(rest, out),
         "send" => cmd_send(rest, out),
         "recv" | "receive" => cmd_recv(rest, out),
         other => Err(format!("unknown zfs subcommand `{other}`")),
@@ -754,4 +755,95 @@ fn cmd_set(args: &[String], _out: &mut dyn Write) -> Result<(), String> {
     Err(format!(
         "setting `{prop}={val}` on `{ds_name}` is not yet supported by moss_zfs::ZfsDatasetWriter"
     ))
+}
+
+fn cmd_diff(args: &[String], out: &mut dyn Write) -> Result<(), String> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    type DiffMeta = (u64, u32, u64, [u64; 2], u64);
+
+    fn walk_dir(
+        zpl: &ZplFilesystem<'_, FileDevice>,
+        dir_ino: u64,
+        prefix: &str,
+        visited: &mut BTreeSet<u64>,
+        map: &mut BTreeMap<String, DiffMeta>,
+    ) -> Result<(), String> {
+        if !visited.insert(dir_ino) {
+            return Ok(());
+        }
+        let entries = zpl
+            .readdir(dir_ino)
+            .map_err(|e| format!("readdir ino={dir_ino}: {e}"))?;
+        for entry in entries {
+            if entry.name == "." || entry.name == ".." {
+                continue;
+            }
+            let rel = if prefix.is_empty() {
+                format!("/{}", entry.name)
+            } else {
+                format!("{prefix}/{}", entry.name)
+            };
+            let st = zpl
+                .stat(entry.ino)
+                .map_err(|e| format!("stat `{rel}`: {e}"))?;
+            map.insert(
+                rel.clone(),
+                (st.ino, st.mode, st.size, st.mtime, st.generation),
+            );
+            if entry.d_type == 4 {
+                walk_dir(zpl, entry.ino, &rel, visited, map)?;
+            }
+        }
+        Ok(())
+    }
+
+    let (key_mat, pos) = parse_key_and_positionals(args)?;
+    if pos.len() < 2 {
+        return Err(String::from(
+            "usage: zfs diff [--key <file>|--passphrase <pw>] <pool.img> <dataset@snap1> [dataset@snap2|dataset]",
+        ));
+    }
+    let img = &pos[0];
+    let spec1 = &pos[1];
+    let (ds_name, _) = spec1
+        .split_once('@')
+        .ok_or_else(|| format!("diff base `{spec1}` must be `<dataset>@<snap>`"))?;
+    let spec2 = pos.get(2).map_or(ds_name, String::as_str);
+
+    let dev = FileDevice::open(img).map_err(|e| format!("open `{img}`: {e}"))?;
+    let pool = ZfsPool::open(&dev).map_err(|e| format!("open pool `{img}`: {e}"))?;
+
+    let collect_entries = |spec: &str| -> Result<BTreeMap<String, DiffMeta>, String> {
+        let opened = pool
+            .open_dataset(spec, key_mat.as_dataset_key())
+            .map_err(|e| format!("open `{spec}`: {e}"))?;
+        let zpl =
+            ZplFilesystem::open(&dev, &opened).map_err(|e| format!("open ZPL `{spec}`: {e}"))?;
+        let mut map = BTreeMap::new();
+        let mut visited = BTreeSet::new();
+        walk_dir(&zpl, zpl.root_ino(), "", &mut visited, &mut map)?;
+        Ok(map)
+    };
+
+    let base = collect_entries(spec1)?;
+    let target = collect_entries(spec2)?;
+
+    for path in base.keys() {
+        if !target.contains_key(path) {
+            let _ = writeln!(out, "-\t{path}");
+        }
+    }
+    for (path, meta2) in &target {
+        match base.get(path) {
+            None => {
+                let _ = writeln!(out, "+\t{path}");
+            }
+            Some(meta1) if meta1 != meta2 => {
+                let _ = writeln!(out, "M\t{path}");
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
 }
