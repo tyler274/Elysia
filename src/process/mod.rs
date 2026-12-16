@@ -48,6 +48,7 @@ pub mod fd_table;
 pub mod inotify;
 pub mod ns;
 pub mod owned;
+pub mod partition;
 pub mod pidfd;
 pub mod prctl;
 pub mod ptrace;
@@ -270,6 +271,12 @@ pub struct Task {
     pub in_user_ns: AtomicBool,
     /// Optional per-task private mount namespace table (`unshare(CLONE_NEWNS)`).
     pub mount_ns: SpinLock<Option<Arc<SpinLock<crate::fs::MountNamespace>>>>,
+    /// Shared INTEGRITY-style isolation partition record (`PartitionId(0)` = root).
+    pub partition_handle: SpinLock<Arc<partition::PartitionRecord>>,
+    /// Lock-free packed `(clos_id << 16) | rmid` for `context_switch` (`M6.5d`).
+    pub qos_packed: core::sync::atomic::AtomicU32,
+    /// Per-task `RT-M6.4` fault recovery policy, checkpoint, and budget.
+    pub fault_recovery: SpinLock<partition::TaskFaultRecovery>,
 }
 
 /// Per-task `SCHED_DEADLINE` (EDF) runtime/deadline/period state.

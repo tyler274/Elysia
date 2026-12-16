@@ -95,6 +95,9 @@ impl OwnedTask {
             uts_is_private: AtomicBool::new(false),
             in_user_ns: AtomicBool::new(false),
             mount_ns: SpinLock::new(None),
+            partition_handle: SpinLock::new(super::partition::root_partition()),
+            qos_packed: core::sync::atomic::AtomicU32::new(0),
+            fault_recovery: SpinLock::new(super::partition::TaskFaultRecovery::default()),
         };
 
         Self {
@@ -142,6 +145,9 @@ impl OwnedTask {
             uts_is_private: AtomicBool::new(false),
             in_user_ns: AtomicBool::new(false),
             mount_ns: SpinLock::new(None),
+            partition_handle: SpinLock::new(super::partition::root_partition()),
+            qos_packed: core::sync::atomic::AtomicU32::new(0),
+            fault_recovery: SpinLock::new(super::partition::TaskFaultRecovery::default()),
         };
 
         Self {
