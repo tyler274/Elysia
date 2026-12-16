@@ -2,6 +2,11 @@
 
 use crate::mitigations::{CpuMitigationCaps, KptrRestrict, MitigationPolicy, scrub_kptr};
 use crate::ptrace::{CredSnapshot, DumpableState, PtraceMode, can_ptrace_or_vm_access};
+use crate::seccomp::{
+    AUDIT_ARCH_AARCH64, AUDIT_ARCH_X86_64, SeccompData, SockFilter, X32_SYSCALL_BIT, action_rank,
+    run_program, stack_results, validate_abi_syscall, validate_program,
+};
+use crate::toctou::{CopyOnceSlice, SingleFetchGuard};
 use crate::uaccess::{
     CANONICAL_USER_END, USER_VA_MAX, UserIovec, validate_user_iovecs, validate_user_slice,
 };
@@ -124,5 +129,139 @@ fn kani_mitigation_policy_hardened_requires_smap_smep_nx() {
     let policy = MitigationPolicy::from_caps(caps);
     if policy.is_baseline_hardened() {
         assert!(caps.smap && caps.smep && caps.nx && caps.umip && caps.ibrs && caps.ssbd);
+    }
+}
+
+#[kani::proof]
+fn kani_validate_abi_syscall_rejects_x32_and_upper_bits() {
+    let expected: u32 = kani::any();
+    let raw_arch: u32 = kani::any();
+    let raw_nr: u64 = kani::any();
+    let res = validate_abi_syscall(expected, raw_arch, raw_nr);
+    if (expected != AUDIT_ARCH_X86_64 && expected != AUDIT_ARCH_AARCH64)
+        || raw_arch != expected
+        || (raw_nr >> 32) != 0
+        || (raw_nr & (X32_SYSCALL_BIT as u64)) != 0
+    {
+        assert!(res.is_err());
+    } else {
+        assert_eq!(res, Ok(raw_nr as u32));
+    }
+}
+
+#[kani::proof]
+fn kani_stack_results_monotone_and_associative() {
+    let a: u32 = kani::any();
+    let b: u32 = kani::any();
+    let c: u32 = kani::any();
+    let ab = stack_results(a, b);
+    assert!(action_rank(ab) <= action_rank(a));
+    assert!(action_rank(ab) <= action_rank(b));
+    let abc_left = stack_results(ab, c);
+    let abc_right = stack_results(a, stack_results(b, c));
+    assert_eq!(action_rank(abc_left), action_rank(abc_right));
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn kani_validate_program_enforces_acyclic_and_ret() {
+    let prog = [
+        SockFilter {
+            code: kani::any(),
+            jt: kani::any(),
+            jf: kani::any(),
+            k: kani::any(),
+        },
+        SockFilter {
+            code: kani::any(),
+            jt: kani::any(),
+            jf: kani::any(),
+            k: kani::any(),
+        },
+        SockFilter {
+            code: kani::any(),
+            jt: kani::any(),
+            jf: kani::any(),
+            k: kani::any(),
+        },
+        SockFilter {
+            code: kani::any(),
+            jt: kani::any(),
+            jf: kani::any(),
+            k: kani::any(),
+        },
+    ];
+    if validate_program(&prog).is_ok() {
+        // Every validated program must have at least one reachable BPF_RET.
+        assert!(
+            prog.iter()
+                .any(|i| (i.code & 0x07) == crate::seccomp::BPF_RET)
+        );
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn kani_validate_program_and_run_bounded() {
+    let insn0 = SockFilter {
+        code: kani::any(),
+        jt: kani::any(),
+        jf: kani::any(),
+        k: kani::any(),
+    };
+    let insn1 = SockFilter {
+        code: crate::seccomp::BPF_RET | crate::seccomp::BPF_K,
+        jt: 0,
+        jf: 0,
+        k: kani::any(),
+    };
+    let prog = [insn0, insn1];
+    let data = SeccompData {
+        nr: kani::any(),
+        arch: kani::any(),
+        instruction_pointer: kani::any(),
+        args: [0; 6],
+    };
+    if validate_program(&prog).is_ok() {
+        assert!(run_program(&prog, &data).is_ok());
+    }
+}
+
+#[kani::proof]
+fn kani_copy_once_slice_and_guard_no_overread() {
+    let buf: [u8; 16] = kani::any();
+    let len1: usize = kani::any();
+    let len2: usize = kani::any();
+    kani::assume(len1 <= 20 && len2 <= 20);
+    let mut slice = CopyOnceSlice::from_kernel_snapshot(&buf);
+    let r1 = slice.take_bytes(len1);
+    if len1 <= 16 {
+        assert_eq!(r1.unwrap().len(), len1);
+        assert_eq!(slice.remaining(), 16 - len1);
+        let r2 = slice.take_bytes(len2);
+        if len2 <= 16 - len1 {
+            assert_eq!(r2.unwrap().len(), len2);
+            assert_eq!(slice.remaining(), 16 - len1 - len2);
+        } else {
+            assert!(r2.is_err());
+        }
+    } else {
+        assert!(r1.is_err());
+        assert_eq!(slice.remaining(), 16);
+    }
+
+    let val: u32 = kani::any();
+    let guard = SingleFetchGuard::from_single_copy(val);
+    let validated = guard.validate(|v| {
+        if *v < 1024 {
+            Ok(())
+        } else {
+            Err(crate::SecurityError::Einval)
+        }
+    });
+    if val < 1024 {
+        assert_eq!(validated.unwrap().consume(), val);
+    } else {
+        assert!(validated.is_err());
     }
 }

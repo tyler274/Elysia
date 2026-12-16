@@ -2,6 +2,11 @@
 
 use crate::mitigations::{KptrRestrict, scrub_kptr};
 use crate::ptrace::{CredSnapshot, DumpableState, PtraceMode, can_ptrace_or_vm_access};
+use crate::seccomp::{
+    AUDIT_ARCH_AARCH64, AUDIT_ARCH_X86_64, X32_SYSCALL_BIT, action_rank, stack_results,
+    validate_abi_syscall,
+};
+use crate::toctou::CopyOnceSlice;
 use crate::uaccess::{
     CANONICAL_USER_END, MAX_IOV_COUNT, MAX_IOV_TOTAL_BYTES, USER_VA_MAX, UserIovec,
     validate_user_iovecs, validate_user_slice,
@@ -99,6 +104,53 @@ proptest! {
             KptrRestrict::Off => prop_assert_eq!(got, addr),
             KptrRestrict::CapSyslogOnly => prop_assert_eq!(got, if has_cap { addr } else { 0 }),
             KptrRestrict::ZeroAlways => prop_assert_eq!(got, 0),
+        }
+    }
+
+    #[test]
+    fn abi_syscall_rejects_mismatch_x32_and_upper_bits(
+        expected in prop_oneof![Just(AUDIT_ARCH_X86_64), Just(AUDIT_ARCH_AARCH64)],
+        raw_arch in any::<u32>(),
+        raw_nr in any::<u64>(),
+    ) {
+        let got = validate_abi_syscall(expected, raw_arch, raw_nr);
+        let expect_ok = raw_arch == expected
+            && (raw_nr >> 32) == 0
+            && (raw_nr & (X32_SYSCALL_BIT as u64)) == 0;
+        prop_assert_eq!(got.is_ok(), expect_ok);
+    }
+
+    #[test]
+    fn stack_results_is_monotone(a in any::<u32>(), b in any::<u32>(), c in any::<u32>()) {
+        let ab = stack_results(a, b);
+        prop_assert!(action_rank(ab) <= action_rank(a));
+        prop_assert!(action_rank(ab) <= action_rank(b));
+        let abc = stack_results(ab, c);
+        prop_assert_eq!(action_rank(abc), action_rank(stack_results(a, stack_results(b, c))));
+    }
+
+    #[test]
+    fn copy_once_slice_monotonic_cursor(
+        buf in prop::collection::vec(any::<u8>(), 0..=64),
+        take1 in 0usize..=70,
+        take2 in 0usize..=70,
+    ) {
+        let total = buf.len();
+        let mut slice = CopyOnceSlice::from_kernel_snapshot(&buf);
+        let r1 = slice.take_bytes(take1);
+        if take1 <= total {
+            prop_assert_eq!(r1.unwrap().len(), take1);
+            prop_assert_eq!(slice.remaining(), total - take1);
+            let r2 = slice.take_bytes(take2);
+            if take2 <= total - take1 {
+                prop_assert_eq!(r2.unwrap().len(), take2);
+                prop_assert_eq!(slice.remaining(), total - take1 - take2);
+            } else {
+                prop_assert!(r2.is_err());
+            }
+        } else {
+            prop_assert!(r1.is_err());
+            prop_assert_eq!(slice.remaining(), total);
         }
     }
 }
