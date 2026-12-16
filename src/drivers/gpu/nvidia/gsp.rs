@@ -118,11 +118,36 @@ impl GspRpcChannel {
         Ok((seq, self.cmdq_state.write_ptr))
     }
 
-    /// Stages one `NV_ESC_RM_CONTROL` request envelope onto `CMDQ` for GSP-RM
-    /// execution and returns the RPC sequence number.
-    pub fn submit_rm_control(&mut self, cmd: u32, params: &[u8]) -> Result<u32> {
-        let (seq, _write_ptr) = self.enqueue_command(GspEventCode::Unknown(cmd), params)?;
-        Ok(seq)
+    /// Validate host-side DMA framing before publishing the channel. No firmware
+    /// has been started, so the host still owns both ends of the command ring.
+    pub fn check_boot_queue(&mut self) -> Result<()> {
+        let (seq, _) = self.enqueue_command(GspEventCode::Nop, &[])?;
+        let slot = self
+            .cmdq_state
+            .try_pop()
+            .map_err(|_| KernelError::InvalidValue)?;
+        let off = self.cmdq_state.slot_byte_offset(slot);
+        let frame = &mut self.cmdq_buf.as_mut_slice()[off..off + PAGE_SIZE];
+        // Loop the frame back through the normal MSGQ consumer while both
+        // queues are host-owned. This is not a firmware acknowledgement.
+        self.statq_buf.as_mut_slice()[..PAGE_SIZE].copy_from_slice(frame);
+        frame.fill(0);
+        let (header, payload) = self
+            .poll_status(1)
+            .map_err(|_| KernelError::InvalidValue)?
+            .ok_or(KernelError::InvalidValue)?;
+        if header.sequence != seq
+            || header.function != GspEventCode::Nop.to_raw()
+            || !payload.is_empty()
+        {
+            return Err(KernelError::InvalidValue);
+        }
+        self.statq_buf.as_mut_slice()[..PAGE_SIZE].fill(0);
+        self.statq_state = GspMsgQueueState::new(QUEUE_SLOT_COUNT, PAGE_SIZE as u32)
+            .ok_or(KernelError::InvalidValue)?;
+        self.cmdq_state = GspMsgQueueState::new(QUEUE_SLOT_COUNT, PAGE_SIZE as u32)
+            .ok_or(KernelError::InvalidValue)?;
+        Ok(())
     }
 
     /// Consumes one status RPC packet from `MSGQ` once GSP updates `hw_write_ptr`.
