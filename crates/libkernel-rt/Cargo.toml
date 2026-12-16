@@ -1,0 +1,17 @@
+[package]
+name = "libkernel-rt"
+version = "0.2.2"
+edition = "2024"
+description = "Pure-safe no_std INTEGRITY time-partition scheduler, EDF/CBS admission control, and fault-recovery state machine for Moss"
+license = "MIT"
+
+[dependencies]
+
+[target.'cfg(loom)'.dependencies]
+loom = { workspace = true }
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+proptest = "1.6"
+
+[lints]
+workspace = true
