@@ -783,6 +783,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "libkernel-riscv64"
+version = "0.2.2"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "libkernel-rt"
 version = "0.2.2"
 dependencies = [

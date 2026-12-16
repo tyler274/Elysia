@@ -13,6 +13,7 @@ PURE_SAFE_CRATES=(
     "crates/libkernel-pci"
     "crates/libkernel-proc"
     "crates/libkernel-proc-vm"
+    "crates/libkernel-riscv64"
     "crates/libkernel-rt"
     "crates/libkernel-security"
     "crates/libkernel-ttd"
