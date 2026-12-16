@@ -64,10 +64,11 @@ proptest! {
     fn drr_stream_roundtrip_and_corruption_rejected(
         ds in "[a-z][a-z0-9]{0,12}/[a-z][a-z0-9]{0,12}@[a-z][a-z0-9]{0,8}",
         toguid in 1u64..u64::MAX,
+        bonus in proptest::collection::vec(any::<u8>(), 0..32),
         payload in proptest::collection::vec(any::<u8>(), 1..512),
     ) {
         let mut enc = DrrStreamEncoder::begin(&ds, toguid, 0, 1_700_000_000).expect("begin");
-        enc.push_object(1, 19, 131_072, &[]).expect("obj");
+        enc.push_object(1, 19, 131_072, &bonus).expect("obj");
         enc.push_write(1, 0, &payload).expect("write");
         enc.push_free(1, 131_072, 4096);
         let stream = enc.finish();
@@ -80,6 +81,11 @@ proptest! {
 
         // Truncating the stream must fail closed.
         prop_assert!(validate_drr_stream(&stream[..stream.len() - 8]).is_err());
+
+        // Flipping a byte in a record header/payload must fail Fletcher4 checksum.
+        let mut bad = stream;
+        bad[crate::drr::DRR_RECORD_SIZE + 8] ^= 1;
+        prop_assert_eq!(validate_drr_stream(&bad), Err(DrrError::ChecksumMismatch));
     }
 }
 
