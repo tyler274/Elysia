@@ -26,11 +26,20 @@ pub async fn sys_openat(
     let flags = OpenFlags::from_bits_truncate(flags);
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
     let start_node = resolve_at_start_node(ctx, dirfd, path, AtFlags::empty()).await?;
-    let mode = FilePermissions::from_bits_retain(mode);
+    let umask = *task.process.umask.lock_save_irq() as u16;
+    let mode = FilePermissions::from_bits_retain(mode & !umask);
 
     let file = VFS.open(path, flags, start_node, mode, &task).await?;
 
-    let fd = task.fd_table.lock_save_irq().insert(file)?;
+    let fd_flags = if flags.contains(OpenFlags::O_CLOEXEC) {
+        crate::process::fd_table::FdFlags::CLOEXEC
+    } else {
+        crate::process::fd_table::FdFlags::empty()
+    };
+    let fd = task
+        .fd_table
+        .lock_save_irq()
+        .insert_with_flags(file, fd_flags)?;
 
     Ok(fd.as_raw() as _)
 }

@@ -1,9 +1,10 @@
 use crate::fs::fops::FileOps;
-use crate::fs::open_file::FileCtx;
+use crate::fs::open_file::{FileCtx, OpenFile};
 use crate::net::{ShutdownHow, SockAddr};
-use alloc::boxed::Box;
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use async_trait::async_trait;
 use bitflags::bitflags;
+use core::pin::Pin;
 use libkernel::error::KernelError;
 use libkernel::memory::address::UA;
 
@@ -111,6 +112,26 @@ pub trait SocketOps: Send + Sync {
 
     fn set_rcvbuf(&mut self, _size: usize) {}
 
+    fn poll_read_ready(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = libkernel::error::Result<()>> + 'static + Send>> {
+        Box::pin(async { Err(KernelError::NotSupported) })
+    }
+
+    fn poll_write_ready(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = libkernel::error::Result<()>> + 'static + Send>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn send_rights(&mut self, _rights: Vec<Arc<OpenFile>>) -> libkernel::error::Result<()> {
+        Err(KernelError::NotSupported)
+    }
+
+    fn recv_rights(&mut self) -> Vec<Arc<OpenFile>> {
+        Vec::new()
+    }
+
     fn as_file(self: Box<Self>) -> Box<dyn FileOps>;
 }
 
@@ -119,6 +140,17 @@ impl<T> FileOps for T
 where
     T: SocketOps,
 {
+    fn poll_read_ready(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = libkernel::error::Result<()>> + 'static + Send>> {
+        SocketOps::poll_read_ready(self)
+    }
+
+    fn poll_write_ready(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = libkernel::error::Result<()>> + 'static + Send>> {
+        SocketOps::poll_write_ready(self)
+    }
     async fn read(
         &mut self,
         ctx: &mut FileCtx,

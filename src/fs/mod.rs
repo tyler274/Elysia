@@ -24,6 +24,7 @@ use open_file::OpenFile;
 use reg::RegFile;
 
 pub mod dir;
+pub mod eventfd;
 pub mod fops;
 pub mod memfd;
 pub mod open_file;

@@ -11,6 +11,7 @@ use crate::{
     },
     fs::{
         dir::sys_getdents64,
+        eventfd::sys_eventfd2,
         memfd::sys_memfd_create,
         pipe::sys_pipe2,
         syscalls::{
@@ -66,6 +67,7 @@ use crate::{
         bind::sys_bind,
         connect::sys_connect,
         listen::sys_listen,
+        msg::{sys_recvmsg, sys_sendmsg},
         recv::sys_recvfrom,
         send::sys_sendto,
         shutdown::sys_shutdown,
@@ -89,7 +91,7 @@ use crate::{
             select::{sys_ppoll, sys_pselect6},
         },
         inotify::{sys_inotify_add_watch, sys_inotify_init1, sys_inotify_rm_watch},
-        pidfd::sys_pidfd_open,
+        pidfd::{sys_pidfd_open, sys_pidfd_send_signal},
         prctl::sys_prctl,
         ptrace::{TracePoint, ptrace_stop, sys_ptrace},
         sleep::{sys_clock_nanosleep, sys_nanosleep},
@@ -147,6 +149,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
     };
 
     let res = match nr {
+        0x13 => sys_eventfd2(&ctx, arg1 as _, arg2 as _).await,
         0x14 => sys_epoll_create1(&ctx, arg1 as _).await,
         0x15 => {
             sys_epoll_ctl(
@@ -730,6 +733,8 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             .await
         }
         0xd2 => sys_shutdown(&ctx, arg1.into(), arg2 as _).await,
+        0xd3 => sys_sendmsg(&ctx, arg1.into(), TUA::from_value(arg2 as _), arg3 as _).await,
+        0xd4 => sys_recvmsg(&ctx, arg1.into(), TUA::from_value(arg2 as _), arg3 as _).await,
         0xd6 => sys_brk(&ctx, VA::from_value(arg1 as _))
             .await
             .map_err(|e| match e {}),
@@ -875,6 +880,16 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         }
         0x125 => Err(KernelError::NotSupported),
         0x1ae => Err(KernelError::NotSupported),
+        0x1a8 => {
+            sys_pidfd_send_signal(
+                &ctx,
+                arg1.into(),
+                arg2.into(),
+                UA::from_value(arg3 as _),
+                arg4 as _,
+            )
+            .await
+        }
         0x1b2 => sys_pidfd_open(&ctx, arg1 as _, arg2 as _).await,
         // Let libc fall back to clone(2) until clone3(2) is implemented.
         0x1b3 => Err(KernelError::NotSupported),

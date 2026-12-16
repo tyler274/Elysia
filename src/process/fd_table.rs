@@ -32,7 +32,7 @@ impl From<u64> for Fd {
 }
 
 bitflags::bitflags! {
-    #[derive(Clone, Default)]
+    #[derive(Clone, Copy, Default)]
     pub struct FdFlags: u32 {
         /// The close-on-exec flag.
         const CLOEXEC = 1;

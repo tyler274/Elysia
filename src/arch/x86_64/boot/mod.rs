@@ -160,6 +160,7 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     }
     crate::drivers::uart::register_uart_console(Arc::new(Com1Console), true)
         .unwrap_or_else(|e| panic!("Failed to register COM1 /dev/ttyS0 console: {e}"));
+    super::exceptions::ex_table::run_boot_self_test();
 
     // 8. Initialize Local APIC / x2APIC + IOAPIC, TSC + APIC timer, entropy source, and `cpu_messenger`.
     apic::init_bsp().unwrap_or_else(|e| panic!("Failed to initialize x86_64 APIC: {e}"));

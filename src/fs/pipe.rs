@@ -141,7 +141,26 @@ impl FileOps for PipeReader {
         })
     }
 
-    async fn read(&mut self, _ctx: &mut FileCtx, u_buf: UA, count: usize) -> Result<usize> {
+    async fn read(&mut self, ctx: &mut FileCtx, u_buf: UA, count: usize) -> Result<usize> {
+        if count == 0 {
+            return Ok(0);
+        }
+        if ctx.flags.contains(OpenFlags::O_NONBLOCK) {
+            let n = self.inner.buf.try_copy_to_user(u_buf, count).await?;
+            if n > 0 {
+                return Ok(n);
+            }
+            let mut is_gone = false;
+            self.inner.other_side_gone.update(|g| {
+                is_gone = *g;
+                WakeupType::None
+            });
+            return if is_gone {
+                Ok(0)
+            } else {
+                Err(KernelError::TryAgain)
+            };
+        }
         self.readat(u_buf, count, 0).await
     }
 
@@ -319,14 +338,26 @@ pub async fn sys_pipe2(ctx: &ProcessCtx, fds: TUA<[Fd; 2]>, flags: u32) -> Resul
             })
         };
 
-        let mut read_file = OpenFile::new(Box::new(reader), flags);
-        let mut write_file = OpenFile::new(Box::new(writer), flags);
+        let mut read_file = OpenFile::new(Box::new(reader), flags & !OpenFlags::O_CLOEXEC);
+        let mut write_file = OpenFile::new(Box::new(writer), flags & !OpenFlags::O_CLOEXEC);
 
         read_file.update(inode.clone(), PathBuf::new());
         write_file.update(inode, PathBuf::new());
 
-        let read_fd = fds.insert(Arc::new(read_file))?;
-        let write_fd = fds.insert(Arc::new(write_file))?;
+        let fd_flags = if flags.contains(OpenFlags::O_CLOEXEC) {
+            crate::process::fd_table::FdFlags::CLOEXEC
+        } else {
+            crate::process::fd_table::FdFlags::empty()
+        };
+
+        let read_fd = fds.insert_with_flags(Arc::new(read_file), fd_flags)?;
+        let write_fd = match fds.insert_with_flags(Arc::new(write_file), fd_flags) {
+            Ok(fd) => fd,
+            Err(e) => {
+                fds.remove(read_fd);
+                return Err(e);
+            }
+        };
 
         (read_fd, write_fd)
     };

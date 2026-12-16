@@ -1,15 +1,15 @@
 use crate::fs::fops::FileOps;
 use crate::fs::open_file::{FileCtx, OpenFile};
+use crate::memory::shared_anon::SharedAnon;
 use crate::memory::uaccess::{copy_from_user_slice, copy_to_user_slice};
 use crate::process::fd_table::FdFlags;
 use crate::sched::syscall_ctx::ProcessCtx;
-use crate::sync::Mutex;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
+use alloc::vec;
 use async_trait::async_trait;
 use core::ffi::c_char;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use libkernel::error::{FsError, KernelError, Result};
 use libkernel::fs::attr::{FileAttr, FilePermissions};
 use libkernel::fs::{FileType, Inode, InodeId, OpenFlags, SeekFrom};
@@ -39,7 +39,8 @@ static NEXT_MEMFD_INO: AtomicU64 = AtomicU64::new(1);
 
 struct MemFdInode {
     id: InodeId,
-    data: Arc<Mutex<Vec<u8>>>,
+    backing: Arc<SharedAnon>,
+    size: Arc<AtomicUsize>,
 }
 
 #[async_trait]
@@ -48,8 +49,19 @@ impl Inode for MemFdInode {
         self.id
     }
 
+    async fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        let size = self.size.load(Ordering::Acquire);
+        let offset = offset as usize;
+        if offset >= size || buf.is_empty() {
+            return Ok(0);
+        }
+        let n = (size - offset).min(buf.len());
+        self.backing.read_at(offset, &mut buf[..n]);
+        Ok(n)
+    }
+
     async fn getattr(&self) -> Result<FileAttr> {
-        let size = self.data.lock().await.len() as u64;
+        let size = self.size.load(Ordering::Acquire) as u64;
         Ok(FileAttr {
             id: self.id,
             size,
@@ -72,37 +84,53 @@ impl Inode for MemFdInode {
 }
 
 pub struct MemFd {
-    data: Arc<Mutex<Vec<u8>>>,
-    seals: u32,
+    backing: Arc<SharedAnon>,
+    size: Arc<AtomicUsize>,
+    seals: Arc<AtomicU32>,
 }
 
 impl MemFd {
     fn new(allow_sealing: bool, noexec_seal: bool) -> (Self, Arc<dyn Inode>) {
-        let data = Arc::new(Mutex::new(Vec::new()));
-        let mut seals = if allow_sealing { 0 } else { F_SEAL_SEAL };
+        let backing = Arc::new(SharedAnon::new());
+        let size = Arc::new(AtomicUsize::new(0));
+        let mut init_seals = if allow_sealing { 0 } else { F_SEAL_SEAL };
         if noexec_seal {
-            seals |= F_SEAL_EXEC;
+            init_seals |= F_SEAL_EXEC;
         }
+        let seals = Arc::new(AtomicU32::new(init_seals));
         let ino = NEXT_MEMFD_INO.fetch_add(1, Ordering::Relaxed);
         let inode: Arc<dyn Inode> = Arc::new(MemFdInode {
             id: InodeId::from_fsid_and_inodeid(MEMFD_FS_ID, ino),
-            data: data.clone(),
+            backing: backing.clone(),
+            size: size.clone(),
         });
-        (Self { data, seals }, inode)
+        (
+            Self {
+                backing,
+                size,
+                seals,
+            },
+            inode,
+        )
+    }
+
+    pub fn backing(&self) -> Arc<SharedAnon> {
+        self.backing.clone()
     }
 
     pub fn get_seals(&self) -> u32 {
-        self.seals
+        self.seals.load(Ordering::Acquire)
     }
 
     pub fn add_seals(&mut self, new_seals: u32) -> Result<()> {
         if new_seals & !KNOWN_SEALS != 0 {
             return Err(KernelError::InvalidValue);
         }
-        if self.seals & F_SEAL_SEAL != 0 {
+        let cur = self.seals.load(Ordering::Acquire);
+        if cur & F_SEAL_SEAL != 0 {
             return Err(KernelError::NotPermitted);
         }
-        self.seals |= new_seals;
+        self.seals.store(cur | new_seals, Ordering::Release);
         Ok(())
     }
 }
@@ -117,49 +145,57 @@ impl FileOps for MemFd {
         if count == 0 {
             return Ok(0);
         }
-        let data = self.data.lock().await;
+        let size = self.size.load(Ordering::Acquire);
         let offset = offset as usize;
-        if offset >= data.len() {
+        if offset >= size {
             return Ok(0);
         }
-        let available = data.len() - offset;
-        let read_len = available.min(count);
-        copy_to_user_slice(&data[offset..offset + read_len], buf).await?;
+        let read_len = (size - offset).min(count);
+        let mut tmp = vec![0u8; read_len];
+        self.backing.read_at(offset, &mut tmp);
+        copy_to_user_slice(&tmp, buf).await?;
         Ok(read_len)
     }
 
     async fn writeat(&mut self, buf: UA, count: usize, offset: u64) -> Result<usize> {
-        if self.seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE) != 0 {
+        let seals = self.get_seals();
+        if seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE) != 0 {
             return Err(KernelError::NotPermitted);
         }
         if count == 0 {
             return Ok(0);
         }
-        let mut data = self.data.lock().await;
         let offset = offset as usize;
         let end = offset.checked_add(count).ok_or(KernelError::InvalidValue)?;
-        if end > data.len() {
-            if self.seals & F_SEAL_GROW != 0 {
-                return Err(KernelError::NotPermitted);
-            }
-            data.resize(end, 0);
+        let cur_size = self.size.load(Ordering::Acquire);
+        if end > cur_size && (seals & F_SEAL_GROW != 0) {
+            return Err(KernelError::NotPermitted);
         }
-        copy_from_user_slice(buf, &mut data[offset..end]).await?;
+        let mut tmp = vec![0u8; count];
+        copy_from_user_slice(buf, &mut tmp).await?;
+        self.backing.write_at(offset, &tmp)?;
+        if end > cur_size {
+            self.size.store(end, Ordering::Release);
+        }
         Ok(count)
     }
 
     async fn truncate(&mut self, _ctx: &FileCtx, new_size: usize) -> Result<()> {
-        let mut data = self.data.lock().await;
-        if self.seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE) != 0 {
+        let seals = self.get_seals();
+        if seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE) != 0 {
             return Err(KernelError::NotPermitted);
         }
-        if new_size < data.len() && (self.seals & F_SEAL_SHRINK != 0) {
+        let cur_size = self.size.load(Ordering::Acquire);
+        if new_size < cur_size && (seals & F_SEAL_SHRINK != 0) {
             return Err(KernelError::NotPermitted);
         }
-        if new_size > data.len() && (self.seals & F_SEAL_GROW != 0) {
+        if new_size > cur_size && (seals & F_SEAL_GROW != 0) {
             return Err(KernelError::NotPermitted);
         }
-        data.resize(new_size, 0);
+        if new_size < cur_size {
+            self.backing.truncate(new_size);
+        }
+        self.size.store(new_size, Ordering::Release);
         Ok(())
     }
 
@@ -172,7 +208,7 @@ impl FileOps for MemFd {
             }
         }
 
-        let size = self.data.lock().await.len() as u64;
+        let size = self.size.load(Ordering::Acquire) as u64;
         ctx.pos = match pos {
             SeekFrom::Start(x) => x,
             SeekFrom::End(x) => saturating_add_signed(size, x),

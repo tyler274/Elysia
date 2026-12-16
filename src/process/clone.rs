@@ -201,6 +201,12 @@ pub async fn sys_clone(
                 sig_mask: new_sigmask,
                 pending_signals: initial_signals,
                 signal_notifier: SpinLock::new(WakerSet::new()),
+                last_fault_info: SpinLock::new(None),
+                no_new_privs: core::sync::atomic::AtomicBool::new(
+                    current_task
+                        .no_new_privs
+                        .load(core::sync::atomic::Ordering::Acquire),
+                ),
                 utime: AtomicUsize::new(0),
                 stime: AtomicUsize::new(0),
                 last_account: AtomicUsize::new(0),

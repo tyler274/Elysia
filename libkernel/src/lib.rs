@@ -55,6 +55,7 @@ pub mod arch;
 #[cfg(feature = "fs")]
 pub mod driver;
 pub mod error;
+pub mod fault_recovery;
 #[cfg(feature = "fs")]
 pub mod fs;
 pub mod memory;

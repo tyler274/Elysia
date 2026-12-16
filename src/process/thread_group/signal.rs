@@ -19,6 +19,7 @@ pub mod sigaltstack;
 pub mod signalfd;
 pub mod sigprocmask;
 mod uaccess;
+pub use uaccess::UserSigId;
 
 bitflags! {
     #[repr(C)]
@@ -274,6 +275,23 @@ impl AltSigStack {
     pub fn in_use(&self) -> bool {
         self.ptr != self.range.end_address()
     }
+
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub fn range(&self) -> UserMemoryRegion {
+        self.range
+    }
+
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub fn contains_sp(&self, sp: usize) -> bool {
+        let start = self.range.start_address().value();
+        let end = self.range.end_address().value();
+        sp >= start && sp < end
+    }
+
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub fn top(&self) -> usize {
+        self.range.end_address().value()
+    }
 }
 
 #[derive(Clone)]
@@ -295,6 +313,16 @@ impl SignalActionState {
             action: SigActionSet([SigActionState::Default; 64]),
             alt_stack: None,
         }
+    }
+
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub fn reset_to_default(&mut self, id: SigId) {
+        self.action[id] = SigActionState::Default;
+    }
+
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub fn is_ignored(&self, id: SigId) -> bool {
+        matches!(self.action[id], SigActionState::Ignore)
     }
 
     pub fn action_signal(&self, id: SigId) -> Option<KSignalAction> {

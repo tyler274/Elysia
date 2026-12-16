@@ -237,6 +237,10 @@ pub struct Task {
     pub sig_mask: AtomicSigSet,
     pub pending_signals: AtomicSigSet,
     pub signal_notifier: SpinLock<WakerSet>,
+    /// Synchronous fault metadata `(signal, si_code, si_addr)` recorded on
+    /// Ring-3 traps (`#PF`, `#GP`, `#UD`, `#DE`, `#AC`) for `SA_SIGINFO`.
+    pub last_fault_info: SpinLock<Option<(SigId, i32, u64)>>,
+    pub no_new_privs: core::sync::atomic::AtomicBool,
     pub utime: AtomicUsize,
     pub stime: AtomicUsize,
     pub last_account: AtomicUsize,

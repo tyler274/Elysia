@@ -180,3 +180,41 @@ pub async fn sys_pidfd_open(ctx: &ProcessCtx, pid: PidT, flags: u32) -> Result<u
 
     Ok(fd.as_raw() as _)
 }
+
+/// Linux `pidfd_send_signal(2)` (x86_64/arm64 nr 424).
+pub async fn sys_pidfd_send_signal(
+    ctx: &ProcessCtx,
+    pidfd: crate::process::fd_table::Fd,
+    sig: crate::process::thread_group::signal::UserSigId,
+    _info: UA,
+    flags: u32,
+) -> Result<usize> {
+    if flags != 0 {
+        return Err(KernelError::InvalidValue);
+    }
+
+    let open_file = ctx
+        .shared()
+        .fd_table
+        .lock_save_irq()
+        .get(pidfd)
+        .ok_or(KernelError::BadFd)?;
+
+    let target_pid = {
+        let mut guard = open_file.lock().await;
+        guard.0.as_pidfd().ok_or(KernelError::BadFd)?.pid()
+    };
+
+    let target_tg = ThreadGroup::get(Tgid(target_pid.value())).ok_or(KernelError::NoProcess)?;
+    if *target_tg.state.lock_save_irq() != crate::process::thread_group::ProcessState::Running {
+        return Err(KernelError::NoProcess);
+    }
+
+    if sig.raw() == 0 {
+        return Ok(0);
+    }
+
+    let sig_id: crate::process::thread_group::signal::SigId = sig.try_into()?;
+    target_tg.deliver_signal(sig_id);
+    Ok(0)
+}

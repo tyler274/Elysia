@@ -100,6 +100,10 @@ SECTIONS
         __fixups_start = .;
         KEEP(*(.exception_fixups*))
         __fixups_end = .;
+        . = ALIGN(8);
+        __start_moss_ex_table = .;
+        KEEP(*(.__moss_ex_table*))
+        __stop_moss_ex_table = .;
         . = ALIGN(4K);
         __rodata_end = .;
     } :rodata

@@ -17,6 +17,7 @@ const PR_CAPBSET_DROP: i32 = 24;
 const PR_SET_NAME: i32 = 15;
 const PR_GET_NAME: i32 = 16;
 const PR_GET_SECUREBITS: i32 = 27;
+const PR_SET_NO_NEW_PRIVS: i32 = 38;
 const PR_GET_NO_NEW_PRIVS: i32 = 39;
 const PR_CAP_AMBIENT: i32 = 47;
 
@@ -135,7 +136,20 @@ pub async fn sys_prctl(ctx: &ProcessCtx, op: i32, arg1: u64, arg2: u64) -> Resul
         PR_CAPBSET_READ => pr_read_capbset(ctx, arg1 as usize),
         PR_CAPBSET_DROP => pr_drop_capbset(ctx, arg1 as usize).await,
         PR_GET_SECUREBITS => Ok(0),
-        PR_GET_NO_NEW_PRIVS => Ok(0),
+        PR_SET_NO_NEW_PRIVS => {
+            if arg1 != 1 || arg2 != 0 {
+                return Err(KernelError::InvalidValue);
+            }
+            ctx.shared()
+                .no_new_privs
+                .store(true, core::sync::atomic::Ordering::Release);
+            Ok(0)
+        }
+        PR_GET_NO_NEW_PRIVS => Ok(ctx
+            .shared()
+            .no_new_privs
+            .load(core::sync::atomic::Ordering::Acquire)
+            as usize),
         PR_CAP_AMBIENT => pr_cap_ambient(ctx, arg1, arg2).await,
         _ => {
             log::debug!("Unsupported prctl op: {op}");

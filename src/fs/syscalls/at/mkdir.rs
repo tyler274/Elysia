@@ -19,7 +19,8 @@ pub async fn sys_mkdirat(
     let task = ctx.shared().clone();
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
     let start_node = resolve_at_start_node(ctx, dirfd, path, AtFlags::empty()).await?;
-    let mode = FilePermissions::from_bits_retain(mode);
+    let umask = *task.process.umask.lock_save_irq() as u16;
+    let mode = FilePermissions::from_bits_retain(mode & !umask);
 
     VFS.mkdir(path, start_node, mode, &task).await?;
     Ok(0)

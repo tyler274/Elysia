@@ -139,6 +139,49 @@ pub fn try_handle_kernel_uaccess_pf(
     true
 }
 
+// Linux `si_code` values for `SIGSEGV`.
+const SEGV_MAPERR: i32 = 1;
+const SEGV_ACCERR: i32 = 2;
+
+/// Delivers a synchronous `SIGSEGV` to the faulting task with exact `si_code`
+/// and `si_addr`. Per POSIX/Linux, if `SIGSEGV` is blocked or ignored on a
+/// non-init process, force immediate default termination to prevent livelock.
+fn deliver_sync_sigsegv(ctx: &ProcessCtx, fault_addr: VA, error_code: u64) {
+    let task = ctx.shared();
+    let si_code = if (error_code & PF_ERR_PRESENT) != 0
+        || task
+            .vm
+            .shared_vm()
+            .lock_save_irq()
+            .mm()
+            .find_vma(fault_addr)
+            .is_some()
+    {
+        SEGV_ACCERR
+    } else {
+        SEGV_MAPERR
+    };
+
+    let blocked = task
+        .sig_mask
+        .load()
+        .contains(crate::process::thread_group::signal::SigSet::SIGSEGV);
+    let ignored = task
+        .process
+        .signals
+        .lock_save_irq()
+        .is_ignored(SigId::SIGSEGV);
+
+    if (blocked || ignored) && !task.process.tgid.is_init() {
+        crate::process::exit::kernel_exit_with_signal(task.clone(), SigId::SIGSEGV, true);
+        return;
+    }
+
+    *task.last_fault_info.lock_save_irq() =
+        Some((SigId::SIGSEGV, si_code, fault_addr.value() as u64));
+    task.raise_task_signal(SigId::SIGSEGV);
+}
+
 /// Handles a Ring-3 `#PF` on `fault_addr`, resolving demand/CoW faults,
 /// spawning deferred async fault work, or delivering `SIGSEGV`.
 pub fn handle_user_page_fault(ctx: &mut ProcessCtx, fault_addr: VA, error_code: u64) {
@@ -158,7 +201,7 @@ pub fn handle_user_page_fault(ctx: &mut ProcessCtx, fault_addr: VA, error_code: 
                     state.rsp,
                 );
             }
-            ctx.task().process.deliver_signal(SigId::SIGSEGV);
+            deliver_sync_sigsegv(ctx, fault_addr, error_code);
         }
         Ok(FaultResolution::Deferred(fut)) => spawn_kernel_work(ctx, async {
             if Box::into_pin(fut).await.is_err() {
@@ -174,7 +217,7 @@ pub fn handle_user_page_fault(ctx: &mut ProcessCtx, fault_addr: VA, error_code: 
                     error_code,
                 );
             }
-            ctx.task().process.deliver_signal(SigId::SIGSEGV);
+            deliver_sync_sigsegv(ctx, fault_addr, error_code);
         }
     }
 }
