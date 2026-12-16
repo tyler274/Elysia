@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "moss-zfs"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pure-Rust no_std OpenZFS on-disk structures, checksums, XDR nvlist, and uberblock election for Moss"
+
+[features]
+default = []
+std = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
+[lints.clippy]
+semicolon_if_nothing_returned = "warn"
+uninlined_format_args = "warn"
+
+[[example]]
+name = "inspect_vdev"
+required-features = ["std"]
