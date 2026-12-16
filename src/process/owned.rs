@@ -16,9 +16,9 @@ use crate::{
     arch::ArchImpl,
     drivers::timer::{Instant, now},
 };
-use alloc::sync::Arc;
+use alloc::{sync::Arc, vec::Vec};
 use core::ops::Deref;
-use core::sync::atomic::{AtomicU8, AtomicUsize};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize};
 use libkernel::{
     fs::pathbuf::PathBuf,
     memory::{
@@ -86,6 +86,15 @@ impl OwnedTask {
             rt_priority: AtomicU8::new(0),
             pi_boost_priority: AtomicU8::new(0),
             deadline_params: SpinLock::new(None),
+            robust_list: SpinLock::new(None),
+            seccomp_mode: AtomicU8::new(0),
+            seccomp_filters: SpinLock::new(Vec::new()),
+            uts_hostname: SpinLock::new(Arc::new(SpinLock::new(alloc::string::String::from(
+                "moss-machine",
+            )))),
+            uts_is_private: AtomicBool::new(false),
+            in_user_ns: AtomicBool::new(false),
+            mount_ns: SpinLock::new(None),
         };
 
         Self {
@@ -124,6 +133,15 @@ impl OwnedTask {
             rt_priority: AtomicU8::new(0),
             pi_boost_priority: AtomicU8::new(0),
             deadline_params: SpinLock::new(None),
+            robust_list: SpinLock::new(None),
+            seccomp_mode: AtomicU8::new(0),
+            seccomp_filters: SpinLock::new(Vec::new()),
+            uts_hostname: SpinLock::new(Arc::new(SpinLock::new(
+                crate::kernel::hostname::hostname().lock_save_irq().clone(),
+            ))),
+            uts_is_private: AtomicBool::new(false),
+            in_user_ns: AtomicBool::new(false),
+            mount_ns: SpinLock::new(None),
         };
 
         Self {
