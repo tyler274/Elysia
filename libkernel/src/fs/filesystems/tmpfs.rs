@@ -460,15 +460,22 @@ where
     }
 
     async fn unlink(&self, name: &str) -> Result<()> {
-        let mut entries = self.entries.lock_save_irq();
-        let index = entries.iter().position(|e| e.name == name);
+        let removed_inode = {
+            let mut entries = self.entries.lock_save_irq();
+            let index = entries.iter().position(|e| e.name == name);
 
-        if let Some(idx) = index {
-            entries.remove(idx);
-            Ok(())
-        } else {
-            Err(FsError::NotFound.into())
+            if let Some(idx) = index {
+                entries.remove(idx).inode
+            } else {
+                return Err(FsError::NotFound.into());
+            }
+        };
+
+        if let Ok(mut attr) = removed_inode.getattr().await {
+            attr.nlinks = attr.nlinks.saturating_sub(1);
+            let _ = removed_inode.setattr(attr).await;
         }
+        Ok(())
     }
 
     async fn link(&self, name: &str, inode: Arc<dyn Inode>) -> Result<()> {

@@ -83,7 +83,21 @@ impl KPipe {
 
         let bytes_read = self.inner.pop_slice(chunk_buf).await;
 
-        copy_to_user_slice(chunk_buf, dst).await?;
+        copy_to_user_slice(&chunk_buf[..bytes_read], dst).await?;
+
+        Ok(bytes_read)
+    }
+
+    /// Non-blocking variant of [`Self::copy_to_user`]; returns `Ok(0)` when
+    /// the ring buffer is currently empty.
+    pub async fn try_copy_to_user(&self, dst: UA, count: usize) -> Result<usize> {
+        let mut temp_buf = [0u8; USER_COPY_CHUNK_SIZE];
+        let chunk_buf = &mut temp_buf[..min(count, USER_COPY_CHUNK_SIZE)];
+
+        let bytes_read = self.inner.try_pop_slice(chunk_buf);
+        if bytes_read > 0 {
+            copy_to_user_slice(&chunk_buf[..bytes_read], dst).await?;
+        }
 
         Ok(bytes_read)
     }

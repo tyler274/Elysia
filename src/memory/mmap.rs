@@ -77,10 +77,6 @@ pub async fn sys_mmap(
     let is_shared = (flags & MAP_SHARED) != 0;
     let is_anon = (flags & (MAP_ANON | MAP_ANONYMOUS)) != 0;
 
-    if is_shared && !is_anon {
-        return Err(KernelError::NotSupported);
-    }
-
     // `MAP_FIXED` and `MAP_FIXED_NOREPLACE` are mutually exclusive.
     if (flags & MAP_FIXED) != 0 && (flags & MAP_FIXED_NOREPLACE) != 0 {
         return Err(KernelError::InvalidValue);
@@ -112,20 +108,42 @@ pub async fn sys_mmap(
         (kind, String::new())
     } else {
         // File-backed mapping: require a valid fd and use the provided offset.
-        let fd = ctx
+        if !(offset as usize).is_multiple_of(libkernel::memory::PAGE_SIZE) {
+            return Err(KernelError::InvalidValue);
+        }
+
+        let file = ctx
             .shared()
             .fd_table
             .lock_save_irq()
             .get(fd)
             .ok_or(KernelError::BadFd)?;
 
-        let inode = fd.inode().ok_or(KernelError::BadFd)?;
-        let name = fd
-            .path()
-            .map(|x| x.as_str().to_string())
-            .unwrap_or_default();
+        if is_shared {
+            let mut guard = file.lock().await;
+            let memfd = guard.0.as_memfd().ok_or(KernelError::NotSupported)?;
+            let seals = memfd.get_seals();
+            if (prot & PROT_WRITE) != 0
+                && (seals
+                    & (crate::fs::memfd::F_SEAL_WRITE | crate::fs::memfd::F_SEAL_FUTURE_WRITE))
+                    != 0
+            {
+                return Err(KernelError::NotPermitted);
+            }
+            let backing = memfd.backing();
+            (
+                VMAreaKind::SharedAnon(VMSharedMapping::new_at_offset(backing, offset as usize)),
+                String::from("/memfd:anon"),
+            )
+        } else {
+            let inode = file.inode().ok_or(KernelError::BadFd)?;
+            let name = file
+                .path()
+                .map(|x| x.as_str().to_string())
+                .unwrap_or_default();
 
-        (VMAreaKind::new_file(inode, offset, len), name)
+            (VMAreaKind::new_file(inode, offset, len), name)
+        }
     };
 
     let address_request = if addr.is_null() {

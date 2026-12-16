@@ -80,6 +80,8 @@ impl OwnedTask {
             last_account: AtomicUsize::new(0),
             pending_signals: AtomicSigSet::empty(),
             signal_notifier: SpinLock::new(WakerSet::new()),
+            last_fault_info: SpinLock::new(None),
+            no_new_privs: core::sync::atomic::AtomicBool::new(false),
             sig_mask: AtomicSigSet::empty(),
         };
 
@@ -112,6 +114,8 @@ impl OwnedTask {
             stime: AtomicUsize::new(0),
             pending_signals: AtomicSigSet::empty(),
             signal_notifier: SpinLock::new(WakerSet::new()),
+            last_fault_info: SpinLock::new(None),
+            no_new_privs: core::sync::atomic::AtomicBool::new(false),
             sig_mask: AtomicSigSet::empty(),
         };
 

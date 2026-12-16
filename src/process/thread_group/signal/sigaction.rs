@@ -13,9 +13,9 @@ bitflags! {
     #[repr(C)]
     #[derive(Clone, Copy, Debug)]
     pub struct SigActionFlags: u64 {
-        const SA_NOCLDSTOP      = 1 << 1;
-        const SA_NOCLDWAIT      = 1 << 2;
-        const SA_SIGINFO        = 1 << 3;
+        const SA_NOCLDSTOP      = 1 << 0;
+        const SA_NOCLDWAIT      = 1 << 1;
+        const SA_SIGINFO        = 1 << 2;
         const SA_UNSUPPORTED    = 1 << 10;
         const SA_EXPOSE_TAGBITS = 1 << 11;
         const SA_RESTORER       = 1 << 26;

@@ -29,6 +29,7 @@ use super::{
     serial,
 };
 
+pub mod ex_table;
 pub mod syscall;
 
 global_asm!(include_str!("stubs.S"), options(att_syntax));
@@ -391,9 +392,17 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
             frame.apply_user_state(&user_state);
             tlb::prepare_return_to_userspace();
             return;
-        } else if try_handle_kernel_uaccess_pf(fault_addr, frame.error_code, frame) {
+        } else if try_handle_kernel_uaccess_pf(fault_addr, frame.error_code, frame)
+            || ex_table::fixup_exception(frame)
+        {
             return;
         }
+    }
+
+    // Ring-0 #GP (vector 13) fixup via `.__moss_ex_table` (e.g. non-canonical
+    // address probed by `kdebug_peek_u64` / `probe_mmio_u32`).
+    if frame.vector == 13 && !from_user && ex_table::fixup_exception(frame) {
+        return;
     }
 
     // Vector 3 (#BP Breakpoint): log and resume cleanly via `iretq` (kernel early self-test).
@@ -432,7 +441,19 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
             );
         }
         ctx.task_mut().ctx.save_user_ctx(&raw const user_state);
-        ctx.task().process.deliver_signal(sig);
+        {
+            let task = ctx.shared();
+            let sig_set: crate::process::thread_group::signal::SigSet = sig.into();
+            let blocked = task.sig_mask.load().contains(sig_set);
+            let ignored = task.process.signals.lock_save_irq().is_ignored(sig);
+            if (blocked || ignored) && !task.process.tgid.is_init() {
+                crate::process::exit::kernel_exit_with_signal(task.clone(), sig, true);
+            } else {
+                const SI_KERNEL: i32 = 0x80;
+                *task.last_fault_info.lock_save_irq() = Some((sig, SI_KERNEL, frame.rip));
+                task.raise_task_signal(sig);
+            }
+        }
 
         dispatch_userspace_task(&raw mut user_state);
         cpu_ops::write_fs_base(user_state.fs_base);

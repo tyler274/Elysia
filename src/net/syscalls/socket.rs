@@ -100,10 +100,7 @@ pub async fn sys_socketpair(
 
     let (fd0, fd1) = {
         let mut table = ctx.shared().fd_table.lock_save_irq();
-        let fd0 = table.insert_with_flags(
-            Arc::new(OpenFile::new(sock_a, open_flags)),
-            fd_flags.clone(),
-        )?;
+        let fd0 = table.insert_with_flags(Arc::new(OpenFile::new(sock_a, open_flags)), fd_flags)?;
         match table.insert_with_flags(Arc::new(OpenFile::new(sock_b, open_flags)), fd_flags) {
             Ok(fd1) => (fd0, fd1),
             Err(e) => {

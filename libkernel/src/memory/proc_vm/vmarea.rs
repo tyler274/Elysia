@@ -170,6 +170,11 @@ impl VMSharedMapping {
         Self { backing, offset: 0 }
     }
 
+    /// Creates a mapping starting at page-aligned byte `offset` in a backing object.
+    pub fn new_at_offset(backing: Arc<dyn SharedAnonBacking>, offset: usize) -> Self {
+        Self { backing, offset }
+    }
+
     /// Claims a frame at a page-aligned byte offset relative to this mapping.
     pub fn claim_page(&self, offset: usize) -> Result<PageFrame> {
         let offset = self

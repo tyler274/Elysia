@@ -33,6 +33,7 @@ use crate::{
     },
     fs::{
         dir::sys_getdents64,
+        eventfd::sys_eventfd2,
         memfd::sys_memfd_create,
         pipe::sys_pipe2,
         syscalls::{
@@ -89,6 +90,7 @@ use crate::{
         bind::sys_bind,
         connect::sys_connect,
         listen::sys_listen,
+        msg::{sys_recvmsg, sys_sendmsg},
         recv::sys_recvfrom,
         send::sys_sendto,
         shutdown::sys_shutdown,
@@ -113,7 +115,7 @@ use crate::{
             select::{sys_poll, sys_ppoll, sys_pselect6},
         },
         inotify::{sys_inotify_add_watch, sys_inotify_init1, sys_inotify_rm_watch},
-        pidfd::sys_pidfd_open,
+        pidfd::{sys_pidfd_open, sys_pidfd_send_signal},
         prctl::sys_prctl,
         ptrace::{TracePoint, ptrace_stop, sys_ptrace},
         sleep::{sys_clock_nanosleep, sys_nanosleep},
@@ -433,6 +435,8 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        46 => sys_sendmsg(&ctx, arg1.into(), TUA::from_value(arg2 as _), arg3 as _).await,
+        47 => sys_recvmsg(&ctx, arg1.into(), TUA::from_value(arg2 as _), arg3 as _).await,
         48 => sys_shutdown(&ctx, arg1.into(), arg2 as _).await,
         49 => sys_bind(&ctx, arg1.into(), UA::from_value(arg2 as _), arg3 as _).await,
         50 => sys_listen(&ctx, arg1.into(), arg2 as _).await,
@@ -1018,6 +1022,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             .await
         }
         283 => sys_timerfd_create(&ctx, arg1 as _, arg2 as _).await,
+        284 => sys_eventfd2(&ctx, arg1 as _, 0).await,
         286 => {
             sys_timerfd_settime(
                 &ctx,
@@ -1049,6 +1054,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        290 => sys_eventfd2(&ctx, arg1 as _, arg2 as _).await,
         291 => sys_epoll_create1(&ctx, arg1 as _).await,
         292 => sys_dup3(&ctx, arg1.into(), arg2.into(), arg3 as _),
         293 => sys_pipe2(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
@@ -1156,6 +1162,16 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             .await
         }
         334 => Err(KernelError::NotSupported), // rseq -> glibc falls back cleanly
+        424 => {
+            sys_pidfd_send_signal(
+                &ctx,
+                arg1.into(),
+                arg2.into(),
+                UA::from_value(arg3 as _),
+                arg4 as _,
+            )
+            .await
+        }
         434 => sys_pidfd_open(&ctx, arg1 as _, arg2 as _).await,
         435 => Err(KernelError::NotSupported), // clone3 -> libc falls back to clone(2)
         436 => sys_close_range(&ctx, arg1.into(), arg2.into(), arg3 as _).await,

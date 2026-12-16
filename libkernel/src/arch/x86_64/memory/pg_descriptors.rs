@@ -113,7 +113,13 @@ macro_rules! define_descriptor {
                     let reg = InMemoryRegister::new(self.0);
                     use [<$name Fields>]::BlockPageFields;
 
-                    if perms.is_user() {
+                    // On x86_64, P=1 + US=1 always grants Ring-3 read access.
+                    // Represent user PROT_NONE (read=write=execute=false) by
+                    // clearing US while keeping P=1 so the frame stays mapped
+                    // and any Ring-3 access raises #PF (SEGV_ACCERR).
+                    if perms.is_user()
+                        && (perms.is_read() || perms.is_write() || perms.is_execute())
+                    {
                         reg.modify(BlockPageFields::US::UserAccessAllowed);
                     } else {
                         reg.modify(BlockPageFields::US::SupervisorAccessOnly);

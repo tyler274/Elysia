@@ -316,14 +316,18 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
                     && u32::from_le_bytes([magic_buf[0], magic_buf[1], magic_buf[2], magic_buf[3]])
                         == libkernel::fs::filesystems::squashfs::SQUASHFS_MAGIC
                 {
-                    VFS.mount(nix_store_mp, "squashfs", Some(extra_blk))
-                        .await
-                        .unwrap_or_else(|e| {
-                            panic!(
-                                "Auto-mount /nix/store (squashfs on disk #{scan_idx}) failed: {e}"
-                            )
-                        });
-                    log::info!("Auto-mounted SquashFS /nix/store from virtio-blk disk #{scan_idx}");
+                    match VFS.mount(nix_store_mp, "squashfs", Some(extra_blk)).await {
+                        Ok(()) => {
+                            log::info!(
+                                "Auto-mounted SquashFS /nix/store from virtio-blk disk #{scan_idx}"
+                            );
+                        }
+                        Err(e) => {
+                            log::warn!(
+                                "Skipping SquashFS auto-mount on /nix/store (disk #{scan_idx}): {e}"
+                            );
+                        }
+                    }
                     break;
                 }
             }

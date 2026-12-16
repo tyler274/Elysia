@@ -128,7 +128,10 @@ unsafe impl Send for ThreadGroup {}
 
 impl ThreadGroup {
     pub fn new_child(self: Arc<Self>, share_state: bool, tid: Tid) -> Arc<ThreadGroup> {
-        let mut builder = ThreadGroupBuilder::new(Tgid::from_tid(tid)).with_parent(self.clone());
+        let parent_umask = *self.umask.lock_save_irq();
+        let mut builder = ThreadGroupBuilder::new(Tgid::from_tid(tid))
+            .with_parent(self.clone())
+            .with_umask(parent_umask);
 
         if share_state {
             builder = builder

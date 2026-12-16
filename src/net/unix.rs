@@ -1,10 +1,10 @@
-use crate::fs::open_file::FileCtx;
+use crate::fs::open_file::{FileCtx, OpenFile};
 use crate::kernel::kpipe::KPipe;
 use crate::memory::uaccess::{copy_from_user_slice, copy_to_user_slice};
 use crate::net::sops::{RecvFlags, SendFlags};
 use crate::net::{SockAddr, SockAddrUn, SocketOps};
-use crate::sync::SpinLock;
-use crate::sync::{Mutex, OnceLock};
+use crate::process::thread_group::signal::{InterruptResult, Interruptable};
+use crate::sync::{CondVar, OnceLock, SpinLock};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::Arc;
@@ -12,60 +12,223 @@ use alloc::vec;
 use alloc::vec::Vec;
 use async_trait::async_trait;
 use core::future::poll_fn;
-use core::task::Poll;
-use core::task::Waker;
+use core::pin::{Pin, pin};
+use core::task::{Poll, Waker};
+use futures::FutureExt;
 use libkernel::error::{FsError, KernelError, Result};
+use libkernel::fs::OpenFlags;
 use libkernel::memory::address::UA;
+use libkernel::sync::condvar::WakeupType;
+use libkernel::sync::waker_set::WakerSet;
 
 struct Message {
     sender: SockAddrUn,
     data: Vec<u8>,
 }
 
+struct UnixPipeChannel {
+    pipe: KPipe,
+    peer_closed: CondVar<bool>,
+    rights: SpinLock<VecDeque<Vec<Arc<OpenFile>>>>,
+}
+
+impl UnixPipeChannel {
+    fn new() -> Self {
+        Self {
+            pipe: KPipe::new().expect("KPipe creation failed"),
+            peer_closed: CondVar::new(false),
+            rights: SpinLock::new(VecDeque::new()),
+        }
+    }
+
+    fn is_peer_closed(&self) -> bool {
+        let mut closed = false;
+        self.peer_closed.update(|c| {
+            closed = *c;
+            WakeupType::None
+        });
+        closed
+    }
+
+    fn mark_peer_closed(&self) {
+        self.peer_closed.update(|c| {
+            *c = true;
+            WakeupType::All
+        });
+    }
+}
+
+struct UnixDgramChannel {
+    queue: SpinLock<VecDeque<Message>>,
+    wakers: SpinLock<WakerSet>,
+    peer_closed: CondVar<bool>,
+    rights: SpinLock<VecDeque<Vec<Arc<OpenFile>>>>,
+}
+
+impl UnixDgramChannel {
+    fn new() -> Self {
+        Self {
+            queue: SpinLock::new(VecDeque::new()),
+            wakers: SpinLock::new(WakerSet::new()),
+            peer_closed: CondVar::new(false),
+            rights: SpinLock::new(VecDeque::new()),
+        }
+    }
+
+    fn mark_peer_closed(&self) {
+        self.peer_closed.update(|c| {
+            *c = true;
+            WakeupType::All
+        });
+        self.wakers.lock_save_irq().wake_all();
+    }
+}
+
 #[derive(Clone)]
 enum Inbox {
-    Pipe(Arc<KPipe>),
-    Datagram(Arc<Mutex<VecDeque<Message>>>),
+    Pipe(Arc<UnixPipeChannel>),
+    Datagram(Arc<UnixDgramChannel>),
 }
 
 impl Inbox {
     fn new(socket_type: SocketType) -> Self {
         match socket_type {
             SocketType::Stream | SocketType::SeqPacket => {
-                Inbox::Pipe(Arc::new(KPipe::new().expect("KPipe creation failed")))
+                Inbox::Pipe(Arc::new(UnixPipeChannel::new()))
             }
-            SocketType::Datagram => Inbox::Datagram(Arc::new(Mutex::new(VecDeque::new()))),
+            SocketType::Datagram => Inbox::Datagram(Arc::new(UnixDgramChannel::new())),
+        }
+    }
+
+    fn mark_peer_closed(&self) {
+        match self {
+            Inbox::Pipe(ch) => ch.mark_peer_closed(),
+            Inbox::Datagram(ch) => ch.mark_peer_closed(),
+        }
+    }
+
+    fn push_rights(&self, fds: Vec<Arc<OpenFile>>) {
+        if fds.is_empty() {
+            return;
+        }
+        match self {
+            Inbox::Pipe(ch) => ch.rights.lock_save_irq().push_back(fds),
+            Inbox::Datagram(ch) => ch.rights.lock_save_irq().push_back(fds),
+        }
+    }
+
+    fn pop_rights(&self) -> Vec<Arc<OpenFile>> {
+        match self {
+            Inbox::Pipe(ch) => ch.rights.lock_save_irq().pop_front().unwrap_or_default(),
+            Inbox::Datagram(ch) => ch.rights.lock_save_irq().pop_front().unwrap_or_default(),
         }
     }
 
     async fn send(&self, origin: SockAddrUn, buf: UA, count: usize) -> Result<usize> {
         match self {
-            Inbox::Pipe(pipe) => pipe.copy_from_user(buf, count).await,
-            Inbox::Datagram(queue) => {
+            Inbox::Pipe(ch) => ch.pipe.copy_from_user(buf, count).await,
+            Inbox::Datagram(ch) => {
                 let mut data = vec![0u8; count];
                 copy_from_user_slice(buf, &mut data).await?;
                 let msg = Message {
                     sender: origin,
                     data,
                 };
-                queue.lock().await.push_back(msg);
+                ch.queue.lock_save_irq().push_back(msg);
+                ch.wakers.lock_save_irq().wake_all();
                 Ok(count)
             }
         }
     }
 
-    async fn recv(&self, buf: UA, count: usize) -> Result<(usize, Option<SockAddrUn>)> {
+    async fn recv(
+        &self,
+        buf: UA,
+        count: usize,
+        nonblock: bool,
+    ) -> Result<(usize, Option<SockAddrUn>)> {
         match self {
-            Inbox::Pipe(pipe) => Ok((pipe.copy_to_user(buf, count).await?, None)),
-            Inbox::Datagram(queue) => {
-                let mut q = queue.lock().await;
-                if let Some(msg) = q.pop_front() {
+            Inbox::Pipe(ch) => {
+                if nonblock {
+                    let n = ch.pipe.try_copy_to_user(buf, count).await?;
+                    if n > 0 {
+                        return Ok((n, None));
+                    }
+                    return if ch.is_peer_closed() {
+                        Ok((0, None))
+                    } else {
+                        Err(KernelError::TryAgain)
+                    };
+                }
+
+                let mut read_fut = pin!(ch.pipe.copy_to_user(buf, count));
+                let mut closed_fut = pin!(ch.peer_closed.wait_until(|c| (*c).then_some(())));
+                match poll_fn(|cx| {
+                    if let Poll::Ready(r) = read_fut.as_mut().poll(cx) {
+                        Poll::Ready(r)
+                    } else if closed_fut.as_mut().poll(cx).is_ready() {
+                        Poll::Ready(Ok(0))
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .interruptable()
+                .await
+                {
+                    InterruptResult::Interrupted => Err(KernelError::Interrupted),
+                    InterruptResult::Uninterrupted(r) => Ok((r?, None)),
+                }
+            }
+            Inbox::Datagram(ch) => {
+                let msg = ch.queue.lock_save_irq().pop_front();
+                if let Some(msg) = msg {
                     let n = msg.data.len().min(count);
                     copy_to_user_slice(&msg.data[..n], buf).await?;
                     Ok((n, Some(msg.sender)))
+                } else if nonblock {
+                    Err(KernelError::TryAgain)
                 } else {
                     Ok((0, None))
                 }
+            }
+        }
+    }
+
+    fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        match self {
+            Inbox::Pipe(ch) => {
+                let ch = ch.clone();
+                Box::pin(async move {
+                    let mut read_fut = Box::pin(ch.pipe.read_ready().fuse());
+                    let mut closed_fut =
+                        Box::pin(ch.peer_closed.wait_until(|c| (*c).then_some(())).fuse());
+                    futures::select_biased! {
+                        _ = read_fut => Ok(()),
+                        _ = closed_fut => Ok(()),
+                    }
+                })
+            }
+            Inbox::Datagram(ch) => {
+                let ch = ch.clone();
+                Box::pin(async move {
+                    poll_fn(|cx| {
+                        let has_msg = !ch.queue.lock_save_irq().is_empty();
+                        if has_msg {
+                            return Poll::Ready(Ok(()));
+                        }
+                        let mut closed = false;
+                        ch.peer_closed.update(|c| {
+                            closed = *c;
+                            WakeupType::None
+                        });
+                        if closed {
+                            return Poll::Ready(Ok(()));
+                        }
+                        ch.wakers.lock_save_irq().register(cx.waker());
+                        Poll::Pending
+                    })
+                    .await
+                })
             }
         }
     }
@@ -112,6 +275,14 @@ pub struct UnixSocket {
     passcred: bool,
     sndbuf: usize,
     rcvbuf: usize,
+}
+
+impl Drop for UnixSocket {
+    fn drop(&mut self) {
+        if let Some(peer) = self.peer_inbox.lock_save_irq().as_ref() {
+            peer.mark_peer_closed();
+        }
+    }
 }
 
 impl UnixSocket {
@@ -236,8 +407,8 @@ impl SocketOps for UnixSocket {
                     *self.connected.lock_save_irq() = true;
 
                     ep.pending.push(server_sock);
-                    // Wake one waiter if present
-                    if let Some(w) = ep.waiters.pop() {
+                    // Wake all waiters (accept + epoll)
+                    for w in ep.waiters.drain(..) {
                         w.wake();
                     }
                     Ok(())
@@ -310,8 +481,6 @@ impl SocketOps for UnixSocket {
         })
         .await?;
 
-        // Best-effort peer address. For now we return our own bound path when available.
-        // (Linux often returns unnamed for AF_UNIX unless the peer is bound.)
         let peer_addr = {
             let guard = sock.local_addr.lock_save_irq();
             let Some(saun) = &*guard else {
@@ -325,10 +494,10 @@ impl SocketOps for UnixSocket {
 
     async fn recv(
         &mut self,
-        _ctx: &mut FileCtx,
+        ctx: &mut FileCtx,
         buf: UA,
         count: usize,
-        _flags: RecvFlags,
+        flags: RecvFlags,
     ) -> Result<(usize, Option<SockAddr>)> {
         if count == 0 {
             return Ok((0, None));
@@ -336,10 +505,15 @@ impl SocketOps for UnixSocket {
         if *self.rd_shutdown.lock_save_irq() {
             return Ok((0, None));
         }
-        self.inbox.recv(buf, count).await.map(|(n, peer)| {
-            let peer_addr = peer.map(SockAddr::Un);
-            (n, peer_addr)
-        })
+        let nonblock =
+            ctx.flags.contains(OpenFlags::O_NONBLOCK) || flags.contains(RecvFlags::MSG_DONTWAIT);
+        self.inbox
+            .recv(buf, count, nonblock)
+            .await
+            .map(|(n, peer)| {
+                let peer_addr = peer.map(SockAddr::Un);
+                (n, peer_addr)
+            })
     }
 
     async fn recvfrom(
@@ -424,13 +598,62 @@ impl SocketOps for UnixSocket {
             }
             crate::net::ShutdownHow::Write => {
                 *self.wr_shutdown.lock_save_irq() = true;
+                if let Some(peer) = self.peer_inbox.lock_save_irq().as_ref() {
+                    peer.mark_peer_closed();
+                }
             }
             crate::net::ShutdownHow::ReadWrite => {
                 *self.rd_shutdown.lock_save_irq() = true;
                 *self.wr_shutdown.lock_save_irq() = true;
+                if let Some(peer) = self.peer_inbox.lock_save_irq().as_ref() {
+                    peer.mark_peer_closed();
+                }
             }
         }
         Ok(())
+    }
+
+    fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        if *self.listening.lock_save_irq() {
+            let path_vec = self
+                .local_addr
+                .lock_save_irq()
+                .as_ref()
+                .and_then(UnixSocket::path_bytes);
+            if let Some(path_vec) = path_vec {
+                return Box::pin(async move {
+                    poll_fn(|cx| {
+                        let mut reg = endpoints().lock_save_irq();
+                        let Some(ep) = reg.get_mut(&path_vec) else {
+                            return Poll::Ready(Ok(()));
+                        };
+                        if !ep.pending.is_empty() {
+                            Poll::Ready(Ok(()))
+                        } else {
+                            ep.waiters.push(cx.waker().clone());
+                            Poll::Pending
+                        }
+                    })
+                    .await
+                });
+            }
+        }
+        self.inbox.poll_read_ready()
+    }
+
+    fn send_rights(&mut self, rights: Vec<Arc<OpenFile>>) -> Result<()> {
+        if *self.wr_shutdown.lock_save_irq() {
+            return Err(KernelError::BrokenPipe);
+        }
+        let Some(peer) = self.peer_inbox.lock_save_irq().clone() else {
+            return Err(KernelError::InvalidValue);
+        };
+        peer.push_rights(rights);
+        Ok(())
+    }
+
+    fn recv_rights(&mut self) -> Vec<Arc<OpenFile>> {
+        self.inbox.pop_rights()
     }
 
     fn socket_domain(&self) -> i32 {
