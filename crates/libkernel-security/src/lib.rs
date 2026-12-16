@@ -3,6 +3,8 @@
 //! - [`uaccess`]: fail-closed canonical userspace slice & `iovec` validation.
 //! - [`ptrace`]: Linux `ptrace_may_access` & `INTEGRITY` partition confinement.
 //! - [`mitigations`]: `kptr_restrict` scrubbing & x86_64/Zen 5 CPU mitigations.
+//! - [`seccomp`]: cBPF `seccomp` filter validator, bounded interpreter & ABI guard.
+//! - [`toctou`]: single-fetch `CopyOnceSlice` & `SingleFetchGuard` TOCTOU eliminators.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
@@ -10,6 +12,8 @@
 
 pub mod mitigations;
 pub mod ptrace;
+pub mod seccomp;
+pub mod toctou;
 pub mod uaccess;
 
 #[cfg(kani)]
@@ -163,5 +167,120 @@ mod tests {
             ..caps
         };
         assert!(!MitigationPolicy::from_caps(no_smap).is_baseline_hardened());
+    }
+
+    #[test]
+    fn seccomp_verifier_abi_stacking_and_toctou() {
+        use crate::seccomp::{
+            AUDIT_ARCH_X86_64, BPF_ABS, BPF_ALU, BPF_AND, BPF_JEQ, BPF_JMP, BPF_K, BPF_LD, BPF_LSH,
+            BPF_RET, BPF_W, SECCOMP_RET_ALLOW, SECCOMP_RET_ERRNO, SECCOMP_RET_KILL_PROCESS,
+            SECCOMP_RET_LOG, SeccompData, SockFilter, ValidatedSeccompProgram, X32_SYSCALL_BIT,
+            run_program, stack_results, validate_abi_syscall, validate_program,
+        };
+        use crate::toctou::{CopyOnceSlice, SingleFetchGuard};
+
+        assert_eq!(
+            validate_abi_syscall(AUDIT_ARCH_X86_64, AUDIT_ARCH_X86_64, 1),
+            Ok(1)
+        );
+        assert_eq!(
+            validate_abi_syscall(0x1234, 0x1234, 1),
+            Err(SecurityError::Eperm)
+        );
+        assert_eq!(
+            validate_abi_syscall(AUDIT_ARCH_X86_64, AUDIT_ARCH_X86_64, X32_SYSCALL_BIT as u64),
+            Err(SecurityError::Eperm)
+        );
+        assert_eq!(
+            validate_abi_syscall(AUDIT_ARCH_X86_64, AUDIT_ARCH_X86_64, 1u64 << 32),
+            Err(SecurityError::Eperm)
+        );
+
+        assert_eq!(
+            stack_results(SECCOMP_RET_ALLOW, SECCOMP_RET_ERRNO | 1),
+            SECCOMP_RET_ERRNO | 1
+        );
+        assert_eq!(
+            stack_results(SECCOMP_RET_LOG, SECCOMP_RET_KILL_PROCESS),
+            SECCOMP_RET_KILL_PROCESS
+        );
+
+        let bad_shift = [
+            SockFilter {
+                code: BPF_ALU | BPF_LSH | BPF_K,
+                jt: 0,
+                jf: 0,
+                k: 32,
+            },
+            SockFilter {
+                code: BPF_RET | BPF_K,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_ALLOW,
+            },
+        ];
+        assert_eq!(validate_program(&bad_shift), Err(SecurityError::Einval));
+
+        let prog = [
+            SockFilter {
+                code: BPF_LD | BPF_W | BPF_ABS,
+                jt: 0,
+                jf: 0,
+                k: 4,
+            },
+            SockFilter {
+                code: BPF_JMP | BPF_JEQ | BPF_K,
+                jt: 0,
+                jf: 2,
+                k: AUDIT_ARCH_X86_64,
+            },
+            SockFilter {
+                code: BPF_ALU | BPF_AND | BPF_K,
+                jt: 0,
+                jf: 0,
+                k: 0xffff,
+            },
+            SockFilter {
+                code: BPF_RET | BPF_K,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_ALLOW,
+            },
+            SockFilter {
+                code: BPF_RET | BPF_K,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_KILL_PROCESS,
+            },
+        ];
+        assert_eq!(validate_program(&prog), Ok(()));
+        let wrapped = ValidatedSeccompProgram::validate_and_wrap(&prog).unwrap();
+        let data = SeccompData {
+            nr: 1,
+            arch: AUDIT_ARCH_X86_64,
+            instruction_pointer: 0x4000,
+            args: [0; 6],
+        };
+        assert_eq!(wrapped.eval(&data), Ok(SECCOMP_RET_ALLOW));
+        assert_eq!(run_program(&prog, &data), Ok(SECCOMP_RET_ALLOW));
+
+        let raw = [1u8, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0];
+        let mut slice = CopyOnceSlice::from_kernel_snapshot(&raw);
+        assert_eq!(slice.take_u32_le(), Ok(1));
+        assert_eq!(slice.take_u64_le(), Ok(2));
+        assert_eq!(slice.remaining(), 0);
+        assert_eq!(slice.take_u32_le(), Err(SecurityError::Einval));
+
+        let guard = SingleFetchGuard::from_single_copy(42u32);
+        let validated = guard
+            .validate(|v| {
+                if *v < 100 {
+                    Ok(())
+                } else {
+                    Err(SecurityError::Einval)
+                }
+            })
+            .unwrap();
+        assert_eq!(validated.consume(), 42);
     }
 }
