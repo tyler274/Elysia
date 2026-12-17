@@ -231,14 +231,8 @@ pub async fn sys_sched_setattr(
             (libkernel_rt::cbs::CBS_BANDWIDTH_SCALE * 95) / 100,
         )
         .map_err(|_| KernelError::InUse)?;
-        if let Ok(srv) = libkernel_rt::cbs::CbsServerState::new(
-            new_params,
-            u64::try_from(crate::drivers::timer::uptime().as_nanos()).unwrap_or(u64::MAX),
-        ) {
-            let part = crate::process::partition::partition_for_task(&task);
-            *part.rt_cbs.lock_save_irq() = Some(srv);
-            let _ = part.rt_budget.replenish(runtime_ns);
-        }
+        let part = crate::process::partition::partition_for_task(&task);
+        let waiters = crate::process::partition::replace_cbs(&part, new_params)?;
 
         let now = crate::drivers::timer::now();
         let dl_state = DeadlineState {
@@ -254,6 +248,7 @@ pub async fn sys_sched_setattr(
         task.rt_priority.store(0, Ordering::Release);
         task.sched_policy
             .store(SCHED_DEADLINE as u8, Ordering::Release);
+        super::recheck_cbs(waiters);
         return Ok(0);
     }
 
