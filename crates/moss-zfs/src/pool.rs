@@ -366,6 +366,29 @@ impl<D: BlockDevice> ZfsPool<D> {
         Ok((cur_dir, inherited_pbkdf2))
     }
 
+    /// PBKDF2 `(salt, iters)` for a passphrase key on `dsl_dir_obj`: its own on-disk
+    /// values, else those of its encryption root (`DSL_CRYPTO_ROOT_DDOBJ`), else the
+    /// nearest path ancestor's. The root is preferred because a clone or renamed
+    /// dataset's encryption root need not be a path ancestor.
+    fn pbkdf2_params(
+        &self,
+        dsl_dir_obj: u64,
+        on_disk: &OnDiskCryptoKey,
+        path_inherited: Option<(u64, u64)>,
+    ) -> Result<(u64, u64), ZfsError> {
+        if let (Some(salt), Some(iters)) = (on_disk.pbkdf2_salt, on_disk.pbkdf2_iters) {
+            return Ok((salt, iters));
+        }
+        let from_root = if on_disk.root_ddobj != dsl_dir_obj {
+            self.extract_dir_pbkdf2(on_disk.root_ddobj)
+        } else {
+            None
+        };
+        from_root
+            .or(path_inherited)
+            .ok_or(ZfsError::MissingConfigField("pbkdf2salt"))
+    }
+
     fn extract_dir_pbkdf2(&self, dsl_dir_obj: u64) -> Option<(u64, u64)> {
         let ctx = self.mos_context();
         let key =
@@ -442,6 +465,40 @@ impl<D: BlockDevice> ZfsPool<D> {
         Ok(dataset)
     }
 
+    /// Derive the wrapping key `key` stands for on dataset `spec`, running PBKDF2 at most once,
+    /// so callers can open the dataset repeatedly with [`DatasetKey::Wrapping`].
+    ///
+    /// Returns `None` when `key` is [`DatasetKey::None`] or the dataset is unencrypted.
+    /// The derived key is authenticated by unwrapping the dataset's DSL crypto key, so
+    /// [`ZfsError::MacVerificationFailed`] here means the key is wrong, never that the
+    /// dataset's own object set is corrupt.
+    pub fn wrapping_key_for(
+        &self,
+        spec: &str,
+        key: DatasetKey<'_>,
+    ) -> Result<Option<WrappingKey>, ZfsError> {
+        let ds_path = spec.split_once('@').map_or(spec, |(d, _)| d);
+        let (dsl_dir_obj, inherited_pbkdf2) = self.resolve_dsl_dir(ds_path)?;
+        let ctx = self.mos_context();
+        let on_disk =
+            match OnDiskCryptoKey::load_for_dsl_dir(&self.dev, &self.mos, dsl_dir_obj, &ctx) {
+                Ok(on_disk) => on_disk,
+                Err(ZfsError::ZapKeyNotFound) => return Ok(None),
+                Err(e) => return Err(e),
+            };
+        let wkey = match key {
+            DatasetKey::None => return Ok(None),
+            DatasetKey::Raw(raw) => WrappingKey::from_raw_slice(raw)?,
+            DatasetKey::Wrapping(wkey) => wkey.clone(),
+            DatasetKey::Passphrase(pass) => {
+                let (salt, iters) = self.pbkdf2_params(dsl_dir_obj, &on_disk, inherited_pbkdf2)?;
+                WrappingKey::from_passphrase(pass, salt, iters)?
+            }
+        };
+        drop(ZioCryptKey::unwrap(&wkey, &on_disk.wrapped)?);
+        Ok(Some(wkey))
+    }
+
     /// Open a dataset or snapshot by spec (`"pool"`, `"pool/child"`, `"pool/nested@snap1"`, etc.).
     ///
     /// For encrypted datasets/snapshots, unwraps `com.datto:crypto_key_obj` using `key`
@@ -494,11 +551,8 @@ impl<D: BlockDevice> ZfsPool<D> {
                         DatasetKey::Raw(raw) => on_disk.unwrap_with_raw(raw)?,
                         DatasetKey::Wrapping(wkey) => ZioCryptKey::unwrap(wkey, &on_disk.wrapped)?,
                         DatasetKey::Passphrase(pass) => {
-                            let (salt, iters) = match (on_disk.pbkdf2_salt, on_disk.pbkdf2_iters) {
-                                (Some(s), Some(i)) => (s, i),
-                                _ => inherited_pbkdf2
-                                    .ok_or(ZfsError::MissingConfigField("pbkdf2salt"))?,
-                            };
+                            let (salt, iters) =
+                                self.pbkdf2_params(dsl_dir_obj, &on_disk, inherited_pbkdf2)?;
                             let wkey = WrappingKey::from_passphrase(pass, salt, iters)?;
                             ZioCryptKey::unwrap(&wkey, &on_disk.wrapped)?
                         }

@@ -995,6 +995,28 @@ fn oracle_m3a_full_pool_datasets_snapshots_and_zpl_posix() {
             hex_lower(&sha256_digest(&snap_fs.read_file_all(csec).unwrap())),
             "f779dbe3aeaa609beb32212579f3aea441f244621d13c977cb8b52d7ec3016d9"
         );
+
+        // A wrapping key derived once (inheriting PBKDF2 params) reopens the child.
+        let wkey = pool
+            .wrapping_key_for("encpass/child", DatasetKey::Passphrase(pass))
+            .unwrap()
+            .expect("encrypted dataset yields a wrapping key");
+        let child = pool
+            .open_dataset("encpass/child", DatasetKey::Wrapping(&wkey))
+            .unwrap();
+        assert!(child.crypt_key.is_some());
+        // A wrong passphrase fails at the DSL crypto key unwrap, before any object set is read.
+        assert!(matches!(
+            pool.wrapping_key_for(
+                "encpass/child",
+                DatasetKey::Passphrase(b"not-the-passphrase"),
+            ),
+            Err(moss_zfs::ZfsError::MacVerificationFailed)
+        ));
+        assert!(matches!(
+            pool.wrapping_key_for("encpass/child", DatasetKey::None),
+            Ok(None)
+        ));
     }
 }
 

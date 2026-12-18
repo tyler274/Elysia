@@ -38,6 +38,7 @@ impl Drop for ZeroizeVec {
     fn drop(&mut self) {
         self.0.fill(0);
         core::hint::black_box(self.0.as_slice());
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -189,6 +190,7 @@ impl FileOps for ZfsCharFileOps {
             ReplyStatus::InvalidArg => Err(KernelError::InvalidValue),
             ReplyStatus::ReadOnly => Err(FsError::PermissionDenied.into()),
             ReplyStatus::IoChecksum => Err(FsError::InvalidInput.into()),
+            ReplyStatus::Busy => Err(FsError::Busy.into()),
         }
     }
 }
