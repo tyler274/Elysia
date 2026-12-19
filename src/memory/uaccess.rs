@@ -12,7 +12,7 @@ use libkernel_security::{
 
 pub mod cstr;
 
-fn map_sec_err(err: SecurityError) -> KernelError {
+pub(crate) fn map_sec_err(err: SecurityError) -> KernelError {
     match err {
         SecurityError::Efault => KernelError::Fault,
         SecurityError::Einval => KernelError::InvalidValue,

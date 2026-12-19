@@ -9,6 +9,10 @@ use libkernel::{
     fs::OpenFlags,
     memory::address::{TUA, UA, VA},
 };
+use libkernel_security::{
+    seccomp::AUDIT_ARCH_X86_64,
+    sud::{SYS_USER_DISPATCH, SelectorVerdict, selector_verdict},
+};
 use log::debug;
 
 use crate::{
@@ -84,7 +88,7 @@ use crate::{
         mincore::sys_mincore,
         mmap::{sys_madvise, sys_mmap, sys_mprotect, sys_mremap, sys_mseal, sys_msync, sys_munmap},
         process_vm::{sys_process_vm_readv, sys_process_vm_writev},
-        uaccess::copy_to_user,
+        uaccess::{copy_from_user, copy_to_user},
         userfaultfd::sys_userfaultfd,
     },
     net::syscalls::{
@@ -233,11 +237,72 @@ fn sys_dup2(ctx: &ProcessCtx, oldfd: Fd, newfd: Fd) -> Result<usize> {
     sys_dup3(ctx, oldfd, newfd, 0)
 }
 
+/// Applies Syscall User Dispatch to the syscall being entered. Returns `true`
+/// when the syscall must not run, because `SIGSYS` was raised or the process
+/// was killed.
+async fn syscall_user_dispatch(ctx: &ProcessCtx) -> bool {
+    let Some(sud) = ctx.task().sud else {
+        return false;
+    };
+    let (nr, ip) = {
+        let state = ctx.task().ctx.user();
+        (state.orig_rax, state.rip)
+    };
+    if sud.bypasses(ip) {
+        return false;
+    }
+    // Moss's default restorer always returns, like Linux's vDSO sigreturn.
+    const SYS_RT_SIGRETURN: u64 = 15;
+    const SIGTRAMP_RET: u64 = crate::arch::x86_64::proc::SIGTRAMP_VA.value() as u64 + 7;
+    if nr == SYS_RT_SIGRETURN && ip == SIGTRAMP_RET {
+        return false;
+    }
+
+    let task = ctx.shared();
+    if let Some(selector) = sud.selector() {
+        let Ok(state) = copy_from_user(TUA::<u8>::from_value(selector as usize)).await else {
+            crate::process::exit::kernel_exit_with_signal(task.clone(), SigId::SIGSEGV, true);
+            return true;
+        };
+        match selector_verdict(state) {
+            SelectorVerdict::Run => return false,
+            SelectorVerdict::Dispatch => {}
+            SelectorVerdict::Kill => {
+                crate::process::exit::kernel_exit_with_signal(task.clone(), SigId::SIGSYS, true);
+                return true;
+            }
+        }
+    }
+
+    // `rax` still holds the syscall number, as after Linux's rollback. The
+    // signal is forced: a blocked or ignored `SIGSYS` kills the process.
+    let blocked = task.sig_mask.load().contains(SigId::SIGSYS.into());
+    let ignored = task
+        .process
+        .signals
+        .lock_save_irq()
+        .is_ignored(SigId::SIGSYS);
+    if blocked || ignored {
+        crate::process::exit::kernel_exit_with_signal(task.clone(), SigId::SIGSYS, true);
+        return true;
+    }
+    let sigsys = u64::from(nr as u32) | (u64::from(AUDIT_ARCH_X86_64) << 32);
+    *task.last_fault_info.lock_save_irq() = Some((SigId::SIGSYS, SYS_USER_DISPATCH, ip, sigsys));
+    task.raise_task_signal(SigId::SIGSYS);
+    true
+}
+
 /// Asynchronous Linux `x86_64` syscall dispatcher.
 pub async fn handle_syscall(mut ctx: ProcessCtx) {
     let sc_start_tsc = crate::arch::x86_64::cpu_ops::rdtsc();
     ctx.task_mut().update_accounting(None);
     ctx.task_mut().in_syscall = true;
+    // Dispatched syscalls are invisible to ptrace and seccomp, as on Linux.
+    if syscall_user_dispatch(&ctx).await {
+        ctx.task_mut().update_accounting(None);
+        ctx.task_mut().in_syscall = false;
+        return;
+    }
     ptrace_stop(&ctx, TracePoint::SyscallEntry).await;
 
     let (nr, ip, arg1, arg2, arg3, arg4, arg5, arg6) = {
@@ -254,7 +319,6 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         )
     };
 
-    const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
     let verdict = evaluate_seccomp(
         &ctx,
         SeccompData {
@@ -778,7 +842,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         145 => sys_sched_getscheduler(arg1 as _),
         146 => sys_sched_get_priority_max(arg1 as _),
         147 => sys_sched_get_priority_min(arg1 as _),
-        157 => sys_prctl(&ctx, arg1 as _, arg2, arg3, arg4, arg5).await,
+        157 => sys_prctl(&mut ctx, arg1 as _, arg2, arg3, arg4, arg5).await,
         158 => sys_arch_prctl(&mut ctx, arg1, arg2).await,
         161 => sys_chroot(&ctx, TUA::from_value(arg1 as _)).await,
         162 => sys_sync(&ctx).await,

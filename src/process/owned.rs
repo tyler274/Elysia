@@ -38,6 +38,9 @@ pub struct OwnedTask {
     pub child_tid_ptr: Option<TUA<u32>>,
     pub t_shared: Arc<Task>,
     pub in_syscall: bool,
+    /// Syscall User Dispatch configuration. Per thread, cleared by clone and
+    /// exec.
+    pub sud: Option<libkernel_security::sud::SudConfig>,
 }
 
 unsafe impl Send for OwnedTask {}
@@ -111,6 +114,7 @@ impl OwnedTask {
             child_tid_ptr: None,
             t_shared: Arc::new(task),
             in_syscall: false,
+            sud: None,
         }
     }
 
@@ -168,6 +172,7 @@ impl OwnedTask {
             child_tid_ptr: None,
             t_shared: Arc::new(task),
             in_syscall: false,
+            sud: None,
         }
     }
 

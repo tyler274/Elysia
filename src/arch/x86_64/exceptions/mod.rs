@@ -467,7 +467,8 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
                         crate::process::exit::kernel_exit_with_signal(task.clone(), sig, true);
                     } else {
                         const SI_KERNEL: i32 = 0x80;
-                        *task.last_fault_info.lock_save_irq() = Some((sig, SI_KERNEL, frame.rip));
+                        *task.last_fault_info.lock_save_irq() =
+                            Some((sig, SI_KERNEL, frame.rip, 0));
                         task.raise_task_signal(sig);
                     }
                 }

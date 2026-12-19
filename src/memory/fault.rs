@@ -316,6 +316,6 @@ pub fn deliver_sync_fault_signal(task: &Arc<Task>, sig: SigId, si_code: i32, fau
         return;
     }
 
-    *task.last_fault_info.lock_save_irq() = Some((sig, si_code, fault_addr.value() as u64));
+    *task.last_fault_info.lock_save_irq() = Some((sig, si_code, fault_addr.value() as u64, 0));
     task.raise_task_signal(sig);
 }

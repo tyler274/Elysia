@@ -27,6 +27,8 @@ mod sched;
 mod signalfd;
 mod signals;
 mod socket;
+#[cfg(target_arch = "x86_64")]
+mod sud;
 mod uinput;
 mod uverbs;
 mod wave6e;
