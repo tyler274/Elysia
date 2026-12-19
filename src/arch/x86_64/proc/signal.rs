@@ -78,7 +78,9 @@ struct LinuxSigInfo {
     _pad0: i32,
     /// Offset 16: `si_addr` (for fault signals) or `(si_pid, si_uid)` (for `SI_USER`).
     field0: u64,
-    _rest: [u8; 104],
+    /// Offset 24: `(si_syscall, si_arch)` for `SIGSYS`, zero otherwise.
+    field1: u64,
+    _rest: [u8; 96],
 }
 
 impl LinuxSigInfo {
@@ -89,7 +91,8 @@ impl LinuxSigInfo {
             si_code: 0,
             _pad0: 0,
             field0: 0,
-            _rest: [0; 104],
+            field1: 0,
+            _rest: [0; 96],
         }
     }
 }
@@ -144,6 +147,7 @@ const _: () = {
     assert!(offset_of!(LinuxSigInfo, si_errno) == 4);
     assert!(offset_of!(LinuxSigInfo, si_code) == 8);
     assert!(offset_of!(LinuxSigInfo, field0) == 16);
+    assert!(offset_of!(LinuxSigInfo, field1) == 24);
 
     assert!(size_of::<LinuxStackT>() == 24);
     assert!(size_of::<LinuxMContext>() == 256);
@@ -180,9 +184,9 @@ pub async fn do_signal(
     let fault_info = {
         let mut guard = task.last_fault_info.lock_save_irq();
         match *guard {
-            Some((fault_sig, si_code, si_addr)) if fault_sig == id => {
+            Some((fault_sig, si_code, si_addr, word3)) if fault_sig == id => {
                 *guard = None;
-                Some((si_code, si_addr))
+                Some((si_code, si_addr, word3))
             }
             _ => None,
         }
@@ -249,10 +253,13 @@ pub async fn do_signal(
     let mut info = LinuxSigInfo::zeroed();
     info.si_signo = id.user_id() as i32;
     info.si_errno = 0;
-    let cr2 = if let Some((si_code, si_addr)) = fault_info {
+    let cr2 = if let Some((si_code, si_addr, word3)) = fault_info {
         info.si_code = si_code;
         info.field0 = si_addr;
-        si_addr
+        info.field1 = word3;
+        // `si_addr` of a `SIGSYS` is the syscall's return address, not a
+        // faulting address.
+        if id == SigId::SIGSYS { 0 } else { si_addr }
     } else {
         info.si_code = 0; // SI_USER
         let pid = task.process.tgid.value() as u64;

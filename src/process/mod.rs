@@ -245,9 +245,12 @@ pub struct Task {
     pub sig_mask: AtomicSigSet,
     pub pending_signals: AtomicSigSet,
     pub signal_notifier: SpinLock<WakerSet>,
-    /// Synchronous fault metadata `(signal, si_code, si_addr)` recorded on
-    /// Ring-3 traps (`#PF`, `#GP`, `#UD`, `#DE`, `#AC`) for `SA_SIGINFO`.
-    pub last_fault_info: SpinLock<Option<(SigId, i32, u64)>>,
+    /// Synchronous signal metadata `(signal, si_code, si_addr, word3)` for
+    /// `SA_SIGINFO`, recorded on Ring-3 traps (`#PF`, `#GP`, `#UD`, `#DE`,
+    /// `#AC`) and Syscall User Dispatch. `word3` fills `siginfo_t` offset 24,
+    /// which holds `si_syscall` and `si_arch` for `SIGSYS` and is zero
+    /// otherwise.
+    pub last_fault_info: SpinLock<Option<(SigId, i32, u64, u64)>>,
     pub(crate) landlock: SpinLock<Option<Arc<landlock::Sandbox>>>,
     pub no_new_privs: core::sync::atomic::AtomicBool,
     pub utime: AtomicUsize,

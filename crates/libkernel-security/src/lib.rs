@@ -5,6 +5,7 @@
 //! - [`ptrace`]: Linux `ptrace_may_access` & `INTEGRITY` partition confinement.
 //! - [`mitigations`]: `kptr_restrict` scrubbing & x86_64/Zen 5 CPU mitigations.
 //! - [`seccomp`]: cBPF `seccomp` filter validator, bounded interpreter & ABI guard.
+//! - [`sud`]: Syscall User Dispatch range and selector policy.
 //! - [`toctou`]: single-fetch `CopyOnceSlice` & `SingleFetchGuard` TOCTOU eliminators.
 
 #![cfg_attr(not(test), no_std)]
@@ -16,6 +17,7 @@ pub mod landlock;
 pub mod mitigations;
 pub mod ptrace;
 pub mod seccomp;
+pub mod sud;
 pub mod toctou;
 pub mod uaccess;
 
