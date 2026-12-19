@@ -1,196 +1,228 @@
 # moss
 
-![Architecture](https://img.shields.io/badge/arch-aarch64-blue)
-![Language](https://img.shields.io/badge/language-Rust-orange)
+![Architecture](https://img.shields.io/badge/arch-x86__64%20%7C%20aarch64%20%7C%20riscv64-blue)
+![Language](https://img.shields.io/badge/language-Rust%202024-orange)
 ![License](https://img.shields.io/badge/license-MIT-yellow)
-[![IRC](https://img.shields.io/badge/OFTC_IRC-%23moss-blue)](https://webchat.oftc.net/?nick=&channels=%23moss)
 
 ![Moss Boot Demo](etc/moss_demo.gif)
 
-**moss** is a Unix-like, Linux-compatible kernel written in Rust and AArch64
-assembly.
+**moss** is an asynchronous, Unix-like, Linux-compatible kernel written in Rust.
+Originally created by Matthew Leach for AArch64, this fork expands `moss` toward
+full `x86_64` workstation and microVM bring-up, a pure-Rust OpenZFS core, hard
+real-time and INTEGRITY-style safety isolation, hardware virtualization, and
+continuous formal verification.
 
-It features an asynchronous kernel core, a modular architecture abstraction
-layer, and binary compatibility with Linux userspace applications. Moss is
-currently capable of running a dynamically linked Arch Linux AArch64 userspace,
-including bash, BusyBox, coreutils, ps, top, and strace.
+## Current Status — What Works Today
 
-## Features
+### Architectures & Boot
 
-### Architecture & Memory
-* Full support for AArch64.
-* A well-defined HAL allowing for easy porting to other architectures (e.g.,
-  x86_64, RISC-V).
-* Memory Management:
-    * Full MMU enablement and page table management.
-    * Copy-on-Write (CoW) pages.
-    * Safe copy to/from userspace async functions.
-    * Kernel and userspace page fault management.
-    * Kernel stack-overflow detection.
-    * Shared library mapping and relocation.
-    * `/proc/self/maps` support.
-    * Buddy allocator for physical addresses and `smalloc` for boot allocations
-      and tracking memory reservations.
-    * A full slab allocator for kernel object allocations, featureing a per-CPU
-      object cache.
+* **`x86_64`**
+  * SMP APIC and TSC-Deadline timers, PVH Firecracker microVMs, and a UEFI
+    PE32+ UKI stub (`uefi-stub`) for Sprout Secure Boot.
+  * **223 Linux `x86_64` syscalls** dispatched via `SYSCALL`/`SYSRET`.
+  * Zen 5 CPU feature enablement behind `CPUID` with fallbacks (`SMAP`,
+    `ERMS`/`FSRM` `copy_user`, `FSGSBASE`, `RDSEED`, `CLZERO`, `MOVDIR*`,
+    `XSAVE`).
+  * `ElyMalloc` kernel heap integration and native `ElyLD` linking support.
+* **`AArch64`**
+  * Boots QEMU `virt` from EL2 with SMP, GICv2/v3, PL011 UART, and firmware
+    PSCI poweroff.
+  * **200 Linux `aarch64` syscalls**.
+  * Runs dynamically linked Arch/Alpine Linux userspace (`bash`, BusyBox,
+    coreutils, `ps`, `top`, `strace`).
+* **`RISC-V64`** (early bring-up)
+  * `crates/libkernel-riscv64` and `crates/moss-riscv64-virt` boot S-mode on
+    QEMU `virt` with Sv39 `W^X` paging, OpenSBI HSM SMP, and U-mode PID 1.
 
-### Async Core
-One of the defining features of `moss` is its usage of Rust's `async/await`
-model within the kernel context:
-* All non-trivial system calls are written as `async` functions, sleep-able
-  functions are prefixed with `.await`.
-* The compiler enforces that spinlocks cannot be held over sleep points,
-  eliminating a common class of kernel deadlocks.
-* Any future can be wrapped with the `.interruptable()` combinator, allowing
-  signals to interrupt the waiting future and appropriate action to be taken.
+### Async Core & Multi-Crate Workspace
 
-### Process Management
-* Full task management including both UP and SMP scheduling via EEVDF and task
-  migration via IPIs.
-* Capable of running dynamically linked ELF binaries from Arch Linux.
-* Currently implements [109 Linux syscalls](./etc/syscalls_linux_aarch64.md)
-* `fork()`, `execve()`, `clone()`, and full process lifecycle management.
-* Job control support (process groups, waitpid, background tasks).
-* Signal delivery, masking, and propagation (SIGTERM, SIGSTOP, SIGCONT, SIGCHLD,
-  etc.).
-* ptrace support sufficient to run strace on Arch binaries.
+* Non-trivial syscalls are written as Rust `async` functions; spinlocks cannot
+  be held across `.await` points, and `.interruptable()` lets signals cleanly
+  interrupt pending waits.
+* **30 modular crates** under `crates/`, including:
+  * `libkernel-core`, `libkernel-cpu`, `libkernel-pci`, `libkernel-proc`,
+    `libkernel-sync`, `libkernel-memory`, `libkernel-arch`, `libkernel-vfs`,
+    `libkernel-fs-{ext4,fat32,squashfs,tmpfs}`, `libkernel-proc-vm`,
+    `libkernel-riscv64`, `libkernel-rt`, `libkernel-ftmr`, `libkernel-ntsync`,
+    `libkernel-security`, `libkernel-ttd`, `libkernel-vmm`, `libkernel-perf`,
+    and `libkernel-rdma`.
+  * `moss-ostd`: audited unsafe TCB primitives (`MmioRegion`, `DmaBuffer`, and
+    the `x86_64` `.__moss_ex_table` exception-fixup table).
+  * `moss-zfs`, `moss-zfs-simd`, `moss-zfs-ioctl`, `moss-zfs-cli`.
+  * `moss-bhyve`, `moss-ttd`, `moss-riscv64-virt`.
+* Thin `libkernel` facade crate synced with upstream **`v0.2.3`** (including
+  `PerCpu` `UnsafeCell` ownership).
 
-### VFS & Filesystems
-* Virtual File System with full async abstractions.
-* Drivers:
-    * Ramdisk block device implementation.
-    * FAT32 filesystem driver (ro).
-    * Ext2/3/4 filesystem driver (read support, partial write support).
-    * `devfs` driver for kernel character device access.
-    * `tmpfs` driver for temporary file storage in RAM (rw).
-    * `procfs` driver for process and kernel information exposure.
+### Memory, Virtualization & Security
 
-## `libkernel` & Testing
-`moss` is built on top of `libkernel`, a utility library designed to be
-architecture-agnostic. This allows logic to be tested on a host machine (e.g.,
-x86) before running on bare metal.
+* Full MMU, VMA tree, Copy-on-Write (`CoW`), shared anonymous `mmap`,
+  `mseal(2)` permanent VMA sealing, and `ElyMalloc` `ArenaQuota` partition caps.
+* `AMD-V SVM` + `NPT` + nested SVM (`/dev/kvm`), `AMD-Vi` IOMMU per-VM DMA
+  domain binding with revoke-before-free teardown, and Capsicum-sandboxed
+  one-process-per-VM `moss-bhyve`.
+* `Landlock` v1 rename-safe filesystem enforcement, Capsicum capability mode
+  and FD rights, and a `seccomp-bpf` model.
 
-* Address Types: Strong typing for `VA` (Virtual), `PA` (Physical), and `UA`
-  (User) addresses.
-* Containers: `VMA` management, generic page-based ring buffer (`kbuf`), and
-  waker sets.
-* Sync Primitives: `spinlock`, `mutex`, `condvar`, `per_cpu`.
-* Test Suite: A comprehensive suite of 230+ tests ensuring functionality across
-  architectures (e.g., validating AArch64 page table parsing logic on an x86
-  host).
-* Userspace Testing, `usertest`: A dedicated userspace test-suite to validate
-  syscall behavior in the kernel at run-time.
+### Real-Time, Safety Isolation & Opt-In Segfault Recovery
 
-## Building and Running
+* Multi-class scheduler supporting `SCHED_DEADLINE` (EDF/CBS),
+  `SCHED_FIFO`/`SCHED_RR`, and EEVDF, paired with Priority-Inheritance locks
+  (`PiMutex` / `FUTEX_LOCK_PI`).
+* INTEGRITY-style separation partitions with capability ACLs, Health Monitor
+  telemetry (`/proc/kdebug`), and L3 CAT mask tracking (fail-closed on
+  unenforceable masks).
+* **Opt-in, fail-closed-by-default segfault recovery**:
+  * Ring-0 `.__moss_ex_table` (`fixup_exception`, `copy_user`, MMIO probes,
+    `kdebug_peek`).
+  * Ring-3 `prctl(PR_MOSS_SET_FAULT_POLICY)` supporting `FailClosed` (default),
+    `PosixSigsegv`, `SafeResumeCheckpoint`, and warm/cold `RestartPartition`,
+    bounded by an anti-livelock `RecoveryBudget` and monotone quarantine latch.
+* Pure-safe `crates/libkernel-ftmr` implementing 2oo3/TMR, 2oo2 COM/MON,
+  Mid-Value Select, Byzantine `OM(1)`, fault-tolerant midpoint clock sync, and
+  an ingress Bus Guardian policer.
 
-### Prerequisites
+### Filesystems & Pure-Rust ZFS (`Moss-ZFS`)
 
-You will need QEMU for AArch64 emulation, as well as wget, e2fsprogs, and jq for image creation.
-We use `just` as a task runner to simplify common commands,
-but you can also run the underlying commands directly if you prefer.
+* VFS with `ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`,
+  `sysfs`, `cgroup2`, `devfs`, `pidfs`, `nvme`, and `virtio-blk`.
+* Pure-Rust `moss-zfs` stack (`moss-zfs-simd`, `moss-zfs-ioctl`,
+  `moss-zfs-cli`) supporting read-write encrypted datasets (`/dev/zfs` key
+  delivery with OpenZFS round-trip interop) and read-write `RAIDZ1`/`RAIDZ2`
+  pools.
 
-Additionally, you will need a version of
-the [aarch64-none-elf](https://developer.arm.com/Tools%20and%20Software/GNU%20Toolchain) toolchain installed.
+### Graphics, RDMA, Compatibility & Debugging
 
-To install `aarch64-none-elf` on any OS, download the appropriate release of `aarch64-none-elf` onto your computer,
-unpack it, then export the `bin` directory to PATH (Can be done via running:
-`export PATH="~/Downloads/arm-gnu-toolchain-X.X.relX-x86_64-aarch64-none-elf/bin:$PATH"`, where X is the version number
-you downloaded onto your machine, in your terminal).
+* `virtio-gpu` / DRM GEM with PRIME `dma-buf` export and import.
+* NVIDIA `AD102` GSP-RM message-queue framing and typed post-`INIT_DONE` RPC
+  layer (validated against host fake GSP).
+* `/dev/infiniband/uverbs0` legacy write ABI backed by the verified RDMA
+  resource DAG and DMA-pin model in `crates/libkernel-rdma`.
+* `/dev/ntsync` NT synchronization primitives in `crates/libkernel-ntsync`.
+* `crates/libkernel-perf` / `/proc/moss_trace` and `crates/libkernel-ttd` /
+  `moss-ttd` time-travel debugging core.
 
-#### Debian/Ubuntu
+### Formal Verification & Proof-Carrying CI
+
+A monotonic CI ratchet (`formal/proof-ratchet.json`) tracks verification
+coverage and enforces zero unjustified escapes:
+
+* **153 Verus SMT proof functions** across 31 files in `formal/verus/`
+* **191 Kani CBMC harnesses**
+* **39 Loom DPOR concurrency tests**
+* **693 Miri Tree Borrows tests** (+ **21 doctests**)
+* Automated whole-statement TCB `unsafe`-share ratcheting
+
+## Planned Roadmap (Remaining Goals)
+
+### Bare-Metal Workstation Bring-Up & Hardware Drivers
+
+* Full Cyrene NixOS desktop boot via Sprout UEFI Secure Boot.
+* Multi-level PCIe switch fabric (AMD 600/800 + ASMedia ASM4242), ACPI fTPM,
+  PSP/CCP, SMBus, and hwmon sensors.
+* Realtek `RTL8126` 5GbE Ethernet plus daily virtual/VPN networking
+  (`tun`/`tap`, WireGuard, `bridge`/`veth`, `nftables`).
+* Full 6x xHCI (AMD Zen 5, Promontory21, ASM4242), USB4/Thunderbolt 3 router,
+  HID/gamepads/`hidraw`/`usbfs`/`uinput`.
+* Storage stack: NVMe Host Memory Buffer (HMB), USB Attached SCSI (`uas`),
+  AHCI SATA, `dm-crypt`, `xfs`, and `btrfs`.
+* Audio & video: isochronous USB audio (Focusrite Scarlett 4i4 Gen 4, ALC408x),
+  PCIe HDA, UVC webcams, and `v4l2loopback`.
+* NVIDIA RTX 4090 GSP-RM to full display, seamless closed-source Linux NVIDIA
+  driver support via `moss-linuxkpi` / `moss-nv-shim`, secondary AMD Radeon
+  610M iGPU, and MediaTek MT7925 Wi-Fi 7 & Bluetooth (with kill-switch parity).
+
+### Compressed RAM & Zen 5 Acceleration
+
+* Safe in-kernel `AVX-512` `KernelFpuGuard` and SIMD compression backends.
+* Pure-Rust `libkernel-zswap` (`zsmalloc`-style pool, virtual swap slots,
+  large anonymous folios, `LZ4`/`ZSTD`), `/dev/zram*`, `MGLRU` reclaim,
+  ephemeral `VAES` swap encryption, and cooperative `Moss-ZFS` ARC watermark
+  coordination.
+
+### Networking & High-Assurance RDMA
+
+* Full TCP/IP, UDP, and QUIC networking stack.
+* SoftRoCE (`rxe`), RoCEv2 (ECN/DCQCN), Ultra Ethernet Transport (`UET`),
+  `mlx5`-class hardware NIC drivers, and GPUDirect RDMA.
+
+### Deep Exploit Mitigations & Hypervisor Core Isolation
+
+* Randomized 64-bit KVA & direct-map removal, `ElyLD` KARL / FG-KASLR,
+  `pinsyscalls` / `XOM`, Rust `kcfi` + Zen 5 `CET SHSTK`, `ASI`, and
+  `memfd_secret(2)`.
+* Hypervisor-enforced Core Isolation built on `Moss-VMM`: `VBS`/`VSM`
+  (`VTL0`/`VTL1`), `HVCI` accelerated by Zen 5 `AMD GMET`, `VTL1` Credential /
+  Key Guard (keeping `Moss-ZFS`/TPM2/swap keys outside `VTL0` NPT), Kernel DMA
+  Protection, SBAT-style Vulnerable Driver Blocklist (BYOVD), and optional
+  `AMD SKINIT` DRTM Secure Launch.
+* Configurable profiles (`strict` / `balanced` / `performance` /
+  `rt-deterministic`) with mandatory ON-vs-OFF throughput, gaming, RDMA, and
+  hard-RT WCET benchmarking.
+
+### Userspace Compatibility, Cross-OS & Browser Oracles
+
+* Multi-distro drop-in matrix: NixOS, Debian, Ubuntu, Fedora, Bazzite, and
+  CachyOS.
+* Windows PE/COFF + Wine/Proton/DXVK acceleration (`SUD`, `futex_waitv`,
+  `casefold`, `WoW64`/`ARM64EC`).
+* macOS Mach-O / Darwin ABI + Metal-over-Vulkan bridge and bidirectional
+  `x86_64 <-> ARM64` binary translation.
+* `.#curie-browser-oracle`: automated usability tests for unmodified Linux (and
+  later Windows and macOS) Chromium, Firefox, and Electron apps with full
+  sandboxing, JIT/Wasm, WebGL2/WebGPU, IPC, and CDP/input verification.
+
+### Real-Time, Segfault Recovery UX & Safety-Critical Voting
+
+* `userfaultfd(2)` (`UFFD_USER_MODE_ONLY`) and x86_64 `MPK`/`PKRU`.
+* Scoped CoW memory checkpointing (`VMA_CHECKPOINT_COW`), true cold partition
+  reset (golden CoW address space, FD watermark, `FUTEX_OWNER_DIED` wakeup),
+  `moss_fault_info` diagnostics, and audited stack-safe trampolines.
+* Developer SDKs: `moss-recover` Rust crate (`guard` / `#[ffi_sandbox]`),
+  `<moss/recover.h>` C/C++ library, and `moss-guard` NixOS/systemd integration.
+* Visual 4-D `moss-studio` reversible debugging workbench (TimeMachine +
+  EventAnalyzer) over serial/`vsock`/TCP.
+* AMC 20-193 multi-core isolation and multi-VM 2oo3/TMR/Byzantine voting with
+  online replica reintegration.
+
+### Multi-Arch Expansion & Capstone
+
+* Complete `AArch64` and `RISC-V64` bare-metal parity.
+* Future ports to `LoongArch64`, `PowerPC64LE`, and `s390x`.
+* Final capstone rename to **Elysia Kernel**.
+
+## Building, Running & Verifying
+
+Use the reproducible Nix dev shell (`nix develop`) and `just` recipes from
+`Justfile`:
+
 ```bash
-sudo apt install qemu-system-aarch64 wget jq e2fsprogs just
-```
-
-#### macOS
-
-```bash
-brew install qemu wget jq e2fsprogs just
-```
-
-#### Nix/NixOS
-```bash
+# Enter the dev shell (provides pinned Rust, QEMU, tools)
 nix develop
-```
 
-The dev shell provides QEMU for aarch64, x86_64 and riscv64 (with OpenSBI), plus `swtpm` and the
-signing tools. On `x86_64-linux` it also sets `OVMF_CODE_PATH` and `OVMF_VARS_PATH` to Secure Boot
-OVMF for `scripts/verify_uefi_secureboot.sh`.
+# Bare-metal kernel builds
+just build-x86_64            # x86_64 kernel (rust-lld)
+just build-x86_64-elyld      # x86_64 kernel linked with ElyLD
+just build-uefi-x86_64       # Self-contained PE32+ UKI (build/moss-x86_64.efi)
+just build-arm64             # AArch64 kernel
 
-### Running via QEMU
+# Fast edit-check & tests
+just check-fast              # Workspace check using parallel frontend
+just test-unit               # Host unit tests for libkernel workspace crates
+just verify-kani             # Tier 2 Kani formal verification proofs
+just ci-tier0                # fmt, clippy (all targets), unit tests & links
 
-To build the kernel and launch it in QEMU:
-
-``` bash
+# Create rootfs image and boot AArch64 in QEMU
+just create-image
 just run
 ```
 
-If you don't have `just` installed, you can run the underlying commands directly:
-
-``` bash
-# First time only (to create the image)
-./scripts/create-image.sh
-# Then, to run the kernel in QEMU
-# By default it will launch into bash, which alpine doesn't have, however `ash` and `sh` are both available.
-cargo run --release -- /bin/ash
-```
-
-The kernel runs off of `moss.img`.
-This image is a minimal alpine rootfs with the addition of a custom `usertest` binary in `/bin/usertest`.
-
-### Running the Test Suite
-Because `libkernel` is architecturally decoupled, you can run the logic tests on
-your host machine:
-
-``` bash
-just test-unit
-```
-
-To run the userspace test suite in QEMU:
-
-``` bash
-just test-userspace
-```
-
-or
-
-```bash
-cargo run -r -- /bin/usertest
-```
-
-If you've made changes to the usertests and want to recreate the image, you can run:
-
-``` bash
-just create-image
-```
-
-or
-
-```bash
-./scripts/create-image.sh
-```
-
-### Roadmap & Status
-
-moss is under active development. Current focus areas include:
-
-* Networking Stack: TCP/IP implementation.
-* A fully read/write capable filesystem driver.
-* Expanding coverage beyond the current 109 calls.
-* systemd bringup.
-
-## Non-Goals (for now)
-
-* Binary compatibility beyond AArch64.
-* Production hardening.
-
-Moss is an experimental kernel focused on exploring asynchronous design and
-Linux ABI compatibility in Rust.
-
 ## Contributing
 
-Contributions are welcome! Whether you are interested in writing a driver,
-porting to x86, or adding syscalls.
+Contributions are welcome across drivers, syscalls, formal proofs, testing
+oracles, and multi-arch ports. Pull requests are checked for Linear ticket
+traceability (`## Traceability` + `Refs`/`Closes TYL-<n>`).
 
 ## License
-Distributed under the MIT License. See LICENSE for more information.
+
+Distributed under the MIT License. See [LICENSE](LICENSE) for details:
+Copyright 2025 Matthew Leach, Copyright 2026 Tyler Port.

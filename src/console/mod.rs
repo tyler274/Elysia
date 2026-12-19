@@ -25,7 +25,7 @@ pub trait Console: Send + Sync {
     fn register_input_handler(&self, handler: Weak<dyn TtyInputHandler>);
 }
 
-static EARLY_BOOT_BUFFER: SyncUnsafeCell<BufConsole> = SyncUnsafeCell::new(BufConsole::new());
+static EARLY_BOOT_BUFFER: SyncUnsafeCell<BufConsole> = SyncUnsafeCell::new(BufConsole::EMPTY);
 
 /// Current console state.
 enum ConsoleState {
