@@ -23,6 +23,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod accel;
+pub mod arc_pressure;
 pub mod blkptr;
 pub mod boot_key;
 pub mod checksum;
@@ -52,6 +53,7 @@ pub mod zio;
 pub mod zpl;
 
 pub use accel::{ScalarAccel, ZfsAccel};
+pub use arc_pressure::{ArcPressureAdapter, ArcPressureSnapshot};
 pub use blkptr::{Blkptr, CompressionAlgo, Dva, EmbeddedType, dmu_ot_is_encrypted};
 pub use boot_key::{
     BOOT_KEY_FLAG_ERROR, BOOT_KEY_FLAG_SEALED_TPM, BOOT_KEY_MAGIC, BOOT_KEY_MAX_DATASET_LEN,
