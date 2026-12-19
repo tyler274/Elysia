@@ -4,7 +4,7 @@
     "verus_proof_fns": 172,
     "kani_harnesses": 195,
     "loom_tests": 39,
-    "miri_tests": 698,
+    "miri_tests": 711,
     "miri_doctests": 21
   },
   "approved_escapes": [
