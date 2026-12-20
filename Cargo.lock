@@ -1102,6 +1102,7 @@ dependencies = [
  "libkernel-memory",
  "libkernel-pci",
  "libkernel-sync",
+ "paste",
 ]
 
 [[package]]
