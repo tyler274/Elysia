@@ -12,6 +12,7 @@ mod dm_crypt;
 mod drm_prime;
 mod epoll;
 mod fault_policy;
+mod firewall;
 #[cfg(target_arch = "aarch64")]
 mod fpsimd;
 mod fs;
