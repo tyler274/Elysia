@@ -1063,6 +1063,7 @@ dependencies = [
  "libkernel-ttd",
  "libkernel-vmm",
  "log",
+ "moss-fw-tables",
  "moss-macros",
  "moss-ostd",
  "moss-zfs",
@@ -1087,6 +1088,10 @@ dependencies = [
  "libkernel-security",
  "libkernel-vmm",
 ]
+
+[[package]]
+name = "moss-fw-tables"
+version = "0.1.0"
 
 [[package]]
 name = "moss-macros"
