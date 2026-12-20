@@ -26,6 +26,7 @@ PURE_SAFE_CRATES=(
     "crates/libkernel-vbs"
     "crates/libkernel-vfs"
     "crates/libkernel-vmm"
+    "crates/libkernel-wireless"
     "crates/libkernel-perf"
     "crates/libkernel-rdma"
     "crates/libkernel-zswap"
