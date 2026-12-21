@@ -104,6 +104,7 @@ members = [
     "crates/moss-recover",
     "crates/moss-ttd",
     "crates/moss-ostd",
+    "crates/oci-sandbox",
     "libkernel",
     "moss-macros",
     "uefi-stub",
