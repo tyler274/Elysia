@@ -87,8 +87,17 @@ pub const BPF_F_RB_OVERWRITE: u32 = 1 << 19;
 // rejected fail-closed by `BPF_MAP_FLAGS_KNOWN_MASK`.
 
 /// Bitmask of map flags currently recognized by `libkernel-bpf`.
-pub const BPF_MAP_FLAGS_KNOWN_MASK: u32 =
-    BPF_F_NO_PREALLOC | BPF_F_RDONLY_PROG | BPF_F_WRONLY_PROG | BPF_F_MMAPABLE;
+///
+/// Linux v7.4 flags `BPF_F_SEGV_ON_FAULT` / `BPF_F_NO_USER_CONV` are valid only
+/// on `BPF_MAP_TYPE_ARENA`, and `BPF_F_RB_OVERWRITE` is valid only on
+/// `BPF_MAP_TYPE_RINGBUF`; other combinations fail closed with `BpfError::InvalidArg`.
+pub const BPF_MAP_FLAGS_KNOWN_MASK: u32 = BPF_F_NO_PREALLOC
+    | BPF_F_RDONLY_PROG
+    | BPF_F_WRONLY_PROG
+    | BPF_F_MMAPABLE
+    | BPF_F_SEGV_ON_FAULT
+    | BPF_F_NO_USER_CONV
+    | BPF_F_RB_OVERWRITE;
 
 /// Shared error type for `sys_bpf` UAPI, maps, arena, `bpffs`, and `bpf_stream`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -487,6 +496,15 @@ impl BpfMapCreateAttr {
             return Err(BpfError::InvalidArg);
         }
         if (map_flags & BPF_F_RDONLY_PROG) != 0 && (map_flags & BPF_F_WRONLY_PROG) != 0 {
+            return Err(BpfError::InvalidArg);
+        }
+        // Per-map-type validation for Linux v7.4 arena and ringbuf flags.
+        if (map_flags & (BPF_F_SEGV_ON_FAULT | BPF_F_NO_USER_CONV)) != 0
+            && map_type != BpfMapType::Arena
+        {
+            return Err(BpfError::InvalidArg);
+        }
+        if (map_flags & BPF_F_RB_OVERWRITE) != 0 && map_type != BpfMapType::RingBuf {
             return Err(BpfError::InvalidArg);
         }
         // Reserved bytes 48..64 must be zero.

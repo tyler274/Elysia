@@ -214,6 +214,7 @@ bench = false
 
 [dependencies]
 libkernel = { path = "libkernel", features = ["all"] }
+libkernel-asym-sched = { path = "crates/libkernel-asym-sched" }
 libkernel-bpf = { path = "crates/libkernel-bpf" }
 libkernel-bpf-jit = { path = "crates/libkernel-bpf-jit" }
 libkernel-caps = { workspace = true }

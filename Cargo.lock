@@ -1433,6 +1433,7 @@ dependencies = [
  "futures",
  "getargs",
  "libkernel",
+ "libkernel-asym-sched",
  "libkernel-bpf",
  "libkernel-bpf-jit",
  "libkernel-caps",

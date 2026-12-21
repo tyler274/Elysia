@@ -18,16 +18,17 @@ use crate::stream::{
     MOSSTRACE_RECORD_LEN, StreamTraceRecord, StreamTraceSink,
 };
 use crate::uapi::{
-    BPF_ANY, BPF_COMMON_ATTR_SIZE_V1, BPF_EXIST, BPF_F_NO_PREALLOC, BPF_F_RDONLY_PROG,
-    BPF_F_WRONLY_PROG, BPF_LINK_CREATE_ATTR_SIZE_V1, BPF_MAP_ELEM_ATTR_SIZE_V1, BPF_NOEXIST,
-    BPF_OBJ_ATTR_SIZE_V1, BPF_OBJ_NAME_LEN, BPF_PROG_LOAD_ATTR_SIZE_V1,
-    BPF_PROG_STREAM_READ_ATTR_SIZE_V1, BPF_PROG_TEST_RUN_ATTR_SIZE_V1,
-    BPF_TOKEN_CREATE_ATTR_SIZE_V1, BpfCmd, BpfCommonAttr, BpfError, BpfJitGateMode,
-    BpfLinkCreateAttr, BpfMapCreateAttr, BpfMapElemAttr, BpfMapType, BpfObjAttr, BpfProgLoadAttr,
-    BpfProgStreamReadAttr, BpfProgTestRunAttr, BpfSyscallRequest, BpfTokenCreateAttr,
-    MAX_BPF_ATTR_SIZE, MAX_BPF_PROG_INSNS, MAX_BPF_STREAM_READ_LEN, MAX_BPF_TEST_RUN_CTX_SIZE,
-    MAX_BPF_TEST_RUN_DATA_SIZE, MAX_BPF_TEST_RUN_REPEAT, MAX_SCX_SLICE_NS, ScxDispatchRequest,
-    check_jit_exec_gate, check_lsm_attach_policy, check_scx_rt_isolation, validate_extensible_attr,
+    BPF_ANY, BPF_COMMON_ATTR_SIZE_V1, BPF_EXIST, BPF_F_NO_PREALLOC, BPF_F_NO_USER_CONV,
+    BPF_F_RB_OVERWRITE, BPF_F_RDONLY_PROG, BPF_F_SEGV_ON_FAULT, BPF_F_WRONLY_PROG,
+    BPF_LINK_CREATE_ATTR_SIZE_V1, BPF_MAP_ELEM_ATTR_SIZE_V1, BPF_NOEXIST, BPF_OBJ_ATTR_SIZE_V1,
+    BPF_OBJ_NAME_LEN, BPF_PROG_LOAD_ATTR_SIZE_V1, BPF_PROG_STREAM_READ_ATTR_SIZE_V1,
+    BPF_PROG_TEST_RUN_ATTR_SIZE_V1, BPF_TOKEN_CREATE_ATTR_SIZE_V1, BpfCmd, BpfCommonAttr, BpfError,
+    BpfJitGateMode, BpfLinkCreateAttr, BpfMapCreateAttr, BpfMapElemAttr, BpfMapType, BpfObjAttr,
+    BpfProgLoadAttr, BpfProgStreamReadAttr, BpfProgTestRunAttr, BpfSyscallRequest,
+    BpfTokenCreateAttr, MAX_BPF_ATTR_SIZE, MAX_BPF_PROG_INSNS, MAX_BPF_STREAM_READ_LEN,
+    MAX_BPF_TEST_RUN_CTX_SIZE, MAX_BPF_TEST_RUN_DATA_SIZE, MAX_BPF_TEST_RUN_REPEAT,
+    MAX_SCX_SLICE_NS, ScxDispatchRequest, check_jit_exec_gate, check_lsm_attach_policy,
+    check_scx_rt_isolation, validate_extensible_attr,
 };
 
 fn mk_attr(
@@ -132,6 +133,44 @@ fn uapi_common_attrs_extensible_contract() {
         BpfMapCreateAttr::decode(&good_ma.encode_le()).unwrap(),
         good_ma
     );
+}
+
+#[test]
+fn uapi_v74_map_flags_per_type_validation() {
+    // Arena-only flags rejected on non-arena map types.
+    for mt in [BpfMapType::Hash, BpfMapType::Array, BpfMapType::RingBuf] {
+        for flag in [BPF_F_SEGV_ON_FAULT, BPF_F_NO_USER_CONV] {
+            let ma = mk_attr(mt, 4, 8, 16, flag);
+            assert_eq!(
+                BpfMapCreateAttr::decode(&ma.encode_le()),
+                Err(BpfError::InvalidArg)
+            );
+        }
+    }
+    // Combined arena flags accepted on Arena.
+    let arena_ma = mk_attr(
+        BpfMapType::Arena,
+        0,
+        0,
+        2,
+        BPF_F_SEGV_ON_FAULT | BPF_F_NO_USER_CONV,
+    );
+    assert_eq!(
+        BpfMapCreateAttr::decode(&arena_ma.encode_le()).unwrap(),
+        arena_ma
+    );
+
+    // RingBuf-only overwrite flag rejected on non-ringbuf map types.
+    for mt in [BpfMapType::Hash, BpfMapType::Arena] {
+        let ma = mk_attr(mt, 4, 8, 4096, BPF_F_RB_OVERWRITE);
+        assert_eq!(
+            BpfMapCreateAttr::decode(&ma.encode_le()),
+            Err(BpfError::InvalidArg)
+        );
+    }
+    // RingBuf accepts BPF_F_RB_OVERWRITE.
+    let rb_ma = mk_attr(BpfMapType::RingBuf, 0, 0, 4096, BPF_F_RB_OVERWRITE);
+    assert_eq!(BpfMapCreateAttr::decode(&rb_ma.encode_le()).unwrap(), rb_ma);
 }
 
 #[test]

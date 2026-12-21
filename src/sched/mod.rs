@@ -17,6 +17,7 @@ use sched_task::{RunnableTask, Work};
 use syscall_ctx::ProcessCtx;
 use waker::create_waker;
 
+pub mod asym;
 pub mod rt_maf;
 mod runqueue;
 pub mod sched_task;
@@ -170,29 +171,35 @@ pub fn spawn_kernel_work(ctx: &mut ProcessCtx, fut: impl Future<Output = ()> + '
 
 #[cfg(feature = "smp")]
 fn get_best_cpu(cpu_mask: CpuMask) -> CpuId {
-    let r = 0..ArchImpl::cpu_count();
-    r.enumerate()
-        // Filter to only CPUs in the mask
-        .filter(|(i, _)| {
-            let byte_index = i / 8;
-            let bit_index = i % 8;
-            (cpu_mask[byte_index] & (1 << bit_index)) != 0
-        })
-        .map(|(_, cpu_id)| cpu_id)
-        // Find optimal CPU based on least run queue weight
-        .min_by(|&x, &y| {
-            // TODO: Find a way to calculate already assigned affinities and account for that
-            let info_x = SHARED_SCHED_STATE.get_by_cpu(x);
-            let info_y = SHARED_SCHED_STATE.get_by_cpu(y);
-            let weight_x = info_x.total_runq_weight.load(Ordering::Relaxed);
-            let weight_y = info_y.total_runq_weight.load(Ordering::Relaxed);
-            weight_x.cmp(&weight_y)
-        })
-        .map(CpuId::from_value)
-        .unwrap_or_else(|| {
-            warn!("No CPUs found when trying to get best CPU! Defaulting to CPU 0");
-            CpuId::from_value(0)
-        })
+    let rt_isolated = rt_isolated_cpu_mask();
+    let pick = |skip_rt: bool| {
+        (0..ArchImpl::cpu_count())
+            .filter(|&i| {
+                let byte_index = i / 8;
+                let bit_index = i % 8;
+                let in_mask = (cpu_mask[byte_index] & (1 << bit_index)) != 0;
+                let is_rt = i < 64 && (rt_isolated & (1u64 << i)) != 0;
+                in_mask && !(skip_rt && is_rt)
+            })
+            // Find optimal CPU based on least run queue weight
+            .min_by(|&x, &y| {
+                let info_x = SHARED_SCHED_STATE.get_by_cpu(x);
+                let info_y = SHARED_SCHED_STATE.get_by_cpu(y);
+                let weight_x = info_x.total_runq_weight.load(Ordering::Relaxed);
+                let weight_y = info_y.total_runq_weight.load(Ordering::Relaxed);
+                weight_x.cmp(&weight_y)
+            })
+    };
+    let first = pick(true);
+    let chosen = if first.is_some() || rt_isolated == 0 {
+        first
+    } else {
+        pick(false)
+    };
+    chosen.map(CpuId::from_value).unwrap_or_else(|| {
+        warn!("No CPUs found when trying to get best CPU! Defaulting to CPU 0");
+        CpuId::from_value(0)
+    })
 }
 
 /// Insert the given task onto a CPU's run queue.
