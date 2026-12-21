@@ -11,9 +11,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 use async_trait::async_trait;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use libkernel::error::KernelError;
-use libkernel::memory::address::UA;
-use libkernel::sync::spinlock::SpinLockIrqGuard;
+use elysia_lib::error::KernelError;
+use elysia_lib::memory::address::UA;
+use elysia_lib::sync::spinlock::SpinLockIrqGuard;
 use smoltcp::iface::SocketHandle;
 use smoltcp::socket::tcp::SocketBuffer;
 use smoltcp::wire::IpEndpoint;
@@ -74,7 +74,7 @@ impl TcpSocket {
 
 #[async_trait]
 impl SocketOps for TcpSocket {
-    async fn bind(&self, addr: SockAddr) -> libkernel::error::Result<()> {
+    async fn bind(&self, addr: SockAddr) -> elysia_lib::error::Result<()> {
         *self.local_endpoint.lock_save_irq() = Some(addr.try_into()?);
         Ok(())
     }
@@ -95,7 +95,7 @@ impl SocketOps for TcpSocket {
         _buf: UA,
         _count: usize,
         _flags: RecvFlags,
-    ) -> libkernel::error::Result<(usize, Option<SockAddr>)> {
+    ) -> elysia_lib::error::Result<(usize, Option<SockAddr>)> {
         todo!()
     }
 
@@ -106,7 +106,7 @@ impl SocketOps for TcpSocket {
         _count: usize,
         _flags: RecvFlags,
         _addr: Option<SockAddr>,
-    ) -> libkernel::error::Result<(usize, Option<SockAddr>)> {
+    ) -> elysia_lib::error::Result<(usize, Option<SockAddr>)> {
         todo!()
     }
 
@@ -116,7 +116,7 @@ impl SocketOps for TcpSocket {
         _buf: UA,
         _count: usize,
         _flags: SendFlags,
-    ) -> libkernel::error::Result<usize> {
+    ) -> elysia_lib::error::Result<usize> {
         todo!()
     }
 
@@ -127,11 +127,11 @@ impl SocketOps for TcpSocket {
         _count: usize,
         _flags: SendFlags,
         _addr: SockAddr,
-    ) -> libkernel::error::Result<usize> {
+    ) -> elysia_lib::error::Result<usize> {
         todo!()
     }
 
-    async fn shutdown(&self, _how: ShutdownHow) -> libkernel::error::Result<()> {
+    async fn shutdown(&self, _how: ShutdownHow) -> elysia_lib::error::Result<()> {
         sockets()
             .lock_save_irq()
             .get_mut::<smoltcp::socket::tcp::Socket>(self.handle)

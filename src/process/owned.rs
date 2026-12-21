@@ -19,7 +19,7 @@ use crate::{
 use alloc::{sync::Arc, vec::Vec};
 use core::ops::Deref;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize};
-use libkernel::{
+use elysia_lib::{
     fs::pathbuf::PathBuf,
     memory::{
         address::{TUA, VA},

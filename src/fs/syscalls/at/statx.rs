@@ -8,7 +8,7 @@ use crate::{
     sched::syscall_ctx::ProcessCtx,
 };
 use core::{ffi::c_char, time::Duration};
-use libkernel::{error::Result, fs::path::Path, memory::address::TUA, pod::Pod};
+use elysia_lib::{error::Result, fs::path::Path, memory::address::TUA, pod::Pod};
 
 use super::AtFlags;
 pub use stat::{StatXAttr, StatXMask};
@@ -16,7 +16,7 @@ use stat::{duration_to_statx_ts, statx_mode_for_mask};
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 pub struct StatX {
     pub stx_mask: u32,             // Mask of supported fields
     pub stx_blksize: u32,          // Block size
@@ -62,7 +62,7 @@ pub struct StatX {
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 pub struct StatXTimestamp {
     pub tv_sec: i64,
     pub tv_nsec: u32,

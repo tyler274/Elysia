@@ -3,7 +3,7 @@
 use alloc::{string::ToString, vec, vec::Vec};
 use core::{arch::global_asm, slice};
 
-use libkernel::{
+use elysia_lib::{
     fs::{FileType, OpenFlags, attr::FilePermissions, path::Path, pathbuf::PathBuf},
     memory::PAGE_SIZE,
 };

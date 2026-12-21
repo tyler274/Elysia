@@ -11,7 +11,7 @@ use crate::{
 use aarch64_cpu::registers::{ReadWriteable, Readable, Writeable};
 use alloc::{boxed::Box, sync::Arc};
 use core::hint::spin_loop;
-use libkernel::{
+use elysia_lib::{
     error::Result,
     memory::{
         address::{PA, VA},
@@ -147,7 +147,7 @@ pub fn imx8ulp_lpuart_probe(
 ) -> Result<Arc<dyn Driver>> {
     match d {
         DeviceDescriptor::Fdt(fdt_node, flags) => {
-            use libkernel::error::ProbeError::*;
+            use elysia_lib::error::ProbeError::*;
 
             let mut regs = fdt_node.reg().ok_or(NoReg)?;
             let region = regs.next().ok_or(NoReg)?;

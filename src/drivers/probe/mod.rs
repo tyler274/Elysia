@@ -1,7 +1,7 @@
 use core::fmt::Display;
 
 use alloc::{boxed::Box, sync::Arc};
-use libkernel::error::Result;
+use elysia_lib::error::Result;
 
 use super::{Driver, DriverManager};
 

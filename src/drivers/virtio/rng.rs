@@ -2,7 +2,7 @@
 
 use alloc::sync::Arc;
 
-use libkernel::error::{KernelError, Result};
+use elysia_lib::error::{KernelError, Result};
 use log::info;
 use virtio_drivers::device::rng::VirtIORng;
 

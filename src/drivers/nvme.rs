@@ -1,7 +1,7 @@
 //! NVM Express (NVMe) PCIe block device driver implementing `BlockDevice`.
 //!
 //! All protocol, queue-pair, PRP-list, and HMB negotiation logic lives in the
-//! pure-safe `#![forbid(unsafe_code)]` crate `libkernel_nvme`. This module binds
+//! pure-safe `#![forbid(unsafe_code)]` crate `nvme`. This module binds
 //! that state machine to PCIe BAR0 MMIO, coherent DMA buffers, MSI/MSI-X IRQ
 //! registration, GPT partition discovery, and VFS `BlockDevice` handles.
 
@@ -11,17 +11,17 @@ use alloc::{boxed::Box, format, string::String, sync::Arc, vec, vec::Vec};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
-use libkernel::{
+use elysia_lib::{
     error::{IoError, KernelError, Result},
     fs::BlockDevice,
     memory::PAGE_SIZE,
     pci::PciBar,
 };
-use libkernel_nvme::{
+use log::{info, warn};
+use nvme::{
     self as core_nvme, MAX_DMA_BYTES, NVME_REG_ACQ, NVME_REG_AQA, NVME_REG_ASQ, NVME_REG_CAP,
     NVME_REG_CC, NvmeDmaBuf, NvmeMmio, NvmePlatform, NvmeQueuePair, NvmeSqe, QUEUE_DEPTH,
 };
-use log::{info, warn};
 
 use crate::{
     arch::x86_64::{apic, cpu_ops},

@@ -1,5 +1,5 @@
 //! Linux `timerfd` kernel facade backed by the pure-safe
-//! `#![forbid(unsafe_code)]` crate [`libkernel_timerfd`].
+//! `#![forbid(unsafe_code)]` crate [`timerfd`].
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -9,12 +9,12 @@ use core::pin::Pin;
 use core::task::Poll;
 use core::time::Duration;
 
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::fs::OpenFlags;
+use elysia_lib::memory::address::{TUA, UA};
+use elysia_lib::sync::waker_set::WakerSet;
 use futures::FutureExt;
-use libkernel::error::{KernelError, Result};
-use libkernel::fs::OpenFlags;
-use libkernel::memory::address::{TUA, UA};
-use libkernel::sync::waker_set::WakerSet;
-use libkernel_timerfd::{
+use timerfd::{
     TFD_CLOEXEC, TFD_NONBLOCK, TimerClock, TimerFdCore, TimerFdError, TimerSpec,
     validate_create_flags,
 };
@@ -32,8 +32,8 @@ use crate::sync::SpinLock;
 
 /// Linux `struct itimerspec` (32 bytes on 64-bit targets).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, Debug, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 pub struct ITimerSpec {
     pub it_interval: TimeSpec,
     pub it_value: TimeSpec,

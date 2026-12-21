@@ -1,5 +1,5 @@
 //! Direct Verus-to-crate refinement proofs binding four pure-safe kernel crates
-//! (`caps`, `libkernel-iov`, `libkernel-exit-state`, and
+//! (`caps`, `iov`, `exit-state`, and
 //! `statfs-abi`) via `#[path]`.
 //!
 //! Zero `assume`, zero `admit`, zero stubs.
@@ -9,10 +9,10 @@ use vstd::prelude::*;
 #[path = "../../crates/security/caps/src/lib.rs"]
 pub mod caps;
 
-#[path = "../../crates/libkernel-iov/src/lib.rs"]
+#[path = "../../crates/core/iov/src/lib.rs"]
 pub mod iov;
 
-#[path = "../../crates/libkernel-exit-state/src/lib.rs"]
+#[path = "../../crates/core/exit-state/src/lib.rs"]
 pub mod exit_state;
 
 #[path = "../../crates/fs/statfs-abi/src/lib.rs"]

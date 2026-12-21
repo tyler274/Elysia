@@ -2,7 +2,7 @@
 //! return [`KernelError::NotSupported`] on native `Inode` xattr operations.
 
 use alloc::{borrow::ToOwned, collections::BTreeMap, string::String, vec::Vec};
-use libkernel::{
+use elysia_lib::{
     error::{FsError, KernelError, Result},
     fs::InodeId,
 };

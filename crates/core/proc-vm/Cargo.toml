@@ -1,0 +1,28 @@
+[package]
+name = "proc-vm"
+version = "0.2.2"
+edition = "2024"
+description = "Process virtual-memory management (VMAs, memory maps, CoW, ELF loading)"
+license = "MIT"
+
+[dependencies]
+bitflags = { workspace = true }
+elysia-core = { workspace = true }
+memory = { workspace = true, features = ["address_space"] }
+vfs = { workspace = true }
+object = { workspace = true }
+
+[dev-dependencies]
+async-trait = { workspace = true }
+elysia-core = { workspace = true, features = ["test-utils"] }
+tokio = { workspace = true }
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+proptest = "1.6"
+
+[target.'cfg(loom)'.dev-dependencies]
+sync = { workspace = true }
+loom = { workspace = true }
+
+[lints]
+workspace = true

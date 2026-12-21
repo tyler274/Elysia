@@ -2,15 +2,15 @@
 
 use core::mem::size_of;
 
-use libkernel::error::{KernelError, Result};
-use libkernel::memory::address::{TUA, UA};
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::memory::address::{TUA, UA};
 
 use crate::memory::uaccess::{copy_from_user, copy_to_user, copy_to_user_slice};
 use crate::net::SocketLen;
 use crate::process::fd_table::Fd;
 use crate::sched::syscall_ctx::ProcessCtx;
 
-use libkernel_net_sockopt::{
+use net_sockopt::{
     SO_ACCEPTCONN, SO_DOMAIN, SO_ERROR, SO_PASSCRED, SO_PASSRIGHTS, SO_PASSSEC, SO_PEERCRED,
     SO_PROTOCOL, SO_RCVBUF, SO_RCVBUFFORCE, SO_REUSEADDR, SO_SNDBUF, SO_SNDBUFFORCE, SO_TIMESTAMP,
     SO_TIMESTAMPNS, SO_TYPE, SOL_SOCKET, clamp_sockbuf, encode_ucred_bytes, opt_copy_len,

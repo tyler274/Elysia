@@ -134,7 +134,7 @@ use crate::{
     },
 };
 use alloc::boxed::Box;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, syscall_error::kern_err_to_syscall},
     memory::address::{TUA, UA, VA},
 };

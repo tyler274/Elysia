@@ -3,8 +3,8 @@ use crate::net::sops::RecvFlags;
 use crate::net::{SocketLen, parse_sockaddr};
 use crate::process::fd_table::Fd;
 use crate::sched::syscall_ctx::ProcessCtx;
-use libkernel::error::KernelError;
-use libkernel::memory::address::{TUA, UA};
+use elysia_lib::error::KernelError;
+use elysia_lib::memory::address::{TUA, UA};
 
 pub async fn sys_recvfrom(
     ctx: &ProcessCtx,
@@ -14,7 +14,7 @@ pub async fn sys_recvfrom(
     flags: i32,
     addr: UA,
     addrlen: TUA<SocketLen>,
-) -> libkernel::error::Result<usize> {
+) -> elysia_lib::error::Result<usize> {
     let file = ctx
         .shared()
         .fd_table

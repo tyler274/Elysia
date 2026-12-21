@@ -1,0 +1,15 @@
+[package]
+name = "nvme"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-safe no_std NVMe controller, queue-pair, PRP-list, and HMB bring-up state machine"
+license = "MIT"
+
+[dependencies]
+elysia-core = { workspace = true }
+nvme-core = { workspace = true }
+pci = { workspace = true }
+log = { workspace = true }
+
+[lints]
+workspace = true

@@ -12,7 +12,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use core::mem::size_of;
 
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::UA,
     sync::condvar::WakeupType,

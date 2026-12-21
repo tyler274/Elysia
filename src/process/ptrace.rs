@@ -1,5 +1,5 @@
 //! Linux `ptrace(2)` kernel facade backed by the pure-safe
-//! `#![forbid(unsafe_code)]` crate [`libkernel_ptrace`].
+//! `#![forbid(unsafe_code)]` crate [`ptrace`].
 
 use super::{
     Task, Tid, find_task_by_tid,
@@ -19,13 +19,13 @@ use core::{
     sync::atomic::Ordering,
     task::{Poll, Waker},
 };
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::UA,
 };
-pub use libkernel_ptrace::{PTraceOptions, PtraceOperation, TracePoint};
-use libkernel_ptrace::{PTraceStopState, signal_trap_status_mask, trace_point_status_mask};
 use log::warn;
+pub use ptrace::{PTraceOptions, PtraceOperation, TracePoint};
+use ptrace::{PTraceStopState, signal_trap_status_mask, trace_point_status_mask};
 
 type GpRegs = <ArchImpl as Arch>::PTraceGpRegs;
 type PTraceState = PTraceStopState<GpRegs, SigId>;

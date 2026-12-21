@@ -9,7 +9,7 @@ use crate::{
 };
 use alloc::{boxed::Box, collections::binary_heap::BinaryHeap, sync::Arc, vec::Vec};
 use core::{cmp, ptr, sync::atomic::Ordering};
-use libkernel::CpuOps;
+use elysia_lib::CpuOps;
 use vclock::VClock;
 
 mod vclock;

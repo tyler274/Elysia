@@ -10,7 +10,7 @@ use alloc::format;
 use alloc::string::String;
 
 pub use cpufreq_amd::*;
-use libkernel::error::{KernelError, Result};
+use elysia_lib::error::{KernelError, Result};
 use log::{debug, info};
 
 use crate::arch::x86_64::cpu_ops;

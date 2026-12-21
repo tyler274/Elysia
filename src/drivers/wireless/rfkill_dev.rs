@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(dead_code)]
 
-//! `/dev/rfkill` character device backed by [`libkernel_wireless::rfkill`].
+//! `/dev/rfkill` character device backed by [`wireless::rfkill`].
 //!
 //! Speaks the standard 8-byte Linux `struct rfkill_event` ABI (v0/v1). Reads
 //! emit the initial `Add` snapshots for Wi-Fi (`idx = 0`) and Bluetooth
@@ -15,15 +15,15 @@ use async_trait::async_trait;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use libkernel::{
+use elysia_lib::{
     driver::CharDevDescriptor,
     error::{KernelError, Result},
     fs::{OpenFlags, attr::FilePermissions},
     memory::address::UA,
     proc::caps::CapabilitiesFlags,
 };
-use libkernel_wireless::{RFKILL_EVENT_SIZE_V1, RfkillBroadcastRing, RfkillError, RfkillEvent};
 use log::info;
+use wireless::{RFKILL_EVENT_SIZE_V1, RfkillBroadcastRing, RfkillError, RfkillEvent};
 
 use crate::{
     drivers::{CharDriver, DriverManager, OpenableDevice, fs::dev::devfs, wireless},

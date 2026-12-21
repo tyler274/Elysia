@@ -6,12 +6,12 @@ pub mod cpufreq;
 
 use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use async_trait::async_trait;
-pub use fs_sys::{
-    SysFs, SysfsAttrOps, SysfsBlockProvider, SysfsClassEntryKind, SysfsClassProvider,
-};
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::{BlockDevice, Filesystem},
+};
+pub use fs_sys::{
+    SysFs, SysfsAttrOps, SysfsBlockProvider, SysfsClassEntryKind, SysfsClassProvider,
 };
 use log::warn;
 
@@ -230,7 +230,7 @@ impl FilesystemDriver for SysFsDriver {
 #[cfg(test)]
 mod tests {
     use super::is_valid_sysfs_segment;
-    use moss_macros::ktest;
+    use elysia_macros::ktest;
 
     #[ktest]
     fn sysfs_segment_validation_rejects_traversal_and_empty() {

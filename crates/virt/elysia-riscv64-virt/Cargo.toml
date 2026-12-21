@@ -13,7 +13,7 @@ test = false
 bench = false
 
 [dependencies]
-libkernel-riscv64 = { path = "../../libkernel-riscv64" }
+riscv64 = { path = "../../core/riscv64" }
 
 [profile.dev]
 panic = "abort"

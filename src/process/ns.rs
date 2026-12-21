@@ -3,11 +3,11 @@
 
 use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
-use libkernel::error::{KernelError, Result};
+use elysia_lib::error::{KernelError, Result};
 
 use crate::sched::syscall_ctx::ProcessCtx;
 use crate::sync::SpinLock;
-use libkernel_clone::{CloneFlags, validate_unshare_flags};
+use clone::{CloneFlags, validate_unshare_flags};
 
 pub async fn sys_unshare(ctx: &ProcessCtx, unshare_flags: u32) -> Result<usize> {
     crate::process::capsicum::check_global(&ctx.shared().process)?;

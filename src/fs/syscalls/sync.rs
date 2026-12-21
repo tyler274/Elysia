@@ -1,4 +1,4 @@
-use libkernel::error::{KernelError, Result};
+use elysia_lib::error::{KernelError, Result};
 
 use crate::{fs::VFS, process::fd_table::Fd, sched::syscall_ctx::ProcessCtx};
 

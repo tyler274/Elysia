@@ -25,11 +25,11 @@ use async_trait::async_trait;
 use core::{any::Any, time::Duration};
 use log::warn;
 
-use libkernel_core::{
+use elysia_core::{
     driver::CharDevDescriptor,
     error::{FsError, KernelError, Result},
 };
-use libkernel_proc::ids::{Gid, Uid};
+use proc::ids::{Gid, Uid};
 use vfs::{
     DirStream, Dirent, FileType, Filesystem, Inode, InodeId,
     attr::{FileAttr, FilePermissions},

@@ -18,11 +18,11 @@ use core::{
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
-use elymalloc_core::ArenaQuota;
-use libkernel_cpu::{
+use cpu::{
     fault_recovery::{FaultPolicy, RecoveryBudget},
     partition::{HealthStatus, PartitionCaps, PartitionId, PartitionQosPolicy},
 };
+use elymalloc_core::ArenaQuota;
 use rt::{
     RtError,
     cache_partition::Criticality,

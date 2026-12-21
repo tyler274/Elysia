@@ -2,10 +2,10 @@ use crate::fs::VFS;
 use crate::memory::uaccess::cstr::UserCStr;
 use crate::sched::syscall_ctx::ProcessCtx;
 use core::ffi::c_char;
-use libkernel::error::{KernelError, Result};
-use libkernel::fs::path::Path;
-use libkernel::memory::address::{TUA, UA};
-use libkernel::proc::caps::CapabilitiesFlags;
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::fs::path::Path;
+use elysia_lib::memory::address::{TUA, UA};
+use elysia_lib::proc::caps::CapabilitiesFlags;
 use mount::{
     MountAction, MountError, MountFlags, classify_mount_flags, format_zfs_mount_options,
     normalize_fs_name,
@@ -100,7 +100,7 @@ pub async fn sys_mount(
             in_user_ns,
         )
         .map_err(|err| match err {
-            MountError::PermissionDenied => libkernel::error::FsError::PermissionDenied.into(),
+            MountError::PermissionDenied => elysia_lib::error::FsError::PermissionDenied.into(),
             MountError::InvalidValue => KernelError::InvalidValue,
             MountError::OpNotSupported => KernelError::OpNotSupported,
         })?;

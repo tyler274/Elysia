@@ -24,7 +24,7 @@ use core::{
     mem::{offset_of, size_of},
     slice,
 };
-use libkernel::{
+use elysia_lib::{
     arm64_sigframe::{
         FpsimdRecord, SIGCONTEXT_RESERVED_LEN, USER_PSTATE_MASK, is_valid_aligned_frame,
         is_valid_user_pc as is_valid_user_pc_with_bounds, is_valid_user_range as is_user_range,

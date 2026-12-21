@@ -1,7 +1,7 @@
 //! x86_64 early physical allocator (`smalloc`) and higher-half 4-level paging
-//! bring-up using `libkernel::arch::x86_64::memory`.
+//! bring-up using `elysia_lib::arch::x86_64::memory`.
 
-use libkernel::{
+use elysia_lib::{
     arch::x86_64::memory::{
         pg_descriptors::MemoryType,
         pg_tables::{MapAttributes, PML4Table, map_range},
@@ -104,7 +104,7 @@ pub struct MemorySetupSummary {
 
 /// Initializes `INITAL_ALLOCATOR` (`Smalloc`) from the PVH memory map, constructs
 /// a fresh W^X higher-half + `PAGE_OFFSET` 4-level page-table hierarchy via
-/// `libkernel::arch::x86_64::memory::pg_tables::map_range`, switches `CR3` onto it
+/// `elysia_lib::arch::x86_64::memory::pg_tables::map_range`, switches `CR3` onto it
 /// (unmapping low identity memory), and registers `KERN_ADDR_SPC`.
 ///
 /// # Safety

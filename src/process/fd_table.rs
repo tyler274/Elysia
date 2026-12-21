@@ -1,16 +1,14 @@
 //! POSIX file descriptor table kernel facade backed by the pure-safe
-//! `#![forbid(unsafe_code)]` crate [`libkernel_fd_table`].
+//! `#![forbid(unsafe_code)]` crate [`fd_table`].
 
 use crate::{fs::open_file::OpenFile, sync::SpinLock};
 use alloc::{sync::Arc, vec::Vec};
-use libkernel::{
+use elysia_lib::{
     error::{FsError, KernelError, Result},
     pod::Pod,
 };
-pub use libkernel_fd_table::{AT_FDCWD, FdFlags};
-use libkernel_fd_table::{
-    FdTable, FdTableError, ReservationStore, ReservationToken, ReservedGuard,
-};
+pub use fd_table::{AT_FDCWD, FdFlags};
+use fd_table::{FdTable, FdTableError, ReservationStore, ReservationToken, ReservedGuard};
 use security::capsicum::{FdRights, Rights};
 
 pub mod dup;
@@ -19,7 +17,7 @@ pub mod select;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 pub struct Fd(pub i32);
 
 crate::impl_user_copyable_pod!(Fd);
@@ -58,7 +56,7 @@ pub struct PassedFd {
 }
 
 /// Installed slot inside [`FileDescriptorTable`].
-pub type FileDescriptorEntry = libkernel_fd_table::FdSlot<Arc<OpenFile>>;
+pub type FileDescriptorEntry = fd_table::FdSlot<Arc<OpenFile>>;
 
 /// Descriptor number reserved in a specific [`FileDescriptorTable`] generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,7 +1,7 @@
 //! Pure-safe encrypted-root boot key handoff validation and fail-closed mount policy.
 //!
 //! Validates TPM2-unsealed wrapping-key handoff records passed from early boot
-//! (e.g. `moss-uefi` after `EFI_TCG2_PROTOCOL` unseal) into the kernel, rejects
+//! (e.g. `elysia-uefi` after `EFI_TCG2_PROTOCOL` unseal) into the kernel, rejects
 //! key material on the kernel command line, enforces zeroization on every exit
 //! path, and guarantees fail-closed behavior with no fallback to an unencrypted
 //! root filesystem.

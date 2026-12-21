@@ -9,8 +9,8 @@ use crate::sched::syscall_ctx::ProcessCtx;
 use crate::sched::{current_work, request_yield};
 use core::sync::atomic::Ordering;
 use core::time::Duration;
-use libkernel::error::{KernelError, Result};
-use libkernel::memory::address::{TUA, UA};
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::memory::address::{TUA, UA};
 
 use sched_policy::uclamp::{
     SCHED_ATTR_SIZE_VER0, SCHED_ATTR_SIZE_VER1, SCHED_FLAG_ALL_SUPPORTED, SCHED_FLAG_KEEP_PARAMS,
@@ -379,7 +379,7 @@ pub async fn sys_sched_getattr(
     Ok(0)
 }
 
-pub async fn sys_sched_yield(ctx: &ProcessCtx) -> libkernel::error::Result<usize> {
+pub async fn sys_sched_yield(ctx: &ProcessCtx) -> elysia_lib::error::Result<usize> {
     let task = ctx.shared();
     if task.sched_policy.load(Ordering::Acquire) == SCHED_DEADLINE as u8 {
         let now = crate::drivers::timer::now();
@@ -434,7 +434,7 @@ pub async fn sys_sched_getaffinity(
     pid: PidT,
     size: usize,
     mask: UA,
-) -> libkernel::error::Result<usize> {
+) -> elysia_lib::error::Result<usize> {
     let cpu_mask = if pid == 0 {
         crate::sched::current_cpu_mask().unwrap_or_else(|| {
             let task = current_work();
@@ -462,7 +462,7 @@ pub async fn sys_sched_setaffinity(
     pid: PidT,
     size: usize,
     mask: UA,
-) -> libkernel::error::Result<usize> {
+) -> elysia_lib::error::Result<usize> {
     if size == 0 {
         return Err(KernelError::InvalidValue);
     }

@@ -2,11 +2,11 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::future::poll_fn;
 use core::task::{Poll, Waker};
-use futures::FutureExt;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::TUA,
 };
+use futures::FutureExt;
 
 use super::get_or_create_queue;
 use super::key::FutexKey;

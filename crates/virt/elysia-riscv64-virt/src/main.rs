@@ -20,11 +20,9 @@ use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use libkernel_riscv64::elf::parse_exec;
-use libkernel_riscv64::sbi::{
-    SbiError, SbiExtensionId, SbiSpecVersion, Sbiret, SrstReason, SrstType, fid,
-};
-use libkernel_riscv64::sv_mmu::{
+use riscv64::elf::parse_exec;
+use riscv64::sbi::{SbiError, SbiExtensionId, SbiSpecVersion, Sbiret, SrstReason, SrstType, fid};
+use riscv64::sv_mmu::{
     PTE_A, PTE_D, PTE_G, PTE_R, PTE_U, PTE_V, PTE_W, PTE_X, PageLevel, Pte64, Satp, SatpMode,
     is_canonical_va,
 };
@@ -695,7 +693,7 @@ const SCAUSE_ECALL_U: u64 = 8;
 const SYS_WRITE: u64 = 64;
 const SYS_EXIT: u64 = 93;
 const SYS_EXIT_GROUP: u64 = 94;
-const SYS_PRCTL: u64 = libkernel_riscv64::sud::SYS_PRCTL;
+const SYS_PRCTL: u64 = riscv64::sud::SYS_PRCTL;
 const SYS_GETPID: u64 = 172;
 const EBADF: i64 = 9;
 const EFAULT: i64 = 14;
@@ -711,11 +709,11 @@ static SUD_OFFSET: AtomicU64 = AtomicU64::new(0);
 static SUD_LEN: AtomicU64 = AtomicU64::new(0);
 static SUD_SELECTOR: AtomicU64 = AtomicU64::new(0);
 
-fn load_sud_state() -> libkernel_riscv64::sud::SudState {
-    let mut st = libkernel_riscv64::sud::SudState::new();
+fn load_sud_state() -> riscv64::sud::SudState {
+    let mut st = riscv64::sud::SudState::new();
     if SUD_ACTIVE.load(Ordering::Acquire) {
         let _ = st.configure(
-            libkernel_riscv64::sud::PR_SYS_DISPATCH_ON,
+            riscv64::sud::PR_SYS_DISPATCH_ON,
             SUD_OFFSET.load(Ordering::Relaxed),
             SUD_LEN.load(Ordering::Relaxed),
             SUD_SELECTOR.load(Ordering::Relaxed),
@@ -725,7 +723,7 @@ fn load_sud_state() -> libkernel_riscv64::sud::SudState {
 }
 
 fn sys_prctl_riscv(option: u64, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i64 {
-    if option != libkernel_riscv64::sud::PR_SET_SYSCALL_USER_DISPATCH {
+    if option != riscv64::sud::PR_SET_SYSCALL_USER_DISPATCH {
         return -EINVAL;
     }
     let mut st = load_sud_state();
@@ -814,7 +812,7 @@ extern "C" fn user_trap(frame: &mut UserFrame) {
         let verdict = match sud.selector_va() {
             Some(sel_va) => match user_translate(sel_va, PTE_R).and_then(arena_byte) {
                 Some(byte) => {
-                    libkernel_riscv64::sud::SudState::selector_verdict(byte.load(Ordering::Relaxed))
+                    riscv64::sud::SudState::selector_verdict(byte.load(Ordering::Relaxed))
                 }
                 None => {
                     USER_EFAULTS.fetch_add(1, Ordering::Relaxed);
@@ -824,14 +822,14 @@ extern "C" fn user_trap(frame: &mut UserFrame) {
                     sbi_shutdown(SrstReason::SystemFailure);
                 }
             },
-            None => libkernel_riscv64::sud::SelectorVerdict::Block,
+            None => riscv64::sud::SelectorVerdict::Block,
         };
-        if !matches!(verdict, libkernel_riscv64::sud::SelectorVerdict::Allow) {
+        if !matches!(verdict, riscv64::sud::SelectorVerdict::Allow) {
             USER_SUD_DISPATCHES.fetch_add(1, Ordering::Relaxed);
             println!(
                 "moss-riscv64: SUD SIGSYS={} code={} syscall={nr} sepc={ecall_pc:#x} verdict={verdict:?}",
-                libkernel_riscv64::sud::SIGSYS,
-                libkernel_riscv64::sud::SYS_USER_DISPATCH
+                riscv64::sud::SIGSYS,
+                riscv64::sud::SYS_USER_DISPATCH
             );
             sbi_shutdown(SrstReason::SystemFailure);
         }

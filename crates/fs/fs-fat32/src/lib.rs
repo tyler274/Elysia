@@ -18,8 +18,8 @@ use core::{
     ops::{Add, Mul},
 };
 use dir::Fat32DirNode;
+use elysia_core::error::{FsError, Result};
 use fat::Fat;
-use libkernel_core::error::{FsError, Result};
 use log::warn;
 use vfs::{FileType, Filesystem, Inode, InodeId, attr::FileAttr, blk::buffer::BlockBuffer};
 

@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use core::any::Any;
 use core::sync::atomic::{AtomicU64, Ordering};
 use dir::DirFile;
-use libkernel::{
+use elysia_lib::{
     error::{FsError, KernelError, Result},
     fs::{
         BlockDevice, FS_ID_START, FileType, Filesystem, Inode, InodeId, OpenFlags,
@@ -1123,7 +1123,7 @@ impl VFS {
 #[cfg(test)]
 mod tests {
     use crate::fs::VFS;
-    use moss_macros::ktest;
+    use elysia_macros::ktest;
 
     #[ktest]
     async fn test_sync_all() {

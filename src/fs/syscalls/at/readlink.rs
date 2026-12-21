@@ -8,7 +8,7 @@ use crate::{
     sched::syscall_ctx::ProcessCtx,
 };
 use core::{cmp::min, ffi::c_char};
-use libkernel::{
+use elysia_lib::{
     error::{FsError, Result},
     fs::{FileType, path::Path},
     memory::address::{TUA, UA},

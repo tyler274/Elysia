@@ -33,6 +33,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
+name = "arch"
+version = "0.2.2"
+dependencies = [
+ "elysia-core",
+ "log",
+ "loom",
+ "memory",
+ "paste",
+ "proptest",
+ "tock-registers",
+]
+
+[[package]]
 name = "arm-pl011-uart"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -285,6 +298,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "clone"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.11.1",
+]
+
+[[package]]
 name = "colored"
 version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -320,6 +340,14 @@ name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
+
+[[package]]
+name = "cpu"
+version = "0.2.2"
+dependencies = [
+ "loom",
+ "proptest",
+]
 
 [[package]]
 name = "cpufeatures"
@@ -511,6 +539,82 @@ dependencies = [
 ]
 
 [[package]]
+name = "elysia-core"
+version = "0.2.2"
+dependencies = [
+ "elysia-macros",
+ "thiserror",
+]
+
+[[package]]
+name = "elysia-fw-tables"
+version = "0.1.0"
+
+[[package]]
+name = "elysia-lib"
+version = "0.2.3"
+dependencies = [
+ "arch",
+ "cpu",
+ "elysia-core",
+ "fs-ext4",
+ "fs-fat32",
+ "fs-squashfs",
+ "fs-tmpfs",
+ "memory",
+ "pci",
+ "proc",
+ "proc-vm",
+ "sync",
+ "vfs",
+]
+
+[[package]]
+name = "elysia-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "elysia-nv-shim"
+version = "0.1.0"
+dependencies = [
+ "linuxkpi",
+]
+
+[[package]]
+name = "elysia-ostd"
+version = "0.1.0"
+dependencies = [
+ "cpu",
+ "elysia-core",
+ "memory",
+ "paste",
+ "pci",
+ "sync",
+]
+
+[[package]]
+name = "elysia-recover"
+version = "0.1.0"
+
+[[package]]
+name = "elysia-ttd"
+version = "0.2.2"
+dependencies = [
+ "clap",
+ "proptest",
+ "ttd",
+]
+
+[[package]]
+name = "elysia-uefi"
+version = "0.1.0"
+
+[[package]]
 name = "elysia-zfs-ioctl"
 version = "0.1.0"
 
@@ -530,6 +634,10 @@ dependencies = [
  "quote",
  "syn 2.0.117",
 ]
+
+[[package]]
+name = "epoll"
+version = "0.1.0"
 
 [[package]]
 name = "equivalent"
@@ -568,6 +676,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "exit-state"
+version = "0.1.0"
+
+[[package]]
 name = "ext4plus"
 version = "0.1.0-rc.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -585,6 +697,14 @@ name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
+name = "fd-table"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.11.1",
+ "security",
+]
 
 [[package]]
 name = "fdt-parser"
@@ -623,9 +743,9 @@ name = "fs-cgroup"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "libkernel-core",
- "libkernel-sync",
+ "elysia-core",
  "sched-policy",
+ "sync",
  "tokio",
  "vfs",
 ]
@@ -635,8 +755,8 @@ name = "fs-dev"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "libkernel-core",
- "libkernel-sync",
+ "elysia-core",
+ "sync",
  "tokio",
  "vfs",
 ]
@@ -646,12 +766,12 @@ name = "fs-ext4"
 version = "0.2.2"
 dependencies = [
  "async-trait",
+ "elysia-core",
  "ext4plus",
- "libkernel-core",
- "libkernel-proc",
- "libkernel-sync",
  "log",
+ "proc",
  "proptest",
+ "sync",
  "tokio",
  "vfs",
 ]
@@ -662,7 +782,7 @@ version = "0.2.2"
 dependencies = [
  "async-trait",
  "bitflags 2.11.1",
- "libkernel-core",
+ "elysia-core",
  "log",
  "tokio",
  "vfs",
@@ -673,8 +793,8 @@ name = "fs-overlay"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "libkernel-core",
- "libkernel-sync",
+ "elysia-core",
+ "sync",
  "tokio",
  "vfs",
 ]
@@ -685,9 +805,9 @@ version = "0.2.2"
 dependencies = [
  "async-trait",
  "bitflags 2.11.1",
- "libkernel-core",
- "libkernel-proc",
+ "elysia-core",
  "log",
+ "proc",
  "tokio",
  "vfs",
 ]
@@ -697,7 +817,7 @@ name = "fs-sys"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "libkernel-core",
+ "elysia-core",
  "rustc-hash",
  "tokio",
  "vfs",
@@ -708,13 +828,26 @@ name = "fs-tmpfs"
 version = "0.2.2"
 dependencies = [
  "async-trait",
- "libkernel-core",
- "libkernel-memory",
- "libkernel-sync",
+ "elysia-core",
+ "memory",
  "proptest",
+ "sync",
  "tokio",
  "vfs",
 ]
+
+[[package]]
+name = "ftmr"
+version = "0.2.2"
+dependencies = [
+ "blake3",
+ "loom",
+ "proptest",
+]
+
+[[package]]
+name = "futex"
+version = "0.1.0"
 
 [[package]]
 name = "futures"
@@ -893,6 +1026,10 @@ name = "inotify"
 version = "0.1.0"
 
 [[package]]
+name = "input"
+version = "0.1.0"
+
+[[package]]
 name = "intrusive-collections"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -909,6 +1046,27 @@ checksum = "a4f0c30c76f2f4ccee3fe55a2435f691ca00c0e4bd87abe4f4a851b1d4dac39b"
 dependencies = [
  "rustversion",
 ]
+
+[[package]]
+name = "iommu"
+version = "0.1.0"
+dependencies = [
+ "elysia-core",
+ "log",
+ "pci",
+]
+
+[[package]]
+name = "iov"
+version = "0.1.0"
+
+[[package]]
+name = "irq-core"
+version = "0.1.0"
+
+[[package]]
+name = "itimer"
+version = "0.1.0"
 
 [[package]]
 name = "itoa"
@@ -935,340 +1093,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66"
 
 [[package]]
-name = "libkernel"
-version = "0.2.3"
-dependencies = [
- "fs-ext4",
- "fs-fat32",
- "fs-squashfs",
- "fs-tmpfs",
- "libkernel-arch",
- "libkernel-core",
- "libkernel-cpu",
- "libkernel-memory",
- "libkernel-pci",
- "libkernel-proc",
- "libkernel-proc-vm",
- "libkernel-sync",
- "vfs",
-]
-
-[[package]]
-name = "libkernel-arch"
-version = "0.2.2"
-dependencies = [
- "libkernel-core",
- "libkernel-memory",
- "log",
- "loom",
- "paste",
- "proptest",
- "tock-registers",
-]
-
-[[package]]
-name = "libkernel-clone"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.11.1",
-]
-
-[[package]]
-name = "libkernel-core"
-version = "0.2.2"
-dependencies = [
- "moss-macros",
- "thiserror",
-]
-
-[[package]]
-name = "libkernel-cpu"
-version = "0.2.2"
-dependencies = [
- "loom",
- "proptest",
-]
-
-[[package]]
-name = "libkernel-epoll"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-exit-state"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-fd-table"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.11.1",
- "security",
-]
-
-[[package]]
-name = "libkernel-ftmr"
-version = "0.2.2"
-dependencies = [
- "blake3",
- "loom",
- "proptest",
-]
-
-[[package]]
-name = "libkernel-futex"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-input"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-iommu"
-version = "0.1.0"
-dependencies = [
- "libkernel-core",
- "libkernel-pci",
- "log",
-]
-
-[[package]]
-name = "libkernel-iov"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-irq-core"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-itimer"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-linuxkpi"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-macho"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-media"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-memory"
-version = "0.2.2"
-dependencies = [
- "intrusive-collections",
- "libkernel-core",
- "libkernel-sync",
- "log",
- "loom",
- "proptest",
- "rand",
- "ringbuf",
- "tokio",
-]
-
-[[package]]
-name = "libkernel-net-fw"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-net-msg"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-net-sockopt"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.11.1",
-]
-
-[[package]]
-name = "libkernel-net-unix"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-net-wg"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-ntsync"
-version = "0.1.0"
-dependencies = [
- "loom",
-]
-
-[[package]]
-name = "libkernel-nvme"
-version = "0.1.0"
-dependencies = [
- "libkernel-core",
- "libkernel-nvme-core",
- "libkernel-pci",
- "log",
-]
-
-[[package]]
-name = "libkernel-nvme-core"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-pci"
-version = "0.2.2"
-dependencies = [
- "libkernel-core",
- "proptest",
-]
-
-[[package]]
-name = "libkernel-perf"
-version = "0.2.2"
-dependencies = [
- "bitflags 2.11.1",
- "loom",
- "proptest",
-]
-
-[[package]]
-name = "libkernel-platform"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-prctl"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-proc"
-version = "0.2.2"
-dependencies = [
- "bitflags 2.11.1",
- "libkernel-core",
-]
-
-[[package]]
-name = "libkernel-proc-dir"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-proc-fmt"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-proc-vm"
-version = "0.2.2"
-dependencies = [
- "async-trait",
- "bitflags 2.11.1",
- "libkernel-core",
- "libkernel-memory",
- "libkernel-sync",
- "loom",
- "object",
- "proptest",
- "tokio",
- "vfs",
-]
-
-[[package]]
-name = "libkernel-ptrace"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.11.1",
- "security",
-]
-
-[[package]]
-name = "libkernel-rdma"
-version = "0.2.2"
-dependencies = [
- "bitflags 2.11.1",
- "elymalloc-core",
- "loom",
- "proptest",
- "security",
-]
-
-[[package]]
-name = "libkernel-riscv64"
-version = "0.2.2"
-dependencies = [
- "proptest",
-]
-
-[[package]]
-name = "libkernel-rtl8126"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-socket-desc"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-sync"
-version = "0.2.2"
-dependencies = [
- "libkernel-core",
- "log",
- "loom",
- "proptest",
- "tokio",
-]
-
-[[package]]
-name = "libkernel-timerfd"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-ttd"
-version = "0.2.2"
-dependencies = [
- "proptest",
-]
-
-[[package]]
-name = "libkernel-tty"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.11.1",
-]
-
-[[package]]
-name = "libkernel-usb"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-userfaultfd"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-uts"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-wait"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.11.1",
-]
-
-[[package]]
-name = "libkernel-wireless"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-zswap"
-version = "0.2.2"
-dependencies = [
- "proptest",
-]
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
+name = "linuxkpi"
+version = "0.1.0"
 
 [[package]]
 name = "lock_api"
@@ -1299,6 +1131,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "macho"
+version = "0.1.0"
+
+[[package]]
 name = "managed"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1325,6 +1161,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "media"
+version = "0.1.0"
+
+[[package]]
 name = "memchr"
 version = "2.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1337,6 +1177,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "memory"
+version = "0.2.2"
+dependencies = [
+ "elysia-core",
+ "intrusive-collections",
+ "log",
+ "loom",
+ "proptest",
+ "rand",
+ "ringbuf",
+ "sync",
+ "tokio",
 ]
 
 [[package]]
@@ -1365,12 +1220,21 @@ dependencies = [
  "bpf-jit",
  "caps",
  "chacha20",
+ "clone",
  "copy-range",
  "cpufreq-amd",
  "cpufreq-intel",
  "dm-crypt",
  "elymalloc-core",
+ "elysia-fw-tables",
+ "elysia-lib",
+ "elysia-macros",
+ "elysia-nv-shim",
+ "elysia-ostd",
  "elysia-zfs-ioctl",
+ "epoll",
+ "exit-state",
+ "fd-table",
  "fdt-parser",
  "flock",
  "fs-anon",
@@ -1378,130 +1242,72 @@ dependencies = [
  "fs-dev",
  "fs-overlay",
  "fs-sys",
+ "futex",
  "futures",
  "getargs",
  "inotify",
- "libkernel",
- "libkernel-clone",
- "libkernel-epoll",
- "libkernel-exit-state",
- "libkernel-fd-table",
- "libkernel-futex",
- "libkernel-input",
- "libkernel-iommu",
- "libkernel-iov",
- "libkernel-irq-core",
- "libkernel-itimer",
- "libkernel-linuxkpi",
- "libkernel-media",
- "libkernel-net-fw",
- "libkernel-net-msg",
- "libkernel-net-sockopt",
- "libkernel-net-unix",
- "libkernel-net-wg",
- "libkernel-ntsync",
- "libkernel-nvme",
- "libkernel-nvme-core",
- "libkernel-perf",
- "libkernel-platform",
- "libkernel-prctl",
- "libkernel-proc-dir",
- "libkernel-proc-fmt",
- "libkernel-ptrace",
- "libkernel-rdma",
- "libkernel-rtl8126",
- "libkernel-socket-desc",
- "libkernel-timerfd",
- "libkernel-ttd",
- "libkernel-tty",
- "libkernel-usb",
- "libkernel-userfaultfd",
- "libkernel-uts",
- "libkernel-wait",
- "libkernel-wireless",
- "libkernel-zswap",
+ "input",
+ "iommu",
+ "iov",
+ "irq-core",
+ "itimer",
+ "linuxkpi",
  "log",
- "moss-fw-tables",
- "moss-macros",
- "moss-nv-shim",
- "moss-ostd",
+ "media",
  "moss-zfs",
  "mount",
  "nested-svm",
+ "net-fw",
+ "net-msg",
+ "net-sockopt",
+ "net-unix",
+ "net-wg",
+ "ntsync",
+ "nvme",
+ "nvme-core",
  "object",
  "open-flags",
  "partition",
  "paste",
+ "perf",
  "pipe",
+ "platform",
+ "prctl",
+ "proc-dir",
+ "proc-fmt",
+ "ptrace",
  "pvclock",
  "rand",
+ "rdma",
  "ringbuf",
  "rt",
+ "rtl8126",
  "rustc-hash",
  "sched-policy",
  "sched-state",
  "security",
  "seek",
  "smoltcp",
+ "socket-desc",
  "stat",
  "stat-abi",
  "statfs-abi",
  "time",
+ "timerfd",
  "tock-registers",
+ "ttd",
+ "tty",
+ "usb",
+ "userfaultfd",
+ "uts",
  "virtio-drivers",
  "vmm",
+ "wait",
+ "wireless",
  "xattr",
  "zerocopy",
+ "zswap",
 ]
-
-[[package]]
-name = "moss-fw-tables"
-version = "0.1.0"
-
-[[package]]
-name = "moss-macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
-
-[[package]]
-name = "moss-nv-shim"
-version = "0.1.0"
-dependencies = [
- "libkernel-linuxkpi",
-]
-
-[[package]]
-name = "moss-ostd"
-version = "0.1.0"
-dependencies = [
- "libkernel-core",
- "libkernel-cpu",
- "libkernel-memory",
- "libkernel-pci",
- "libkernel-sync",
- "paste",
-]
-
-[[package]]
-name = "moss-recover"
-version = "0.1.0"
-
-[[package]]
-name = "moss-ttd"
-version = "0.2.2"
-dependencies = [
- "clap",
- "libkernel-ttd",
- "proptest",
-]
-
-[[package]]
-name = "moss-uefi"
-version = "0.1.0"
 
 [[package]]
 name = "moss-zfs"
@@ -1519,6 +1325,36 @@ name = "nested-svm"
 version = "0.1.0"
 dependencies = [
  "vmm",
+]
+
+[[package]]
+name = "net-fw"
+version = "0.1.0"
+
+[[package]]
+name = "net-msg"
+version = "0.1.0"
+
+[[package]]
+name = "net-sockopt"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.11.1",
+]
+
+[[package]]
+name = "net-unix"
+version = "0.1.0"
+
+[[package]]
+name = "net-wg"
+version = "0.1.0"
+
+[[package]]
+name = "ntsync"
+version = "0.1.0"
+dependencies = [
+ "loom",
 ]
 
 [[package]]
@@ -1544,6 +1380,20 @@ checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
 ]
+
+[[package]]
+name = "nvme"
+version = "0.1.0"
+dependencies = [
+ "elysia-core",
+ "log",
+ "nvme-core",
+ "pci",
+]
+
+[[package]]
+name = "nvme-core"
+version = "0.1.0"
 
 [[package]]
 name = "object"
@@ -1596,8 +1446,8 @@ dependencies = [
 name = "partition"
 version = "0.1.0"
 dependencies = [
+ "cpu",
  "elymalloc-core",
- "libkernel-cpu",
  "rt",
 ]
 
@@ -1608,6 +1458,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
+name = "pci"
+version = "0.2.2"
+dependencies = [
+ "elysia-core",
+ "proptest",
+]
+
+[[package]]
+name = "perf"
+version = "0.2.2"
+dependencies = [
+ "bitflags 2.11.1",
+ "loom",
+ "proptest",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1615,6 +1482,10 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
 name = "pipe"
+version = "0.1.0"
+
+[[package]]
+name = "platform"
 version = "0.1.0"
 
 [[package]]
@@ -1639,6 +1510,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "439ee305def115ba05938db6eb1644ff94165c5ab5e9420d1c1bcedbba909391"
 
 [[package]]
+name = "prctl"
+version = "0.1.0"
+
+[[package]]
 name = "prettyplease"
 version = "0.2.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1647,6 +1522,22 @@ dependencies = [
  "proc-macro2",
  "syn 2.0.117",
 ]
+
+[[package]]
+name = "proc"
+version = "0.2.2"
+dependencies = [
+ "bitflags 2.11.1",
+ "elysia-core",
+]
+
+[[package]]
+name = "proc-dir"
+version = "0.1.0"
+
+[[package]]
+name = "proc-fmt"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro-crate"
@@ -1689,6 +1580,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "proc-vm"
+version = "0.2.2"
+dependencies = [
+ "async-trait",
+ "bitflags 2.11.1",
+ "elysia-core",
+ "loom",
+ "memory",
+ "object",
+ "proptest",
+ "sync",
+ "tokio",
+ "vfs",
+]
+
+[[package]]
 name = "proptest"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1706,6 +1613,14 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
+]
+
+[[package]]
+name = "ptrace"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.11.1",
+ "security",
 ]
 
 [[package]]
@@ -1760,6 +1675,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rdma"
+version = "0.2.2"
+dependencies = [
+ "bitflags 2.11.1",
+ "elymalloc-core",
+ "loom",
+ "proptest",
+ "security",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1796,12 +1722,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "riscv64"
+version = "0.2.2"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "rt"
 version = "0.2.2"
 dependencies = [
  "loom",
  "proptest",
 ]
+
+[[package]]
+name = "rtl8126"
+version = "0.1.0"
 
 [[package]]
 name = "rustc-hash"
@@ -1990,6 +1927,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "socket-desc"
+version = "0.1.0"
+
+[[package]]
 name = "socket2"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2046,6 +1987,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "sync"
+version = "0.2.2"
+dependencies = [
+ "elysia-core",
+ "log",
+ "loom",
+ "proptest",
+ "tokio",
 ]
 
 [[package]]
@@ -2120,6 +2072,10 @@ dependencies = [
  "num-conv",
  "time-core",
 ]
+
+[[package]]
+name = "timerfd"
+version = "0.1.0"
 
 [[package]]
 name = "tock-registers"
@@ -2234,6 +2190,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ttd"
+version = "0.2.2"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "tty"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.11.1",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2258,6 +2228,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
+name = "usb"
+version = "0.1.0"
+
+[[package]]
+name = "userfaultfd"
+version = "0.1.0"
+
+[[package]]
 name = "usertest"
 version = "0.1.0"
 dependencies = [
@@ -2266,6 +2244,10 @@ dependencies = [
  "libc",
  "parking_lot",
 ]
+
+[[package]]
+name = "uts"
+version = "0.1.0"
 
 [[package]]
 name = "valuable"
@@ -2292,10 +2274,10 @@ version = "0.2.2"
 dependencies = [
  "async-trait",
  "bitflags 2.11.1",
- "libkernel-core",
- "libkernel-memory",
- "libkernel-proc",
- "libkernel-sync",
+ "elysia-core",
+ "memory",
+ "proc",
+ "sync",
  "tokio",
 ]
 
@@ -2325,6 +2307,13 @@ dependencies = [
 [[package]]
 name = "vmm-nested-multi"
 version = "0.1.0"
+
+[[package]]
+name = "wait"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.11.1",
+]
 
 [[package]]
 name = "wait-timeout"
@@ -2497,6 +2486,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wireless"
+version = "0.1.0"
+
+[[package]]
 name = "wit-bindgen"
 version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2633,3 +2626,10 @@ name = "zmij"
 version = "1.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
+
+[[package]]
+name = "zswap"
+version = "0.2.2"
+dependencies = [
+ "proptest",
+]

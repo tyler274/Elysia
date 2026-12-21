@@ -1,9 +1,9 @@
 //! A module for path manipulation that works with string slices.
 //!
-//! Re-exports [`Path`] and [`Components`] from `libkernel-core` so
+//! Re-exports [`Path`] and [`Components`] from `elysia-core` so
 //! `vfs` stays `#![forbid(unsafe_code)]`.
 
-pub use libkernel_core::path::{Components, Path};
+pub use elysia_core::path::{Components, Path};
 
 #[cfg(test)]
 mod tests {

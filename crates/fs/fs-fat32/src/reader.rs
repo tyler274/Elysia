@@ -1,5 +1,5 @@
 use alloc::sync::Arc;
-use libkernel_core::error::Result;
+use elysia_core::error::Result;
 
 use super::{Cluster, Fat32Operations};
 

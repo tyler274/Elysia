@@ -2,16 +2,16 @@ use core::ptr;
 
 use aarch64_cpu::asm::barrier;
 use aarch64_cpu::registers::{MAIR_EL1, SCTLR_EL1, TCR_EL1, TTBR0_EL1, TTBR1_EL1};
-use libkernel::arch::arm64::memory::pg_descriptors::MemoryType;
-use libkernel::arch::arm64::memory::pg_tables::{L0Table, MapAttributes, map_range};
-use libkernel::error::{KernelError, Result};
-use libkernel::memory::address::{IdentityTranslator, PA, TPA, VA};
-use libkernel::memory::paging::permissions::PtePermissions;
-use libkernel::memory::paging::{
+use elysia_lib::arch::arm64::memory::pg_descriptors::MemoryType;
+use elysia_lib::arch::arm64::memory::pg_tables::{L0Table, MapAttributes, map_range};
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::memory::address::{IdentityTranslator, PA, TPA, VA};
+use elysia_lib::memory::paging::permissions::PtePermissions;
+use elysia_lib::memory::paging::{
     NullTlbInvalidator, PageAllocator, PageTableMapper, PagingContext, PgTable, PgTableArray,
 };
-use libkernel::memory::region::{PhysMemoryRegion, VirtMemoryRegion};
-use libkernel::memory::{PAGE_MASK, PAGE_SIZE};
+use elysia_lib::memory::region::{PhysMemoryRegion, VirtMemoryRegion};
+use elysia_lib::memory::{PAGE_MASK, PAGE_SIZE};
 use tock_registers::interfaces::{ReadWriteable, Writeable};
 
 use crate::arch::arm64::memory::IMAGE_BASE;

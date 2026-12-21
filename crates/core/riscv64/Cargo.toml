@@ -1,0 +1,14 @@
+[package]
+name = "riscv64"
+version = "0.2.2"
+edition = "2024"
+description = "Pure-safe no_std RISC-V 64 Sv39/Sv48/Sv57 MMU, PMP, and SBI v2.0 primitives for Moss"
+license = "MIT"
+
+[dependencies]
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+proptest = "1.6"
+
+[lints]
+workspace = true

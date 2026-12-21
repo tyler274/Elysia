@@ -1,6 +1,6 @@
 use core::mem::transmute;
 
-use libkernel::error::KernelError;
+use elysia_lib::error::KernelError;
 
 use super::SigId;
 

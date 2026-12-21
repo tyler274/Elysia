@@ -1,6 +1,6 @@
 use core::convert::Infallible;
 
-use libkernel::memory::address::VA;
+use elysia_lib::memory::address::VA;
 
 use crate::sched::syscall_ctx::ProcessCtx;
 

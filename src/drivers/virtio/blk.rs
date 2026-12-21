@@ -4,7 +4,7 @@ use alloc::{boxed::Box, sync::Arc};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
-use libkernel::{
+use elysia_lib::{
     error::{IoError, KernelError, Result},
     fs::BlockDevice,
     memory::PAGE_SIZE,

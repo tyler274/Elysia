@@ -4,7 +4,7 @@
 
 use alloc::sync::Weak;
 use core::fmt::{self, Write};
-use moss_ostd::typed_io::{PortIo, Ro, Wo};
+use elysia_ostd::typed_io::{PortIo, Ro, Wo};
 
 use super::typed_io::X86PortIo;
 use crate::{

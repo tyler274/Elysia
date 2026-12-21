@@ -1,6 +1,6 @@
 //! Runtime execution policy, `W^X` seal state machine, and JIT image descriptors.
 //!
-//! Designed for fail-closed gating and direct handoff to `moss-ostd` `W^X` page
+//! Designed for fail-closed gating and direct handoff to `elysia-ostd` `W^X` page
 //! mappings and `M8.6b` HVCI `VTL1` code-integrity sign-off. No state or
 //! transition in this module permits simultaneous write and execute permissions.
 
@@ -421,7 +421,7 @@ pub struct JitMetadata {
 /// Pure-safe container holding emitted machine code, relocations, and `W^X` state.
 ///
 /// Actual page allocation and `RW -> RX` page-table updates belong in
-/// `moss-ostd`; this type carries the verified descriptor across the boundary.
+/// `elysia-ostd`; this type carries the verified descriptor across the boundary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JitImage {
     code: Vec<u8>,
@@ -546,7 +546,7 @@ impl JitImage {
     }
 }
 
-/// Trait implemented by `moss-ostd` executable page allocators to back sealed JIT images.
+/// Trait implemented by `elysia-ostd` executable page allocators to back sealed JIT images.
 ///
 /// Enforces a strict two-phase `W^X` protocol: bytes are written while mapped `RW`
 /// (`Writable`), then sealed `RO+X` (`SealedRx`) before execution can be queried.
@@ -563,7 +563,7 @@ pub trait WxExecPageBackend {
     fn revoke(&mut self, handle: Self::Handle);
 }
 
-/// Kernel-side `W^X` slot state wrapping a [`JitImage`] before `moss-ostd` mapping.
+/// Kernel-side `W^X` slot state wrapping a [`JitImage`] before `elysia-ostd` mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WxJitSlot {
     seal: WxSealState,

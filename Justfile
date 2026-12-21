@@ -44,19 +44,19 @@ check-fast:
     set -eu
     host_target="$(rustc --version --verbose | awk -F': ' '/^host:/ {print $2; exit}')"
     RUSTFLAGS='-Zunstable-options --jobs-frontend=8' cargo check \
-        -p libkernel-core -p libkernel-cpu -p libkernel-pci -p libkernel-proc \
-        -p libkernel-sync -p libkernel-memory -p libkernel-arch \
+        -p elysia-core -p cpu -p pci -p proc \
+        -p sync -p memory -p arch \
         -p vfs -p fs-ext4 -p fs-fat32 \
-        -p fs-squashfs -p fs-tmpfs -p libkernel-proc-vm \
-        -p libkernel --all-features --target "$host_target"
+        -p fs-squashfs -p fs-tmpfs -p proc-vm \
+        -p elysia-lib --all-features --target "$host_target"
     cargo check --target x86_64-unknown-none
 
 # Run Tier 2 Kani formal verification proofs across all verified subcrates
 verify-kani:
-    cargo kani --package libkernel-cpu
-    cargo kani --package libkernel-pci
-    cargo kani --package libkernel-memory --all-features
-    cargo kani --package libkernel-arch
+    cargo kani --package cpu
+    cargo kani --package pci
+    cargo kani --package memory --all-features
+    cargo kani --package arch
     cargo kani --package fs-squashfs
 
 # Run host unit tests for libkernel workspace crates (includes both arm64 and x86_64 paging suites)
@@ -65,23 +65,23 @@ test-unit:
     set -eu
     host_target="$(rustc --version --verbose | awk -F': ' '/^host:/ {print $2; exit}')"
     cargo test \
-        -p libkernel-core -p libkernel-cpu -p libkernel-pci -p libkernel-proc \
-        -p libkernel-sync -p libkernel-memory -p libkernel-arch \
+        -p elysia-core -p cpu -p pci -p proc \
+        -p sync -p memory -p arch \
         -p vfs -p fs-ext4 -p fs-fat32 \
-        -p fs-squashfs -p fs-tmpfs -p libkernel-proc-vm \
-        -p libkernel --all-features --target "$host_target"
+        -p fs-squashfs -p fs-tmpfs -p proc-vm \
+        -p elysia-lib --all-features --target "$host_target"
 
 test-unit-arm64:
     #!/usr/bin/env sh
     set -eu
     host_target="$(rustc --version --verbose | awk -F': ' '/^host:/ {print $2; exit}')"
-    cargo test --package libkernel-arch --target "$host_target" arm64
+    cargo test --package arch --target "$host_target" arm64
 
 test-unit-x86_64:
     #!/usr/bin/env sh
     set -eu
     host_target="$(rustc --version --verbose | awk -F': ' '/^host:/ {print $2; exit}')"
-    cargo test --package libkernel-arch --target "$host_target" x86_64
+    cargo test --package arch --target "$host_target" x86_64
 
 # Fast Tier 0 checks: formatting, clippy (arm64 + x86_64 + uefi + libkernel workspace), unit tests, and x86_64/UEFI link
 ci-tier0:
@@ -91,21 +91,21 @@ ci-tier0:
     cargo fmt --all -- --check
     cargo clippy --target aarch64-unknown-none-softfloat -- -D warnings
     cargo clippy --target x86_64-unknown-none -- -D warnings
-    cargo clippy -p moss-uefi --target x86_64-unknown-uefi -- -D warnings
-    cargo clippy -p moss-uefi --target "$host_target" --all-targets -- -D warnings
+    cargo clippy -p elysia-uefi --target x86_64-unknown-uefi -- -D warnings
+    cargo clippy -p elysia-uefi --target "$host_target" --all-targets -- -D warnings
     cargo clippy \
-        -p libkernel-core -p libkernel-cpu -p libkernel-pci -p libkernel-proc \
-        -p libkernel-sync -p libkernel-memory -p libkernel-arch \
+        -p elysia-core -p cpu -p pci -p proc \
+        -p sync -p memory -p arch \
         -p vfs -p fs-ext4 -p fs-fat32 \
-        -p fs-squashfs -p fs-tmpfs -p libkernel-proc-vm \
-        -p libkernel --target "$host_target" --all-features --all-targets -- -D warnings
+        -p fs-squashfs -p fs-tmpfs -p proc-vm \
+        -p elysia-lib --target "$host_target" --all-features --all-targets -- -D warnings
     cargo test \
-        -p libkernel-core -p libkernel-cpu -p libkernel-pci -p libkernel-proc \
-        -p libkernel-sync -p libkernel-memory -p libkernel-arch \
+        -p elysia-core -p cpu -p pci -p proc \
+        -p sync -p memory -p arch \
         -p vfs -p fs-ext4 -p fs-fat32 \
-        -p fs-squashfs -p fs-tmpfs -p libkernel-proc-vm \
-        -p libkernel --all-features --target "$host_target"
-    cargo test --package moss-uefi --target "$host_target"
+        -p fs-squashfs -p fs-tmpfs -p proc-vm \
+        -p elysia-lib --all-features --target "$host_target"
+    cargo test --package elysia-uefi --target "$host_target"
     cargo build --target x86_64-unknown-none
     ./scripts/build-uefi-x86_64.sh --debug --kernel-elf target/x86_64-unknown-none/debug/moss --out build/moss-x86_64-debug.efi
 

@@ -34,7 +34,7 @@ use alloc::{boxed::Box, string::String, sync::Arc};
 use async_trait::async_trait;
 use attr::{FileAttr, FilePermissions};
 use core::time::Duration;
-use libkernel_core::{
+use elysia_core::{
     driver::CharDevDescriptor,
     error::{FsError, KernelError, Result},
 };
@@ -449,10 +449,7 @@ where
         Err(FsError::NotADirectory.into())
     }
 
-    async fn readdir(
-        &self,
-        _start_offset: u64,
-    ) -> libkernel_core::error::Result<Box<dyn DirStream>> {
+    async fn readdir(&self, _start_offset: u64) -> elysia_core::error::Result<Box<dyn DirStream>> {
         Err(FsError::NotADirectory.into())
     }
 

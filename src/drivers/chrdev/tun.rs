@@ -10,14 +10,14 @@
 
 use alloc::{boxed::Box, sync::Arc};
 use async_trait::async_trait;
-use libkernel::{
+use elysia_lib::{
     driver::CharDevDescriptor,
     error::{KernelError, Result},
     fs::{OpenFlags, attr::FilePermissions},
     memory::address::UA,
     proc::caps::CapabilitiesFlags,
 };
-use libkernel_net_fw::{
+use net_fw::{
     packet::{IFNAMSIZ, IfName},
     vnet::{
         TUN_FEATURES_SUPPORTED, TUNGETFEATURES, TUNGETIFF, TUNSETGROUP, TUNSETIFF, TUNSETOWNER,

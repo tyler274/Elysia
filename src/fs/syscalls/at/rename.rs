@@ -1,6 +1,6 @@
 use core::ffi::c_char;
 
-use libkernel::{
+use elysia_lib::{
     error::{FsError, KernelError, Result},
     fs::{FileType, attr::FilePermissions, path::Path},
     memory::address::TUA,

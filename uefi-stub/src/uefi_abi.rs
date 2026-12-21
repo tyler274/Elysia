@@ -1,4 +1,4 @@
-//! Minimal zero-dependency UEFI 2.x x86_64 ABI definitions for `moss-uefi`.
+//! Minimal zero-dependency UEFI 2.x x86_64 ABI definitions for `elysia-uefi`.
 //!
 //! Field layouts match the UEFI 2.10 Specification and are statically validated
 //! with compile-time `const` size and offset assertions.

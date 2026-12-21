@@ -1,15 +1,15 @@
 [package]
-name = "moss-uefi"
+name = "elysia-uefi"
 version = "0.1.0"
 edition = "2024"
 description = "UEFI PE32+ EFI-stub / UKI loader for Moss x86_64 (Sprout Secure Boot compatible)"
 
 [lib]
-name = "moss_uefi"
+name = "elysia_uefi"
 path = "src/lib.rs"
 
 [[bin]]
-name = "moss-uefi"
+name = "elysia-uefi"
 path = "src/main.rs"
 test = false
 bench = false

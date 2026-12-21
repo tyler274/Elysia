@@ -1,7 +1,7 @@
 use crate::memory::uaccess::{copy_from_user, copy_to_user};
 use crate::sched::syscall_ctx::ProcessCtx;
-use libkernel::error::{KernelError, Result};
-use libkernel::memory::address::TUA;
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::memory::address::TUA;
 
 use super::SigSet;
 

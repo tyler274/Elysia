@@ -6,7 +6,7 @@ use crate::arch::arm64::memory::{
 use crate::drivers::fdt_prober::read_validated_fdt_bytes;
 use crate::memory::INITAL_ALLOCATOR;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use libkernel::{
+use elysia_lib::{
     arch::arm64::memory::{
         pg_descriptors::MemoryType,
         pg_tables::{L0Table, MapAttributes, map_range},
@@ -34,7 +34,7 @@ pub fn setup_allocator(dtb_ptr: TPA<u8>, image_start: PA, image_end: PA) -> Resu
     // SAFETY: Early arm64 boot maps the immutable DTB at `dtb_ptr`.
     let fdt_bytes = unsafe { read_validated_fdt_bytes(dtb_ptr.as_ptr(), MAX_FDT_SZ)? };
     let validated_fdt =
-        moss_fw_tables::fdt::Fdt::parse(fdt_bytes).map_err(|_| KernelError::InvalidValue)?;
+        elysia_fw_tables::fdt::Fdt::parse(fdt_bytes).map_err(|_| KernelError::InvalidValue)?;
     let dt = fdt_parser::Fdt::from_bytes(fdt_bytes).map_err(|_| KernelError::InvalidValue)?;
 
     let mut alloc = INITAL_ALLOCATOR.lock_save_irq();

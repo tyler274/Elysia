@@ -5,25 +5,25 @@ use crate::process::fd_table::PassedFd;
 use alloc::{boxed::Box, vec::Vec};
 use async_trait::async_trait;
 use core::pin::Pin;
-use libkernel::error::KernelError;
-use libkernel::memory::address::UA;
-pub use libkernel_net_sockopt::{DEFAULT_SOCKBUF, RecvFlags, SendFlags};
+use elysia_lib::error::KernelError;
+use elysia_lib::memory::address::UA;
+pub use net_sockopt::{DEFAULT_SOCKBUF, RecvFlags, SendFlags};
 
 #[async_trait]
 pub trait SocketOps: Send + Sync {
-    async fn bind(&self, _addr: SockAddr) -> libkernel::error::Result<()> {
+    async fn bind(&self, _addr: SockAddr) -> elysia_lib::error::Result<()> {
         Err(KernelError::NotSupported)
     }
 
-    async fn connect(&self, _addr: SockAddr) -> libkernel::error::Result<()> {
+    async fn connect(&self, _addr: SockAddr) -> elysia_lib::error::Result<()> {
         Err(KernelError::NotSupported)
     }
 
-    async fn listen(&self, _backlog: i32) -> libkernel::error::Result<()> {
+    async fn listen(&self, _backlog: i32) -> elysia_lib::error::Result<()> {
         Err(KernelError::NotSupported)
     }
 
-    async fn accept(&self) -> libkernel::error::Result<(Box<dyn SocketOps>, SockAddr)> {
+    async fn accept(&self) -> elysia_lib::error::Result<(Box<dyn SocketOps>, SockAddr)> {
         Err(KernelError::NotSupported)
     }
 
@@ -33,7 +33,7 @@ pub trait SocketOps: Send + Sync {
         buf: UA,
         count: usize,
         flags: RecvFlags,
-    ) -> libkernel::error::Result<(usize, Option<SockAddr>)>;
+    ) -> elysia_lib::error::Result<(usize, Option<SockAddr>)>;
     async fn recvfrom(
         &mut self,
         ctx: &mut FileCtx,
@@ -41,14 +41,14 @@ pub trait SocketOps: Send + Sync {
         count: usize,
         flags: RecvFlags,
         addr: Option<SockAddr>,
-    ) -> libkernel::error::Result<(usize, Option<SockAddr>)>;
+    ) -> elysia_lib::error::Result<(usize, Option<SockAddr>)>;
     async fn send(
         &mut self,
         ctx: &mut FileCtx,
         buf: UA,
         count: usize,
         flags: SendFlags,
-    ) -> libkernel::error::Result<usize>;
+    ) -> elysia_lib::error::Result<usize>;
     async fn sendto(
         &mut self,
         ctx: &mut FileCtx,
@@ -56,9 +56,9 @@ pub trait SocketOps: Send + Sync {
         count: usize,
         flags: SendFlags,
         addr: SockAddr,
-    ) -> libkernel::error::Result<usize>;
+    ) -> elysia_lib::error::Result<usize>;
 
-    async fn shutdown(&self, _how: ShutdownHow) -> libkernel::error::Result<()> {
+    async fn shutdown(&self, _how: ShutdownHow) -> elysia_lib::error::Result<()> {
         Err(KernelError::NotSupported)
     }
 
@@ -94,17 +94,17 @@ pub trait SocketOps: Send + Sync {
 
     fn poll_read_ready(
         &self,
-    ) -> Pin<Box<dyn Future<Output = libkernel::error::Result<()>> + 'static + Send>> {
+    ) -> Pin<Box<dyn Future<Output = elysia_lib::error::Result<()>> + 'static + Send>> {
         Box::pin(async { Err(KernelError::NotSupported) })
     }
 
     fn poll_write_ready(
         &self,
-    ) -> Pin<Box<dyn Future<Output = libkernel::error::Result<()>> + 'static + Send>> {
+    ) -> Pin<Box<dyn Future<Output = elysia_lib::error::Result<()>> + 'static + Send>> {
         Box::pin(async { Ok(()) })
     }
 
-    fn send_rights(&mut self, _rights: Vec<PassedFd>) -> libkernel::error::Result<()> {
+    fn send_rights(&mut self, _rights: Vec<PassedFd>) -> elysia_lib::error::Result<()> {
         Err(KernelError::NotSupported)
     }
 
@@ -122,13 +122,13 @@ where
 {
     fn poll_read_ready(
         &self,
-    ) -> Pin<Box<dyn Future<Output = libkernel::error::Result<()>> + 'static + Send>> {
+    ) -> Pin<Box<dyn Future<Output = elysia_lib::error::Result<()>> + 'static + Send>> {
         SocketOps::poll_read_ready(self)
     }
 
     fn poll_write_ready(
         &self,
-    ) -> Pin<Box<dyn Future<Output = libkernel::error::Result<()>> + 'static + Send>> {
+    ) -> Pin<Box<dyn Future<Output = elysia_lib::error::Result<()>> + 'static + Send>> {
         SocketOps::poll_write_ready(self)
     }
     async fn read(
@@ -136,7 +136,7 @@ where
         ctx: &mut FileCtx,
         buf: UA,
         count: usize,
-    ) -> libkernel::error::Result<usize> {
+    ) -> elysia_lib::error::Result<usize> {
         self.recv(ctx, buf, count, RecvFlags::empty())
             .await
             .map(|(len, _)| len)
@@ -147,7 +147,7 @@ where
         _buf: UA,
         _count: usize,
         _offset: u64,
-    ) -> libkernel::error::Result<usize> {
+    ) -> elysia_lib::error::Result<usize> {
         Err(KernelError::NotSupported)
     }
 
@@ -156,7 +156,7 @@ where
         ctx: &mut FileCtx,
         buf: UA,
         count: usize,
-    ) -> libkernel::error::Result<usize> {
+    ) -> elysia_lib::error::Result<usize> {
         self.send(ctx, buf, count, SendFlags::empty()).await
     }
 
@@ -165,7 +165,7 @@ where
         _buf: UA,
         _count: usize,
         _offset: u64,
-    ) -> libkernel::error::Result<usize> {
+    ) -> elysia_lib::error::Result<usize> {
         Err(KernelError::NotSupported)
     }
 

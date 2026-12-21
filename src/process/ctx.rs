@@ -1,7 +1,7 @@
 use crate::arch::{Arch, ArchImpl};
 use alloc::boxed::Box;
 use core::{pin::Pin, ptr};
-use libkernel::error::Result;
+use elysia_lib::error::Result;
 
 pub type SignalWork = Pin<Box<dyn Future<Output = Result<UserCtx>>>>;
 pub type KernelWork = Pin<Box<dyn Future<Output = ()>>>;

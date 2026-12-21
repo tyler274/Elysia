@@ -8,7 +8,7 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::OpenFlags,
 };

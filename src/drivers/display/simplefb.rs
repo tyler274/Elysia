@@ -4,14 +4,14 @@
 //! splash and interactive TTY0 rendering (`DAB-238`, `DAB-637`).
 //!
 //! Built entirely without `unsafe`. When a UEFI GOP framebuffer descriptor is
-//! supplied, it is validated via [`libkernel::pci::amd::validate_gop_framebuffer`]
+//! supplied, it is validated via [`elysia_lib::pci::amd::validate_gop_framebuffer`]
 //! before configuring the console geometry; otherwise a compact `640x400`
 //! software shadow framebuffer keeps early splash and TTY0 text state active
 //! cleanly in headless/QEMU environments.
 
 use alloc::{sync::Arc, sync::Weak, vec, vec::Vec};
 use core::fmt::{self, Write};
-use libkernel::pci::amd::{GopFramebuffer, GopPixelFormat, validate_gop_framebuffer};
+use elysia_lib::pci::amd::{GopFramebuffer, GopPixelFormat, validate_gop_framebuffer};
 use log::{info, warn};
 
 use crate::{

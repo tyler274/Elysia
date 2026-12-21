@@ -1,4 +1,4 @@
-//! Parser fuzz harnesses for libkernel (`M7.5a`).
+//! Parser fuzz harnesses for elysia_lib (`M7.5a`).
 //!
 //! Each public function takes raw fuzzer bytes and must return normally for
 //! every input: malformed images are expected to be rejected with an error,
@@ -12,7 +12,7 @@
 //! target here.
 
 use async_trait::async_trait;
-use libkernel_core::error::Result;
+use elysia_core::error::Result;
 use vfs::{BlockDevice, FileType, Inode, blk::buffer::BlockBuffer};
 use std::{cell::RefCell, future::Future, sync::Arc};
 
@@ -57,7 +57,7 @@ impl BlockDevice for MemDev {
     }
 
     async fn write(&self, _block_id: u64, _buf: &[u8]) -> Result<()> {
-        Err(libkernel_core::error::KernelError::NotSupported)
+        Err(elysia_core::error::KernelError::NotSupported)
     }
 
     fn block_size(&self) -> usize {
@@ -153,7 +153,7 @@ pub fn fat32_mount(data: &[u8]) {
 
 /// Mounts `data` as ext4 (read-only use) and walks the tree.
 pub fn ext4_mount(data: &[u8]) {
-    use libkernel_core::test::MockCpuOps;
+    use elysia_core::test::MockCpuOps;
     use fs_ext4::Ext4Filesystem;
     use vfs::Filesystem;
     block_on(async {
@@ -186,7 +186,7 @@ impl Bytes<'_> {
 /// Drives the PCI ECAM / BAR / MSI / NVMe-ring / DMA helpers with raw fields
 /// and checks their documented invariants.
 pub fn pci_ecam(data: &[u8]) {
-    use libkernel_pci::*;
+    use pci::*;
     let mut r = Bytes(data);
 
     let seg = EcamSegment {

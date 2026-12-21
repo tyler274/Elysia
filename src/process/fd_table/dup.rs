@@ -1,5 +1,5 @@
 use crate::{process::thread_group::rsrc_lim::RlimitId, sched::syscall_ctx::ProcessCtx};
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::OpenFlags,
 };

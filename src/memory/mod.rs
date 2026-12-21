@@ -3,7 +3,7 @@ use crate::{
     sync::{OnceLock, SpinLock},
 };
 use core::cell::SyncUnsafeCell;
-use libkernel::memory::{
+use elysia_lib::memory::{
     allocators::{
         phys::FrameAllocator,
         smalloc::{RegionList, Smalloc},
@@ -26,7 +26,7 @@ pub mod uaccess;
 pub mod userfaultfd;
 
 pub type PageOffsetTranslator =
-    libkernel::memory::address::PageOffsetTranslator<{ ArchImpl::PAGE_OFFSET }>;
+    elysia_lib::memory::address::PageOffsetTranslator<{ ArchImpl::PAGE_OFFSET }>;
 
 // Initial memory allocator. Used for initial memory setup.
 const STATIC_REGION_COUNT: usize = 128;

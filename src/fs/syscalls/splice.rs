@@ -1,6 +1,6 @@
 use crate::{kernel::kpipe::KPipe, process::fd_table::Fd, sched::syscall_ctx::ProcessCtx};
 use alloc::sync::Arc;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::TUA,
 };

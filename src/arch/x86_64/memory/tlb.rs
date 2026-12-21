@@ -1,12 +1,12 @@
 //! x86_64 TLB invalidation (`invlpg`, `CR3` reload) and lock-free SMP TLB
-//! shootdown IPIs implementing `libkernel::memory::paging::TLBInvalidator`.
+//! shootdown IPIs implementing `elysia_lib::memory::paging::TLBInvalidator`.
 
 use core::{
     arch::asm,
     sync::atomic::{Ordering, fence},
 };
 
-use libkernel::memory::paging::{TLBInvalidator, TranslationChange};
+use elysia_lib::memory::paging::{TLBInvalidator, TranslationChange};
 
 use crate::arch::x86_64::{acpi, apic, cpu_ops, percpu};
 

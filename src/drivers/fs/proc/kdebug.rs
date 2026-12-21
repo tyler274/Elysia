@@ -1,7 +1,7 @@
 use alloc::{boxed::Box, string::String, vec::Vec};
 use async_trait::async_trait;
 use core::fmt::Write;
-use libkernel::fs::{
+use elysia_lib::fs::{
     FileType, InodeId, SimpleFile,
     attr::{FileAttr, FilePermissions},
 };
@@ -32,11 +32,11 @@ impl SimpleFile for ProcKdebugInode {
         self.id
     }
 
-    async fn getattr(&self) -> libkernel::error::Result<FileAttr> {
+    async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
         Ok(self.attr.clone())
     }
 
-    async fn read(&self) -> libkernel::error::Result<Vec<u8>> {
+    async fn read(&self) -> elysia_lib::error::Result<Vec<u8>> {
         let mut out = String::new();
         let _ = heap::format_health_report(&mut out);
 

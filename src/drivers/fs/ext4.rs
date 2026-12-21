@@ -2,7 +2,7 @@ use crate::arch::ArchImpl;
 use crate::{drivers::Driver, fs::FilesystemDriver};
 use alloc::{boxed::Box, sync::Arc};
 use async_trait::async_trait;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::{BlockDevice, Filesystem, blk::buffer::BlockBuffer, filesystems::ext4::Ext4Filesystem},
 };

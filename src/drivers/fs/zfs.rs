@@ -1,7 +1,7 @@
 //! OpenZFS (`Moss-ZFS`) VFS filesystem driver (`ZFS-M3b` / `ZFS-M3c`).
 //!
 //! Bridges `moss-zfs`'s `#![no_std]` + `#![forbid(unsafe_code)]` pool/DMU/ZPL
-//! stack to Moss's `libkernel::fs::{Filesystem, Inode, BlockDevice}` VFS
+//! stack to Moss's `elysia_lib::fs::{Filesystem, Inode, BlockDevice}` VFS
 //! traits, enabling live read-write kernel mounting of OpenZFS pools
 //! (`--rootfs=zfs`, `mount -t zfs`, `--automount=/zfs,zfs`, and secondary ZFS
 //! disk auto-mount) with Copy-on-Write TXG commits.
@@ -24,7 +24,7 @@ use core::{
     task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
     time::Duration,
 };
-use libkernel::{
+use elysia_lib::{
     driver::CharDevDescriptor,
     error::{FsError, KernelError, Result},
     fs::{
@@ -2412,14 +2412,14 @@ impl ZfsDriver {
 #[cfg(test)]
 mod tests {
     use super::{ZfsMountOptions, parse_zfs_mount_options, zfs_err_to_kernel};
-    use libkernel::error::{
+    use elysia_lib::error::{
         FsError, KernelError,
         syscall_error::{
             EACCES, EEXIST, EINVAL, EIO, EISDIR, ELOOP, ENOENT, ENOMEM, ENOTDIR, ENOTEMPTY, EROFS,
             kern_err_to_syscall,
         },
     };
-    use moss_macros::ktest;
+    use elysia_macros::ktest;
     use moss_zfs::ZfsError;
 
     #[ktest]

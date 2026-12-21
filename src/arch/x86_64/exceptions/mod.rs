@@ -8,7 +8,7 @@ use core::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use libkernel::memory::address::VA;
+use elysia_lib::memory::address::VA;
 
 use crate::{
     arch::Arch,
@@ -43,12 +43,12 @@ unsafe extern "C" {
 #[repr(C, align(64))]
 #[derive(Clone, Copy)]
 pub struct XSaveArea {
-    pub bytes: [u8; libkernel::cpu_features::MAX_XSAVE_SIZE],
+    pub bytes: [u8; elysia_lib::cpu_features::MAX_XSAVE_SIZE],
 }
 
 impl Default for XSaveArea {
     fn default() -> Self {
-        let mut bytes = [0u8; libkernel::cpu_features::MAX_XSAVE_SIZE];
+        let mut bytes = [0u8; elysia_lib::cpu_features::MAX_XSAVE_SIZE];
         cpu_ops::init_fpu_area(&mut bytes);
         Self { bytes }
     }
@@ -89,9 +89,9 @@ pub struct X86_64ExceptionState {
 }
 
 const _: () = {
-    assert!(size_of::<XSaveArea>() == libkernel::cpu_features::MAX_XSAVE_SIZE);
+    assert!(size_of::<XSaveArea>() == elysia_lib::cpu_features::MAX_XSAVE_SIZE);
     assert!(core::mem::align_of::<XSaveArea>() == 64);
-    assert!(size_of::<X86_64ExceptionState>() == 24 * 8 + libkernel::cpu_features::MAX_XSAVE_SIZE);
+    assert!(size_of::<X86_64ExceptionState>() == 24 * 8 + elysia_lib::cpu_features::MAX_XSAVE_SIZE);
     assert!(offset_of!(X86_64ExceptionState, r15) == 0);
     assert!(offset_of!(X86_64ExceptionState, orig_rax) == 15 * 8);
     assert!(offset_of!(X86_64ExceptionState, rip) == 16 * 8);
@@ -230,7 +230,7 @@ impl X86_64ExceptionFrame {
             fs_base,
             _fpu_pad: [0; 2],
             fpu: XSaveArea {
-                bytes: [0u8; libkernel::cpu_features::MAX_XSAVE_SIZE],
+                bytes: [0u8; elysia_lib::cpu_features::MAX_XSAVE_SIZE],
             },
         };
         save_fpu_state(&mut state.fpu);
@@ -437,7 +437,7 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
     }
 
     // Ring-0 #GP (vector 13) fixup via `.__moss_ex_table` (e.g. non-canonical
-    // address probed by `moss_ostd::extable::peek_u64`).
+    // address probed by `elysia_ostd::extable::peek_u64`).
     if frame.vector == 13 && !from_user && ex_table::fixup_exception(frame) {
         return;
     }
@@ -547,7 +547,7 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
     const DUMP_WORDS: usize = 8;
     if frame.rsp != 0
         && (frame.rsp & 0x7) == 0
-        && libkernel::arch::x86_64::memory::is_canonical_va_range(
+        && elysia_lib::arch::x86_64::memory::is_canonical_va_range(
             frame.rsp as usize,
             DUMP_WORDS * size_of::<u64>(),
         )

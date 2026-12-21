@@ -18,11 +18,11 @@ use alloc::string::ToString;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use async_trait::async_trait;
-use libkernel::error;
-use libkernel::error::FsError;
-use libkernel::fs::attr::{FileAttr, FilePermissions};
-use libkernel::fs::{DirStream, Dirent, FileType, Inode, InodeId, PROCFS_ID, SimpleDirStream};
-use libkernel_proc_dir::{PROC_ROOT_MODE, ProcRootEntry, parse_proc_root_entry};
+use elysia_lib::error;
+use elysia_lib::error::FsError;
+use elysia_lib::fs::attr::{FileAttr, FilePermissions};
+use elysia_lib::fs::{DirStream, Dirent, FileType, Inode, InodeId, PROCFS_ID, SimpleDirStream};
+use proc_dir::{PROC_ROOT_MODE, ProcRootEntry, parse_proc_root_entry};
 
 pub struct ProcRootInode {
     id: InodeId,

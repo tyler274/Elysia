@@ -5,8 +5,7 @@ use aarch64_cpu::{
 use alloc::string::String;
 use alloc::sync::Arc;
 use cpu_ops::{local_irq_restore, local_irq_save};
-use exceptions::ExceptionState;
-use libkernel::{
+use elysia_lib::{
     CpuOps,
     arch::arm64::memory::pg_tables::L0Table,
     error::Result,
@@ -16,6 +15,7 @@ use libkernel::{
         paging::PgTableArray,
     },
 };
+use exceptions::ExceptionState;
 use memory::{
     PAGE_OFFSET,
     address_space::Arm64ProcessAddressSpace,
@@ -78,7 +78,7 @@ impl VirtualMemory for Aarch64 {
     type ProcessAddressSpace = Arm64ProcessAddressSpace;
     type KernelAddressSpace = Arm64KernelAddressSpace;
     type KernelAddressSpaceGuard<'a>
-        = libkernel::sync::spinlock::SpinLockIrqGuard<'a, Self::KernelAddressSpace, Self>
+        = elysia_lib::sync::spinlock::SpinLockIrqGuard<'a, Self::KernelAddressSpace, Self>
     where
         Self: 'a;
 

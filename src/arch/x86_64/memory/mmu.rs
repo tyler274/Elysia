@@ -1,4 +1,4 @@
-//! x86_64 kernel address-space management backed by `libkernel::arch::x86_64::memory`.
+//! x86_64 kernel address-space management backed by `elysia_lib::arch::x86_64::memory`.
 
 use core::marker::PhantomData;
 
@@ -6,7 +6,7 @@ use crate::{
     memory::{PageOffsetTranslator, page::ClaimedPage},
     sync::{OnceLock, SpinLock},
 };
-use libkernel::{
+use elysia_lib::{
     arch::x86_64::memory::{
         pg_descriptors::{MemoryType, PML4E},
         pg_tables::{MapAttributes, PDPTable, PML4Table, map_range},
@@ -192,5 +192,5 @@ pub fn setup_kern_addr_space(pa: TPA<PgTableArray<PML4Table>>) -> Result<()> {
 
     KERN_ADDR_SPC
         .set(addr_space)
-        .map_err(|_| libkernel::error::KernelError::InUse)
+        .map_err(|_| elysia_lib::error::KernelError::InUse)
 }

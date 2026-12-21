@@ -8,7 +8,7 @@
 
 use core::mem::{offset_of, size_of};
 
-use libkernel::{
+use elysia_lib::{
     arch::x86_64::memory::is_canonical_va,
     error::{KernelError, Result},
     memory::address::TUA,

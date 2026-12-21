@@ -19,12 +19,12 @@ use alloc::{
 use async_trait::async_trait;
 use core::any::Any;
 use core::sync::atomic::{AtomicU64, Ordering};
-use libkernel_core::{
+use elysia_core::{
     CpuOps,
     driver::CharDevDescriptor,
     error::{FsError, KernelError, Result},
 };
-use libkernel_sync::spinlock::SpinLockIrq as SpinLock;
+use sync::spinlock::SpinLockIrq as SpinLock;
 use vfs::{
     DEVFS_ID, DirStream, Dirent, FileType, Filesystem, Inode, InodeId,
     attr::{FileAttr, FilePermissions},
@@ -282,7 +282,7 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for DevFsINode<C> {
 
 #[cfg(test)]
 mod tests {
-    use libkernel_core::test::MockCpuOps;
+    use elysia_core::test::MockCpuOps;
 
     use super::*;
 

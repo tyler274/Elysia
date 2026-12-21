@@ -4,7 +4,7 @@ use super::super::memory::{
     fixmap::{FIXMAPS, Fixmap},
     mmu::smalloc_page_allocator::SmallocPageAlloc,
 };
-use libkernel::{
+use elysia_lib::{
     arch::arm64::memory::{
         pg_descriptors::MemoryType,
         pg_tables::{L0Table, MapAttributes, map_range},

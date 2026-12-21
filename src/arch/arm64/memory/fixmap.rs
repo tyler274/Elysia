@@ -1,7 +1,7 @@
 use super::{FIXMAP_BASE, tlb::AllEl1TlbInvalidator};
 use crate::{arch::arm64::fdt::MAX_FDT_SZ, ksym_pa, sync::SpinLock};
 use core::ops::{Deref, DerefMut};
-use libkernel::{
+use elysia_lib::{
     arch::arm64::memory::{
         pg_descriptors::{L0Descriptor, L1Descriptor, L2Descriptor, L3Descriptor, MemoryType},
         pg_tables::{L0Table, L1Table, L2Table, L3Table},

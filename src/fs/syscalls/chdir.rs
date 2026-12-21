@@ -6,7 +6,7 @@ use crate::{
 };
 use alloc::{borrow::ToOwned, ffi::CString, string::ToString};
 use core::{ffi::c_char, str::FromStr};
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::path::Path,
     memory::address::{TUA, UA},

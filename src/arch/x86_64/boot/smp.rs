@@ -11,7 +11,7 @@ use core::{
     time::Duration,
 };
 
-use libkernel::{CpuOps, memory::PAGE_SIZE};
+use elysia_lib::{CpuOps, memory::PAGE_SIZE};
 use log::{info, warn};
 
 use crate::{

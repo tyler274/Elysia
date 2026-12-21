@@ -5,7 +5,7 @@ use crate::{
 use core::future::poll_fn;
 use core::task::Poll;
 use core::time::Duration;
-use libkernel::sync::waker_set::WakerSet;
+use elysia_lib::sync::waker_set::WakerSet;
 
 // Return a duration from the epoch.
 pub fn date() -> Duration {
@@ -102,7 +102,7 @@ pub async fn clock_was_set_since(generation: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moss_macros::ktest;
+    use elysia_macros::ktest;
 
     #[ktest]
     fn test_date_and_set_date() {

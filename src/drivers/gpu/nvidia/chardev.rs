@@ -9,17 +9,17 @@ use core::mem::{align_of, size_of};
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use libkernel::driver::CharDevDescriptor;
-use libkernel::error::{FsError, KernelError, Result};
-use libkernel::fs::OpenFlags;
-use libkernel::fs::attr::FilePermissions;
-use libkernel::memory::address::{TUA, UA};
+use elysia_lib::driver::CharDevDescriptor;
+use elysia_lib::error::{FsError, KernelError, Result};
+use elysia_lib::fs::OpenFlags;
+use elysia_lib::fs::attr::FilePermissions;
+use elysia_lib::memory::address::{TUA, UA};
 use security::{
     SecurityError,
     toctou::{CopyOnceSlice, SingleFetchGuard},
 };
 
-use moss_nv_shim::uvm::{
+use elysia_nv_shim::uvm::{
     UVM_DEINITIALIZE, UVM_DEV_MINOR_DEFAULT, UVM_INITIALIZE, UvmInitializeParams, UvmSession,
 };
 
@@ -295,7 +295,7 @@ impl FileOps for NvidiaFileOps {
                         copy_from_user(TUA::<NvUvmInitIoctl>::from_value(argp)).await?,
                     )
                     .validate(|p| {
-                        if (p.flags & !moss_nv_shim::uvm::UVM_INIT_FLAGS_VALID_MASK) != 0 {
+                        if (p.flags & !elysia_nv_shim::uvm::UVM_INIT_FLAGS_VALID_MASK) != 0 {
                             Err(SecurityError::Einval)
                         } else {
                             Ok(())

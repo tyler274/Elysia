@@ -9,7 +9,7 @@ use crate::{
     sched::current_work,
 };
 use alloc::{string::ToString, sync::Arc};
-use libkernel::{
+use elysia_lib::{
     driver::CharDevDescriptor,
     error::{FsError, Result},
     fs::{OpenFlags, attr::FilePermissions},

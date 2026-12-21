@@ -2,7 +2,7 @@
 // Netlink socket and smoltcp hook call sites wire in as AF_NETLINK lands.
 #![allow(dead_code)]
 
-//! Live stateful firewall adapter wiring [`libkernel_net_fw`] into Moss.
+//! Live stateful firewall adapter wiring [`net_fw`] into Moss.
 //!
 //! Exposes `NETLINK_NETFILTER` (`NFNL_SUBSYS_NFTABLES`) atomic batch control
 //! (`NFNL_MSG_BATCH_BEGIN` / `NFNL_MSG_BATCH_END`, `table`/`chain`/`rule`/`set`
@@ -10,7 +10,7 @@
 //! packet-filtering hooks (`tailscale0` TCP `6768`, sandbox `veth*` isolation,
 //! egress masquerade excluding `tailscale0`).
 
-pub use libkernel_net_fw::*;
+pub use net_fw::*;
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -18,9 +18,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 use async_trait::async_trait;
 use core::pin::Pin;
-use libkernel::error::{FsError, KernelError, Result};
-use libkernel::fs::OpenFlags;
-use libkernel::memory::address::UA;
+use elysia_lib::error::{FsError, KernelError, Result};
+use elysia_lib::fs::OpenFlags;
+use elysia_lib::memory::address::UA;
 use log::info;
 
 use crate::fs::fops::FileOps;
@@ -98,7 +98,7 @@ impl LiveFirewall {
 static FIREWALL: SpinLock<LiveFirewall> = SpinLock::new(LiveFirewall::new_const());
 
 fn lock_firewall()
--> libkernel::sync::spinlock::SpinLockIrqGuard<'static, LiveFirewall, crate::arch::ArchImpl> {
+-> elysia_lib::sync::spinlock::SpinLockIrqGuard<'static, LiveFirewall, crate::arch::ArchImpl> {
     let mut guard = FIREWALL.lock_save_irq();
     guard.ensure_init();
     guard

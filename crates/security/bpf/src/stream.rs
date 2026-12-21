@@ -18,7 +18,7 @@ use crate::uapi::BpfError;
 pub const BPF_STREAM_DEFAULT_CAP: usize = 65_536;
 /// Hard maximum ring capacity for a single `bpf_stream` channel (4 MiB).
 pub const BPF_STREAM_MAX_CAP: usize = 4 * 1024 * 1024;
-/// Fixed serialized byte length matching `.mosstrace` `TraceRecord` (`libkernel-ttd`).
+/// Fixed serialized byte length matching `.mosstrace` `TraceRecord` (`ttd`).
 pub const MOSSTRACE_RECORD_LEN: usize = 40;
 /// `.mosstrace` event discriminant reserved for BPF stream events.
 pub const MOSSTRACE_KIND_BPF_STREAM: u8 = 8;

@@ -9,10 +9,8 @@ use crate::memory::uaccess::copy_to_user;
 use crate::sched::syscall_ctx::ProcessCtx;
 use crate::sched::{self};
 use alloc::vec::Vec;
-use libkernel::error::Result;
-use libkernel_exit_state::{
-    GroupExitDecision, ThreadExitDecision, decide_group_exit, decide_thread_exit,
-};
+use elysia_lib::error::Result;
+use exit_state::{GroupExitDecision, ThreadExitDecision, decide_group_exit, decide_thread_exit};
 use log::warn;
 use ringbuf::Arc;
 
@@ -108,7 +106,7 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
 
     process.exited.update(|exited| {
         *exited = true;
-        libkernel::sync::condvar::WakeupType::All
+        elysia_lib::sync::condvar::WakeupType::All
     });
 
     parent.queue_signal(SigId::SIGCHLD);

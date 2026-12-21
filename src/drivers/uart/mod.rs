@@ -44,7 +44,7 @@ use alloc::{
     format,
     sync::{Arc, Weak},
 };
-use libkernel::{
+use elysia_lib::{
     driver::CharDevDescriptor,
     error::{KernelError, Result},
     fs::{OpenFlags, attr::FilePermissions},

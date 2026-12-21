@@ -1,5 +1,5 @@
 //! User-mode page fault handling (`userfaultfd(2)`) kernel facade backed by
-//! the pure-safe `#![forbid(unsafe_code)]` crate [`libkernel_userfaultfd`].
+//! the pure-safe `#![forbid(unsafe_code)]` crate [`userfaultfd`].
 
 use alloc::{boxed::Box, sync::Arc, sync::Weak, vec::Vec};
 use async_trait::async_trait;
@@ -8,7 +8,7 @@ use core::{
     pin::Pin,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
-use libkernel::{
+use elysia_lib::{
     error::{FsError, KernelError, MapError, Result},
     fs::OpenFlags,
     memory::{
@@ -24,7 +24,7 @@ use libkernel::{
         once_lock::OnceLock,
     },
 };
-use libkernel_userfaultfd::{
+use userfaultfd::{
     O_CLOEXEC_RAW, O_NONBLOCK_RAW, PagefaultEvent, RegisteredRangeSet, UFFD_API_IOCTLS,
     UFFD_API_RANGE_IOCTLS, UFFD_EVENT_PAGEFAULT, UFFDIO_API, UFFDIO_COPY,
     UFFDIO_COPY_MODE_DONTWAKE, UFFDIO_REGISTER, UFFDIO_REGISTER_MODE_MISSING, UFFDIO_UNREGISTER,
@@ -49,8 +49,8 @@ use crate::{
 };
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, Default, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 struct UffdioApi {
     api: u64,
     features: u64,
@@ -58,16 +58,16 @@ struct UffdioApi {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, Default, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 struct UffdioRange {
     start: u64,
     len: u64,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, Default, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 struct UffdioRegister {
     range: UffdioRange,
     mode: u64,
@@ -75,8 +75,8 @@ struct UffdioRegister {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, Default, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 struct UffdioCopy {
     dst: u64,
     src: u64,
@@ -86,8 +86,8 @@ struct UffdioCopy {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, Default, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 struct UffdioZeroPage {
     range: UffdioRange,
     mode: u64,
@@ -95,8 +95,8 @@ struct UffdioZeroPage {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, Default, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 struct UffdMsg {
     event: u8,
     reserved1: u8,

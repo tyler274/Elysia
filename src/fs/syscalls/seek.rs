@@ -1,5 +1,5 @@
 use crate::{process::fd_table::Fd, sched::syscall_ctx::ProcessCtx};
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::SeekFrom,
 };

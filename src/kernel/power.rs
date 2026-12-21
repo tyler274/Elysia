@@ -1,6 +1,6 @@
 use crate::{ArchImpl, arch::Arch, sched::syscall_ctx::ProcessCtx};
 use core::sync::atomic::AtomicBool;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     proc::caps::CapabilitiesFlags,
 };

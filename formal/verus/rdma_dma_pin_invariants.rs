@@ -3,7 +3,7 @@ use verus_state_machines_macros::tokenized_state_machine;
 
 verus! {
 
-// Phases of `libkernel_rdma::pin::DmaGate`, in transition order.
+// Phases of `rdma::pin::DmaGate`, in transition order.
 pub spec const PINNED: nat = 0;
 pub spec const MAPPED: nat = 1;
 pub spec const REVOKING: nat = 2;

@@ -14,10 +14,10 @@ use crate::sync::SpinLock;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::net::Ipv4Addr;
-use libkernel::error::KernelError;
-use libkernel::memory::address::UA;
-use libkernel::pod::{Pod, as_bytes};
-use libkernel::sync::waker_set::WakerSet;
+use elysia_lib::error::KernelError;
+use elysia_lib::memory::address::UA;
+use elysia_lib::pod::{Pod, as_bytes};
+use elysia_lib::sync::waker_set::WakerSet;
 use smoltcp::iface::SocketSet;
 use smoltcp::wire::{IpAddress, IpEndpoint};
 pub use sops::SocketOps;
@@ -96,7 +96,7 @@ impl SockAddr {
 }
 
 #[derive(Copy, Clone, Debug, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 #[repr(C)]
 pub struct SockAddrNl {
     pub family: u16,
@@ -106,7 +106,7 @@ pub struct SockAddrNl {
 }
 
 #[derive(Copy, Clone, Debug, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 #[repr(C, packed)]
 pub struct SockAddrIn {
     family: u16,
@@ -116,7 +116,7 @@ pub struct SockAddrIn {
 }
 
 #[derive(Copy, Clone, Debug, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 #[repr(C, packed)]
 pub struct SockAddrUn {
     family: u16,
@@ -176,7 +176,7 @@ pub fn filter_tx_packet<'a>(out_if: &str, pkt: &'a [u8]) -> Option<&'a [u8]> {
 
 pub async fn parse_sockaddr(uaddr: UA, len: SocketLen) -> Result<SockAddr, KernelError> {
     use crate::memory::uaccess::try_copy_from_user;
-    use libkernel::memory::address::TUA;
+    use elysia_lib::memory::address::TUA;
 
     // Need at least a family field
     if len < size_of::<u16>() {

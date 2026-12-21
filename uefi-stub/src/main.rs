@@ -27,7 +27,7 @@ mod efi_entry {
     use core::panic::PanicInfo;
     use core::ptr;
 
-    use moss_uefi::{
+    use elysia_uefi::{
         BOOT_KEY_FLAG_ERROR, BOOT_KEY_FLAG_SEALED_TPM, BOOT_KEY_MAGIC, BOOT_KEY_RAW_LEN,
         BOOT_KEY_VERSION, BootTpmConfig, HvmMemmapEntry, HvmModlistEntry, HvmStartInfo,
         MAX_CMDLINE_LEN, MAX_MEMMAP_ENTRIES, MOSS_BOOT_FLAG_BOOT_KEY,
@@ -327,7 +327,7 @@ mod efi_entry {
         if status != EFI_SUCCESS || tcg2_ptr.is_null() {
             out.flags = BOOT_KEY_FLAG_ERROR;
             out.tpm_rc = 0xFFFF_2001;
-            com1_write_str("[moss-uefi] TPM2 unseal failed: EFI_TCG2_PROTOCOL unavailable\n");
+            com1_write_str("[elysia-uefi] TPM2 unseal failed: EFI_TCG2_PROTOCOL unavailable\n");
             return;
         }
         let tcg2 = tcg2_ptr as *mut Tcg2Protocol;
@@ -380,7 +380,7 @@ mod efi_entry {
                 out.flags = BOOT_KEY_FLAG_SEALED_TPM;
                 out.key_len = BOOT_KEY_RAW_LEN as u32;
                 out.tpm_rc = 0;
-                com1_write_str("[moss-uefi] TPM2 unseal OK (handle=");
+                com1_write_str("[elysia-uefi] TPM2 unseal OK (handle=");
                 com1_write_hex(cfg.handle as u64);
                 com1_write_str(")\n");
             }
@@ -388,7 +388,7 @@ mod efi_entry {
                 out.zeroize_key();
                 out.flags = BOOT_KEY_FLAG_ERROR;
                 out.tpm_rc = rc;
-                com1_write_str("[moss-uefi] TPM2 unseal FAILED (handle=");
+                com1_write_str("[elysia-uefi] TPM2 unseal FAILED (handle=");
                 com1_write_hex(cfg.handle as u64);
                 com1_write_str(", rc=");
                 com1_write_hex(rc as u64);
@@ -414,7 +414,7 @@ mod efi_entry {
             return;
         }
         let info = unsafe { &*mode.info };
-        com1_write_str("[moss-uefi] GOP framebuffer=");
+        com1_write_str("[elysia-uefi] GOP framebuffer=");
         com1_write_hex(mode.frame_buffer_base);
         com1_write_str(" ");
         com1_write_dec(info.horizontal_resolution as u64);
@@ -631,13 +631,13 @@ mod efi_entry {
             let _ = (bs.set_watchdog_timer)(0, 0, 0, ptr::null());
         }
 
-        log_line(con_out, "[moss-uefi] Moss x86_64 UEFI EFI-stub starting");
-        log_line(con_out, "[moss-uefi] Elysia stack · Miss Pink Elf");
+        log_line(con_out, "[elysia-uefi] Moss x86_64 UEFI EFI-stub starting");
+        log_line(con_out, "[elysia-uefi] Elysia stack · Miss Pink Elf");
 
         if EMBEDDED_KERNEL_ELF.is_empty() {
             log_line(
                 con_out,
-                "[moss-uefi] ERROR: no embedded Moss kernel ELF (set MOSS_KERNEL_ELF at build time)",
+                "[elysia-uefi] ERROR: no embedded Moss kernel ELF (set MOSS_KERNEL_ELF at build time)",
             );
             return EFI_LOAD_ERROR;
         }
@@ -647,13 +647,13 @@ mod efi_entry {
             Err(_) => {
                 log_line(
                     con_out,
-                    "[moss-uefi] ERROR: invalid embedded Moss ELF64 image",
+                    "[elysia-uefi] ERROR: invalid embedded Moss ELF64 image",
                 );
                 return EFI_LOAD_ERROR;
             }
         };
 
-        com1_write_str("[moss-uefi] ELF64 parsed: _start64=");
+        com1_write_str("[elysia-uefi] ELF64 parsed: _start64=");
         com1_write_hex(parsed.entry64_vma);
         com1_write_str(" phys=");
         com1_write_hex(parsed.min_paddr);
@@ -664,7 +664,7 @@ mod efi_entry {
         com1_write_str("\n");
 
         let rsdp_paddr = find_acpi_rsdp(st);
-        com1_write_str("[moss-uefi] ACPI RSDP=");
+        com1_write_str("[elysia-uefi] ACPI RSDP=");
         com1_write_hex(rsdp_paddr);
         com1_write_str("\n");
 
@@ -675,7 +675,7 @@ mod efi_entry {
             Err(status) => {
                 log_line(
                     con_out,
-                    "[moss-uefi] ERROR: failed to allocate handoff block",
+                    "[elysia-uefi] ERROR: failed to allocate handoff block",
                 );
                 return status;
             }
@@ -713,13 +713,13 @@ mod efi_entry {
             Err(()) => {
                 log_line(
                     con_out,
-                    "[moss-uefi] ERROR: refused invalid or secret-bearing cmdline",
+                    "[elysia-uefi] ERROR: refused invalid or secret-bearing cmdline",
                 );
                 return EFI_INVALID_PARAMETER;
             }
         };
 
-        com1_write_str("[moss-uefi] cmdline=\"");
+        com1_write_str("[elysia-uefi] cmdline=\"");
         if let Ok(s) = core::str::from_utf8(&handoff.cmdline[..cmdline_len]) {
             com1_write_str(s);
         }
@@ -741,7 +741,7 @@ mod efi_entry {
         ) {
             Ok(v) => v,
             Err(status) => {
-                log_line(con_out, "[moss-uefi] ERROR: failed to stage Moss ELF");
+                log_line(con_out, "[elysia-uefi] ERROR: failed to stage Moss ELF");
                 return status;
             }
         };
@@ -761,7 +761,7 @@ mod efi_entry {
             )
         };
         if probe_status != EFI_BUFFER_TOO_SMALL && probe_status != EFI_SUCCESS {
-            log_line(con_out, "[moss-uefi] ERROR: GetMemoryMap probe failed");
+            log_line(con_out, "[elysia-uefi] ERROR: GetMemoryMap probe failed");
             return probe_status;
         }
         let map_buf_bytes = probe_size.saturating_add(8192);
@@ -778,7 +778,7 @@ mod efi_entry {
         if alloc_status != EFI_SUCCESS {
             log_line(
                 con_out,
-                "[moss-uefi] ERROR: failed to allocate memmap buffer",
+                "[elysia-uefi] ERROR: failed to allocate memmap buffer",
             );
             return alloc_status;
         }
@@ -786,7 +786,7 @@ mod efi_entry {
 
         log_line(
             con_out,
-            "[moss-uefi] Calling ExitBootServices and handing off to Moss _start64",
+            "[elysia-uefi] Calling ExitBootServices and handing off to Moss _start64",
         );
 
         // Standard UEFI GetMemoryMap + ExitBootServices retry loop (zero allocations inside).
@@ -902,7 +902,7 @@ mod efi_entry {
             reserved: 0,
         };
 
-        com1_write_str("[moss-uefi] ExitBootServices OK (");
+        com1_write_str("[elysia-uefi] ExitBootServices OK (");
         com1_write_dec(memmap_entries as u64);
         com1_write_str(" E820 regions); jumping to _start64 @ ");
         com1_write_hex(parsed.entry64_vma);
@@ -913,7 +913,7 @@ mod efi_entry {
 
     #[panic_handler]
     fn panic(_info: &PanicInfo) -> ! {
-        com1_write_str("[moss-uefi] PANIC in UEFI EFI-stub!\n");
+        com1_write_str("[elysia-uefi] PANIC in UEFI EFI-stub!\n");
         loop {
             unsafe {
                 asm!("cli", "hlt", options(nomem, nostack, preserves_flags));

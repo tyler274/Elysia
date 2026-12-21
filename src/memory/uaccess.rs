@@ -3,9 +3,9 @@ use core::mem::MaybeUninit;
 use crate::arch::{Arch, ArchImpl};
 use crate::fs::syscalls::iov::IoVec;
 use alloc::vec::Vec;
-use libkernel::error::{KernelError, Result};
-use libkernel::memory::address::{TUA, UA};
-use moss_ostd::uaccess::{USER_MAX_X86_64, UserRange};
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::memory::address::{TUA, UA};
+use elysia_ostd::uaccess::{USER_MAX_X86_64, UserRange};
 use security::{
     SecurityError,
     uaccess::{USER_VA_MAX, UserIovec, validate_user_iovecs},
@@ -24,7 +24,7 @@ pub(crate) fn map_sec_err(err: SecurityError) -> KernelError {
 }
 
 /// Validates a userspace buffer range `[addr, addr + len)` via
-/// [`moss_ostd::uaccess::UserRange::new`] before reading or writing.
+/// [`elysia_ostd::uaccess::UserRange::new`] before reading or writing.
 #[inline]
 pub fn validate_user_buf(addr: UA, len: usize) -> Result<()> {
     if addr.is_null() && len == 0 {
@@ -220,7 +220,7 @@ macro_rules! impl_user_copyable_pod {
     ($($ty:ty),+ $(,)?) => {
         $(
             const _: () = {
-                const fn __assert_pod_copy<T: ::libkernel::pod::Pod + ::core::marker::Copy>() {}
+                const fn __assert_pod_copy<T: ::elysia_lib::pod::Pod + ::core::marker::Copy>() {}
                 __assert_pod_copy::<$ty>();
             };
             // SAFETY: The const assertion above enforces `T: Pod + Copy`

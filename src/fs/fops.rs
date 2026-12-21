@@ -2,7 +2,7 @@ use core::pin::Pin;
 
 use alloc::boxed::Box;
 use async_trait::async_trait;
-use libkernel::{
+use elysia_lib::{
     error::{FsError, KernelError, Result},
     fs::SeekFrom,
     memory::address::UA,

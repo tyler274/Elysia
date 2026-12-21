@@ -7,7 +7,7 @@ use crate::{
 };
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use libkernel::{
+use elysia_lib::{
     error::{IoError, KernelError, MapError, Result},
     memory::{
         PAGE_SIZE,

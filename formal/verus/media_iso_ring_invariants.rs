@@ -3,7 +3,7 @@ use verus_state_machines_macros::tokenized_state_machine;
 
 verus! {
 
-// Unbounded formal model of `libkernel_media::iso_ring::IsoRingIndex`.
+// Unbounded formal model of `media::iso_ring::IsoRingIndex`.
 // Proves producer/consumer/fill bounds, modular ring relation, exact frame
 // conservation across writes/overruns/reads/underruns, and zero-leak reset
 // reclamation with zero `assume`, `admit`, or `external_body`.
@@ -216,7 +216,7 @@ tokenized_state_machine! {
     }
 }
 
-// Unbounded slot-ownership conservation model for `libkernel_media::loopback::V4l2LoopbackQueue`.
+// Unbounded slot-ownership conservation model for `media::loopback::V4l2LoopbackQueue`.
 // Proves every slot lives in exactly one state (`Free`, `ProducerOwned`, `Ready`,
 // or `ConsumerOwned`) and `stream_off` reclaims every slot back to `Free`.
 tokenized_state_machine! {

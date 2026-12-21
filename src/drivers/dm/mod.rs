@@ -21,7 +21,7 @@ use dm_crypt::{
     DM_VERSION_MAJOR, DM_VERSION_MINOR, DM_VERSION_PATCHLEVEL, DmCryptSession, DmCryptTable,
     DmIoctlError, DmIoctlHeader, DmTargetSpecHeader, parse_crypt_target_params, wipe_param_buf,
 };
-use libkernel::{
+use elysia_lib::{
     driver::CharDevDescriptor,
     error::{FsError, KernelError, Result},
     fs::{BlockDevice, OpenFlags, attr::FilePermissions},

@@ -5,9 +5,9 @@ use crate::sync::SpinLock;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use core::ffi::c_char;
-use libkernel::error::{KernelError, Result};
-use libkernel::memory::address::TUA;
-use libkernel::proc::caps::CapabilitiesFlags;
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::memory::address::TUA;
+use elysia_lib::proc::caps::CapabilitiesFlags;
 
 static HOSTNAME: OnceLock<SpinLock<String>> = OnceLock::new();
 

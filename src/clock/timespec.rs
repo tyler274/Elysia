@@ -1,6 +1,6 @@
 use core::time::Duration;
 
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::TUA,
 };
@@ -8,8 +8,8 @@ use libkernel::{
 use crate::memory::uaccess::copy_from_user;
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, Debug, Default, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 pub struct TimeSpec {
     pub tv_sec: i64,
     pub tv_nsec: u64,

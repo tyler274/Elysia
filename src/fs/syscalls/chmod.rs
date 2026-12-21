@@ -1,6 +1,6 @@
 use super::at::chmod::can_chmod;
 use alloc::sync::Arc;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::{
         FileType, Inode,

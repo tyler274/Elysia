@@ -1,12 +1,12 @@
 //! Advisory BSD-style file locking (`flock(2)`).
 
-use flock::{FlockAction, FlockTable, decode_flock_op};
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::InodeId,
     sync::condvar::{CondVar, WakeupType},
     sync::once_lock::OnceLock,
 };
+use flock::{FlockAction, FlockTable, decode_flock_op};
 
 use crate::{arch::ArchImpl, process::fd_table::Fd, sched::syscall_ctx::ProcessCtx};
 

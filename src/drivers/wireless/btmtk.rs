@@ -3,19 +3,19 @@
 
 //! MediaTek USB Bluetooth (`0e8d:0717`, `btmtk`) controller scaffold.
 //!
-//! Built entirely without `unsafe` on top of [`libkernel_wireless::btmtk`].
+//! Built entirely without `unsafe` on top of [`wireless::btmtk`].
 //! Tracks discovered MT7925 Bluetooth combo controllers, enforces quirk lookup
 //! and `rfkill` gating before patch downloads or WMT-over-HCI transitions, and
 //! stays dormant when no matching USB device is registered.
 
 use alloc::{sync::Arc, vec::Vec};
 
-use libkernel::error::{KernelError, Result};
-use libkernel_wireless::{
+use elysia_lib::error::{KernelError, Result};
+use log::{debug, info};
+use wireless::{
     BtMtkQuirks, EffectiveRadioState, HciError, HciEvent, PatchPhase, PatchStateMachine, RadioKind,
     WmtEvent, lookup_btmtk_quirks,
 };
-use log::{debug, info};
 
 use crate::{drivers::wireless, sync::SpinLock};
 

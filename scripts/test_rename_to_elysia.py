@@ -58,7 +58,7 @@ class RealRepoCoverageTests(unittest.TestCase):
                 for sub in sorted(entry.iterdir()):
                     if sub.is_dir() and (sub / "Cargo.toml").is_file():
                         crates_dirs.append(sub.relative_to(REPO_ROOT).as_posix())
-        self.assertEqual(len(crates_dirs), 116)
+        self.assertEqual(len(crates_dirs), 117)
 
         domain_set = set(renamer.DOMAIN_GROUPS)
         self.assertEqual(len(domain_set), 8)
@@ -69,39 +69,22 @@ class RealRepoCoverageTests(unittest.TestCase):
 
         # Fail-closed check: discover_renames(domain_grouped=True) raises on any unmapped crate.
         renames = renamer.discover_renames(REPO_ROOT, pilot_fs_only=False, domain_grouped=True)
-        seen_new_paths: set[str] = set()
-        for item in renames:
-            self.assertNotIn(item.new_path, seen_new_paths, f"path collision: {item.new_path}")
-            seen_new_paths.add(item.new_path)
-            if item.old_path.startswith("crates/") or item.old_path == "libkernel":
-                parts = item.new_path.split("/")
-                self.assertEqual(len(parts), 3, item.new_path)
-                self.assertEqual(parts[0], "crates")
-                self.assertIn(parts[1], domain_set)
-                self.assertEqual(parts[2], item.new_pkg)
+        self.assertEqual(renames, [])
 
-        # Already-moved crates under crates/{fs,zfs,sched,security,virt}/ are skipped
-        # as idempotent no-ops; crates/elysia is preserved for Trusted Publishing.
-        moved = [
-            p
-            for p in crates_dirs
-            if p.split("/")[0] == "crates"
-            and len(p.split("/")) == 3
-            and p.split("/")[1] in {"fs", "zfs", "sched", "security", "virt"}
-        ]
-        self.assertEqual(len(moved), 56)
-        self.assertEqual(len(renames), 62)
-
-        # Every crate under crates/ is preserved (crates/elysia), already domain-grouped, or queued.
-        discovered_old = {r.old_path for r in renames}
+        # All crates under crates/ live under one of the 8 domain directories,
+        # except crates/elysia (preserved for Trusted Publishing).
         for rel in crates_dirs:
             if rel in renamer.PRESERVED_PATHS:
-                self.assertNotIn(rel, discovered_old)
-            elif rel in moved:
-                self.assertNotIn(rel, discovered_old)
-            else:
-                self.assertIn(rel, discovered_old, f"unmoved crate under crates/: {rel}")
-                self.assertTrue(rel in members or (REPO_ROOT / rel / "Cargo.toml").is_file())
+                continue
+            parts = rel.split("/")
+            self.assertEqual(len(parts), 3, rel)
+            self.assertEqual(parts[0], "crates")
+            self.assertIn(parts[1], domain_set)
+            self.assertTrue(rel in members or (REPO_ROOT / rel / "Cargo.toml").is_file())
+        self.assertTrue((REPO_ROOT / "crates/elysia/Cargo.toml").is_file())
+        self.assertTrue((REPO_ROOT / "crates/zfs/moss-zfs/Cargo.toml").is_file())
+        self.assertTrue((REPO_ROOT / "crates/core/elysia-lib/Cargo.toml").is_file())
+        self.assertTrue((REPO_ROOT / "elysia-macros/Cargo.toml").is_file())
 
     def test_fs_pilot_converged_under_crates_fs(self) -> None:
         dom_pilot = renamer.discover_renames(REPO_ROOT, pilot_fs_only=True, domain_grouped=True)

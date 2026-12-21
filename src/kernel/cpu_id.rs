@@ -1,4 +1,4 @@
-use libkernel::CpuOps;
+use elysia_lib::CpuOps;
 
 use crate::arch::ArchImpl;
 

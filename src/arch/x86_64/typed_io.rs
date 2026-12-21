@@ -1,10 +1,10 @@
 //! Concrete `x86_64` [`PortIoBackend`] and [`MsrBackend`] implementations for
-//! [`moss_ostd::typed_io`].
+//! [`elysia_ostd::typed_io`].
 
 use core::any::{Any, TypeId};
 
-use libkernel::error::{KernelError, Result};
-use moss_ostd::typed_io::{MsrBackend, PortIoBackend, PortValue};
+use elysia_lib::error::{KernelError, Result};
+use elysia_ostd::typed_io::{MsrBackend, PortIoBackend, PortValue};
 
 use super::cpu_ops;
 

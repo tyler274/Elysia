@@ -8,7 +8,7 @@ use core::{
     time::Duration,
 };
 
-use libkernel::{
+use elysia_lib::{
     arch::x86_64::tsc::{
         Cpuid15Leaf, Cpuid16Leaf, MonotonicClockGuard, TscFreqSource, clamp_tsc_delta,
         cycles_to_ns_sat, resolve_tsc_frequency,
@@ -72,7 +72,7 @@ pub fn tsc_freq_hz() -> u64 {
 }
 
 /// Returns the monotonically clamped uptime in nanoseconds computed from `rdtsc`
-/// using `libkernel_arch::x86_64::tsc` (`clamp_tsc_delta`, `cycles_to_ns_sat`,
+/// using `arch::x86_64::tsc` (`clamp_tsc_delta`, `cycles_to_ns_sat`,
 /// `MonotonicClockGuard`).
 #[inline]
 pub fn monotonic_uptime_ns() -> Option<u64> {

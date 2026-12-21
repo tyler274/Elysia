@@ -9,14 +9,14 @@ use alloc::sync::Arc;
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
-use libkernel::error::{KernelError, Result};
-use libkernel::fs::OpenFlags;
-use libkernel::memory::address::{TUA, UA};
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::fs::OpenFlags;
+use elysia_lib::memory::address::{TUA, UA};
 
 // Structure returned by read(2) on a signalfd
 #[repr(C)]
-#[derive(Clone, Copy, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 pub struct SignalfdSiginfo {
     pub ssi_signo: u32,
     pub ssi_errno: i32,

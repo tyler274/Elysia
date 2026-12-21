@@ -1,11 +1,11 @@
 use crate::arch::{Arch, ArchImpl};
 use crate::memory::PageOffsetTranslator;
 use core::ptr::NonNull;
-use libkernel::memory::PAGE_SIZE;
-use libkernel::memory::address::PA;
+use elysia_lib::memory::PAGE_SIZE;
+use elysia_lib::memory::address::PA;
 #[cfg(not(target_arch = "x86_64"))]
-use libkernel::memory::address::TPA;
-use libkernel::memory::region::PhysMemoryRegion;
+use elysia_lib::memory::address::TPA;
+use elysia_lib::memory::region::PhysMemoryRegion;
 use log::trace;
 use virtio_drivers::{BufferDirection, Hal, PhysAddr};
 
@@ -70,7 +70,7 @@ unsafe impl Hal for VirtioHal {
     unsafe fn mmio_phys_to_virt(paddr: PhysAddr, size: usize) -> NonNull<u8> {
         #[cfg(target_arch = "x86_64")]
         {
-            use libkernel::memory::address_space::{KernAddressSpace, VirtualMemory};
+            use elysia_lib::memory::address_space::{KernAddressSpace, VirtualMemory};
 
             let page_offset = (paddr as usize) & (PAGE_SIZE - 1);
             let phys_base = (paddr as usize) & !(PAGE_SIZE - 1);

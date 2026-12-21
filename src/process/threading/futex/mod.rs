@@ -6,12 +6,12 @@ use crate::sync::{OnceLock, SpinLock};
 use alloc::vec::Vec;
 use alloc::{collections::btree_map::BTreeMap, sync::Arc};
 use core::time::Duration;
-use key::FutexKey;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::TUA,
     sync::waker_set::WakerSet,
 };
+use key::FutexKey;
 use wait::{ParsedWaiter, futex_wait_multi};
 use waiter::{FutexQueue, WaiterCell};
 
@@ -21,7 +21,7 @@ pub mod pi;
 mod wait;
 mod waiter;
 
-use libkernel_futex::{
+use futex::{
     FUTEX_LOCK_PI, FUTEX_LOCK_PI2, FUTEX_TRYLOCK_PI, FUTEX_UNLOCK_PI, FUTEX_WAIT,
     FUTEX_WAIT_BITSET, FUTEX_WAKE, FUTEX_WAKE_BITSET, FutexError, decode_legacy_op,
 };

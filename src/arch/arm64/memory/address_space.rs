@@ -9,7 +9,7 @@ use aarch64_cpu::{
     registers::{ReadWriteable, TCR_EL1, TTBR0_EL1},
 };
 use alloc::vec::Vec;
-use libkernel::{
+use elysia_lib::{
     arch::arm64::memory::{
         pg_descriptors::{L3Descriptor, MemoryType},
         pg_tables::{L0Table, MapAttributes, map_range},

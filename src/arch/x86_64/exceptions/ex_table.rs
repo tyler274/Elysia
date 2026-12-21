@@ -1,10 +1,10 @@
 //! Ring-0 exception fixups for x86_64 (`RT-M6.1`).
 //!
 //! The `.__moss_ex_table` section and the fault-tolerant probes live in
-//! [`moss_ostd::extable`]; this module connects them to the exception frame
+//! [`elysia_ostd::extable`]; this module connects them to the exception frame
 //! and runs the boot-time self-test.
 
-use moss_ostd::extable;
+use elysia_ostd::extable;
 
 use super::X86_64ExceptionFrame;
 

@@ -1,16 +1,16 @@
 use super::{DM, DeviceDescriptor, init::PLATFORM_BUS, probe::FdtFlags};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use fdt_parser::Fdt;
-use libkernel::{
+use elysia_fw_tables::fdt::{
+    FDT_HEADER_LEN, Fdt as ValidatedFdt, FdtHeader, parse_fdt_header_fields,
+};
+use elysia_lib::{
     error::{KernelError, ProbeError, Result},
     memory::address::{TVA, VA},
 };
+use elysia_ostd::mmio::MmioRegion;
+use fdt_parser::Fdt;
 use log::{error, warn};
-use moss_fw_tables::fdt::{
-    FDT_HEADER_LEN, Fdt as ValidatedFdt, FdtHeader, parse_fdt_header_fields,
-};
-use moss_ostd::mmio::MmioRegion;
 
 /// Maximum accepted Flattened Device Tree blob size (2 MiB).
 pub const MAX_FDT_SZ: usize = 2 * 1024 * 1024;
@@ -18,7 +18,7 @@ pub const MAX_FDT_SZ: usize = 2 * 1024 * 1024;
 static FDT: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 /// Reads and validates only the 40-byte big-endian DTB header at `base` using
-/// pure-safe [`moss_fw_tables::fdt::parse_fdt_header_fields`].
+/// pure-safe [`elysia_fw_tables::fdt::parse_fdt_header_fields`].
 ///
 /// # Safety
 /// Caller must ensure `base`, if non-null, points to at least
@@ -27,7 +27,7 @@ pub unsafe fn read_fdt_header_at(base: *const u8) -> Result<FdtHeader> {
     if base.is_null() {
         return Err(KernelError::InvalidValue);
     }
-    // Expose provenance once so `moss_ostd::mmio::MmioRegion` performs
+    // Expose provenance once so `elysia_ostd::mmio::MmioRegion` performs
     // bounds-checked volatile reads instead of raw pointer arithmetic.
     let addr = base.expose_provenance();
     // SAFETY: Caller guarantees `base..base.add(FDT_HEADER_LEN)` stays mapped
@@ -43,7 +43,7 @@ pub unsafe fn read_fdt_header_at(base: *const u8) -> Result<FdtHeader> {
 }
 
 /// Validates a DTB header and full blob bounds at `base` via
-/// [`moss_fw_tables::fdt`], returning the bounded byte slice when valid and
+/// [`elysia_fw_tables::fdt`], returning the bounded byte slice when valid and
 /// `totalsize <= max_len`.
 ///
 /// # Safety
@@ -78,7 +78,7 @@ pub fn get_fdt() -> Fdt<'static> {
     let fdt_va = TVA::<u8>::from_value(raw);
     // SAFETY: `set_fdt_va` stores the fixmap VA of the immutable boot DTB.
     let bytes = unsafe { read_validated_fdt_bytes(fdt_va.as_ptr(), MAX_FDT_SZ) }
-        .expect("Boot FDT failed moss-fw-tables validation");
+        .expect("Boot FDT failed elysia-fw-tables validation");
     Fdt::from_bytes(bytes).expect("Validated boot FDT rejected by fdt-parser")
 }
 

@@ -46,7 +46,7 @@ pub fn parse_timer_id(timer_id: u64) -> (TimerNamespace, u32) {
 #[cfg(test)]
 mod tests {
     use crate::clock::timer::{TimerNamespace, make_timer_id, parse_timer_id};
-    use moss_macros::ktest;
+    use elysia_macros::ktest;
 
     #[ktest]
     fn test_timer_id_encoding() {

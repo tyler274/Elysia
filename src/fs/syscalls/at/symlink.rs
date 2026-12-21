@@ -1,6 +1,6 @@
 use core::ffi::c_char;
 
-use libkernel::{error::Result, fs::path::Path, memory::address::TUA};
+use elysia_lib::{error::Result, fs::path::Path, memory::address::TUA};
 
 use crate::{
     fs::{

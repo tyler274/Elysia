@@ -22,15 +22,15 @@ use core::{
     mem::size_of,
     sync::atomic::{AtomicU64, Ordering},
 };
-use libkernel_core::{
+use elysia_core::{
     CpuOps,
     error::{FsError, KernelError, Result},
 };
-use libkernel_memory::{
+use memory::{
     PAGE_SIZE, address::AddressTranslator, allocators::phys::PageAllocGetter,
     claimed_page::ClaimedPage,
 };
-use libkernel_sync::spinlock::SpinLockIrq;
+use sync::spinlock::SpinLockIrq;
 use vfs::{
     DirStream, Dirent, FileType, Filesystem, Inode, InodeId,
     attr::{FileAttr, FilePermissions},
@@ -840,12 +840,12 @@ mod vfs_policy;
 mod tests {
     use super::*;
     use alloc::vec;
-    use libkernel_core::test::MockCpuOps;
-    use libkernel_memory::allocators::phys::FrameAllocator;
-    use libkernel_memory::allocators::phys::tests::TestFixture;
-    use libkernel_memory::{PAGE_SIZE, address::IdentityTranslator};
-    use libkernel_sync::once_lock::OnceLock;
+    use elysia_core::test::MockCpuOps;
+    use memory::allocators::phys::FrameAllocator;
+    use memory::allocators::phys::tests::TestFixture;
+    use memory::{PAGE_SIZE, address::IdentityTranslator};
     use std::sync::Arc;
+    use sync::once_lock::OnceLock;
     use vfs::{FileType, InodeId, attr::FilePermissions};
 
     static PG_ALLOC: OnceLock<FrameAllocator<MockCpuOps>, MockCpuOps> = OnceLock::new();
@@ -892,7 +892,7 @@ mod tests {
 
     #[tokio::test]
     async fn vfs_symlink_budget_on_tmpfs() {
-        use libkernel_core::error::syscall_error::{ELOOP, kern_err_to_syscall};
+        use elysia_core::error::syscall_error::{ELOOP, kern_err_to_syscall};
 
         // A single directory keeps the walk independent of kernel mount state.
         async fn walk(root: &dyn Inode, first: &str) -> Result<InodeId> {

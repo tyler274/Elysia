@@ -1,18 +1,18 @@
 //! GSP-RM command and status queues for the 6xx (`620.85.02`) firmware.
 //!
 //! Framing, `GSP_INIT` and the RM allocations live in
-//! `libkernel::pci::gsp_r620` so they are host tested; this module owns the
+//! `elysia_lib::pci::gsp_r620` so they are host tested; this module owns the
 //! DMA buffers and drives them through the `NV_PGSP` ring pointer registers.
 //! Firmware is never stored here. A caller that already holds a
 //! user-supplied image checks it with
-//! [`plan_ada_handoff`](libkernel::pci::gsp_msgq::plan_ada_handoff) before
+//! [`plan_ada_handoff`](elysia_lib::pci::gsp_msgq::plan_ada_handoff) before
 //! any WPR2 write. That check does not load, start, or authenticate the
 //! image.
 
 use alloc::vec;
 use core::sync::atomic::{Ordering, fence};
 
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::PAGE_SIZE,
     pci::{

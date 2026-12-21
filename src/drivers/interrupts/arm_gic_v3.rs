@@ -1,6 +1,6 @@
 //! ARM GICv3 interrupt controller driver.
 //!
-//! Uses [`moss_ostd::typed_io`] (`mmio_regs!` over [`MmioRegion`]) for all
+//! Uses [`elysia_ostd::typed_io`] (`mmio_regs!` over [`MmioRegion`]) for all
 //! Distributor (`GICD`), Redistributor (`GICR`), and SGI/PPI MMIO accesses —
 //! eliminating `&mut` references to device memory.
 
@@ -21,7 +21,7 @@ use crate::{
 use aarch64_cpu::registers::{MPIDR_EL1, Readable};
 use alloc::{boxed::Box, sync::Arc};
 use core::arch::asm;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::{
         address::{PA, VA},
@@ -29,8 +29,8 @@ use libkernel::{
         region::PhysMemoryRegion,
     },
 };
+use elysia_ostd::{mmio::MmioRegion, mmio_regs};
 use log::{info, warn};
-use moss_ostd::{mmio::MmioRegion, mmio_regs};
 
 use super::arm_gic_v2::GicInterruptID;
 
@@ -503,7 +503,7 @@ impl InterruptController for ArmGicV3 {
 pub fn gic_v3_probe(_dm: &mut DriverManager, d: DeviceDescriptor) -> Result<Arc<dyn Driver>> {
     match d {
         DeviceDescriptor::Fdt(fdt_node, _) => {
-            use libkernel::error::ProbeError::*;
+            use elysia_lib::error::ProbeError::*;
 
             let mut regs = fdt_node.reg().ok_or(NoReg)?;
             let dist_region = regs.next().ok_or(NoReg)?;

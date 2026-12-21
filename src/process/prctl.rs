@@ -4,13 +4,13 @@ use crate::process::Comm;
 use crate::sched::syscall_ctx::ProcessCtx;
 use bitflags::Flags;
 use core::ffi::c_char;
-use libkernel::error::{KernelError, Result};
-use libkernel::memory::address::TUA;
-use libkernel::proc::caps::CapabilitiesFlags;
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::memory::address::TUA;
+use elysia_lib::proc::caps::CapabilitiesFlags;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use security::sud::{PR_SET_SYSCALL_USER_DISPATCH, SudConfig};
 
-use libkernel_prctl::{
+use prctl::{
     AmbientCapOp, PR_CAP_AMBIENT, PR_CAPBSET_DROP, PR_CAPBSET_READ, PR_GET_DUMPABLE, PR_GET_NAME,
     PR_GET_NO_NEW_PRIVS, PR_GET_PDEATHSIG, PR_GET_SECCOMP, PR_GET_SECUREBITS,
     PR_GET_SHADOW_STACK_STATUS, PR_GET_TAGGED_ADDR_CTRL, PR_LOCK_SHADOW_STACK_STATUS,

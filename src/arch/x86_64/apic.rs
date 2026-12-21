@@ -1,13 +1,13 @@
 //! x86_64 Local APIC / x2APIC and IOAPIC interrupt controller driver.
 //!
-//! Uses [`moss_ostd::typed_io`] (`mmio_regs!`, [`Msr`], [`PortIo`]) backed by
+//! Uses [`elysia_ostd::typed_io`] (`mmio_regs!`, [`Msr`], [`PortIo`]) backed by
 //! [`MmioRegion`], [`X86Msr`], and [`X86PortIo`] for compile-time permission
 //! and bounds checking.
 
 use alloc::{boxed::Box, sync::Arc};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
 
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::{
         PAGE_SIZE,
@@ -16,11 +16,11 @@ use libkernel::{
         region::PhysMemoryRegion,
     },
 };
-use log::info;
-use moss_ostd::{
+use elysia_ostd::{
     mmio_regs,
     typed_io::{Msr, PortIo, Ro, Rw, Wo},
 };
+use log::info;
 
 use crate::{
     drivers::mmio::{MmioRegion, map_mmio_region},

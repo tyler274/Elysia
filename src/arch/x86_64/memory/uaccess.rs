@@ -10,7 +10,7 @@ use core::{
     task::{Context, Poll},
 };
 
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::UA,
 };

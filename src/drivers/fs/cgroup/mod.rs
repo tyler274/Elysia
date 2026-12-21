@@ -7,11 +7,11 @@
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use async_trait::async_trait;
-use fs_cgroup::CgroupHost;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::{BlockDevice, Filesystem},
 };
+use fs_cgroup::CgroupHost;
 use log::warn;
 
 use crate::{

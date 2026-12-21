@@ -4,24 +4,24 @@
 //! Realtek RTL8126 5GbE (`10ec:8126`) PCIe driver.
 //!
 //! Re-exports the pure-safe register, PHY/MDIO, firmware validation, and
-//! TX/RX descriptor-ring models from [`libkernel_rtl8126`] and, on `x86_64`,
+//! TX/RX descriptor-ring models from [`rtl8126`] and, on `x86_64`,
 //! wires them to live PCIe MMIO (`MmioRegion`), typestate coherent DMA rings
-//! (`moss_ostd::dma_typed::DmaBuf`), and MSI-X / MSI interrupts. When no
+//! (`elysia_ostd::dma_typed::DmaBuf`), and MSI-X / MSI interrupts. When no
 //! `10ec:8126` NIC is present, [`probe_pci_rtl8126`] stays dormant.
 
-pub use libkernel_rtl8126::*;
+pub use rtl8126::*;
 
 #[cfg(target_arch = "x86_64")]
 mod live {
     use alloc::{sync::Arc, vec::Vec};
     use core::sync::atomic::{AtomicU64, Ordering};
 
-    use libkernel::{
+    use elysia_lib::{
         error::{KernelError, Result},
         pci::{PciBar, PciBdf},
     };
+    use elysia_ostd::dma_typed::{CpuOwned, DeviceOwned, DmaBuf};
     use log::{debug, info, warn};
-    use moss_ostd::dma_typed::{CpuOwned, DeviceOwned, DmaBuf};
 
     use super::*;
     use crate::{

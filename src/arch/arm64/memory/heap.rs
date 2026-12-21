@@ -8,7 +8,7 @@ use core::{
 };
 
 use elymalloc_core::platform::kernel::{MAX_CPUS, MAX_KERNEL_TLS_KEYS};
-use libkernel::CpuOps;
+use elysia_lib::CpuOps;
 
 use crate::arch::ArchImpl;
 

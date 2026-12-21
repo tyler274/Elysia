@@ -9,9 +9,9 @@ use crate::process::thread_group::signal::kill::send_signal_to_pg;
 use crate::sched::current_work;
 use crate::sync::{CondVar, SpinLock};
 use alloc::sync::Arc;
-use libkernel::error::Result;
-use libkernel::sync::condvar::WakeupType;
-use libkernel_tty::{EditAction, LineEditor, TtySignal};
+use elysia_lib::error::Result;
+use elysia_lib::sync::condvar::WakeupType;
+use tty::{EditAction, LineEditor, TtySignal};
 
 pub struct TtyInputCooker {
     cooked_buf: KPipe,

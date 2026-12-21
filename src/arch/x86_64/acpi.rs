@@ -3,7 +3,7 @@
 //! fallback for Firecracker microVMs.
 //!
 //! All header validation, checksum verification, and record parsing are
-//! delegated to the pure-safe `#![forbid(unsafe_code)]` [`moss_fw_tables`]
+//! delegated to the pure-safe `#![forbid(unsafe_code)]` [`elysia_fw_tables`]
 //! crate. Volatile physical-memory reads are isolated behind [`EarlyPhysMem`].
 
 use core::{
@@ -13,8 +13,7 @@ use core::{
 };
 
 use super::{cpu_ops, percpu::MAX_CPUS};
-use libkernel::pci::EcamSegment;
-use moss_fw_tables::{
+use elysia_fw_tables::{
     TableCursor,
     acpi::{
         ChecksumAcc, FADT_RESET_MIN_LEN, MADT_HEADER_LEN, MCFG_ENTRY_LEN, MCFG_HEADER_LEN,
@@ -27,6 +26,7 @@ use moss_fw_tables::{
         parse_mp_entry, parse_mp_floating_ptr,
     },
 };
+use elysia_lib::pci::EcamSegment;
 
 /// Maximum number of PCIe ECAM allocation segments tracked from ACPI `MCFG`.
 pub const MAX_ECAM_SEGMENTS: usize = 4;
@@ -544,7 +544,7 @@ fn parse_acpi_madt(mem: &EarlyPhysMem, rsdp_hint: usize, bsp_apic_id: u32) -> Op
             break;
         };
         match entry {
-            moss_fw_tables::acpi::MadtEntry::LocalApic { apic_id, flags, .. }
+            elysia_fw_tables::acpi::MadtEntry::LocalApic { apic_id, flags, .. }
                 // ACPI 6.5 §5.2.12.2 / §5.2.12.12: `0xFF` is a sentinel for
                 // processors represented by a `LocalX2Apic` (type 9) entry.
                 if (flags & 0x3) != 0 && apic_id != 0xFF && raw_count < MAX_CPUS =>
@@ -552,7 +552,7 @@ fn parse_acpi_madt(mem: &EarlyPhysMem, rsdp_hint: usize, bsp_apic_id: u32) -> Op
                 raw_apics[raw_count] = apic_id as u32;
                 raw_count += 1;
             }
-            moss_fw_tables::acpi::MadtEntry::IoApic {
+            elysia_fw_tables::acpi::MadtEntry::IoApic {
                 ioapic_id: id,
                 ioapic_addr,
                 gsi_base,
@@ -561,10 +561,10 @@ fn parse_acpi_madt(mem: &EarlyPhysMem, rsdp_hint: usize, bsp_apic_id: u32) -> Op
                 ioapic_phys = ioapic_addr as u64;
                 ioapic_gsi_base = gsi_base;
             }
-            moss_fw_tables::acpi::MadtEntry::LocalApicAddressOverride { lapic_addr } => {
+            elysia_fw_tables::acpi::MadtEntry::LocalApicAddressOverride { lapic_addr } => {
                 lapic_phys = lapic_addr;
             }
-            moss_fw_tables::acpi::MadtEntry::LocalX2Apic {
+            elysia_fw_tables::acpi::MadtEntry::LocalX2Apic {
                 x2apic_id, flags, ..
             } if (flags & 0x3) != 0 && raw_count < MAX_CPUS => {
                 raw_apics[raw_count] = x2apic_id;

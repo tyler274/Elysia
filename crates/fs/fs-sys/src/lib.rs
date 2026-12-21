@@ -18,7 +18,7 @@ use alloc::{
 };
 use async_trait::async_trait;
 use core::hash::Hasher;
-use libkernel_core::error::{FsError, KernelError, Result};
+use elysia_core::error::{FsError, KernelError, Result};
 use vfs::{
     DirStream, Dirent, FileType, Filesystem, Inode, InodeId, SYSFS_ID, SimpleDirStream,
     attr::{FileAttr, FilePermissions},

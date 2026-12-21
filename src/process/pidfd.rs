@@ -12,9 +12,9 @@ use async_trait::async_trait;
 use bitflags::bitflags;
 use core::mem::size_of;
 use core::pin::Pin;
-use libkernel::error::{KernelError, Result};
-use libkernel::fs::OpenFlags;
-use libkernel::memory::address::UA;
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::fs::OpenFlags;
+use elysia_lib::memory::address::UA;
 
 const PIDFD_IOCTL_MAGIC: usize = 0xff;
 const PIDFD_IOCTL_NR_GET_INFO: usize = 11;

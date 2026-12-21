@@ -1,6 +1,6 @@
 //! x86_64 higher-half virtual memory layout and paging integration.
 
-use libkernel::{
+use elysia_lib::{
     arch::x86_64::memory::{UPPER_HALF_MIN, is_canonical_va},
     memory::{PAGE_MASK, address::VA},
 };

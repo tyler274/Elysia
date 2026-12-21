@@ -1,8 +1,8 @@
 //! Video driver wiring for UVC 1.0/1.1/1.5 cameras and virtual `v4l2loopback`
 //! queues.
 //!
-//! Built entirely without `unsafe` on top of [`libkernel_media::uvc`],
-//! [`libkernel_media::loopback`], and [`libkernel_media::uapi`]. Exposes
+//! Built entirely without `unsafe` on top of [`media::uvc`],
+//! [`media::loopback`], and [`media::uapi`]. Exposes
 //! `/dev/video*` character devices on demand and stays dormant when no camera
 //! or loopback queue is attached.
 
@@ -12,13 +12,14 @@ use alloc::{
 use async_trait::async_trait;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use libkernel::{
+use elysia_lib::{
     driver::CharDevDescriptor,
     error::{KernelError, Result},
     fs::{OpenFlags, attr::FilePermissions},
     memory::address::UA,
 };
-use libkernel_media::{
+use log::info;
+use media::{
     AssemblyEvent, LoopbackError, LoopbackStats, MediaUapiError, OverflowPolicy, UsbId,
     UvcCameraProfile, UvcFrameAssembler, UvcProbeCommit, UvcQuirks, UvcVsDescriptor,
     V4L2_BUFFER_SIZE, V4L2_CAP_READWRITE, V4L2_CAP_STREAMING, V4L2_CAP_VIDEO_CAPTURE,
@@ -30,7 +31,6 @@ use libkernel_media::{
     parse_payload_header, parse_vs_descriptor, validate_v4l2_format_config,
     validate_v4l2_stream_type,
 };
-use log::info;
 
 use crate::{
     drivers::{CharDriver, DriverManager, OpenableDevice, fs::dev::devfs},

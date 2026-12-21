@@ -18,7 +18,7 @@ use crate::{
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use async_trait::async_trait;
 use core::sync::atomic::Ordering;
-use libkernel::{
+use elysia_lib::{
     error::{FsError, KernelError, Result},
     fs::{FileType, Inode, OpenFlags},
     memory::address::UA,

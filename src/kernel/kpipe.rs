@@ -9,7 +9,7 @@ use crate::{
 };
 use core::num::NonZeroUsize;
 use core::{cmp::min, marker::PhantomData, ops::Deref};
-use libkernel::{
+use elysia_lib::{
     error::Result,
     memory::{PAGE_SIZE, address::UA, kbuf::KBufCore},
 };
@@ -119,7 +119,7 @@ impl KPipe {
 #[cfg(test)]
 mod tests {
     use crate::kernel::kpipe::KPipe;
-    use moss_macros::ktest;
+    use elysia_macros::ktest;
 
     #[ktest]
     async fn kpipe_basic() {

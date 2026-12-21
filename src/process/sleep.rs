@@ -5,7 +5,7 @@ use crate::{
     memory::uaccess::copy_to_user,
 };
 use core::time::Duration;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::TUA,
 };

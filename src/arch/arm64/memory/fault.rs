@@ -18,7 +18,7 @@ use crate::{
     sync::SpinLock,
 };
 use alloc::{boxed::Box, sync::Arc};
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::{
         address::VA,

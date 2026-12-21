@@ -12,16 +12,16 @@ use alloc::vec;
 use async_trait::async_trait;
 use core::ffi::c_char;
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use elysia_lib::error::{FsError, KernelError, Result};
+use elysia_lib::fs::attr::{FileAttr, FilePermissions};
+use elysia_lib::fs::{FileType, Inode, InodeId, OpenFlags, SeekFrom};
+use elysia_lib::memory::PAGE_SIZE;
+use elysia_lib::memory::address::{TUA, UA};
 pub use fs_anon::memfd::{F_SEAL_FUTURE_WRITE, F_SEAL_WRITE};
 use fs_anon::memfd::{
     MFD_CLOEXEC, MemFdError, check_truncate, check_write, initial_seals, merge_seals,
     parse_create_flags, saturating_add_signed,
 };
-use libkernel::error::{FsError, KernelError, Result};
-use libkernel::fs::attr::{FileAttr, FilePermissions};
-use libkernel::fs::{FileType, Inode, InodeId, OpenFlags, SeekFrom};
-use libkernel::memory::PAGE_SIZE;
-use libkernel::memory::address::{TUA, UA};
 
 const MEMFD_FS_ID: u64 = 0x6d65_6d66_6400;
 static NEXT_MEMFD_INO: AtomicU64 = AtomicU64::new(1);

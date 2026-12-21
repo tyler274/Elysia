@@ -1,5 +1,5 @@
 use alloc::collections::{BTreeMap, btree_map::Entry};
-use libkernel::{
+use elysia_lib::{
     error::Result,
     memory::{PAGE_SIZE, page::PageFrame, proc_vm::vmarea::SharedAnonBacking},
 };

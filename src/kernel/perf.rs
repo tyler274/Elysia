@@ -1,5 +1,5 @@
-//! Kernel performance telemetry (`libkernel-perf`) and `MOSSTRC1` trace
-//! stream (`libkernel-ttd`) exposed via `SYS_perf_event_open` and `/proc/moss_trace`.
+//! Kernel performance telemetry (`perf`) and `MOSSTRC1` trace
+//! stream (`ttd`) exposed via `SYS_perf_event_open` and `/proc/moss_trace`.
 
 use alloc::{boxed::Box, collections::VecDeque, format, string::String, sync::Arc, vec::Vec};
 use async_trait::async_trait;
@@ -9,7 +9,7 @@ use core::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Duration,
 };
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::OpenFlags,
     memory::{
@@ -18,8 +18,8 @@ use libkernel::{
     },
 };
 #[cfg(target_arch = "x86_64")]
-use libkernel_perf::pmu::{CPUID_AMD_IBS, CPUID_AMD_PERFMON_V2};
-use libkernel_perf::{
+use perf::pmu::{CPUID_AMD_IBS, CPUID_AMD_PERFMON_V2};
+use perf::{
     abi::{
         PERF_ATTR_SIZE_VER5, PERF_ATTR_SIZE_VER8, PerfEventAttr, PerfEventMmapPage, PerfRecordType,
         PerfTypeId,
@@ -28,7 +28,7 @@ use libkernel_perf::{
     pmu::{IbsCapabilities, PerfMonV2Capabilities},
     ring::PerfRingBuf,
 };
-use libkernel_ttd::{
+use ttd::{
     trace::{TRACE_MAGIC, TRACE_RECORD_LEN, TraceEventKind, TraceRecord},
     wire::{MAX_PAYLOAD_LEN, WireChannel, encode_frame_alloc},
 };
@@ -152,7 +152,7 @@ pub fn export_moss_trace_bytes() -> Vec<u8> {
     out
 }
 
-/// Encodes buffered `MOSSTRC1` trace (`Ch1`) and `libkernel-perf` telemetry
+/// Encodes buffered `MOSSTRC1` trace (`Ch1`) and `perf` telemetry
 /// (`Ch2`) into a concatenated `moss-wire` COBS + CRC32 stream for `/proc/moss_wire`.
 pub fn export_moss_wire_bytes() -> Vec<u8> {
     let trace = export_moss_trace_bytes();
@@ -382,7 +382,7 @@ pub async fn sys_perf_event_open(
         return Err(KernelError::InvalidValue);
     }
     {
-        use libkernel::proc::caps::CapabilitiesFlags;
+        use elysia_lib::proc::caps::CapabilitiesFlags;
         let caller = current_work();
         if pid == -1 {
             let creds = caller.creds.lock_save_irq();

@@ -4,7 +4,7 @@
 //! Kernel WireGuard (`wg*`), Generic Netlink (`NETLINK_GENERIC`), and UDP
 //! transport adapter.
 //!
-//! Wraps the pure-safe [`libkernel_net_wg`] state machines together with the
+//! Wraps the pure-safe [`net_wg`] state machines together with the
 //! production [`RealWireGuardCrypto`] backend (RFC 7748 X25519, RFC 7693
 //! BLAKE2s, RFC 8439 ChaCha20-Poly1305, XChaCha20-Poly1305, and monotonic
 //! TAI64N timestamps).
@@ -20,11 +20,11 @@ use alloc::vec::Vec;
 use core::pin::Pin;
 
 use async_trait::async_trait;
-use libkernel::error::syscall_error::{EINVAL, ENOENT, kern_err_to_syscall};
-use libkernel::error::{FsError, KernelError, Result};
-use libkernel::memory::address::UA;
-use libkernel::proc::caps::CapabilitiesFlags;
-pub use libkernel_net_wg::*;
+use elysia_lib::error::syscall_error::{EINVAL, ENOENT, kern_err_to_syscall};
+use elysia_lib::error::{FsError, KernelError, Result};
+use elysia_lib::memory::address::UA;
+use elysia_lib::proc::caps::CapabilitiesFlags;
+pub use net_wg::*;
 
 use crate::fs::fops::FileOps;
 use crate::fs::open_file::FileCtx;

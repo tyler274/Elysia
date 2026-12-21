@@ -14,8 +14,8 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use libkernel::pkru::SecretPagePolicy;
-use libkernel::{
+use elysia_lib::pkru::SecretPagePolicy;
+use elysia_lib::{
     error::{FsError, KernelError, Result},
     memory::{
         address::VA,
@@ -127,7 +127,7 @@ pub async fn sys_mmap(
 
     // Validate fixed `MAP_STACK` mappings against canonical user stack bounds.
     if (flags & MAP_STACK) != 0 && (flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)) != 0 {
-        let page_size = libkernel::memory::PAGE_SIZE;
+        let page_size = elysia_lib::memory::PAGE_SIZE;
         let aligned_len = requested_len
             .checked_add(page_size - 1)
             .map(|n| n & !(page_size - 1))
@@ -159,7 +159,7 @@ pub async fn sys_mmap(
         (kind, name)
     } else {
         // File-backed mapping: require a valid fd and use the provided offset.
-        if !(offset as usize).is_multiple_of(libkernel::memory::PAGE_SIZE) {
+        if !(offset as usize).is_multiple_of(elysia_lib::memory::PAGE_SIZE) {
             return Err(KernelError::InvalidValue);
         }
 
@@ -213,8 +213,9 @@ pub async fn sys_mmap(
                 return Err(KernelError::NotPermitted);
             }
 
-            let writable = open_flags
-                .intersects(libkernel::fs::OpenFlags::O_RDWR | libkernel::fs::OpenFlags::O_WRONLY);
+            let writable = open_flags.intersects(
+                elysia_lib::fs::OpenFlags::O_RDWR | elysia_lib::fs::OpenFlags::O_WRONLY,
+            );
             // `mprotect` must not make a mapping writable that `mmap` would
             // have refused writable, so record whether writes are allowed.
             let shared_mapping = |backing, offset, may_write: bool| {
@@ -252,7 +253,7 @@ pub async fn sys_mmap(
                 }
                 if matches!(
                     inode.getattr().await?.file_type,
-                    libkernel::fs::FileType::CharDevice(_)
+                    elysia_lib::fs::FileType::CharDevice(_)
                 ) {
                     return Err(KernelError::NotSupported);
                 }
@@ -281,7 +282,7 @@ pub async fn sys_mmap(
                 return Err(KernelError::NotPermitted);
             }
             match inode.getattr().await?.file_type {
-                libkernel::fs::FileType::CharDevice(desc)
+                elysia_lib::fs::FileType::CharDevice(desc)
                     if desc.major == crate::drivers::ReservedMajors::Zero as u64
                         && desc.minor == 0 =>
                 {
@@ -290,7 +291,7 @@ pub async fn sys_mmap(
                     // never touching the character device).
                     (VMAreaKind::Anon, String::new())
                 }
-                libkernel::fs::FileType::CharDevice(_) => {
+                elysia_lib::fs::FileType::CharDevice(_) => {
                     return Err(KernelError::NotSupported);
                 }
                 _ => {

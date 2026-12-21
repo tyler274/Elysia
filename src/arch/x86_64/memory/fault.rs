@@ -4,7 +4,7 @@
 use alloc::{boxed::Box, sync::Arc};
 use core::mem;
 
-use libkernel::{
+use elysia_lib::{
     error::Result,
     memory::{
         address::VA,
@@ -181,7 +181,7 @@ pub fn handle_user_page_fault(ctx: &mut ProcessCtx, fault_addr: VA, error_code: 
                     "[debug-faults] #PF denied pid={} tid={} cpu={} va=0x{:x} err=0x{:x} rip=0x{:x} rsp=0x{:x}",
                     ctx.task().process.tgid.value(),
                     ctx.task().tid.value(),
-                    <crate::arch::x86_64::X86_64 as libkernel::CpuOps>::id(),
+                    <crate::arch::x86_64::X86_64 as elysia_lib::CpuOps>::id(),
                     fault_addr.value(),
                     error_code,
                     state.rip,

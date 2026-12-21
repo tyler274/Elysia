@@ -2,7 +2,7 @@ use alloc::{
     boxed::Box,
     sync::{Arc, Weak},
 };
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::{
         address::PA,
@@ -197,7 +197,7 @@ impl ArmGicV2 {
 pub(super) struct GicInterruptID(pub usize);
 
 impl TryFrom<InterruptDescriptor> for GicInterruptID {
-    type Error = libkernel::error::KernelError;
+    type Error = elysia_lib::error::KernelError;
 
     fn try_from(value: InterruptDescriptor) -> core::result::Result<Self, Self::Error> {
         match value {
@@ -325,7 +325,7 @@ impl InterruptController for ArmGicV2 {
     fn parse_fdt_interrupt_regs(
         &self,
         iter: &mut dyn Iterator<Item = u32>,
-    ) -> libkernel::error::Result<InterruptConfig> {
+    ) -> elysia_lib::error::Result<InterruptConfig> {
         use TriggerMode::*;
 
         let int_type = iter.next().ok_or(KernelError::InvalidValue)?;
@@ -366,7 +366,7 @@ impl InterruptController for ArmGicV2 {
 pub fn gic_v2_probe(_dm: &mut DriverManager, d: DeviceDescriptor) -> Result<Arc<dyn Driver>> {
     match d {
         DeviceDescriptor::Fdt(fdt_node, _) => {
-            use libkernel::error::ProbeError::*;
+            use elysia_lib::error::ProbeError::*;
 
             let mut regs = fdt_node.reg().ok_or(NoReg)?;
             let distributor_region = regs.next().ok_or(NoReg)?;

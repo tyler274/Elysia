@@ -4,7 +4,7 @@
 /// be loaded into `IA32_FS_BASE` via `WRFSBASE` or `WRMSR` without raising `#GP`.
 #[inline]
 pub const fn is_valid_tls_base(tls: usize) -> bool {
-    libkernel::arch::x86_64::memory::is_canonical_va(tls)
+    elysia_lib::arch::x86_64::memory::is_canonical_va(tls)
 }
 
 #[cfg(all(test, not(target_os = "none")))]

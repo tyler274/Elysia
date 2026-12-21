@@ -1,0 +1,13 @@
+[package]
+name = "fd-table"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-safe no_std POSIX file-descriptor table and generation-tagged reservation guards"
+license = "MIT"
+
+[dependencies]
+bitflags = { workspace = true }
+security = { path = "../../security/security" }
+
+[lints]
+workspace = true

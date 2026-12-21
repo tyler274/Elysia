@@ -5,7 +5,7 @@ use crate::{
     sched::syscall_ctx::ProcessCtx,
 };
 use core::ffi::c_char;
-use libkernel::{
+use elysia_lib::{
     error::Result,
     fs::{attr::FileAttr, path::Path},
     memory::address::TUA,
@@ -18,7 +18,7 @@ use super::AtFlags;
 #[cfg(not(target_arch = "x86_64"))]
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 pub struct Stat {
     pub st_dev: u64,        // Device
     pub st_ino: u64,        // File serial number
@@ -45,7 +45,7 @@ pub struct Stat {
 #[cfg(target_arch = "x86_64")]
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 pub struct Stat {
     pub st_dev: u64,        // Device
     pub st_ino: u64,        // File serial number

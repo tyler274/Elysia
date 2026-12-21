@@ -1,4 +1,4 @@
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::TUA,
 };
@@ -57,8 +57,8 @@ impl TryFrom<u32> for RlimitId {
 pub const RLIM_INFINITY: u64 = u64::MAX;
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, Debug, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 pub struct RLimit {
     pub rlim_cur: u64, // The current (soft) limit
     pub rlim_max: u64, // The hard limit

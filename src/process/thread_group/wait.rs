@@ -8,20 +8,20 @@ use crate::sched::syscall_ctx::ProcessCtx;
 use crate::sync::CondVar;
 use crate::{clock::timespec::TimeSpec, process::Tid};
 use alloc::collections::btree_map::BTreeMap;
-use libkernel::sync::condvar::WakeupType;
-use libkernel::{
+use elysia_lib::sync::condvar::WakeupType;
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::TUA,
 };
-use libkernel_wait::{
+use wait::{
     CLD_CONTINUED, CLD_TRAPPED, ChildEventKind, IdType, WaitFlags, event_matches_wait_flags,
     siginfo_normal_exit, siginfo_signal_exit, status_continued, status_normal_exit, status_ptrace,
     status_signal_exit, status_stop, validate_wait4_flags, validate_waitid_flags,
 };
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Debug, Clone, Copy, Default, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 pub struct RUsage {
     pub ru_utime: TimeSpec, // user time used
     pub ru_stime: TimeSpec, // system time used
@@ -45,8 +45,8 @@ crate::impl_user_copyable_pod!(RUsage);
 
 /// Linux 64-bit `siginfo_t` layout (128 bytes) for `waitid(2)` / `SIGCHLD`.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, Debug, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 pub struct SigInfo {
     pub si_signo: i32,
     pub si_errno: i32,
@@ -362,7 +362,11 @@ pub async fn sys_waitid(
                 .ok_or(KernelError::InvalidValue)?
                 .pid()
                 .value() as PidT;
-            if guard.1.flags.contains(libkernel::fs::OpenFlags::O_NONBLOCK) {
+            if guard
+                .1
+                .flags
+                .contains(elysia_lib::fs::OpenFlags::O_NONBLOCK)
+            {
                 flags.insert(WaitFlags::WNOHANG);
             }
             pid
@@ -419,7 +423,7 @@ pub async fn sys_waitid(
                     siginfo_signal_exit(signal.user_id() as i32, core);
             }
             WaitEvent::Child(ChildState::Stop { signal }) => {
-                siginfo.si_code = libkernel_wait::CLD_STOPPED;
+                siginfo.si_code = wait::CLD_STOPPED;
                 siginfo.si_status = signal.user_id() as i32;
             }
             WaitEvent::Ptrace(TraceTrap { signal, .. }) => {

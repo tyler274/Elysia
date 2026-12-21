@@ -11,11 +11,11 @@ use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use elymalloc_core::{ArenaConfig, ArenaQuota};
 #[cfg(target_arch = "x86_64")]
-use libkernel::cpu_features::CpuFeatureFlags;
-use libkernel::error::{KernelError, Result};
-use libkernel::fault_recovery::{FaultPolicy, RecoveryDecision};
-use libkernel::partition::{HealthStatus, PartitionCaps, PartitionId, PartitionQosPolicy};
-use libkernel::proc::caps::CapabilitiesFlags;
+use elysia_lib::cpu_features::CpuFeatureFlags;
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::fault_recovery::{FaultPolicy, RecoveryDecision};
+use elysia_lib::partition::{HealthStatus, PartitionCaps, PartitionId, PartitionQosPolicy};
+use elysia_lib::proc::caps::CapabilitiesFlags;
 pub use partition::FaultRecoveryOutcome;
 use partition::{
     CbsChargeResult, Checkpoint, DEFAULT_PARTITION_QUOTA_BYTES, PartitionReportRow,
@@ -421,7 +421,7 @@ pub fn arm_checkpoint(
 }
 
 #[cfg(target_arch = "x86_64")]
-fn cat_capabilities(f: &libkernel::cpu_features::CpuFeatures) -> CatCapabilities {
+fn cat_capabilities(f: &elysia_lib::cpu_features::CpuFeatures) -> CatCapabilities {
     CatCapabilities {
         cbm_len: f.cat_l3_cbm_bits,
         num_clos: u8::try_from(f.cat_l3_cos_max.saturating_add(1)).unwrap_or(u8::MAX),
@@ -431,9 +431,9 @@ fn cat_capabilities(f: &libkernel::cpu_features::CpuFeatures) -> CatCapabilities
 }
 
 #[cfg(target_arch = "x86_64")]
-fn cat_enforcement(f: &libkernel::cpu_features::CpuFeatures) -> CatEnforcement {
+fn cat_enforcement(f: &elysia_lib::cpu_features::CpuFeatures) -> CatEnforcement {
     use crate::arch::x86_64::{acpi, cpu_ops::cpuid};
-    use libkernel::cpu_features::CpuVendor;
+    use elysia_lib::cpu_features::CpuVendor;
 
     let hypervisor = cpuid(1, 0).ecx & (1 << 31) != 0;
     let cache_leaf = match f.vendor {
@@ -474,7 +474,7 @@ fn admit_clos(
     masks: &ClosMasks,
     part: &Arc<PartitionRecord>,
     req: ClosRequest,
-    f: &libkernel::cpu_features::CpuFeatures,
+    f: &elysia_lib::cpu_features::CpuFeatures,
 ) -> Result<u32> {
     let others: Vec<ClosMember> = registry()
         .lock_save_irq()

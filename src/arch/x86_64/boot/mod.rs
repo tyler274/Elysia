@@ -3,7 +3,7 @@
 use alloc::{string::ToString, sync::Arc, vec::Vec};
 use core::arch::{asm, global_asm};
 
-use libkernel::{
+use elysia_lib::{
     CpuOps, driver::CharDevDescriptor, memory::allocators::phys::FrameAllocator,
     sync::per_cpu::setup_percpu,
 };
@@ -118,11 +118,11 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     ));
 
     // 4. Populate `smalloc`, build W^X higher-half + PAGE_OFFSET 4-level PML4 via
-    //    `libkernel::arch::x86_64::memory`, and switch CR3 (unmapping low identity pages).
+    //    `elysia_lib::arch::x86_64::memory`, and switch CR3 (unmapping low identity pages).
     let mem_summary = unsafe { paging::setup_memory_and_paging(pvh_info) }
         .unwrap_or_else(|e| panic!("Failed to initialize x86_64 paging: {e:?}"));
     serial::write_fmt(format_args!(
-        "[moss-x86_64] CR3 switched to libkernel PML4 @ PA 0x{:x} (low identity unmapped; {} RAM region(s), {} MiB)\n",
+        "[moss-x86_64] CR3 switched to elysia_lib PML4 @ PA 0x{:x} (low identity unmapped; {} RAM region(s), {} MiB)\n",
         mem_summary.kernel_pml4.value(),
         mem_summary.ram_regions,
         mem_summary.total_ram_bytes / (1024 * 1024),
@@ -167,7 +167,7 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     // 7. Pre-populate the shared MMIO PML4 root BEFORE `setup_percpu` creates idle
     //    task address spaces, initialize per-CPU storage, run driver initcalls, and
     //    register COM1 as `/dev/ttyS0` + `/dev/console`.
-    <X86_64 as libkernel::memory::address_space::VirtualMemory>::kern_address_space()
+    <X86_64 as elysia_lib::memory::address_space::VirtualMemory>::kern_address_space()
         .lock_save_irq()
         .ensure_mmio_root()
         .unwrap_or_else(|e| panic!("Failed to pre-allocate MMIO PML4 root: {e}"));
@@ -237,7 +237,7 @@ fn register_x86_64_entropy_source() -> [u8; 32] {
 }
 
 fn init_boot_kva_arena(seed: [u8; 32]) {
-    use libkernel::memory::{PAGE_SIZE, kva_arena::KvaClass};
+    use elysia_lib::memory::{PAGE_SIZE, kva_arena::KvaClass};
 
     let base = super::memory::KVA_ARENA_BASE;
     let size = super::memory::KVA_ARENA_SIZE;

@@ -24,16 +24,14 @@ use core::panic::PanicInfo;
 #[cfg(not(target_arch = "x86_64"))]
 use drivers::fdt_prober::get_fdt;
 use drivers::fs::register_fs_drivers;
-use fs::VFS;
-use getargs::{Opt, Options};
 #[cfg(not(target_arch = "x86_64"))]
-use libkernel::fs::BlockDevice;
-use libkernel::{
+use elysia_lib::fs::BlockDevice;
+use elysia_lib::{
     CpuOps,
     fs::{OpenFlags, attr::FilePermissions, path::Path, pathbuf::PathBuf},
 };
 #[cfg(not(target_arch = "x86_64"))]
-use libkernel::{
+use elysia_lib::{
     fs::blk::ramdisk::RamdiskBlkDev,
     memory::{
         address::{PA, VA},
@@ -42,13 +40,15 @@ use libkernel::{
         region::{PhysMemoryRegion, VirtMemoryRegion},
     },
 };
+use fs::VFS;
+use getargs::{Opt, Options};
 use log::{error, warn};
 use process::ctx::UserCtx;
 use sched::syscall_ctx::ProcessCtx;
 use sched::{sched_init, spawn_kernel_work, uspc_ret::dispatch_userspace_task};
 
 extern crate alloc;
-extern crate moss_macros;
+extern crate elysia_macros;
 
 mod arch;
 mod bpf;
@@ -248,7 +248,7 @@ enum RootDiskSource {
 /// `mount_point`.
 #[cfg(target_arch = "x86_64")]
 async fn mount_first_zfs_block_device(
-    mount_point: alloc::sync::Arc<dyn libkernel::fs::Inode>,
+    mount_point: alloc::sync::Arc<dyn elysia_lib::fs::Inode>,
     skip_virtio_idx: Option<usize>,
     skip_nvme_name: Option<&str>,
     target_path: &str,
@@ -500,7 +500,7 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
                 if extra_blk.read(0, &mut magic_buf).await.is_ok()
                     && magic_buf.len() >= 4
                     && u32::from_le_bytes([magic_buf[0], magic_buf[1], magic_buf[2], magic_buf[3]])
-                        == libkernel::fs::filesystems::squashfs::SQUASHFS_MAGIC
+                        == elysia_lib::fs::filesystems::squashfs::SQUASHFS_MAGIC
                 {
                     match VFS.mount(nix_store_mp, "squashfs", Some(extra_blk)).await {
                         Ok(()) => {
@@ -584,7 +584,7 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
 
 #[cfg(target_arch = "x86_64")]
 async fn run_x86_64_nvme_gpu_smoke() {
-    use libkernel::fs::BlockDevice;
+    use elysia_lib::fs::BlockDevice;
 
     let acpi_tables = arch::x86_64::acpi::tables();
     let pci_devs = drivers::pci::devices();
@@ -601,7 +601,7 @@ async fn run_x86_64_nvme_gpu_smoke() {
     let pat_msr = unsafe { arch::x86_64::cpu_ops::rdmsr(arch::x86_64::cpu_ops::IA32_PAT) };
     assert_eq!(
         pat_msr,
-        libkernel::arch::x86_64::memory::pg_descriptors::IA32_PAT_DEFAULT_WITH_WC,
+        elysia_lib::arch::x86_64::memory::pg_descriptors::IA32_PAT_DEFAULT_WITH_WC,
         "IA32_PAT MSR did not configure WC at index 4"
     );
 
@@ -610,7 +610,7 @@ async fn run_x86_64_nvme_gpu_smoke() {
         .find(|d| d.vendor_id == 0x1AF4 && d.device_id == 0x1050)
     {
         for (i, bar_opt) in gpu.bars.iter().enumerate() {
-            if let Some(bar @ libkernel::pci::PciBar::Memory { prefetchable, .. }) = *bar_opt {
+            if let Some(bar @ elysia_lib::pci::PciBar::Memory { prefetchable, .. }) = *bar_opt {
                 let (va, sz) = drivers::pci::map_bar(bar).expect("virtio-gpu BAR map failed");
                 log::info!(
                     "nvme-gpu-smoke: virtio-gpu BAR{i} mapped va=0x{:x} size=0x{sz:x} wc={prefetchable}",
@@ -842,7 +842,7 @@ fn parse_args(args: &str) -> KOptions {
                     kopts.zfs_tpm_handle = Some(handle);
                 }
                 Opt::Long("zfs-tpm-pcrs") => {
-                    // Consumed by `moss-uefi` before `ExitBootServices`.
+                    // Consumed by `elysia-uefi` before `ExitBootServices`.
                     let _ = opts.value();
                 }
                 Opt::Long("zfs-tpm-require") => kopts.zfs_tpm_require = true,

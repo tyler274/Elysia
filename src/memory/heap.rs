@@ -24,7 +24,7 @@ use elymalloc_core::{
         KERNEL_PAGE_SIZE, KernelHooks, KernelVmm, MAX_KERNEL_TLS_KEYS, install_hooks,
     },
 };
-use libkernel::{
+use elysia_lib::{
     CpuOps,
     memory::{PAGE_SIZE, address::PA, allocators::phys::MAX_ORDER, region::PhysMemoryRegion},
 };

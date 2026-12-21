@@ -3,7 +3,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::{offset_of, size_of};
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::{TUA, UA},
     pod::Pod,
@@ -20,14 +20,14 @@ use crate::{
     sched::syscall_ctx::ProcessCtx,
 };
 
-use libkernel_net_msg::{
+use net_msg::{
     CMSGHDR_SIZE, MSG_CMSG_CLOEXEC, MSG_CTRUNC, encode_scm_rights_cmsg, parse_scm_rights_fds,
     scm_rights_fd_capacity, validate_recvmsg_iovlen, validate_sendmsg_lens,
 };
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 pub struct RawUserMsgHdr {
     pub msg_name: usize,
     pub msg_namelen: u32,
@@ -42,7 +42,7 @@ pub struct RawUserMsgHdr {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct UserCMsgHdr {
     cmsg_len: usize,
     cmsg_level: i32,

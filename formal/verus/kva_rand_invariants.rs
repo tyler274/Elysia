@@ -2,7 +2,7 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Page size constant matching `libkernel_core::PAGE_SIZE` (4 KiB).
+/// Page size constant matching `elysia_core::PAGE_SIZE` (4 KiB).
 pub open spec fn page_size() -> nat {
     4096
 }

@@ -303,7 +303,7 @@ EOF
 build_esp_image "${WORK_DIR}/case1.img" "${SPROUT_SIGNED}" "${MOSS_EFI}" "${WORK_DIR}/case1.sprout.toml"
 run_vm_case "negative-unsigned" "${WORK_DIR}/case1.img" "SECURITY_VIOLATION|ACCESS_DENIED|unable to load image"
 assert_grep "security posture: secure_boot=user \(enforcing\), shim=absent, tpm2_pcr_banks=0x0000000[1-9a-f]" "${SERIAL_LOG}" "Sprout enforcing Secure Boot + TPM2 posture"
-assert_not_grep "\[moss-uefi\]" "${SERIAL_LOG}" "unsigned moss.efi must never execute under enforcing Secure Boot"
+assert_not_grep "\[elysia-uefi\]" "${SERIAL_LOG}" "unsigned moss.efi must never execute under enforcing Secure Boot"
 echo "  PASS: unsigned moss.efi rejected by OVMF enforcing Secure Boot"
 
 # ---------------------------------------------------------------------------
@@ -329,7 +329,7 @@ EOF
 build_esp_image "${WORK_DIR}/case2.img" "${SPROUT_SIGNED}" "${MOSS_SIGNED}" "${WORK_DIR}/case2.sprout.toml"
 run_vm_case "positive-signed" "${WORK_DIR}/case2.img" "CURIE_FC_EXIT="
 assert_grep "security posture: secure_boot=user \(enforcing\), shim=absent, tpm2_pcr_banks=0x0000000[1-9a-f]" "${SERIAL_LOG}" "Sprout enforcing Secure Boot + TPM2 posture"
-assert_grep '\[moss-uefi\] cmdline="moss\.uefi=sprout-sb"' "${SERIAL_LOG}" "Sprout LoadOptions UTF-16LE handoff"
+assert_grep '\[elysia-uefi\] cmdline="moss\.uefi=sprout-sb"' "${SERIAL_LOG}" "Sprout LoadOptions UTF-16LE handoff"
 assert_grep '\[moss-x86_64\] UEFI->PVH v1:.*cmdline="moss\.uefi=sprout-sb"' "${SERIAL_LOG}" "Moss UEFI->PVH handoff"
 assert_grep "SMP topology \(AcpiMadt\): 2 CPU\(s\)" "${SERIAL_LOG}" "UEFI ACPI 2.0 MADT 2-CPU discovery"
 assert_grep "x86_64 SMP \+ APIC verification PASSED: 2/2 CPUs online" "${SERIAL_LOG}" "2/2 SMP bring-up under OVMF"

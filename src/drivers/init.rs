@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{drivers::DM, sync::SpinLock};
 use alloc::{collections::btree_map::BTreeMap, sync::Arc, vec::Vec};
-use libkernel::error::{KernelError, ProbeError, Result};
+use elysia_lib::error::{KernelError, ProbeError, Result};
 use log::error;
 
 pub type InitFunc = fn(&mut PlatformBus, &mut DriverManager) -> Result<()>;

@@ -10,91 +10,91 @@
   "approved_escapes": [
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-arch/src/x86_64/memory/pg_descriptors.rs",
+      "file": "crates/core/arch/src/x86_64/memory/pg_descriptors.rs",
       "code": "kani::assume(!(write && cow));",
       "count": 1,
       "justification": "Precondition: The PTE encoder's contract: a COW mapping is never also writable, which the fault path establishes before building the descriptor."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-arch/src/x86_64/memory/pg_descriptors.rs",
+      "file": "crates/core/arch/src/x86_64/memory/pg_descriptors.rs",
       "code": "kani::assume(mt_idx < 4);",
       "count": 1,
       "justification": "Input domain: Selects one of the four memory types the PAT roundtrip models; the index addresses a 4-entry array."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-arch/src/x86_64/memory/pg_descriptors.rs",
+      "file": "crates/core/arch/src/x86_64/memory/pg_descriptors.rs",
       "code": "kani::assume(pfn < (1u64 << 36));",
       "count": 1,
       "justification": "Input domain: PFN fits the 36-bit x86_64 PTE address field (52-bit phys, 4 KiB pages); wider PFNs are rejected by PhysAddr construction before encoding."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-arch/src/x86_64/xsave.rs",
+      "file": "crates/core/arch/src/x86_64/xsave.rs",
       "code": "kani::assume((hw_xcr0 & hw_xss) == 0);",
       "count": 1,
       "justification": "Precondition: XCR0 and IA32_XSS enumerate disjoint state components on real hardware (SDM 13.3), so overlapping masks are unreachable inputs."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-cpu/src/fault_recovery.rs",
+      "file": "crates/core/cpu/src/fault_recovery.rs",
       "code": "kani::assume(a < b && b < c && c < d);",
       "count": 2,
       "justification": "Precondition: The exception table is sorted and duplicate-free by construction (build-time sort); binary search is only defined on sorted input."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-cpu/src/fault_recovery.rs",
+      "file": "crates/core/cpu/src/fault_recovery.rs",
       "code": "kani::assume(idx < 4);",
       "count": 1,
       "justification": "Tractability bound: Picks which of the four modelled table entries is queried; covers every position in the bounded table."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-cpu/src/fault_recovery.rs",
+      "file": "crates/core/cpu/src/fault_recovery.rs",
       "code": "kani::assume(max_faults <= 5);",
       "count": 1,
       "justification": "Tractability bound: Bounds the fault budget so CBMC unrolls the recovery loop; the budget check is per-fault and size-independent."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-cpu/src/fault_recovery.rs",
+      "file": "crates/core/cpu/src/fault_recovery.rs",
       "code": "kani::assume(query != a && query != b && query != c && query != d);",
       "count": 1,
       "justification": "Precondition: States the absent-RIP case being proved: the query matches no table entry."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-cpu/src/fault_recovery.rs",
+      "file": "crates/core/cpu/src/fault_recovery.rs",
       "code": "kani::assume(t0 <= u64::MAX - window_ns);",
       "count": 1,
       "justification": "Precondition: Monotonic boot-relative timestamps cannot be within one window of u64::MAX (about 584 years of uptime)."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-cpu/src/fault_recovery.rs",
+      "file": "crates/core/cpu/src/fault_recovery.rs",
       "code": "kani::assume(window_ns > 0 && window_ns < u64::MAX / 2);",
       "count": 1,
       "justification": "Precondition: A zero window is rejected at construction; the upper bound leaves headroom for the saturating window arithmetic being proved."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-cpu/src/fpu_state.rs",
+      "file": "crates/core/cpu/src/fpu_state.rs",
       "code": "kani::assume(cycles <= 4);",
       "count": 1,
       "justification": "Tractability bound: Bounds the acquire/drop cycle count so CBMC terminates; each cycle is independent so the leak property generalises."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-cpu/src/fpu_state.rs",
+      "file": "crates/core/cpu/src/fpu_state.rs",
       "code": "kani::assume(init_preempt < u32::MAX - 2);",
       "count": 1,
       "justification": "Precondition: The preempt counter is far below u32::MAX in any real nesting depth; leaves room for the guard's increment and decrement."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-cpu/src/fpu_state.rs",
+      "file": "crates/core/cpu/src/fpu_state.rs",
       "code": "kani::assume(init_preempt < u32::MAX - 4);",
       "count": 1,
       "justification": "Precondition: The preempt counter is far below u32::MAX in any real nesting depth; leaves room for the bounded increments the harness performs."
@@ -115,434 +115,434 @@
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/bus_guardian.rs",
+      "file": "crates/core/ftmr/src/bus_guardian.rs",
       "code": "let state: [ChannelState; N] = core::array::from_fn(|i| { let st: ChannelState = kani::any(); kani::assume(st.used <= schedule.slots[i].budget); st });",
       "count": 1,
       "justification": "Reachable-state invariant: admit never lets a channel use more than its slot budget, so any_reachable only builds states the guardian can actually be in."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(a <= b && b <= c);",
       "count": 1,
       "justification": "Symmetry: the midpoint does not depend on reading order, so the three correct clocks are taken sorted and the faulty clock is placed last."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(babbler < 3);",
       "count": 1,
       "justification": "Input domain: the harness instantiates GuardianSchedule<3>, so a channel index is 0, 1 or 2."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(c.abs_diff(a) <= precision);",
       "count": 1,
       "justification": "Precondition: the property assumes the three correct clocks already lie within precision of each other."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(ch < 3);",
       "count": 1,
       "justification": "Input domain: the harness instantiates GuardianSchedule<3>, so a channel index is 0, 1 or 2."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(f <= usize::MAX / 3);",
       "count": 1,
       "justification": "Domain bound: the assertion computes 3 * f in usize; f above usize::MAX/3 would wrap, and tolerates already rejects every f >= MAX_CLOCKS."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(faulty < 4);",
       "count": 1,
       "justification": "Input domain: OM(1) with four generals; selects which one is the traitor."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(faulty.count_ones() as usize <= f && faulty < (1 << N));",
       "count": 1,
       "justification": "Input domain: faulty is a bitmask of at most f clocks, and N is 4 or 7 so bits at or above N are not clock indices."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(g.channel(victim) == h.channel(victim));",
       "count": 1,
       "justification": "Precondition: the property is that two guardians agreeing on the victim channel produce the same outcome for that channel."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(i < 3);",
       "count": 1,
       "justification": "Input domain: TMR has exactly three channels; the index addresses a 3-element array."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(local < 4);",
       "count": 1,
       "justification": "Input domain: the harness uses four readings, so local indexes that array."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(n <= 4 && !tolerates(n, f));",
       "count": 1,
       "justification": "Tractability bound and precondition: n is capped at 4 to keep the harness tractable, and !tolerates is the rejection case the property covers."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(persistence >= 2);",
       "count": 1,
       "justification": "Precondition: States the property's premise: isolation requires at least two consecutive faulty frames, so a single transient must not isolate."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(rounds >= 1);",
       "count": 1,
       "justification": "Precondition: A voting policy with zero rounds is rejected at construction."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(schedule.is_ok());",
       "count": 1,
       "justification": "Precondition: GuardianSchedule::new rejects invalid windows; the harness only exercises schedules the constructor accepts."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(tolerates(N, f));",
       "count": 1,
       "justification": "Precondition: the FTM correctness property is only claimed when n >= 3f + 1 and n <= MAX_CLOCKS."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(v < 4);",
       "count": 1,
       "justification": "Tractability bound: Restricts channel outputs to four symbolic values, enough to express every agree/disagree pattern of three voters."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ftmr/src/kani_proofs.rs",
+      "file": "crates/core/ftmr/src/kani_proofs.rs",
       "code": "kani::assume(victim < 3);",
       "count": 1,
       "justification": "Input domain: the harness instantiates GuardianSchedule<3>, so a channel index is 0, 1 or 2."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-memory/src/allocators/phys.rs",
+      "file": "crates/core/memory/src/allocators/phys.rs",
       "code": "kani::assume((2..=MAX_ORDER).contains(&order));",
       "count": 1,
       "justification": "Input domain: A multi-step split needs order >= 2 to split twice; orders above MAX_ORDER do not exist."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-memory/src/allocators/phys.rs",
+      "file": "crates/core/memory/src/allocators/phys.rs",
       "code": "kani::assume(block_idx < (1usize << 16));",
       "count": 1,
       "justification": "Tractability bound: Bounds the PFN space for the multi-step model; the XOR-buddy rule is width-independent."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-memory/src/allocators/phys.rs",
+      "file": "crates/core/memory/src/allocators/phys.rs",
       "code": "kani::assume(block_idx < (1usize << 20));",
       "count": 1,
       "justification": "Tractability bound: Bounds the PFN space to 4 GiB of frames so the split/coalesce arithmetic stays tractable; the XOR-buddy rule is width-independent."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-memory/src/allocators/phys.rs",
+      "file": "crates/core/memory/src/allocators/phys.rs",
       "code": "kani::assume(order <= MAX_ORDER);",
       "count": 1,
       "justification": "Input domain: Buddy orders above MAX_ORDER do not exist; alloc rejects them."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-memory/src/allocators/slab/cache.rs",
+      "file": "crates/core/memory/src/allocators/slab/cache.rs",
       "code": "kani::assume(base_addr >= 0x1000 && base_addr <= 0x1_0000_0000);",
       "count": 1,
       "justification": "Precondition: Slab pointers are never in the null page and the model keeps them in a 4 GiB window so pointer arithmetic cannot wrap."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-memory/src/allocators/slab/mod.rs",
+      "file": "crates/core/memory/src/allocators/slab/mod.rs",
       "code": "kani::assume(align_shift <= 14);",
       "count": 1,
       "justification": "Input domain: Alignments above 16 KiB are not served by the slab allocator and are routed to the page allocator."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-memory/src/allocators/slab/mod.rs",
+      "file": "crates/core/memory/src/allocators/slab/mod.rs",
       "code": "kani::assume(size <= SLAB_SIZE_BYTES * 2);",
       "count": 1,
       "justification": "Tractability bound: Covers every size class plus the overflow into the next order, which is the boundary being proved."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-memory/src/allocators/smalloc.rs",
+      "file": "crates/core/memory/src/allocators/smalloc.rs",
       "code": "kani::assume((4..=10).contains(&shift));",
       "count": 1,
       "justification": "Input domain: smalloc alignments range from 16 B to 1 KiB; other shifts are rejected by the API."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-memory/src/allocators/smalloc.rs",
+      "file": "crates/core/memory/src/allocators/smalloc.rs",
       "code": "kani::assume(res_off <= 0x3000 && (res_off & 0xFF) == 0);",
       "count": 1,
       "justification": "Tractability bound: Places the reservation inside the modelled 16 KiB arena at the allocator's 256-byte granularity."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ntsync/src/kani_proofs.rs",
+      "file": "crates/core/ntsync/src/kani_proofs.rs",
       "code": "kani::assume(m.is_valid());",
       "count": 1,
       "justification": "Precondition: ObjState::new_mutex rejects (owner == 0) != (count == 0), so only is_valid mutex states exist; the harness proves every operation preserves that invariant from any such state."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ntsync/src/kani_proofs.rs",
+      "file": "crates/core/ntsync/src/kani_proofs.rs",
       "code": "kani::assume(matches!(s, ObjState::Sem { .. }));",
       "count": 1,
       "justification": "Input domain: Narrows the shared arbitrary-state generator to semaphores, the only kind the count <= max range property is about; mutexes and events are covered by the other harnesses."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ntsync/src/kani_proofs.rs",
+      "file": "crates/core/ntsync/src/kani_proofs.rs",
       "code": "kani::assume(next != 0);",
       "count": 1,
       "justification": "Precondition: Owner 0 means unowned in the ntsync ABI and NtsyncDevice::begin_wait rejects it with EINVAL before any acquisition, so the next waiter is always a nonzero TID."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ntsync/src/kani_proofs.rs",
+      "file": "crates/core/ntsync/src/kani_proofs.rs",
       "code": "kani::assume(owner != 0 && count != 0);",
       "count": 1,
       "justification": "Precondition: States the case being proved, a mutex held by a live owner; a valid owned mutex has owner != 0 and count >= 1, and MUTEX_KILL on an unowned mutex fails with EPERM and abandons nothing."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ntsync/src/kani_proofs.rs",
+      "file": "crates/core/ntsync/src/kani_proofs.rs",
       "code": "kani::assume(owner != 0);",
       "count": 1,
       "justification": "Precondition: NtsyncDevice::begin_wait rejects owner 0 with EINVAL before calling acquire_all, so WAIT_ALL only ever runs for a nonzero owner TID."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ntsync/src/kani_proofs.rs",
+      "file": "crates/core/ntsync/src/kani_proofs.rs",
       "code": "kani::assume(state.is_valid());",
       "count": 1,
       "justification": "Precondition: The object constructors reject sem count > max and mutex owner/count mismatch, so every live object satisfies is_valid; the harnesses prove operations preserve it from any such state."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-pci/src/amd_vi.rs",
+      "file": "crates/drivers/pci/src/amd_vi.rs",
       "code": "kani::assume((RING_MIN_LOG2..=RING_MAX_LOG2).contains(&log2));",
       "count": 1,
       "justification": "Input domain: AMD-Vi command/event ring sizes are a power of two in this range per the IOMMU spec, enforced at ring setup."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-pci/src/amd_vi_domain.rs",
+      "file": "crates/drivers/pci/src/amd_vi_domain.rs",
       "code": "kani::assume(devid < 4);",
       "count": 1,
       "justification": "Tractability bound: Bounds the device-table model to four devices; the domain attach/detach invariant is per-entry."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-pci/src/amd_vi_domain.rs",
+      "file": "crates/drivers/pci/src/amd_vi_domain.rs",
       "code": "kani::assume(domain < 6);",
       "count": 1,
       "justification": "Tractability bound: Bounds the domain id space for the state-machine model; the invariant is per-domain."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-pci/src/gsp_msgq.rs",
+      "file": "crates/drivers/pci/src/gsp_msgq.rs",
       "code": "kani::assume((2..=64).contains(&count));",
       "count": 1,
       "justification": "Input domain: GSP message-queue entry counts are validated to this range when the queue is created."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-pci/src/gsp_msgq.rs",
+      "file": "crates/drivers/pci/src/gsp_msgq.rs",
       "code": "kani::assume(backing <= 1 << 24);",
       "count": 1,
       "justification": "Tractability bound: Bounds the shared-memory backing to 16 MiB, above any GSP queue size, so the header parse stays tractable."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-pci/src/lib.rs",
+      "file": "crates/drivers/pci/src/lib.rs",
       "code": "kani::assume((1..=6).contains(&shift));",
       "count": 1,
       "justification": "Input domain: NVMe queue depth is a power of two from 2 to 64 entries in the driver's configuration."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-pci/src/lib.rs",
+      "file": "crates/drivers/pci/src/lib.rs",
       "code": "kani::assume((base_phys & 0xFFF) == 0);",
       "count": 1,
       "justification": "Input domain: ECAM regions are page aligned per the PCIe spec and MCFG parsing rejects unaligned bases."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-pci/src/lib.rs",
+      "file": "crates/drivers/pci/src/lib.rs",
       "code": "kani::assume(base_phys <= 0x0000_FFFF_0000_0000);",
       "count": 1,
       "justification": "Input domain: ECAM bases come from the MCFG table and lie inside the 48-bit physical address space."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-pci/src/lib.rs",
+      "file": "crates/drivers/pci/src/lib.rs",
       "code": "kani::assume(start_bus <= end_bus);",
       "count": 1,
       "justification": "Precondition: MCFG parsing rejects segments whose start bus exceeds the end bus."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-pci/src/lib.rs",
+      "file": "crates/drivers/pci/src/lib.rs",
       "code": "kani::assume(steps <= 8);",
       "count": 1,
       "justification": "Tractability bound: Bounds the number of symbolic head/tail advances so CBMC unrolls the loop; covers wrap-around at every depth."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-pci/src/nvidia.rs",
+      "file": "crates/drivers/pci/src/nvidia.rs",
       "code": "kani::assume(flip_idx < payload.len());",
       "count": 1,
       "justification": "Input domain: Selects a byte inside the payload to corrupt."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-pci/src/nvidia.rs",
+      "file": "crates/drivers/pci/src/nvidia.rs",
       "code": "kani::assume(trunc_len < GspRpcHeader::WIRE_SIZE);",
       "count": 1,
       "justification": "Precondition: States the truncated-header case being proved: any length shorter than the wire header must be rejected."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-pci/src/nvidia.rs",
+      "file": "crates/drivers/pci/src/nvidia.rs",
       "code": "kani::assume(vflip != 0);",
       "count": 1,
       "justification": "Precondition: States the corrupted-version case being proved: a non-zero XOR changes the version field."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-perf/src/kani_proofs.rs",
+      "file": "crates/core/perf/src/kani_proofs.rs",
       "code": "kani::assume(b0 < 8 && b1 < 8);",
       "count": 1,
       "justification": "Tractability bound: Restricts recorded samples to the first eight buckets to keep the snapshot model small; buckets are handled uniformly."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-perf/src/kani_proofs.rs",
+      "file": "crates/core/perf/src/kani_proofs.rs",
       "code": "kani::assume(b_lo <= b_hi && b_hi < NUM_BUCKETS);",
       "count": 1,
       "justification": "Input domain: Bucket indices address the fixed histogram array; the monotonicity claim is about ordered pairs."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-perf/src/kani_proofs.rs",
+      "file": "crates/core/perf/src/kani_proofs.rs",
       "code": "kani::assume(rank_a >= 1 && rank_a <= rank_b && rank_b <= sum);",
       "count": 1,
       "justification": "Precondition: Ranks are 1-based and within the sample count, as computed by the percentile entry point."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-perf/src/kani_proofs.rs",
+      "file": "crates/core/perf/src/kani_proofs.rs",
       "code": "kani::assume(sum > 0);",
       "count": 1,
       "justification": "Precondition: Percentiles are undefined for an empty histogram and the API returns None before the scan."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-perf/src/kani_proofs.rs",
+      "file": "crates/core/perf/src/kani_proofs.rs",
       "code": "kani::assume(total > 0 && total <= 4096);",
       "count": 1,
       "justification": "Tractability bound: Non-empty histogram with a sample count bound that keeps the rank arithmetic tractable."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-proc-vm/src/kani_proofs.rs",
+      "file": "crates/core/proc-vm/src/kani_proofs.rs",
       "code": "kani::assume(base_pages <= 1024 && pages1 >= 1 && pages1 <= 64 && pages2 >= 1 && pages2 <= 64);",
       "count": 1,
       "justification": "Tractability bound: Non-empty halves inside a bounded window; the split/merge adjacency rule is size-independent."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-proc-vm/src/kani_proofs.rs",
+      "file": "crates/core/proc-vm/src/kani_proofs.rs",
       "code": "kani::assume(old_refcount >= 1);",
       "count": 1,
       "justification": "Precondition: A frame being COW-shared already has at least one reference."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-proc-vm/src/kani_proofs.rs",
+      "file": "crates/core/proc-vm/src/kani_proofs.rs",
       "code": "kani::assume(pages >= 2 && pages <= 16 && cut >= 1 && cut < pages);",
       "count": 1,
       "justification": "Precondition: A split needs at least two pages and a cut strictly inside the VMA; the 16-page cap is a tractability bound."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-proc-vm/src/kani_proofs.rs",
+      "file": "crates/core/proc-vm/src/kani_proofs.rs",
       "code": "kani::assume(size > 0 && size <= 0x1000_0000);",
       "count": 1,
       "justification": "Tractability bound: VMAs are non-empty; the 256 MiB bound keeps the model tractable and the bounds check is size-independent."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-proc-vm/src/kani_proofs.rs",
+      "file": "crates/core/proc-vm/src/kani_proofs.rs",
       "code": "kani::assume(start_raw <= 0x7FFF_FFFF_0000);",
       "count": 1,
       "justification": "Input domain: User VMAs live below the canonical user/kernel split."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-proc-vm/src/kani_proofs.rs",
+      "file": "crates/core/proc-vm/src/kani_proofs.rs",
       "code": "kani::assume(start_raw.checked_add(size).is_some());",
       "count": 1,
       "justification": "Precondition: VMA construction rejects regions whose end would overflow."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-proc-vm/src/kani_proofs.rs",
+      "file": "crates/core/proc-vm/src/kani_proofs.rs",
       "code": "kani::assume(vma.overlaps(seal));",
       "count": 1,
       "justification": "Precondition: seal_split documents that vma must overlap seal, and mseal only calls it on VMAs that intersect the sealed range."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-proc-vm/src/kani_proofs.rs",
+      "file": "crates/core/proc-vm/src/kani_proofs.rs",
       "code": "kani::assume(vma_pages >= 1 && vma_pages <= 16 && seal_pages >= 1 && seal_pages <= 16);",
       "count": 1,
       "justification": "Tractability bound: VMAs and mseal ranges are non-empty (mseal returns early on len 0, so it never splits a VMA with an empty range); 16 pages covers every left/middle/right overlap shape."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-proc-vm/src/kani_proofs.rs",
+      "file": "crates/core/proc-vm/src/kani_proofs.rs",
       "code": "kani::assume(vma_start <= 64 && seal_start <= 64);",
       "count": 1,
       "justification": "Tractability bound: Keeps both regions inside a 64-page window so CBMC stays small; seal_split is translation-invariant, so the split rule does not depend on absolute addresses."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-rdma/src/kani_proofs.rs",
+      "file": "crates/net/rdma/src/kani_proofs.rs",
       "code": "kani::assume(len <= bytes.len());",
       "count": 1,
       "justification": "Input domain: Selects a prefix of the symbolic buffer to decode."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-rdma/src/kani_proofs.rs",
+      "file": "crates/net/rdma/src/kani_proofs.rs",
       "code": "kani::assume(num_sge <= 3 || num_sge > MAX_SGE as u32);",
       "count": 1,
       "justification": "Tractability bound: Covers small lists exhaustively and every over-limit count; the per-SGE sum is checked element by element."
@@ -647,28 +647,28 @@
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-sync/src/kani_proofs.rs",
+      "file": "crates/core/sync/src/kani_proofs.rs",
       "code": "kani::assume(p_owner > 0 && p_w1 > 0 && p_w2 > 0);",
       "count": 1,
       "justification": "Input domain: Priority 0 is reserved for idle and never owns or waits on a PI mutex."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-sync/src/kani_proofs.rs",
+      "file": "crates/core/sync/src/kani_proofs.rs",
       "code": "kani::assume(p_owner > 0 && p_w1a > 0 && p_w1b > 0 && p_w2 > 0);",
       "count": 1,
       "justification": "Input domain: Priority 0 is reserved for idle and never owns or waits on a PI mutex."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ttd/src/kani_proofs.rs",
+      "file": "crates/core/ttd/src/kani_proofs.rs",
       "code": "kani::assume(!(a1 == a2 && s1 == s2));",
       "count": 1,
       "justification": "Precondition: States the distinct-write case being proved; identical writes are covered by idempotence."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-ttd/src/kani_proofs.rs",
+      "file": "crates/core/ttd/src/kani_proofs.rs",
       "code": "kani::assume(len <= 4);",
       "count": 2,
       "justification": "Tractability bound: Bounds the COBS frame to four bytes so CBMC enumerates every zero placement; the encoding is local."

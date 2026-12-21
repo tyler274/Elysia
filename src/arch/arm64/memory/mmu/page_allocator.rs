@@ -1,7 +1,7 @@
 use core::marker::PhantomData;
 
 use crate::memory::page::ClaimedPage;
-use libkernel::{
+use elysia_lib::{
     error::Result,
     memory::address::TPA,
     memory::paging::{PageAllocator, PgTable, PgTableArray},

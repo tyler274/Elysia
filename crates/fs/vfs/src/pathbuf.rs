@@ -1,8 +1,8 @@
 //! A module for owned, mutable paths.
 //!
-//! Re-exports [`PathBuf`] from `libkernel-core`.
+//! Re-exports [`PathBuf`] from `elysia-core`.
 
-pub use libkernel_core::pathbuf::PathBuf;
+pub use elysia_core::pathbuf::PathBuf;
 
 #[cfg(test)]
 mod tests {

@@ -1,5 +1,5 @@
 //! `memfd_secret(2)` kernel facade (syscall `447`) backed by
-//! [`libkernel::pkru::SecretPagePolicy`] (zero `unsafe`).
+//! [`elysia_lib::pkru::SecretPagePolicy`] (zero `unsafe`).
 //!
 //! Secret backing files are private-only, non-executable, barred from
 //! `MAP_STACK`, non-swappable, forbidden from `userfaultfd(2)`, sealed against
@@ -11,12 +11,12 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use async_trait::async_trait;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use libkernel::error::{FsError, KernelError, Result};
-use libkernel::fs::attr::{FileAttr, FilePermissions};
-use libkernel::fs::{FileType, Inode, InodeId, OpenFlags};
-use libkernel::memory::PAGE_SIZE;
-use libkernel::memory::address::UA;
-use libkernel::pkru::{SecretMappingError, SecretPagePolicy};
+use elysia_lib::error::{FsError, KernelError, Result};
+use elysia_lib::fs::attr::{FileAttr, FilePermissions};
+use elysia_lib::fs::{FileType, Inode, InodeId, OpenFlags};
+use elysia_lib::memory::PAGE_SIZE;
+use elysia_lib::memory::address::UA;
+use elysia_lib::pkru::{SecretMappingError, SecretPagePolicy};
 
 use crate::fs::fops::FileOps;
 use crate::fs::open_file::{FileCtx, OpenFile};

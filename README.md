@@ -33,40 +33,40 @@
   * Runs dynamically linked Arch/Alpine Linux userspace (`bash`, BusyBox, coreutils, `ps`, `top`, `strace`).
   * Early Qualcomm Snapdragon X (`X1E80100`) platform bring-up.
 * **`RISC-V64`**
-  * S-mode bring-up on QEMU `virt` with Sv39 `W^X` paging, OpenSBI HSM SMP, and U-mode PID 1 (`crates/libkernel-riscv64`, `crates/virt/elysia-riscv64-virt`).
+  * S-mode bring-up on QEMU `virt` with Sv39 `W^X` paging, OpenSBI HSM SMP, and U-mode PID 1 (`crates/core/riscv64`, `crates/virt/elysia-riscv64-virt`).
 
 ### Async Core & 116-Crate Modular Workspace
 
 * Non-trivial syscalls are written as Rust `async` functions; spinlocks cannot be held across `.await` points, and `.interruptable()` lets signals cleanly interrupt pending waits.
-* **116 modular crates** under [`crates/`](crates/) (alongside the root kernel, `libkernel` facade, `uefi-stub`, and `usertest`), organized across core/arch/memory/VFS, filesystems (`ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `anon`), pure-Rust ZFS, networking/RDMA, storage/PCIe/USB/media/wireless drivers, graphics/DRM (`drm`, `drm-amd`, `drm-intel`, `drm-msm`), container sandboxing/leases (`oci-sandbox`, `zfs-container-lease`, `eac-lockdown`), virtualization/VBS/eBPF (`vmm-nested-multi`, `cve-proofs`), real-time and asymmetric scheduling, arithmetic tensor geometry bounds, compressed RAM (`zswap`), and time-travel debugging.
-* [`crates/elysia`](crates/elysia/) defines the `#![no_std]`, `#![forbid(unsafe_code)]`, zero-dependency kernel identity and boot contract crate (`0.1.0-alpha.1`).
-* Legacy `libkernel-*` and `moss-*` directory prefixes are being consolidated into a domain-grouped Elysia workspace layout (`crates/{core,sched,fs,zfs,net,drivers,security,virt}/`) in an upcoming release track.
+* **117 modular crates** under [`crates/`](crates/) (alongside the root kernel, `elysia-macros`, `uefi-stub`, and `usertest`), organized into 8 domain groups — `crates/{core,sched,fs,zfs,net,drivers,security,virt}/` — covering core/arch/memory/VFS (`elysia-lib` facade), filesystems (`ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `anon`), pure-Rust ZFS, networking/RDMA, storage/PCIe/USB/media/wireless drivers, graphics/DRM (`drm`, `drm-amd`, `drm-intel`, `drm-msm`), container sandboxing/leases (`oci-sandbox`, `zfs-container-lease`, `eac-lockdown`), virtualization/VBS/eBPF (`vmm-nested-multi`, `cve-proofs`), real-time and asymmetric scheduling, arithmetic tensor geometry bounds, compressed RAM (`zswap`), and time-travel debugging.
+* [`crates/elysia`](crates/elysia/) defines the `#![no_std]`, `#![forbid(unsafe_code)]`, zero-dependency kernel identity and boot contract crate (`0.1.0-alpha.1`), kept at its exact path and package name for crates.io Trusted Publishing.
+* `crates/zfs/moss-zfs` preserves Cargo package name `moss-zfs` for downstream `PhiLia093` git dependencies.
 
 ### Scheduling, Arithmetic Tensor Geometry & Power Management
 
 * Multi-class scheduler supporting `SCHED_DEADLINE` (EDF/CBS), `SCHED_FIFO`/`SCHED_RR`, and EEVDF, paired with Priority-Inheritance locks (`PiMutex` / `FUTEX_LOCK_PI`).
-* Asymmetric multicore scheduling (`asym-sched`) and firmware-assisted CPU frequency/governor cores (`libkernel-cpufreq-{amd,intel,arm,rv}` for AMD CPPC, Intel HWP, ARM SCMI/PSCI, and RISC-V).
+* Asymmetric multicore scheduling (`asym-sched`) and firmware-assisted CPU frequency/governor cores (`cpufreq-{amd,intel,arm,rv}` for AMD CPPC, Intel HWP, ARM SCMI/PSCI, and RISC-V).
 * **Arithmetic Tensor Geometry (ATG)** bounds (`crates/sched/atg-sched`, `crates/sched/atg`, `crates/sched/elysia-atg-cyrene-sim`, Lean 4 certificate [`formal/lean/AtgCyreneCertificate.lean`](formal/lean/AtgCyreneCertificate.lean)): `TwoErrorBound`, CAT(0) geometry, and `GF(2)` cut-rank bounds for NUMA/CCD/cache placement and RAIDZ parity.
 
 ### Memory, Compressed RAM, Virtualization & Security
 
-* Full MMU, VMA tree, Copy-on-Write (`CoW`), shared anonymous `mmap`, `mseal(2)` permanent VMA sealing, `userfaultfd(2)`, `ElyMalloc` `ArenaQuota` partition caps, and pure-Rust `libkernel-zswap` compressed swap/reclaim core.
-* `AMD-V SVM` + `NPT` + nested SVM (`/dev/kvm`, `nested-svm`), `AMD-Vi` IOMMU per-VM DMA domain binding with revoke-before-free teardown (`libkernel-iommu`), Hypervisor-enforced Core Isolation / VBS (`vbs`: `VTL0`/`VTL1`, `HVCI`, Key Guard), and Capsicum-sandboxed one-process-per-VM bhyve VMM (`crates/virt/elysia-bhyve`).
+* Full MMU, VMA tree, Copy-on-Write (`CoW`), shared anonymous `mmap`, `mseal(2)` permanent VMA sealing, `userfaultfd(2)`, `ElyMalloc` `ArenaQuota` partition caps, and pure-Rust `zswap` compressed swap/reclaim core.
+* `AMD-V SVM` + `NPT` + nested SVM (`/dev/kvm`, `nested-svm`), `AMD-Vi` IOMMU per-VM DMA domain binding with revoke-before-free teardown (`iommu`), Hypervisor-enforced Core Isolation / VBS (`vbs`: `VTL0`/`VTL1`, `HVCI`, Key Guard), and Capsicum-sandboxed one-process-per-VM bhyve VMM (`crates/virt/elysia-bhyve`).
 * `Landlock` rename-safe filesystem enforcement, Capsicum capability mode and FD rights, `seccomp-bpf`, and in-kernel eBPF verifier + JIT (`bpf`, `bpf-jit`).
-* INTEGRITY-style separation partitions with capability ACLs, Health Monitor telemetry (`/proc/kdebug`), L3 CAT mask tracking (fail-closed on unenforceable masks), and pure-safe 2oo3/TMR/Byzantine voting (`libkernel-ftmr`).
-* Opt-in, fail-closed-by-default segfault recovery (`fixup_exception`, `copy_user`, MMIO probes, `RecoveryBudget`, monotone quarantine latch, and `crates/moss-recover`).
+* INTEGRITY-style separation partitions with capability ACLs, Health Monitor telemetry (`/proc/kdebug`), L3 CAT mask tracking (fail-closed on unenforceable masks), and pure-safe 2oo3/TMR/Byzantine voting (`ftmr`).
+* Opt-in, fail-closed-by-default segfault recovery (`fixup_exception`, `copy_user`, MMIO probes, `RecoveryBudget`, monotone quarantine latch, and `crates/core/elysia-recover`).
 
 ### Pure-Rust ZFS & Storage
 
-* VFS with `ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `pidfs`, NVMe (`libkernel-nvme`, `libkernel-nvme-core`), `dm-crypt` (`dm-crypt`), and `virtio-blk`.
+* VFS with `ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `pidfs`, NVMe (`nvme`, `nvme-core`), `dm-crypt` (`dm-crypt`), and `virtio-blk`.
 * Pure-Rust OpenZFS core (`crates/zfs/moss-zfs`, `crates/zfs/elysia-zfs-simd`, `crates/zfs/elysia-zfs-ioctl`, `crates/zfs/elysia-zfs-cli`): read-write encrypted datasets (`aes-256-gcm` `/dev/zfs` key delivery with OpenZFS round-trip interop), read-write `RAIDZ1`/`RAIDZ2` pools, feature-flag compatibility testing, and ongoing upstream ZTS conformance work.
 
 ### Graphics, Networking, Compatibility & Time-Travel Debugging
 
 * `virtio-gpu` / DRM GEM with PRIME `dma-buf` export and import.
-* NVIDIA GSP-RM message-queue framing and typed post-`INIT_DONE` RPC layer paired with the LinuxKPI / NVIDIA shim crates (`libkernel-linuxkpi`, `crates/moss-nv-shim`).
-* Networking and RDMA: Unix/netlink/firewall/WireGuard/RTL8126/Wi-Fi cores (`libkernel-net-{fw,wg,unix,msg,sockopt}`, `libkernel-rtl8126`, `libkernel-wireless`) and `/dev/infiniband/uverbs0` legacy write ABI backed by the verified RDMA resource DAG and DMA-pin model (`libkernel-rdma`).
-* Cross-OS and debugging: `/dev/ntsync` NT synchronization primitives (`libkernel-ntsync`), Mach-O loader (`libkernel-macho`), PMU/perf tracing (`libkernel-perf`), and reversible time-travel debugging (`libkernel-ttd`, `crates/moss-ttd`).
+* NVIDIA GSP-RM message-queue framing and typed post-`INIT_DONE` RPC layer paired with the LinuxKPI / NVIDIA shim crates (`linuxkpi`, `crates/drivers/elysia-nv-shim`).
+* Networking and RDMA: Unix/netlink/firewall/WireGuard/RTL8126/Wi-Fi cores (`net-{fw,wg,unix,msg,sockopt}`, `rtl8126`, `wireless`) and `/dev/infiniband/uverbs0` legacy write ABI backed by the verified RDMA resource DAG and DMA-pin model (`rdma`).
+* Cross-OS and debugging: `/dev/ntsync` NT synchronization primitives (`ntsync`), Mach-O loader (`macho`), PMU/perf tracing (`perf`), and reversible time-travel debugging (`ttd`, `crates/core/elysia-ttd`).
 
 ### Formal Verification & Proof-Carrying CI
 
@@ -113,7 +113,7 @@ just build-arm64             # AArch64 kernel
 
 # Fast edit-check & tests
 just check-fast              # Workspace check using parallel frontend
-just test-unit               # Host unit tests for libkernel workspace crates
+just test-unit               # Host unit tests for elysia-lib workspace crates
 just verify-kani             # Tier 2 Kani formal verification proofs
 just ci-tier0                # fmt, clippy (all targets), unit tests & links
 
