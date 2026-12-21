@@ -35,10 +35,10 @@
 * **`RISC-V64`**
   * S-mode bring-up on QEMU `virt` with Sv39 `W^X` paging, OpenSBI HSM SMP, and U-mode PID 1 (`crates/libkernel-riscv64`, `crates/moss-riscv64-virt`).
 
-### Async Core & 105-Crate Modular Workspace
+### Async Core & 116-Crate Modular Workspace
 
 * Non-trivial syscalls are written as Rust `async` functions; spinlocks cannot be held across `.await` points, and `.interruptable()` lets signals cleanly interrupt pending waits.
-* **105 modular crates** under [`crates/`](crates/) (alongside the root kernel, `libkernel` facade, `uefi-stub`, and `usertest`), organized across core/arch/memory/VFS, filesystems (`ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `anon`), pure-Rust ZFS, networking/RDMA, storage/PCIe/USB/media/wireless drivers, virtualization/VBS/eBPF, real-time and asymmetric scheduling, arithmetic tensor geometry bounds, compressed RAM (`zswap`), and time-travel debugging.
+* **116 modular crates** under [`crates/`](crates/) (alongside the root kernel, `libkernel` facade, `uefi-stub`, and `usertest`), organized across core/arch/memory/VFS, filesystems (`ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `anon`), pure-Rust ZFS, networking/RDMA, storage/PCIe/USB/media/wireless drivers, graphics/DRM (`drm`, `drm-amd`, `drm-intel`, `drm-msm`), container sandboxing/leases (`oci-sandbox`, `zfs-container-lease`, `eac-lockdown`), virtualization/VBS/eBPF (`vmm-nested-multi`, `cve-proofs`), real-time and asymmetric scheduling, arithmetic tensor geometry bounds, compressed RAM (`zswap`), and time-travel debugging.
 * [`crates/elysia`](crates/elysia/) defines the `#![no_std]`, `#![forbid(unsafe_code)]`, zero-dependency kernel identity and boot contract crate (`0.1.0-alpha.1`).
 * Legacy `libkernel-*` and `moss-*` directory prefixes are being consolidated into a domain-grouped Elysia workspace layout (`crates/{core,sched,fs,zfs,net,drivers,security,virt}/`) in an upcoming release track.
 
@@ -72,12 +72,12 @@
 
 Monotonic CI ratchets ([`formal/proof-ratchet.json`](formal/proof-ratchet.json) and [`formal/tcb-ratchet.json`](formal/tcb-ratchet.json)) track verification coverage and enforce zero unjustified escapes:
 
-* **382 Verus SMT proof functions** across 61 files in [`formal/verus/`](formal/verus/)
-* **596 Kani CBMC harnesses**
-* **45 Loom DPOR concurrency tests**
-* **1,381 Miri Tree Borrows tests** (+ **24 doctests**)
+* **417 Verus SMT proof functions** across 65 files in [`formal/verus/`](formal/verus/)
+* **726 Kani CBMC harnesses**
+* **57 Loom DPOR concurrency tests**
+* **1,513 Miri Tree Borrows tests** (+ **24 doctests**)
 * **Lean 4** ATG formal certificate ([`formal/lean/AtgCyreneCertificate.lean`](formal/lean/AtgCyreneCertificate.lean))
-* **TCB `unsafe` safety ratchet:** **92.7% `#![forbid(unsafe_code)]` crate share** (target 88%) and **70.2% LOC share** enforced automatically in CI.
+* **TCB `unsafe` safety ratchet:** **94.0% `#![forbid(unsafe_code)]` crate share** (110/117 crates, target 88%) and **72.1% LOC share** enforced automatically in CI.
 
 ## Target Hardware Matrix & Active Roadmap
 
