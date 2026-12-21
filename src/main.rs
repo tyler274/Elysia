@@ -629,41 +629,48 @@ async fn run_x86_64_nvme_gpu_smoke() {
     assert!(has_virtio_gpu, "PCIe virtio-gpu-pci not enumerated");
     assert!(has_xhci, "PCIe qemu-xhci not enumerated");
 
-    let nvme = drivers::nvme::primary_nvme_device().expect("NVMe device not attached");
+    let all_nvme = drivers::nvme::nvme_devices();
+    assert!(!all_nvme.is_empty(), "NVMe device not attached");
+    let nvme = all_nvme[0].clone();
     assert!(nvme.block_count() >= 1024, "NVMe capacity too small");
 
-    // Test 1: 4 KiB (PRP1 + optional PRP2) write + flush + read-back verification.
-    let lba_sz = nvme.block_size();
-    let io_blocks = 4096 / lba_sz;
-    let mut tx_4k = vec![0u8; 4096];
-    for (i, b) in tx_4k.iter_mut().enumerate() {
-        *b = ((i * 37) ^ 0xA5) as u8;
-    }
-    nvme.write(8, &tx_4k).await.expect("NVMe 4KiB write failed");
-    nvme.sync().await.expect("NVMe sync failed");
-    let mut rx_4k = vec![0u8; 4096];
-    nvme.read(8, &mut rx_4k)
-        .await
-        .expect("NVMe 4KiB read failed");
-    assert_eq!(rx_4k, tx_4k, "NVMe 4KiB readback mismatch");
+    for (idx, dev) in all_nvme.iter().enumerate() {
+        assert!(dev.block_count() >= 1024, "NVMe{idx} capacity too small");
+        let lba_sz = dev.block_size();
+        let io_blocks = 4096 / lba_sz;
+        let salt = (idx as u8).wrapping_mul(0x31);
 
-    // Test 2: 16 KiB multi-page (PRP1 + PRP-list) write + read-back verification.
-    let mut tx_16k = vec![0u8; 16 * 1024];
-    for (i, b) in tx_16k.iter_mut().enumerate() {
-        *b = ((i * 13) ^ 0x5C) as u8;
+        // Test 1: 4 KiB (PRP1 + optional PRP2) write + flush + read-back verification.
+        let mut tx_4k = vec![0u8; 4096];
+        for (i, b) in tx_4k.iter_mut().enumerate() {
+            *b = ((i * 37) ^ 0xA5) as u8 ^ salt;
+        }
+        dev.write(8, &tx_4k).await.expect("NVMe 4KiB write failed");
+        dev.sync().await.expect("NVMe sync failed");
+        let mut rx_4k = vec![0u8; 4096];
+        dev.read(8, &mut rx_4k)
+            .await
+            .expect("NVMe 4KiB read failed");
+        assert_eq!(rx_4k, tx_4k, "NVMe 4KiB readback mismatch");
+
+        // Test 2: 16 KiB multi-page (PRP1 + PRP-list) write + read-back verification.
+        let mut tx_16k = vec![0u8; 16 * 1024];
+        for (i, b) in tx_16k.iter_mut().enumerate() {
+            *b = ((i * 13) ^ 0x5C) as u8 ^ salt;
+        }
+        dev.write((8 + io_blocks * 4) as u64, &tx_16k)
+            .await
+            .expect("NVMe 16KiB PRP-list write failed");
+        let mut rx_16k = vec![0u8; 16 * 1024];
+        dev.read((8 + io_blocks * 4) as u64, &mut rx_16k)
+            .await
+            .expect("NVMe 16KiB PRP-list read failed");
+        assert_eq!(rx_16k, tx_16k, "NVMe 16KiB PRP-list readback mismatch");
+        assert!(
+            dev.irq_count() > 0,
+            "Expected hardware MSI-X/MSI interrupts from NVMe{idx} completions"
+        );
     }
-    nvme.write((8 + io_blocks * 4) as u64, &tx_16k)
-        .await
-        .expect("NVMe 16KiB PRP-list write failed");
-    let mut rx_16k = vec![0u8; 16 * 1024];
-    nvme.read((8 + io_blocks * 4) as u64, &mut rx_16k)
-        .await
-        .expect("NVMe 16KiB PRP-list read failed");
-    assert_eq!(rx_16k, tx_16k, "NVMe 16KiB PRP-list readback mismatch");
-    assert!(
-        nvme.irq_count() > 0,
-        "Expected hardware MSI-X/MSI interrupts from NVMe completions"
-    );
 
     if acpi_tables.ivrs.is_some() {
         let iommu_summary = drivers::iommu::amd_vi::summary()
@@ -697,7 +704,7 @@ async fn run_x86_64_nvme_gpu_smoke() {
     let amd_vi_units = drivers::iommu::amd_vi::summary().map_or(0, |s| s.unit_count);
     let nvidia_gpus = drivers::gpu::nvidia::chardev::attached_gpus().len();
     arch::x86_64::serial::write_fmt(format_args!(
-        "[nvme-gpu-smoke] PASS: ecam_segs={}, pcie_devs={}, fadt={}, ivrs={}, amd_vi_units={}, nvidia_gpus={}, pat=0x{:x}, nvme=\"{}\" ({}x{}B), irq_mode={:?}, msi_irqs={}\n",
+        "[nvme-gpu-smoke] PASS: ecam_segs={}, pcie_devs={}, fadt={}, ivrs={}, amd_vi_units={}, nvidia_gpus={}, pat=0x{:x}, nvme=\"{}\" ({}x{}B), nvme_count={}, irq_mode={:?}, msi_irqs={}\n",
         acpi_tables.ecam_segments().len(),
         pci_devs.len(),
         acpi_tables.fadt.present,
@@ -708,6 +715,7 @@ async fn run_x86_64_nvme_gpu_smoke() {
         nvme.model(),
         nvme.block_count(),
         nvme.block_size(),
+        all_nvme.len(),
         nvme.interrupt_mode(),
         nvme.irq_count(),
     ));

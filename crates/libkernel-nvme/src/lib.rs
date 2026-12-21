@@ -874,4 +874,84 @@ mod tests {
             .is_none()
         );
     }
+
+    #[test]
+    fn mock_nvme_hmb_enable_and_multi_drive_budget() {
+        let mut id_ctrl = vec![0u8; PAGE_SIZE];
+        // HMPRE = 16 pages, HMMIN = 4 pages, HMMAXD = 8, HMMINDS = 2 (in 4 KiB units).
+        id_ctrl[hmb::NVME_ID_CTRL_HMPRE_OFFSET..hmb::NVME_ID_CTRL_HMPRE_OFFSET + 4]
+            .copy_from_slice(&16u32.to_le_bytes());
+        id_ctrl[hmb::NVME_ID_CTRL_HMMIN_OFFSET..hmb::NVME_ID_CTRL_HMMIN_OFFSET + 4]
+            .copy_from_slice(&4u32.to_le_bytes());
+        id_ctrl[hmb::NVME_ID_CTRL_HMMAXD_OFFSET..hmb::NVME_ID_CTRL_HMMAXD_OFFSET + 2]
+            .copy_from_slice(&8u16.to_le_bytes());
+        id_ctrl[hmb::NVME_ID_CTRL_HMMINDS_OFFSET..hmb::NVME_ID_CTRL_HMMINDS_OFFSET + 4]
+            .copy_from_slice(&2u32.to_le_bytes());
+
+        // Host-wide mock budget of 24 pages shared across 3 NVMe drives:
+        //   drive 0 requests 16 -> gets 16 (remaining = 8)
+        //   drive 1 requests 16 -> capped to 8 (remaining = 0)
+        //   drive 2 requests 16 -> skipped cleanly (remaining = 0 < hmmin)
+        let mut remaining_pages: u64 = 24;
+
+        let mut drv0 = make_ctrl(1);
+        let ok_cqe0 = 1u32 | (1u32 << 16);
+        drv0.admin_q.cq_buf.data[12..16].copy_from_slice(&ok_cqe0.to_le_bytes());
+        let hmb0 = drv0
+            .try_enable_hmb_with_budget(
+                hmb::CRUCIAL_P310_VENDOR_ID,
+                hmb::CRUCIAL_P310_DEVICE_ID,
+                3,
+                0,
+                0,
+                &id_ctrl,
+                remaining_pages * (PAGE_SIZE as u64),
+            )
+            .expect("drive 0 HMB enabled");
+        assert_eq!(hmb0.total_pages, 16);
+        remaining_pages -= u64::from(hmb0.total_pages);
+        // Verify SQE opcode=0x09 (Set Features), FID=0x0D (HMB), EHM=1, HSIZE=16.
+        let sqe0 = &drv0.admin_q.sq_buf.data[0..64];
+        assert_eq!(
+            u32::from_le_bytes(sqe0[0..4].try_into().unwrap()) & 0xFF,
+            0x09
+        );
+        assert_eq!(u32::from_le_bytes(sqe0[40..44].try_into().unwrap()), 0x0D);
+        assert_eq!(u32::from_le_bytes(sqe0[44..48].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(sqe0[48..52].try_into().unwrap()), 16);
+        let desc_count0 = u32::from_le_bytes(sqe0[60..64].try_into().unwrap());
+        assert!((1..=8).contains(&desc_count0));
+
+        let mut drv1 = make_ctrl(1);
+        let ok_cqe1 = 1u32 | (1u32 << 16);
+        drv1.admin_q.cq_buf.data[12..16].copy_from_slice(&ok_cqe1.to_le_bytes());
+        let hmb1 = drv1
+            .try_enable_hmb_with_budget(
+                hmb::CRUCIAL_P310_VENDOR_ID,
+                hmb::CRUCIAL_P310_DEVICE_ID,
+                4,
+                0,
+                0,
+                &id_ctrl,
+                remaining_pages * (PAGE_SIZE as u64),
+            )
+            .expect("drive 1 HMB capped");
+        assert_eq!(hmb1.total_pages, 8);
+        remaining_pages -= u64::from(hmb1.total_pages);
+        assert_eq!(remaining_pages, 0);
+
+        let mut drv2 = make_ctrl(1);
+        assert!(
+            drv2.try_enable_hmb_with_budget(
+                hmb::CRUCIAL_P310_VENDOR_ID,
+                hmb::CRUCIAL_P310_DEVICE_ID,
+                5,
+                0,
+                0,
+                &id_ctrl,
+                remaining_pages * (PAGE_SIZE as u64),
+            )
+            .is_none()
+        );
+    }
 }

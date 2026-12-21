@@ -405,6 +405,18 @@ fn probe_and_decode_bars(bdf: PciBdf, bar_slots: usize) -> [Option<PciBar>; 6] {
     bars
 }
 
+fn merge_mmio32(
+    acc: Option<switch::MmioWindow>,
+    next: Option<switch::MmioWindow>,
+) -> Option<switch::MmioWindow> {
+    match (acc, next) {
+        (Some(a), Some(b)) => Some(a.union(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scan_bus(
     segment: u16,
@@ -416,8 +428,9 @@ fn scan_bus(
     depth: u8,
     planner: &mut switch::SwitchPlanner,
     out: &mut Vec<PciDevice>,
-) -> u8 {
+) -> (u8, Option<switch::MmioWindow>) {
     let mut max_bus_seen = bus;
+    let mut bus_mmio32: Option<switch::MmioWindow> = None;
     let mut siblings = switch::SiblingTracker::new();
 
     for device in 0..32u8 {
@@ -468,6 +481,20 @@ fn scan_bus(
                 2
             };
             let bars = probe_and_decode_bars(bdf, bar_slots);
+            for b in bars.iter().flatten() {
+                if let PciBar::Memory {
+                    base,
+                    size,
+                    prefetchable: false,
+                    ..
+                } = *b
+                    && base != 0
+                    && let Some(win) = switch::MmioWindow::from_bar(base, size)
+                    && win.limit <= (u32::MAX as u64)
+                {
+                    bus_mmio32 = merge_mmio32(bus_mmio32, Some(win));
+                }
+            }
             let (msi_cap_offset, msix_cap_offset, pcie_cap_offset) = find_capabilities(bdf, 0x34);
             let pcie_port_type = pcie_cap_offset
                 .map(|off| switch::decode_pcie_port_type(config_read16(bdf, off as u16 + 0x02)));
@@ -598,7 +625,7 @@ fn scan_bus(
 
             if let Some((child_range, child_mem, child_pref)) = next_child_range {
                 ensure_ecam_bus_mapped(segment, child_range.secondary);
-                let sub_used = scan_bus(
+                let (sub_used, sub_mmio32) = scan_bus(
                     segment,
                     child_range.secondary,
                     Some(bus),
@@ -609,6 +636,28 @@ fn scan_bus(
                     planner,
                     out,
                 );
+                // Widen unconfigured switch/bridge MMIO32 windows so BARs
+                // auto-assigned beneath nested ports remain routable.
+                if (assigned_unconfigured || child_mem.is_none())
+                    && let Some(needed) = sub_mmio32
+                    && let Some(reg_val) = switch::encode_mmio32_window(needed)
+                {
+                    let decoded = switch::decode_mmio32_window(reg_val);
+                    config_write32(bdf, switch::PCI_MEM_BASE_LIMIT_REG, reg_val);
+                    config_write16(
+                        bdf,
+                        PCI_COMMAND_OFFSET,
+                        config_read16(bdf, PCI_COMMAND_OFFSET)
+                            | PCI_CMD_MEMORY_SPACE
+                            | PCI_CMD_BUS_MASTER,
+                    );
+                    if let Some(ref mut hdr) = out[dev_idx].bridge_header {
+                        hdr.memory_window = decoded;
+                    }
+                    bus_mmio32 = merge_mmio32(bus_mmio32, decoded);
+                } else {
+                    bus_mmio32 = merge_mmio32(bus_mmio32, child_mem.or(sub_mmio32));
+                }
                 if assigned_unconfigured {
                     let final_sub = sub_used.max(child_range.secondary);
                     let bus_reg = (bus as u32)
@@ -625,7 +674,7 @@ fn scan_bus(
             }
         }
     }
-    max_bus_seen
+    (max_bus_seen, bus_mmio32)
 }
 
 /// Discovers all PCIe devices via ACPI `MCFG` ECAM (plus legacy `0xCF8`/`0xCFC`
@@ -888,10 +937,25 @@ pub fn enable_bus_master(bdf: PciBdf) {
     );
 }
 
+/// Enables PCI memory space + bus mastering on `bdf` and every enclosing
+/// Type-1 bridge/switch port along its path up to the root complex so
+/// downstream BAR MMIO, DMA, and upstream MSI/MSI-X writes route cleanly
+/// across multi-level switch fabrics (e.g. `x3130` / AMD Promontory21).
+pub fn enable_bridge_path(bdf: PciBdf) {
+    if bdf.bus != 0 {
+        for bridge in bridges_for_bus(bdf.bus) {
+            if bridge.bdf.segment == bdf.segment {
+                enable_bus_master(bridge.bdf);
+            }
+        }
+    }
+    enable_bus_master(bdf);
+}
+
 /// Attempts to configure MSI-X (vector 0 -> BSP APIC ID, `idt_vector`) or MSI,
 /// masking legacy INTx when successful.
 pub fn configure_msi_or_msix(dev: &PciDevice, handler: Option<fn(u8)>) -> PciInterruptMode {
-    enable_bus_master(dev.bdf);
+    enable_bridge_path(dev.bdf);
 
     let bsp_apic = acpi::topology().bsp_apic_id;
     let Some(apic_id_u8) = u8::try_from(bsp_apic).ok() else {
@@ -1067,5 +1131,71 @@ mod tests {
             device: 0,
             function: 0,
         }];
+    }
+
+    #[ktest]
+    fn dual_nvme_x3130_switch_routing_validates_windows() {
+        let mut planner = switch::SwitchPlanner::new(0, switch::DEFAULT_MAX_SWITCH_DEPTH);
+        let root_range = switch::BusRange {
+            secondary: 0,
+            subordinate: u8::MAX,
+        };
+        let mut root_siblings = switch::SiblingTracker::new();
+
+        // Root port -> x3130-upstream [1..=4] -> two xio3130-downstream [2..=2] and [3..=3]
+        let mut rp_hdr =
+            switch::decode_type1_bridge(0x01, 0x00_04_01_00, 0xD030_D000, 0x0000_FFF0, 0, 0)
+                .expect("root port header");
+        let rp_range = planner
+            .validate_and_enter(
+                0,
+                root_range,
+                None,
+                None,
+                0,
+                &mut root_siblings,
+                &mut rp_hdr,
+            )
+            .expect("enter root port");
+
+        let mut up_siblings = switch::SiblingTracker::new();
+        let mut up_hdr =
+            switch::decode_type1_bridge(0x01, 0x00_04_02_01, 0xD030_D000, 0x0000_FFF0, 0, 0)
+                .expect("x3130 upstream header");
+        let up_range = planner
+            .validate_and_enter(
+                1,
+                rp_range,
+                rp_hdr.memory_window,
+                None,
+                1,
+                &mut up_siblings,
+                &mut up_hdr,
+            )
+            .expect("enter x3130 upstream");
+
+        let nvme0_bar = switch::MmioWindow::from_bar(0xD010_0000, 0x4000).expect("nvme0 BAR0");
+        let nvme1_bar = switch::MmioWindow::from_bar(0xD020_0000, 0x4000).expect("nvme1 BAR0");
+        let mut dn_siblings = switch::SiblingTracker::new();
+
+        for (bus_num, bar) in [(3u8, nvme0_bar), (4u8, nvme1_bar)] {
+            let mem_reg = switch::encode_mmio32_window(bar).expect("encode downstream window");
+            let bus_reg = 2u32 | ((bus_num as u32) << 8) | ((bus_num as u32) << 16);
+            let mut dn_hdr = switch::decode_type1_bridge(0x01, bus_reg, mem_reg, 0x0000_FFF0, 0, 0)
+                .expect("downstream header");
+            let dn_range = planner
+                .validate_and_enter(
+                    2,
+                    up_range,
+                    up_hdr.memory_window,
+                    None,
+                    2,
+                    &mut dn_siblings,
+                    &mut dn_hdr,
+                )
+                .expect("enter downstream switch port");
+            assert!(dn_range.contains_bus(bus_num));
+            assert!(dn_hdr.memory_window.expect("mem window").contains(bar));
+        }
     }
 }
