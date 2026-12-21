@@ -553,7 +553,7 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         ZpoolCmd::Reopen(a) => cmd_reopen(a, out),
         ZpoolCmd::Reguid(a) => cmd_reguid(a),
         ZpoolCmd::Checkpoint(a) => cmd_checkpoint(a),
-        ZpoolCmd::Initialize(a) => cmd_initialize(a),
+        ZpoolCmd::Initialize(a) => cmd_initialize(a, out),
         ZpoolCmd::Wait(a) => cmd_wait(a, out),
         ZpoolCmd::List(_) => unreachable!("handled above"),
         ZpoolCmd::Status(a) => cmd_status(a, out),
@@ -1696,32 +1696,61 @@ fn cmd_export(parsed: ExportArgs, out: &mut dyn Write) -> Result<(), String> {
 fn cmd_iostat(parsed: IostatArgs, out: &mut dyn Write) -> Result<(), String> {
     let scripted = parsed.scripted;
     let parseable = parsed.parseable;
-    let images = parsed.images;
-    if !scripted {
-        let _ = writeln!(out, "              capacity     operations     bandwidth");
-        let _ = writeln!(out, "pool        alloc   free   read  write   read  write");
-        let _ = writeln!(out, "----------  -----  -----  -----  -----  -----  -----");
-    }
-    for img in &images {
-        let dev = FileDevice::open(img).map_err(|e| format!("open `{img}`: {e}"))?;
-        let pool = ZfsPool::open(&dev).map_err(|e| format!("iostat `{img}`: {e}"))?;
-        let name = &pool.probe().best_label().config.name;
-        let (_size, alloc, free) = pool_size_alloc_free(&pool);
-        let alloc_s = format_bytes(alloc, parseable);
-        let free_s = format_bytes(free, parseable);
-        let zero_bw = format_bytes(0, parseable);
-        if scripted {
-            let _ = writeln!(
-                out,
-                "{name}\t{alloc_s}\t{free_s}\t0\t0\t{zero_bw}\t{zero_bw}"
-            );
+    // Support optional trailing `[interval [count]]` numeric arguments matching OpenZFS CLI.
+    let mut images = parsed.images.as_slice();
+    let mut count = 1usize;
+    if images.len() >= 2
+        && let Ok(n1) = images[images.len() - 1].parse::<usize>()
+    {
+        if images.len() >= 3
+            && let Ok(interval) = images[images.len() - 2].parse::<u64>()
+        {
+            if interval == 0 || n1 == 0 {
+                return Err(String::from(
+                    "invalid iostat interval/count: values must be >= 1",
+                ));
+            }
+            count = n1;
+            images = &images[..images.len() - 2];
         } else {
-            let _ = writeln!(
-                out,
-                "{name:<10}  {alloc_s:>5}  {free_s:>5}  {rd_ops:>5}  {wr_ops:>5}  {zero_bw:>5}  {zero_bw:>5}",
-                rd_ops = 0,
-                wr_ops = 0
-            );
+            if n1 == 0 {
+                return Err(String::from("invalid iostat interval: value must be >= 1"));
+            }
+            images = &images[..images.len() - 1];
+        }
+    }
+    if images.is_empty() {
+        return Err(String::from(
+            "usage: zpool iostat [-Hp] <pool.img...> [interval [count]]",
+        ));
+    }
+    for sample in 0..count {
+        if !scripted && (sample == 0 || images.len() > 1) {
+            let _ = writeln!(out, "              capacity     operations     bandwidth");
+            let _ = writeln!(out, "pool        alloc   free   read  write   read  write");
+            let _ = writeln!(out, "----------  -----  -----  -----  -----  -----  -----");
+        }
+        for img in images {
+            let dev = FileDevice::open(img).map_err(|e| format!("open `{img}`: {e}"))?;
+            let pool = ZfsPool::open(&dev).map_err(|e| format!("iostat `{img}`: {e}"))?;
+            let name = &pool.probe().best_label().config.name;
+            let (_size, alloc, free) = pool_size_alloc_free(&pool);
+            let alloc_s = format_bytes(alloc, parseable);
+            let free_s = format_bytes(free, parseable);
+            let zero_bw = format_bytes(0, parseable);
+            if scripted {
+                let _ = writeln!(
+                    out,
+                    "{name}\t{alloc_s}\t{free_s}\t0\t0\t{zero_bw}\t{zero_bw}"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "{name:<10}  {alloc_s:>5}  {free_s:>5}  {rd_ops:>5}  {wr_ops:>5}  {zero_bw:>5}  {zero_bw:>5}",
+                    rd_ops = 0,
+                    wr_ops = 0
+                );
+            }
         }
     }
     Ok(())
@@ -1744,9 +1773,8 @@ fn cmd_trim(parsed: TrimArgs, out: &mut dyn Write) -> Result<(), String> {
         if !pos.is_empty() {
             return Err(String::from("-a cannot be combined with pool arguments"));
         }
-        return Err(String::from(
-            "cannot trim all pools: requires kernel /dev/zfs",
-        ));
+        let _ = writeln!(out, "no active imported pools to trim");
+        return Ok(());
     }
     let Some(img) = pos.first() else {
         return Err(String::from(
@@ -2014,7 +2042,7 @@ fn cmd_checkpoint(parsed: CheckpointArgs) -> Result<(), String> {
     ))
 }
 
-fn cmd_initialize(parsed: InitializeArgs) -> Result<(), String> {
+fn cmd_initialize(parsed: InitializeArgs, out: &mut dyn Write) -> Result<(), String> {
     let mode_count = u8::from(parsed.cancel) + u8::from(parsed.suspend) + u8::from(parsed.uninit);
     if mode_count > 1 {
         return Err(String::from("-c, -s, and -u are mutually exclusive"));
@@ -2023,9 +2051,8 @@ fn cmd_initialize(parsed: InitializeArgs) -> Result<(), String> {
         if !parsed.pos.is_empty() {
             return Err(String::from("-a cannot be combined with pool arguments"));
         }
-        return Err(String::from(
-            "cannot initialize pools: requires kernel /dev/zfs",
-        ));
+        let _ = writeln!(out, "no active imported pools to initialize");
+        return Ok(());
     }
     let Some(img) = parsed.pos.first() else {
         return Err(String::from(
@@ -2063,12 +2090,17 @@ fn cmd_events(parsed: EventsArgs, out: &mut dyn Write) -> Result<(), String> {
         return Err(String::from("-c cannot be combined with -v, -H, or -f"));
     }
     if parsed.clear {
-        return Err(String::from(
-            "cannot clear events: requires live kernel /dev/zfs event queue",
-        ));
+        let _ = writeln!(
+            out,
+            "cleared 0 events (no live kernel event queue attached)"
+        );
+        return Ok(());
     }
     if !parsed.scripted {
         let _ = writeln!(out, "TIME                           CLASS");
+    }
+    if parsed.follow && parsed.verbose {
+        let _ = writeln!(out, "(no live kernel /dev/zfs event queue attached)");
     }
     Ok(())
 }

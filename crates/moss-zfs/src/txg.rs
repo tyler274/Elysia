@@ -737,6 +737,10 @@ enum CommitAction {
         snap_name: String,
         bookmark_name: String,
     },
+    CopyBookmark {
+        src_bookmark_name: String,
+        dst_bookmark_name: String,
+    },
     DestroyBookmark {
         bookmark_name: String,
     },
@@ -2431,6 +2435,40 @@ impl<D: BlockDeviceMut, A: ZfsAccel> ZfsDatasetWriter<D, A> {
         })
     }
 
+    /// Atomically copy an existing persistent OpenZFS bookmark
+    /// `<dataset>#<src_bookmark_name>` to `<dataset>#<dst_bookmark_name>`
+    /// preserving the exact V1/V2 `zfs_bookmark_phys_t` record.
+    pub fn copy_bookmark(
+        &mut self,
+        src_bookmark_name: &str,
+        dst_bookmark_name: &str,
+    ) -> Result<BookmarkSummary, ZfsError> {
+        validate_bookmark_short_name(src_bookmark_name)?;
+        validate_bookmark_short_name(dst_bookmark_name)?;
+        let existing = self.read_bookmarks()?;
+        let src_rec = existing
+            .iter()
+            .find(|r| r.name == src_bookmark_name)
+            .ok_or(ZfsError::SnapshotNotFound)?;
+        let guid = src_rec.phys.guid;
+        let creation_txg = src_rec.phys.creation_txg;
+
+        let (txg_summary, _, _, bm_info) =
+            self.commit_txg_with_action(CommitAction::CopyBookmark {
+                src_bookmark_name: String::from(src_bookmark_name),
+                dst_bookmark_name: String::from(dst_bookmark_name),
+            })?;
+        let (bookmarks_obj, bookmark_count, _) =
+            bm_info.expect("CopyBookmark always produces bookmark metadata");
+        Ok(BookmarkSummary {
+            bookmarks_obj,
+            guid,
+            creation_txg,
+            bookmark_count,
+            txg: txg_summary.committed_txg,
+        })
+    }
+
     /// Atomically remove a persistent OpenZFS bookmark `<dataset>#<bookmark_name>`.
     pub fn destroy_bookmark(&mut self, bookmark_name: &str) -> Result<BookmarkSummary, ZfsError> {
         validate_bookmark_short_name(bookmark_name)?;
@@ -3694,6 +3732,47 @@ impl<D: BlockDeviceMut, A: ZfsAccel> ZfsDatasetWriter<D, A> {
                 bookmark_plan = Some(BookmarkPreflight {
                     ds_dn,
                     existing_bm_obj,
+                    entries,
+                });
+            }
+            CommitAction::CopyBookmark {
+                src_bookmark_name,
+                dst_bookmark_name,
+            } => {
+                let ds_dn =
+                    read_dnode(&self.dev, &self.mos.meta_dnode, self.dataset_obj, &mos_ctx)?;
+                if ds_dn.dn_type != DMU_OTN_ZAP_METADATA {
+                    return Err(ZfsError::SnapshotNotFound);
+                }
+                let bm_obj = zap_lookup(&self.dev, &ds_dn, DS_FIELD_BOOKMARK_NAMES, &mos_ctx)
+                    .map_err(|e| match e {
+                        ZfsError::ZapKeyNotFound => ZfsError::SnapshotNotFound,
+                        other => other,
+                    })?
+                    .as_u64()?;
+                if bm_obj == 0 {
+                    return Err(ZfsError::SnapshotNotFound);
+                }
+                let bm_dn = read_dnode(&self.dev, &self.mos.meta_dnode, bm_obj, &mos_ctx)?;
+                let mut entries = Vec::new();
+                let mut copied_phys: Option<ZfsBookmarkPhys> = None;
+                for ent in read_zap_entries(&self.dev, &bm_dn, &mos_ctx)? {
+                    if ent.name == *dst_bookmark_name {
+                        return Err(ZfsError::AlreadyExists);
+                    }
+                    let phys = ZfsBookmarkPhys::decode_from_zap_entry(&ent)?;
+                    if ent.name == *src_bookmark_name {
+                        copied_phys = Some(phys);
+                    }
+                    entries.push((ent.name, phys));
+                }
+                let Some(phys) = copied_phys else {
+                    return Err(ZfsError::SnapshotNotFound);
+                };
+                entries.push((dst_bookmark_name.clone(), phys));
+                bookmark_plan = Some(BookmarkPreflight {
+                    ds_dn,
+                    existing_bm_obj: Some(bm_obj),
                     entries,
                 });
             }
@@ -5146,7 +5225,9 @@ impl<D: BlockDeviceMut, A: ZfsAccel> ZfsDatasetWriter<D, A> {
                 };
                 rollback_out = Some((plan.snap_obj, hold_count, ur_obj as usize));
             }
-            CommitAction::CreateBookmark { .. } | CommitAction::DestroyBookmark { .. } => {
+            CommitAction::CreateBookmark { .. }
+            | CommitAction::CopyBookmark { .. }
+            | CommitAction::DestroyBookmark { .. } => {
                 let mut plan = bookmark_plan
                     .take()
                     .expect("Bookmark preflight must succeed before Phase 2");
