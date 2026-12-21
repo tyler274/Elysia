@@ -20,6 +20,7 @@ pub mod aarch64;
 pub mod backend;
 pub mod policy;
 pub mod riscv64;
+pub mod wx_backend;
 pub mod x86_64;
 
 #[cfg(kani)]
@@ -37,6 +38,7 @@ pub use policy::{
     JitImage, JitMetadata, WxExecPageBackend, WxJitSlot, WxPermissions, WxSealState,
 };
 pub use riscv64::Riscv64JitBackend;
+pub use wx_backend::{ElysiaWxExecPageBackend, WxSlotHandle};
 pub use x86_64::{ENDBR64_BYTES, LFENCE_BYTES, X86_64JitBackend};
 
 /// Execution plan selected by [`compile_or_select`] under a [`BpfJitPolicy`].

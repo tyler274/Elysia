@@ -14,6 +14,8 @@ pub const PR_MOSS_SET_CHECKPOINT: u64 = 0x4D4F_5355;
 ///
 /// Assigned the next free slot after `PR_MOSS_SET_MEMGUARD` (`0x4D4F_5365`).
 pub const PR_MOSS_CHECKPOINT_COW: u64 = 0x4D4F_5366;
+/// Clean Elysia alias for [`PR_MOSS_CHECKPOINT_COW`].
+pub const PR_ELYSIA_CHECKPOINT_COW: u64 = PR_MOSS_CHECKPOINT_COW;
 
 /// Return value when `PR_MOSS_SET_FAULT_POLICY` initially arms a policy.
 pub const MOSS_RECOVER_ARMED: i64 = 0;

@@ -144,6 +144,52 @@ impl SudState {
     }
 }
 
+/// Linux `AUDIT_ARCH_RISCV64` (`EM_RISCV | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE`).
+pub const AUDIT_ARCH_RISCV64: u32 = 0xC000_00F3;
+/// Linux `si_code` for `seccomp` `SIGSYS` delivery.
+pub const SYS_SECCOMP: i32 = 1;
+
+/// Structured `siginfo_t` payload fields for `riscv64` `SIGSYS` delivery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RiscvSigsysInfo {
+    /// Signal number (always [`SIGSYS`] = `31`).
+    pub si_signo: u32,
+    /// Origin code ([`SYS_SECCOMP`] or [`SYS_USER_DISPATCH`]).
+    pub si_code: i32,
+    /// Address of the trapped `ecall` return PC.
+    pub si_call_addr: u64,
+    /// Trapped syscall number (`a7`).
+    pub si_syscall: i32,
+    /// Audit architecture tag (always [`AUDIT_ARCH_RISCV64`]).
+    pub si_arch: u32,
+}
+
+impl RiscvSigsysInfo {
+    /// Constructs a `SIGSYS` payload for `SYS_USER_DISPATCH` on `riscv64`.
+    #[inline]
+    pub const fn for_sud(call_addr: u64, syscall_nr: i32) -> Self {
+        Self {
+            si_signo: SIGSYS,
+            si_code: SYS_USER_DISPATCH as i32,
+            si_call_addr: call_addr,
+            si_syscall: syscall_nr,
+            si_arch: AUDIT_ARCH_RISCV64,
+        }
+    }
+
+    /// Constructs a `SIGSYS` payload for `SECCOMP_RET_TRAP` on `riscv64`.
+    #[inline]
+    pub const fn for_seccomp(call_addr: u64, syscall_nr: i32) -> Self {
+        Self {
+            si_signo: SIGSYS,
+            si_code: SYS_SECCOMP,
+            si_call_addr: call_addr,
+            si_syscall: syscall_nr,
+            si_arch: AUDIT_ARCH_RISCV64,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +238,19 @@ mod tests {
         assert!(!sud.is_active());
         assert_eq!(sud.selector_va(), None);
         assert!(sud.bypasses(0x11000));
+    }
+
+    #[test]
+    fn riscv64_sigsys_info_matches_linux_uapi() {
+        let info = RiscvSigsysInfo::for_sud(0x40_1234, 64);
+        assert_eq!(info.si_signo, SIGSYS);
+        assert_eq!(info.si_code, SYS_USER_DISPATCH as i32);
+        assert_eq!(info.si_call_addr, 0x40_1234);
+        assert_eq!(info.si_syscall, 64);
+        assert_eq!(info.si_arch, AUDIT_ARCH_RISCV64);
+
+        let seccomp = RiscvSigsysInfo::for_seccomp(0x40_5678, 93);
+        assert_eq!(seccomp.si_code, SYS_SECCOMP);
+        assert_eq!(seccomp.si_arch, AUDIT_ARCH_RISCV64);
     }
 }
