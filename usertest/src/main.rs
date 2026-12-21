@@ -9,6 +9,7 @@ use std::{
 mod bhyve;
 mod bpf;
 mod capsicum;
+mod casefold_teb;
 mod dm_crypt;
 mod drm_kms;
 mod drm_prime;
