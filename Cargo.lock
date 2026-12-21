@@ -1286,6 +1286,7 @@ dependencies = [
  "sched-policy",
  "sched-state",
  "security",
+ "security-wire",
  "seek",
  "smoltcp",
  "socket-desc",
@@ -1820,6 +1821,17 @@ name = "security"
 version = "0.2.2"
 dependencies = [
  "proptest",
+]
+
+[[package]]
+name = "security-wire"
+version = "0.1.0"
+dependencies = [
+ "cve-proofs",
+ "eac-lockdown",
+ "oci-sandbox",
+ "vmm-nested-multi",
+ "zfs-container-lease",
 ]
 
 [[package]]

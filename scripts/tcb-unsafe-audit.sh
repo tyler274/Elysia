@@ -113,6 +113,7 @@ PURE_SAFE_CRATES=(
     "crates/zfs/elysia-zfs-cli"
     "crates/zfs/elysia-zfs-ioctl"
     "crates/security/oci-sandbox"
+    "crates/security/security-wire"
     "crates/fs/storage-proto"
     "crates/zfs/zfs-container-lease"
 )

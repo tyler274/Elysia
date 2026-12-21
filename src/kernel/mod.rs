@@ -8,5 +8,6 @@ pub mod memguard;
 pub mod perf;
 pub mod power;
 pub mod rand;
+pub mod security_wire;
 pub mod sysinfo;
 pub mod uname;

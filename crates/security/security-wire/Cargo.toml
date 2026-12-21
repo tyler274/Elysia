@@ -1,0 +1,16 @@
+[package]
+name = "security-wire"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-safe no_std dispatch state and self-tests wiring oci-sandbox, zfs-container-lease, eac-lockdown, vmm-nested-multi, and cve-proofs"
+license = "MIT"
+
+[dependencies]
+cve-proofs = { path = "../cve-proofs" }
+eac-lockdown = { path = "../eac-lockdown" }
+oci-sandbox = { path = "../oci-sandbox" }
+vmm-nested-multi = { path = "../../virt/vmm-nested-multi" }
+zfs-container-lease = { path = "../../zfs/zfs-container-lease" }
+
+[lints]
+workspace = true

@@ -76,6 +76,16 @@ pub const PR_MOSS_CAP_IOCTLS_LIMIT: i32 = 0x4d4f_5363;
 pub const PR_MOSS_CAP_RIGHTS_GET: i32 = 0x4d4f_5364;
 /// Moss: configure per-core MemGuard bandwidth cap.
 pub const PR_MOSS_SET_MEMGUARD: i32 = 0x4d4f_5365;
+/// Elysia: rootless OCI sandbox subid/peer-auth/3-tier containment lifecycle op.
+pub const PR_ELYSIA_OCI_SANDBOX_OP: i32 = 0x454c_5901;
+/// Elysia: delegated ZFS `DatasetLease` acquire/query/destroy/reap op.
+pub const PR_ELYSIA_ZFS_LEASE_OP: i32 = 0x454c_5902;
+/// Elysia: `elysian-eac` monotonic lockdown and BPF LSM hook evaluation op.
+pub const PR_ELYSIA_EAC_LOCKDOWN_OP: i32 = 0x454c_5903;
+/// Elysia: multi-arch nested virtualization and Hyper-V `hv_sock` probe op.
+pub const PR_ELYSIA_VMM_NESTED_PROBE: i32 = 0x454c_5904;
+/// Elysia: CVE/advisory regression proofs and storage codec self-test op.
+pub const PR_ELYSIA_SECURITY_SELFTEST: i32 = 0x454c_5905;
 
 /// Maximum Linux signal number accepted by `PR_SET_PDEATHSIG`.
 pub const MAX_PDEATHSIG: u64 = 64;

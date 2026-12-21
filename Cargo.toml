@@ -92,6 +92,7 @@ members = [
     "crates/core/ftmr",
     "crates/core/ntsync",
     "crates/security/security",
+    "crates/security/security-wire",
     "crates/core/ttd",
     "crates/core/timerfd",
     "crates/drivers/usb",
@@ -256,6 +257,7 @@ stat = { workspace = true }
 stat-abi = { workspace = true }
 statfs-abi = { workspace = true }
 tty = { workspace = true }
+security-wire = { path = "crates/security/security-wire" }
 uts = { workspace = true }
 wait = { workspace = true }
 xattr = { workspace = true }
