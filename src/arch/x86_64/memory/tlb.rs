@@ -53,9 +53,13 @@ pub fn invlpg(va: usize) {
     }
 }
 
-/// Flushes all non-global TLB entries on the current CPU by reloading `CR3`.
+/// Flushes all non-global TLB entries on the current CPU using `INVPCID`
+/// type 1 for PCID 0 when supported, falling back to a `CR3` reload.
 #[inline]
 pub fn flush_all_local() {
+    if cpu_ops::invpcid_single_context(0) {
+        return;
+    }
     unsafe {
         asm!(
             "mov {tmp}, cr3",

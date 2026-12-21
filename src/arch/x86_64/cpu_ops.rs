@@ -485,24 +485,88 @@ pub fn zero_lines(buf: &mut [u8]) {
     sfence();
 }
 
+/// 16-byte `INVPCID` operand descriptor (Intel SDM Vol. 2A / AMD64 APM Vol. 3).
+#[repr(C, align(16))]
+struct InvpcidDesc {
+    pcid: u64,
+    linear_addr: u64,
+}
+
+/// Returns `true` once `CR4.PCIDE` has been enabled on the CPU.
+#[inline]
+pub fn pcid_active() -> bool {
+    (ACTIVE_CR4_FEATURES.load(Ordering::Relaxed) & CR4_PCIDE) != 0
+}
+
+/// Returns `true` once `INVPCID` is advertised and active.
+#[inline]
+pub fn invpcid_active() -> bool {
+    INVPCID_ACTIVE.load(Ordering::Relaxed)
+}
+
+#[inline]
+fn invpcid_raw(ty: u64, pcid: u16, linear_addr: u64) {
+    let desc = InvpcidDesc {
+        pcid: u64::from(pcid & 0x0FFF),
+        linear_addr,
+    };
+    // SAFETY: Callers verify `INVPCID_ACTIVE`, mask `pcid` to `[11:0]` (keeping
+    // reserved bits `[63:12]` zero), and ensure `pcid == 0` when `CR4.PCIDE == 0`.
+    unsafe {
+        asm!(
+            "invpcid {ty}, [{desc}]",
+            ty = in(reg) ty,
+            desc = in(reg) &raw const desc,
+            options(nostack, preserves_flags, readonly),
+        );
+    }
+}
+
+/// `INVPCID` type 0: invalidates a single translation for `(pcid, va)`.
+/// Returns `false` when `INVPCID` is unsupported or when `pcid != 0` while
+/// `CR4.PCIDE` is clear (preventing `#GP`).
+#[inline]
+#[allow(dead_code)]
+pub fn invpcid_single_address(pcid: u16, va: usize) -> bool {
+    if !invpcid_active() || (!pcid_active() && pcid != 0) {
+        return false;
+    }
+    invpcid_raw(0, pcid, va as u64);
+    true
+}
+
+/// `INVPCID` type 1: invalidates all non-global translations for `pcid`.
+/// Returns `false` when `INVPCID` is unsupported or when `pcid != 0` while
+/// `CR4.PCIDE` is clear (preventing `#GP`).
+#[inline]
+pub fn invpcid_single_context(pcid: u16) -> bool {
+    if !invpcid_active() || (!pcid_active() && pcid != 0) {
+        return false;
+    }
+    invpcid_raw(1, pcid, 0);
+    true
+}
+
+/// `INVPCID` type 2: invalidates all translations (including global) for every PCID.
+/// Returns `false` when `INVPCID` is unsupported.
+#[inline]
+#[allow(dead_code)]
+pub fn invpcid_all_contexts() -> bool {
+    if !invpcid_active() {
+        return false;
+    }
+    invpcid_raw(2, 0, 0);
+    true
+}
+
 /// `INVPCID` type 3: invalidates all non-global translations for every PCID.
 /// Returns `false` (doing nothing) when `INVPCID` is unsupported.
 #[inline]
 pub fn invpcid_all_non_global() -> bool {
-    if !INVPCID_ACTIVE.load(Ordering::Relaxed) {
+    if !invpcid_active() {
         return false;
     }
-    let desc = [0u64; 2];
-    // SAFETY: `INVPCID` is supported; type 3 ignores the descriptor contents
-    // and is valid with `CR4.PCIDE` either clear or set.
-    unsafe {
-        asm!(
-            "invpcid {ty}, [{desc}]",
-            ty = in(reg) 3u64,
-            desc = in(reg) desc.as_ptr(),
-            options(nostack, preserves_flags, readonly),
-        );
-    }
+    invpcid_raw(3, 0, 0);
     true
 }
 
