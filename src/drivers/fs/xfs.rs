@@ -22,8 +22,8 @@ use libkernel::{
     proc::ids::{Gid, Uid},
 };
 use libkernel_dm_crypt::{
-    BlockDirIter, SfDirIter, XFS_BTREE_MAXLEVELS, XFS_SB_FEAT_INCOMPAT_FTYPE, XFS_SB_MAGIC,
-    XfsBmbtBlock, XfsBmdrRoot, XfsError, XfsInoFormat, XfsInode, XfsSuperblock,
+    BlockDirIter, SfDirIter, XFS_BTREE_MAXLEVELS, XFS_DIR2_LEAF_OFFSET, XFS_SB_FEAT_INCOMPAT_FTYPE,
+    XFS_SB_MAGIC, XfsBmbtBlock, XfsBmdrRoot, XfsError, XfsInoFormat, XfsInode, XfsSuperblock,
     fsblock_to_byte_offset, inode_to_byte_offset, lookup_extent_in_fork,
 };
 use log::warn;
@@ -315,35 +315,81 @@ impl XfsVfsInode {
             XfsInoFormat::Local => self.collect_sf_entries(),
             XfsInoFormat::Extents | XfsInoFormat::Btree => {
                 let blk_sz = u64::from(self.fs.sb.block_size);
-                if self.inode.size != blk_sz {
+                if blk_sz == 0 || !self.inode.size.is_multiple_of(blk_sz) {
+                    return Err(KernelError::InvalidValue);
+                }
+                let mut out = Vec::new();
+                let mut next_cookie = 0u64;
+                if self.inode.size == blk_sz {
+                    let Some((fsbno, false)) = self.lookup_data_extent(0).await? else {
+                        return Err(KernelError::InvalidValue);
+                    };
+                    let phys_byte = fsblock_to_byte_offset(&self.fs.sb, fsbno)
+                        .ok_or(KernelError::InvalidValue)?;
+                    let mut blk_buf = vec![0u8; blk_sz as usize];
+                    self.fs.read_bytes(phys_byte, &mut blk_buf).await?;
+                    let iter = BlockDirIter::new(
+                        &blk_buf,
+                        &self.fs.sb,
+                        fsbno,
+                        self.inode.ino,
+                        self.fs.has_ftype(),
+                    )
+                    .map_err(map_xfs_err)?;
+                    for entry_res in iter {
+                        let entry = entry_res.map_err(map_xfs_err)?;
+                        let name = core::str::from_utf8(entry.name)
+                            .map_err(|_| KernelError::InvalidValue)?;
+                        out.push(Dirent::new(
+                            String::from(name),
+                            InodeId::from_fsid_and_inodeid(self.fs.fs_id, entry.ino),
+                            xfs_ftype_to_vfs(entry.ftype),
+                            next_cookie,
+                        ));
+                        next_cookie += 1;
+                    }
+                    return Ok(out);
+                }
+
+                // Multi-block directory (`XD2D` / `XDD3`): scan data blocks
+                // below `XFS_DIR2_LEAF_OFFSET`, skipping sparse holes.
+                let data_limit = self.inode.size.min(XFS_DIR2_LEAF_OFFSET);
+                let num_blocks = data_limit / blk_sz;
+                // Bound memory/IO per readdir against corrupt giant directory sizes.
+                if num_blocks > 4096 {
                     return Err(KernelError::NotSupported);
                 }
-                let Some((fsbno, false)) = self.lookup_data_extent(0).await? else {
-                    return Err(KernelError::InvalidValue);
-                };
-                let phys_byte =
-                    fsblock_to_byte_offset(&self.fs.sb, fsbno).ok_or(KernelError::InvalidValue)?;
                 let mut blk_buf = vec![0u8; blk_sz as usize];
-                self.fs.read_bytes(phys_byte, &mut blk_buf).await?;
-                let iter = BlockDirIter::new(
-                    &blk_buf,
-                    &self.fs.sb,
-                    fsbno,
-                    self.inode.ino,
-                    self.fs.has_ftype(),
-                )
-                .map_err(map_xfs_err)?;
-                let mut out = Vec::new();
-                for (offset, entry_res) in (0u64..).zip(iter) {
-                    let entry = entry_res.map_err(map_xfs_err)?;
-                    let name =
-                        core::str::from_utf8(entry.name).map_err(|_| KernelError::InvalidValue)?;
-                    out.push(Dirent::new(
-                        String::from(name),
-                        InodeId::from_fsid_and_inodeid(self.fs.fs_id, entry.ino),
-                        xfs_ftype_to_vfs(entry.ftype),
-                        offset,
-                    ));
+                for lblk in 0..num_blocks {
+                    let Some((fsbno, unwritten)) = self.lookup_data_extent(lblk).await? else {
+                        continue;
+                    };
+                    if unwritten {
+                        continue;
+                    }
+                    let phys_byte = fsblock_to_byte_offset(&self.fs.sb, fsbno)
+                        .ok_or(KernelError::InvalidValue)?;
+                    self.fs.read_bytes(phys_byte, &mut blk_buf).await?;
+                    let iter = BlockDirIter::new_data_block(
+                        &blk_buf,
+                        &self.fs.sb,
+                        fsbno,
+                        self.inode.ino,
+                        self.fs.has_ftype(),
+                    )
+                    .map_err(map_xfs_err)?;
+                    for entry_res in iter {
+                        let entry = entry_res.map_err(map_xfs_err)?;
+                        let name = core::str::from_utf8(entry.name)
+                            .map_err(|_| KernelError::InvalidValue)?;
+                        out.push(Dirent::new(
+                            String::from(name),
+                            InodeId::from_fsid_and_inodeid(self.fs.fs_id, entry.ino),
+                            xfs_ftype_to_vfs(entry.ftype),
+                            next_cookie,
+                        ));
+                        next_cookie += 1;
+                    }
                 }
                 Ok(out)
             }

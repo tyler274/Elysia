@@ -1283,6 +1283,18 @@ pub const XFS_DIR2_BLOCK_MAGIC: u32 = 0x5844_3242;
 /// XFS v5 CRC-protected single-block directory magic (`b"XD3B"`).
 pub const XFS_DIR3_BLOCK_MAGIC: u32 = 0x5844_3342;
 
+/// XFS v4 multi-block directory data magic (`b"XD2D"`, Linux `v7.4` `xfs_da_format.h:110`).
+pub const XFS_DIR2_DATA_MAGIC: u32 = 0x5844_3244;
+
+/// XFS v5 CRC-protected multi-block directory data magic (`b"XDD3"`, Linux `v7.4` `xfs_da_format.h:142`).
+pub const XFS_DIR3_DATA_MAGIC: u32 = 0x5844_4433;
+
+/// Size of an XFS dir2/dir3 logical address space (`32 GiB`).
+pub const XFS_DIR2_SPACE_SIZE: u64 = 1u64 << 35;
+
+/// Logical byte offset where leaf blocks begin (`32 GiB`), separating data blocks from leaf/free blocks.
+pub const XFS_DIR2_LEAF_OFFSET: u64 = XFS_DIR2_SPACE_SIZE;
+
 /// Size of a v4 `xfs_dir2_data_hdr_t` header (bytes).
 pub const XFS_DIR2_DATA_HDR_LEN: usize = 16;
 
@@ -1699,7 +1711,77 @@ impl<'a> BlockDirIter<'a> {
         })
     }
 
-    /// Number of hash leaf entries recorded in the block tail.
+    /// Validates a multi-block XFS directory data block (`XD2D` / `XDD3`,
+    /// no trailing leaf/tail array).
+    pub fn new_data_block(
+        buf: &'a [u8],
+        sb: &XfsSuperblock,
+        expected_fsbno: u64,
+        expected_owner_ino: u64,
+        has_ftype: bool,
+    ) -> Result<Self, XfsError> {
+        let expected_daddr = fsblock_to_daddr(sb, expected_fsbno).ok_or(XfsError::InvalidBtree)?;
+        Self::new_data_block_inner(buf, sb, expected_daddr, expected_owner_ino, has_ftype, true)
+    }
+
+    pub(crate) fn new_data_block_inner(
+        buf: &'a [u8],
+        sb: &XfsSuperblock,
+        expected_daddr: u64,
+        expected_owner_ino: u64,
+        has_ftype: bool,
+        verify_crc: bool,
+    ) -> Result<Self, XfsError> {
+        let blk_len = usize::try_from(sb.block_size).map_err(|_| XfsError::BoundsOverflow)?;
+        if buf.len() < blk_len {
+            return Err(XfsError::BufferTooShort);
+        }
+        let block = &buf[..blk_len];
+        let hdr_len = if sb.is_v5() {
+            XFS_DIR3_DATA_HDR_LEN
+        } else {
+            XFS_DIR2_DATA_HDR_LEN
+        };
+        if blk_len < hdr_len {
+            return Err(XfsError::BufferTooShort);
+        }
+        let magic = read_be_u32(block, 0x00)?;
+        let expected_magic = if sb.is_v5() {
+            XFS_DIR3_DATA_MAGIC
+        } else {
+            XFS_DIR2_DATA_MAGIC
+        };
+        if magic != expected_magic {
+            return Err(XfsError::InvalidMagic);
+        }
+        if sb.is_v5() {
+            if verify_crc && !xfs_verify_cksum(block, XFS_DIR3_DATA_CRC_OFFSET) {
+                return Err(XfsError::ChecksumMismatch);
+            }
+            let blkno = read_be_u64(block, 0x08)?;
+            if blkno != expected_daddr {
+                return Err(XfsError::InvalidGeometry);
+            }
+            if block[0x18..0x28] != sb.effective_meta_uuid() {
+                return Err(XfsError::UuidMismatch);
+            }
+            let owner = read_be_u64(block, 0x28)?;
+            if owner != expected_owner_ino {
+                return Err(XfsError::InvalidGeometry);
+            }
+        }
+        Ok(Self {
+            bytes: block,
+            pos: hdr_len,
+            data_end: blk_len,
+            leaf_count: 0,
+            leaf_stale: 0,
+            has_ftype,
+            failed: false,
+        })
+    }
+
+    /// Number of hash leaf entries recorded in the block tail (`0` for `XD2D`/`XDD3`).
     #[must_use]
     pub const fn leaf_count(&self) -> u32 {
         self.leaf_count
@@ -2261,5 +2343,61 @@ mod tests {
             .copy_from_slice(&bcrc.to_be_bytes());
         let mut it = BlockDirIter::new(&bad_tag, &sb, dir_fsbno, dir_ino, true).unwrap();
         assert_eq!(it.next().unwrap().unwrap_err(), XfsError::InvalidGeometry);
+    }
+
+    #[test]
+    fn dir3_multiblock_data_iter_and_crc_tamper() {
+        let mut sb_buf = make_v5_sb();
+        sb_buf[0x60..0x64].copy_from_slice(&0x0000_0001u32.to_be_bytes());
+        let sb_crc = xfs_compute_cksum(&sb_buf, XFS_SB_CRC_OFFSET).unwrap();
+        sb_buf[XFS_SB_CRC_OFFSET..XFS_SB_CRC_OFFSET + 4].copy_from_slice(&sb_crc.to_be_bytes());
+        let sb = XfsSuperblock::parse_and_verify(&sb_buf).unwrap();
+        let dir_ino = 128u64;
+        let dir_fsbno = 20u64;
+        let daddr = fsblock_to_daddr(&sb, dir_fsbno).unwrap();
+
+        let mut blk = [0u8; 4096];
+        blk[0x00..0x04].copy_from_slice(&XFS_DIR3_DATA_MAGIC.to_be_bytes());
+        blk[0x08..0x10].copy_from_slice(&daddr.to_be_bytes());
+        blk[0x18..0x28].copy_from_slice(&sb.effective_meta_uuid());
+        blk[0x28..0x30].copy_from_slice(&dir_ino.to_be_bytes());
+
+        // Active entry at XFS_DIR3_DATA_HDR_LEN (64): "shard.bin" (len 9 -> rec 24 bytes).
+        let off = XFS_DIR3_DATA_HDR_LEN;
+        blk[off..off + 8].copy_from_slice(&201u64.to_be_bytes());
+        blk[off + 8] = 9;
+        blk[off + 9..off + 18].copy_from_slice(b"shard.bin");
+        blk[off + 18] = 1; // FT_REG_FILE
+        blk[off + 22..off + 24].copy_from_slice(&(off as u16).to_be_bytes());
+
+        // Fill the rest with one unused slot so iterator stops cleanly at 4096.
+        let free_off = off + 24;
+        let free_len = (blk.len() - free_off) as u16;
+        blk[free_off..free_off + 2].copy_from_slice(&XFS_DIR2_DATA_UNUSED_TAG.to_be_bytes());
+        blk[free_off + 2..free_off + 4].copy_from_slice(&free_len.to_be_bytes());
+        let blk_len = blk.len();
+        blk[blk_len - 2..blk_len].copy_from_slice(&(free_off as u16).to_be_bytes());
+
+        let crc = xfs_compute_cksum(&blk, XFS_DIR3_DATA_CRC_OFFSET).unwrap();
+        blk[XFS_DIR3_DATA_CRC_OFFSET..XFS_DIR3_DATA_CRC_OFFSET + 4]
+            .copy_from_slice(&crc.to_be_bytes());
+
+        let mut it = BlockDirIter::new_data_block(&blk, &sb, dir_fsbno, dir_ino, true).unwrap();
+        assert_eq!(it.leaf_count(), 0);
+        let e = it.next().unwrap().unwrap();
+        assert_eq!(e.name, b"shard.bin");
+        assert_eq!(e.ino, 201);
+        assert_eq!(e.ftype, 1);
+        assert!(it.next().is_none());
+
+        // Wrong magic (XD3B instead of XDD3) and tampered CRC must fail closed.
+        let mut bad = blk;
+        bad[0x50] ^= 0xFF;
+        assert_eq!(
+            BlockDirIter::new_data_block(&bad, &sb, dir_fsbno, dir_ino, true)
+                .err()
+                .unwrap(),
+            XfsError::ChecksumMismatch
+        );
     }
 }

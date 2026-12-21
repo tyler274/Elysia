@@ -467,3 +467,48 @@ fn kani_xfs_block_dir_tail_bounds_panic_free() {
     let has_ftype: bool = kani::any();
     let _ = crate::xfs::BlockDirIter::new_inner(&tail_blk, &sb_v4, 0, 128, has_ftype, false);
 }
+
+#[kani::proof]
+fn kani_argon2id_params_overflow_free_and_bounded() {
+    let params = crate::kdf::Argon2idParams {
+        time_cost: kani::any(),
+        memory_kib: kani::any(),
+        parallelism: kani::any(),
+        salt_len: kani::any(),
+        out_len: kani::any(),
+    };
+    if let Ok(aligned) = params.validate() {
+        assert!(params.time_cost >= 1);
+        assert!(
+            params.parallelism >= 1 && params.parallelism <= crate::kdf::MAX_ARGON2_PARALLELISM
+        );
+        assert!(params.salt_len >= crate::kdf::MIN_KDF_SALT_LEN && params.out_len >= 16);
+        assert!(aligned <= params.memory_kib);
+        assert!(aligned <= crate::kdf::MAX_ARGON2_MEMORY_KIB);
+        assert!(aligned >= 8 * params.parallelism);
+        assert!(aligned % (4 * params.parallelism) == 0);
+    }
+}
+
+#[kani::proof]
+fn kani_aes_backend_selection_fail_closed() {
+    let caps = crate::kdf::AesHwCaps {
+        aes_ni: kani::any(),
+        pclmulqdq: kani::any(),
+        vaes: kani::any(),
+        vpclmulqdq: kani::any(),
+        avx2: kani::any(),
+    };
+    let backend = crate::kdf::select_aes_backend(caps);
+    match backend {
+        crate::kdf::AesAccelBackend::VaesVpclmul => {
+            assert!(caps.aes_ni && caps.pclmulqdq && caps.vaes && caps.vpclmulqdq && caps.avx2);
+        }
+        crate::kdf::AesAccelBackend::AesNiPclmul => {
+            assert!(caps.aes_ni && caps.pclmulqdq);
+        }
+        crate::kdf::AesAccelBackend::SoftwareSbox => {
+            assert!(!(caps.aes_ni && caps.pclmulqdq));
+        }
+    }
+}
