@@ -15,8 +15,8 @@ use crate::mglru::{
     gen_ring_index, is_gen_count_valid, is_ttl_protected, ref_tier_from_hits,
 };
 use crate::shrinker::{
-    AcceptThresholdConfig, AcceptThresholdHysteresis, can_merge_bio_slot, next_accepting_state,
-    usage_percent,
+    AcceptThresholdConfig, AcceptThresholdHysteresis, BackoffConfig, WritebackBackoff,
+    backoff_delay_ms, can_merge_bio_slot, next_accepting_state, usage_percent,
 };
 use crate::swap_slot::{
     SlotKindAccounting, detect_same_filled, fill_same_filled, folio_byte_len, folio_page_count,
@@ -880,5 +880,56 @@ fn kani_anon_page_classify_and_swap_eligibility() {
         assert_eq!(res, Err(ZramError::NonSwappable));
     } else {
         assert_eq!(res, Ok(()));
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn kani_writeback_backoff_bounds_and_recovery() {
+    let max_failures = (kani::any::<u8>() % 4) + 1; // 1..=4
+    let base_ms = u64::from(kani::any::<u16>()) + 1; // 1..=65536
+    let max_shift = kani::any::<u8>() % 8; // 0..=7
+    let cfg = BackoffConfig {
+        max_consecutive_failures: max_failures,
+        base_backoff_ms: base_ms,
+        max_shift,
+    };
+    let mut backoff = WritebackBackoff::new(cfg).expect("valid bounded backoff config");
+    assert!(backoff.check_invariants());
+
+    // Delay helper never overflows and respects exponent cap.
+    let raw_failures: u8 = kani::any();
+    let d_raw = backoff_delay_ms(base_ms, raw_failures, max_shift);
+    let d_cap = backoff_delay_ms(base_ms, max_shift, max_shift);
+    assert!(d_raw <= d_cap);
+    assert!(d_raw >= base_ms);
+
+    // Arbitrary sequence of 4 failure/retry/success steps preserves all invariants.
+    for _ in 0..4 {
+        let now_ms: u64 = kani::any();
+        match kani::any::<u8>() % 3 {
+            0 => {
+                let maybe_deadline = backoff.record_failure(now_ms);
+                if let Some(deadline) = maybe_deadline {
+                    assert!(deadline >= now_ms);
+                    assert!(backoff.retry_at_ms() == Some(deadline));
+                }
+            }
+            1 => {
+                let prev = backoff.retry_at_ms();
+                let allowed = backoff.can_retry(now_ms);
+                if let Some(deadline) = prev {
+                    assert_eq!(allowed, now_ms >= deadline);
+                } else {
+                    assert!(allowed);
+                }
+            }
+            _ => {
+                backoff.record_success();
+                assert!(backoff.retry_at_ms().is_none());
+                assert_eq!(backoff.stats().consecutive_failures, 0);
+            }
+        }
+        assert!(backoff.check_invariants());
     }
 }

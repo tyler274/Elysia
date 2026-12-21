@@ -103,6 +103,7 @@
       "crates/security/eac-lockdown",
       "crates/security/oci-sandbox",
       "crates/security/security",
+      "crates/security/security-wire",
       "crates/virt/elysia-bhyve",
       "crates/virt/nested-svm",
       "crates/virt/pvclock",
@@ -117,6 +118,6 @@
     ]
   },
   "loc_share": {
-    "pct": 72.1
+    "pct": 72.3
   }
 }

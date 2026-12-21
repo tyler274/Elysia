@@ -33,6 +33,7 @@ pub mod dma_drtm;
 pub mod enclave;
 pub mod gmet_npt;
 pub mod hvci;
+pub mod key_guard_bridge;
 pub mod lsa_guard;
 pub mod npt;
 pub mod pinned;
@@ -72,6 +73,7 @@ pub use hvci::{
     PAGE_SIZE_2M, PageSize, RegionKind, SigStatus, SigVerification, SignatureVerifier,
     Stage2ExecModel, Stage2ExecPerm, digests_equal,
 };
+pub use key_guard_bridge::{AuthorizedKeyOp, KeyGuardBridge, KeyGuardBridgeError};
 pub use lsa_guard::{
     DEFAULT_MAX_MSEAL_REGIONS, DEFAULT_MAX_PROTECTED_DAEMONS, IntrospectionOp, LoadKind,
     LsaDaemonGuard, LsaGuardError, MemMutationOp, MsealRegion, ProtFlags,

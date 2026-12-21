@@ -2149,3 +2149,126 @@ fn kani_gmet_packed_subpage_roundtrip_and_isolation() {
         }
     }
 }
+
+#[kani::proof]
+fn kani_key_guard_bridge_never_exports_raw_zfs_key() {
+    use crate::dma_drtm::REQUIRED_S_CET_BITS;
+    use crate::gmet_npt::{
+        CPUID_8000_000A_EDX_GMET, GmetHardwareState, SVM_MISC_ENABLE_GMET, SVM_MISC_ENABLE_NP,
+    };
+    use crate::hvci::{DriverBlocklist, ExecModeCaps};
+    use crate::key_guard_bridge::{KeyGuardBridge, KeyGuardBridgeError};
+    use crate::pinned::{
+        PINNED_CR0_SECURITY_BITS, PINNED_CR4_SECURITY_BITS, PINNED_EFER_SECURITY_BITS,
+    };
+
+    let mut pinned = PinnedRegGuard::new();
+    pinned
+        .lock_from_l0(
+            PINNED_CR0_SECURITY_BITS,
+            PINNED_CR4_SECURITY_BITS,
+            PINNED_EFER_SECURITY_BITS,
+            0xFFFF_FFFF_8100_0000,
+            0xFFFF_FFFF_8100_0100,
+        )
+        .unwrap();
+    let mut cet = KernelCetGuard::<2>::new();
+    cet.lock_from_l0(PINNED_CR4_SECURITY_BITS, REQUIRED_S_CET_BITS)
+        .unwrap();
+    let gmet = GmetHardwareState::from_hw(
+        CPUID_8000_000A_EDX_GMET,
+        SVM_MISC_ENABLE_NP | SVM_MISC_ENABLE_GMET,
+    );
+    let hvci = HvciPolicyEngine::<2, 2>::new(
+        VsmArch::AmdSvm,
+        ExecModeCaps::amd_zen5_gmet(),
+        [0x5A; 32],
+        DriverBlocklist::new(),
+    );
+
+    let mut bridge = KeyGuardBridge::new();
+    bridge
+        .lock_boot_posture(&pinned, &cet, gmet, &hvci, kani::any())
+        .unwrap();
+
+    let export_raw: bool = kani::any();
+    let generation: u64 = kani::any();
+    let max_uses: u32 = kani::any();
+    let now_tick: u64 = kani::any();
+    let expires_at_tick: u64 = kani::any();
+
+    let handle = KeyHandle {
+        slot: 0,
+        generation,
+        dataset_hash: [0; 32],
+        pcr_policy_digest: [0; 32],
+        max_uses,
+        expires_at_tick,
+    };
+
+    let res =
+        bridge.authorize_zfs_key_handle(&handle, now_tick, export_raw, &pinned, &cet, gmet, &hvci);
+    if export_raw {
+        assert_eq!(res, Err(KeyGuardBridgeError::RawKeyExportDenied));
+    } else {
+        let valid_handle = generation != 0 && max_uses != 0 && now_tick <= expires_at_tick;
+        assert_eq!(res.is_ok(), valid_handle);
+    }
+}
+
+#[kani::proof]
+fn kani_key_guard_bridge_driver_wx_invariant() {
+    use crate::dma_drtm::{REQUIRED_S_CET_BITS, SbatDriverBlocklist, SbatDriverMetadata};
+    use crate::gmet_npt::{
+        CPUID_8000_000A_EDX_GMET, GmetHardwareState, SVM_MISC_ENABLE_GMET, SVM_MISC_ENABLE_NP,
+    };
+    use crate::hvci::{DriverBlocklist, ExecModeCaps};
+    use crate::key_guard_bridge::KeyGuardBridge;
+    use crate::pinned::{
+        PINNED_CR0_SECURITY_BITS, PINNED_CR4_SECURITY_BITS, PINNED_EFER_SECURITY_BITS,
+    };
+
+    let mut pinned = PinnedRegGuard::new();
+    pinned
+        .lock_from_l0(
+            PINNED_CR0_SECURITY_BITS,
+            PINNED_CR4_SECURITY_BITS,
+            PINNED_EFER_SECURITY_BITS,
+            0xFFFF_FFFF_8100_0000,
+            0xFFFF_FFFF_8100_0100,
+        )
+        .unwrap();
+    let mut cet = KernelCetGuard::<2>::new();
+    cet.lock_from_l0(PINNED_CR4_SECURITY_BITS, REQUIRED_S_CET_BITS)
+        .unwrap();
+    let gmet = GmetHardwareState::from_hw(
+        CPUID_8000_000A_EDX_GMET,
+        SVM_MISC_ENABLE_NP | SVM_MISC_ENABLE_GMET,
+    );
+    let hvci = HvciPolicyEngine::<2, 2>::new(
+        VsmArch::AmdSvm,
+        ExecModeCaps::amd_zen5_gmet(),
+        [0x5A; 32],
+        DriverBlocklist::new(),
+    );
+    let mut bridge = KeyGuardBridge::new();
+    bridge
+        .lock_boot_posture(&pinned, &cet, gmet, &hvci, true)
+        .unwrap();
+
+    let sbat = SbatDriverBlocklist::<2, 2, 2>::new(1);
+    let meta = SbatDriverMetadata {
+        sha256: [0x11; 32],
+        signer_serial: 7,
+        version_epoch: 1,
+        build_id: [0x22; 16],
+    };
+    let perm = AccessPerm {
+        read: kani::any(),
+        write: kani::any(),
+        exec: kani::any(),
+    };
+    let res =
+        bridge.verify_driver_load(&sbat, &meta, PageOwner::Vtl0Ram, perm, AccessKind::Execute);
+    assert_eq!(res.is_ok(), perm.is_wx_safe() && !perm.write);
+}

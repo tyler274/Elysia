@@ -49,11 +49,13 @@ pub use pool::{
     WritebackExtent, ZswapConfig, ZswapPool, ZswapStats,
 };
 pub use shrinker::{
-    AcceptThresholdConfig, AcceptThresholdHysteresis, AcceptThresholdStats,
-    DEFAULT_ACCEPT_THRESHOLD_PERCENT, DEFAULT_HIGH_PERCENT, DEFAULT_MAX_BIO_PAGES,
-    DEFAULT_MAX_PAGES_PER_PASS, DEFAULT_SHRINK_SCAN_BUDGET, MergedBio, ShrinkPassReport,
-    ShrinkerConfig, ShrinkerStats, ZswapShrinker, can_merge_bio_slot, coalesce_writeback_bios,
-    next_accepting_state, usage_percent,
+    AcceptThresholdConfig, AcceptThresholdHysteresis, AcceptThresholdStats, BackoffConfig,
+    BackoffStats, DEFAULT_ACCEPT_THRESHOLD_PERCENT, DEFAULT_BACKOFF_BASE_MS,
+    DEFAULT_BACKOFF_MAX_SHIFT, DEFAULT_HIGH_PERCENT, DEFAULT_MAX_BIO_PAGES,
+    DEFAULT_MAX_CONSECUTIVE_FAILURES, DEFAULT_MAX_PAGES_PER_PASS, DEFAULT_SHRINK_SCAN_BUDGET,
+    MergedBio, ShrinkPassReport, ShrinkerConfig, ShrinkerStats, WritebackBackoff, ZswapShrinker,
+    backoff_delay_ms, can_merge_bio_slot, coalesce_writeback_bios, next_accepting_state,
+    usage_percent,
 };
 pub use swap_slot::{
     BackingSlot, FolioDescriptor, FolioId, SwapEntryKind, SwapOffset, SwapSlotEntry,
