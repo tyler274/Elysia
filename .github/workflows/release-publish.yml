@@ -1,0 +1,125 @@
+name: Release & Publish (crates.io)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run full checks and cargo publish --dry-run without publishing"
+        required: false
+        default: true
+        type: boolean
+      tag:
+        description: "Release tag to validate (defaults to crates/elysia/Cargo.toml v<version>)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Release (elysia)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository with tags
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Verify SemVer 2.0.0 & release tag match
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          python3 -W error -B scripts/check-semver.py --self-test
+          if [[ "${EVENT_NAME}" == "release" ]]; then
+            python3 -W error -B scripts/check-semver.py --manifest crates/elysia/Cargo.toml --tag "${RELEASE_TAG}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            python3 -W error -B scripts/check-semver.py --manifest crates/elysia/Cargo.toml --tag "${INPUT_TAG}" --allow-equal
+          else
+            python3 -W error -B scripts/check-semver.py --manifest crates/elysia/Cargo.toml --allow-equal
+          fi
+
+      - name: Verify RustDoc with warnings and broken intra-doc links denied
+        env:
+          RUSTDOCFLAGS: "-D warnings -D rustdoc::broken_intra_doc_links"
+        run: cargo doc --no-deps --locked -p elysia --target x86_64-unknown-linux-gnu
+
+      - name: Run elysia crate tests
+        run: cargo test --locked -p elysia --target x86_64-unknown-linux-gnu
+
+      - name: Dry-run crate publish
+        run: cargo publish --dry-run --locked -p elysia --target x86_64-unknown-linux-gnu
+
+  publish:
+    name: Publish elysia to crates.io
+    needs: verify
+    if: github.event_name == 'release' && github.event.action == 'published'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository with tags
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Detect static registry token fallback
+        id: token-check
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [[ -n "${CARGO_REGISTRY_TOKEN}" ]]; then
+            echo "use_oidc=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "use_oidc=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Authenticate via crates.io OIDC Trusted Publishing
+        id: crates-auth
+        if: steps.token-check.outputs.use_oidc == 'true'
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish elysia crate to crates.io
+        env:
+          OIDC_TOKEN: ${{ steps.crates-auth.outputs.token }}
+          FALLBACK_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [[ -n "${OIDC_TOKEN}" ]]; then
+            CARGO_REGISTRY_TOKEN="${OIDC_TOKEN}" cargo publish --locked -p elysia --target x86_64-unknown-linux-gnu
+          elif [[ -n "${FALLBACK_TOKEN}" ]]; then
+            CARGO_REGISTRY_TOKEN="${FALLBACK_TOKEN}" cargo publish --locked -p elysia --target x86_64-unknown-linux-gnu
+          else
+            echo "::error::Neither crates.io OIDC token nor CARGO_REGISTRY_TOKEN secret is available."
+            exit 1
+          fi

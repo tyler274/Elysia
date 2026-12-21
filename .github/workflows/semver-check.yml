@@ -1,0 +1,41 @@
+name: SemVer & RustDoc Check
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  semver-and-rustdoc:
+    name: SemVer 2.0.0 & RustDoc Hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository with tags
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate SemVer 2.0.0 & monotonicity
+        run: |
+          python3 -W error -B scripts/check-semver.py --self-test
+          python3 -W error -B scripts/check-semver.py --manifest crates/elysia/Cargo.toml --allow-equal
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Build RustDoc for elysia crate with warnings denied
+        env:
+          RUSTDOCFLAGS: "-D warnings -D rustdoc::broken_intra_doc_links"
+        run: cargo doc --no-deps --locked -p elysia --target x86_64-unknown-linux-gnu
