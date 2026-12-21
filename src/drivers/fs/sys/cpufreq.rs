@@ -100,6 +100,14 @@ impl SysfsAttrOps for CpufreqAttr {
                     .trim_ascii()
                     .parse::<u32>()
                     .map_err(|_| KernelError::InvalidValue)?;
+                let cpu_bit = 1u64.checked_shl(self.cpu as u32).unwrap_or(0);
+                crate::sched::rt_maf::check_rt_opp_change(cpu_bit, khz, p.scaling_max_freq)
+                    .map_err(|e| match e {
+                        libkernel_rt::rt_asym_lock::RtAsymLockError::InvalidOppRange => {
+                            KernelError::InvalidValue
+                        }
+                        _ => KernelError::NotPermitted,
+                    })?;
                 p.set_scaling_min_freq(khz)
                     .map_err(|_| KernelError::InvalidValue)
             }
@@ -108,6 +116,14 @@ impl SysfsAttrOps for CpufreqAttr {
                     .trim_ascii()
                     .parse::<u32>()
                     .map_err(|_| KernelError::InvalidValue)?;
+                let cpu_bit = 1u64.checked_shl(self.cpu as u32).unwrap_or(0);
+                crate::sched::rt_maf::check_rt_opp_change(cpu_bit, p.scaling_min_freq, khz)
+                    .map_err(|e| match e {
+                        libkernel_rt::rt_asym_lock::RtAsymLockError::InvalidOppRange => {
+                            KernelError::InvalidValue
+                        }
+                        _ => KernelError::NotPermitted,
+                    })?;
                 p.set_scaling_max_freq(khz)
                     .map_err(|_| KernelError::InvalidValue)
             }

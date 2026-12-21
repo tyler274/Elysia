@@ -212,6 +212,8 @@ struct BpfLinkEntry {
 struct BpfState {
     maps: BTreeMap<u64, BpfMap<KernelBpfQuota>>,
     arenas: BTreeMap<u64, ArenaMap<KernelBpfQuota>>,
+    /// Linux v7.4 creation flags stored per `BPF_MAP_TYPE_ARENA` (`BPF_F_SEGV_ON_FAULT`, etc.).
+    arena_flags: BTreeMap<u64, u32>,
     /// Lazily allocated shared VM backing for `MAP_SHARED` `mmap` of `BPF_MAP_TYPE_ARENA`.
     arena_backings: BTreeMap<u64, Arc<SharedAnon>>,
     progs: BTreeMap<u64, BpfProgEntry>,
@@ -233,6 +235,7 @@ impl BpfState {
         Self {
             maps: BTreeMap::new(),
             arenas: BTreeMap::new(),
+            arena_flags: BTreeMap::new(),
             arena_backings: BTreeMap::new(),
             progs: BTreeMap::new(),
             tokens: BTreeMap::new(),
@@ -287,6 +290,7 @@ impl BpfState {
             }
             BpfObjectRef::Arena(id) => {
                 self.arenas.remove(&id);
+                self.arena_flags.remove(&id);
                 self.arena_backings.remove(&id);
             }
             BpfObjectRef::Prog(id) => {
@@ -342,6 +346,26 @@ impl FileOps for BpfFileOps {
         let Some(arena) = state.arenas.get_mut(&id) else {
             return Some(Err(KernelError::BadFd));
         };
+        // Linux v7.4 `BPF_F_SEGV_ON_FAULT`: reject sparse page-fault expansion
+        // across any unfaulted page in `[offset, offset + len)` so userspace
+        // observes a fault instead of auto-allocation.
+        let flags = state.arena_flags.get(&id).copied().unwrap_or(0);
+        if (flags & libkernel_bpf::BPF_F_SEGV_ON_FAULT) != 0 {
+            let page_sz = ARENA_PAGE_SIZE as u64;
+            let Some(end_off) = offset.checked_add(map_len) else {
+                return Some(Err(KernelError::InvalidValue));
+            };
+            let first_page = offset / page_sz;
+            let end_page = end_off.div_ceil(page_sz);
+            if end_page.saturating_sub(first_page) > (DEFAULT_ARENA_MAX_PAGES as u64) {
+                return Some(Err(KernelError::Fault));
+            }
+            for page_idx in first_page..end_page {
+                if !arena.is_page_faulted(page_idx) {
+                    return Some(Err(KernelError::Fault));
+                }
+            }
+        }
         if let Err(err) = arena.reserve_external_range(offset, map_len) {
             return Some(Err(bpf_err_to_kernel(err)));
         }
@@ -624,6 +648,7 @@ async fn handle_map_create(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
                 .max(1) as usize;
             let arena = ArenaMap::new(vsize, max_pages, quota).map_err(bpf_err_to_kernel)?;
             state.arenas.insert(id, arena);
+            state.arena_flags.insert(id, map_attr.map_flags);
             BpfObjectRef::Arena(id)
         } else {
             let map =

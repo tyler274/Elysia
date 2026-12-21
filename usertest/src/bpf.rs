@@ -328,3 +328,49 @@ fn test_bpf_arena_mmap_shared_and_bounds() {
 }
 
 register_test!(test_bpf_arena_mmap_shared_and_bounds);
+
+fn test_bpf_v74_map_flags_validation() {
+    const BPF_F_SEGV_ON_FAULT: u32 = 1 << 17;
+    const BPF_F_NO_USER_CONV: u32 = 1 << 18;
+    const BPF_F_RB_OVERWRITE: u32 = 1 << 19;
+
+    // Arena-only flags rejected on HASH maps with EINVAL.
+    let mut bad = [0u8; 72];
+    put_u32(&mut bad, 0, BPF_MAP_TYPE_HASH);
+    put_u32(&mut bad, 4, 4);
+    put_u32(&mut bad, 8, 4);
+    put_u32(&mut bad, 12, 8);
+    put_u32(&mut bad, 16, BPF_F_SEGV_ON_FAULT);
+    assert_eq!(sys_bpf(BPF_MAP_CREATE, &bad), -1);
+    assert_eq!(errno(), libc::EINVAL);
+
+    // RingBuf-only overwrite flag rejected on HASH maps with EINVAL.
+    put_u32(&mut bad, 16, BPF_F_RB_OVERWRITE);
+    assert_eq!(sys_bpf(BPF_MAP_CREATE, &bad), -1);
+    assert_eq!(errno(), libc::EINVAL);
+
+    // BPF_F_NO_USER_CONV and BPF_F_SEGV_ON_FAULT accepted on BPF_MAP_TYPE_ARENA.
+    let mut arena = [0u8; 72];
+    put_u32(&mut arena, 0, BPF_MAP_TYPE_ARENA);
+    put_u32(&mut arena, 12, 2);
+    put_u32(&mut arena, 16, BPF_F_SEGV_ON_FAULT | BPF_F_NO_USER_CONV);
+    put_u64(&mut arena, 64, (2 * PAGE_SIZE) as u64);
+    let afd = sys_bpf(BPF_MAP_CREATE, &arena);
+    assert!(afd >= 0, "arena v7.4 flags failed: errno={}", errno());
+    // Unfaulted page mmap under BPF_F_SEGV_ON_FAULT fails closed with EFAULT.
+    let ptr = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            PAGE_SIZE,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            afd as i32,
+            0,
+        )
+    };
+    assert_eq!(ptr, libc::MAP_FAILED);
+    assert_eq!(errno(), libc::EFAULT);
+    assert_eq!(unsafe { libc::close(afd as i32) }, 0);
+}
+
+register_test!(test_bpf_v74_map_flags_validation);

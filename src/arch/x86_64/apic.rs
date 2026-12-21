@@ -687,3 +687,20 @@ pub fn dispatch_irq(vector: u8) {
         send_eoi();
     }
 }
+
+/// Validates and masks an HFI or thermal Local APIC notification CPU mask against
+/// the active Elysia-RT determinism lock (`DAB-630`, `DAB-535`).
+///
+/// Fails closed with [`KernelError::NotPermitted`] if the requested destination
+/// mask targets any locked hard-RT isolated CPU core.
+#[allow(dead_code)]
+pub fn route_thermal_hfi_irqs(requested_mask: u64, online_cpu_mask: u64) -> Result<u64> {
+    crate::sched::rt_maf::check_rt_thermal_irq_route(requested_mask)
+        .map_err(|_| KernelError::NotPermitted)?;
+    crate::sched::rt_maf::check_rt_hfi_irq_route(requested_mask)
+        .map_err(|_| KernelError::NotPermitted)?;
+    Ok(crate::sched::rt_maf::mask_hfi_thermal_irqs_outside_rt(
+        requested_mask,
+        online_cpu_mask,
+    ))
+}
