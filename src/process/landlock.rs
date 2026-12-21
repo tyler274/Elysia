@@ -240,7 +240,6 @@ pub(crate) fn check_refer(
 }
 
 /// Mediates `LANDLOCK_PERMISSION_NAMESPACE_USE` (Linux `v7.4`, ABI v12).
-#[allow(dead_code)]
 pub(crate) fn check_namespace(task: &Task, ns_types: u64) -> Result<()> {
     match active(task) {
         Some(domain) if !domain.allows_namespace(ns_types) => Err(KernelError::NotPermitted),
@@ -249,12 +248,27 @@ pub(crate) fn check_namespace(task: &Task, ns_types: u64) -> Result<()> {
 }
 
 /// Mediates `LANDLOCK_PERMISSION_CAPABILITY_USE` (Linux `v7.4`, ABI v12).
-#[allow(dead_code)]
 pub(crate) fn check_capability(task: &Task, cap: u32) -> Result<()> {
     match active(task) {
         Some(domain) if !domain.allows_capability(cap) => Err(KernelError::NotPermitted),
         _ => Ok(()),
     }
+}
+
+/// Mediates every capability bit present in `cap_mask` against Landlock ABI v12.
+pub(crate) fn check_capability_mask(task: &Task, cap_mask: u64) -> Result<()> {
+    let Some(domain) = active(task) else {
+        return Ok(());
+    };
+    let mut remaining = cap_mask;
+    while remaining != 0 {
+        let bit = remaining.trailing_zeros();
+        if !domain.allows_capability(bit) {
+            return Err(KernelError::NotPermitted);
+        }
+        remaining &= remaining - 1;
+    }
+    Ok(())
 }
 
 /// Without full mount-namespace revalidation, deny mount topology changes.

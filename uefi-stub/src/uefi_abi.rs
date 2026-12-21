@@ -82,6 +82,14 @@ pub const ACPI_20_TABLE_GUID: Guid = Guid::new(
     [0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81],
 );
 
+/// `PHILIA_HANDOFF_GUID` (PhiLia093 v1 handoff): `a393b963-0957-4bc2-a214-a0fd4489ebad`
+pub const PHILIA_HANDOFF_GUID: Guid = Guid::new(
+    0xa393_b963,
+    0x0957,
+    0x4bc2,
+    [0xa2, 0x14, 0xa0, 0xfd, 0x44, 0x89, 0xeb, 0xad],
+);
+
 /// `ACPI_TABLE_GUID` (ACPI 1.0): `eb9d2d30-2d88-11d3-9a16-0090273fc14d`
 pub const ACPI_10_TABLE_GUID: Guid = Guid::new(
     0xeb9d_2d30,

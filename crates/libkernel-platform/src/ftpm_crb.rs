@@ -96,9 +96,33 @@ pub const TPM2_CC_PCR_READ: u32 = 0x0000_017E;
 pub const TPM2_CC_PCR_EXTEND: u32 = 0x0000_0182;
 /// `TPM2_Unseal` ordinal (TPM 2.0 Part 3 §12.7).
 pub const TPM2_CC_UNSEAL: u32 = 0x0000_015E;
+/// `TPM2_FlushContext` ordinal (TPM 2.0 Part 3 §28.4).
+pub const TPM2_CC_FLUSH_CONTEXT: u32 = 0x0000_0165;
+/// `TPM2_StartAuthSession` ordinal (TPM 2.0 Part 3 §11.1).
+pub const TPM2_CC_START_AUTH_SESSION: u32 = 0x0000_0176;
+/// `TPM2_PolicyPCR` ordinal (TPM 2.0 Part 3 §23.7).
+pub const TPM2_CC_POLICY_PCR: u32 = 0x0000_017F;
 
 /// Password authorization session handle (`TPM2_RS_PW`).
 pub const TPM2_RS_PW: u32 = 0x4000_0009;
+/// Null hierarchy / empty handle (`TPM2_RH_NULL`).
+pub const TPM2_RH_NULL: u32 = 0x4000_0007;
+/// Policy authorization session type (`TPM2_SE_POLICY`).
+pub const TPM2_SE_POLICY: u8 = 0x01;
+/// SHA-256 algorithm identifier (`TPM2_ALG_SHA256`).
+pub const TPM2_ALG_SHA256: u16 = 0x000B;
+/// Null algorithm identifier (`TPM2_ALG_NULL`).
+pub const TPM2_ALG_NULL: u16 = 0x0010;
+
+/// Exact byte length of `TPM2_StartAuthSession` with a 32-byte SHA-256 caller nonce.
+pub const TPM2_START_POLICY_SESSION_CMD_LEN: usize = 59;
+/// Exact byte length of `TPM2_PolicyPCR` with a single SHA-256 selection (3B bitmap)
+/// and an optional 32-byte expected digest (`None` = 26B, `Some` = 58B).
+pub const TPM2_POLICY_PCR_CMD_LEN_NO_DIGEST: usize = 26;
+/// Exact byte length of `TPM2_PolicyPCR` carrying a 32-byte SHA-256 expected digest.
+pub const TPM2_POLICY_PCR_CMD_LEN_SHA256: usize = 58;
+/// Exact byte length of a `TPM2_FlushContext` command frame.
+pub const TPM2_FLUSH_CONTEXT_CMD_LEN: usize = 14;
 
 /// TPM 2.0 success return code.
 pub const TPM2_RC_SUCCESS: u32 = 0x0000_0000;
@@ -424,11 +448,16 @@ pub fn zeroize_bytes(buf: &mut [u8]) {
     core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
 
-/// Encodes an empty-password `TPM2_Unseal` command (`TPM2_ST_SESSIONS`) for a
-/// persistent or transient object handle into `out`.
+/// Encodes a `TPM2_Unseal` command (`TPM2_ST_SESSIONS`) using an explicit
+/// authorization session handle (`TPM2_RS_PW` or a satisfied `TPM2_SE_POLICY`
+/// session handle).
 ///
 /// Returns `Ok(TPM2_UNSEAL_CMD_LEN)` (`27`) on success.
-pub fn encode_tpm2_unseal_cmd(handle: u32, out: &mut [u8]) -> Result<usize, CrbError> {
+pub fn encode_tpm2_unseal_with_session_cmd(
+    handle: u32,
+    session_handle: u32,
+    out: &mut [u8],
+) -> Result<usize, CrbError> {
     if out.len() < TPM2_UNSEAL_CMD_LEN {
         return Err(CrbError::OutputTooSmall);
     }
@@ -442,11 +471,139 @@ pub fn encode_tpm2_unseal_cmd(handle: u32, out: &mut [u8]) -> Result<usize, CrbE
     out[10..14].copy_from_slice(&handle.to_be_bytes());
     // authorizationSize = 9 (sessionHandle 4B + nonce 2B + sessionAttributes 1B + hmac 2B)
     out[14..18].copy_from_slice(&9u32.to_be_bytes());
-    out[18..22].copy_from_slice(&TPM2_RS_PW.to_be_bytes());
+    out[18..22].copy_from_slice(&session_handle.to_be_bytes());
     out[22..24].copy_from_slice(&0u16.to_be_bytes());
     out[24] = 0;
     out[25..27].copy_from_slice(&0u16.to_be_bytes());
     Ok(TPM2_UNSEAL_CMD_LEN)
+}
+
+/// Encodes an empty-password `TPM2_Unseal` command (`TPM2_ST_SESSIONS`) for a
+/// persistent or transient object handle into `out`.
+///
+/// Returns `Ok(TPM2_UNSEAL_CMD_LEN)` (`27`) on success.
+pub fn encode_tpm2_unseal_cmd(handle: u32, out: &mut [u8]) -> Result<usize, CrbError> {
+    encode_tpm2_unseal_with_session_cmd(handle, TPM2_RS_PW, out)
+}
+
+/// Encodes an unbound, unsalted SHA-256 `TPM2_StartAuthSession` (`TPM2_SE_POLICY`)
+/// command with a 32-byte `nonce_caller`.
+pub fn encode_tpm2_start_policy_session_cmd(
+    nonce_caller: &[u8; 32],
+    out: &mut [u8],
+) -> Result<usize, CrbError> {
+    if out.len() < TPM2_START_POLICY_SESSION_CMD_LEN {
+        return Err(CrbError::OutputTooSmall);
+    }
+    let hdr = Tpm2Header {
+        tag: TPM2_ST_NO_SESSIONS,
+        size: TPM2_START_POLICY_SESSION_CMD_LEN as u32,
+        code: TPM2_CC_START_AUTH_SESSION,
+    }
+    .encode_be()?;
+    out[0..10].copy_from_slice(&hdr);
+    out[10..14].copy_from_slice(&TPM2_RH_NULL.to_be_bytes());
+    out[14..18].copy_from_slice(&TPM2_RH_NULL.to_be_bytes());
+    out[18..20].copy_from_slice(&32u16.to_be_bytes());
+    out[20..52].copy_from_slice(nonce_caller);
+    out[52..54].copy_from_slice(&0u16.to_be_bytes());
+    out[54] = TPM2_SE_POLICY;
+    out[55..57].copy_from_slice(&TPM2_ALG_NULL.to_be_bytes());
+    out[57..59].copy_from_slice(&TPM2_ALG_SHA256.to_be_bytes());
+    Ok(TPM2_START_POLICY_SESSION_CMD_LEN)
+}
+
+/// Decodes the returned `sessionHandle` from a `TPM2_StartAuthSession` response.
+pub fn decode_tpm2_start_auth_session_rsp(rsp: &[u8]) -> Result<u32, CrbError> {
+    let hdr = Tpm2Header::decode_be(rsp, TPM2_MAX_CRB_BUFFER_SIZE)?;
+    if hdr.code != TPM2_RC_SUCCESS {
+        return Err(CrbError::TpmError(hdr.code));
+    }
+    if hdr.tag != TPM2_ST_NO_SESSIONS {
+        return Err(CrbError::InvalidTag);
+    }
+    let total = hdr.size as usize;
+    if total < 16 || total > rsp.len() {
+        return Err(CrbError::InvalidSize);
+    }
+    let handle = u32::from_be_bytes([rsp[10], rsp[11], rsp[12], rsp[13]]);
+    let nonce_len = u16::from_be_bytes([rsp[14], rsp[15]]) as usize;
+    if 16usize.checked_add(nonce_len) != Some(total) {
+        return Err(CrbError::InvalidSize);
+    }
+    Ok(handle)
+}
+
+/// Encodes a `TPM2_PolicyPCR` command for a single SHA-256 PCR selection bitmap
+/// (`pcr_mask` covers PCRs `0..=23`) and an optional expected 32-byte digest.
+pub fn encode_tpm2_policy_pcr_cmd(
+    session_handle: u32,
+    pcr_mask: u32,
+    expected_digest: Option<&[u8; 32]>,
+    out: &mut [u8],
+) -> Result<usize, CrbError> {
+    if pcr_mask == 0 || (pcr_mask & !0x00FF_FFFF) != 0 {
+        return Err(CrbError::InvalidSize);
+    }
+    let total_len = if expected_digest.is_some() {
+        TPM2_POLICY_PCR_CMD_LEN_SHA256
+    } else {
+        TPM2_POLICY_PCR_CMD_LEN_NO_DIGEST
+    };
+    if out.len() < total_len {
+        return Err(CrbError::OutputTooSmall);
+    }
+    let hdr = Tpm2Header {
+        tag: TPM2_ST_NO_SESSIONS,
+        size: total_len as u32,
+        code: TPM2_CC_POLICY_PCR,
+    }
+    .encode_be()?;
+    out[0..10].copy_from_slice(&hdr);
+    out[10..14].copy_from_slice(&session_handle.to_be_bytes());
+    let mut off = 14;
+    if let Some(digest) = expected_digest {
+        out[off..off + 2].copy_from_slice(&32u16.to_be_bytes());
+        out[off + 2..off + 34].copy_from_slice(digest);
+        off += 34;
+    } else {
+        out[off..off + 2].copy_from_slice(&0u16.to_be_bytes());
+        off += 2;
+    }
+    out[off..off + 4].copy_from_slice(&1u32.to_be_bytes());
+    out[off + 4..off + 6].copy_from_slice(&TPM2_ALG_SHA256.to_be_bytes());
+    out[off + 6] = 3; // sizeofSelect for PCR 0..=23
+    let sel = pcr_mask.to_le_bytes();
+    out[off + 7..off + 10].copy_from_slice(&sel[0..3]);
+    Ok(total_len)
+}
+
+/// Validates a `TPM2_PolicyPCR` or `TPM2_FlushContext` response header.
+pub fn decode_tpm2_simple_rsp(rsp: &[u8]) -> Result<(), CrbError> {
+    let hdr = Tpm2Header::decode_be(rsp, TPM2_MAX_CRB_BUFFER_SIZE)?;
+    if hdr.code != TPM2_RC_SUCCESS {
+        return Err(CrbError::TpmError(hdr.code));
+    }
+    if hdr.tag != TPM2_ST_NO_SESSIONS {
+        return Err(CrbError::InvalidTag);
+    }
+    Ok(())
+}
+
+/// Encodes a `TPM2_FlushContext` command frame to release a transient session handle.
+pub fn encode_tpm2_flush_context_cmd(handle: u32, out: &mut [u8]) -> Result<usize, CrbError> {
+    if out.len() < TPM2_FLUSH_CONTEXT_CMD_LEN {
+        return Err(CrbError::OutputTooSmall);
+    }
+    let hdr = Tpm2Header {
+        tag: TPM2_ST_NO_SESSIONS,
+        size: TPM2_FLUSH_CONTEXT_CMD_LEN as u32,
+        code: TPM2_CC_FLUSH_CONTEXT,
+    }
+    .encode_be()?;
+    out[0..10].copy_from_slice(&hdr);
+    out[10..14].copy_from_slice(&handle.to_be_bytes());
+    Ok(TPM2_FLUSH_CONTEXT_CMD_LEN)
 }
 
 /// Decodes and validates a `TPM2_Unseal` response frame, copying the unsealed
@@ -597,6 +754,167 @@ pub fn crb_unseal_persistent_handle<M: CrbMmio>(
     })();
 
     // Always scrub transient secret bytes and relinquish locality.
+    zeroize_bytes(&mut cmd_buf);
+    zeroize_bytes(&mut rsp_buf);
+    if let Some(ref layout) = layout_opt {
+        mmio.scrub_buffers(layout);
+    }
+    let _ = mmio.write_reg32(CRB_CTRL_REQ, CRB_CTRL_REQ_GO_IDLE);
+    let _ = mmio.write_reg32(CRB_LOC_CTRL, CRB_LOC_CTRL_RELINQUISH);
+    crb.go_idle();
+    res
+}
+
+/// Executes a bounded single command/response exchange on an already-ready CRB device.
+fn crb_exchange<M: CrbMmio>(
+    mmio: &mut M,
+    crb: &mut FtpmCrbMachine,
+    layout: &CrbBufferLayout,
+    cmd: &[u8],
+    rsp_buf: &mut [u8],
+    poll_budget: u32,
+) -> Result<usize, CrbError> {
+    let hdr = Tpm2Header::decode_be(cmd, layout.cmd_size)?;
+    crb.submit_command(&hdr, layout)?;
+    mmio.write_cmd(layout, cmd)?;
+    mmio.write_reg32(CRB_CTRL_CANCEL, 0)?;
+    mmio.write_reg32(CRB_CTRL_START, CRB_CTRL_START_BIT)?;
+
+    let mut done = false;
+    for _ in 0..poll_budget {
+        let start = mmio.read_reg32(CRB_CTRL_START)?;
+        let sts = mmio.read_reg32(CRB_CTRL_STS)?;
+        if crb.poll_completion(start, sts)? {
+            done = true;
+            break;
+        }
+        mmio.pause();
+    }
+    if !done {
+        let _ = crb.request_cancel();
+        let _ = mmio.write_reg32(CRB_CTRL_CANCEL, CRB_CTRL_CANCEL_BIT);
+        return Err(CrbError::Timeout);
+    }
+
+    let read_len = rsp_buf.len().min(layout.rsp_size as usize);
+    mmio.read_rsp(layout, &mut rsp_buf[..read_len])?;
+    // Re-validate locality and error status to return `Complete -> Ready` for chained commands.
+    let loc_state = mmio.read_reg32(CRB_LOC_STATE)?;
+    let ctrl_sts = mmio.read_reg32(CRB_CTRL_STS)?;
+    crb.mark_ready(loc_state, ctrl_sts)?;
+    Ok(read_len)
+}
+
+/// Executes a full `TPM2_StartAuthSession` (`TPM2_SE_POLICY`) ->
+/// `TPM2_PolicyPCR` (SHA-256 selection `pcr_mask`) -> `TPM2_Unseal` sequence.
+///
+/// Always flushes the policy session on exit/error, scrubs local command and
+/// response buffers, scrubs CRB MMIO buffers, and relinquishes locality.
+#[allow(clippy::too_many_arguments)]
+pub fn crb_unseal_with_policy_pcr<M: CrbMmio>(
+    mmio: &mut M,
+    locality: u8,
+    handle: u32,
+    pcr_mask: u32,
+    expected_digest: Option<&[u8; 32]>,
+    nonce_caller: &[u8; 32],
+    poll_budget: u32,
+    out: &mut [u8],
+) -> Result<usize, CrbError> {
+    if locality > 4 || poll_budget == 0 || pcr_mask == 0 || (pcr_mask & !0x00FF_FFFF) != 0 {
+        return Err(CrbError::InvalidControlArea);
+    }
+
+    let mut crb = FtpmCrbMachine::new(locality);
+    let mut cmd_buf = [0u8; TPM2_START_POLICY_SESSION_CMD_LEN];
+    let mut rsp_buf = [0u8; TPM2_UNSEAL_RSP_MIN_LEN + TPM2_UNSEAL_MAX_SECRET_LEN + 64];
+    let mut layout_opt: Option<CrbBufferLayout> = None;
+    let mut session_opt: Option<u32> = None;
+
+    let res = (|| -> Result<usize, CrbError> {
+        let cmd_size = mmio.read_reg32(CRB_CTRL_CMD_SIZE)?;
+        let cmd_laddr = mmio.read_reg32(CRB_CTRL_CMD_LADDR)?;
+        let cmd_haddr = mmio.read_reg32(CRB_CTRL_CMD_HADDR)?;
+        let rsp_size = mmio.read_reg32(CRB_CTRL_RSP_SIZE)?;
+        let rsp_addr = mmio.read_reg64(CRB_CTRL_RSP_ADDR)?;
+        let layout = CrbBufferLayout::new(cmd_laddr, cmd_haddr, cmd_size, rsp_addr, rsp_size)?;
+        layout_opt = Some(layout);
+
+        mmio.write_reg32(CRB_LOC_CTRL, CRB_LOC_CTRL_REQUEST_ACCESS)?;
+        let mut ready = false;
+        for _ in 0..poll_budget {
+            let loc_state = mmio.read_reg32(CRB_LOC_STATE)?;
+            let loc_sts = mmio.read_reg32(CRB_LOC_STS)?;
+            let ctrl_sts = mmio.read_reg32(CRB_CTRL_STS)?;
+            if (loc_sts & CRB_LOC_STS_BEEN_SEIZED) != 0 {
+                return Err(CrbError::LocalityDenied);
+            }
+            if (loc_sts & CRB_LOC_STS_GRANTED) != 0 {
+                mmio.write_reg32(CRB_CTRL_REQ, CRB_CTRL_REQ_CMD_READY)?;
+                let req = mmio.read_reg32(CRB_CTRL_REQ)?;
+                if (req & CRB_CTRL_REQ_CMD_READY) == 0 {
+                    crb.mark_ready(loc_state, ctrl_sts)?;
+                    ready = true;
+                    break;
+                }
+            }
+            mmio.pause();
+        }
+        if !ready {
+            return Err(CrbError::Timeout);
+        }
+
+        // 1. Start policy session.
+        let n = encode_tpm2_start_policy_session_cmd(nonce_caller, &mut cmd_buf)?;
+        let rlen = crb_exchange(
+            mmio,
+            &mut crb,
+            &layout,
+            &cmd_buf[..n],
+            &mut rsp_buf,
+            poll_budget,
+        )?;
+        let session = decode_tpm2_start_auth_session_rsp(&rsp_buf[..rlen])?;
+        session_opt = Some(session);
+
+        // 2. Bind PCR selection (and optional expected SHA-256 policy digest).
+        let n = encode_tpm2_policy_pcr_cmd(session, pcr_mask, expected_digest, &mut cmd_buf)?;
+        let rlen = crb_exchange(
+            mmio,
+            &mut crb,
+            &layout,
+            &cmd_buf[..n],
+            &mut rsp_buf,
+            poll_budget,
+        )?;
+        decode_tpm2_simple_rsp(&rsp_buf[..rlen])?;
+
+        // 3. Unseal using the satisfied policy session handle.
+        let n = encode_tpm2_unseal_with_session_cmd(handle, session, &mut cmd_buf)?;
+        let rlen = crb_exchange(
+            mmio,
+            &mut crb,
+            &layout,
+            &cmd_buf[..n],
+            &mut rsp_buf,
+            poll_budget,
+        )?;
+        decode_tpm2_unseal_rsp(&rsp_buf[..rlen], out)
+    })();
+
+    // Best-effort flush of transient policy session handle, then scrub & relinquish.
+    if let (Some(session), Some(layout)) = (session_opt, layout_opt.as_ref())
+        && let Ok(n) = encode_tpm2_flush_context_cmd(session, &mut cmd_buf)
+    {
+        let _ = crb_exchange(
+            mmio,
+            &mut crb,
+            layout,
+            &cmd_buf[..n],
+            &mut rsp_buf,
+            poll_budget,
+        );
+    }
     zeroize_bytes(&mut cmd_buf);
     zeroize_bytes(&mut rsp_buf);
     if let Some(ref layout) = layout_opt {
@@ -849,5 +1167,156 @@ mod tests {
             Err(CrbError::OutputTooSmall)
         );
         assert_eq!(small, [0u8; 16]);
+    }
+
+    struct PolicyMockCrbMmio {
+        cmd_size: u32,
+        cmd_phys: u64,
+        rsp_size: u32,
+        rsp_phys: u64,
+        ctrl_req: u32,
+        ctrl_start: u32,
+        step: usize,
+        cmds: [u32; 4],
+        scrubbed: bool,
+        relinquished: bool,
+    }
+
+    impl CrbMmio for PolicyMockCrbMmio {
+        fn read_reg32(&self, offset: usize) -> Result<u32, CrbError> {
+            match offset {
+                CRB_CTRL_CMD_SIZE => Ok(self.cmd_size),
+                CRB_CTRL_CMD_LADDR => Ok(self.cmd_phys as u32),
+                CRB_CTRL_CMD_HADDR => Ok((self.cmd_phys >> 32) as u32),
+                CRB_CTRL_RSP_SIZE => Ok(self.rsp_size),
+                CRB_LOC_STATE => Ok(CRB_LOC_STATE_TPM_REG_VALID_STS | CRB_LOC_STATE_LOC_ASSIGNED),
+                CRB_LOC_STS => Ok(CRB_LOC_STS_GRANTED),
+                CRB_CTRL_STS => Ok(0),
+                CRB_CTRL_REQ => Ok(self.ctrl_req),
+                CRB_CTRL_START => Ok(self.ctrl_start),
+                _ => Ok(0),
+            }
+        }
+        fn write_reg32(&mut self, offset: usize, val: u32) -> Result<(), CrbError> {
+            match offset {
+                CRB_CTRL_REQ if (val & CRB_CTRL_REQ_CMD_READY) != 0 => self.ctrl_req = 0,
+                CRB_CTRL_START if (val & CRB_CTRL_START_BIT) != 0 => self.ctrl_start = 0,
+                CRB_LOC_CTRL if (val & CRB_LOC_CTRL_RELINQUISH) != 0 => self.relinquished = true,
+                _ => {}
+            }
+            Ok(())
+        }
+        fn read_reg64(&self, offset: usize) -> Result<u64, CrbError> {
+            Ok(if offset == CRB_CTRL_RSP_ADDR {
+                self.rsp_phys
+            } else {
+                0
+            })
+        }
+        fn write_cmd(&mut self, _layout: &CrbBufferLayout, bytes: &[u8]) -> Result<(), CrbError> {
+            if bytes.len() >= 10 && self.step < self.cmds.len() {
+                self.cmds[self.step] = u32::from_be_bytes([bytes[6], bytes[7], bytes[8], bytes[9]]);
+            }
+            Ok(())
+        }
+        fn read_rsp(&mut self, _layout: &CrbBufferLayout, dst: &mut [u8]) -> Result<(), CrbError> {
+            dst.fill(0);
+            match self.step {
+                0 => {
+                    // StartAuthSession OK: handle=0x0300_0001, nonceTPM len=0
+                    dst[0..2].copy_from_slice(&TPM2_ST_NO_SESSIONS.to_be_bytes());
+                    dst[2..6].copy_from_slice(&16u32.to_be_bytes());
+                    dst[6..10].copy_from_slice(&TPM2_RC_SUCCESS.to_be_bytes());
+                    dst[10..14].copy_from_slice(&0x0300_0001u32.to_be_bytes());
+                    dst[14..16].copy_from_slice(&0u16.to_be_bytes());
+                }
+                1 | 3 => {
+                    // PolicyPCR OK / FlushContext OK
+                    dst[0..2].copy_from_slice(&TPM2_ST_NO_SESSIONS.to_be_bytes());
+                    dst[2..6].copy_from_slice(&10u32.to_be_bytes());
+                    dst[6..10].copy_from_slice(&TPM2_RC_SUCCESS.to_be_bytes());
+                }
+                2 => {
+                    // Unseal OK
+                    let secret = [0x5Au8; 32];
+                    let ok = build_unseal_ok_rsp(&secret);
+                    let n = ok.len().min(dst.len());
+                    dst[..n].copy_from_slice(&ok[..n]);
+                }
+                _ => {}
+            }
+            self.step += 1;
+            Ok(())
+        }
+        fn scrub_buffers(&mut self, _layout: &CrbBufferLayout) {
+            self.scrubbed = true;
+        }
+    }
+
+    #[test]
+    fn tpm2_policy_pcr_sequence_and_codecs() {
+        let nonce = [0x11u8; 32];
+        let digest = [0x22u8; 32];
+        let mut pcr_cmd = [0u8; TPM2_POLICY_PCR_CMD_LEN_SHA256];
+        assert_eq!(
+            encode_tpm2_policy_pcr_cmd(0x0300_0001, 0, Some(&digest), &mut pcr_cmd),
+            Err(CrbError::InvalidSize)
+        );
+        assert_eq!(
+            encode_tpm2_policy_pcr_cmd(0x0300_0001, 1 << 24, Some(&digest), &mut pcr_cmd),
+            Err(CrbError::InvalidSize)
+        );
+        assert_eq!(
+            encode_tpm2_policy_pcr_cmd(
+                0x0300_0001,
+                (1 << 7) | (1 << 11),
+                Some(&digest),
+                &mut pcr_cmd
+            ),
+            Ok(TPM2_POLICY_PCR_CMD_LEN_SHA256)
+        );
+        assert_eq!(
+            encode_tpm2_policy_pcr_cmd(0x0300_0001, 1 << 7, None, &mut pcr_cmd),
+            Ok(TPM2_POLICY_PCR_CMD_LEN_NO_DIGEST)
+        );
+
+        let mut mock = PolicyMockCrbMmio {
+            cmd_size: 3968,
+            cmd_phys: 0xFED4_0080,
+            rsp_size: 3968,
+            rsp_phys: 0xFED4_0080,
+            ctrl_req: CRB_CTRL_REQ_CMD_READY,
+            ctrl_start: 0,
+            step: 0,
+            cmds: [0; 4],
+            scrubbed: false,
+            relinquished: false,
+        };
+        let mut out = [0u8; 32];
+        assert_eq!(
+            crb_unseal_with_policy_pcr(
+                &mut mock,
+                0,
+                0x8100_0001,
+                (1 << 7) | (1 << 11),
+                Some(&digest),
+                &nonce,
+                8,
+                &mut out,
+            ),
+            Ok(32)
+        );
+        assert_eq!(out, [0x5Au8; 32]);
+        assert_eq!(
+            mock.cmds,
+            [
+                TPM2_CC_START_AUTH_SESSION,
+                TPM2_CC_POLICY_PCR,
+                TPM2_CC_UNSEAL,
+                TPM2_CC_FLUSH_CONTEXT,
+            ]
+        );
+        assert!(mock.scrubbed);
+        assert!(mock.relinquished);
     }
 }

@@ -100,6 +100,10 @@ pub async fn sys_capset(
         ctx.shared().clone()
     } else {
         caller_caps.check_capable(CapabilitiesFlags::CAP_SETPCAP)?;
+        crate::process::landlock::check_capability(
+            ctx.shared(),
+            CapabilitiesFlags::CAP_SETPCAP.bits().trailing_zeros(),
+        )?;
         find_task_by_tid(Tid::from_pid_t(header.pid))
             .map(|x| (*x).clone())
             .ok_or(KernelError::NoProcess)?
@@ -140,6 +144,13 @@ pub async fn sys_capset(
             return Err(KernelError::InvalidValue);
         }
     };
+
+    let requested_caps = effective.bits() | permitted.bits() | inheritable.bits();
+    let current_caps = caller_caps.effective().bits()
+        | caller_caps.permitted().bits()
+        | caller_caps.inheritable().bits();
+    let retained_or_added = requested_caps & (requested_caps ^ current_caps | effective.bits());
+    crate::process::landlock::check_capability_mask(ctx.shared(), retained_or_added)?;
 
     let mut creds = task.creds.lock_save_irq();
     creds

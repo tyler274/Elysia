@@ -28,6 +28,13 @@ pub const MOSS_BOOT_FLAG_UEFI: u32 = 1 << 0;
 /// Optional `HvmStartInfo::flags` bit indicating `modlist[0]` carries a `MossBootKeyHandoff`.
 pub const MOSS_BOOT_FLAG_BOOT_KEY: u32 = 1 << 1;
 
+/// Optional `HvmStartInfo::flags` bit indicating a 64-byte PhiLia093 v1 handoff
+/// record (`PL093HND`) is carried in the PVH modlist.
+pub const MOSS_BOOT_FLAG_PHILIA_HANDOFF: u32 = 1 << 2;
+
+/// Exact byte length of the serialized PhiLia093 v1 EFI Configuration Table.
+pub const PHILIA_HANDOFF_LEN: usize = 64;
+
 /// Magic tag identifying a valid `MossBootKeyHandoff` record (`"MOSSTPMK"`).
 pub const BOOT_KEY_MAGIC: u64 = 0x4D4F_5353_5450_4D4B;
 /// Handoff format version understood by `moss-kernel`.

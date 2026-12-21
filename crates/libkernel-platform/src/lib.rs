@@ -28,10 +28,16 @@ mod kani_proofs;
 
 pub use ftpm_crb::{
     CrbBufferLayout, CrbError, CrbLocState, CrbMmio, CrbState, FTPM_ACPI_HID, FtpmCrbMachine,
-    TPM2_CC_UNSEAL, TPM2_HEADER_LEN, TPM2_MAX_CRB_BUFFER_SIZE, TPM2_RC_HANDLE, TPM2_RC_SUCCESS,
-    TPM2_RS_PW, TPM2_ST_NO_SESSIONS, TPM2_ST_SESSIONS, TPM2_UNSEAL_CMD_LEN,
+    TPM2_ALG_NULL, TPM2_ALG_SHA256, TPM2_CC_FLUSH_CONTEXT, TPM2_CC_POLICY_PCR,
+    TPM2_CC_START_AUTH_SESSION, TPM2_CC_UNSEAL, TPM2_FLUSH_CONTEXT_CMD_LEN, TPM2_HEADER_LEN,
+    TPM2_MAX_CRB_BUFFER_SIZE, TPM2_POLICY_PCR_CMD_LEN_NO_DIGEST, TPM2_POLICY_PCR_CMD_LEN_SHA256,
+    TPM2_RC_HANDLE, TPM2_RC_SUCCESS, TPM2_RH_NULL, TPM2_RS_PW, TPM2_SE_POLICY, TPM2_ST_NO_SESSIONS,
+    TPM2_ST_SESSIONS, TPM2_START_POLICY_SESSION_CMD_LEN, TPM2_UNSEAL_CMD_LEN,
     TPM2_UNSEAL_MAX_SECRET_LEN, TPM2_UNSEAL_RSP_MIN_LEN, Tpm2Header, crb_unseal_persistent_handle,
-    decode_tpm2_unseal_rsp, encode_tpm2_unseal_cmd, zeroize_bytes,
+    crb_unseal_with_policy_pcr, decode_tpm2_simple_rsp, decode_tpm2_start_auth_session_rsp,
+    decode_tpm2_unseal_rsp, encode_tpm2_flush_context_cmd, encode_tpm2_policy_pcr_cmd,
+    encode_tpm2_start_policy_session_cmd, encode_tpm2_unseal_cmd,
+    encode_tpm2_unseal_with_session_cmd, zeroize_bytes,
 };
 pub use hwmon::{
     AMD_K10TEMP_ZEN5_DEVICE_ID, SPD5118_DEVICE_TYPE_ID, Spd5118Status, decode_k10temp_tccd_mc,

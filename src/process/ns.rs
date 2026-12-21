@@ -13,6 +13,10 @@ pub async fn sys_unshare(ctx: &ProcessCtx, unshare_flags: u32) -> Result<usize> 
     crate::process::capsicum::check_global(&ctx.shared().process)?;
     let flags = validate_unshare_flags(unshare_flags).map_err(|_| KernelError::InvalidValue)?;
     let task = ctx.shared();
+    let ns_mask = (flags.bits() as u64) & libkernel_security::landlock::CLONE_NS_ALL;
+    if ns_mask != 0 {
+        crate::process::landlock::check_namespace(task, ns_mask)?;
+    }
 
     if flags.contains(CloneFlags::CLONE_NEWUSER) {
         // Allocate a fresh user namespace mapping table without elevating global root caps.
