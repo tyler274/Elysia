@@ -9,6 +9,7 @@ PURE_SAFE_CRATES=(
     "crates/atg-sched"
     "crates/cve-proofs"
     "crates/elysia"
+    "crates/eac-lockdown"
     "crates/libkernel-asym-sched"
     "crates/libkernel-atg"
     "crates/libkernel-bpf"
