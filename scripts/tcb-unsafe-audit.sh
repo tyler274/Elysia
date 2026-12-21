@@ -10,6 +10,7 @@ PURE_SAFE_CRATES=(
     "crates/cve-proofs"
     "crates/dmabuf-nvme"
     "crates/elysia"
+    "crates/eac-lockdown"
     "crates/libkernel-asym-sched"
     "crates/libkernel-atg"
     "crates/libkernel-bpf"

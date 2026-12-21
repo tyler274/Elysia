@@ -400,6 +400,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "eac-lockdown"
+version = "0.1.0"
+
+[[package]]
 name = "elymalloc-core"
 version = "3.7.2"
 source = "git+https://github.com/tyler274/ElyMalloc.git?branch=main3#7e82334c449d3df538bc708e0b7344c332ad55fa"
