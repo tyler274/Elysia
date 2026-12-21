@@ -4,8 +4,8 @@
 #![forbid(unsafe_code)]
 
 use alloc::{format, string::String, sync::Arc};
+use fs_sys::SysfsAttrOps;
 use libkernel::error::{KernelError, Result};
-use libkernel_fs_sys::SysfsAttrOps;
 use libkernel_sched_policy::uclamp::{
     AVAILABLE_EPPS, AVAILABLE_GOVERNORS, AmdX3dMode, CpufreqPolicyState,
 };

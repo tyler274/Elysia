@@ -41,10 +41,10 @@ pub mod fs {
 
     /// Concrete filesystem implementations.
     pub mod filesystems {
-        pub use libkernel_fs_ext4 as ext4;
-        pub use libkernel_fs_fat32 as fat32;
-        pub use libkernel_fs_squashfs as squashfs;
-        pub use libkernel_fs_tmpfs as tmpfs;
+        pub use fs_ext4 as ext4;
+        pub use fs_fat32 as fat32;
+        pub use fs_squashfs as squashfs;
+        pub use fs_tmpfs as tmpfs;
     }
 }
 

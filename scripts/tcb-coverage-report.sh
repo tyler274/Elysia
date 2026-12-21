@@ -80,7 +80,15 @@ declare -A area_loc=()
 area_of() {
     local f="$1"
     case "${f}" in
-        crates/*) echo "${f#crates/}" | cut -d/ -f1 ;;
+        crates/*)
+            local c
+            c="$(crate_of_file "${f}")"
+            if [[ -n "${c}" ]]; then
+                echo "${c#crates/}"
+            else
+                echo "${f#crates/}" | cut -d/ -f1
+            fi
+            ;;
         libkernel/*) echo "libkernel" ;;
         src/arch/*) echo "src/arch/$(echo "${f#src/arch/}" | cut -d/ -f1)" ;;
         src/*) echo "src/$(echo "${f#src/}" | cut -d/ -f1 | sed 's/\.rs$//')" ;;
@@ -92,13 +100,48 @@ forbid_crate() {
     [[ -f "${lib}" ]] && grep -qE '^[[:space:]]*#!\[forbid\(unsafe_code\)\]' "${lib}"
 }
 
+declare -A crate_is_known=()
 declare -A crate_is_forbid=()
+crate_src_dirs=()
 for dir in crates/* libkernel; do
-    [[ -d "${dir}/src" ]] || continue
-    if forbid_crate "${dir}"; then
-        crate_is_forbid["${dir}"]=1
+    [[ -d "${dir}" ]] || continue
+    if [[ -f "${dir}/Cargo.toml" && -d "${dir}/src" ]]; then
+        found_dirs=("${dir}")
+    elif [[ "${dir}" == crates/* && ! -f "${dir}/Cargo.toml" ]]; then
+        found_dirs=()
+        for sub in "${dir}"/*; do
+            [[ -f "${sub}/Cargo.toml" && -d "${sub}/src" ]] && found_dirs+=("${sub}")
+        done
+    else
+        continue
     fi
+    for cdir in "${found_dirs[@]}"; do
+        crate_is_known["${cdir}"]=1
+        crate_src_dirs+=("${cdir}/src")
+        if forbid_crate "${cdir}"; then
+            crate_is_forbid["${cdir}"]=1
+        fi
+    done
 done
+
+crate_of_file() {
+    local f="$1"
+    case "${f}" in
+        libkernel/*) echo "libkernel" ;;
+        crates/*)
+            local p1 p2
+            p1="crates/$(echo "${f#crates/}" | cut -d/ -f1)"
+            if [[ -n "${crate_is_known[${p1}]:-}" ]]; then
+                echo "${p1}"
+            else
+                p2="crates/$(echo "${f#crates/}" | cut -d/ -f1-2)"
+                if [[ -n "${crate_is_known[${p2}]:-}" ]]; then
+                    echo "${p2}"
+                fi
+            fi
+            ;;
+    esac
+}
 
 while IFS= read -r f; do
     read -r hits loc < <(scan_file "${f}")
@@ -107,18 +150,14 @@ while IFS= read -r f; do
     if [[ "${hits}" -eq 0 ]]; then
         file_safe_loc=$((file_safe_loc + loc))
     fi
-    case "${f}" in
-        crates/*) crate_dir="crates/$(echo "${f#crates/}" | cut -d/ -f1)" ;;
-        libkernel/*) crate_dir="libkernel" ;;
-        *) crate_dir="" ;;
-    esac
+    crate_dir="$(crate_of_file "${f}")"
     if [[ -n "${crate_dir}" && -n "${crate_is_forbid[${crate_dir}]:-}" ]]; then
         crate_forbid_loc=$((crate_forbid_loc + loc))
     fi
     area="$(area_of "${f}")"
     area_sites["${area}"]=$(( ${area_sites["${area}"]:-0} + hits ))
     area_loc["${area}"]=$(( ${area_loc["${area}"]:-0} + loc ))
-done < <(list_sources crates/*/src libkernel/src src)
+done < <(list_sources "${crate_src_dirs[@]}" src)
 
 ostd_loc=0
 ostd_sites=0

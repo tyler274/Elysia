@@ -32,15 +32,15 @@ PURE_SAFE_CRATES=(
     "crates/libkernel-exit-state"
     "crates/libkernel-fd-table"
     "crates/libkernel-flock"
-    "crates/libkernel-fs-ext4"
-    "crates/libkernel-fs-anon"
-    "crates/libkernel-fs-cgroup"
-    "crates/libkernel-fs-dev"
-    "crates/libkernel-fs-fat32"
-    "crates/libkernel-fs-overlay"
-    "crates/libkernel-fs-squashfs"
-    "crates/libkernel-fs-sys"
-    "crates/libkernel-fs-tmpfs"
+    "crates/fs/fs-ext4"
+    "crates/fs/fs-anon"
+    "crates/fs/fs-cgroup"
+    "crates/fs/fs-dev"
+    "crates/fs/fs-fat32"
+    "crates/fs/fs-overlay"
+    "crates/fs/fs-squashfs"
+    "crates/fs/fs-sys"
+    "crates/fs/fs-tmpfs"
     "crates/libkernel-futex"
     "crates/libkernel-inotify"
     "crates/libkernel-input"
@@ -138,20 +138,34 @@ STRICT_SAFETY_CRATES=(
     "crates/moss-riscv64-virt"
 )
 
-# Ensure every crate under crates/ is explicitly classified.
+# Ensure every crate under crates/ (including domain-grouped crates/<domain>/*) is explicitly classified.
 for dir in crates/*; do
     [[ -d "${dir}" ]] || continue
-    found=0
-    for c in "${PURE_SAFE_CRATES[@]}" "${AUDITED_CRATES[@]}"; do
-        if [[ "${dir}" == "${c}" ]]; then
-            found=1
-            break
-        fi
-    done
-    if [[ "${found}" -eq 0 ]]; then
-        echo "ERROR: unclassified crate directory ${dir}; add it to PURE_SAFE_CRATES or AUDITED_CRATES" >&2
+    crate_dirs=()
+    if [[ -f "${dir}/Cargo.toml" ]]; then
+        crate_dirs=("${dir}")
+    else
+        for sub in "${dir}"/*; do
+            [[ -d "${sub}" && -f "${sub}/Cargo.toml" ]] && crate_dirs+=("${sub}")
+        done
+    fi
+    if [[ "${#crate_dirs[@]}" -eq 0 ]]; then
+        echo "ERROR: directory ${dir} under crates/ has no Cargo.toml and no nested crate manifests" >&2
         exit 1
     fi
+    for cdir in "${crate_dirs[@]}"; do
+        found=0
+        for c in "${PURE_SAFE_CRATES[@]}" "${AUDITED_CRATES[@]}"; do
+            if [[ "${cdir}" == "${c}" ]]; then
+                found=1
+                break
+            fi
+        done
+        if [[ "${found}" -eq 0 ]]; then
+            echo "ERROR: unclassified crate directory ${cdir}; add it to PURE_SAFE_CRATES or AUDITED_CRATES" >&2
+            exit 1
+        fi
+    done
 done
 
 count_loc() {

@@ -76,7 +76,7 @@ def check_forbid_unsafe(repo_root: Path) -> list[str]:
         "crates/libkernel-zswap/src/lib.rs",
         "crates/libkernel-zswap/src/sysfs.rs",
         "crates/libkernel-zswap/src/uapi.rs",
-        "crates/libkernel-fs-sys/src/lib.rs",
+        "crates/fs/fs-sys/src/lib.rs",
     ):
         path = repo_root / rel
         if not path.is_file():

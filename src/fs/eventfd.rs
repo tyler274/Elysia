@@ -1,17 +1,17 @@
 //! Linux `eventfd(2)` / `eventfd2(2)` kernel facade backed by
-//! [`libkernel_fs_anon::eventfd`].
+//! [`fs_anon::eventfd`].
 
 use alloc::{boxed::Box, sync::Arc};
 use async_trait::async_trait;
 use core::{future::poll_fn, mem::size_of, pin::Pin, task::Poll};
+use fs_anon::eventfd::{
+    EFD_CLOEXEC, EFD_NONBLOCK, EFD_SEMAPHORE, EventFdCore, validate_create_flags,
+};
 use libkernel::{
     error::{KernelError, Result},
     fs::OpenFlags,
     memory::address::UA,
     sync::waker_set::WakerSet,
-};
-use libkernel_fs_anon::eventfd::{
-    EFD_CLOEXEC, EFD_NONBLOCK, EFD_SEMAPHORE, EventFdCore, validate_create_flags,
 };
 
 use crate::{
@@ -120,7 +120,7 @@ impl EventFd {
             let res = poll_fn(|cx| {
                 let mut st = inner.state.lock_save_irq();
                 if st.core.try_write(0).is_ok()
-                    && add <= libkernel_fs_anon::eventfd::EFD_MAX_COUNTER - st.core.counter()
+                    && add <= fs_anon::eventfd::EFD_MAX_COUNTER - st.core.counter()
                 {
                     Poll::Ready(())
                 } else {

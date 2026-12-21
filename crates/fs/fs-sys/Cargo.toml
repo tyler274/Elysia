@@ -1,17 +1,15 @@
 [package]
-name = "libkernel-fs-squashfs"
-version = "0.2.2"
+name = "fs-sys"
+version = "0.1.0"
 edition = "2024"
-description = "SquashFS filesystem driver built on libkernel-vfs"
+description = "Pure-safe no_std static sysfs virtual filesystem built on libkernel-vfs"
 license = "MIT"
 
 [dependencies]
 async-trait = { workspace = true }
-bitflags = { workspace = true }
 libkernel-core = { workspace = true }
-libkernel-proc = { workspace = true }
 libkernel-vfs = { workspace = true }
-log = { workspace = true }
+rustc-hash = { version = "2.1", default-features = false }
 
 [dev-dependencies]
 tokio = { workspace = true }

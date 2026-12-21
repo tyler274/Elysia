@@ -101,14 +101,14 @@
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-fs-squashfs/src/lib.rs",
+      "file": "crates/fs/fs-squashfs/src/lib.rs",
       "code": "kani::assume((12..=20).contains(&block_log));",
       "count": 1,
       "justification": "Input domain: SquashFS block_log is validated to 12..=20 (4 KiB to 1 MiB) when the superblock is parsed."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/libkernel-fs-squashfs/src/lib.rs",
+      "file": "crates/fs/fs-squashfs/src/lib.rs",
       "code": "kani::assume(file_size <= (1u64 << 40));",
       "count": 1,
       "justification": "Tractability bound: Bounds file sizes to 1 TiB, covering every realistic image while keeping block-index arithmetic tractable."

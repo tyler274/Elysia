@@ -1,7 +1,7 @@
 //! Union/overlay filesystem driver (`overlay` / `overlayfs`).
 //!
 //! All layer resolution, whiteout filtering, and copy-up-on-write logic lives
-//! in the pure-safe `#![forbid(unsafe_code)]` crate `libkernel_fs_overlay`.
+//! in the pure-safe `#![forbid(unsafe_code)]` crate `fs_overlay`.
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use async_trait::async_trait;
@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Mounted overlay filesystem bound to the kernel's CPU interrupt-save ops.
-pub type OverlayFilesystem = libkernel_fs_overlay::OverlayFilesystem<ArchImpl>;
+pub type OverlayFilesystem = fs_overlay::OverlayFilesystem<ArchImpl>;
 
 pub struct OverlayFsDriver;
 
