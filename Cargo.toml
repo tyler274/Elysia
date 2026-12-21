@@ -8,6 +8,9 @@ exclude = [
 members = [
     "crates/cve-proofs",
     "crates/drm",
+    "crates/drm-amd",
+    "crates/drm-intel",
+    "crates/drm-msm",
     "crates/elysia",
     "crates/eac-lockdown",
     "crates/libkernel-asym-sched",

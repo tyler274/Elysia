@@ -1,0 +1,12 @@
+[package]
+name = "drm-msm"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-safe no_std Elysia Qualcomm Adreno DRM driver model (A6xx/A7xx, GET_PARAM/GEM_NEW/GEM_SUBMIT, GMU HFI queue, DPU display pipeline)"
+license = "MIT"
+
+[dependencies]
+drm = { path = "../drm" }
+
+[lints]
+workspace = true

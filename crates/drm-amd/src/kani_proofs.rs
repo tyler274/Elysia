@@ -1,0 +1,63 @@
+//! Zero-`kani::assume` Kani verification harnesses for Elysia `drm-amd`.
+
+use crate::{
+    AMDGPU_HW_IP_GFX, AmdError, AmdGpuDevice, AmdGpuIpProfile, AmdIhRing, DcnScanoutState,
+    VcnCodecStub,
+};
+
+#[kani::proof]
+fn amd_ih_ring_wraparound_bounded() {
+    let mut ring = AmdIhRing::new(8).unwrap();
+    let push_n: u32 = kani::any();
+    let pop_n: u32 = kani::any();
+    ring.push_iv(push_n);
+    assert!(ring.pending() < 8);
+    let took = ring.pop_ivs(pop_n);
+    assert!(took <= 7);
+    assert!(ring.pending() < 8);
+}
+
+#[kani::proof]
+fn amd_dcn_scanout_rejects_overflow_and_small_pitch() {
+    let w: u32 = kani::any();
+    let h: u32 = kani::any();
+    let p: u32 = kani::any();
+    let bytes: u64 = kani::any();
+    let mut dcn = DcnScanoutState::disabled();
+    if dcn.set_plane(w, h, p, 1, bytes).is_ok() {
+        assert!(w > 0 && w <= 7680);
+        assert!(h > 0 && h <= 4320);
+        assert!(p >= w);
+        assert!((p as u64) * (h as u64) <= bytes);
+    }
+}
+
+#[kani::proof]
+fn amd_vcn_dormant_always_fails_closed() {
+    let ip: u32 = kani::any();
+    let stub = VcnCodecStub::dormant();
+    assert_eq!(
+        stub.open_session(AmdGpuIpProfile::cyrene_radeon_610m(), ip),
+        Err(AmdError::UnsupportedIp)
+    );
+}
+
+#[kani::proof]
+fn amd_cs_rejects_zero_ib_dwords() {
+    let mut dev: AmdGpuDevice<2, 2, 2> =
+        AmdGpuDevice::new(AmdGpuIpProfile::cyrene_radeon_610m()).unwrap();
+    assert_eq!(
+        dev.submit_cs(AMDGPU_HW_IP_GFX, 1, 0, 0, 10),
+        Err(AmdError::InvalidCsChunk)
+    );
+}
+
+#[kani::proof]
+fn amd_alloc_and_map_rolls_back_on_bad_va() {
+    let mut dev: AmdGpuDevice<2, 2, 2> =
+        AmdGpuDevice::new(AmdGpuIpProfile::cyrene_radeon_610m()).unwrap();
+    let res = dev.alloc_and_map_bo(4096, 0x1000); // below va_min (0x1_0000)
+    assert!(res.is_err());
+    assert!(dev.gem.is_empty());
+    assert!(dev.vm.is_empty());
+}

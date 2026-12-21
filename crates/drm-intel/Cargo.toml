@@ -1,0 +1,12 @@
+[package]
+name = "drm-intel"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-safe no_std Elysia Intel Xe DRM driver model (Gen12-Xe2, GuC submission ring, VM_BIND, EXEC_QUEUE, GGTT/PPGTT, display pipe)"
+license = "MIT"
+
+[dependencies]
+drm = { path = "../drm" }
+
+[lints]
+workspace = true
