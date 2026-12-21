@@ -1,5 +1,25 @@
 <div align="center">
 
+<img src="assets/logo-elysia.png" alt="Elysia kernel — Miss Pink Elf♪ emblem" width="240" />
+
+# Elysia
+
+**Sovereign Async Rust OS Kernel (standalone successor to `tyler274/moss-kernel`)**
+
+[![Architecture](https://img.shields.io/badge/arch-x86__64%20%7C%20aarch64%20%7C%20riscv64-f4a6c6?style=for-the-badge&labelColor=3d2142)](https://github.com/tyler274/Elysia)
+[![Language](https://img.shields.io/badge/Rust-2024-c98cff?style=for-the-badge&labelColor=3d2142)](https://github.com/tyler274/Elysia)
+[![License](https://img.shields.io/badge/license-MIT-f5d69b?style=for-the-badge&labelColor=3d2142)](LICENSE)
+
+<sub>**Elysian Realm OS Stack:** [Elysian Realm](https://github.com/tyler274/elysian-realm) · [PhiLia093](https://github.com/tyler274/PhiLia093) · **Elysia** · [ElyLD](https://github.com/tyler274/ElyLD) · [ElyMalloc](https://github.com/tyler274/ElyMalloc) · [Public Roadmap](https://github.com/users/tyler274/projects/1)</sub>
+
+</div>
+
+> **Upstream Attribution:** `Elysia` is an independent standalone repository derived from [`hexagonal-sun/moss-kernel`](https://github.com/hexagonal-sun/moss-kernel) (previous fork archived read-only at [`tyler274/moss-kernel`](https://github.com/tyler274/moss-kernel)). Upstream commits are tracked weekly on branch `upstream/master`.
+
+---
+
+<div align="center">
+
 <img src="etc/elysia-miss-pink-elf.png" alt="moss — Miss Pink Elf♪ emblem" width="240" />
 
 # moss
