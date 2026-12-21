@@ -678,6 +678,11 @@ pub fn probe_pci_nvme() {
     }
 }
 
+/// Returns all attached NVMe block devices in probe order.
+pub fn nvme_devices() -> Vec<Arc<NvmeDevice>> {
+    NVME_DEVICES.lock_save_irq().clone()
+}
+
 /// Returns the first attached NVMe block device, if any.
 pub fn primary_nvme_device() -> Option<Arc<NvmeDevice>> {
     NVME_DEVICES.lock_save_irq().first().cloned()

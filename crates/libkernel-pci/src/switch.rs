@@ -194,6 +194,34 @@ impl MmioWindow {
     pub const fn size_bytes(self) -> Option<u64> {
         (self.limit - self.base).checked_add(1)
     }
+
+    /// Creates an inclusive window covering `[base, base + size - 1]`.
+    #[inline]
+    pub const fn from_bar(base: u64, size: u64) -> Option<Self> {
+        if size == 0 {
+            return None;
+        }
+        let Some(limit) = base.checked_add(size - 1) else {
+            return None;
+        };
+        Some(Self { base, limit })
+    }
+
+    /// Returns the smallest inclusive window covering both `self` and `other`.
+    #[inline]
+    pub const fn union(self, other: MmioWindow) -> MmioWindow {
+        let base = if self.base < other.base {
+            self.base
+        } else {
+            other.base
+        };
+        let limit = if self.limit > other.limit {
+            self.limit
+        } else {
+            other.limit
+        };
+        MmioWindow { base, limit }
+    }
 }
 
 /// Decoded PCI Type-1 (PCI-to-PCI bridge) header routing registers.
@@ -242,6 +270,23 @@ pub const fn decode_mmio32_window(mem_base_limit_reg: u32) -> Option<MmioWindow>
     let base = ((mem_base_limit_reg & 0xFFF0) as u64) << 16;
     let limit = (((mem_base_limit_reg >> 16) & 0xFFF0) as u64) << 16 | 0x000F_FFFF;
     MmioWindow::new(base, limit)
+}
+
+/// Encodes an inclusive 32-bit non-prefetchable MMIO window into Type-1 offset
+/// `0x20` (`Memory Base` / `Memory Limit`, 1 MiB granularity).
+///
+/// Rounds `base` down to a 1 MiB boundary and `limit` up to the end of its
+/// 1 MiB block (`0x...F_FFFF`). Returns `None` if `window` lies above 4 GiB.
+#[inline]
+pub const fn encode_mmio32_window(window: MmioWindow) -> Option<u32> {
+    if window.base > window.limit || window.limit > (u32::MAX as u64) {
+        return None;
+    }
+    let base_aligned = window.base & !0x000F_FFFF;
+    let limit_aligned = (window.limit & !0x000F_FFFF) | 0x000F_FFFF;
+    let base_bits = ((base_aligned >> 16) & 0xFFF0) as u32;
+    let limit_bits = ((limit_aligned >> 16) & 0xFFF0) as u32;
+    Some(base_bits | (limit_bits << 16))
 }
 
 /// Decodes the prefetchable memory window from Type-1 offsets `0x24`, `0x28`,
@@ -1628,5 +1673,26 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn mmio32_window_encode_decode_roundtrip_and_union() {
+        let nvme0 = MmioWindow::from_bar(0xD000_0000, 0x4000).expect("nvme0 bar");
+        let nvme1 = MmioWindow::from_bar(0xD010_0000, 0x4000).expect("nvme1 bar");
+        let merged = nvme0.union(nvme1);
+        assert_eq!(merged.base, 0xD000_0000);
+        assert_eq!(merged.limit, 0xD010_3FFF);
+
+        let reg = encode_mmio32_window(merged).expect("encode 32-bit window");
+        let decoded = decode_mmio32_window(reg).expect("decode 32-bit window");
+        assert_eq!(decoded.base, 0xD000_0000);
+        assert_eq!(decoded.limit, 0xD01F_FFFF);
+        assert!(decoded.contains(nvme0));
+        assert!(decoded.contains(nvme1));
+
+        // 64-bit address above 4 GiB must fail closed.
+        let high = MmioWindow::from_bar(0x1_0000_0000, 0x4000).expect("high bar");
+        assert_eq!(encode_mmio32_window(high), None);
+        assert_eq!(MmioWindow::from_bar(0xD000_0000, 0), None);
     }
 }
