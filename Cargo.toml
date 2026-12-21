@@ -6,6 +6,7 @@ exclude = [
     "crates/moss-riscv64-virt",
 ]
 members = [
+    "crates/cve-proofs",
     "crates/elysia",
     "crates/libkernel-asym-sched",
     "crates/libkernel-atg",
