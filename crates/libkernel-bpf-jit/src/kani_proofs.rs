@@ -175,3 +175,49 @@ fn kani_hvci_jit_gate_fail_closed() {
         }
     }
 }
+
+#[kani::proof]
+fn kani_elysia_wx_backend_no_rwx_and_stale_handle_fenced() {
+    use crate::policy::{WxExecPageBackend, WxPermissions};
+    use crate::wx_backend::ElysiaWxExecPageBackend;
+
+    let mut backend = ElysiaWxExecPageBackend::<2, 16>::new();
+    let len = (kani::any::<usize>() % 16) + 1;
+    let h1 = backend.alloc_writable(len).unwrap();
+    let p_rw = backend.permissions(h1).unwrap();
+    assert!(p_rw.is_wx_safe());
+    assert_eq!(
+        p_rw,
+        WxPermissions {
+            read: true,
+            write: true,
+            exec: false,
+        }
+    );
+    assert!(backend.sealed_code(h1).is_none());
+
+    let byte: u8 = kani::any();
+    let code = [byte; 1];
+    assert!(backend.seal_rx(&h1, &code).is_ok());
+    let p_rx = backend.permissions(h1).unwrap();
+    assert!(p_rx.is_wx_safe());
+    assert_eq!(
+        p_rx,
+        WxPermissions {
+            read: true,
+            write: false,
+            exec: true,
+        }
+    );
+    let sealed = backend.sealed_code(h1).unwrap();
+    assert_eq!(sealed.len(), 1);
+    assert_eq!(sealed[0], byte);
+    assert!(backend.invariants_hold());
+
+    backend.revoke(h1);
+    assert!(backend.permissions(h1).is_none());
+    let h2 = backend.alloc_writable(1).unwrap();
+    assert_ne!(h1.generation(), h2.generation());
+    assert!(backend.permissions(h1).is_none());
+    assert!(backend.invariants_hold());
+}

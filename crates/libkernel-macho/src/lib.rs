@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+pub mod codesig;
 pub mod header;
 pub mod load_cmd;
 pub mod validate;
@@ -18,6 +19,11 @@ pub mod validate;
 #[cfg(kani)]
 mod kani_proofs;
 
+pub use codesig::{
+    CS_CODEDIRECTORY_MIN_SIZE, CS_HASH_TYPE_SHA256, CS_HASH_TYPE_SHA384, CSMAGIC_BLOBWRAPPER,
+    CodeDirectoryInfo, EmbeddedSignatureInfo, code_directory_hash_slot, parse_code_directory,
+    parse_embedded_code_signature,
+};
 pub use header::{
     CPU_TYPE_ARM64, CPU_TYPE_ARM64_32, CPU_TYPE_X86_64, CpuType, Endian, FAT_ARCH_64_SIZE,
     FAT_ARCH_SIZE, FAT_CIGAM, FAT_CIGAM_64, FAT_HEADER_SIZE, FAT_MAGIC, FAT_MAGIC_64, FatArch,

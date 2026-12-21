@@ -907,3 +907,52 @@ fn kani_landlock_v74_ns_and_cap_stacking_monotonic() {
     }
     let _ = CAP_VALID_MASK;
 }
+
+#[kani::proof]
+fn kani_pkru_word_preserves_key0_and_xom() {
+    use crate::mitigations::PKEY_DISABLE_ACCESS;
+    use crate::pke_cet::{
+        CR4_CET, MSR_S_CET_ENDBR_EN, MSR_S_CET_SH_STK_EN, PkruWord, validate_supervisor_cet_update,
+    };
+
+    let raw: u32 = kani::any();
+    match PkruWord::from_raw_safe(raw) {
+        Ok(word) => {
+            assert!(word.can_read(0) && word.can_write(0));
+            let key = (kani::any::<usize>() % 15) + 1;
+            let xom = word.with_xom_key(key).unwrap();
+            assert!(!xom.can_read(key) && !xom.can_write(key));
+            assert!(xom.can_read(0) && xom.can_write(0));
+        }
+        Err(_) => assert_ne!(raw & 0x3, 0),
+    }
+    assert!(
+        PkruWord::DEFAULT_ALL_RW
+            .with_key_rights(0, PKEY_DISABLE_ACCESS)
+            .is_err()
+    );
+
+    let new_cet: u64 = kani::any();
+    let required = MSR_S_CET_SH_STK_EN | MSR_S_CET_ENDBR_EN;
+    let res = validate_supervisor_cet_update(CR4_CET, required, new_cet);
+    assert_eq!(res.is_ok(), (new_cet & required) == required);
+}
+
+#[kani::proof]
+fn kani_secret_directmap_requires_scrub_before_restore() {
+    use crate::secret_directmap::{DirectMapState, DirectMapTeardownTracker};
+
+    let pfn: u64 = kani::any();
+    let mut tracker = DirectMapTeardownTracker::<2>::new();
+    tracker.teardown_direct_map(pfn).unwrap();
+    assert!(tracker.is_isolated(pfn));
+    assert_eq!(tracker.state_of(pfn), Some(DirectMapState::UnmappedDirect));
+    // Must never restore without scrub or double-teardown.
+    assert!(tracker.restore_direct_map(pfn).is_err());
+    assert!(tracker.teardown_direct_map(pfn).is_err());
+    assert!(tracker.mark_scrubbed(pfn).is_ok());
+    assert_eq!(tracker.state_of(pfn), Some(DirectMapState::Scrubbed));
+    assert!(tracker.restore_direct_map(pfn).is_ok());
+    assert!(!tracker.is_isolated(pfn));
+    assert_eq!(tracker.tlb_shootdown_gen(), 2);
+}
