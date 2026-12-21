@@ -32,6 +32,7 @@ mod ntsync;
 mod nvidia;
 mod pidfd;
 mod sched;
+mod security_wire;
 mod signalfd;
 mod signals;
 mod socket;

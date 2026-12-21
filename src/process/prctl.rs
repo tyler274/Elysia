@@ -11,17 +11,18 @@ use elysia_lib::proc::caps::CapabilitiesFlags;
 use security::sud::{PR_SET_SYSCALL_USER_DISPATCH, SudConfig};
 
 use prctl::{
-    AmbientCapOp, PR_CAP_AMBIENT, PR_CAPBSET_DROP, PR_CAPBSET_READ, PR_GET_DUMPABLE, PR_GET_NAME,
-    PR_GET_NO_NEW_PRIVS, PR_GET_PDEATHSIG, PR_GET_SECCOMP, PR_GET_SECUREBITS,
-    PR_GET_SHADOW_STACK_STATUS, PR_GET_TAGGED_ADDR_CTRL, PR_LOCK_SHADOW_STACK_STATUS,
-    PR_MOSS_CAP_ENTER, PR_MOSS_CAP_GETMODE, PR_MOSS_CAP_IOCTLS_LIMIT, PR_MOSS_CAP_RIGHTS_GET,
-    PR_MOSS_CAP_RIGHTS_LIMIT, PR_MOSS_GET_FAULT_POLICY, PR_MOSS_PARTITION_ACL,
-    PR_MOSS_SET_CACHE_EXCLUSIVE, PR_MOSS_SET_CBS_BUDGET, PR_MOSS_SET_CHECKPOINT,
-    PR_MOSS_SET_FAULT_POLICY, PR_MOSS_SET_MEMGUARD, PR_MOSS_SET_PARTITION_QOS,
-    PR_PAC_GET_ENABLED_KEYS, PR_PAC_RESET_KEYS, PR_PAC_SET_ENABLED_KEYS, PR_SET_DUMPABLE,
-    PR_SET_NAME, PR_SET_NO_NEW_PRIVS, PR_SET_PDEATHSIG, PR_SET_SECCOMP, PR_SET_SHADOW_STACK_STATUS,
-    PR_SET_TAGGED_ADDR_CTRL, capability_bit_mask, validate_cache_exclusive, validate_dumpable,
-    validate_no_new_privs, validate_pdeathsig,
+    AmbientCapOp, PR_CAP_AMBIENT, PR_CAPBSET_DROP, PR_CAPBSET_READ, PR_ELYSIA_EAC_LOCKDOWN_OP,
+    PR_ELYSIA_OCI_SANDBOX_OP, PR_ELYSIA_SECURITY_SELFTEST, PR_ELYSIA_VMM_NESTED_PROBE,
+    PR_ELYSIA_ZFS_LEASE_OP, PR_GET_DUMPABLE, PR_GET_NAME, PR_GET_NO_NEW_PRIVS, PR_GET_PDEATHSIG,
+    PR_GET_SECCOMP, PR_GET_SECUREBITS, PR_GET_SHADOW_STACK_STATUS, PR_GET_TAGGED_ADDR_CTRL,
+    PR_LOCK_SHADOW_STACK_STATUS, PR_MOSS_CAP_ENTER, PR_MOSS_CAP_GETMODE, PR_MOSS_CAP_IOCTLS_LIMIT,
+    PR_MOSS_CAP_RIGHTS_GET, PR_MOSS_CAP_RIGHTS_LIMIT, PR_MOSS_GET_FAULT_POLICY,
+    PR_MOSS_PARTITION_ACL, PR_MOSS_SET_CACHE_EXCLUSIVE, PR_MOSS_SET_CBS_BUDGET,
+    PR_MOSS_SET_CHECKPOINT, PR_MOSS_SET_FAULT_POLICY, PR_MOSS_SET_MEMGUARD,
+    PR_MOSS_SET_PARTITION_QOS, PR_PAC_GET_ENABLED_KEYS, PR_PAC_RESET_KEYS, PR_PAC_SET_ENABLED_KEYS,
+    PR_SET_DUMPABLE, PR_SET_NAME, PR_SET_NO_NEW_PRIVS, PR_SET_PDEATHSIG, PR_SET_SECCOMP,
+    PR_SET_SHADOW_STACK_STATUS, PR_SET_TAGGED_ADDR_CTRL, capability_bit_mask,
+    validate_cache_exclusive, validate_dumpable, validate_no_new_privs, validate_pdeathsig,
 };
 
 fn cap_flag(what: u64) -> Result<CapabilitiesFlags> {
@@ -304,6 +305,44 @@ pub async fn sys_prctl(
             }
             let core = usize::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
             crate::kernel::memguard::configure_core(core, arg2, arg3, arg4)
+        }
+        PR_ELYSIA_OCI_SANDBOX_OP | PR_ELYSIA_ZFS_LEASE_OP | PR_ELYSIA_EAC_LOCKDOWN_OP => {
+            let caller = {
+                let creds = ctx.task().creds.lock_save_irq();
+                security_wire::CallerCreds {
+                    pid: ctx.shared().process.tgid.value(),
+                    uid: u32::from(creds.uid()),
+                    gid: u32::from(creds.gid()),
+                    is_cap_sys_admin: creds
+                        .caps()
+                        .check_capable(CapabilitiesFlags::CAP_SYS_ADMIN)
+                        .is_ok(),
+                }
+            };
+            let sub_op = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
+            match op {
+                PR_ELYSIA_OCI_SANDBOX_OP => {
+                    crate::kernel::security_wire::oci_sandbox_op(caller, sub_op, arg2, arg3, arg4)
+                }
+                PR_ELYSIA_ZFS_LEASE_OP => {
+                    crate::kernel::security_wire::zfs_lease_op(caller, sub_op, arg2, arg3, arg4)
+                }
+                _ => crate::kernel::security_wire::eac_lockdown_op(
+                    caller.is_cap_sys_admin,
+                    sub_op,
+                    arg2,
+                    arg3,
+                    arg4,
+                ),
+            }
+        }
+        PR_ELYSIA_VMM_NESTED_PROBE => {
+            let op = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
+            crate::kernel::security_wire::vmm_nested_probe(op, arg2, arg3, arg4)
+        }
+        PR_ELYSIA_SECURITY_SELFTEST => {
+            let op = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
+            crate::kernel::security_wire::security_selftest(op)
         }
         // riscv64 has no dispatch hook yet, so it still reports the option as
         // unsupported.
