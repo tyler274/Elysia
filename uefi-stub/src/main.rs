@@ -30,19 +30,20 @@ mod efi_entry {
     use moss_uefi::{
         BOOT_KEY_FLAG_ERROR, BOOT_KEY_FLAG_SEALED_TPM, BOOT_KEY_MAGIC, BOOT_KEY_RAW_LEN,
         BOOT_KEY_VERSION, BootTpmConfig, HvmMemmapEntry, HvmModlistEntry, HvmStartInfo,
-        MAX_CMDLINE_LEN, MAX_MEMMAP_ENTRIES, MOSS_BOOT_FLAG_BOOT_KEY, MOSS_BOOT_FLAG_UEFI,
-        MossBootKeyHandoff, PAGE_SIZE, TPM2_RS_PW, XEN_HVM_START_MAGIC_VALUE,
-        build_coalesced_memmap, copy_ascii_cmdline, decode_tpm2_header_rc,
-        decode_tpm2_start_policy_session, decode_tpm2_unseal, decode_utf16le_cmdline,
-        encode_tpm2_flush_context, encode_tpm2_policy_pcr, encode_tpm2_start_policy_session,
-        encode_tpm2_unseal, parse_moss_elf, parse_tpm_cmdline, ranges_overlap,
+        MAX_CMDLINE_LEN, MAX_MEMMAP_ENTRIES, MOSS_BOOT_FLAG_BOOT_KEY,
+        MOSS_BOOT_FLAG_PHILIA_HANDOFF, MOSS_BOOT_FLAG_UEFI, MossBootKeyHandoff, PAGE_SIZE,
+        PHILIA_HANDOFF_LEN, TPM2_RS_PW, XEN_HVM_START_MAGIC_VALUE, build_coalesced_memmap,
+        copy_ascii_cmdline, decode_tpm2_header_rc, decode_tpm2_start_policy_session,
+        decode_tpm2_unseal, decode_utf16le_cmdline, encode_tpm2_flush_context,
+        encode_tpm2_policy_pcr, encode_tpm2_start_policy_session, encode_tpm2_unseal,
+        parse_moss_elf, parse_tpm_cmdline, ranges_overlap,
         uefi_abi::{
             ACPI_10_TABLE_GUID, ACPI_20_TABLE_GUID, ALLOCATE_ANY_PAGES, ALLOCATE_MAX_ADDRESS,
             BootServices, EFI_BUFFER_TOO_SMALL, EFI_INVALID_PARAMETER, EFI_LOAD_ERROR,
             EFI_LOADER_DATA, EFI_OUT_OF_RESOURCES, EFI_SUCCESS, GRAPHICS_OUTPUT_PROTOCOL_GUID,
             GraphicsOutputProtocol, Handle, LOADED_IMAGE_PROTOCOL_GUID, LoadedImageProtocol,
-            MemoryDescriptor, SimpleTextOutputProtocol, Status, SystemTable, TCG2_PROTOCOL_GUID,
-            Tcg2Protocol,
+            MemoryDescriptor, PHILIA_HANDOFF_GUID, SimpleTextOutputProtocol, Status, SystemTable,
+            TCG2_PROTOCOL_GUID, Tcg2Protocol,
         },
         zeroize_bytes,
     };
@@ -65,9 +66,17 @@ mod efi_entry {
         gdt: [u64; 3],
         memmap: [HvmMemmapEntry; MAX_MEMMAP_ENTRIES],
         cmdline: [u8; MAX_CMDLINE_LEN],
-        modlist: HvmModlistEntry,
+        modlist: [HvmModlistEntry; 2],
         boot_key: MossBootKeyHandoff,
-        _pad0: [u8; 4096 - 56 - 24 - (MAX_MEMMAP_ENTRIES * 24) - MAX_CMDLINE_LEN - 32 - 64],
+        philia_handoff: [u8; PHILIA_HANDOFF_LEN],
+        _pad0: [u8; 4096
+            - 56
+            - 24
+            - (MAX_MEMMAP_ENTRIES * 24)
+            - MAX_CMDLINE_LEN
+            - (2 * 32)
+            - 64
+            - PHILIA_HANDOFF_LEN],
 
         // Pages 1..8 (0x1000..0x8000): 4-level bootstrap page tables
         pml4: [u64; 512],
@@ -235,6 +244,23 @@ mod efi_entry {
             }
         }
         acpi10
+    }
+
+    fn copy_philia_handoff_table(st: &SystemTable, out: &mut [u8; PHILIA_HANDOFF_LEN]) -> bool {
+        if st.configuration_table.is_null() || st.number_of_table_entries == 0 {
+            return false;
+        }
+        for i in 0..st.number_of_table_entries {
+            let entry = unsafe { *st.configuration_table.add(i) };
+            if entry.vendor_guid == PHILIA_HANDOFF_GUID && !entry.vendor_table.is_null() {
+                let src = entry.vendor_table.cast::<u8>();
+                unsafe {
+                    ptr::copy_nonoverlapping(src, out.as_mut_ptr(), PHILIA_HANDOFF_LEN);
+                }
+                return &out[0..8] == b"PL093HND";
+            }
+        }
+        false
     }
 
     fn fill_nonce(out: &mut [u8; 32]) {
@@ -705,6 +731,7 @@ mod efi_entry {
         } else {
             false
         };
+        let has_philia = copy_philia_handoff_table(st, &mut handoff.philia_handoff);
 
         let (elf_src_ptr, elf_src_len) = match stage_elf_if_overlapping(
             bs,
@@ -832,18 +859,34 @@ mod efi_entry {
         let gdt_pa = (&raw const handoff.gdt).addr() as u64;
         let start_info_pa = (&raw const handoff.start_info).addr() as u64;
 
-        let (flags, nr_modules, modlist_paddr) = if has_boot_key {
+        let mut flags = MOSS_BOOT_FLAG_UEFI;
+        let mut nr_modules = 0u32;
+        if has_boot_key {
             let key_pa = (&raw const handoff.boot_key).addr() as u64;
-            let modlist_pa = (&raw const handoff.modlist).addr() as u64;
-            handoff.modlist = HvmModlistEntry {
+            handoff.modlist[nr_modules as usize] = HvmModlistEntry {
                 paddr: key_pa,
                 size: size_of::<MossBootKeyHandoff>() as u64,
                 cmdline_paddr: 0,
                 reserved: 0,
             };
-            (MOSS_BOOT_FLAG_UEFI | MOSS_BOOT_FLAG_BOOT_KEY, 1, modlist_pa)
+            nr_modules += 1;
+            flags |= MOSS_BOOT_FLAG_BOOT_KEY;
+        }
+        if has_philia {
+            let philia_pa = (&raw const handoff.philia_handoff).addr() as u64;
+            handoff.modlist[nr_modules as usize] = HvmModlistEntry {
+                paddr: philia_pa,
+                size: PHILIA_HANDOFF_LEN as u64,
+                cmdline_paddr: 0,
+                reserved: 0,
+            };
+            nr_modules += 1;
+            flags |= MOSS_BOOT_FLAG_PHILIA_HANDOFF;
+        }
+        let modlist_paddr = if nr_modules > 0 {
+            (&raw const handoff.modlist).addr() as u64
         } else {
-            (MOSS_BOOT_FLAG_UEFI, 0, 0)
+            0
         };
 
         handoff.start_info = HvmStartInfo {

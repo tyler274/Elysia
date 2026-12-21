@@ -69,7 +69,8 @@ pub enum ReservedMajors {
     Ntsync = 228,
     Kvm = 229,
     Zfs = 230,
-    End = 231,
+    Tun = 231,
+    End = 232,
 }
 
 pub trait Driver: Send + Sync + Any {

@@ -23,6 +23,13 @@ pub const MOSS_BOOT_FLAG_UEFI: u32 = 1 << 0;
 /// Optional `HvmStartInfo::flags` bit indicating `modlist[0]` carries a `MossBootKeyHandoff`.
 pub const MOSS_BOOT_FLAG_BOOT_KEY: u32 = 1 << 1;
 
+/// Optional `HvmStartInfo::flags` bit indicating a 64-byte PhiLia093 v1 handoff
+/// record (`PL093HND`) is carried in the PVH modlist.
+pub const MOSS_BOOT_FLAG_PHILIA_HANDOFF: u32 = 1 << 2;
+
+/// Exact byte length of the serialized PhiLia093 v1 EFI Configuration Table.
+pub const PHILIA_HANDOFF_LEN: usize = 64;
+
 /// Maximum number of PVH memory-map entries copied during early boot.
 pub const MAX_MEMMAP_ENTRIES: usize = 128;
 
@@ -110,6 +117,9 @@ static PVH_INFO_READY: AtomicBool = AtomicBool::new(false);
 static PVH_INFO: SyncUnsafeCell<PvhBootInfo> = SyncUnsafeCell::new(PvhBootInfo::empty());
 static BOOT_KEY_PRESENT: AtomicBool = AtomicBool::new(false);
 static BOOT_KEY_HANDOFF: SyncUnsafeCell<MossBootKeyHandoff> = SyncUnsafeCell::new(EMPTY_BOOT_KEY);
+static PHILIA_HANDOFF_PRESENT: AtomicBool = AtomicBool::new(false);
+static PHILIA_HANDOFF_RAW: SyncUnsafeCell<[u8; PHILIA_HANDOFF_LEN]> =
+    SyncUnsafeCell::new([0u8; PHILIA_HANDOFF_LEN]);
 
 #[inline]
 fn range_in_early_identity(pa: usize, len: usize) -> bool {
@@ -253,6 +263,42 @@ pub unsafe fn parse_and_store(pvh_start_info_pa: usize) -> Result<&'static PvhBo
         }
     }
 
+    // Copy any 64-byte PhiLia093 v1 EFI Configuration Table handoff (`PL093HND`).
+    if (raw_info.flags & MOSS_BOOT_FLAG_PHILIA_HANDOFF) != 0
+        && raw_info.nr_modules >= 1
+        && raw_info.modlist_paddr != 0
+        && let Ok(modlist_pa) = usize::try_from(raw_info.modlist_paddr)
+    {
+        let scan = raw_info.nr_modules.min(4) as usize;
+        for idx in 0..scan {
+            let Some(entry_pa) = modlist_pa.checked_add(idx * HVM_MODLIST_ENTRY_LEN) else {
+                break;
+            };
+            let mut mod_buf = [0u8; HVM_MODLIST_ENTRY_LEN];
+            // SAFETY: Identity map covers the early PVH modlist entries.
+            if !unsafe { read_phys_bytes(entry_pa, &mut mod_buf) } {
+                break;
+            }
+            let Ok(mod_entry) = parse_modlist_entry(&mod_buf) else {
+                continue;
+            };
+            if mod_entry.paddr == 0 || mod_entry.size < PHILIA_HANDOFF_LEN as u64 {
+                continue;
+            }
+            let Ok(tbl_pa) = usize::try_from(mod_entry.paddr) else {
+                continue;
+            };
+            let mut tbl_buf = [0u8; PHILIA_HANDOFF_LEN];
+            // SAFETY: Identity map covers the early 64-byte PhiLia093 handoff table.
+            if unsafe { read_phys_bytes(tbl_pa, &mut tbl_buf) } && &tbl_buf[0..8] == b"PL093HND" {
+                // SAFETY: Single-core early boot before `PHILIA_HANDOFF_PRESENT` is published.
+                unsafe { PHILIA_HANDOFF_RAW.get().write(tbl_buf) };
+                PHILIA_HANDOFF_PRESENT.store(true, Ordering::Release);
+                break;
+            }
+        }
+    }
+
     // SAFETY: Single-core early boot initialization before `PVH_INFO_READY` is published.
     unsafe {
         PVH_INFO.get().write(parsed);
@@ -288,6 +334,15 @@ pub fn is_uefi_boot() -> bool {
     }
     // SAFETY: `PVH_INFO` is immutable once `PVH_INFO_READY` is true.
     unsafe { (&*PVH_INFO.get()).is_uefi_boot() }
+}
+
+/// Consumes and returns the raw 64-byte PhiLia093 v1 handoff table if present.
+pub fn take_philia_handoff() -> Option<[u8; PHILIA_HANDOFF_LEN]> {
+    if !PHILIA_HANDOFF_PRESENT.swap(false, Ordering::AcqRel) {
+        return None;
+    }
+    // SAFETY: `swap(false)` grants exclusive ownership to this single consumer.
+    Some(unsafe { *PHILIA_HANDOFF_RAW.get() })
 }
 
 /// Consumes and zeroizes the single-use early-boot TPM2 key handoff record, if present.

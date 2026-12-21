@@ -4,10 +4,11 @@
 //! repository proof ratchet remains escape-free for this crate.
 
 use crate::ftpm_crb::{
-    CrbBufferLayout, CrbState, FtpmCrbMachine, TPM2_CC_UNSEAL, TPM2_HEADER_LEN,
-    TPM2_MAX_CRB_BUFFER_SIZE, TPM2_RC_SUCCESS, TPM2_RS_PW, TPM2_ST_NO_SESSIONS, TPM2_ST_SESSIONS,
-    TPM2_UNSEAL_CMD_LEN, TPM2_UNSEAL_MAX_SECRET_LEN, Tpm2Header, decode_tpm2_unseal_rsp,
-    encode_tpm2_unseal_cmd,
+    CrbBufferLayout, CrbState, FtpmCrbMachine, TPM2_CC_POLICY_PCR, TPM2_CC_UNSEAL, TPM2_HEADER_LEN,
+    TPM2_MAX_CRB_BUFFER_SIZE, TPM2_POLICY_PCR_CMD_LEN_NO_DIGEST, TPM2_POLICY_PCR_CMD_LEN_SHA256,
+    TPM2_RC_SUCCESS, TPM2_RS_PW, TPM2_ST_NO_SESSIONS, TPM2_ST_SESSIONS, TPM2_UNSEAL_CMD_LEN,
+    TPM2_UNSEAL_MAX_SECRET_LEN, Tpm2Header, decode_tpm2_start_auth_session_rsp,
+    decode_tpm2_unseal_rsp, encode_tpm2_policy_pcr_cmd, encode_tpm2_unseal_cmd,
 };
 use crate::hwmon::{
     decode_k10temp_tccd_mc, decode_k10temp_tctl_mc, decode_spd5118_temp_mc, k10temp_tccd_smn_addr,
@@ -294,5 +295,33 @@ fn ftpm_unseal_rsp_decode_bounded_and_fail_closed() {
         assert!(rc == TPM2_RC_SUCCESS);
         let tag = u16::from_be_bytes([rsp[0], rsp[1]]);
         assert!(tag == TPM2_ST_SESSIONS);
+    }
+}
+
+#[kani::proof]
+fn ftpm_policy_pcr_encode_and_session_decode_bounded() {
+    let session: u32 = kani::any();
+    let pcr_mask: u32 = kani::any();
+    let use_digest: bool = kani::any();
+    let digest = [0x33u8; 32];
+    let mut cmd = [0u8; TPM2_POLICY_PCR_CMD_LEN_SHA256];
+    let expected = if use_digest { Some(&digest) } else { None };
+    if let Ok(len) = encode_tpm2_policy_pcr_cmd(session, pcr_mask, expected, &mut cmd) {
+        assert!(pcr_mask != 0 && (pcr_mask & !0x00FF_FFFF) == 0);
+        let expected_len = if use_digest {
+            TPM2_POLICY_PCR_CMD_LEN_SHA256
+        } else {
+            TPM2_POLICY_PCR_CMD_LEN_NO_DIGEST
+        };
+        assert!(len == expected_len);
+        let hdr = Tpm2Header::decode_be(&cmd[..len], TPM2_MAX_CRB_BUFFER_SIZE).unwrap();
+        assert!(hdr.tag == TPM2_ST_NO_SESSIONS);
+        assert!(hdr.code == TPM2_CC_POLICY_PCR);
+    }
+
+    let rsp: [u8; 20] = kani::any();
+    if let Ok(handle) = decode_tpm2_start_auth_session_rsp(&rsp) {
+        assert!(u32::from_be_bytes([rsp[10], rsp[11], rsp[12], rsp[13]]) == handle);
+        assert!(u32::from_be_bytes([rsp[6], rsp[7], rsp[8], rsp[9]]) == TPM2_RC_SUCCESS);
     }
 }

@@ -21,7 +21,8 @@ mod live {
     use libkernel_platform::{
         CYRENE_SPD5118_ADDRS, CrbBufferLayout, CrbError, CrbMmio, FTPM_ACPI_HID,
         PHILIA_HANDOFF_GUID_BYTES, ParsedPhiliaHandoff, PhiliaHandoffError, PlatformRole,
-        crb_unseal_persistent_handle, lookup_cyrene_platform_pci, parse_philia_handoff_v1,
+        crb_unseal_persistent_handle, crb_unseal_with_policy_pcr, lookup_cyrene_platform_pci,
+        parse_philia_handoff_v1,
     };
     use log::{debug, info, warn};
 
@@ -513,6 +514,45 @@ mod live {
         Ok(n)
     }
 
+    /// Executes a `TPM2_StartAuthSession` (`TPM2_SE_POLICY`) -> `TPM2_PolicyPCR`
+    /// -> `TPM2_Unseal` sequence on the discovered `MSFT0101` fTPM 2.0 CRB device.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ftpm_crb_unseal_handle_with_policy_pcr(
+        handle: u32,
+        pcr_mask: u32,
+        expected_digest: Option<&[u8; 32]>,
+        nonce_caller: &[u8; 32],
+        out: &mut [u8],
+    ) -> Result<usize> {
+        let Some(ftpm) = snapshot().and_then(|s| s.ftpm) else {
+            return Err(KernelError::NotSupported);
+        };
+        if !ftpm.is_crb || ftpm.control_area_addr == 0 {
+            return Err(KernelError::NotSupported);
+        }
+        let mut mmio = KernelCrbMmio::open(ftpm.control_area_addr)?;
+        let n = crb_unseal_with_policy_pcr(
+            &mut mmio,
+            0,
+            handle,
+            pcr_mask,
+            expected_digest,
+            nonce_caller,
+            FTPM_CRB_POLL_BUDGET,
+            out,
+        )
+        .map_err(|e| {
+            warn!(
+                "platform: fTPM2 PolicyPCR unseal failed for handle 0x{handle:08x} (pcrs=0x{pcr_mask:06x}): {e:?}"
+            );
+            map_crb_error(e)
+        })?;
+        info!(
+            "platform: fTPM2 PolicyPCR unseal OK for handle 0x{handle:08x} (pcrs=0x{pcr_mask:06x}, {n} bytes)"
+        );
+        Ok(n)
+    }
+
     /// Returns the most recent platform discovery snapshot, if probed.
     pub fn snapshot() -> Option<PlatformProbeSnapshot> {
         PLATFORM_SNAPSHOT.lock_save_irq().clone()
@@ -544,8 +584,8 @@ mod live {
 pub use live::{
     FtpmDiscovery, PlatformProbeSnapshot, PlatformSensorDevice, PlatformTelemetry,
     find_and_ingest_philia_efi_table, format_summary, ftpm_crb_unseal_handle,
-    ingest_philia_handoff, philia_handoff, probe_platform_sensors, register_platform_telemetry,
-    snapshot, telemetry,
+    ftpm_crb_unseal_handle_with_policy_pcr, ingest_philia_handoff, philia_handoff,
+    probe_platform_sensors, register_platform_telemetry, snapshot, telemetry,
 };
 
 #[cfg(not(target_arch = "x86_64"))]

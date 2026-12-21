@@ -874,6 +874,10 @@ pub fn kmain(args: String, ctx_frame: *mut UserCtx) {
         net::rtl8126::probe_pci_rtl8126();
         drivers::gpu::nvidia::probe_pci_nvidia();
         drivers::platform::probe_platform_sensors();
+        if let Some(philia_raw) = arch::x86_64::boot::pvh::take_philia_handoff() {
+            let _ = drivers::platform::ingest_philia_handoff(&philia_raw);
+        }
+        drivers::platform::register_platform_telemetry();
         drivers::media::probe_all_media();
 
         // Transition all CPUs into Moss's EEVDF scheduler and launch init from the
