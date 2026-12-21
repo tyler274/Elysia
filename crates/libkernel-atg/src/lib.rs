@@ -14,6 +14,9 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
 pub mod cat0;
 pub mod convex_hull;
 pub mod cut_rank;
@@ -37,6 +40,7 @@ pub use cut_rank::{
 pub use error_bound::TwoErrorBound;
 
 /// Unified error type returned by checked ATG geometry operations.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AtgError {
     /// Input slice is empty when at least one element is required.

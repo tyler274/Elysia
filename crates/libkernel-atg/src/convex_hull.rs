@@ -5,14 +5,17 @@
 //! coordinates (`|c| <= MAX_COORD`). Edge lengths and `1 / pi` divisions emit
 //! certified Q16.16 lower/upper interval brackets — zero floating point.
 
-use crate::AtgError;
+use super::AtgError;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 /// Maximum permitted absolute coordinate magnitude (`2^30`).
 ///
 /// Bounding coordinates to `[-2^30, 2^30]` guarantees that differences fit in
 /// `[-2^31, 2^31]` and squared Euclidean distances fit well within `u64`/`u128`
 /// even after Q16.16 left-shifting by 32 bits.
-pub const MAX_COORD: i64 = 1i64 << 30;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub const MAX_COORD: i64 = 1_073_741_824;
 
 /// Fixed-point shift used for perimeter and mean-width interval outputs.
 pub const Q16_SHIFT: u32 = 16;
@@ -25,6 +28,7 @@ const PI_HI_NUM: u128 = 3_141_592_654;
 const PI_DEN: u128 = 1_000_000_000;
 
 /// Planar point with exact integer (or caller-scaled fixed-point) coordinates.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Point2D {
     /// Horizontal coordinate (`|x| <= MAX_COORD`).
@@ -33,8 +37,21 @@ pub struct Point2D {
     pub y: i64,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Point2D {
     /// Validates coordinate bounds against [`MAX_COORD`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+        ensures
+            match ret {
+                Ok(p) => p == self
+                    && -MAX_COORD <= self.x && self.x <= MAX_COORD
+                    && -MAX_COORD <= self.y && self.y <= MAX_COORD,
+                Err(AtgError::CoordinateOutOfRange) =>
+                    self.x < -MAX_COORD || self.x > MAX_COORD
+                        || self.y < -MAX_COORD || self.y > MAX_COORD,
+                Err(_) => false,
+            }
+    ))]
     #[inline]
     pub const fn validate(self) -> Result<Self, AtgError> {
         if self.x < -MAX_COORD || self.x > MAX_COORD || self.y < -MAX_COORD || self.y > MAX_COORD {
@@ -42,7 +59,9 @@ impl Point2D {
         }
         Ok(self)
     }
+}
 
+impl Point2D {
     /// Returns exact squared Euclidean distance in `u128` (overflow-free for
     /// validated points).
     #[inline]
@@ -56,12 +75,38 @@ impl Point2D {
 /// Exact `i128` signed 2D cross product `(a - o) x (b - o)`.
 ///
 /// Positive for counter-clockwise turn, negative for clockwise, zero if collinear.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+    requires
+        -MAX_COORD <= o.x && o.x <= MAX_COORD,
+        -MAX_COORD <= o.y && o.y <= MAX_COORD,
+        -MAX_COORD <= a.x && a.x <= MAX_COORD,
+        -MAX_COORD <= a.y && a.y <= MAX_COORD,
+        -MAX_COORD <= b.x && b.x <= MAX_COORD,
+        -MAX_COORD <= b.y && b.y <= MAX_COORD,
+    ensures
+        ret as int == (a.x as int - o.x as int) * (b.y as int - o.y as int)
+            - (a.y as int - o.y as int) * (b.x as int - o.x as int)
+))]
 #[inline]
 pub const fn orient(o: Point2D, a: Point2D, b: Point2D) -> i128 {
     let ax = (a.x as i128) - (o.x as i128);
     let ay = (a.y as i128) - (o.y as i128);
     let bx = (b.x as i128) - (o.x as i128);
     let by = (b.y as i128) - (o.y as i128);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(-4_611_686_018_427_387_904i128 <= ax * by && ax * by <= 4_611_686_018_427_387_904i128)
+            by (nonlinear_arith)
+            requires
+                -2_147_483_648i128 <= ax && ax <= 2_147_483_648i128,
+                -2_147_483_648i128 <= by && by <= 2_147_483_648i128;
+        assert(-4_611_686_018_427_387_904i128 <= ay * bx && ay * bx <= 4_611_686_018_427_387_904i128)
+            by (nonlinear_arith)
+            requires
+                -2_147_483_648i128 <= ay && ay <= 2_147_483_648i128,
+                -2_147_483_648i128 <= bx && bx <= 2_147_483_648i128;
+    }
     ax * by - ay * bx
 }
 

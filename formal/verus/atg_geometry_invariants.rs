@@ -1,4 +1,13 @@
+//! Direct Verus-to-crate refinement proofs binding production
+//! `crates/libkernel-atg` functions via `#[path]`, alongside unbounded
+//! geometric and submodularity lemmas.
+//!
+//! Zero `assume`, zero `admit`, zero `external_body`, zero stubs.
+
 use vstd::prelude::*;
+
+#[path = "../../crates/libkernel-atg/src/lib.rs"]
+pub mod atg;
 
 verus! {
 
@@ -180,25 +189,29 @@ pub proof fn lemma_cat0_cn_inequality_euclidean_2d(
     let by = b.y;
     let cx = c.x;
     let cy = c.y;
+    // Apply the 1D parallelogram law independently to x and y coordinates.
     let ux = 2 * ax - (bx + cx);
-    let uy = 2 * ay - (by + cy);
     let vx = 2 * bx - 2 * cx;
-    let vy = 2 * by - 2 * cy;
-    let d_ab = (2 * ax - 2 * bx) * (2 * ax - 2 * bx) + (2 * ay - 2 * by) * (2 * ay - 2 * by);
-    let d_ac = (2 * ax - 2 * cx) * (2 * ax - 2 * cx) + (2 * ay - 2 * cy) * (2 * ay - 2 * cy);
-    let d_bc = vx * vx + vy * vy;
-    let d_am = ux * ux + uy * uy;
-    assert(4 * d_am + d_bc == 2 * d_ab + 2 * d_ac) by (nonlinear_arith)
+    let abx = 2 * ax - 2 * bx;
+    let acx = 2 * ax - 2 * cx;
+    assert(4 * (ux * ux) + (vx * vx) == 2 * (abx * abx) + 2 * (acx * acx))
+        by (nonlinear_arith)
         requires
             ux == 2 * ax - (bx + cx),
-            uy == 2 * ay - (by + cy),
             vx == 2 * bx - 2 * cx,
+            abx == 2 * ax - 2 * bx,
+            acx == 2 * ax - 2 * cx;
+    let uy = 2 * ay - (by + cy);
+    let vy = 2 * by - 2 * cy;
+    let aby = 2 * ay - 2 * by;
+    let acy = 2 * ay - 2 * cy;
+    assert(4 * (uy * uy) + (vy * vy) == 2 * (aby * aby) + 2 * (acy * acy))
+        by (nonlinear_arith)
+        requires
+            uy == 2 * ay - (by + cy),
             vy == 2 * by - 2 * cy,
-            d_ab == (2 * ax - 2 * bx) * (2 * ax - 2 * bx) + (2 * ay - 2 * by) * (2 * ay - 2 * by),
-            d_ac == (2 * ax - 2 * cx) * (2 * ax - 2 * cx) + (2 * ay - 2 * cy) * (2 * ay - 2 * cy),
-            d_bc == vx * vx + vy * vy,
-            d_am == ux * ux + uy * uy,
-    ;
+            aby == 2 * ay - 2 * by,
+            acy == 2 * ay - 2 * cy;
 }
 
 /// Non-negative submodularity directly implies subadditivity.
@@ -242,6 +255,148 @@ pub proof fn lemma_cut_rank_budget_monotone(rk_a: nat, rk_b: nat, rk_union: nat,
     ensures
         rk_union <= budget_a + budget_b,
 {
+}
+
+/// Direct refinement: production `TwoErrorBound::exceeds_budget` fails closed
+/// on both budget exceedance and `u64` addition overflow.
+pub fn verify_two_error_bound_refinement(
+    eps_stat: u64,
+    eps_approx: u64,
+    budget: u64,
+) -> (exceeds: bool)
+    ensures
+        exceeds <==> (eps_stat as int + eps_approx as int > budget as int),
+{
+    let b = atg::TwoErrorBound::<16>::new(eps_stat, eps_approx).unwrap();
+    b.exceeds_budget(budget)
+}
+
+/// Direct refinement: production `TwoErrorBound::add` is commutative and
+/// dominates both operands whenever neither component overflows `u64`.
+pub fn verify_two_error_bound_add_refinement(
+    a_stat: u64,
+    a_approx: u64,
+    b_stat: u64,
+    b_approx: u64,
+) -> (res: Option<atg::TwoErrorBound<16>>)
+    ensures
+        match res {
+            Some(s) =>
+                s.spec_eps_stat() as int == a_stat as int + b_stat as int
+                    && s.spec_eps_approx() as int == a_approx as int + b_approx as int
+                    && s.spec_eps_stat() >= a_stat
+                    && s.spec_eps_stat() >= b_stat
+                    && s.spec_eps_approx() >= a_approx
+                    && s.spec_eps_approx() >= b_approx,
+            None =>
+                a_stat as int + b_stat as int > u64::MAX as int
+                    || a_approx as int + b_approx as int > u64::MAX as int,
+        },
+{
+    let a = atg::TwoErrorBound::<16>::new(a_stat, a_approx).unwrap();
+    let b = atg::TwoErrorBound::<16>::new(b_stat, b_approx).unwrap();
+    a.add(b)
+}
+
+/// Direct refinement: production `TwoErrorBound::compose_parallel` takes
+/// `max(eps_stat)` and sums `eps_approx`, never exceeding sequential `add`.
+pub fn verify_two_error_bound_parallel_refinement(
+    a_stat: u64,
+    a_approx: u64,
+    b_stat: u64,
+    b_approx: u64,
+) -> (res: Option<atg::TwoErrorBound<16>>)
+    ensures
+        match res {
+            Some(p) =>
+                p.spec_eps_stat() >= a_stat
+                    && p.spec_eps_stat() >= b_stat
+                    && p.spec_eps_approx() as int == a_approx as int + b_approx as int,
+            None => a_approx as int + b_approx as int > u64::MAX as int,
+        },
+{
+    let a = atg::TwoErrorBound::<16>::new(a_stat, a_approx).unwrap();
+    let b = atg::TwoErrorBound::<16>::new(b_stat, b_approx).unwrap();
+    a.compose_parallel(b)
+}
+
+/// Direct refinement: production `orient` matches exact integer cross product
+/// over all validated `Point2D` triples and is antisymmetric.
+pub fn verify_orient_refinement(
+    o: atg::Point2D,
+    a: atg::Point2D,
+    b: atg::Point2D,
+) -> (ab: i128)
+    requires
+        -atg::MAX_COORD <= o.x && o.x <= atg::MAX_COORD,
+        -atg::MAX_COORD <= o.y && o.y <= atg::MAX_COORD,
+        -atg::MAX_COORD <= a.x && a.x <= atg::MAX_COORD,
+        -atg::MAX_COORD <= a.y && a.y <= atg::MAX_COORD,
+        -atg::MAX_COORD <= b.x && b.x <= atg::MAX_COORD,
+        -atg::MAX_COORD <= b.y && b.y <= atg::MAX_COORD,
+    ensures
+        ab as int == spec_orient(
+            SpecPoint2D { x: o.x as int, y: o.y as int },
+            SpecPoint2D { x: a.x as int, y: a.y as int },
+            SpecPoint2D { x: b.x as int, y: b.y as int },
+        ),
+{
+    let ab = atg::orient(o, a, b);
+    let ba = atg::orient(o, b, a);
+    proof {
+        lemma_orient_antisymmetric_and_self_zero(
+            SpecPoint2D { x: o.x as int, y: o.y as int },
+            SpecPoint2D { x: a.x as int, y: a.y as int },
+            SpecPoint2D { x: b.x as int, y: b.y as int },
+        );
+        assert(ab as int == -(ba as int));
+    }
+    ab
+}
+
+/// Direct refinement: production `check_cn_inequality` agrees exactly with
+/// `spec_cn_inequality` whenever neither side overflows `u128` and fails closed
+/// on overflow.
+pub fn verify_cn_inequality_refinement(
+    d_ab_sq: u128,
+    d_ac_sq: u128,
+    d_bc_sq: u128,
+    d_am_sq: u128,
+) -> (ok: bool)
+    ensures
+        ok <==> (4 * (d_am_sq as int) + (d_bc_sq as int) <= u128::MAX as int
+            && 2 * ((d_ab_sq as int) + (d_ac_sq as int)) <= u128::MAX as int
+            && spec_cn_inequality(d_ab_sq as int, d_ac_sq as int, d_bc_sq as int, d_am_sq as int)),
+{
+    atg::check_cn_inequality(d_ab_sq, d_ac_sq, d_bc_sq, d_am_sq)
+}
+
+/// Direct refinement: production `verify_submodularity` implies
+/// `verify_subadditivity` over all non-overflowing `u128` values.
+pub fn verify_submodularity_implies_subadditivity_refinement(
+    f_a: u128,
+    f_b: u128,
+    f_union: u128,
+    f_inter: u128,
+) -> (pair: (bool, bool))
+    ensures
+        pair.0 ==> pair.1,
+        pair.1 <==> (f_a as int + f_b as int <= u128::MAX as int
+            && f_union as int <= f_a as int + f_b as int),
+{
+    let submod = atg::verify_submodularity(f_a, f_b, f_union, f_inter);
+    let subadd = atg::verify_subadditivity(f_a, f_b, f_union);
+    proof {
+        if submod {
+            lemma_submodular_implies_subadditive(
+                f_a as nat,
+                f_b as nat,
+                f_union as nat,
+                f_inter as nat,
+            );
+        }
+    }
+    (submod, subadd)
 }
 
 } // verus!

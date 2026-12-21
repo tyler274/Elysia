@@ -166,11 +166,17 @@ pub const CYRENE_TREE_EDGES: [TreeEdge; TREE_VERTICES - 1] = [
 /// condition and define a genuine `CAT(0)` metric space.
 #[must_use]
 pub fn cyrene_distance_matrix() -> [[u32; TREE_VERTICES]; TREE_VERTICES] {
+    distance_matrix_from_edges(&CYRENE_TREE_EDGES)
+}
+
+/// Computes the exact Floyd-Warshall distance matrix for a validated edge list.
+#[must_use]
+pub fn distance_matrix_from_edges(edges: &[TreeEdge]) -> [[u32; TREE_VERTICES]; TREE_VERTICES] {
     let mut dist = [[u32::MAX / 4; TREE_VERTICES]; TREE_VERTICES];
     for (i, row) in dist.iter_mut().enumerate() {
         row[i] = 0;
     }
-    for e in CYRENE_TREE_EDGES {
+    for e in edges {
         dist[e.u][e.v] = e.weight_ns;
         dist[e.v][e.u] = e.weight_ns;
     }
@@ -185,6 +191,55 @@ pub fn cyrene_distance_matrix() -> [[u32; TREE_VERTICES]; TREE_VERTICES] {
         }
     }
     dist
+}
+
+/// Validates `edges` and returns the calibrated distance matrix, or `None` if
+/// the edges do not form a connected positive-weight tree.
+#[must_use]
+pub fn calibrated_distance_matrix(
+    edges: &[TreeEdge],
+) -> Option<[[u32; TREE_VERTICES]; TREE_VERTICES]> {
+    if !validate_metric_tree(edges) {
+        return None;
+    }
+    Some(distance_matrix_from_edges(edges))
+}
+
+/// Parses Linux NUMA distance text (such as `/sys/devices/system/node/node0/distance`)
+/// and optionally scales the cross-CCD `CCD1 <-> HUB_IOD` link latency
+/// proportionally when valid multi-node distances (`local > 0`, `remote > 0`)
+/// are present. Falls back cleanly to `(*base_edges, false)` on single-node,
+/// empty, or malformed input.
+#[must_use]
+pub fn calibrate_edges_from_sysfs(
+    base_edges: &[TreeEdge; TREE_VERTICES - 1],
+    numa_distance_text: &str,
+) -> ([TreeEdge; TREE_VERTICES - 1], bool) {
+    let mut vals = numa_distance_text
+        .split_whitespace()
+        .filter_map(|tok| tok.parse::<u32>().ok());
+    let Some(local) = vals.next() else {
+        return (*base_edges, false);
+    };
+    let Some(remote) = vals.next() else {
+        return (*base_edges, false);
+    };
+    if local == 0 || remote == 0 {
+        return (*base_edges, false);
+    }
+    let mut edges = *base_edges;
+    for e in &mut edges {
+        let is_ccd1_link = (e.u == CyreneNode::Ccd1Freq.idx() && e.v == HUB_IOD)
+            || (e.v == CyreneNode::Ccd1Freq.idx() && e.u == HUB_IOD);
+        if is_ccd1_link {
+            let scaled = u64::from(e.weight_ns)
+                .saturating_mul(u64::from(remote))
+                .saturating_add(u64::from(local) / 2)
+                / u64::from(local);
+            e.weight_ns = scaled.clamp(1, u64::from(u32::MAX / 8)) as u32;
+        }
+    }
+    (edges, true)
 }
 
 /// Validates that `edges` form a connected tree of `TREE_VERTICES` vertices
@@ -1052,5 +1107,23 @@ mod tests {
         let report = render_comparison_text(&sites, &pw, &atg);
         assert!(report.contains("pairwise-greedy"));
         assert!(report.contains("atg-meanwidth-cat0"));
+    }
+
+    #[test]
+    fn sysfs_numa_calibration_scales_cross_ccd_and_falls_back() {
+        let (fallback, applied) = calibrate_edges_from_sysfs(&CYRENE_TREE_EDGES, "10\n");
+        assert!(!applied);
+        assert_eq!(fallback, CYRENE_TREE_EDGES);
+
+        let (bad, applied_bad) = calibrate_edges_from_sysfs(&CYRENE_TREE_EDGES, "0 20");
+        assert!(!applied_bad);
+        assert_eq!(bad, CYRENE_TREE_EDGES);
+
+        let (cal, ok) = calibrate_edges_from_sysfs(&CYRENE_TREE_EDGES, "10 20\n");
+        assert!(ok);
+        assert!(validate_metric_tree(&cal));
+        assert_eq!(cal[1].weight_ns, CYRENE_TREE_EDGES[1].weight_ns * 2);
+        let dist = calibrated_distance_matrix(&cal).expect("calibrated tree must be valid");
+        assert!(satisfies_four_point_condition(&dist));
     }
 }

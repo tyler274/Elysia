@@ -4,19 +4,38 @@
 //! component represents `value / 2^Q`. All operations use checked arithmetic
 //! and budget checks fail closed on overflow.
 
-use crate::AtgError;
+use super::AtgError;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 /// Two-component non-negative fixed-point error bound scaled by `2^Q`.
 ///
 /// Separates irreducible statistical/discretization error (`eps_stat`) from
 /// algorithmic approximation error (`eps_approx`). Total error is bounded by
 /// `eps_stat + eps_approx`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TwoErrorBound<const Q: u32> {
     eps_stat: u64,
     eps_approx: u64,
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+    impl<const Q: u32> TwoErrorBound<Q> {
+        /// Ghost accessor for the statistical/discretization error component.
+        pub closed spec fn spec_eps_stat(self) -> u64 {
+            self.eps_stat
+        }
+
+        /// Ghost accessor for the algorithmic approximation error component.
+        pub closed spec fn spec_eps_approx(self) -> u64 {
+            self.eps_approx
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<const Q: u32> TwoErrorBound<Q> {
     /// Validates the compile-time precision parameter `Q` (`1..=30`).
     #[inline]
@@ -27,13 +46,15 @@ impl<const Q: u32> TwoErrorBound<Q> {
         Ok(())
     }
 
-    /// Fixed-point unit `1.0` represented as `1 << Q`.
-    #[inline]
-    pub const fn unit() -> u64 {
-        if Q >= 64 { 0 } else { 1u64 << Q }
-    }
-
     /// Constructs a validated two-error bound.
+    #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+        ensures
+            (Q == 0 || Q > 30) ==> ret == Err::<Self, AtgError>(AtgError::InvalidPrecision),
+            (1 <= Q && Q <= 30) ==> match ret {
+                Ok(b) => b.spec_eps_stat() == eps_stat && b.spec_eps_approx() == eps_approx,
+                Err(_) => false,
+            }
+    ))]
     #[inline]
     pub const fn new(eps_stat: u64, eps_approx: u64) -> Result<Self, AtgError> {
         if Q == 0 || Q > 30 {
@@ -46,6 +67,9 @@ impl<const Q: u32> TwoErrorBound<Q> {
     }
 
     /// Constructs the zero error bound `(0, 0)`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+        ensures ret.spec_eps_stat() == 0 && ret.spec_eps_approx() == 0
+    ))]
     #[inline]
     pub const fn zero() -> Self {
         Self {
@@ -55,24 +79,48 @@ impl<const Q: u32> TwoErrorBound<Q> {
     }
 
     /// Returns the statistical/discretization error component (scaled by `2^Q`).
+    #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+        ensures ret == self.spec_eps_stat()
+    ))]
     #[inline]
     pub const fn eps_stat(self) -> u64 {
         self.eps_stat
     }
 
     /// Returns the algorithmic approximation error component (scaled by `2^Q`).
+    #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+        ensures ret == self.spec_eps_approx()
+    ))]
     #[inline]
     pub const fn eps_approx(self) -> u64 {
         self.eps_approx
     }
 
     /// Returns the combined bound `eps_stat + eps_approx`, or `None` on overflow.
+    #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+        ensures
+            match ret {
+                Some(t) => t as int == self.spec_eps_stat() as int + self.spec_eps_approx() as int,
+                None => self.spec_eps_stat() as int + self.spec_eps_approx() as int > u64::MAX as int,
+            }
+    ))]
     #[inline]
     pub const fn total(self) -> Option<u64> {
         self.eps_stat.checked_add(self.eps_approx)
     }
 
     /// Composes two bounds sequentially by summing both components (triangle inequality).
+    #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+        ensures
+            match ret {
+                Some(s) =>
+                    s.spec_eps_stat() as int == self.spec_eps_stat() as int + other.spec_eps_stat() as int
+                        && s.spec_eps_approx() as int == self.spec_eps_approx() as int + other.spec_eps_approx() as int,
+                None =>
+                    self.spec_eps_stat() as int + other.spec_eps_stat() as int > u64::MAX as int
+                        || self.spec_eps_approx() as int + other.spec_eps_approx() as int > u64::MAX as int,
+            }
+    ))]
     #[inline]
     pub const fn add(self, other: Self) -> Option<Self> {
         let eps_stat = match self.eps_stat.checked_add(other.eps_stat) {
@@ -91,6 +139,15 @@ impl<const Q: u32> TwoErrorBound<Q> {
 
     /// Composes two parallel branches sharing a sample budget: takes
     /// `max(eps_stat)` and sums `eps_approx`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+        ensures
+            match ret {
+                Some(p) =>
+                    p.spec_eps_stat() == (if self.spec_eps_stat() >= other.spec_eps_stat() { self.spec_eps_stat() } else { other.spec_eps_stat() })
+                        && p.spec_eps_approx() as int == self.spec_eps_approx() as int + other.spec_eps_approx() as int,
+                None => self.spec_eps_approx() as int + other.spec_eps_approx() as int > u64::MAX as int,
+            }
+    ))]
     #[inline]
     pub const fn compose_parallel(self, other: Self) -> Option<Self> {
         let eps_stat = if self.eps_stat >= other.eps_stat {
@@ -106,6 +163,36 @@ impl<const Q: u32> TwoErrorBound<Q> {
             eps_stat,
             eps_approx,
         })
+    }
+
+    /// Returns `true` if `self` is component-wise `>=` `other`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+        ensures ret == (self.spec_eps_stat() >= other.spec_eps_stat() && self.spec_eps_approx() >= other.spec_eps_approx())
+    ))]
+    #[inline]
+    pub const fn dominates(self, other: Self) -> bool {
+        self.eps_stat >= other.eps_stat && self.eps_approx >= other.eps_approx
+    }
+
+    /// Fail-closed budget test: returns `true` if `eps_stat + eps_approx > budget`
+    /// OR if the sum overflows `u64`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+        ensures ret == (self.spec_eps_stat() as int + self.spec_eps_approx() as int > budget as int)
+    ))]
+    #[inline]
+    pub const fn exceeds_budget(self, budget: u64) -> bool {
+        match self.total() {
+            Some(total) => total > budget,
+            None => true,
+        }
+    }
+}
+
+impl<const Q: u32> TwoErrorBound<Q> {
+    /// Fixed-point unit `1.0` represented as `1 << Q`.
+    #[inline]
+    pub const fn unit() -> u64 {
+        if Q >= 64 { 0 } else { 1u64 << Q }
     }
 
     /// Returns the component-wise upper envelope `(max(stat), max(approx))`.
@@ -146,22 +233,6 @@ impl<const Q: u32> TwoErrorBound<Q> {
         Self {
             eps_stat: (self.eps_stat >> shift) + round_stat,
             eps_approx: (self.eps_approx >> shift) + round_approx,
-        }
-    }
-
-    /// Returns `true` if `self` is component-wise `>=` `other`.
-    #[inline]
-    pub const fn dominates(self, other: Self) -> bool {
-        self.eps_stat >= other.eps_stat && self.eps_approx >= other.eps_approx
-    }
-
-    /// Fail-closed budget test: returns `true` if `eps_stat + eps_approx > budget`
-    /// OR if the sum overflows `u64`.
-    #[inline]
-    pub const fn exceeds_budget(self, budget: u64) -> bool {
-        match self.total() {
-            Some(total) => total > budget,
-            None => true,
         }
     }
 }
