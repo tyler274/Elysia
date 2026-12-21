@@ -69,6 +69,7 @@ pub struct AcpiTables {
     pub ecam_segments: [EcamSegment; MAX_ECAM_SEGMENTS],
     pub fadt: FadtInfo,
     pub ivrs: Option<AcpiTableSpan>,
+    pub ivrs_truncated: bool,
     pub dmar: Option<AcpiTableSpan>,
     pub tpm2: Tpm2Info,
 }
@@ -92,6 +93,7 @@ impl AcpiTables {
                 reset_value: 0,
             },
             ivrs: None,
+            ivrs_truncated: false,
             dmar: None,
             tpm2: Tpm2Info {
                 present: false,
@@ -476,6 +478,8 @@ fn discover_platform_tables(mem: &EarlyPhysMem, rsdp_hint: usize) -> (AcpiTables
             if mem.read_phys_bytes(ivrs_pa, &mut dst[..ivrs_len]) {
                 ivrs_copied_len = ivrs_len;
             }
+        } else {
+            out.ivrs_truncated = true;
         }
     }
     if let Some((dmar_pa, dmar_len)) = find_acpi_table(mem, rsdp_hint, b"DMAR", 48) {
@@ -541,7 +545,9 @@ fn parse_acpi_madt(mem: &EarlyPhysMem, rsdp_hint: usize, bsp_apic_id: u32) -> Op
         };
         match entry {
             moss_fw_tables::acpi::MadtEntry::LocalApic { apic_id, flags, .. }
-                if (flags & 0x3) != 0 && raw_count < MAX_CPUS =>
+                // ACPI 6.5 §5.2.12.2 / §5.2.12.12: `0xFF` is a sentinel for
+                // processors represented by a `LocalX2Apic` (type 9) entry.
+                if (flags & 0x3) != 0 && apic_id != 0xFF && raw_count < MAX_CPUS =>
             {
                 raw_apics[raw_count] = apic_id as u32;
                 raw_count += 1;

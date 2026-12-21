@@ -96,13 +96,25 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     ));
 
     let topo = unsafe { acpi::discover_early(pvh_info.rsdp_paddr as usize) };
+    let acpi_tables = acpi::tables();
     serial::write_fmt(format_args!(
-        "[moss-x86_64] SMP topology ({:?}): {} CPU(s) {:?}, lapic=0x{:x}, ioapic=0x{:x}\n",
+        "[elysia-x86_64] SMP topology ({:?}): {} CPU(s) {:?}, lapic=0x{:x}, ioapic=0x{:x}, mcfg_segs={}, fadt={}, ivrs={}({}B{}), dmar={}, tpm2={}\n",
         topo.source,
         topo.cpu_count,
         topo.apic_ids(),
         topo.lapic_phys,
         topo.ioapic_phys,
+        acpi_tables.ecam_count,
+        acpi_tables.fadt.present,
+        acpi_tables.ivrs.is_some(),
+        acpi_tables.ivrs.map_or(0, |s| s.length),
+        if acpi_tables.ivrs_truncated {
+            " TRUNCATED"
+        } else {
+            ""
+        },
+        acpi_tables.dmar.is_some(),
+        acpi_tables.tpm2.present,
     ));
 
     // 4. Populate `smalloc`, build W^X higher-half + PAGE_OFFSET 4-level PML4 via
@@ -170,7 +182,8 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     // 8. Initialize Local APIC / x2APIC + IOAPIC, TSC + APIC timer, entropy source, and `cpu_messenger`.
     apic::init_bsp().unwrap_or_else(|e| panic!("Failed to initialize x86_64 APIC: {e}"));
     x86_64_apic::init_bsp().unwrap_or_else(|e| panic!("Failed to initialize x86_64 timer: {e}"));
-    register_x86_64_entropy_source();
+    let kva_seed = register_x86_64_entropy_source();
+    init_boot_kva_arena(kva_seed);
     cpu_messenger_init(X86_64::cpu_count());
     X86_64::enable_interrupts();
 
@@ -212,7 +225,7 @@ impl crate::kernel::rand::EntropySource for X86_64CpuEntropy {
     }
 }
 
-fn register_x86_64_entropy_source() {
+fn register_x86_64_entropy_source() -> [u8; 32] {
     let source = Arc::new(X86_64CpuEntropy);
     let mut seed = [0u8; 32];
     let (n, bits) = crate::kernel::rand::EntropySource::get_entropy(source.as_ref(), &mut seed);
@@ -220,4 +233,34 @@ fn register_x86_64_entropy_source() {
     if n > 0 {
         crate::kernel::rand::entropy_pool().add_entropy(&seed[..n], bits.max(256));
     }
+    seed
+}
+
+fn init_boot_kva_arena(seed: [u8; 32]) {
+    use libkernel::memory::{PAGE_SIZE, kva_arena::KvaClass};
+
+    let base = super::memory::KVA_ARENA_BASE;
+    let size = super::memory::KVA_ARENA_SIZE;
+    crate::memory::kva::init_kva_arena(base, size, seed)
+        .unwrap_or_else(|e| panic!("Failed to initialize randomized KVA arena: {e:?}"));
+
+    // Zero-leak boot self-check: verify guard pages and arena bounds, then release.
+    let res = crate::memory::kva::alloc_kva(KvaClass::SubsystemMapping, PAGE_SIZE, PAGE_SIZE)
+        .unwrap_or_else(|e| panic!("Boot KVA arena self-test alloc failed: {e:?}"));
+    assert!(res.lead_guard().size() >= PAGE_SIZE);
+    assert!(res.trail_guard().size() >= PAGE_SIZE);
+    assert!(res.total_start() >= base.value());
+    assert!(res.total_end() <= base.value() + size);
+    crate::memory::kva::free_kva(res.usable_base())
+        .unwrap_or_else(|e| panic!("Boot KVA arena self-test free failed: {e:?}"));
+
+    let snap = crate::memory::kva::health_snapshot();
+    assert!(snap.initialized && snap.active_reservations == 0);
+    info!(
+        "Randomized KVA arena online: base=0x{:x}, size={} MiB, self-test=ok (allocs={}, frees={})",
+        base.value(),
+        size / (1024 * 1024),
+        snap.alloc_count,
+        snap.free_count,
+    );
 }

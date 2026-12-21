@@ -438,6 +438,12 @@ impl IoApic {
             TriggerMode::LevelHigh => lo |= IOAPIC_REDIR_LEVEL,
             TriggerMode::LevelLow => lo |= IOAPIC_REDIR_LEVEL | IOAPIC_REDIR_LOW_ACTIVE,
         }
+        if dest_apic_id >= 0xFF {
+            log::warn!(
+                "IOAPIC GSI {gsi} target APIC ID {dest_apic_id} exceeds 8-bit physical destination; \
+                 interrupt remapping is required for x2APIC IDs >= 255"
+            );
+        }
         let hi = (dest_apic_id & 0xFF) << 24;
 
         let reg_lo = IOAPIC_REG_REDIR_BASE + pin * 2;
