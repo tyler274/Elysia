@@ -400,6 +400,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "drm"
+version = "0.1.0"
+dependencies = [
+ "loom",
+]
+
+[[package]]
 name = "eac-lockdown"
 version = "0.1.0"
 
