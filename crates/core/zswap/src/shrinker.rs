@@ -627,3 +627,294 @@ impl ZswapShrinker {
         true
     }
 }
+
+/// Default consecutive backing-store failure threshold before entering backoff.
+pub const DEFAULT_MAX_CONSECUTIVE_FAILURES: u8 = 3;
+
+/// Default base exponential backoff delay in milliseconds.
+pub const DEFAULT_BACKOFF_BASE_MS: u64 = 50;
+
+/// Default maximum bit-shift exponent for exponential backoff capping (`base * 16`).
+pub const DEFAULT_BACKOFF_MAX_SHIFT: u8 = 4;
+
+/// Computes overflow-safe exponential backoff delay capped at `base_ms * (1 << max_shift)`.
+#[inline]
+pub const fn backoff_delay_ms(base_ms: u64, failures: u8, max_shift: u8) -> u64 {
+    let cap_shift = if max_shift > 31 { 31 } else { max_shift };
+    let shift = if failures > cap_shift {
+        cap_shift
+    } else {
+        failures
+    };
+    base_ms.saturating_mul(1u64 << shift)
+}
+
+/// Configuration for [`WritebackBackoff`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackoffConfig {
+    /// Consecutive failure count that triggers a writeback pause (`>= 1`).
+    pub max_consecutive_failures: u8,
+    /// Base backoff duration in milliseconds (`>= 1`).
+    pub base_backoff_ms: u64,
+    /// Maximum exponent shift (`0..=31`).
+    pub max_shift: u8,
+}
+
+impl Default for BackoffConfig {
+    fn default() -> Self {
+        Self {
+            max_consecutive_failures: DEFAULT_MAX_CONSECUTIVE_FAILURES,
+            base_backoff_ms: DEFAULT_BACKOFF_BASE_MS,
+            max_shift: DEFAULT_BACKOFF_MAX_SHIFT,
+        }
+    }
+}
+
+impl BackoffConfig {
+    /// Validates backoff configuration bounds.
+    pub const fn validate(&self) -> Result<(), ZswapError> {
+        if self.max_consecutive_failures == 0 || self.base_backoff_ms == 0 || self.max_shift > 31 {
+            return Err(ZswapError::InvalidSize);
+        }
+        Ok(())
+    }
+}
+
+/// Accounting counters for [`WritebackBackoff`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BackoffStats {
+    /// Total number of recorded writeback successes.
+    pub successes: u64,
+    /// Total number of recorded writeback failures.
+    pub failures: u64,
+    /// Current streak of consecutive failures without an intervening success.
+    pub consecutive_failures: u8,
+    /// Number of times backoff mode was entered.
+    pub backoff_entries: u64,
+    /// Number of times backoff mode exited after cooldown elapsed.
+    pub backoff_exits: u64,
+}
+
+/// Saturating exponential backoff state machine preventing writeback thrashing
+/// when the swap backing store experiences transient I/O errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WritebackBackoff {
+    config: BackoffConfig,
+    retry_at_ms: Option<u64>,
+    stats: BackoffStats,
+}
+
+impl WritebackBackoff {
+    /// Creates a new [`WritebackBackoff`] in the ready (non-paused) state.
+    pub const fn new(config: BackoffConfig) -> Result<Self, ZswapError> {
+        if let Err(err) = config.validate() {
+            return Err(err);
+        }
+        Ok(Self {
+            config,
+            retry_at_ms: None,
+            stats: BackoffStats {
+                successes: 0,
+                failures: 0,
+                consecutive_failures: 0,
+                backoff_entries: 0,
+                backoff_exits: 0,
+            },
+        })
+    }
+
+    /// Returns the configured backoff parameters.
+    #[inline]
+    pub const fn config(&self) -> BackoffConfig {
+        self.config
+    }
+
+    /// Returns the earliest timestamp (ms) when writeback may retry, if paused.
+    #[inline]
+    pub const fn retry_at_ms(&self) -> Option<u64> {
+        self.retry_at_ms
+    }
+
+    /// Returns a snapshot of backoff accounting counters.
+    #[inline]
+    pub const fn stats(&self) -> BackoffStats {
+        self.stats
+    }
+
+    /// Returns `true` if writeback is allowed to run at `now_ms`.
+    /// Clears the pause and resets the failure streak once cooldown expires.
+    pub fn can_retry(&mut self, now_ms: u64) -> bool {
+        match self.retry_at_ms {
+            None => true,
+            Some(deadline) if now_ms < deadline => false,
+            Some(_) => {
+                self.retry_at_ms = None;
+                self.stats.consecutive_failures = 0;
+                self.stats.backoff_exits = self.stats.backoff_exits.saturating_add(1);
+                true
+            }
+        }
+    }
+
+    /// Records a successful writeback pass, clearing any active backoff window.
+    pub fn record_success(&mut self) {
+        self.stats.successes = self.stats.successes.saturating_add(1);
+        self.stats.consecutive_failures = 0;
+        if self.retry_at_ms.take().is_some() {
+            self.stats.backoff_exits = self.stats.backoff_exits.saturating_add(1);
+        }
+    }
+
+    /// Records a failed writeback attempt at `now_ms`.
+    /// Enters or extends backoff once `consecutive_failures >= max_consecutive_failures`.
+    pub fn record_failure(&mut self, now_ms: u64) -> Option<u64> {
+        self.stats.failures = self.stats.failures.saturating_add(1);
+        self.stats.consecutive_failures = self.stats.consecutive_failures.saturating_add(1);
+        if self.stats.consecutive_failures >= self.config.max_consecutive_failures {
+            if self.retry_at_ms.is_none() {
+                self.stats.backoff_entries = self.stats.backoff_entries.saturating_add(1);
+            }
+            let delay = backoff_delay_ms(
+                self.config.base_backoff_ms,
+                self.stats.consecutive_failures,
+                self.config.max_shift,
+            );
+            let deadline = now_ms.saturating_add(delay);
+            self.retry_at_ms = Some(deadline);
+            return Some(deadline);
+        }
+        None
+    }
+
+    /// Verifies backoff state machine accounting and config invariants.
+    pub const fn check_invariants(&self) -> bool {
+        if self.config.validate().is_err() {
+            return false;
+        }
+        if self.stats.backoff_exits > self.stats.backoff_entries {
+            return false;
+        }
+        if self.retry_at_ms.is_some()
+            && self.stats.consecutive_failures < self.config.max_consecutive_failures
+        {
+            return false;
+        }
+        if self.retry_at_ms.is_none() && self.stats.backoff_entries != self.stats.backoff_exits {
+            return false;
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mglru::{MglruReclaimer, ReclaimConfig};
+
+    #[test]
+    fn backoff_entry_hold_and_recovery() {
+        let cfg = BackoffConfig {
+            max_consecutive_failures: 2,
+            base_backoff_ms: 100,
+            max_shift: 4,
+        };
+        let mut backoff = WritebackBackoff::new(cfg).unwrap();
+        assert!(backoff.can_retry(0));
+        assert!(backoff.check_invariants());
+
+        assert_eq!(backoff.record_failure(10), None);
+        assert!(backoff.can_retry(10));
+        let deadline = backoff.record_failure(20).unwrap();
+        assert_eq!(deadline, 420); // 20 + 100 * (1 << 2)
+        assert!(!backoff.can_retry(419));
+        assert!(backoff.can_retry(420));
+        assert_eq!(backoff.stats().consecutive_failures, 0);
+        assert_eq!(backoff.stats().backoff_entries, 1);
+        assert_eq!(backoff.stats().backoff_exits, 1);
+        assert!(backoff.check_invariants());
+
+        // Recovery via explicit success clears active pause immediately.
+        let _ = backoff.record_failure(500);
+        let _ = backoff.record_failure(510);
+        assert!(backoff.retry_at_ms().is_some());
+        backoff.record_success();
+        assert!(backoff.retry_at_ms().is_none());
+        assert_eq!(backoff.stats().successes, 1);
+        assert_eq!(backoff.stats().backoff_exits, 2);
+        assert!(backoff.check_invariants());
+    }
+
+    #[test]
+    fn backoff_overflow_saturation_and_invalid_config() {
+        assert_eq!(
+            WritebackBackoff::new(BackoffConfig {
+                max_consecutive_failures: 0,
+                ..BackoffConfig::default()
+            }),
+            Err(ZswapError::InvalidSize)
+        );
+        assert_eq!(
+            WritebackBackoff::new(BackoffConfig {
+                base_backoff_ms: 0,
+                ..BackoffConfig::default()
+            }),
+            Err(ZswapError::InvalidSize)
+        );
+        assert_eq!(
+            WritebackBackoff::new(BackoffConfig {
+                max_shift: 32,
+                ..BackoffConfig::default()
+            }),
+            Err(ZswapError::InvalidSize)
+        );
+        let mut backoff = WritebackBackoff::new(BackoffConfig {
+            max_consecutive_failures: 1,
+            base_backoff_ms: u64::MAX / 2,
+            max_shift: 31,
+        })
+        .unwrap();
+        assert_eq!(backoff.record_failure(u64::MAX - 5), Some(u64::MAX));
+        assert!(backoff.check_invariants());
+    }
+
+    #[test]
+    fn shrinker_mglru_ttl_override_and_bio_conservation() {
+        let mut policy = MglruReclaimer::new(ReclaimConfig {
+            nr_gens: 4,
+            min_ttl_ms: 500,
+            scan_budget: 16,
+            ..ReclaimConfig::default()
+        })
+        .unwrap();
+        for i in 0..8u64 {
+            policy.insert(i, 100 + i, 1024, 10).unwrap();
+        }
+        let mut shrinker = ZswapShrinker::new(ShrinkerConfig {
+            pool_capacity_bytes: 8 * 1024,
+            max_pages_per_pass: 4,
+            max_bio_pages: 3,
+            scan_budget_per_pass: 16,
+            accept_threshold: AcceptThresholdConfig {
+                high_percent: 90,
+                accept_threshold_percent: 70,
+            },
+        })
+        .unwrap();
+        shrinker.set_pool_bytes(8 * 1024);
+
+        // Inside TTL window without emergency: 0 pages evicted.
+        let r0 = shrinker.run_if_pressured(&mut policy, 100, false).unwrap();
+        assert_eq!(r0.pages_written, 0);
+        assert_eq!(policy.len(), 8);
+        assert!(shrinker.check_invariants());
+
+        // Emergency override bypasses TTL while honoring max_pages_per_pass and max_bio_pages.
+        let r1 = shrinker.run_if_pressured(&mut policy, 100, true).unwrap();
+        assert_eq!(r1.pages_written, 4);
+        assert_eq!(r1.bios_issued + r1.bios_merged, r1.pages_written);
+        assert_eq!(r1.compressed_bytes_reclaimed, 4 * 1024);
+        assert_eq!(shrinker.current_compressed_bytes(), 4 * 1024);
+        assert_eq!(policy.len(), 4);
+        assert!(shrinker.check_invariants());
+    }
+}
