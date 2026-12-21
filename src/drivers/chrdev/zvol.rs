@@ -21,7 +21,7 @@
 //! All temporary staging buffers are scrubbed on drop. This module contains
 //! zero `unsafe` blocks.
 //!
-//! Wiring note: Track 18M adds `pub mod zvol;` to `crates/moss-zfs/src/lib.rs`
+//! Wiring note: Track 18M adds `pub mod zvol;` to `crates/zfs/moss-zfs/src/lib.rs`
 //! and `src/drivers/chrdev/mod.rs`.
 
 #![allow(dead_code)] // Removed once Track 18M wires /dev/zfs callers.

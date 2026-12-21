@@ -9,11 +9,11 @@ use libkernel::{
     fs::OpenFlags,
     memory::address::{TUA, UA, VA},
 };
-use libkernel_security::{
+use log::debug;
+use security::{
     seccomp::AUDIT_ARCH_X86_64,
     sud::{SYS_USER_DISPATCH, SelectorVerdict, selector_verdict},
 };
-use log::debug;
 
 use crate::{
     arch::{

@@ -35,15 +35,15 @@ use libkernel_core::{
 };
 use libkernel_proc::ids::{Gid, Uid};
 use libkernel_sync::mutex::Mutex;
-use libkernel_vfs::path::Path;
-use libkernel_vfs::pathbuf::PathBuf;
-use libkernel_vfs::{DirStream, Dirent};
-use libkernel_vfs::{
+use log::error;
+use vfs::path::Path;
+use vfs::pathbuf::PathBuf;
+use vfs::{DirStream, Dirent};
+use vfs::{
     FileType, Filesystem, Inode, InodeId,
     attr::{FileAttr, FilePermissions},
     blk::buffer::BlockBuffer,
 };
-use log::error;
 
 mod cache;
 mod disk;

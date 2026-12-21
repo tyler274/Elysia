@@ -1,5 +1,5 @@
 //! 4-level AMD SVM Nested Page Table (`nCR3`) hardware table backed by
-//! pinned guest memory pages and strict `W^X` leaf PTEs from `libkernel-vmm`.
+//! pinned guest memory pages and strict `W^X` leaf PTEs from `vmm`.
 
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use core::{
@@ -11,7 +11,7 @@ use libkernel::{
     error::{KernelError, Result},
     memory::{PAGE_SIZE, address::PA, allocators::phys::PageAllocation},
 };
-use libkernel_vmm::{
+use vmm::{
     VmmError,
     npt::{
         MAX_NPT_GPA_END, MAX_NPT_HPA_END, NPT_PAGE_MASK, NPT_PTE_PRESENT, NPT_PTE_USER,
@@ -242,7 +242,7 @@ impl NptPageTable {
         self.pa_to_idx.retain(|pa, _| *pa == root);
     }
 
-    /// Installs or updates a 4 KiB NPT leaf PTE (`W^X` enforced via `libkernel_vmm`).
+    /// Installs or updates a 4 KiB NPT leaf PTE (`W^X` enforced via `vmm`).
     pub fn map_4k(&mut self, gpa: u64, hpa: u64, perm: NptPerm) -> Result<()> {
         if (gpa & NPT_PAGE_MASK) != 0 || gpa >= MAX_NPT_GPA_END || hpa >= MAX_NPT_HPA_END {
             return Err(KernelError::InvalidValue);

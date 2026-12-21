@@ -20,11 +20,11 @@ use core::sync::atomic::{AtomicU64, Ordering, fence};
 use libkernel::error::{FsError, KernelError, Result};
 use libkernel::fs::{OpenFlags, SeekFrom};
 use libkernel::memory::address::{TUA, UA};
-use libkernel_security::{SecurityError, toctou::SingleFetchGuard};
 use moss_nv_shim::prime::{
     self, DMA_BUF_NAME_LEN, NvidiaPrimeMeta, PrimeError, sanitize_dmabuf_name, validate_export,
     validate_import, validate_sync_flags,
 };
+use security::{SecurityError, toctou::SingleFetchGuard};
 
 use crate::fs::fops::FileOps;
 use crate::fs::open_file::{FileCtx, OpenFile};

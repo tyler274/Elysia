@@ -11,8 +11,8 @@ use core::{ffi::c_char, time::Duration};
 use libkernel::{error::Result, fs::path::Path, memory::address::TUA, pod::Pod};
 
 use super::AtFlags;
-pub use libkernel_stat::{StatXAttr, StatXMask};
-use libkernel_stat::{duration_to_statx_ts, statx_mode_for_mask};
+pub use stat::{StatXAttr, StatXMask};
+use stat::{duration_to_statx_ts, statx_mode_for_mask};
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, Pod)]

@@ -13,7 +13,7 @@
 
 use async_trait::async_trait;
 use libkernel_core::error::Result;
-use libkernel_vfs::{BlockDevice, FileType, Inode, blk::buffer::BlockBuffer};
+use vfs::{BlockDevice, FileType, Inode, blk::buffer::BlockBuffer};
 use std::{cell::RefCell, future::Future, sync::Arc};
 
 /// Largest image fed to a filesystem target; bigger inputs are truncated.
@@ -130,7 +130,7 @@ async fn mount_and_walk(root: Result<Arc<dyn Inode>>) {
 /// Mounts `data` as SquashFS 4.0 and walks the tree.
 pub fn squashfs_mount(data: &[u8]) {
     use fs_squashfs::SquashFs;
-    use libkernel_vfs::Filesystem;
+    use vfs::Filesystem;
     block_on(async {
         if let Ok(fs) = SquashFs::new(device(data), 1).await {
             let _ = fs.statfs().await;
@@ -142,7 +142,7 @@ pub fn squashfs_mount(data: &[u8]) {
 /// Mounts `data` as FAT32 and walks the tree.
 pub fn fat32_mount(data: &[u8]) {
     use fs_fat32::Fat32Filesystem;
-    use libkernel_vfs::Filesystem;
+    use vfs::Filesystem;
     block_on(async {
         if let Ok(fs) = Fat32Filesystem::new(device(data), 1).await {
             let _ = fs.statfs().await;
@@ -155,7 +155,7 @@ pub fn fat32_mount(data: &[u8]) {
 pub fn ext4_mount(data: &[u8]) {
     use libkernel_core::test::MockCpuOps;
     use fs_ext4::Ext4Filesystem;
-    use libkernel_vfs::Filesystem;
+    use vfs::Filesystem;
     block_on(async {
         if let Ok(fs) = Ext4Filesystem::<MockCpuOps>::new(device(data), 1).await {
             let _ = fs.statfs().await;

@@ -13,8 +13,8 @@ use libkernel_memory::{
     paging::permissions::PtePermissions,
     region::VirtMemoryRegion,
 };
-use libkernel_vfs::Inode;
 use std::sync::Mutex;
+use vfs::Inode;
 
 /// Represents a single operation performed on the mock page table.
 #[derive(Debug, PartialEq, Eq, Clone)]

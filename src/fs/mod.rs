@@ -27,11 +27,11 @@ use libkernel::{
     },
     proc::caps::CapabilitiesFlags,
 };
-use libkernel_security::landlock::{
-    EXECUTE, MAKE_DIR, MAKE_REG, MAKE_SYM, READ_FILE, REMOVE_DIR, REMOVE_FILE, open_access,
-};
 use open_file::OpenFile;
 use reg::RegFile;
+use security::landlock::{
+    EXECUTE, MAKE_DIR, MAKE_REG, MAKE_SYM, READ_FILE, REMOVE_DIR, REMOVE_FILE, open_access,
+};
 
 pub mod dir;
 pub mod eventfd;

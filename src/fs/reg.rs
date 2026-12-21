@@ -16,9 +16,7 @@ use libkernel::{
     memory::{PAGE_SIZE, address::UA},
 };
 
-use libkernel_seek::{
-    SPLICE_BUF_SZ, SeekOrigin, bounded_chunk_size, resolve_seek, write_start_pos,
-};
+use seek::{SPLICE_BUF_SZ, SeekOrigin, bounded_chunk_size, resolve_seek, write_start_pos};
 
 pub struct RegFile {
     inode: Arc<dyn Inode>,

@@ -1,5 +1,5 @@
 //! `/dev/kvm` Linux-compatible VMM character device driver backed by Zen 5
-//! `AMD SVM` (`src/arch/x86_64/svm.rs`), `crates/libkernel-vmm`, and optional
+//! `AMD SVM` (`src/arch/x86_64/svm.rs`), `crates/virt/vmm`, and optional
 //! `AMD-Vi` strict-domain DMA containment.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
@@ -28,7 +28,8 @@ use libkernel::{
     },
     pci::PciBdf,
 };
-use libkernel_vmm::{
+use log::info;
+use vmm::{
     kvm_abi::{
         KVM_API_VERSION, KVM_CREATE_VCPU, KVM_CREATE_VM, KVM_EXIT_IO_IN, KVM_EXIT_IO_OUT,
         KVM_GET_API_VERSION, KVM_GET_REGS, KVM_GET_SREGS, KVM_RUN, KVM_SET_REGS, KVM_SET_SREGS,
@@ -45,7 +46,6 @@ use libkernel_vmm::{
     },
     vmexit::VmExitReason,
 };
-use log::info;
 
 use crate::{
     arch::x86_64::{
@@ -73,7 +73,7 @@ use crate::{
     sync::SpinLock,
 };
 use libkernel::pod::{Pod, as_bytes, from_bytes};
-use libkernel_security::{
+use security::{
     SecurityError,
     toctou::{CopyOnceSlice, SingleFetchGuard},
     uaccess::validate_user_slice,

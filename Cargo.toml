@@ -1,68 +1,68 @@
 [workspace]
 exclude = [
-    "crates/moss-zfs",
-    "crates/moss-zfs-ioctl",
-    "crates/moss-zfs-simd",
-    "crates/moss-riscv64-virt",
+    "crates/zfs/moss-zfs",
+    "crates/zfs/elysia-zfs-ioctl",
+    "crates/zfs/elysia-zfs-simd",
+    "crates/virt/elysia-riscv64-virt",
 ]
 members = [
-    "crates/cve-proofs",
+    "crates/security/cve-proofs",
     "crates/drm",
     "crates/drm-amd",
     "crates/drm-intel",
     "crates/drm-msm",
     "crates/elysia",
-    "crates/eac-lockdown",
-    "crates/libkernel-asym-sched",
-    "crates/libkernel-atg",
-    "crates/libkernel-bpf",
-    "crates/libkernel-bpf-jit",
-    "crates/libkernel-caps",
+    "crates/security/eac-lockdown",
+    "crates/sched/asym-sched",
+    "crates/sched/atg",
+    "crates/security/bpf",
+    "crates/security/bpf-jit",
+    "crates/security/caps",
     "crates/libkernel-clone",
-    "crates/libkernel-copy-range",
+    "crates/fs/copy-range",
     "crates/libkernel-core",
     "crates/libkernel-cpu",
-    "crates/libkernel-cpufreq-arm",
-    "crates/libkernel-cpufreq",
-    "crates/libkernel-cpufreq-intel",
-    "crates/libkernel-dm-crypt",
+    "crates/sched/cpufreq-arm",
+    "crates/sched/cpufreq",
+    "crates/sched/cpufreq-intel",
+    "crates/fs/dm-crypt",
     "crates/libkernel-epoll",
     "crates/libkernel-exit-state",
     "crates/libkernel-fd-table",
-    "crates/libkernel-flock",
+    "crates/fs/flock",
     "crates/libkernel-futex",
     "crates/libkernel-input",
     "crates/libkernel-iov",
     "crates/libkernel-irq-core",
     "crates/libkernel-itimer",
     "crates/libkernel-linuxkpi",
-    "crates/libkernel-mount",
+    "crates/fs/mount",
     "crates/libkernel-net-msg",
     "crates/libkernel-net-sockopt",
-    "crates/libkernel-nested-svm",
-    "crates/libkernel-open-flags",
+    "crates/virt/nested-svm",
+    "crates/fs/open-flags",
     "crates/libkernel-pci",
-    "crates/libkernel-pipe",
+    "crates/fs/pipe",
     "crates/libkernel-prctl",
     "crates/libkernel-proc",
     "crates/libkernel-proc-dir",
-    "crates/libkernel-pvclock",
-    "crates/libkernel-sched-policy",
-    "crates/libkernel-sched-state",
-    "crates/libkernel-seek",
+    "crates/virt/pvclock",
+    "crates/sched/sched-policy",
+    "crates/sched/sched-state",
+    "crates/fs/seek",
     "crates/libkernel-socket-desc",
-    "crates/libkernel-stat",
-    "crates/libkernel-stat-abi",
-    "crates/libkernel-statfs-abi",
+    "crates/fs/stat",
+    "crates/fs/stat-abi",
+    "crates/fs/statfs-abi",
     "crates/libkernel-sync",
     "crates/libkernel-tty",
     "crates/libkernel-uts",
     "crates/libkernel-wait",
-    "crates/libkernel-xattr",
-    "crates/libkernel-zcp",
+    "crates/fs/xattr",
+    "crates/zfs/zcp",
     "crates/libkernel-memory",
     "crates/libkernel-arch",
-    "crates/libkernel-vfs",
+    "crates/fs/vfs",
     "crates/fs/fs-ext4",
     "crates/fs/fs-anon",
     "crates/fs/fs-cgroup",
@@ -72,7 +72,7 @@ members = [
     "crates/fs/fs-squashfs",
     "crates/fs/fs-sys",
     "crates/fs/fs-tmpfs",
-    "crates/libkernel-inotify",
+    "crates/fs/inotify",
     "crates/libkernel-macho",
     "crates/libkernel-media",
     "crates/libkernel-net-fw",
@@ -81,38 +81,38 @@ members = [
     "crates/libkernel-iommu",
     "crates/libkernel-nvme",
     "crates/libkernel-nvme-core",
-    "crates/libkernel-partition",
+    "crates/sched/partition",
     "crates/libkernel-proc-vm",
     "crates/libkernel-proc-fmt",
     "crates/libkernel-ptrace",
     "crates/libkernel-riscv64",
-    "crates/libkernel-cpufreq-rv",
+    "crates/sched/cpufreq-rv",
     "crates/libkernel-rtl8126",
-    "crates/libkernel-rt",
+    "crates/sched/rt",
     "crates/libkernel-ftmr",
     "crates/libkernel-ntsync",
-    "crates/libkernel-security",
+    "crates/security/security",
     "crates/libkernel-ttd",
     "crates/libkernel-timerfd",
     "crates/libkernel-usb",
     "crates/libkernel-userfaultfd",
-    "crates/libkernel-vbs",
-    "crates/libkernel-vmm",
+    "crates/virt/vbs",
+    "crates/virt/vmm",
     "crates/libkernel-wireless",
-    "crates/libkernel-cpufreq-amd",
+    "crates/sched/cpufreq-amd",
     "crates/libkernel-perf",
     "crates/libkernel-platform",
     "crates/libkernel-rdma",
     "crates/libkernel-zswap",
-    "crates/moss-bhyve",
+    "crates/virt/elysia-bhyve",
     "crates/moss-fw-tables",
     "crates/moss-nv-shim",
     "crates/moss-recover",
     "crates/moss-ttd",
-    "crates/vmm-nested-multi",
+    "crates/virt/vmm-nested-multi",
     "crates/moss-ostd",
-    "crates/oci-sandbox",
-    "crates/zfs-container-lease",
+    "crates/security/oci-sandbox",
+    "crates/zfs/zfs-container-lease",
     "libkernel",
     "moss-macros",
     "uefi-stub",
@@ -135,44 +135,44 @@ thiserror = { version = "2.0.12", default-features = false }
 tock-registers = "0.10.1"
 tokio = { version = "1.47.1", features = ["full"] }
 
-libkernel-caps = { path = "crates/libkernel-caps" }
+caps = { path = "crates/security/caps" }
 libkernel-clone = { path = "crates/libkernel-clone" }
-libkernel-copy-range = { path = "crates/libkernel-copy-range" }
+copy-range = { path = "crates/fs/copy-range" }
 libkernel-core = { path = "crates/libkernel-core" }
 libkernel-cpu = { path = "crates/libkernel-cpu" }
 libkernel-epoll = { path = "crates/libkernel-epoll" }
 libkernel-exit-state = { path = "crates/libkernel-exit-state" }
 libkernel-fd-table = { path = "crates/libkernel-fd-table" }
-libkernel-flock = { path = "crates/libkernel-flock" }
+flock = { path = "crates/fs/flock" }
 libkernel-futex = { path = "crates/libkernel-futex" }
 libkernel-input = { path = "crates/libkernel-input" }
 libkernel-iov = { path = "crates/libkernel-iov" }
 libkernel-irq-core = { path = "crates/libkernel-irq-core" }
 libkernel-itimer = { path = "crates/libkernel-itimer" }
 libkernel-linuxkpi = { path = "crates/libkernel-linuxkpi" }
-libkernel-mount = { path = "crates/libkernel-mount" }
+mount = { path = "crates/fs/mount" }
 libkernel-net-msg = { path = "crates/libkernel-net-msg" }
 libkernel-net-sockopt = { path = "crates/libkernel-net-sockopt" }
-libkernel-nested-svm = { path = "crates/libkernel-nested-svm" }
-libkernel-open-flags = { path = "crates/libkernel-open-flags" }
-libkernel-pipe = { path = "crates/libkernel-pipe" }
+nested-svm = { path = "crates/virt/nested-svm" }
+open-flags = { path = "crates/fs/open-flags" }
+pipe = { path = "crates/fs/pipe" }
 libkernel-prctl = { path = "crates/libkernel-prctl" }
 libkernel-proc-dir = { path = "crates/libkernel-proc-dir" }
-libkernel-pvclock = { path = "crates/libkernel-pvclock" }
-libkernel-sched-policy = { path = "crates/libkernel-sched-policy" }
-libkernel-sched-state = { path = "crates/libkernel-sched-state" }
-libkernel-seek = { path = "crates/libkernel-seek" }
+pvclock = { path = "crates/virt/pvclock" }
+sched-policy = { path = "crates/sched/sched-policy" }
+sched-state = { path = "crates/sched/sched-state" }
+seek = { path = "crates/fs/seek" }
 libkernel-socket-desc = { path = "crates/libkernel-socket-desc" }
-libkernel-stat = { path = "crates/libkernel-stat" }
-libkernel-stat-abi = { path = "crates/libkernel-stat-abi" }
-libkernel-statfs-abi = { path = "crates/libkernel-statfs-abi" }
+stat = { path = "crates/fs/stat" }
+stat-abi = { path = "crates/fs/stat-abi" }
+statfs-abi = { path = "crates/fs/statfs-abi" }
 libkernel-tty = { path = "crates/libkernel-tty" }
 libkernel-uts = { path = "crates/libkernel-uts" }
 libkernel-wait = { path = "crates/libkernel-wait" }
-libkernel-xattr = { path = "crates/libkernel-xattr" }
-libkernel-inotify = { path = "crates/libkernel-inotify" }
+xattr = { path = "crates/fs/xattr" }
+inotify = { path = "crates/fs/inotify" }
 libkernel-net-unix = { path = "crates/libkernel-net-unix" }
-libkernel-partition = { path = "crates/libkernel-partition" }
+partition = { path = "crates/sched/partition" }
 libkernel-timerfd = { path = "crates/libkernel-timerfd" }
 libkernel-userfaultfd = { path = "crates/libkernel-userfaultfd" }
 libkernel-pci = { path = "crates/libkernel-pci" }
@@ -181,7 +181,7 @@ libkernel-sync = { path = "crates/libkernel-sync" }
 libkernel-memory = { path = "crates/libkernel-memory" }
 libkernel-nvme-core = { path = "crates/libkernel-nvme-core" }
 libkernel-arch = { path = "crates/libkernel-arch" }
-libkernel-vfs = { path = "crates/libkernel-vfs" }
+vfs = { path = "crates/fs/vfs" }
 fs-ext4 = { path = "crates/fs/fs-ext4" }
 fs-anon = { path = "crates/fs/fs-anon" }
 fs-cgroup = { path = "crates/fs/fs-cgroup" }
@@ -198,7 +198,7 @@ libkernel-proc-fmt = { path = "crates/libkernel-proc-fmt" }
 libkernel-ptrace = { path = "crates/libkernel-ptrace" }
 libkernel-rtl8126 = { path = "crates/libkernel-rtl8126" }
 libkernel-usb = { path = "crates/libkernel-usb" }
-libkernel-vmm = { path = "crates/libkernel-vmm" }
+vmm = { path = "crates/virt/vmm" }
 libkernel-zswap = { path = "crates/libkernel-zswap" }
 moss-fw-tables = { path = "crates/moss-fw-tables" }
 moss-nv-shim = { path = "crates/moss-nv-shim" }
@@ -223,52 +223,52 @@ bench = false
 
 [dependencies]
 libkernel = { path = "libkernel", features = ["all"] }
-libkernel-asym-sched = { path = "crates/libkernel-asym-sched" }
-libkernel-bpf = { path = "crates/libkernel-bpf" }
-libkernel-bpf-jit = { path = "crates/libkernel-bpf-jit" }
-libkernel-caps = { workspace = true }
+asym-sched = { path = "crates/sched/asym-sched" }
+bpf = { path = "crates/security/bpf" }
+bpf-jit = { path = "crates/security/bpf-jit" }
+caps = { workspace = true }
 libkernel-clone = { workspace = true }
-libkernel-copy-range = { workspace = true }
-libkernel-dm-crypt = { path = "crates/libkernel-dm-crypt" }
+copy-range = { workspace = true }
+dm-crypt = { path = "crates/fs/dm-crypt" }
 libkernel-epoll = { workspace = true }
 libkernel-exit-state = { workspace = true }
 libkernel-fd-table = { workspace = true }
-libkernel-flock = { workspace = true }
+flock = { workspace = true }
 libkernel-futex = { workspace = true }
 libkernel-input = { workspace = true }
 libkernel-iov = { workspace = true }
 libkernel-irq-core = { workspace = true }
 libkernel-itimer = { workspace = true }
 libkernel-linuxkpi = { workspace = true }
-libkernel-mount = { workspace = true }
+mount = { workspace = true }
 libkernel-net-msg = { workspace = true }
 libkernel-net-sockopt = { workspace = true }
 libkernel-net-wg = { path = "crates/libkernel-net-wg" }
-libkernel-open-flags = { workspace = true }
-libkernel-pipe = { workspace = true }
+open-flags = { workspace = true }
+pipe = { workspace = true }
 libkernel-prctl = { workspace = true }
 libkernel-proc-dir = { workspace = true }
-libkernel-sched-policy = { workspace = true }
-libkernel-sched-state = { workspace = true }
-libkernel-seek = { workspace = true }
+sched-policy = { workspace = true }
+sched-state = { workspace = true }
+seek = { workspace = true }
 libkernel-socket-desc = { workspace = true }
-libkernel-stat = { workspace = true }
-libkernel-stat-abi = { workspace = true }
-libkernel-statfs-abi = { workspace = true }
+stat = { workspace = true }
+stat-abi = { workspace = true }
+statfs-abi = { workspace = true }
 libkernel-tty = { workspace = true }
 libkernel-uts = { workspace = true }
 libkernel-wait = { workspace = true }
-libkernel-xattr = { workspace = true }
+xattr = { workspace = true }
 fs-anon = { workspace = true }
 fs-cgroup = { workspace = true }
 fs-dev = { workspace = true }
 fs-overlay = { workspace = true }
 fs-sys = { workspace = true }
-libkernel-inotify = { workspace = true }
+inotify = { workspace = true }
 libkernel-media = { path = "crates/libkernel-media" }
 libkernel-net-fw = { path = "crates/libkernel-net-fw" }
 libkernel-net-unix = { workspace = true }
-libkernel-partition = { workspace = true }
+partition = { workspace = true }
 libkernel-proc-fmt = { workspace = true }
 libkernel-ptrace = { workspace = true }
 libkernel-perf = { path = "crates/libkernel-perf" }
@@ -276,16 +276,16 @@ libkernel-platform = { path = "crates/libkernel-platform" }
 libkernel-ntsync = { path = "crates/libkernel-ntsync" }
 libkernel-rdma = { path = "crates/libkernel-rdma" }
 libkernel-rtl8126 = { workspace = true }
-libkernel-rt = { path = "crates/libkernel-rt" }
-libkernel-security = { path = "crates/libkernel-security" }
+rt = { path = "crates/sched/rt" }
+security = { path = "crates/security/security" }
 libkernel-timerfd = { workspace = true }
 libkernel-ttd = { path = "crates/libkernel-ttd" }
 libkernel-userfaultfd = { workspace = true }
 libkernel-wireless = { path = "crates/libkernel-wireless" }
 libkernel-zswap = { workspace = true }
 moss-macros = { path = "moss-macros" }
-moss-zfs = { path = "crates/moss-zfs" }
-moss-zfs-ioctl = { path = "crates/moss-zfs-ioctl" }
+moss-zfs = { path = "crates/zfs/moss-zfs" }
+elysia-zfs-ioctl = { path = "crates/zfs/elysia-zfs-ioctl" }
 elymalloc-core = { git = "https://github.com/tyler274/ElyMalloc.git", branch = "main3", default-features = false, features = ["kernel"] }
 
 async-trait = { workspace = true }
@@ -314,15 +314,15 @@ aarch64-cpu = "11.1.0"
 arm-pl011-uart = { version = "0.5.0", default-features = false }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
-libkernel-cpufreq-amd = { path = "crates/libkernel-cpufreq-amd" }
-libkernel-cpufreq-intel = { path = "crates/libkernel-cpufreq-intel" }
+cpufreq-amd = { path = "crates/sched/cpufreq-amd" }
+cpufreq-intel = { path = "crates/sched/cpufreq-intel" }
 libkernel-iommu = { workspace = true }
-libkernel-nested-svm = { workspace = true }
+nested-svm = { workspace = true }
 libkernel-nvme = { workspace = true }
 libkernel-nvme-core = { workspace = true }
-libkernel-pvclock = { workspace = true }
+pvclock = { workspace = true }
 libkernel-usb = { workspace = true }
-libkernel-vmm = { workspace = true }
+vmm = { workspace = true }
 zerocopy = { version = "0.8.48", default-features = false }
 
 [build-dependencies]

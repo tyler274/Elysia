@@ -31,7 +31,7 @@ use libkernel_memory::{
     claimed_page::ClaimedPage,
 };
 use libkernel_sync::spinlock::SpinLockIrq;
-use libkernel_vfs::{
+use vfs::{
     DirStream, Dirent, FileType, Filesystem, Inode, InodeId,
     attr::{FileAttr, FilePermissions},
     casefold::{CaseSensitivity, CasefoldLookupResult, lookup_entry_casefold},
@@ -345,7 +345,7 @@ where
     G: PageAllocGetter<C>,
     T: AddressTranslator<()>,
 {
-    fn id(&self) -> libkernel_vfs::InodeId {
+    fn id(&self) -> vfs::InodeId {
         InodeId::from_fsid_and_inodeid(self.fs.upgrade().unwrap().id(), self.id)
     }
 
@@ -845,8 +845,8 @@ mod tests {
     use libkernel_memory::allocators::phys::tests::TestFixture;
     use libkernel_memory::{PAGE_SIZE, address::IdentityTranslator};
     use libkernel_sync::once_lock::OnceLock;
-    use libkernel_vfs::{FileType, InodeId, attr::FilePermissions};
     use std::sync::Arc;
+    use vfs::{FileType, InodeId, attr::FilePermissions};
 
     static PG_ALLOC: OnceLock<FrameAllocator<MockCpuOps>, MockCpuOps> = OnceLock::new();
 

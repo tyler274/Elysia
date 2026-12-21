@@ -169,7 +169,7 @@ impl RunQueue {
                         cur_task.yield_slice();
                     }
                     let higher_rt_waiting = self.eligible.peek().is_some_and(|top| {
-                        libkernel_sched_policy::should_preempt_rt_or_dl(
+                        sched_policy::should_preempt_rt_or_dl(
                             top.0.rt_priority,
                             top.0.dl_abs_deadline,
                             cur_task.rt_priority,

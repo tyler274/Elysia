@@ -2,7 +2,7 @@
 
 Architecture-independent kernel building blocks for operating systems.
 
-`libkernel` is a thin re-export facade over the composable `libkernel-*` workspace crates (`libkernel-core`, `libkernel-cpu`, `libkernel-pci`, `libkernel-proc`, `libkernel-sync`, `libkernel-memory`, `libkernel-arch`, `libkernel-vfs`, `libkernel-fs-{ext4,fat32,squashfs,tmpfs}`, `libkernel-proc-vm`), designed to run in a `no_std` environment and preserve backwards-compatible feature gates.
+`libkernel` is a thin re-export facade over the composable workspace crates (`libkernel-core`, `libkernel-cpu`, `libkernel-pci`, `libkernel-proc`, `libkernel-sync`, `libkernel-memory`, `libkernel-arch`, `vfs`, `fs-{ext4,fat32,squashfs,tmpfs}`, `libkernel-proc-vm`), designed to run in a `no_std` environment and preserve backwards-compatible feature gates.
 
 ## Feature gates
 

@@ -143,7 +143,7 @@ impl PTrace {
 pub fn check_ptrace_or_vm_access(
     caller: &Task,
     target: &Task,
-    mode: libkernel_security::ptrace::PtraceMode,
+    mode: security::ptrace::PtraceMode,
 ) -> Result<()> {
     if caller.process.tgid == target.process.tgid {
         return Ok(());
@@ -158,11 +158,10 @@ pub fn check_ptrace_or_vm_access(
         .creds
         .lock_save_irq()
         .snapshot_for_security(target_part);
-    let dumpable = libkernel_security::ptrace::DumpableState::from_raw(
-        target.dumpable.load(Ordering::Acquire) as u32,
-    )
-    .unwrap_or(libkernel_security::ptrace::DumpableState::NotDumpable);
-    libkernel_security::ptrace::can_ptrace_or_vm_access(&caller_snap, &target_snap, dumpable, mode)
+    let dumpable =
+        security::ptrace::DumpableState::from_raw(target.dumpable.load(Ordering::Acquire) as u32)
+            .unwrap_or(security::ptrace::DumpableState::NotDumpable);
+    security::ptrace::can_ptrace_or_vm_access(&caller_snap, &target_snap, dumpable, mode)
         .map_err(|_| KernelError::NotPermitted)
 }
 
@@ -215,7 +214,7 @@ pub async fn sys_ptrace(ctx: &ProcessCtx, op: i32, pid: PidT, addr: UA, data: UA
     check_ptrace_or_vm_access(
         ctx.shared(),
         &target_task,
-        libkernel_security::ptrace::PtraceMode::Attach,
+        security::ptrace::PtraceMode::Attach,
     )?;
 
     match op {
@@ -307,7 +306,7 @@ pub async fn sys_ptrace(ctx: &ProcessCtx, op: i32, pid: PidT, addr: UA, data: UA
             Ok(0)
         }
         PtraceOperation::GetSyscallUserDispatchConfig => {
-            use libkernel_security::sud::{PtraceSudConfig, SudConfig};
+            use security::sud::{PtraceSudConfig, SudConfig};
             if addr.value() != size_of::<PtraceSudConfig>() {
                 return Err(KernelError::InvalidValue);
             }
@@ -323,7 +322,7 @@ pub async fn sys_ptrace(ctx: &ProcessCtx, op: i32, pid: PidT, addr: UA, data: UA
             Ok(0)
         }
         PtraceOperation::SetSyscallUserDispatchConfig => {
-            use libkernel_security::sud::{PtraceSudConfig, SudConfig};
+            use security::sud::{PtraceSudConfig, SudConfig};
             if addr.value() != size_of::<PtraceSudConfig>() {
                 return Err(KernelError::InvalidValue);
             }

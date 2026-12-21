@@ -8,7 +8,7 @@ use libkernel::{
     error::{FsError, KernelError, Result},
     fs::{FileType, Inode, path::Path},
 };
-use libkernel_security::capsicum::{Rights, check_beneath};
+use security::capsicum::{Rights, check_beneath};
 
 pub mod access;
 pub mod chmod;

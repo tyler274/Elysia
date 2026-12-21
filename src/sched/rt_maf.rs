@@ -1,13 +1,13 @@
 //! Live multi-core MAF/MIF schedule dispatcher and MIF arrival barrier (`RT-M8.1`).
 //!
-//! Bridges the pure-safe `#![forbid(unsafe_code)]` [`libkernel_rt::multicore`]
+//! Bridges the pure-safe `#![forbid(unsafe_code)]` [`rt::multicore`]
 //! [`MifDispatcher`] to the kernel monotonic timer and per-CPU ID without adding
 //! any overhead or lock contention to non-RT `schedule()` paths when inactive.
 //!
 //! Zero `unsafe` blocks.
 
 use alloc::sync::Arc;
-use libkernel_rt::{
+use rt::{
     RtError,
     multicore::{BarrierArrival, MifDispatchSlot, MifDispatcher, MultiCoreSchedule},
     rt_asym_lock::{RtAsymLockError, RtDeterminismLock, mask_irqs_outside_rt},

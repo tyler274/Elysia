@@ -4,8 +4,8 @@
 //! and applies the checks of Linux `ib_uverbs_write`, `verify_hdr` and `uverbs_request`
 //! in the same order, so every rejection carries the errno Linux returns.
 
-use libkernel_security::toctou::CopyOnceSlice;
-use libkernel_security::uaccess::validate_user_slice;
+use security::toctou::CopyOnceSlice;
+use security::uaccess::validate_user_slice;
 
 /// `IB_USER_VERBS_ABI_VERSION`, reported through sysfs `abi_version`.
 pub const ABI_VERSION: u32 = 6;
@@ -121,12 +121,11 @@ impl From<crate::RdmaError> for UverbsError {
     }
 }
 
-impl From<libkernel_security::SecurityError> for UverbsError {
-    fn from(err: libkernel_security::SecurityError) -> Self {
+impl From<security::SecurityError> for UverbsError {
+    fn from(err: security::SecurityError) -> Self {
         match err {
-            libkernel_security::SecurityError::Efault => Self::Fault,
-            libkernel_security::SecurityError::Eperm
-            | libkernel_security::SecurityError::Einval => Self::Inval,
+            security::SecurityError::Efault => Self::Fault,
+            security::SecurityError::Eperm | security::SecurityError::Einval => Self::Inval,
         }
     }
 }

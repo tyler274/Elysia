@@ -6,7 +6,7 @@ use libkernel::{
     error::{KernelError, Result},
     memory::PAGE_SIZE,
 };
-use libkernel_vmm::vmcb::EFER_SVME;
+use vmm::vmcb::EFER_SVME;
 
 use crate::{
     arch::x86_64::{
@@ -92,7 +92,7 @@ pub fn probe_svm() -> Option<SvmCapabilities> {
 ///
 /// # Safety
 /// `guest_vmcb_pa` must be the physical address of a valid, 4 KiB-aligned
-/// [`libkernel_vmm::vmcb::Vmcb`] whose `ncr3`, `iopm_base_pa`, `msrpm_base_pa`,
+/// [`vmm::vmcb::Vmcb`] whose `ncr3`, `iopm_base_pa`, `msrpm_base_pa`,
 /// and `guest_asid` satisfy AMD APM Vol. 2 §15.5.1 consistency checks.
 pub unsafe fn run_vcpu(guest_vmcb_pa: u64, gprs: &mut SvmGuestGprs) -> Result<()> {
     if (guest_vmcb_pa & 0xFFF) != 0 || probe_svm().is_none() {

@@ -9,7 +9,7 @@ pub async fn sys_write(ctx: &ProcessCtx, fd: Fd, user_buf: UA, count: usize) -> 
     let file = task
         .fd_table
         .lock_save_irq()
-        .get_checked(fd, libkernel_security::capsicum::Rights::WRITE)?;
+        .get_checked(fd, security::capsicum::Rights::WRITE)?;
     validate_user_buf(user_buf, count)?;
 
     let t0 = crate::drivers::timer::uptime();
@@ -35,7 +35,7 @@ pub async fn sys_read(ctx: &ProcessCtx, fd: Fd, user_buf: UA, count: usize) -> R
         .shared()
         .fd_table
         .lock_save_irq()
-        .get_checked(fd, libkernel_security::capsicum::Rights::READ)?;
+        .get_checked(fd, security::capsicum::Rights::READ)?;
     validate_user_buf(user_buf, count)?;
 
     let t0 = crate::drivers::timer::uptime();
@@ -60,8 +60,7 @@ pub async fn sys_pwrite64(
     let task = ctx.shared().clone();
     let file = task.fd_table.lock_save_irq().get_checked(
         fd,
-        libkernel_security::capsicum::Rights::WRITE
-            .union(libkernel_security::capsicum::Rights::SEEK),
+        security::capsicum::Rights::WRITE.union(security::capsicum::Rights::SEEK),
     )?;
     validate_user_buf(user_buf, count)?;
 
@@ -86,8 +85,7 @@ pub async fn sys_pread64(
 ) -> Result<usize> {
     let file = ctx.shared().fd_table.lock_save_irq().get_checked(
         fd,
-        libkernel_security::capsicum::Rights::READ
-            .union(libkernel_security::capsicum::Rights::SEEK),
+        security::capsicum::Rights::READ.union(security::capsicum::Rights::SEEK),
     )?;
     validate_user_buf(user_buf, count)?;
 

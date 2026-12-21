@@ -11,8 +11,8 @@
 //! - [`sync`] — Async-aware spinlocks, mutexes, rwlocks, condvars, channels,
 //!   and per-CPU storage *(feature `sync`, `libkernel-sync`)*.
 //! - [`fs`] — VFS traits (`Filesystem`, `Inode`, `BlockDevice`), path
-//!   manipulation, and filesystem drivers *(feature `fs`, `libkernel-vfs`,
-//!   `libkernel-fs-*`)*.
+//!   manipulation, and filesystem drivers *(feature `fs`, `vfs`,
+//!   `fs-*`)*.
 //! - [`proc`] — Process identity types and Linux-compatible capabilities
 //!   *(feature `proc`, `libkernel-proc`)*.
 //! - [`arch`] — Architecture-specific paging support *(feature `paging`, `libkernel-arch`)*.
@@ -37,7 +37,7 @@ pub use libkernel_sync as sync;
 /// filesystem drivers.
 #[cfg(feature = "fs")]
 pub mod fs {
-    pub use libkernel_vfs::*;
+    pub use vfs::*;
 
     /// Concrete filesystem implementations.
     pub mod filesystems {

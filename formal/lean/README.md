@@ -3,8 +3,8 @@
 `AtgCyreneCertificate.lean` is a starter **core Lean 4** (zero Mathlib, zero
 `sorry`, zero `axiom`) certificate schema mirroring:
 
-- `crates/moss-atg-cyrene-sim/src/cert.rs` (`PlacementCert`, `check_vram_budget`)
-- `crates/moss-atg-cyrene-sim/src/raidz_cut_rank.rs` (`mds_cut_rank_formula`)
+- `crates/sched/elysia-atg-cyrene-sim/src/cert.rs` (`PlacementCert`, `check_vram_budget`)
+- `crates/sched/elysia-atg-cyrene-sim/src/raidz_cut_rank.rs` (`mds_cut_rank_formula`)
 
 ## Checking locally (when Lean 4 is installed)
 
@@ -19,5 +19,5 @@ kernel TCB or default CI gate. When absent on a host, `./scripts/check-lean.sh`
 runs the comment-aware zero-`sorry`/zero-`axiom` static scan and prints an
 explicit notice that Lean compilation was skipped; finite-dimensional
 properties remain checked in Rust by the `#![forbid(unsafe_code)]` verifier in
-`crates/moss-atg-cyrene-sim/` (host unit tests, Miri strict provenance, and
+`crates/sched/elysia-atg-cyrene-sim/` (host unit tests, Miri strict provenance, and
 zero-`kani::assume` Kani proofs).

@@ -1,5 +1,5 @@
 use crate::{drivers::timer::Instant, sched::sched_task::RunnableTask};
-use libkernel_sched_state::VClockCore;
+use sched_state::VClockCore;
 
 pub struct VClock {
     last_update: Option<Instant>,

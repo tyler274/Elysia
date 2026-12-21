@@ -12,8 +12,8 @@ use crate::table::ResourceTable;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use elymalloc_core::{ArenaConfig, ArenaQuota};
-use libkernel_security::toctou::CopyOnceSlice;
 use proptest::prelude::*;
+use security::toctou::CopyOnceSlice;
 
 const UNLIMITED: PinLimits = PinLimits {
     memlock_bytes: None,

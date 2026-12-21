@@ -5,11 +5,11 @@ use crate::fs::syscalls::iov::IoVec;
 use alloc::vec::Vec;
 use libkernel::error::{KernelError, Result};
 use libkernel::memory::address::{TUA, UA};
-use libkernel_security::{
+use moss_ostd::uaccess::{USER_MAX_X86_64, UserRange};
+use security::{
     SecurityError,
     uaccess::{USER_VA_MAX, UserIovec, validate_user_iovecs},
 };
-use moss_ostd::uaccess::{USER_MAX_X86_64, UserRange};
 
 const _: () = assert!(USER_MAX_X86_64 == USER_VA_MAX);
 
@@ -34,7 +34,7 @@ pub fn validate_user_buf(addr: UA, len: usize) -> Result<()> {
 }
 
 /// Validates a userspace `iovec` scatter-gather array via
-/// `libkernel_security::uaccess::validate_user_iovecs`.
+/// `security::uaccess::validate_user_iovecs`.
 pub fn validate_user_iovs(iovs: &[IoVec]) -> Result<()> {
     let mut mapped = Vec::with_capacity(iovs.len());
     for iov in iovs {

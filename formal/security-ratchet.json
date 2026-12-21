@@ -15,11 +15,11 @@
       "tracking": "DAB-593",
       "source_status": "primary-source-verified",
       "summary": "OpenZFS on Linux user-namespace authorization bypass: host /dev/zfs admin ioctls require initial user namespace (user_ns_level == 0).",
-      "crate": "crates/cve-proofs",
+      "crate": "crates/security/cve-proofs",
       "symbol": "zfs::check_zfs_admin_auth",
       "proofs": {
         "verus": "formal/verus/cve_proofs_invariants.rs::lemma_cve_2026_79619_user_ns_rejected",
-        "kani": "crates/cve-proofs/src/kani_proofs.rs::kani_cve_2026_79619_user_ns_never_admin"
+        "kani": "crates/security/cve-proofs/src/kani_proofs.rs::kani_cve_2026_79619_user_ns_never_admin"
       }
     },
     {
@@ -28,11 +28,11 @@
       "tracking": "DAB-593",
       "source_status": "primary-source-verified",
       "summary": "ZFS_IOC_USERSPACE_MANY 64-to-32-bit allocation truncation prevented via full-width checked multiplication and hard cap.",
-      "crate": "crates/cve-proofs",
+      "crate": "crates/security/cve-proofs",
       "symbol": "zfs::checked_userspace_many_alloc_bytes",
       "proofs": {
         "verus": "formal/verus/cve_proofs_invariants.rs::lemma_sa_26_40_zfs_no_truncation",
-        "kani": "crates/cve-proofs/src/kani_proofs.rs::kani_sa_26_40_zfs_alloc_and_recv_bounds"
+        "kani": "crates/security/cve-proofs/src/kani_proofs.rs::kani_sa_26_40_zfs_alloc_and_recv_bounds"
       }
     },
     {
@@ -41,10 +41,10 @@
       "tracking": "DAB-593",
       "source_status": "primary-source-verified",
       "summary": "ZFS_IOC_RECV_NEW heal receive stream bounds, authorization, and active-heal state validation.",
-      "crate": "crates/cve-proofs",
+      "crate": "crates/security/cve-proofs",
       "symbol": "zfs::validate_recv_heal_record",
       "proofs": {
-        "kani": "crates/cve-proofs/src/kani_proofs.rs::kani_sa_26_40_zfs_alloc_and_recv_bounds"
+        "kani": "crates/security/cve-proofs/src/kani_proofs.rs::kani_sa_26_40_zfs_alloc_and_recv_bounds"
       }
     },
     {
@@ -53,7 +53,7 @@
       "tracking": "DAB-593",
       "source_status": "primary-source-verified",
       "summary": "ZFS_IOC_SET_PROP blocks mutation of internal $hasrecvd and $* metadata properties.",
-      "crate": "crates/cve-proofs",
+      "crate": "crates/security/cve-proofs",
       "symbol": "zfs::check_zfs_set_prop",
       "proofs": {
         "verus": "formal/verus/cve_proofs_invariants.rs::lemma_cve_2026_49431_internal_prop_blocked"
@@ -65,10 +65,10 @@
       "tracking": "DAB-593",
       "source_status": "bug-class-model",
       "summary": "Block Reference Table (BRT) same-pool clone enforcement and overflow/underflow-free refcounting.",
-      "crate": "crates/cve-proofs",
+      "crate": "crates/security/cve-proofs",
       "symbol": "zfs::BrtBlockEntry",
       "proofs": {
-        "kani": "crates/cve-proofs/src/kani_proofs.rs::kani_brt_clone_no_cross_pool_or_underflow"
+        "kani": "crates/security/cve-proofs/src/kani_proofs.rs::kani_brt_clone_no_cross_pool_or_underflow"
       }
     },
     {
@@ -77,12 +77,12 @@
       "tracking": "DAB-594",
       "source_status": "primary-source-verified",
       "summary": "bhyve xHCI event ring size TOCTOU eliminated via single host-private power-of-two snapshot.",
-      "crate": "crates/cve-proofs",
+      "crate": "crates/security/cve-proofs",
       "symbol": "vmm::XhciEventRingSnapshot",
       "proofs": {
         "verus": "formal/verus/cve_proofs_invariants.rs::lemma_cve_2026_101309_next_index_in_bounds",
-        "kani": "crates/cve-proofs/src/kani_proofs.rs::kani_cve_2026_101309_xhci_snapshot_in_bounds",
-        "loom": "crates/cve-proofs/tests/loom_cve_races.rs::loom_xhci_event_ring_snapshot_no_toctou"
+        "kani": "crates/security/cve-proofs/src/kani_proofs.rs::kani_cve_2026_101309_xhci_snapshot_in_bounds",
+        "loom": "crates/security/cve-proofs/tests/loom_cve_races.rs::loom_xhci_event_ring_snapshot_no_toctou"
       }
     },
     {
@@ -91,11 +91,11 @@
       "tracking": "DAB-594",
       "source_status": "primary-source-verified",
       "summary": "bhyve HDA rejects zero-length BDL entries and overflowed DMA spans before stream start.",
-      "crate": "crates/cve-proofs",
+      "crate": "crates/security/cve-proofs",
       "symbol": "vmm::validate_hda_bdl_entry",
       "proofs": {
         "verus": "formal/verus/cve_proofs_invariants.rs::lemma_cve_2026_101310_bda_nonzero_in_ram",
-        "kani": "crates/cve-proofs/src/kani_proofs.rs::kani_cve_2026_101310_hda_bdl_nonzero_and_bounded"
+        "kani": "crates/security/cve-proofs/src/kani_proofs.rs::kani_cve_2026_101310_hda_bdl_nonzero_and_bounded"
       }
     },
     {
@@ -104,12 +104,12 @@
       "tracking": "DAB-594",
       "source_status": "primary-source-verified",
       "summary": "bhyve framebuffer/RFB enforces single canonical max dimensions, checked byte size, and synchronized resize generation.",
-      "crate": "crates/cve-proofs",
+      "crate": "crates/security/cve-proofs",
       "symbol": "vmm::FramebufferGeometry",
       "proofs": {
         "verus": "formal/verus/cve_proofs_invariants.rs::lemma_cve_2026_101311_fb_bytes_bounded",
-        "kani": "crates/cve-proofs/src/kani_proofs.rs::kani_cve_2026_101311_fb_resize_bounded",
-        "loom": "crates/cve-proofs/tests/loom_cve_races.rs::loom_fb_resize_generation_sync"
+        "kani": "crates/security/cve-proofs/src/kani_proofs.rs::kani_cve_2026_101311_fb_resize_bounded",
+        "loom": "crates/security/cve-proofs/tests/loom_cve_races.rs::loom_fb_resize_generation_sync"
       }
     },
     {
@@ -118,11 +118,11 @@
       "tracking": "DAB-594",
       "source_status": "primary-source-verified",
       "summary": "Linux KVM ARM64 rejects negative/out-of-range S1 walk levels and inactive-MMU VNCR TLB indexing.",
-      "crate": "crates/cve-proofs",
+      "crate": "crates/security/cve-proofs",
       "symbol": "vmm::validate_arm64_vncr_walk_level",
       "proofs": {
         "verus": "formal/verus/cve_proofs_invariants.rs::lemma_cve_2026_89775_negative_level_rejected",
-        "kani": "crates/cve-proofs/src/kani_proofs.rs::kani_cve_2026_89775_and_99312_nested_vmm_safe"
+        "kani": "crates/security/cve-proofs/src/kani_proofs.rs::kani_cve_2026_89775_and_99312_nested_vmm_safe"
       }
     },
     {
@@ -131,12 +131,12 @@
       "tracking": "DAB-594",
       "source_status": "primary-source-verified",
       "summary": "Linux KVM AMD nested SVM INIT clears L2 guest mode, cached VMCB12, and active L2 MMU context with TLB flush generation bump.",
-      "crate": "crates/cve-proofs",
+      "crate": "crates/security/cve-proofs",
       "symbol": "vmm::NestedSvmInitState",
       "proofs": {
         "verus": "formal/verus/cve_proofs_invariants.rs::lemma_cve_2026_99312_init_clears_l2_context",
-        "kani": "crates/cve-proofs/src/kani_proofs.rs::kani_cve_2026_89775_and_99312_nested_vmm_safe",
-        "loom": "crates/cve-proofs/tests/loom_cve_races.rs::loom_nested_init_invalidates_l2_mmu"
+        "kani": "crates/security/cve-proofs/src/kani_proofs.rs::kani_cve_2026_89775_and_99312_nested_vmm_safe",
+        "loom": "crates/security/cve-proofs/tests/loom_cve_races.rs::loom_nested_init_invalidates_l2_mmu"
       }
     },
     {
@@ -145,11 +145,11 @@
       "tracking": "DAB-595",
       "source_status": "bug-class-model",
       "summary": "eBPF DIV/MOD/bounds guards, Netfilter cycle/dangling-jump validation, and io_uring single-fetch SQE snapshot bounds.",
-      "crate": "crates/cve-proofs",
+      "crate": "crates/security/cve-proofs",
       "symbol": "ebpf_net_uring",
       "proofs": {
-        "kani": "crates/cve-proofs/src/kani_proofs.rs::kani_ebpf_div_mod_bounds_and_nf_cycles",
-        "kani_uring": "crates/cve-proofs/src/kani_proofs.rs::kani_uring_sqe_snapshot_in_bounds"
+        "kani": "crates/security/cve-proofs/src/kani_proofs.rs::kani_ebpf_div_mod_bounds_and_nf_cycles",
+        "kani_uring": "crates/security/cve-proofs/src/kani_proofs.rs::kani_uring_sqe_snapshot_in_bounds"
       }
     },
     {
@@ -158,11 +158,11 @@
       "tracking": "DAB-596",
       "source_status": "bug-class-model",
       "summary": "Checked VMA alignment/overflow, W^X and monotonic mseal immutability, and SHM refcount lifecycle.",
-      "crate": "crates/cve-proofs",
+      "crate": "crates/security/cve-proofs",
       "symbol": "vm_sandbox::VmaSealState",
       "proofs": {
         "verus": "formal/verus/cve_proofs_invariants.rs::lemma_mseal_and_wx_monotone",
-        "kani": "crates/cve-proofs/src/kani_proofs.rs::kani_vma_mseal_shm_capsicum_jail_sound"
+        "kani": "crates/security/cve-proofs/src/kani_proofs.rs::kani_vma_mseal_shm_capsicum_jail_sound"
       }
     },
     {
@@ -171,12 +171,12 @@
       "tracking": "DAB-597",
       "source_status": "bug-class-model",
       "summary": "RESOLVE_BENEATH root containment, Capsicum rights attenuation, and strictly deeper jail nesting.",
-      "crate": "crates/cve-proofs",
+      "crate": "crates/security/cve-proofs",
       "symbol": "vm_sandbox::resolve_beneath_depth",
       "proofs": {
         "verus": "formal/verus/cve_proofs_invariants.rs::lemma_resolve_beneath_never_negative",
         "verus_capsicum": "formal/verus/cve_proofs_invariants.rs::lemma_capsicum_attenuate_and_jail_depth",
-        "kani": "crates/cve-proofs/src/kani_proofs.rs::kani_vma_mseal_shm_capsicum_jail_sound"
+        "kani": "crates/security/cve-proofs/src/kani_proofs.rs::kani_vma_mseal_shm_capsicum_jail_sound"
       }
     }
   ]

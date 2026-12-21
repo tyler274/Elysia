@@ -11,7 +11,7 @@ use libkernel::{
     memory::address::TUA,
     pod::Pod,
 };
-use libkernel_stat_abi::{combine_stat_mode, duration_to_stat_ts};
+use stat_abi::{combine_stat_mode, duration_to_stat_ts};
 
 use super::AtFlags;
 
@@ -69,11 +69,11 @@ pub struct Stat {
 
 #[cfg(target_arch = "x86_64")]
 const _: () = {
-    assert!(core::mem::size_of::<Stat>() == libkernel_stat_abi::STAT_SIZE_X86_64);
-    assert!(core::mem::offset_of!(Stat, st_nlink) == libkernel_stat_abi::STAT_OFF_NLINK_X86_64);
-    assert!(core::mem::offset_of!(Stat, st_mode) == libkernel_stat_abi::STAT_OFF_MODE_X86_64);
-    assert!(core::mem::offset_of!(Stat, st_size) == libkernel_stat_abi::STAT_OFF_SIZE_X86_64);
-    assert!(core::mem::offset_of!(Stat, st_atime) == libkernel_stat_abi::STAT_OFF_ATIME_X86_64);
+    assert!(core::mem::size_of::<Stat>() == stat_abi::STAT_SIZE_X86_64);
+    assert!(core::mem::offset_of!(Stat, st_nlink) == stat_abi::STAT_OFF_NLINK_X86_64);
+    assert!(core::mem::offset_of!(Stat, st_mode) == stat_abi::STAT_OFF_MODE_X86_64);
+    assert!(core::mem::offset_of!(Stat, st_size) == stat_abi::STAT_OFF_SIZE_X86_64);
+    assert!(core::mem::offset_of!(Stat, st_atime) == stat_abi::STAT_OFF_ATIME_X86_64);
 };
 
 crate::impl_user_copyable_pod!(Stat);

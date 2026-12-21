@@ -18,7 +18,7 @@ pub(super) trait ZfsBlockDeviceMut: BlockDevice {
         self.write_at_inner(slot_off, data)
     }
 }
-use moss_zfs_ioctl::{ReplyStatus, ScanMode};
+use elysia_zfs_ioctl::{ReplyStatus, ScanMode};
 
 #[cfg(moss_zfs_host)]
 type RaidzLock<D> = std::sync::Mutex<RaidzVdev<D>>;

@@ -1,4 +1,4 @@
-//! Pure-safe read-only XFS VFS driver backed by [`libkernel_dm_crypt::xfs`].
+//! Pure-safe read-only XFS VFS driver backed by [`dm_crypt::xfs`].
 //!
 //! Validates the XFS v4/v5 superblock (`XFSB`), loads inodes (`di_crc`,
 //! `di_ino`, `di_uuid` on v3), resolves data-fork extents (zero-filling
@@ -11,6 +11,11 @@
 use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use async_trait::async_trait;
 use core::{any::Any, time::Duration};
+use dm_crypt::{
+    BlockDirIter, SfDirIter, XFS_BTREE_MAXLEVELS, XFS_DIR2_LEAF_OFFSET, XFS_SB_FEAT_INCOMPAT_FTYPE,
+    XFS_SB_MAGIC, XfsBmbtBlock, XfsBmdrRoot, XfsError, XfsInoFormat, XfsInode, XfsSuperblock,
+    fsblock_to_byte_offset, inode_to_byte_offset, lookup_extent_in_fork,
+};
 use libkernel::{
     error::{FsError, KernelError, Result},
     fs::{
@@ -20,11 +25,6 @@ use libkernel::{
         stats::FilesystemStats,
     },
     proc::ids::{Gid, Uid},
-};
-use libkernel_dm_crypt::{
-    BlockDirIter, SfDirIter, XFS_BTREE_MAXLEVELS, XFS_DIR2_LEAF_OFFSET, XFS_SB_FEAT_INCOMPAT_FTYPE,
-    XFS_SB_MAGIC, XfsBmbtBlock, XfsBmdrRoot, XfsError, XfsInoFormat, XfsInode, XfsSuperblock,
-    fsblock_to_byte_offset, inode_to_byte_offset, lookup_extent_in_fork,
 };
 use log::warn;
 

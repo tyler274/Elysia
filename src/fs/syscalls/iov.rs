@@ -27,12 +27,12 @@ pub async fn sys_writev(
     let file = task
         .fd_table
         .lock_save_irq()
-        .get_checked(fd, libkernel_security::capsicum::Rights::WRITE)?;
+        .get_checked(fd, security::capsicum::Rights::WRITE)?;
 
     let bytes = iov_array_byte_len(
         no_iov,
         core::mem::size_of::<IoVec>(),
-        libkernel_security::uaccess::MAX_IOV_COUNT,
+        security::uaccess::MAX_IOV_COUNT,
     )
     .map_err(|_| KernelError::InvalidValue)?;
     validate_user_buf(iov_ptr.to_untyped(), bytes)?;
@@ -61,12 +61,12 @@ pub async fn sys_readv(
         .shared()
         .fd_table
         .lock_save_irq()
-        .get_checked(fd, libkernel_security::capsicum::Rights::READ)?;
+        .get_checked(fd, security::capsicum::Rights::READ)?;
 
     let bytes = iov_array_byte_len(
         no_iov,
         core::mem::size_of::<IoVec>(),
-        libkernel_security::uaccess::MAX_IOV_COUNT,
+        security::uaccess::MAX_IOV_COUNT,
     )
     .map_err(|_| KernelError::InvalidValue)?;
     validate_user_buf(iov_ptr.to_untyped(), bytes)?;
@@ -109,14 +109,13 @@ pub async fn sys_pwritev2(
     let task = ctx.shared().clone();
     let file = task.fd_table.lock_save_irq().get_checked(
         fd,
-        libkernel_security::capsicum::Rights::WRITE
-            .union(libkernel_security::capsicum::Rights::SEEK),
+        security::capsicum::Rights::WRITE.union(security::capsicum::Rights::SEEK),
     )?;
 
     let bytes = iov_array_byte_len(
         no_iov,
         core::mem::size_of::<IoVec>(),
-        libkernel_security::uaccess::MAX_IOV_COUNT,
+        security::uaccess::MAX_IOV_COUNT,
     )
     .map_err(|_| KernelError::InvalidValue)?;
     validate_user_buf(iov_ptr.to_untyped(), bytes)?;
@@ -145,14 +144,13 @@ pub async fn sys_preadv2(
 ) -> Result<usize> {
     let file = ctx.shared().fd_table.lock_save_irq().get_checked(
         fd,
-        libkernel_security::capsicum::Rights::READ
-            .union(libkernel_security::capsicum::Rights::SEEK),
+        security::capsicum::Rights::READ.union(security::capsicum::Rights::SEEK),
     )?;
 
     let bytes = iov_array_byte_len(
         no_iov,
         core::mem::size_of::<IoVec>(),
-        libkernel_security::uaccess::MAX_IOV_COUNT,
+        security::uaccess::MAX_IOV_COUNT,
     )
     .map_err(|_| KernelError::InvalidValue)?;
     validate_user_buf(iov_ptr.to_untyped(), bytes)?;

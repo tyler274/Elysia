@@ -89,7 +89,7 @@ impl OwnedTask {
             pi_boost_priority: AtomicU8::new(0),
             uclamp_min: core::sync::atomic::AtomicU16::new(0),
             uclamp_max: core::sync::atomic::AtomicU16::new(
-                libkernel_sched_policy::uclamp::SCHED_CAPACITY_SCALE as u16,
+                sched_policy::uclamp::SCHED_CAPACITY_SCALE as u16,
             ),
             deadline_params: SpinLock::new(None),
             robust_list: SpinLock::new(None),
@@ -108,9 +108,7 @@ impl OwnedTask {
             fault_recovery: SpinLock::new(super::partition::TaskFaultRecovery::default()),
             sud_armed: AtomicBool::new(false),
             sud: SpinLock::new(None),
-            hardening: SpinLock::new(
-                libkernel_security::mitigations::ArchHardeningState::default(),
-            ),
+            hardening: SpinLock::new(security::mitigations::ArchHardeningState::default()),
         };
 
         Self {
@@ -152,7 +150,7 @@ impl OwnedTask {
             pi_boost_priority: AtomicU8::new(0),
             uclamp_min: core::sync::atomic::AtomicU16::new(0),
             uclamp_max: core::sync::atomic::AtomicU16::new(
-                libkernel_sched_policy::uclamp::SCHED_CAPACITY_SCALE as u16,
+                sched_policy::uclamp::SCHED_CAPACITY_SCALE as u16,
             ),
             deadline_params: SpinLock::new(None),
             robust_list: SpinLock::new(None),
@@ -171,9 +169,7 @@ impl OwnedTask {
             fault_recovery: SpinLock::new(super::partition::TaskFaultRecovery::default()),
             sud_armed: AtomicBool::new(false),
             sud: SpinLock::new(None),
-            hardening: SpinLock::new(
-                libkernel_security::mitigations::ArchHardeningState::default(),
-            ),
+            hardening: SpinLock::new(security::mitigations::ArchHardeningState::default()),
         };
 
         Self {

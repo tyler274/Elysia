@@ -1,6 +1,6 @@
 use libkernel_core::error::{FsError, Result};
-use libkernel_vfs::blk::buffer::BlockBuffer;
 use log::warn;
+use vfs::blk::buffer::BlockBuffer;
 
 use super::{Cluster, Sector};
 

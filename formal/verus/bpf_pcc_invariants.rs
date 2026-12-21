@@ -2,7 +2,7 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Abstract register kind matching `libkernel_bpf::pcc::PccRegKind`.
+/// Abstract register kind matching `bpf::pcc::PccRegKind`.
 pub enum SpecPccRegKind {
     NotInit,
     Scalar,
@@ -13,7 +13,7 @@ pub enum SpecPccRegKind {
     PtrToLock { lock_id: u32, nullable: bool },
 }
 
-/// Abstract register fact matching `libkernel_bpf::pcc::PccRegFact`.
+/// Abstract register fact matching `bpf::pcc::PccRegFact`.
 pub struct SpecPccRegFact {
     pub kind: SpecPccRegKind,
     pub off: int,

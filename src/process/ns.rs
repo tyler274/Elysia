@@ -13,7 +13,7 @@ pub async fn sys_unshare(ctx: &ProcessCtx, unshare_flags: u32) -> Result<usize> 
     crate::process::capsicum::check_global(&ctx.shared().process)?;
     let flags = validate_unshare_flags(unshare_flags).map_err(|_| KernelError::InvalidValue)?;
     let task = ctx.shared();
-    let ns_mask = (flags.bits() as u64) & libkernel_security::landlock::CLONE_NS_ALL;
+    let ns_mask = (flags.bits() as u64) & security::landlock::CLONE_NS_ALL;
     if ns_mask != 0 {
         crate::process::landlock::check_namespace(task, ns_mask)?;
     }

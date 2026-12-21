@@ -14,7 +14,7 @@ use libkernel::error::{FsError, KernelError, Result};
 use libkernel::fs::OpenFlags;
 use libkernel::fs::attr::FilePermissions;
 use libkernel::memory::address::{TUA, UA};
-use libkernel_security::{
+use security::{
     SecurityError,
     toctou::{CopyOnceSlice, SingleFetchGuard},
 };

@@ -138,7 +138,7 @@ pub async fn sys_renameat2(
             let same_parent = alloc::sync::Arc::ptr_eq(&old_parent_inode, &new_parent_inode);
             crate::process::landlock::check_refer(
                 &task,
-                libkernel_security::landlock::ReferKind::Rename,
+                security::landlock::ReferKind::Rename,
                 old_is_dir,
                 core::slice::from_ref(&old_parent_inode),
                 core::slice::from_ref(&new_parent_inode),
@@ -146,7 +146,7 @@ pub async fn sys_renameat2(
             )?;
             crate::process::landlock::check_refer(
                 &task,
-                libkernel_security::landlock::ReferKind::Rename,
+                security::landlock::ReferKind::Rename,
                 new_is_dir,
                 core::slice::from_ref(&new_parent_inode),
                 core::slice::from_ref(&old_parent_inode),
@@ -167,7 +167,7 @@ pub async fn sys_renameat2(
             let same_parent = alloc::sync::Arc::ptr_eq(&old_parent_inode, &new_parent_inode);
             crate::process::landlock::check_refer(
                 &task,
-                libkernel_security::landlock::ReferKind::Rename,
+                security::landlock::ReferKind::Rename,
                 old_is_dir,
                 core::slice::from_ref(&old_parent_inode),
                 core::slice::from_ref(&new_parent_inode),

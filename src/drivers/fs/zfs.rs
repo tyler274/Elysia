@@ -62,7 +62,7 @@ static LOADED_KEYS: SpinLock<BTreeMap<String, LoadedKey>> = SpinLock::new(BTreeM
 /// User key material for one encryption root. Zeroized on drop.
 #[derive(Clone)]
 struct LoadedKey {
-    format: moss_zfs_ioctl::KeyFormat,
+    format: elysia_zfs_ioctl::KeyFormat,
     bytes: Vec<u8>,
     /// The key has unwrapped the on-disk DSL crypto key at least once, so a
     /// later MAC failure points at the data rather than the key.
@@ -72,8 +72,8 @@ struct LoadedKey {
 impl LoadedKey {
     fn dataset_key(&self) -> DatasetKey<'_> {
         match self.format {
-            moss_zfs_ioctl::KeyFormat::Raw32 => DatasetKey::Raw(&self.bytes),
-            moss_zfs_ioctl::KeyFormat::Passphrase => DatasetKey::Passphrase(&self.bytes),
+            elysia_zfs_ioctl::KeyFormat::Raw32 => DatasetKey::Raw(&self.bytes),
+            elysia_zfs_ioctl::KeyFormat::Passphrase => DatasetKey::Passphrase(&self.bytes),
         }
     }
 
@@ -141,9 +141,9 @@ fn is_filesystem_in_pool(dataset: &str, pool: &str) -> bool {
 
 fn handle_load_key(
     mounts: &[Arc<ZfsMountState>],
-    req: &moss_zfs_ioctl::KeyLoadReq,
-) -> moss_zfs_ioctl::ReplyStatus {
-    use moss_zfs_ioctl::ReplyStatus;
+    req: &elysia_zfs_ioctl::KeyLoadReq,
+) -> elysia_zfs_ioctl::ReplyStatus {
+    use elysia_zfs_ioctl::ReplyStatus;
 
     let mut key = LoadedKey {
         format: req.format,
@@ -189,8 +189,8 @@ fn handle_load_key(
     ReplyStatus::Ok
 }
 
-fn handle_unload_key(mounts: &[Arc<ZfsMountState>], name: &str) -> moss_zfs_ioctl::ReplyStatus {
-    use moss_zfs_ioctl::ReplyStatus;
+fn handle_unload_key(mounts: &[Arc<ZfsMountState>], name: &str) -> elysia_zfs_ioctl::ReplyStatus {
+    use elysia_zfs_ioctl::ReplyStatus;
 
     // Like OpenZFS `EBUSY`: a mounted dataset under this root still uses the key.
     let busy = mounts.iter().any(|m| {
@@ -261,8 +261,8 @@ fn resolve_pool_get_prop(
     pool: &moss_zfs::ZfsPool<SharedZfsDev>,
     dev_size: u64,
     is_read_only: bool,
-) -> (moss_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use moss_zfs_ioctl::ReplyStatus;
+) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
+    use elysia_zfs_ioctl::ReplyStatus;
     let txg = pool.txg();
     match prop_name {
         "" | "all" | "size" => (ReplyStatus::Ok, txg, 0, dev_size),
@@ -330,8 +330,8 @@ fn resolve_pool_get_prop(
 const fn classify_pool_destroy_status(
     is_read_only_mount: bool,
     force: bool,
-) -> moss_zfs_ioctl::ReplyStatus {
-    use moss_zfs_ioctl::ReplyStatus;
+) -> elysia_zfs_ioctl::ReplyStatus {
+    use elysia_zfs_ioctl::ReplyStatus;
     if is_read_only_mount {
         ReplyStatus::ReadOnly
     } else if !force {
@@ -351,8 +351,8 @@ fn handle_dataset_prop_mutation(
     dataset_name: &str,
     prop_name: &str,
     mutation: DatasetPropMutation<'_>,
-) -> (moss_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use moss_zfs_ioctl::ReplyStatus;
+) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
+    use elysia_zfs_ioctl::ReplyStatus;
     let Some(m) = find_mount_for_name(mounts, dataset_name) else {
         return (ReplyStatus::NotFound, 0, 0, 0);
     };
@@ -361,7 +361,7 @@ fn handle_dataset_prop_mutation(
     if is_ro {
         return (ReplyStatus::ReadOnly, 0, 0, 0);
     }
-    if moss_zfs_ioctl::is_readonly_dataset_prop(prop_name) {
+    if elysia_zfs_ioctl::is_readonly_dataset_prop(prop_name) {
         return (ReplyStatus::InvalidArg, 0, 0, 0);
     }
     if !moss_zfs::is_supported_dataset_prop(prop_name) {
@@ -446,8 +446,8 @@ fn handle_dataset_create(
     mounts: &[Arc<ZfsMountState>],
     dataset_name: &str,
     encrypted: bool,
-) -> (moss_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use moss_zfs_ioctl::ReplyStatus;
+) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
+    use elysia_zfs_ioctl::ReplyStatus;
     if encrypted {
         return (ReplyStatus::NotSupported, 0, 0, 0);
     }
@@ -522,8 +522,8 @@ fn handle_dataset_snapshot(
     dataset_name: &str,
     snap_name: &str,
     recursive: bool,
-) -> (moss_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use moss_zfs_ioctl::ReplyStatus;
+) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
+    use elysia_zfs_ioctl::ReplyStatus;
     if recursive {
         return (ReplyStatus::NotSupported, 0, 0, 0);
     }
@@ -592,8 +592,8 @@ fn handle_dataset_clone(
     mounts: &[Arc<ZfsMountState>],
     origin_snap: &str,
     clone_name: &str,
-) -> (moss_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use moss_zfs_ioctl::ReplyStatus;
+) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
+    use elysia_zfs_ioctl::ReplyStatus;
     let Some((origin_ds, snap_name)) = origin_snap.split_once('@') else {
         return (ReplyStatus::InvalidArg, 0, 0, 0);
     };
@@ -673,8 +673,8 @@ fn handle_dataset_clone(
 fn handle_dataset_promote(
     mounts: &[Arc<ZfsMountState>],
     clone_name: &str,
-) -> (moss_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use moss_zfs_ioctl::ReplyStatus;
+) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
+    use elysia_zfs_ioctl::ReplyStatus;
     if clone_name.contains('@') || !clone_name.contains('/') {
         return (ReplyStatus::InvalidArg, 0, 0, 0);
     }
@@ -745,8 +745,8 @@ fn handle_dataset_hold_op(
     snap_spec: &str,
     tag: &str,
     is_hold: bool,
-) -> (moss_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use moss_zfs_ioctl::ReplyStatus;
+) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
+    use elysia_zfs_ioctl::ReplyStatus;
     let Some((ds_name, snap_name)) = snap_spec.split_once('@') else {
         return (ReplyStatus::InvalidArg, 0, 0, 0);
     };
@@ -823,8 +823,8 @@ fn handle_dataset_hold_op(
 fn handle_dataset_get_holds(
     mounts: &[Arc<ZfsMountState>],
     snap_spec: &str,
-) -> (moss_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use moss_zfs_ioctl::ReplyStatus;
+) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
+    use elysia_zfs_ioctl::ReplyStatus;
     let Some((ds_name, snap_name)) = snap_spec.split_once('@') else {
         return (ReplyStatus::InvalidArg, 0, 0, 0);
     };
@@ -849,8 +849,8 @@ fn handle_dataset_get_holds(
 fn handle_dataset_destroy(
     mounts: &[Arc<ZfsMountState>],
     target: &str,
-) -> (moss_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use moss_zfs_ioctl::ReplyStatus;
+) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
+    use elysia_zfs_ioctl::ReplyStatus;
     let (owner_ds, is_snapshot, leaf) = if let Some((ds, snap)) = target.split_once('@') {
         (ds, true, snap)
     } else if let Some((parent, child)) = target.rsplit_once('/') {
@@ -945,8 +945,8 @@ fn handle_dataset_rename(
     src: &str,
     dst: &str,
     recursive: bool,
-) -> (moss_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use moss_zfs_ioctl::ReplyStatus;
+) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
+    use elysia_zfs_ioctl::ReplyStatus;
     if recursive {
         return (ReplyStatus::NotSupported, 0, 0, 0);
     }
@@ -1064,8 +1064,8 @@ fn handle_dataset_rename(
 fn pool_vdev_status(
     mounts: &[Arc<ZfsMountState>],
     pool_name: &str,
-) -> (moss_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use moss_zfs_ioctl::ReplyStatus;
+) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
+    use elysia_zfs_ioctl::ReplyStatus;
     let Some(m) = find_mount_for_pool(mounts, pool_name) else {
         return (ReplyStatus::NotFound, 0, 0, 0);
     };
@@ -1077,8 +1077,8 @@ fn pool_vdev_status(
 
 /// Dispatches one packed `/dev/zfs` `DevZfsTransportCodec` frame against live
 /// mounted `Moss-ZFS` instances and returns `(encoded_reply, reply)`.
-pub fn handle_zfs_ioctl_envelope(raw: &[u8]) -> Result<(Vec<u8>, moss_zfs_ioctl::ZfsIoctlReply)> {
-    use moss_zfs_ioctl::{DevZfsTransportCodec, ReplyStatus, ZfsIoctlReply, ZfsIoctlRequest};
+pub fn handle_zfs_ioctl_envelope(raw: &[u8]) -> Result<(Vec<u8>, elysia_zfs_ioctl::ZfsIoctlReply)> {
+    use elysia_zfs_ioctl::{DevZfsTransportCodec, ReplyStatus, ZfsIoctlReply, ZfsIoctlRequest};
 
     let (hdr, req) =
         DevZfsTransportCodec::decode_request(raw).map_err(|_| KernelError::InvalidValue)?;
@@ -1137,7 +1137,7 @@ pub fn handle_zfs_ioctl_envelope(raw: &[u8]) -> Result<(Vec<u8>, moss_zfs_ioctl:
                 let mut rw = m.rw.lock_save_irq();
                 if rw.writer.is_none() {
                     (ReplyStatus::ReadOnly, 0, 0, 0)
-                } else if moss_zfs_ioctl::is_readonly_pool_prop(&r.prop_name) {
+                } else if elysia_zfs_ioctl::is_readonly_pool_prop(&r.prop_name) {
                     (ReplyStatus::InvalidArg, 0, 0, 0)
                 } else if !moss_zfs::is_supported_pool_prop(&r.prop_name) {
                     (ReplyStatus::NotSupported, 0, 0, 0)
@@ -1700,7 +1700,7 @@ impl MossZfsFilesystem {
         keys.insert(
             String::from(dataset_name),
             LoadedKey {
-                format: moss_zfs_ioctl::KeyFormat::Raw32,
+                format: elysia_zfs_ioctl::KeyFormat::Raw32,
                 bytes: sealed_key.raw_bytes().to_vec(),
                 authenticated: true,
             },
@@ -2556,7 +2556,7 @@ mod tests {
     #[ktest]
     fn p0_mutating_ioctl_status_rules_enforce_ro_and_busy() {
         use super::classify_pool_destroy_status;
-        use moss_zfs_ioctl::ReplyStatus;
+        use elysia_zfs_ioctl::ReplyStatus;
 
         assert_eq!(
             classify_pool_destroy_status(true, false),

@@ -28,7 +28,7 @@ use crate::{
 
 use super::{HwTimer, Instant, SYS_TIMER, SysTimer};
 
-use libkernel_pvclock::{KVM_FEATURE_CLOCKSOURCE2, MSR_KVM_SYSTEM_TIME_NEW, pvclock_tsc_hz};
+use pvclock::{KVM_FEATURE_CLOCKSOURCE2, MSR_KVM_SYSTEM_TIME_NEW, pvclock_tsc_hz};
 
 const DEFAULT_TSC_FREQ_HZ: u64 = 2_000_000_000;
 const DEFAULT_APIC_TICKS_PER_SEC: u64 = 1_000_000_000 / 16;

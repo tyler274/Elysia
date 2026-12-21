@@ -1,12 +1,12 @@
 //! Direct Verus-to-crate refinement proofs for the Elysia-ZFS `DatasetLease`
 //! crash-safe ephemeral auto-reaper (`M8.7d`, `DAB-603`), binding
-//! `crates/zfs-container-lease/src/lease_fsm.rs` via `#[path]`.
+//! `crates/zfs/zfs-container-lease/src/lease_fsm.rs` via `#[path]`.
 //!
 //! Zero `assume`, zero `admit`, zero `external_body`, zero stubs.
 
 use vstd::prelude::*;
 
-#[path = "../../crates/zfs-container-lease/src/lease_fsm.rs"]
+#[path = "../../crates/zfs/zfs-container-lease/src/lease_fsm.rs"]
 pub mod lease_fsm;
 
 verus! {

@@ -89,12 +89,13 @@ impl RdmaError {
     }
 }
 
-impl From<libkernel_security::SecurityError> for RdmaError {
-    fn from(err: libkernel_security::SecurityError) -> Self {
+impl From<security::SecurityError> for RdmaError {
+    fn from(err: security::SecurityError) -> Self {
         match err {
-            libkernel_security::SecurityError::Eperm => Self::AccessDenied,
-            libkernel_security::SecurityError::Efault
-            | libkernel_security::SecurityError::Einval => Self::InvalidArgument,
+            security::SecurityError::Eperm => Self::AccessDenied,
+            security::SecurityError::Efault | security::SecurityError::Einval => {
+                Self::InvalidArgument
+            }
         }
     }
 }

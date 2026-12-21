@@ -95,7 +95,7 @@ per_cpu_shared! {
 /// Default time-slice assigned to runnable tasks.
 const DEFAULT_TIME_SLICE: Duration = Duration::from_millis(4);
 
-pub use libkernel_sched_state::{SCHED_WEIGHT_BASE, VT_FIXED_SHIFT};
+pub use sched_state::{SCHED_WEIGHT_BASE, VT_FIXED_SHIFT};
 
 /// Schedule a new task.
 ///

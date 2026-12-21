@@ -3,14 +3,14 @@
 //!
 //! All register bit layouts, EPP tables, CAS ranking, and PCC HFI table parsing
 //! live in the pure-safe `#![no_std]` `#![forbid(unsafe_code)]` crate
-//! [`libkernel_cpufreq_amd`]. This module stays gracefully dormant on non-AMD
+//! [`cpufreq_amd`]. This module stays gracefully dormant on non-AMD
 //! CPUs and virtual CPUs lacking `CPUID 0x8000_0008 EBX[27]` (CPPC).
 
 use alloc::format;
 use alloc::string::String;
 
+pub use cpufreq_amd::*;
 use libkernel::error::{KernelError, Result};
-pub use libkernel_cpufreq_amd::*;
 use log::{debug, info};
 
 use crate::arch::x86_64::cpu_ops;

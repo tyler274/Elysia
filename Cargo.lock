@@ -51,6 +51,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
+name = "asym-sched"
+version = "0.1.0"
+
+[[package]]
 name = "async-lock"
 version = "3.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -71,6 +75,10 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "atg"
+version = "0.1.0"
 
 [[package]]
 name = "atomic_enum"
@@ -176,6 +184,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bpf"
+version = "0.1.0"
+dependencies = [
+ "loom",
+]
+
+[[package]]
+name = "bpf-jit"
+version = "0.1.0"
+dependencies = [
+ "bpf",
+]
+
+[[package]]
 name = "byteorder"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -186,6 +208,10 @@ name = "bytes"
 version = "1.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
+
+[[package]]
+name = "caps"
+version = "0.1.0"
 
 [[package]]
 name = "cc"
@@ -286,6 +312,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "copy-range"
+version = "0.1.0"
+
+[[package]]
 name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -299,6 +329,29 @@ checksum = "8b2a41393f66f16b0823bb79094d54ac5fbd34ab292ddafb9a0456ac9f87d201"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "cpufreq"
+version = "0.1.0"
+
+[[package]]
+name = "cpufreq-amd"
+version = "0.1.0"
+
+[[package]]
+name = "cpufreq-arm"
+version = "0.1.0"
+
+[[package]]
+name = "cpufreq-intel"
+version = "0.1.0"
+dependencies = [
+ "loom",
+]
+
+[[package]]
+name = "cpufreq-rv"
+version = "0.1.0"
 
 [[package]]
 name = "crc"
@@ -400,6 +453,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dm-crypt"
+version = "0.1.0"
+
+[[package]]
 name = "drm"
 version = "0.1.0"
 dependencies = [
@@ -443,6 +500,19 @@ dependencies = [
 [[package]]
 name = "elysia"
 version = "0.1.0-alpha.1"
+
+[[package]]
+name = "elysia-bhyve"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "security",
+ "vmm",
+]
+
+[[package]]
+name = "elysia-zfs-ioctl"
+version = "0.1.0"
 
 [[package]]
 name = "embedded-io"
@@ -529,6 +599,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
+name = "flock"
+version = "0.1.0"
+
+[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -550,10 +624,10 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "libkernel-core",
- "libkernel-sched-policy",
  "libkernel-sync",
- "libkernel-vfs",
+ "sched-policy",
  "tokio",
+ "vfs",
 ]
 
 [[package]]
@@ -563,8 +637,8 @@ dependencies = [
  "async-trait",
  "libkernel-core",
  "libkernel-sync",
- "libkernel-vfs",
  "tokio",
+ "vfs",
 ]
 
 [[package]]
@@ -576,10 +650,10 @@ dependencies = [
  "libkernel-core",
  "libkernel-proc",
  "libkernel-sync",
- "libkernel-vfs",
  "log",
  "proptest",
  "tokio",
+ "vfs",
 ]
 
 [[package]]
@@ -589,9 +663,9 @@ dependencies = [
  "async-trait",
  "bitflags 2.11.1",
  "libkernel-core",
- "libkernel-vfs",
  "log",
  "tokio",
+ "vfs",
 ]
 
 [[package]]
@@ -601,8 +675,8 @@ dependencies = [
  "async-trait",
  "libkernel-core",
  "libkernel-sync",
- "libkernel-vfs",
  "tokio",
+ "vfs",
 ]
 
 [[package]]
@@ -613,9 +687,9 @@ dependencies = [
  "bitflags 2.11.1",
  "libkernel-core",
  "libkernel-proc",
- "libkernel-vfs",
  "log",
  "tokio",
+ "vfs",
 ]
 
 [[package]]
@@ -624,9 +698,9 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "libkernel-core",
- "libkernel-vfs",
  "rustc-hash",
  "tokio",
+ "vfs",
 ]
 
 [[package]]
@@ -637,9 +711,9 @@ dependencies = [
  "libkernel-core",
  "libkernel-memory",
  "libkernel-sync",
- "libkernel-vfs",
  "proptest",
  "tokio",
+ "vfs",
 ]
 
 [[package]]
@@ -815,6 +889,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "inotify"
+version = "0.1.0"
+
+[[package]]
 name = "intrusive-collections"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -872,7 +950,7 @@ dependencies = [
  "libkernel-proc",
  "libkernel-proc-vm",
  "libkernel-sync",
- "libkernel-vfs",
+ "vfs",
 ]
 
 [[package]]
@@ -889,41 +967,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "libkernel-asym-sched"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-atg"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-bpf"
-version = "0.1.0"
-dependencies = [
- "loom",
-]
-
-[[package]]
-name = "libkernel-bpf-jit"
-version = "0.1.0"
-dependencies = [
- "libkernel-bpf",
-]
-
-[[package]]
-name = "libkernel-caps"
-version = "0.1.0"
-
-[[package]]
 name = "libkernel-clone"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.11.1",
 ]
-
-[[package]]
-name = "libkernel-copy-range"
-version = "0.1.0"
 
 [[package]]
 name = "libkernel-core"
@@ -942,33 +990,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libkernel-cpufreq"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-cpufreq-amd"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-cpufreq-arm"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-cpufreq-intel"
-version = "0.1.0"
-dependencies = [
- "loom",
-]
-
-[[package]]
-name = "libkernel-cpufreq-rv"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-dm-crypt"
-version = "0.1.0"
-
-[[package]]
 name = "libkernel-epoll"
 version = "0.1.0"
 
@@ -981,12 +1002,8 @@ name = "libkernel-fd-table"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.11.1",
- "libkernel-security",
+ "security",
 ]
-
-[[package]]
-name = "libkernel-flock"
-version = "0.1.0"
 
 [[package]]
 name = "libkernel-ftmr"
@@ -999,10 +1016,6 @@ dependencies = [
 
 [[package]]
 name = "libkernel-futex"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-inotify"
 version = "0.1.0"
 
 [[package]]
@@ -1058,20 +1071,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libkernel-mount"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.11.1",
-]
-
-[[package]]
-name = "libkernel-nested-svm"
-version = "0.1.0"
-dependencies = [
- "libkernel-vmm",
-]
-
-[[package]]
 name = "libkernel-net-fw"
 version = "0.1.0"
 
@@ -1116,19 +1115,6 @@ name = "libkernel-nvme-core"
 version = "0.1.0"
 
 [[package]]
-name = "libkernel-open-flags"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-partition"
-version = "0.1.0"
-dependencies = [
- "elymalloc-core",
- "libkernel-cpu",
- "libkernel-rt",
-]
-
-[[package]]
 name = "libkernel-pci"
 version = "0.2.2"
 dependencies = [
@@ -1144,10 +1130,6 @@ dependencies = [
  "loom",
  "proptest",
 ]
-
-[[package]]
-name = "libkernel-pipe"
-version = "0.1.0"
 
 [[package]]
 name = "libkernel-platform"
@@ -1182,11 +1164,11 @@ dependencies = [
  "libkernel-core",
  "libkernel-memory",
  "libkernel-sync",
- "libkernel-vfs",
  "loom",
  "object",
  "proptest",
  "tokio",
+ "vfs",
 ]
 
 [[package]]
@@ -1194,12 +1176,8 @@ name = "libkernel-ptrace"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.11.1",
- "libkernel-security",
+ "security",
 ]
-
-[[package]]
-name = "libkernel-pvclock"
-version = "0.1.0"
 
 [[package]]
 name = "libkernel-rdma"
@@ -1207,9 +1185,9 @@ version = "0.2.2"
 dependencies = [
  "bitflags 2.11.1",
  "elymalloc-core",
- "libkernel-security",
  "loom",
  "proptest",
+ "security",
 ]
 
 [[package]]
@@ -1220,56 +1198,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "libkernel-rt"
-version = "0.2.2"
-dependencies = [
- "loom",
- "proptest",
-]
-
-[[package]]
 name = "libkernel-rtl8126"
 version = "0.1.0"
 
 [[package]]
-name = "libkernel-sched-policy"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-sched-state"
-version = "0.1.0"
-dependencies = [
- "atomic_enum",
-]
-
-[[package]]
-name = "libkernel-security"
-version = "0.2.2"
-dependencies = [
- "proptest",
-]
-
-[[package]]
-name = "libkernel-seek"
-version = "0.1.0"
-
-[[package]]
 name = "libkernel-socket-desc"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-stat"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.11.1",
-]
-
-[[package]]
-name = "libkernel-stat-abi"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-statfs-abi"
 version = "0.1.0"
 
 [[package]]
@@ -1314,34 +1247,6 @@ name = "libkernel-uts"
 version = "0.1.0"
 
 [[package]]
-name = "libkernel-vbs"
-version = "0.1.0"
-dependencies = [
- "proptest",
-]
-
-[[package]]
-name = "libkernel-vfs"
-version = "0.2.2"
-dependencies = [
- "async-trait",
- "bitflags 2.11.1",
- "libkernel-core",
- "libkernel-memory",
- "libkernel-proc",
- "libkernel-sync",
- "tokio",
-]
-
-[[package]]
-name = "libkernel-vmm"
-version = "0.2.2"
-dependencies = [
- "loom",
- "proptest",
-]
-
-[[package]]
 name = "libkernel-wait"
 version = "0.1.0"
 dependencies = [
@@ -1350,17 +1255,6 @@ dependencies = [
 
 [[package]]
 name = "libkernel-wireless"
-version = "0.1.0"
-
-[[package]]
-name = "libkernel-xattr"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.11.1",
-]
-
-[[package]]
-name = "libkernel-zcp"
 version = "0.1.0"
 
 [[package]]
@@ -1462,13 +1356,23 @@ version = "0.1.0"
 dependencies = [
  "aarch64-cpu",
  "arm-pl011-uart",
+ "asym-sched",
  "async-trait",
  "atomic_enum",
  "bitflags 2.11.1",
  "blake2",
+ "bpf",
+ "bpf-jit",
+ "caps",
  "chacha20",
+ "copy-range",
+ "cpufreq-amd",
+ "cpufreq-intel",
+ "dm-crypt",
  "elymalloc-core",
+ "elysia-zfs-ioctl",
  "fdt-parser",
+ "flock",
  "fs-anon",
  "fs-cgroup",
  "fs-dev",
@@ -1476,22 +1380,13 @@ dependencies = [
  "fs-sys",
  "futures",
  "getargs",
+ "inotify",
  "libkernel",
- "libkernel-asym-sched",
- "libkernel-bpf",
- "libkernel-bpf-jit",
- "libkernel-caps",
  "libkernel-clone",
- "libkernel-copy-range",
- "libkernel-cpufreq-amd",
- "libkernel-cpufreq-intel",
- "libkernel-dm-crypt",
  "libkernel-epoll",
  "libkernel-exit-state",
  "libkernel-fd-table",
- "libkernel-flock",
  "libkernel-futex",
- "libkernel-inotify",
  "libkernel-input",
  "libkernel-iommu",
  "libkernel-iov",
@@ -1499,8 +1394,6 @@ dependencies = [
  "libkernel-itimer",
  "libkernel-linuxkpi",
  "libkernel-media",
- "libkernel-mount",
- "libkernel-nested-svm",
  "libkernel-net-fw",
  "libkernel-net-msg",
  "libkernel-net-sockopt",
@@ -1509,37 +1402,23 @@ dependencies = [
  "libkernel-ntsync",
  "libkernel-nvme",
  "libkernel-nvme-core",
- "libkernel-open-flags",
- "libkernel-partition",
  "libkernel-perf",
- "libkernel-pipe",
  "libkernel-platform",
  "libkernel-prctl",
  "libkernel-proc-dir",
  "libkernel-proc-fmt",
  "libkernel-ptrace",
- "libkernel-pvclock",
  "libkernel-rdma",
- "libkernel-rt",
  "libkernel-rtl8126",
- "libkernel-sched-policy",
- "libkernel-sched-state",
- "libkernel-security",
- "libkernel-seek",
  "libkernel-socket-desc",
- "libkernel-stat",
- "libkernel-stat-abi",
- "libkernel-statfs-abi",
  "libkernel-timerfd",
  "libkernel-ttd",
  "libkernel-tty",
  "libkernel-usb",
  "libkernel-userfaultfd",
  "libkernel-uts",
- "libkernel-vmm",
  "libkernel-wait",
  "libkernel-wireless",
- "libkernel-xattr",
  "libkernel-zswap",
  "log",
  "moss-fw-tables",
@@ -1547,26 +1426,32 @@ dependencies = [
  "moss-nv-shim",
  "moss-ostd",
  "moss-zfs",
- "moss-zfs-ioctl",
+ "mount",
+ "nested-svm",
  "object",
+ "open-flags",
+ "partition",
  "paste",
+ "pipe",
+ "pvclock",
  "rand",
  "ringbuf",
+ "rt",
  "rustc-hash",
+ "sched-policy",
+ "sched-state",
+ "security",
+ "seek",
  "smoltcp",
+ "stat",
+ "stat-abi",
+ "statfs-abi",
  "time",
  "tock-registers",
  "virtio-drivers",
+ "vmm",
+ "xattr",
  "zerocopy",
-]
-
-[[package]]
-name = "moss-bhyve"
-version = "0.1.0"
-dependencies = [
- "libc",
- "libkernel-security",
- "libkernel-vmm",
 ]
 
 [[package]]
@@ -1623,8 +1508,18 @@ name = "moss-zfs"
 version = "0.1.0"
 
 [[package]]
-name = "moss-zfs-ioctl"
+name = "mount"
 version = "0.1.0"
+dependencies = [
+ "bitflags 2.11.1",
+]
+
+[[package]]
+name = "nested-svm"
+version = "0.1.0"
+dependencies = [
+ "vmm",
+]
 
 [[package]]
 name = "nu-ansi-term"
@@ -1671,6 +1566,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "open-flags"
+version = "0.1.0"
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1694,6 +1593,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "partition"
+version = "0.1.0"
+dependencies = [
+ "elymalloc-core",
+ "libkernel-cpu",
+ "rt",
+]
+
+[[package]]
 name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1704,6 +1612,10 @@ name = "pin-project-lite"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+
+[[package]]
+name = "pipe"
+version = "0.1.0"
 
 [[package]]
 name = "portable-atomic"
@@ -1797,6 +1709,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pvclock"
+version = "0.1.0"
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1880,6 +1796,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rt"
+version = "0.2.2"
+dependencies = [
+ "loom",
+ "proptest",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1932,6 +1856,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sched-policy"
+version = "0.1.0"
+
+[[package]]
+name = "sched-state"
+version = "0.1.0"
+dependencies = [
+ "atomic_enum",
+]
+
+[[package]]
 name = "scoped-tls"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1942,6 +1877,17 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "security"
+version = "0.2.2"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "seek"
+version = "0.1.0"
 
 [[package]]
 name = "semver"
@@ -2058,6 +2004,21 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "stat"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.11.1",
+]
+
+[[package]]
+name = "stat-abi"
+version = "0.1.0"
+
+[[package]]
+name = "statfs-abi"
+version = "0.1.0"
 
 [[package]]
 name = "subtle"
@@ -2313,10 +2274,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
+name = "vbs"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vfs"
+version = "0.2.2"
+dependencies = [
+ "async-trait",
+ "bitflags 2.11.1",
+ "libkernel-core",
+ "libkernel-memory",
+ "libkernel-proc",
+ "libkernel-sync",
+ "tokio",
+]
 
 [[package]]
 name = "virtio-drivers"
@@ -2331,6 +2312,14 @@ dependencies = [
  "safe-mmio",
  "thiserror",
  "zerocopy",
+]
+
+[[package]]
+name = "vmm"
+version = "0.2.2"
+dependencies = [
+ "loom",
+ "proptest",
 ]
 
 [[package]]
@@ -2600,6 +2589,17 @@ dependencies = [
  "unicode-xid",
  "wasmparser",
 ]
+
+[[package]]
+name = "xattr"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.11.1",
+]
+
+[[package]]
+name = "zcp"
+version = "0.1.0"
 
 [[package]]
 name = "zerocopy"

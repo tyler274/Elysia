@@ -87,7 +87,7 @@ pub open spec fn spec_wd_reset(wd: SpecWatchdog, now_ns: u64) -> SpecWatchdog {
     }
 }
 
-/// Class selection specification matching `libkernel_rt::sched_ext::select_next_class`.
+/// Class selection specification matching `rt::sched_ext::select_next_class`.
 pub open spec fn spec_select_next(
     core_class: SpecCoreClass,
     r: SpecRunnable,

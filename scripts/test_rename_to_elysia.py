@@ -80,16 +80,24 @@ class RealRepoCoverageTests(unittest.TestCase):
                 self.assertIn(parts[1], domain_set)
                 self.assertEqual(parts[2], item.new_pkg)
 
-        # Already-moved crates under crates/fs/ are skipped as idempotent no-ops.
-        fs_moved = [p for p in crates_dirs if p.startswith("crates/fs/fs-")]
-        self.assertEqual(len(fs_moved), 9)
-        self.assertEqual(len(renames), 119 - len(fs_moved))
+        # Already-moved crates under crates/{fs,zfs,sched,security,virt}/ are skipped
+        # as idempotent no-ops; crates/elysia is preserved for Trusted Publishing.
+        moved = [
+            p
+            for p in crates_dirs
+            if p.split("/")[0] == "crates"
+            and len(p.split("/")) == 3
+            and p.split("/")[1] in {"fs", "zfs", "sched", "security", "virt"}
+        ]
+        self.assertEqual(len(moved), 56)
+        self.assertEqual(len(renames), 62)
 
-        # Every crate under crates/ is either already in its domain directory or queued.
+        # Every crate under crates/ is preserved (crates/elysia), already domain-grouped, or queued.
         discovered_old = {r.old_path for r in renames}
         for rel in crates_dirs:
-            if rel in fs_moved:
-                self.assertIn(rel, members)
+            if rel in renamer.PRESERVED_PATHS:
+                self.assertNotIn(rel, discovered_old)
+            elif rel in moved:
                 self.assertNotIn(rel, discovered_old)
             else:
                 self.assertIn(rel, discovered_old, f"unmoved crate under crates/: {rel}")
@@ -339,7 +347,7 @@ class TempRepoApplyTests(unittest.TestCase):
             self.assertTrue((root / "crates/core/fd-table/Cargo.toml").is_file())
             self.assertTrue((root / "crates/security/security/Cargo.toml").is_file())
             self.assertTrue((root / "crates/drivers/drm/Cargo.toml").is_file())
-            self.assertTrue((root / "crates/zfs/elysia-zfs/fuzz/Cargo.toml").is_file())
+            self.assertTrue((root / "crates/zfs/moss-zfs/fuzz/Cargo.toml").is_file())
             self.assertTrue((root / "elysia-macros/Cargo.toml").is_file())
             self.assertTrue((root / "uefi-stub/Cargo.toml").is_file())
             self.assertTrue((root / "usertest/Cargo.toml").is_file())
@@ -353,8 +361,8 @@ class TempRepoApplyTests(unittest.TestCase):
                 (root / "crates/core/fd-table/Cargo.toml").read_text(encoding="utf-8"),
             )
             self.assertIn(
-                'elysia-zfs = { path = "..", features = ["std"] }',
-                (root / "crates/zfs/elysia-zfs/fuzz/Cargo.toml").read_text(encoding="utf-8"),
+                'moss-zfs = { path = "..", features = ["std"] }',
+                (root / "crates/zfs/moss-zfs/fuzz/Cargo.toml").read_text(encoding="utf-8"),
             )
             self.assertIn(
                 'drm = { path = "crates/drivers/drm" }',

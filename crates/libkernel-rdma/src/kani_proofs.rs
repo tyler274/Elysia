@@ -8,7 +8,7 @@ use crate::handle::{Handle, Key, ObjectKind, kind};
 use crate::pin::{DmaGate, PinPhase};
 use crate::sge::{IovaRange, MAX_MSG_LEN, MAX_SGE, Sge, decode_sge_list};
 use alloc::sync::Arc;
-use libkernel_security::toctou::CopyOnceSlice;
+use security::toctou::CopyOnceSlice;
 
 #[kani::proof]
 fn kani_key_roundtrip_is_exact() {
@@ -233,11 +233,8 @@ fn kani_uverbs_ex_header_lengths_are_exact() {
         if len.core_out + len.driver_out != 0 {
             assert!(len.core_out >= m.resp_size);
             assert!(
-                libkernel_security::uaccess::validate_user_slice(
-                    ex.response,
-                    len.core_out + len.driver_out
-                )
-                .is_ok()
+                security::uaccess::validate_user_slice(ex.response, len.core_out + len.driver_out)
+                    .is_ok()
             );
         }
     }

@@ -14,7 +14,7 @@ use crate::pin::DmaTicket;
 use crate::sge::{MAX_SGE, Sge, UVERBS_SGE_SIZE};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use libkernel_security::toctou::CopyOnceSlice;
+use security::toctou::CopyOnceSlice;
 
 /// Size of `struct ib_uverbs_send_wr` on Linux x86_64.
 pub const SEND_WR_SIZE: usize = 56;

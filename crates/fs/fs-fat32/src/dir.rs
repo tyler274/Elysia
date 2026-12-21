@@ -5,11 +5,11 @@ use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use async_trait::async_trait;
 use core::any::Any;
 use libkernel_core::error::{FsError, KernelError, Result};
-use libkernel_vfs::{
+use log::warn;
+use vfs::{
     DirStream, Dirent, FileType, Inode, InodeId,
     attr::{FileAttr, FilePermissions},
 };
-use log::warn;
 
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug)]

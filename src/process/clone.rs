@@ -51,7 +51,7 @@ pub async fn sys_clone(
     let plan = ClonePlan::validate(flags, is_valid_clone_tls(tls))
         .map_err(|_| KernelError::InvalidValue)?;
     let flags = plan.flags;
-    let ns_mask = (flags.bits() as u64) & libkernel_security::landlock::CLONE_NS_ALL;
+    let ns_mask = (flags.bits() as u64) & security::landlock::CLONE_NS_ALL;
     if ns_mask != 0 {
         crate::process::landlock::check_namespace(ctx.shared(), ns_mask)?;
     }

@@ -1,17 +1,17 @@
 //! Direct Verus-to-crate refinement proofs binding production
-//! `crates/libkernel-atg` functions via `#[path]`, alongside unbounded
+//! `crates/sched/atg` functions via `#[path]`, alongside unbounded
 //! geometric and submodularity lemmas.
 //!
 //! Zero `assume`, zero `admit`, zero `external_body`, zero stubs.
 
 use vstd::prelude::*;
 
-#[path = "../../crates/libkernel-atg/src/lib.rs"]
+#[path = "../../crates/sched/atg/src/lib.rs"]
 pub mod atg;
 
 verus! {
 
-/// Two-component non-negative error bound matching `libkernel_atg::TwoErrorBound`.
+/// Two-component non-negative error bound matching `atg::TwoErrorBound`.
 pub struct SpecErrorBound {
     pub eps_stat: nat,
     pub eps_approx: nat,
@@ -39,13 +39,13 @@ pub open spec fn spec_bound_dominates(a: SpecErrorBound, b: SpecErrorBound) -> b
     a.eps_stat >= b.eps_stat && a.eps_approx >= b.eps_approx
 }
 
-/// Exact integer planar point matching `libkernel_atg::Point2D`.
+/// Exact integer planar point matching `atg::Point2D`.
 pub struct SpecPoint2D {
     pub x: int,
     pub y: int,
 }
 
-/// Exact signed 2D cross product `(a - o) x (b - o)` matching `libkernel_atg::orient`.
+/// Exact signed 2D cross product `(a - o) x (b - o)` matching `atg::orient`.
 pub open spec fn spec_orient(o: SpecPoint2D, a: SpecPoint2D, b: SpecPoint2D) -> int {
     (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
 }
@@ -56,7 +56,7 @@ pub open spec fn spec_dist_sq(p: SpecPoint2D, q: SpecPoint2D) -> int {
     dx * dx + dy * dy
 }
 
-/// Exact 4x-scaled Bruhat-Tits CAT(0) CN inequality matching `libkernel_atg::check_cn_inequality`.
+/// Exact 4x-scaled Bruhat-Tits CAT(0) CN inequality matching `atg::check_cn_inequality`.
 pub open spec fn spec_cn_inequality(d_ab_sq: int, d_ac_sq: int, d_bc_sq: int, d_am_sq: int) -> bool {
     4 * d_am_sq + d_bc_sq <= 2 * d_ab_sq + 2 * d_ac_sq
 }

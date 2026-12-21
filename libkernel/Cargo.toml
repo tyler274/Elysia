@@ -15,11 +15,11 @@ sync = ["dep:libkernel-sync"]
 alloc = ["sync", "libkernel-memory/alloc"]
 paging = ["alloc", "libkernel-memory/paging", "dep:libkernel-arch"]
 proc = ["dep:libkernel-proc"]
-address_space = ["paging", "libkernel-memory/address_space", "libkernel-vfs?/ramdisk"]
+address_space = ["paging", "libkernel-memory/address_space", "vfs?/ramdisk"]
 fs = [
     "proc",
     "sync",
-    "dep:libkernel-vfs",
+    "dep:vfs",
     "dep:fs-ext4",
     "dep:fs-fat32",
     "dep:fs-squashfs",
@@ -43,7 +43,7 @@ fs-tmpfs = { workspace = true, optional = true }
 libkernel-proc = { workspace = true, optional = true }
 libkernel-proc-vm = { workspace = true, optional = true }
 libkernel-sync = { workspace = true, optional = true }
-libkernel-vfs = { workspace = true, optional = true }
+vfs = { workspace = true, optional = true }
 
 [dev-dependencies]
 libkernel-core = { workspace = true, features = ["test-utils"] }

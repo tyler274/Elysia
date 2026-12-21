@@ -2,7 +2,7 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Hardware Stage-2 execute enforcement model matching `libkernel-vbs::hvci::Stage2ExecModel`.
+/// Hardware Stage-2 execute enforcement model matching `vbs::hvci::Stage2ExecModel`.
 #[derive(PartialEq, Eq)]
 pub enum SpecStage2ExecModel {
     AmdGmet,
@@ -48,7 +48,7 @@ pub enum SpecRegionKind {
     DynamicCode,
 }
 
-/// HVCI code/data page state machine matching `libkernel-vbs::hvci::CodePageState`.
+/// HVCI code/data page state machine matching `vbs::hvci::CodePageState`.
 #[derive(PartialEq, Eq)]
 pub enum SpecCodePageState {
     KernelTextRxImmutable,
@@ -58,7 +58,7 @@ pub enum SpecCodePageState {
     Quarantined,
 }
 
-/// Signature verification status matching `libkernel-vbs::hvci::SigStatus`.
+/// Signature verification status matching `vbs::hvci::SigStatus`.
 #[derive(PartialEq, Eq)]
 pub enum SpecSigStatus {
     Valid,
@@ -67,7 +67,7 @@ pub enum SpecSigStatus {
     WrongKeyring,
 }
 
-/// Keyring provenance matching `libkernel-vbs::hvci::KeyringOrigin`.
+/// Keyring provenance matching `vbs::hvci::KeyringOrigin`.
 #[derive(PartialEq, Eq)]
 pub enum SpecKeyringOrigin {
     SproutSbctl,

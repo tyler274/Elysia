@@ -45,7 +45,7 @@ pub async fn sys_ftruncate(ctx: &ProcessCtx, fd: Fd, new_size: usize) -> Result<
     let fd = task
         .fd_table
         .lock_save_irq()
-        .get_checked(fd, libkernel_security::capsicum::Rights::WRITE)?;
+        .get_checked(fd, security::capsicum::Rights::WRITE)?;
 
     {
         let (ops, fctx) = &mut *fd.lock().await;

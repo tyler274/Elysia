@@ -69,17 +69,14 @@ impl Credentials {
         self.caps
     }
 
-    pub fn snapshot_for_security(
-        &self,
-        partition_id: u32,
-    ) -> libkernel_security::ptrace::CredSnapshot {
+    pub fn snapshot_for_security(&self, partition_id: u32) -> security::ptrace::CredSnapshot {
         let uid: u32 = self.uid.into();
         let euid: u32 = self.euid.into();
         let suid: u32 = self.suid.into();
         let gid: u32 = self.gid.into();
         let egid: u32 = self.egid.into();
         let sgid: u32 = self.sgid.into();
-        libkernel_security::ptrace::CredSnapshot {
+        security::ptrace::CredSnapshot {
             uid,
             euid,
             suid,

@@ -10,13 +10,13 @@ pub enum RtError {
     MemGuardUnavailable,
 }
 
-#[path = "../../crates/libkernel-rt/src/memguard.rs"]
+#[path = "../../crates/sched/rt/src/memguard.rs"]
 pub mod memguard;
 
 verus! {
 
 // RT-M8.1 (AMC 20-193) multi-core isolation model mirroring
-// `crates/libkernel-rt/src/{multicore,cache_partition,memguard}.rs`.
+// `crates/sched/rt/src/{multicore,cache_partition,memguard}.rs`.
 
 pub struct SpecCoreWindow {
     pub partition: nat,
@@ -246,9 +246,9 @@ pub proof fn lemma_throttled_iff_budget_consumed(r: SpecRegulator, deltas: Seq<n
 }
 
 // Machine-checked 64-bit specification and refinement for
-// `crates/libkernel-rt/src/memguard.rs` (`MemGuardConfig`, `CoreRegulator`,
+// `crates/sched/rt/src/memguard.rs` (`MemGuardConfig`, `CoreRegulator`,
 // and `CoreMonitor`). The production module above is verified directly via
-// `#[path = "../../crates/libkernel-rt/src/memguard.rs"]` and `verus_spec`
+// `#[path = "../../crates/sched/rt/src/memguard.rs"]` and `verus_spec`
 // contracts against the pure specification functions below.
 
 pub open spec fn spec_u64_max() -> nat {
@@ -1134,7 +1134,7 @@ pub proof fn lemma_overflow_counts_throttle_at_most_once(m: SpecMonitor, raw: u6
 }
 
 // Machine-checked refinement wrappers calling the production
-// `crates/libkernel-rt/src/memguard.rs` functions directly.
+// `crates/sched/rt/src/memguard.rs` functions directly.
 
 pub fn refine_config_new(
     period_ns: u64,

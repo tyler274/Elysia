@@ -11,7 +11,7 @@ pub use libkernel_fd_table::{AT_FDCWD, FdFlags};
 use libkernel_fd_table::{
     FdTable, FdTableError, ReservationStore, ReservationToken, ReservedGuard,
 };
-use libkernel_security::capsicum::{FdRights, Rights};
+use security::capsicum::{FdRights, Rights};
 
 pub mod dup;
 pub mod fcntl;
