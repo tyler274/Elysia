@@ -106,6 +106,7 @@ members = [
     "crates/moss-ttd",
     "crates/moss-ostd",
     "crates/oci-sandbox",
+    "crates/zfs-container-lease",
     "libkernel",
     "moss-macros",
     "uefi-stub",
