@@ -156,7 +156,8 @@ fn zpool_create_dry_run_and_all_subcommands_against_real_pool_image() {
     let (ev_h, _) = run_zpool(&["events", "-H"]).unwrap();
     assert!(ev_h.is_empty(), "{ev_h}");
     assert!(run_zpool(&["events", "-c", "-v"]).is_err());
-    assert!(run_zpool(&["events", "-c"]).is_err());
+    let (ev_c, _) = run_zpool(&["events", "-c"]).expect("zpool events -c");
+    assert!(ev_c.contains("cleared 0 events"), "{ev_c}");
 
     let (up_v, _) = run_zpool(&["upgrade", "-v"]).unwrap();
     assert!(up_v.contains("lz4_compress"), "{up_v}");
@@ -182,11 +183,8 @@ fn zpool_create_dry_run_and_all_subcommands_against_real_pool_image() {
     let (exp_one, _) = run_zpool(&["export", "-f", img_s]).unwrap();
     assert!(exp_one.contains("exported tank (force=true)"), "{exp_one}");
 
-    let (_, _, trim_all_err) = run_zpool(&["trim", "-a"]).unwrap_err();
-    assert!(
-        trim_all_err.contains("requires kernel /dev/zfs"),
-        "{trim_all_err}"
-    );
+    let (trim_all, _) = run_zpool(&["trim", "-a"]).expect("zpool trim -a");
+    assert!(trim_all.contains("no active imported pools"), "{trim_all}");
     assert!(run_zpool(&["trim", "-a", img_s]).is_err());
 
     assert!(run_zpool(&["import", "-d", "/tmp", "-c", "/tmp/cache"]).is_err());
@@ -221,11 +219,13 @@ fn zpool_create_dry_run_and_all_subcommands_against_real_pool_image() {
         vec!["checkpoint", "-w", img_s],
         vec!["initialize", img_s],
         vec!["initialize", "-c", "-s", img_s],
-        vec!["initialize", "-a"],
+        vec!["initialize", "-a", img_s],
     ] {
         let res = run_zpool(&cmd);
         assert!(res.is_err(), "expected fail-closed error for {cmd:?}");
     }
+    let (init_all, _) = run_zpool(&["initialize", "-a"]).expect("zpool initialize -a");
+    assert!(init_all.contains("no active imported pools"), "{init_all}");
 
     // `labelclear` still refuses valid labels without `-f` and succeeds with `-f`.
     assert!(run_zpool(&["labelclear", img_s]).is_err());

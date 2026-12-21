@@ -1164,6 +1164,16 @@ fn cmd_get(parsed: ZfsGetArgs, out: &mut dyn Write) -> Result<(), String> {
         let (refquota_val, refquota_src) = resolve_size_prop("refquota");
         let (resv_val, resv_src) = resolve_size_prop("reservation");
         let (refresv_val, refresv_src) = resolve_size_prop("refreservation");
+        // Estimate `written` relative to the most recent snapshot on this dataset
+        // (falls back to `referenced_bytes` when no snapshot exists; exact
+        // deadlist-based freed-byte tracking remains a follow-up).
+        let written_bytes = pool
+            .list_snapshots(&ds.name)
+            .ok()
+            .and_then(|snaps| snaps.into_iter().max_by_key(|s| s.creation_txg))
+            .map_or(ds.referenced_bytes, |prev| {
+                ds.referenced_bytes.saturating_sub(prev.referenced_bytes)
+            });
         let zero_bytes = format_bytes(0, parseable);
         let mut props: Vec<(String, String, String)> = vec![
             (
@@ -1214,7 +1224,7 @@ fn cmd_get(parsed: ZfsGetArgs, out: &mut dyn Write) -> Result<(), String> {
             (String::from("copies"), copies_val, copies_src),
             (
                 String::from("written"),
-                format_bytes(ds.referenced_bytes, parseable),
+                format_bytes(written_bytes, parseable),
                 String::from("-"),
             ),
             (
@@ -2722,12 +2732,12 @@ fn cmd_bookmark(parsed: BookmarkArgs, _out: &mut dyn Write) -> Result<(), String
     let src = &pos[1];
     let dst = &pos[2];
 
-    let (src_ds, src_snap) = if src.contains('@') {
+    let (src_ds, src_snap, src_bm) = if src.contains('@') {
         let (ds, snap) = validate_snapshot_spec(src)?;
-        (ds, Some(snap))
+        (ds, Some(snap), None)
     } else {
-        let (ds, _) = validate_bookmark_spec(src)?;
-        (ds, None)
+        let (ds, bm) = validate_bookmark_spec(src)?;
+        (ds, None, Some(bm))
     };
     let (dst_ds, dst_bm) = validate_bookmark_spec(dst)?;
     if src_ds != dst_ds {
@@ -2735,17 +2745,18 @@ fn cmd_bookmark(parsed: BookmarkArgs, _out: &mut dyn Write) -> Result<(), String
             "cannot create bookmark '{dst}': bookmark must be on the same dataset as '{src}'"
         ));
     }
-    let Some(snap) = src_snap else {
-        return Err(format!(
-            "cannot create bookmark '{dst}': bookmark-to-bookmark copy from '{src}' is not yet supported"
-        ));
-    };
     let dev = FileDeviceMut::open(img).map_err(|e| format!("open `{img}`: {e}"))?;
     let mut writer =
         ZfsDatasetWriter::open(dev, dst_ds).map_err(|e| format!("open dataset `{dst_ds}`: {e}"))?;
-    writer
-        .create_bookmark(snap, dst_bm)
-        .map_err(|e| format!("cannot create bookmark '{dst}': {e}"))?;
+    if let Some(snap) = src_snap {
+        writer
+            .create_bookmark(snap, dst_bm)
+            .map_err(|e| format!("cannot create bookmark '{dst}': {e}"))?;
+    } else if let Some(bm) = src_bm {
+        writer
+            .copy_bookmark(bm, dst_bm)
+            .map_err(|e| format!("cannot create bookmark '{dst}': {e}"))?;
+    }
     Ok(())
 }
 
