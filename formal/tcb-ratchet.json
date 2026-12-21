@@ -2,9 +2,16 @@
   "$comment": "TCB ratchet: the #![forbid(unsafe_code)] share by crate and by lines, as scripts/tcb-coverage-report.sh counts them. Checked by scripts/proof-ratchet.sh; raise with scripts/proof-ratchet.sh --update. Shares only go up and no crate leaves forbid_crates.",
   "target_pct": 88,
   "crate_share": {
-    "pct": 93.3,
+    "pct": 94,
     "forbid_crates": [
       "crates/atg-sched",
+      "crates/cve-proofs",
+      "crates/dmabuf-nvme",
+      "crates/drm",
+      "crates/drm-amd",
+      "crates/drm-intel",
+      "crates/drm-msm",
+      "crates/eac-lockdown",
       "crates/elysia",
       "crates/libkernel-asym-sched",
       "crates/libkernel-atg",
@@ -102,10 +109,14 @@
       "crates/moss-zfs",
       "crates/moss-zfs-cli",
       "crates/moss-zfs-ioctl",
+      "crates/oci-sandbox",
+      "crates/storage-proto",
+      "crates/vmm-nested-multi",
+      "crates/zfs-container-lease",
       "libkernel"
     ]
   },
   "loc_share": {
-    "pct": 71.2
+    "pct": 72.1
   }
 }
