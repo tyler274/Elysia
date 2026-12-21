@@ -6,12 +6,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use elysia_zfs_ioctl::drr::{DrrError, DrrStreamEncoder, validate_drr_stream};
 use moss_zfs::{
     BlockDevice, BlockDeviceMut, DatasetKey, FileDevice, FileDeviceMut, RaidzVdev,
     ZfsDatasetWriter, ZfsPool, ZplFilesystem, scrub_pool, scrub_pool_with_keys, scrub_raidz_pool,
     vdev_label_offset,
 };
-use elysia_zfs_ioctl::drr::{DrrError, DrrStreamEncoder, validate_drr_stream};
 
 use crate::ReadOnlyScrubDevice;
 

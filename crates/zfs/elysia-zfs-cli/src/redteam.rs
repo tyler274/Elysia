@@ -7,11 +7,6 @@
 
 use std::io::Write;
 
-use moss_zfs::{
-    Blkptr, BlockDevice, CompressionAlgo, DnodePhys, Endianness, RaidzParity, RaidzVdev, ZfsError,
-    ZfsPool, aes_gcm_decrypt, aes_gcm_encrypt, decode_xdr_nvlist, decompress, parse_fat_zap_leaf,
-    parse_micro_zap, raidz_reconstruct_slices,
-};
 use elysia_zfs_ioctl::drr::{
     DRR_RECORD_SIZE, DrrError, DrrStreamEncoder, DrrType, MAX_DRR_PAYLOAD_LEN, validate_drr_stream,
 };
@@ -19,6 +14,11 @@ use elysia_zfs_ioctl::{
     DevZfsTransportCodec, IoctlError, KeyFormat, LoadKeyReq, PoolCreateReq, PoolScanReq,
     PoolTrimReq, ReplyStatus, ScanMode, TrimCmd, ZFS_IOCTL_ABI_VERSION, ZFS_IOCTL_HEADER_SIZE,
     ZFS_IOCTL_MAGIC, ZFS_IOCTL_MAX_PAYLOAD, ZfsIoctlCmd, ZfsIoctlReply, ZfsIoctlRequest,
+};
+use moss_zfs::{
+    Blkptr, BlockDevice, CompressionAlgo, DnodePhys, Endianness, RaidzParity, RaidzVdev, ZfsError,
+    ZfsPool, aes_gcm_decrypt, aes_gcm_encrypt, decode_xdr_nvlist, decompress, parse_fat_zap_leaf,
+    parse_micro_zap, raidz_reconstruct_slices,
 };
 
 struct MemBuf(Vec<u8>);

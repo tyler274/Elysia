@@ -1053,7 +1053,8 @@ fn locked_encryptionroot_follows_directory_not_head() {
     };
     assert_eq!(get("plain").unwrap(), "-\n");
     let key = DatasetKey::Raw(&[0x42; 32]);
-    elysia_zfs_cli::format::format_encrypted_pool("tank", 12, 0, &[path.into()], true, &key).unwrap();
+    elysia_zfs_cli::format::format_encrypted_pool("tank", 12, 0, &[path.into()], true, &key)
+        .unwrap();
     for (parent, child) in [("tank", "ROOT"), ("tank/ROOT", "curie")] {
         let dev = FileDeviceMut::open(&img).unwrap();
         let mut writer =

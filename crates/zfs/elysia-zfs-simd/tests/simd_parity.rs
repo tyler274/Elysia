@@ -3,15 +3,15 @@
 
 use std::path::PathBuf;
 
+use elysia_zfs_simd::{
+    CpuSimdCaps, aes_gcm_decrypt_simd, aes_gcm_encrypt_simd, fletcher4_byteswap_simd,
+    fletcher4_native_simd, zio_checksum_blake3_native_simd, zio_checksum_sha256_simd,
+};
 use moss_zfs::checksum::{
     ChecksumAlgorithm, fletcher4_byteswap, fletcher4_native, zio_checksum_blake3_native,
     zio_checksum_sha256,
 };
 use moss_zfs::{DatasetKey, FileDevice, ZfsPool, ZplFilesystem};
-use elysia_zfs_simd::{
-    CpuSimdCaps, aes_gcm_decrypt_simd, aes_gcm_encrypt_simd, fletcher4_byteswap_simd,
-    fletcher4_native_simd, zio_checksum_blake3_native_simd, zio_checksum_sha256_simd,
-};
 
 fn oracle_dir() -> Option<PathBuf> {
     let v2 = PathBuf::from("/tmp/curie-zfs-oracle-fixtures-v2");
@@ -101,8 +101,8 @@ fn simd_parity_on_real_openzfs_blocks() {
 
 #[test]
 fn simd_accel_trait_drives_encrypted_txg_writer_and_reader() {
-    use moss_zfs::{SliceDevice, VecDevice, ZfsDatasetWriter, scrub_pool_with_keys};
     use elysia_zfs_simd::SimdAccel;
+    use moss_zfs::{SliceDevice, VecDevice, ZfsDatasetWriter, scrub_pool_with_keys};
 
     let Some(dir) = oracle_dir() else {
         return;

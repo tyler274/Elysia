@@ -15,8 +15,8 @@
 use std::path::Path;
 use std::process::Command;
 
-use moss_zfs::{FileDeviceMut, ZfsDatasetWriter};
 use elysia_zfs_cli::dispatch;
+use moss_zfs::{FileDeviceMut, ZfsDatasetWriter};
 
 fn run_cli(args: &[&str]) -> Result<String, String> {
     let argv: Vec<String> = std::iter::once("moss-zfs")

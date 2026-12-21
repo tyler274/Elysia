@@ -1,14 +1,12 @@
 //! End-to-end integration tests for `atg-sched` (`DAB-583`, Wave 20 Track `20N`).
 
+use asym_sched::{ArbitrationCandidate, CoreDescriptor, CoreKind, TaskDemand, WorkloadClass};
+use atg::{Point2D, TwoErrorBound};
 use atg_sched::{
     AtgGovernorConfig, AtgGovernorState, AtgSchedError, CandidateSite, ERROR_Q_SHIFT,
     MAX_PRICE_SAMPLES, PriceThresholds, epp_for_width_hi, price_cluster_envelope,
     score_interference_cut_rank, select_atg_cpu,
 };
-use asym_sched::{
-    ArbitrationCandidate, CoreDescriptor, CoreKind, TaskDemand, WorkloadClass,
-};
-use atg::{Point2D, TwoErrorBound};
 use cpufreq::{EppHint, PolicyLimits, SchedutilGovernor, UclampRange};
 
 #[test]

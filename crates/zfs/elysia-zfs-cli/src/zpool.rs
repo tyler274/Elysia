@@ -3,14 +3,14 @@
 use std::io::Write;
 
 use clap::{ArgAction, ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
+use elysia_zfs_ioctl::{
+    DevZfsTransportCodec, PoolDestroyReq, PoolExportReq, PoolImportReq, PoolScanFunc, PoolScanReq,
+    PoolTrimReq, TrimCmd, ZfsIoctlRequest,
+};
 use moss_zfs::{
     BlockDevice, BlockDeviceMut, DatasetInfo, DatasetKey, FileDevice, FileDeviceMut, RaidzVdev,
     ScrubReport, ZfsDatasetWriter, ZfsError, ZfsPool, probe_vdev, scrub_pool, scrub_pool_with_keys,
     vdev_label_offset,
-};
-use elysia_zfs_ioctl::{
-    DevZfsTransportCodec, PoolDestroyReq, PoolExportReq, PoolImportReq, PoolScanFunc, PoolScanReq,
-    PoolTrimReq, TrimCmd, ZfsIoctlRequest,
 };
 
 use crate::key::SecretKeyMaterial;
@@ -1646,11 +1646,12 @@ fn cmd_set(parsed: SetArgs, _out: &mut dyn Write) -> Result<(), String> {
     drop(pool);
     drop(dev);
     if !val.is_empty() {
-        let req = elysia_zfs_ioctl::ZfsIoctlRequest::PoolSetProps(elysia_zfs_ioctl::PoolSetPropsReq {
-            pool_name: name.clone(),
-            prop_name: String::from(prop),
-            prop_value: String::from(val),
-        });
+        let req =
+            elysia_zfs_ioctl::ZfsIoctlRequest::PoolSetProps(elysia_zfs_ioctl::PoolSetPropsReq {
+                pool_name: name.clone(),
+                prop_name: String::from(prop),
+                prop_value: String::from(val),
+            });
         elysia_zfs_ioctl::DevZfsTransportCodec::encode_request(&req, 0, 0)
             .map_err(|e| format!("encode ZFS_IOC_POOL_SET_PROPS: {e:?}"))?;
     }

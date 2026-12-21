@@ -7,13 +7,13 @@ use std::fs;
 use std::io::Write;
 
 use clap::Parser;
+use elysia_zfs_ioctl::drr::{DrrError, DrrStreamEncoder, validate_drr_stream};
 use moss_zfs::{
     BlockDevice, BlockDeviceMut, ChecksumAlgorithm, Endianness, MetaslabTxgGuard, RaidzParity,
     RaidzVdev, TxgCoordinator, ZfsArc, ZfsDatasetWriter, ZfsError, ZfsPool, ZplFilesystem,
     compute_block_checksum, compute_block_checksum_with_accel, raidz_generate_parity,
     raidz_reconstruct_slices, scrub_pool, scrub_raidz_pool, vdev_label_offset,
 };
-use elysia_zfs_ioctl::drr::{DrrError, DrrStreamEncoder, validate_drr_stream};
 
 struct MemDevice {
     data: Vec<u8>,

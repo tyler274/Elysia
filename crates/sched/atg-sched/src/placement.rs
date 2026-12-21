@@ -8,9 +8,7 @@
 //! strictly bounded advisory terms layered inside the 5-layer arbitration
 //! lattice's energy/locality comparison.
 
-use asym_sched::{
-    ArbitrationCandidate, ArbitrationDecision, TaskDemand, arbitrate_candidates,
-};
+use asym_sched::{ArbitrationCandidate, ArbitrationDecision, TaskDemand, arbitrate_candidates};
 use atg::{
     MAX_CUT_NODES, Point2D, cut_rank_gf2, solve_cat0_barycenter_2d,
     verify_barycenter_not_worse_than_vertices, verify_cut_rank_bound,

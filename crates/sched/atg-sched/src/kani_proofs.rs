@@ -1,8 +1,6 @@
 //! Bounded zero-`kani::assume` formal proofs for `atg-sched`.
 
-use asym_sched::{
-    ArbitrationCandidate, CoreDescriptor, CoreKind, TaskDemand, WorkloadClass,
-};
+use asym_sched::{ArbitrationCandidate, CoreDescriptor, CoreKind, TaskDemand, WorkloadClass};
 use atg::{Point2D, TwoErrorBound};
 use cpufreq::{EppHint, PolicyLimits, SchedutilGovernor, UclampRange};
 

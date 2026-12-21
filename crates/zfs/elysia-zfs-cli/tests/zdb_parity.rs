@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use moss_zfs::{ExtentTree, MetaslabState};
 use elysia_zfs_cli::dispatch;
 use elysia_zfs_cli::zdb::{parse_raw_read_spec, verify_metaslab_invariants};
+use moss_zfs::{ExtentTree, MetaslabState};
 
 use moss_zfs as zfs_root;
 #[path = "../../moss-zfs/tests/common/mod.rs"]
