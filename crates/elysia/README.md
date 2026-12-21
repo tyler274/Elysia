@@ -1,9 +1,10 @@
 # elysia
 
 Core `#![no_std]`, `#![forbid(unsafe_code)]`, zero-dependency kernel identity
-and contract primitives for the **Elysia** kernel (Miss Pink Elf), the
-high-assurance, Linux-compatible Rust OS kernel evolving from
-[moss-kernel](https://github.com/tyler274/moss-kernel).
+and contract primitives for the **Elysia** kernel (Miss Pink Elf♪), the
+high-assurance, Linux-compatible async Rust OS kernel in the
+[Elysian Realm OS Stack](https://github.com/tyler274/elysian-realm)
+(derived upstream from [`hexagonal-sun/moss-kernel`](https://github.com/hexagonal-sun/moss-kernel)).
 
 ## Scope
 
@@ -28,10 +29,10 @@ kernel, bootloader, and host tooling:
 ## Roadmap
 
 Elysia is developed in the
-[`tyler274/moss-kernel`](https://github.com/tyler274/moss-kernel) repository.
+[`tyler274/Elysia`](https://github.com/tyler274/Elysia) repository.
 The `0.1.0-alpha.1` release establishes the crate namespace and core contract
-primitives while the Moss kernel subsystems transition into the Elysia
-architecture.
+primitives while the remaining subsystems are consolidated into the
+domain-grouped Elysia workspace layout.
 
 ## License
 
