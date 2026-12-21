@@ -90,9 +90,9 @@ pub enum PtraceOperation {
     /// `PTRACE_GETREGSET`.
     GetRegSet = 0x4204,
     /// `PTRACE_SET_SYSCALL_USER_DISPATCH_CONFIG`.
-    SetSyscallUserDispatchConfig = libkernel_security::sud::PTRACE_SET_SYSCALL_USER_DISPATCH_CONFIG,
+    SetSyscallUserDispatchConfig = security::sud::PTRACE_SET_SYSCALL_USER_DISPATCH_CONFIG,
     /// `PTRACE_GET_SYSCALL_USER_DISPATCH_CONFIG`.
-    GetSyscallUserDispatchConfig = libkernel_security::sud::PTRACE_GET_SYSCALL_USER_DISPATCH_CONFIG,
+    GetSyscallUserDispatchConfig = security::sud::PTRACE_GET_SYSCALL_USER_DISPATCH_CONFIG,
 }
 
 impl PtraceOperation {
@@ -109,10 +109,10 @@ impl PtraceOperation {
             24 => Some(Self::Syscall),
             0x4200 => Some(Self::SetOptions),
             0x4204 => Some(Self::GetRegSet),
-            libkernel_security::sud::PTRACE_SET_SYSCALL_USER_DISPATCH_CONFIG => {
+            security::sud::PTRACE_SET_SYSCALL_USER_DISPATCH_CONFIG => {
                 Some(Self::SetSyscallUserDispatchConfig)
             }
-            libkernel_security::sud::PTRACE_GET_SYSCALL_USER_DISPATCH_CONFIG => {
+            security::sud::PTRACE_GET_SYSCALL_USER_DISPATCH_CONFIG => {
                 Some(Self::GetSyscallUserDispatchConfig)
             }
             _ => None,

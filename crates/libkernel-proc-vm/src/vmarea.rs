@@ -18,12 +18,12 @@ use libkernel_memory::{
     PAGE_MASK, PAGE_SIZE, address::VA, address_space::AccessKind, page::PageFrame,
     paging::permissions::PtePermissions, region::VirtMemoryRegion,
 };
-use libkernel_vfs::{Inode, InodeId};
 use object::{
     Endian,
     elf::{PF_R, PF_W, PF_X, ProgramHeader64},
     read::elf::ProgramHeader,
 };
+use vfs::{Inode, InodeId};
 
 /// Describes the permissions assigned for this VMA.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -618,7 +618,7 @@ impl VMArea {
 #[allow(missing_docs)]
 pub mod tests {
     use core::any::Any;
-    use libkernel_vfs::InodeId;
+    use vfs::InodeId;
 
     use super::*;
     use async_trait::async_trait;

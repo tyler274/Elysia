@@ -18,7 +18,7 @@ done
 
 # Prints the rlib and rmeta of the last artifact cargo built for this crate.
 artifacts() {
-    (cd "$root/crates/$1" &&
+    (cd "$root/crates/zfs/$1" &&
         CARGO_TARGET_DIR=$target_dir cargo build --release \
             --target x86_64-unknown-linux-gnu --message-format=json "${@:2}") |
         grep "\"name\":\"${1//-/_}\"" | grep -o '"filenames":\[[^]]*\]' | tail -n 1 |
@@ -26,7 +26,7 @@ artifacts() {
 }
 
 externs=()
-for crate in moss-zfs moss-zfs-ioctl; do
+for crate in moss-zfs elysia-zfs-ioctl; do
     files=$(artifacts "$crate")
     [ -n "$files" ] || { echo "no artifacts for $crate" >&2; exit 1; }
     for f in $files; do

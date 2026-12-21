@@ -30,7 +30,7 @@ use libkernel_core::{
     error::{FsError, KernelError, Result},
 };
 use libkernel_proc::ids::{Gid, Uid};
-use libkernel_vfs::{
+use vfs::{
     DirStream, Dirent, FileType, Filesystem, Inode, InodeId,
     attr::{FileAttr, FilePermissions},
     blk::buffer::BlockBuffer,
@@ -701,7 +701,7 @@ impl Filesystem for SquashFs {
             id: self.id,
             name_length: 256,
             fragment_size: bs,
-            flags: libkernel_vfs::stats::ST_VALID | 1, // ST_RDONLY
+            flags: vfs::stats::ST_VALID | 1, // ST_RDONLY
         })
     }
 }
@@ -941,7 +941,7 @@ impl Inode for SquashFsInode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libkernel_vfs::BlockDevice;
+    use vfs::BlockDevice;
 
     struct MemBlkDev {
         data: Vec<u8>,

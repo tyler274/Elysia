@@ -20,9 +20,9 @@ const UIO_MAXIOV: usize = 1024;
 fn check_ptrace_access(remote_proc: &Task, write: bool) -> Result<()> {
     let caller = current_work();
     let mode = if write {
-        libkernel_security::ptrace::PtraceMode::Attach
+        security::ptrace::PtraceMode::Attach
     } else {
-        libkernel_security::ptrace::PtraceMode::Read
+        security::ptrace::PtraceMode::Read
     };
     check_ptrace_or_vm_access(&caller, remote_proc, mode)
 }

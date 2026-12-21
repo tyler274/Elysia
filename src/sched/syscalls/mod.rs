@@ -12,7 +12,7 @@ use core::time::Duration;
 use libkernel::error::{KernelError, Result};
 use libkernel::memory::address::{TUA, UA};
 
-use libkernel_sched_policy::uclamp::{
+use sched_policy::uclamp::{
     SCHED_ATTR_SIZE_VER0, SCHED_ATTR_SIZE_VER1, SCHED_FLAG_ALL_SUPPORTED, SCHED_FLAG_KEEP_PARAMS,
     SCHED_FLAG_KEEP_POLICY, UclampPair,
 };
@@ -213,7 +213,7 @@ pub async fn sys_sched_setattr(
             attr.sched_util_max,
         )
         .map_err(|_| KernelError::InvalidValue)?
-    } else if (attr.sched_flags & libkernel_sched_policy::uclamp::SCHED_FLAG_UTIL_CLAMP) != 0 {
+    } else if (attr.sched_flags & sched_policy::uclamp::SCHED_FLAG_UTIL_CLAMP) != 0 {
         return Err(KernelError::InvalidValue);
     } else {
         cur_uclamp
@@ -253,13 +253,13 @@ pub async fn sys_sched_setattr(
             return Err(KernelError::InvalidValue);
         }
 
-        // Global EDF/CBS admission control via `libkernel_rt::cbs`.
+        // Global EDF/CBS admission control via `rt::cbs`.
         let cpus = ArchImpl::cpu_count().max(1) as u64;
-        let new_params = libkernel_rt::cbs::CbsParams {
+        let new_params = rt::cbs::CbsParams {
             runtime_ns,
             period_ns,
         };
-        let mut all_params = alloc::vec![libkernel_rt::cbs::CbsParams {
+        let mut all_params = alloc::vec![rt::cbs::CbsParams {
             runtime_ns,
             period_ns: period_ns.saturating_mul(cpus),
         }];
@@ -276,17 +276,14 @@ pub async fn sys_sched_setattr(
                 && let Some(dl) = *other.deadline_params.lock_save_irq()
                 && dl.period_ns > 0
             {
-                all_params.push(libkernel_rt::cbs::CbsParams {
+                all_params.push(rt::cbs::CbsParams {
                     runtime_ns: dl.runtime_ns,
                     period_ns: dl.period_ns.saturating_mul(cpus),
                 });
             }
         }
-        libkernel_rt::cbs::admission_check(
-            &all_params,
-            (libkernel_rt::cbs::CBS_BANDWIDTH_SCALE * 95) / 100,
-        )
-        .map_err(|_| KernelError::InUse)?;
+        rt::cbs::admission_check(&all_params, (rt::cbs::CBS_BANDWIDTH_SCALE * 95) / 100)
+            .map_err(|_| KernelError::InUse)?;
         let part = crate::process::partition::partition_for_task(&task);
         let waiters = crate::process::partition::replace_cbs(&part, new_params)?;
 

@@ -2,10 +2,10 @@
 //!
 //! All register encoding, validation, bounds checking, and lock-free snapshot
 //! logic lives in the pure-safe `#![forbid(unsafe_code)]` crate
-//! `libkernel_cpufreq_intel`. This module performs only the minimal ring-0
+//! `cpufreq_intel`. This module performs only the minimal ring-0
 //! `CPUID` and `rdmsr`/`wrmsr` accesses.
 
-use libkernel_cpufreq_intel::{
+use cpufreq_intel::{
     hfi::{
         HW_FEEDBACK_CONFIG_HFI_ENABLE_BIT, HfiFeatures, MSR_IA32_HW_FEEDBACK_CONFIG,
         MSR_IA32_HW_FEEDBACK_PTR, encode_hw_feedback_ptr,

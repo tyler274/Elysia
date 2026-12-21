@@ -11,7 +11,7 @@ use crate::sge::{IovaRange, MAX_MSG_LEN, MAX_SGE, Sge, decode_sge_list};
 use crate::table::ResourceTable;
 use alloc::sync::Arc;
 use elymalloc_core::{ArenaConfig, ArenaQuota};
-use libkernel_security::toctou::CopyOnceSlice;
+use security::toctou::CopyOnceSlice;
 
 const UNLIMITED: PinLimits = PinLimits {
     memlock_bytes: None,

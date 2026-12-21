@@ -1,12 +1,12 @@
 //! Direct Verus-to-crate refinement proofs for the `M6.10` `Moss-RT` hard-RT
-//! determinism lock (`DAB-535`), binding `crates/libkernel-rt/src/rt_asym_lock.rs`
+//! determinism lock (`DAB-535`), binding `crates/sched/rt/src/rt_asym_lock.rs`
 //! via `#[path]`.
 //!
 //! Zero `assume`, zero `admit`, zero `external_body`, zero stubs.
 
 use vstd::prelude::*;
 
-#[path = "../../crates/libkernel-rt/src/rt_asym_lock.rs"]
+#[path = "../../crates/sched/rt/src/rt_asym_lock.rs"]
 pub mod rt_asym_lock;
 
 verus! {

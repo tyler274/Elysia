@@ -40,7 +40,7 @@ use libkernel::{
     proc::ids::{Gid, Uid},
     sync::condvar::WakeupType,
 };
-use libkernel_pipe::{
+use pipe::{
     BlockingReadPoll, NonblockReadDecision, PIPE_INODE_MODE, WritePoll, decide_blocking_read,
     decide_nonblock_read, decide_write,
 };

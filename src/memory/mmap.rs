@@ -28,7 +28,7 @@ use libkernel::{
     },
 };
 
-use libkernel_security::{
+use security::{
     SecurityError,
     mitigations::{MitigationPolicy, PROT_EXEC, PROT_READ, PROT_WRITE},
     pinsyscalls::{MAP_STACK, StackKind, StackVma},
@@ -635,7 +635,7 @@ pub fn sys_pkey_mprotect(
 /// Handles `pkey_alloc(2)`. Validates `flags == 0` and known `init_val` bits;
 /// reports `ENOSPC` when hardware PKU protection keys are not enabled.
 pub fn sys_pkey_alloc(flags: u64, init_val: u64) -> Result<usize> {
-    let _ = libkernel_security::mitigations::validate_pkey_alloc(flags, init_val)
+    let _ = security::mitigations::validate_pkey_alloc(flags, init_val)
         .map_err(security_err_to_kernel)?;
     if !MMAP_SECURITY_POLICY.enable_pku {
         return Err(KernelError::NoSpace);
@@ -645,8 +645,7 @@ pub fn sys_pkey_alloc(flags: u64, init_val: u64) -> Result<usize> {
 
 /// Handles `pkey_free(2)`. Rejects default key `0` and out-of-range keys.
 pub fn sys_pkey_free(pkey: i32) -> Result<usize> {
-    let key =
-        libkernel_security::mitigations::validate_pkey(pkey).map_err(security_err_to_kernel)?;
+    let key = security::mitigations::validate_pkey(pkey).map_err(security_err_to_kernel)?;
     if key == 0 {
         return Err(KernelError::InvalidValue);
     }

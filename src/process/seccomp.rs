@@ -1,5 +1,5 @@
 //! Linux `seccomp(2)` classic BPF (`cBPF`) syscall filtering backed by
-//! `libkernel_security::seccomp` (`#![forbid(unsafe_code)]`, Verus + Kani verified).
+//! `security::seccomp` (`#![forbid(unsafe_code)]`, Verus + Kani verified).
 
 use alloc::{sync::Arc, vec::Vec};
 use core::sync::atomic::Ordering;
@@ -8,13 +8,13 @@ use libkernel::{
     memory::address::{TUA, UA},
     proc::caps::CapabilitiesFlags,
 };
-pub use libkernel_security::seccomp::{
+pub use security::seccomp::{
     BPF_MAXINSNS, SECCOMP_RET_ACTION_FULL, SECCOMP_RET_ALLOW, SECCOMP_RET_DATA, SECCOMP_RET_ERRNO,
     SECCOMP_RET_KILL_PROCESS, SECCOMP_RET_KILL_THREAD, SECCOMP_RET_LOG, SECCOMP_RET_TRACE,
     SECCOMP_RET_TRAP, SECCOMP_RET_USER_NOTIF, SeccompData as LibSeccompData, SockFilter,
     ValidatedSeccompProgram, stack_results, validate_abi_syscall, validate_program,
 };
-use libkernel_security::toctou::SingleFetchGuard;
+use security::toctou::SingleFetchGuard;
 
 use crate::{
     memory::uaccess::{UserCopyable, copy_from_user, copy_from_user_slice},
@@ -36,9 +36,9 @@ const SECCOMP_FILTER_FLAG_NEW_LISTENER: usize = 1 << 3;
 const MAX_INSNS_PER_PATH: usize = 32_768;
 
 #[cfg(target_arch = "x86_64")]
-const EXPECTED_AUDIT_ARCH: u32 = libkernel_security::seccomp::AUDIT_ARCH_X86_64;
+const EXPECTED_AUDIT_ARCH: u32 = security::seccomp::AUDIT_ARCH_X86_64;
 #[cfg(target_arch = "aarch64")]
-const EXPECTED_AUDIT_ARCH: u32 = libkernel_security::seccomp::AUDIT_ARCH_AARCH64;
+const EXPECTED_AUDIT_ARCH: u32 = security::seccomp::AUDIT_ARCH_AARCH64;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -79,7 +79,7 @@ fn is_strict_allowed_syscall(nr: i32) -> bool {
 }
 
 /// Evaluates any seccomp mode/filters active on the current task using
-/// `libkernel_security::seccomp` (`validate_abi_syscall`, `ValidatedSeccompProgram`,
+/// `security::seccomp` (`validate_abi_syscall`, `ValidatedSeccompProgram`,
 /// and monotone `stack_results`).
 pub fn evaluate(ctx: &ProcessCtx, data: SeccompData) -> SeccompVerdict {
     let task = ctx.shared();
@@ -169,7 +169,7 @@ pub async fn install_filter_from_user(ctx: &ProcessCtx, prog_ptr: TUA<SockFprog>
         .validate(|p| {
             let count = p.len as usize;
             if count == 0 || count > BPF_MAXINSNS || p.filter.is_null() {
-                Err(libkernel_security::SecurityError::Einval)
+                Err(security::SecurityError::Einval)
             } else {
                 Ok(())
             }

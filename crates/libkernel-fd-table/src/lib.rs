@@ -14,7 +14,7 @@ extern crate alloc;
 pub mod reservation;
 
 use alloc::vec::Vec;
-use libkernel_security::capsicum::{CapError, FdRights, Rights};
+use security::capsicum::{CapError, FdRights, Rights};
 
 pub use reservation::{ReservationStore, ReservationToken, Reservations, ReservedGuard};
 

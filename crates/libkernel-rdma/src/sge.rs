@@ -2,8 +2,8 @@
 
 use crate::RdmaError;
 use crate::handle::Key;
-use libkernel_security::toctou::CopyOnceSlice;
-use libkernel_security::uaccess::validate_user_slice;
+use security::toctou::CopyOnceSlice;
+use security::uaccess::validate_user_slice;
 
 /// Largest scatter-gather list accepted per work request.
 pub const MAX_SGE: usize = 32;

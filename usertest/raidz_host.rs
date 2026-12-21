@@ -1,6 +1,6 @@
 //! Run with `scripts/test-raidz-host.sh`, which CI runs too. It builds with
 //! `rustc --edition=2024 --test usertest/raidz_host.rs` and passes
-//! `--extern moss_zfs=... --extern moss_zfs_ioctl=...` for the two host rlibs.
+//! `--extern moss_zfs=... --extern elysia_zfs_ioctl=...` for the two host rlibs.
 //! `--cfg moss_zfs_host` selects the std mutex; this file is not part of the kernel crate.
 //! MOSS_ZFS_M5B_ORACLE_DIR points at the RAIDZ1 oracle images from
 //! `usertest/fixtures/m5b-raidz1`.
@@ -10,7 +10,7 @@
 mod vdev;
 
 use moss_zfs::{DatasetKey, ZplFilesystem, checksum::sha256_digest};
-use moss_zfs_ioctl::{DevZfsTransportCodec, PoolScanReq, ReplyStatus, ScanMode, ZfsIoctlRequest};
+use elysia_zfs_ioctl::{DevZfsTransportCodec, PoolScanReq, ReplyStatus, ScanMode, ZfsIoctlRequest};
 use std::cell::Cell;
 use vdev::SharedDev;
 

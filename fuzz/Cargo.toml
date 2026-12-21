@@ -21,7 +21,7 @@ fs-ext4 = { path = "../crates/fs/fs-ext4" }
 fs-fat32 = { path = "../crates/fs/fs-fat32" }
 fs-squashfs = { path = "../crates/fs/fs-squashfs" }
 libkernel-pci = { path = "../crates/libkernel-pci" }
-libkernel-vfs = { path = "../crates/libkernel-vfs" }
+vfs = { path = "../crates/fs/vfs" }
 tokio = { version = "1.47.1", features = ["rt"] }
 
 [[bin]]

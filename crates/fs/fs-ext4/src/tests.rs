@@ -1,8 +1,8 @@
 //! Supplemental disk-format tests of the MOSS driver (not host syscall tests).
 use super::*;
 use libkernel_core::test::MockCpuOps;
-use libkernel_vfs::BlockDevice;
 use std::{fs, os::unix::fs::FileExt, process::Command};
+use vfs::BlockDevice;
 
 #[tokio::test]
 async fn extent_guard_precedes_block_io() {

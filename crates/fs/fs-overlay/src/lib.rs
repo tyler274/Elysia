@@ -30,7 +30,7 @@ use libkernel_core::{
     error::{FsError, KernelError, Result},
 };
 use libkernel_sync::mutex::Mutex;
-use libkernel_vfs::{
+use vfs::{
     DirStream, Dirent, FileType, Filesystem, Inode, InodeId, SimpleDirStream,
     attr::{FileAttr, FilePermissions},
     path::Path,

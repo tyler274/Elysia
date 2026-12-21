@@ -1,6 +1,6 @@
 //! Per-core MemGuard memory-bandwidth regulation runtime (`RT-M8.1b`, `DAB-250`).
 //!
-//! Connects [`libkernel_rt::memguard::CoreMonitor`] to platform PMU counter
+//! Connects [`rt::memguard::CoreMonitor`] to platform PMU counter
 //! plans from [`libkernel_perf::pmu`], overflow interrupts, periodic timer
 //! replenishment, scheduler best-effort throttling, and `/proc/kdebug`.
 
@@ -14,14 +14,14 @@ use core::{
 
 use libkernel::error::{KernelError, Result};
 use libkernel_perf::pmu::MemGuardCounterPlan;
-use libkernel_rt::{
+#[cfg(target_arch = "x86_64")]
+use moss_ostd::typed_io::MsrBackend;
+use rt::{
     RtError,
     memguard::{
         CoreBudget, CoreMonitor, MAX_MEMGUARD_CORES, MemGuardConfig, PmuSupport, Regulation,
     },
 };
-#[cfg(target_arch = "x86_64")]
-use moss_ostd::typed_io::MsrBackend;
 
 use crate::{
     arch::{Arch, ArchImpl},
@@ -37,8 +37,8 @@ const PMU_MSR: crate::arch::x86_64::typed_io::X86Msr =
     unsafe { crate::arch::x86_64::typed_io::X86Msr::new() };
 
 #[cfg(target_arch = "x86_64")]
-fn plan_msrs(plan: MemGuardCounterPlan) -> libkernel_rt::memguard::PmuCounterMsrs {
-    libkernel_rt::memguard::PmuCounterMsrs {
+fn plan_msrs(plan: MemGuardCounterPlan) -> rt::memguard::PmuCounterMsrs {
+    rt::memguard::PmuCounterMsrs {
         counter_index: plan.counter_index,
         ctl_msr: plan.ctl_msr,
         ctr_msr: plan.ctr_msr,

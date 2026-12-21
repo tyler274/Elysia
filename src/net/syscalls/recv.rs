@@ -19,7 +19,7 @@ pub async fn sys_recvfrom(
         .shared()
         .fd_table
         .lock_save_irq()
-        .get_checked(fd, libkernel_security::capsicum::Rights::READ)?;
+        .get_checked(fd, security::capsicum::Rights::READ)?;
     if flags != 0 {
         log::warn!("sys_recvfrom: flags parameter is not supported yet: {flags}");
     }

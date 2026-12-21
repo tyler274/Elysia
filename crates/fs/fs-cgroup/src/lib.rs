@@ -28,7 +28,7 @@ use libkernel_core::{
     error::{FsError, KernelError, Result},
 };
 use libkernel_sync::spinlock::SpinLockIrq as SpinLock;
-use libkernel_vfs::{
+use vfs::{
     CGROUPFS_ID, DirStream, Dirent, FileType, Filesystem, Inode, InodeId, SimpleDirStream,
     attr::{FileAttr, FilePermissions},
 };
@@ -204,8 +204,8 @@ impl Default for CgroupNodeState {
             subtree_control: BTreeSet::new(),
             uclamp_min_scale: 0,
             uclamp_min_bps: 0,
-            uclamp_max_scale: libkernel_sched_policy::uclamp::SCHED_CAPACITY_SCALE,
-            uclamp_max_bps: libkernel_sched_policy::uclamp::UCLAMP_PERCENT_SCALE,
+            uclamp_max_scale: sched_policy::uclamp::SCHED_CAPACITY_SCALE,
+            uclamp_max_bps: sched_policy::uclamp::UCLAMP_PERCENT_SCALE,
         }
     }
 }
@@ -529,7 +529,7 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupControlInode<C, H> 
             CgroupFileKind::CpuUclampMin => {
                 let state = self.node.state.lock_save_irq();
                 let mut buf = [0u8; 8];
-                let n = libkernel_sched_policy::uclamp::format_uclamp_percent_into(
+                let n = sched_policy::uclamp::format_uclamp_percent_into(
                     state.uclamp_min_scale,
                     state.uclamp_min_bps,
                     &mut buf,
@@ -539,7 +539,7 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupControlInode<C, H> 
             CgroupFileKind::CpuUclampMax => {
                 let state = self.node.state.lock_save_irq();
                 let mut buf = [0u8; 8];
-                let n = libkernel_sched_policy::uclamp::format_uclamp_percent_into(
+                let n = sched_policy::uclamp::format_uclamp_percent_into(
                     state.uclamp_max_scale,
                     state.uclamp_max_bps,
                     &mut buf,
@@ -677,7 +677,7 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> Inode for CgroupControlIn
                 }
             }
             CgroupFileKind::CpuUclampMin => {
-                let (scale, bps) = libkernel_sched_policy::uclamp::parse_uclamp_percent(value)
+                let (scale, bps) = sched_policy::uclamp::parse_uclamp_percent(value)
                     .map_err(|_| KernelError::InvalidValue)?;
                 let mut state = self.node.state.lock_save_irq();
                 if scale > state.uclamp_max_scale {
@@ -687,7 +687,7 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> Inode for CgroupControlIn
                 state.uclamp_min_bps = bps;
             }
             CgroupFileKind::CpuUclampMax => {
-                let (scale, bps) = libkernel_sched_policy::uclamp::parse_uclamp_percent(value)
+                let (scale, bps) = sched_policy::uclamp::parse_uclamp_percent(value)
                     .map_err(|_| KernelError::InvalidValue)?;
                 let mut state = self.node.state.lock_save_irq();
                 if scale < state.uclamp_min_scale {

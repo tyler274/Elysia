@@ -2,7 +2,7 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Ownership classification matching `libkernel-vbs::npt::PageOwner`.
+/// Ownership classification matching `vbs::npt::PageOwner`.
 #[derive(PartialEq, Eq)]
 pub enum SpecEnclavePageOwner {
     Free,
@@ -13,7 +13,7 @@ pub enum SpecEnclavePageOwner {
     Wiping,
 }
 
-/// Secret classes matching `libkernel-vbs::enclave::SecretClass`.
+/// Secret classes matching `vbs::enclave::SecretClass`.
 #[derive(PartialEq, Eq)]
 pub enum SpecSecretClass {
     ZfsWrapKey,
@@ -356,7 +356,7 @@ pub proof fn lemma_enclave_rpc_zero_key_leakage(ingress_scrubbed: bool)
 {
 }
 
-/// Abstract `mseal(2)` region matching `libkernel-vbs::lsa_guard::MsealRegion`.
+/// Abstract `mseal(2)` region matching `vbs::lsa_guard::MsealRegion`.
 pub struct SpecMsealRegion {
     pub start: nat,
     pub len: nat,

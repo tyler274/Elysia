@@ -1,10 +1,10 @@
 use crate::register_test;
 
-/// Runs `/bin/moss-bhyve` with `arg` and returns its exit status. Exits the
+/// Runs `/bin/elysia-bhyve` with `arg` and returns its exit status. Exits the
 /// test child as skipped when the binary reports no usable `/dev/kvm`.
 fn run_bhyve(arg: Option<&core::ffi::CStr>) -> i32 {
     let argv = [
-        c"/bin/moss-bhyve".as_ptr(),
+        c"/bin/elysia-bhyve".as_ptr(),
         arg.map_or(core::ptr::null(), |a| a.as_ptr()),
         core::ptr::null(),
     ];
@@ -20,7 +20,7 @@ fn run_bhyve(arg: Option<&core::ffi::CStr>) -> i32 {
         }
         let mut status = 0;
         assert_eq!(libc::waitpid(pid, &mut status, 0), pid);
-        assert!(libc::WIFEXITED(status), "moss-bhyve status {status:#x}");
+        assert!(libc::WIFEXITED(status), "elysia-bhyve status {status:#x}");
         let code = libc::WEXITSTATUS(status);
         if code == crate::SKIP_EXIT {
             libc::_exit(crate::SKIP_EXIT);
@@ -29,13 +29,13 @@ fn run_bhyve(arg: Option<&core::ffi::CStr>) -> i32 {
     }
 }
 
-/// `moss-bhyve` creates a VM, enters capability mode and boots its guest
+/// `elysia-bhyve` creates a VM, enters capability mode and boots its guest
 /// to the serial banner.
 fn test_bhyve_boots_sandboxed_guest() {
-    assert_eq!(run_bhyve(None), 0, "moss-bhyve failed to boot its guest");
+    assert_eq!(run_bhyve(None), 0, "elysia-bhyve failed to boot its guest");
 }
 
-/// After the guest runs, `moss-bhyve --probe` acts as a compromised VMM:
+/// After the guest runs, `elysia-bhyve --probe` acts as a compromised VMM:
 /// opening host files, creating sockets, reopening `/dev/kvm`, rewriting
 /// vCPU registers, signalling `init` and exec must all fail.
 fn test_bhyve_compromised_vmm_is_contained() {

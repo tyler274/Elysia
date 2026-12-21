@@ -1,0 +1,18 @@
+[package]
+name = "elysia-bhyve"
+version = "0.1.0"
+edition = "2024"
+description = "One-process-per-VM userspace VMM for Moss /dev/kvm, sandboxed with Capsicum capability mode"
+license = "MIT"
+
+[dependencies]
+libc = "0.2"
+security = { path = "../../security/security" }
+vmm = { path = "../vmm" }
+
+[[bin]]
+name = "elysia-bhyve"
+path = "src/main.rs"
+
+[lints]
+workspace = true

@@ -399,7 +399,7 @@ pub async fn sys_perf_event_open(
             crate::process::ptrace::check_ptrace_or_vm_access(
                 &caller,
                 &target,
-                libkernel_security::ptrace::PtraceMode::Read,
+                security::ptrace::PtraceMode::Read,
             )?;
         }
     }

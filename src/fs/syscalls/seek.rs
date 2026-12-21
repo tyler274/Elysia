@@ -20,7 +20,7 @@ pub async fn sys_lseek(ctx: &ProcessCtx, fd: Fd, offset: isize, whence: i32) -> 
         .shared()
         .fd_table
         .lock_save_irq()
-        .get_checked(fd, libkernel_security::capsicum::Rights::SEEK)?;
+        .get_checked(fd, security::capsicum::Rights::SEEK)?;
 
     let (ops, ctx) = &mut *fd.lock().await;
 

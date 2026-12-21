@@ -10,7 +10,7 @@ use libkernel::{
 };
 
 use super::{Tid, find_task_by_tid, thread_group::pid::PidT};
-use libkernel_caps::{
+use caps::{
     CapVersion, LINUX_CAPABILITY_VERSION_3, decode_cap_version, is_self_cap_target, join_caps_u64,
     split_caps_u64,
 };

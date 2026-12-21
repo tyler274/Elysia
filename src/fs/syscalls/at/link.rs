@@ -99,7 +99,7 @@ pub async fn sys_linkat(
         let same_parent = alloc::sync::Arc::ptr_eq(&old_parent, &parent_inode);
         crate::process::landlock::check_refer(
             &task,
-            libkernel_security::landlock::ReferKind::Link,
+            security::landlock::ReferKind::Link,
             false,
             &[old_parent],
             core::slice::from_ref(&parent_inode),

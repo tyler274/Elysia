@@ -2,7 +2,7 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Monotonic IOMMU lockdown state matching `libkernel-vbs::dma_drtm::IommuLockState`.
+/// Monotonic IOMMU lockdown state matching `vbs::dma_drtm::IommuLockState`.
 #[derive(PartialEq, Eq)]
 pub enum SpecIommuLockState {
     Unlocked,
@@ -10,7 +10,7 @@ pub enum SpecIommuLockState {
     RuntimeAmdViLocked,
 }
 
-/// External or quarantined DMA device class matching `libkernel-vbs::dma_drtm::DmaDeviceClass`.
+/// External or quarantined DMA device class matching `vbs::dma_drtm::DmaDeviceClass`.
 #[derive(PartialEq, Eq)]
 pub enum SpecDmaDeviceClass {
     Pcie,
@@ -19,7 +19,7 @@ pub enum SpecDmaDeviceClass {
     ProprietaryGpu,
 }
 
-/// Protected frame classification matching `libkernel-vbs::dma_drtm::ProtectedFrameKind`.
+/// Protected frame classification matching `vbs::dma_drtm::ProtectedFrameKind`.
 #[derive(PartialEq, Eq)]
 pub enum SpecProtectedFrameKind {
     L0Hypervisor,
@@ -208,7 +208,7 @@ pub proof fn lemma_cet_pin_monotonic_no_relax(
 {
 }
 
-/// Abstract memory access kind matching `libkernel-vbs::npt::AccessKind`.
+/// Abstract memory access kind matching `vbs::npt::AccessKind`.
 #[derive(PartialEq, Eq)]
 pub enum SpecShstkAccess {
     Read,

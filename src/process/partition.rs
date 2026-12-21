@@ -1,5 +1,5 @@
 //! INTEGRITY-style isolation partition kernel facade backed by the pure-safe
-//! `#![forbid(unsafe_code)]` crate [`libkernel_partition`].
+//! `#![forbid(unsafe_code)]` crate [`partition`].
 
 use alloc::{
     format,
@@ -16,20 +16,20 @@ use libkernel::error::{KernelError, Result};
 use libkernel::fault_recovery::{FaultPolicy, RecoveryDecision};
 use libkernel::partition::{HealthStatus, PartitionCaps, PartitionId, PartitionQosPolicy};
 use libkernel::proc::caps::CapabilitiesFlags;
-pub use libkernel_partition::FaultRecoveryOutcome;
-use libkernel_partition::{
+pub use partition::FaultRecoveryOutcome;
+use partition::{
     CbsChargeResult, Checkpoint, DEFAULT_PARTITION_QUOTA_BYTES, PartitionReportRow,
     PartitionRtErrorKind, PartitionTable, build_policy_budgets, charge_cbs_server,
     classify_rt_error, format_partition_report_row, is_valid_user_addr, pack_qos_ids,
     to_rt_partition_id,
 };
 #[cfg(target_arch = "x86_64")]
-use libkernel_partition::{criticality_for_exclusive, unpack_qos_ids};
+use partition::{criticality_for_exclusive, unpack_qos_ids};
 #[cfg(target_arch = "x86_64")]
-use libkernel_rt::cache_partition::{
+use rt::cache_partition::{
     CatCapabilities, ClosMember, ClosRequest, Criticality, l3_domains, l3_sharing_from_cache_leaf,
 };
-use libkernel_rt::{
+use rt::{
     RtError,
     cache_partition::{CatEnforcement, ClosMasks},
     cbs::{CBS_BANDWIDTH_SCALE, CbsParams, CbsServerState, admission_check},
@@ -50,7 +50,7 @@ const USER_ADDR_LIMIT: u64 = 0x0000_8000_0000_0000;
 const USER_ADDR_LIMIT: u64 = 0x0001_0000_0000_0000;
 
 /// Per-task `RT-M6.4` fault-recovery state attached to [`Task`].
-pub type TaskFaultRecovery = libkernel_partition::TaskFaultRecovery<UserCtx>;
+pub type TaskFaultRecovery = partition::TaskFaultRecovery<UserCtx>;
 
 /// Registered INTEGRITY-style isolation partition with capability bounds,
 /// memory quota, hardware QoS (`M6.5d`), and Health Monitor telemetry (`RT-M5`).

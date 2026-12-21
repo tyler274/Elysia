@@ -11,7 +11,7 @@ use libkernel::fs::path::Path;
 use libkernel::fs::stats::FilesystemStats;
 use libkernel::memory::address::TUA;
 use libkernel::pod::Pod;
-use libkernel_statfs_abi::{normalize_frsize, split_fsid_i32};
+use statfs_abi::{normalize_frsize, split_fsid_i32};
 
 // `__statfs_word` is `__kernel_long_t` on AArch64. Keep this definition in
 // sync with include/uapi/asm-generic/statfs.h rather than with the host ABI.

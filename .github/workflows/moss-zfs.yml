@@ -4,9 +4,9 @@ on:
   push:
     branches: [ master ]
     paths:
-      - 'crates/moss-zfs/**'
-      - 'crates/moss-zfs-cli/**'
-      - 'crates/moss-zfs-ioctl/**'
+      - 'crates/zfs/moss-zfs/**'
+      - 'crates/zfs/elysia-zfs-cli/**'
+      - 'crates/zfs/elysia-zfs-ioctl/**'
       - 'src/drivers/fs/zfs.rs'
       - 'src/drivers/fs/zfs/**'
       - 'usertest/raidz_host.rs'
@@ -16,9 +16,9 @@ on:
   pull_request:
     branches: [ master ]
     paths:
-      - 'crates/moss-zfs/**'
-      - 'crates/moss-zfs-cli/**'
-      - 'crates/moss-zfs-ioctl/**'
+      - 'crates/zfs/moss-zfs/**'
+      - 'crates/zfs/elysia-zfs-cli/**'
+      - 'crates/zfs/elysia-zfs-ioctl/**'
       - 'src/drivers/fs/zfs.rs'
       - 'src/drivers/fs/zfs/**'
       - 'usertest/raidz_host.rs'
@@ -46,23 +46,23 @@ jobs:
           rustflags: ""
 
       - name: Check formatting
-        working-directory: crates/moss-zfs
+        working-directory: crates/zfs/moss-zfs
         run: cargo fmt --all -- --check
 
       - name: Clippy (host, all features & targets)
-        working-directory: crates/moss-zfs
+        working-directory: crates/zfs/moss-zfs
         run: cargo clippy --target x86_64-unknown-linux-gnu --all-features --all-targets -- -D warnings
 
       - name: Clippy (x86_64-unknown-none, no_std)
-        working-directory: crates/moss-zfs
+        working-directory: crates/zfs/moss-zfs
         run: cargo clippy --target x86_64-unknown-none -- -D warnings
 
       - name: Clippy (aarch64-unknown-none-softfloat, no_std)
-        working-directory: crates/moss-zfs
+        working-directory: crates/zfs/moss-zfs
         run: cargo clippy --target aarch64-unknown-none-softfloat -- -D warnings
 
       - name: Unit & integration tests (no_std default + std feature + proptest + crash chaos)
-        working-directory: crates/moss-zfs
+        working-directory: crates/zfs/moss-zfs
         env:
           PROPTEST_CASES: "256"
         run: |
@@ -70,7 +70,7 @@ jobs:
           cargo test --target x86_64-unknown-linux-gnu --all-features
 
       - name: Standalone ZFS parser fuzz replay & clippy
-        working-directory: crates/moss-zfs/fuzz
+        working-directory: crates/zfs/moss-zfs/fuzz
         run: |
           cargo fmt --all -- --check
           cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
@@ -141,7 +141,7 @@ jobs:
           cargo kani --version
 
       - name: Run bounded Kani proofs for moss-zfs
-        working-directory: crates/moss-zfs
+        working-directory: crates/zfs/moss-zfs
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: cargo kani -j --output-format terse
@@ -168,13 +168,13 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            crates/moss-zfs/target
-          key: ${{ runner.os }}-moss-zfs-loom-${{ hashFiles('crates/moss-zfs/Cargo.toml', 'crates/moss-zfs/src/**') }}
+            crates/zfs/moss-zfs/target
+          key: ${{ runner.os }}-moss-zfs-loom-${{ hashFiles('crates/zfs/moss-zfs/Cargo.toml', 'crates/zfs/moss-zfs/src/**') }}
           restore-keys: |
             ${{ runner.os }}-moss-zfs-loom-
 
       - name: Run Loom DPOR concurrency proofs (release mode)
-        working-directory: crates/moss-zfs
+        working-directory: crates/zfs/moss-zfs
         env:
           RUSTFLAGS: "--cfg loom"
           LOOM_MAX_PREEMPTIONS: "2"
@@ -203,13 +203,13 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            crates/moss-zfs/target/miri
-          key: ${{ runner.os }}-moss-zfs-miri-${{ hashFiles('crates/moss-zfs/Cargo.toml', 'crates/moss-zfs/src/**') }}
+            crates/zfs/moss-zfs/target/miri
+          key: ${{ runner.os }}-moss-zfs-miri-${{ hashFiles('crates/zfs/moss-zfs/Cargo.toml', 'crates/zfs/moss-zfs/src/**') }}
           restore-keys: |
             ${{ runner.os }}-moss-zfs-miri-
 
       - name: Run Miri Tree Borrows tests on moss-zfs
-        working-directory: crates/moss-zfs
+        working-directory: crates/zfs/moss-zfs
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows"
         # Skip the 5+ MiB synthetic vdev SHA-256 sweep in debug Miri; all other 19
@@ -230,15 +230,15 @@ jobs:
           rustflags: ""
 
       - name: Check formatting
-        working-directory: crates/moss-zfs-cli
+        working-directory: crates/zfs/elysia-zfs-cli
         run: cargo fmt --all -- --check
 
       - name: Clippy (host, all targets)
-        working-directory: crates/moss-zfs-cli
+        working-directory: crates/zfs/elysia-zfs-cli
         run: cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
 
       - name: Unit, differential, and ztest stress tests
-        working-directory: crates/moss-zfs-cli
+        working-directory: crates/zfs/elysia-zfs-cli
         run: |
           cargo test --target x86_64-unknown-linux-gnu --all-targets
           cargo run --target x86_64-unknown-linux-gnu -- ztest --seed 0x5eed --ops 16
@@ -258,22 +258,22 @@ jobs:
           rustflags: ""
 
       - name: Check formatting
-        working-directory: crates/moss-zfs-ioctl
+        working-directory: crates/zfs/elysia-zfs-ioctl
         run: cargo fmt --all -- --check
 
       - name: Clippy (host + x86_64-unknown-none + aarch64-unknown-none-softfloat)
-        working-directory: crates/moss-zfs-ioctl
+        working-directory: crates/zfs/elysia-zfs-ioctl
         run: |
           cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
           cargo clippy --target x86_64-unknown-none -- -D warnings
           cargo clippy --target aarch64-unknown-none-softfloat -- -D warnings
 
       - name: Unit & proptest checks
-        working-directory: crates/moss-zfs-ioctl
+        working-directory: crates/zfs/elysia-zfs-ioctl
         run: cargo test --target x86_64-unknown-linux-gnu --all-targets
 
       - name: Miri Tree Borrows UB check
-        working-directory: crates/moss-zfs-ioctl
+        working-directory: crates/zfs/elysia-zfs-ioctl
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-ignore-leaks"
         run: |
@@ -295,7 +295,7 @@ jobs:
             ${{ runner.os }}-kani-0.68.0-
 
       - name: Install Kani & run bounded proofs
-        working-directory: crates/moss-zfs-ioctl
+        working-directory: crates/zfs/elysia-zfs-ioctl
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: |

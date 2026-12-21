@@ -1,5 +1,5 @@
 use libkernel_core::error::{FsError, IoError, Result};
-use libkernel_vfs::blk::buffer::BlockBuffer;
+use vfs::blk::buffer::BlockBuffer;
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -122,7 +122,7 @@ mod test {
     use crate::fat::{Fat, FatEntry};
     use async_trait::async_trait;
     use libkernel_core::error::{IoError, KernelError, Result};
-    use libkernel_vfs::{BlockDevice, blk::buffer::BlockBuffer};
+    use vfs::{BlockDevice, blk::buffer::BlockBuffer};
 
     const EOC: u32 = 0xFFFFFFFF;
     const BAD: u32 = 0xFFFFFFF7;

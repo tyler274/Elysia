@@ -1,9 +1,12 @@
-//! `/dev/zfs` kernel character device bridging `moss-zfs-ioctl`
+//! `/dev/zfs` kernel character device bridging `elysia-zfs-ioctl`
 //! (`DevZfsTransportCodec` / OpenZFS `ZFS_IOC_*`) envelopes to active `Moss-ZFS` mounts.
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use async_trait::async_trait;
 use core::{future::Future, pin::Pin};
+use elysia_zfs_ioctl::{
+    ReplyStatus, ZFS_IOCTL_HEADER_SIZE, ZFS_IOCTL_MAX_PAYLOAD, ZfsIoctlCmd, ZfsIoctlHeader,
+};
 use libkernel::{
     driver::CharDevDescriptor,
     error::{FsError, KernelError, Result},
@@ -11,13 +14,10 @@ use libkernel::{
     memory::address::UA,
     proc::caps::CapabilitiesFlags,
 };
-use libkernel_security::{
+use log::info;
+use security::{
     SecurityError,
     toctou::{CopyOnceSlice, SingleFetchGuard},
-};
-use log::info;
-use moss_zfs_ioctl::{
-    ReplyStatus, ZFS_IOCTL_HEADER_SIZE, ZFS_IOCTL_MAX_PAYLOAD, ZfsIoctlCmd, ZfsIoctlHeader,
 };
 
 use crate::{
@@ -252,12 +252,12 @@ kernel_driver!(zfs_chardev_init);
 #[cfg(test)]
 mod tests {
     use super::{is_read_only_zfs_cmd, reply_status_to_result};
+    use elysia_zfs_ioctl::{ReplyStatus, ZfsIoctlCmd};
     use libkernel::error::{
         FsError, KernelError,
         syscall_error::{EBUSY, EINVAL, EIO, ENOENT, EOPNOTSUPP, EROFS, kern_err_to_syscall},
     };
     use moss_macros::ktest;
-    use moss_zfs_ioctl::{ReplyStatus, ZfsIoctlCmd};
 
     #[ktest]
     fn zfs_p0_cmd_privilege_classification() {

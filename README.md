@@ -33,7 +33,7 @@
   * Runs dynamically linked Arch/Alpine Linux userspace (`bash`, BusyBox, coreutils, `ps`, `top`, `strace`).
   * Early Qualcomm Snapdragon X (`X1E80100`) platform bring-up.
 * **`RISC-V64`**
-  * S-mode bring-up on QEMU `virt` with Sv39 `W^X` paging, OpenSBI HSM SMP, and U-mode PID 1 (`crates/libkernel-riscv64`, `crates/moss-riscv64-virt`).
+  * S-mode bring-up on QEMU `virt` with Sv39 `W^X` paging, OpenSBI HSM SMP, and U-mode PID 1 (`crates/libkernel-riscv64`, `crates/virt/elysia-riscv64-virt`).
 
 ### Async Core & 116-Crate Modular Workspace
 
@@ -45,21 +45,21 @@
 ### Scheduling, Arithmetic Tensor Geometry & Power Management
 
 * Multi-class scheduler supporting `SCHED_DEADLINE` (EDF/CBS), `SCHED_FIFO`/`SCHED_RR`, and EEVDF, paired with Priority-Inheritance locks (`PiMutex` / `FUTEX_LOCK_PI`).
-* Asymmetric multicore scheduling (`libkernel-asym-sched`) and firmware-assisted CPU frequency/governor cores (`libkernel-cpufreq-{amd,intel,arm,rv}` for AMD CPPC, Intel HWP, ARM SCMI/PSCI, and RISC-V).
-* **Arithmetic Tensor Geometry (ATG)** bounds (`crates/atg-sched`, `crates/libkernel-atg`, `crates/moss-atg-cyrene-sim`, Lean 4 certificate [`formal/lean/AtgCyreneCertificate.lean`](formal/lean/AtgCyreneCertificate.lean)): `TwoErrorBound`, CAT(0) geometry, and `GF(2)` cut-rank bounds for NUMA/CCD/cache placement and RAIDZ parity.
+* Asymmetric multicore scheduling (`asym-sched`) and firmware-assisted CPU frequency/governor cores (`libkernel-cpufreq-{amd,intel,arm,rv}` for AMD CPPC, Intel HWP, ARM SCMI/PSCI, and RISC-V).
+* **Arithmetic Tensor Geometry (ATG)** bounds (`crates/sched/atg-sched`, `crates/sched/atg`, `crates/sched/elysia-atg-cyrene-sim`, Lean 4 certificate [`formal/lean/AtgCyreneCertificate.lean`](formal/lean/AtgCyreneCertificate.lean)): `TwoErrorBound`, CAT(0) geometry, and `GF(2)` cut-rank bounds for NUMA/CCD/cache placement and RAIDZ parity.
 
 ### Memory, Compressed RAM, Virtualization & Security
 
 * Full MMU, VMA tree, Copy-on-Write (`CoW`), shared anonymous `mmap`, `mseal(2)` permanent VMA sealing, `userfaultfd(2)`, `ElyMalloc` `ArenaQuota` partition caps, and pure-Rust `libkernel-zswap` compressed swap/reclaim core.
-* `AMD-V SVM` + `NPT` + nested SVM (`/dev/kvm`, `libkernel-nested-svm`), `AMD-Vi` IOMMU per-VM DMA domain binding with revoke-before-free teardown (`libkernel-iommu`), Hypervisor-enforced Core Isolation / VBS (`libkernel-vbs`: `VTL0`/`VTL1`, `HVCI`, Key Guard), and Capsicum-sandboxed one-process-per-VM bhyve VMM (`crates/moss-bhyve`).
-* `Landlock` rename-safe filesystem enforcement, Capsicum capability mode and FD rights, `seccomp-bpf`, and in-kernel eBPF verifier + JIT (`libkernel-bpf`, `libkernel-bpf-jit`).
+* `AMD-V SVM` + `NPT` + nested SVM (`/dev/kvm`, `nested-svm`), `AMD-Vi` IOMMU per-VM DMA domain binding with revoke-before-free teardown (`libkernel-iommu`), Hypervisor-enforced Core Isolation / VBS (`vbs`: `VTL0`/`VTL1`, `HVCI`, Key Guard), and Capsicum-sandboxed one-process-per-VM bhyve VMM (`crates/virt/elysia-bhyve`).
+* `Landlock` rename-safe filesystem enforcement, Capsicum capability mode and FD rights, `seccomp-bpf`, and in-kernel eBPF verifier + JIT (`bpf`, `bpf-jit`).
 * INTEGRITY-style separation partitions with capability ACLs, Health Monitor telemetry (`/proc/kdebug`), L3 CAT mask tracking (fail-closed on unenforceable masks), and pure-safe 2oo3/TMR/Byzantine voting (`libkernel-ftmr`).
 * Opt-in, fail-closed-by-default segfault recovery (`fixup_exception`, `copy_user`, MMIO probes, `RecoveryBudget`, monotone quarantine latch, and `crates/moss-recover`).
 
 ### Pure-Rust ZFS & Storage
 
-* VFS with `ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `pidfs`, NVMe (`libkernel-nvme`, `libkernel-nvme-core`), `dm-crypt` (`libkernel-dm-crypt`), and `virtio-blk`.
-* Pure-Rust OpenZFS core (`crates/moss-zfs`, `crates/moss-zfs-simd`, `crates/moss-zfs-ioctl`, `crates/moss-zfs-cli`): read-write encrypted datasets (`aes-256-gcm` `/dev/zfs` key delivery with OpenZFS round-trip interop), read-write `RAIDZ1`/`RAIDZ2` pools, feature-flag compatibility testing, and ongoing upstream ZTS conformance work.
+* VFS with `ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `pidfs`, NVMe (`libkernel-nvme`, `libkernel-nvme-core`), `dm-crypt` (`dm-crypt`), and `virtio-blk`.
+* Pure-Rust OpenZFS core (`crates/zfs/moss-zfs`, `crates/zfs/elysia-zfs-simd`, `crates/zfs/elysia-zfs-ioctl`, `crates/zfs/elysia-zfs-cli`): read-write encrypted datasets (`aes-256-gcm` `/dev/zfs` key delivery with OpenZFS round-trip interop), read-write `RAIDZ1`/`RAIDZ2` pools, feature-flag compatibility testing, and ongoing upstream ZTS conformance work.
 
 ### Graphics, Networking, Compatibility & Time-Travel Debugging
 

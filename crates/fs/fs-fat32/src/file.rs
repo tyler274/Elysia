@@ -3,7 +3,7 @@ use alloc::sync::Arc;
 use async_trait::async_trait;
 use core::any::Any;
 use libkernel_core::error::Result;
-use libkernel_vfs::{Inode, InodeId, attr::FileAttr};
+use vfs::{Inode, InodeId, attr::FileAttr};
 
 use super::{Cluster, Fat32Operations, reader::Fat32Reader};
 

@@ -1,5 +1,5 @@
 //! Linux `inotify` kernel facade backed by the pure-safe `#![forbid(unsafe_code)]`
-//! crate [`libkernel_inotify`].
+//! crate [`inotify`].
 
 use alloc::{
     boxed::Box,
@@ -13,17 +13,15 @@ use core::{
     pin::Pin,
     sync::atomic::{AtomicU32, AtomicUsize, Ordering},
 };
+pub use inotify::{
+    IN_ACCESS, IN_ATTRIB, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_DONT_FOLLOW, IN_IGNORED,
+    IN_ISDIR, IN_MODIFY, IN_MOVE_SELF, IN_MOVED_FROM, IN_MOVED_TO, IN_ONLYDIR,
+};
+use inotify::{InotifyError, InotifyRegistry, InotifyState, PopEventOutcome, validate_watch_mask};
 use libkernel::{
     error::{FsError, KernelError, Result},
     fs::{FileType, Inode, InodeId, OpenFlags, attr::AccessMode, path::Path},
     memory::address::{TUA, UA},
-};
-pub use libkernel_inotify::{
-    IN_ACCESS, IN_ATTRIB, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_DONT_FOLLOW, IN_IGNORED,
-    IN_ISDIR, IN_MODIFY, IN_MOVE_SELF, IN_MOVED_FROM, IN_MOVED_TO, IN_ONLYDIR,
-};
-use libkernel_inotify::{
-    InotifyError, InotifyRegistry, InotifyState, PopEventOutcome, validate_watch_mask,
 };
 
 use crate::{

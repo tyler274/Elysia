@@ -7,7 +7,7 @@ use libkernel::{
     },
     proc::caps::CapabilitiesFlags,
 };
-use libkernel_security::mitigations::{KptrRestrict, scrub_kptr};
+use security::mitigations::{KptrRestrict, scrub_kptr};
 
 use crate::sched::current_work;
 

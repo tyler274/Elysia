@@ -16,7 +16,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
 use core::mem::{offset_of, size_of};
-use libkernel_security::toctou::CopyOnceSlice;
+use security::toctou::CopyOnceSlice;
 
 use crate::uapi::UverbsError;
 

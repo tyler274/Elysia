@@ -152,9 +152,9 @@ pub fn scrub_kmsg_bytes(raw: &[u8], has_cap_syslog: bool) -> Vec<u8> {
             if let Ok(hex) = core::str::from_utf8(&raw[i + 2..end])
                 && let Ok(val) = u64::from_str_radix(hex, 16)
             {
-                let masked = libkernel_security::mitigations::scrub_kptr(
+                let masked = security::mitigations::scrub_kptr(
                     val,
-                    libkernel_security::mitigations::KptrRestrict::CapSyslogOnly,
+                    security::mitigations::KptrRestrict::CapSyslogOnly,
                     false,
                 );
                 let formatted = alloc::format!("{masked:#018x}");

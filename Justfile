@@ -46,7 +46,7 @@ check-fast:
     RUSTFLAGS='-Zunstable-options --jobs-frontend=8' cargo check \
         -p libkernel-core -p libkernel-cpu -p libkernel-pci -p libkernel-proc \
         -p libkernel-sync -p libkernel-memory -p libkernel-arch \
-        -p libkernel-vfs -p fs-ext4 -p fs-fat32 \
+        -p vfs -p fs-ext4 -p fs-fat32 \
         -p fs-squashfs -p fs-tmpfs -p libkernel-proc-vm \
         -p libkernel --all-features --target "$host_target"
     cargo check --target x86_64-unknown-none
@@ -67,7 +67,7 @@ test-unit:
     cargo test \
         -p libkernel-core -p libkernel-cpu -p libkernel-pci -p libkernel-proc \
         -p libkernel-sync -p libkernel-memory -p libkernel-arch \
-        -p libkernel-vfs -p fs-ext4 -p fs-fat32 \
+        -p vfs -p fs-ext4 -p fs-fat32 \
         -p fs-squashfs -p fs-tmpfs -p libkernel-proc-vm \
         -p libkernel --all-features --target "$host_target"
 
@@ -96,13 +96,13 @@ ci-tier0:
     cargo clippy \
         -p libkernel-core -p libkernel-cpu -p libkernel-pci -p libkernel-proc \
         -p libkernel-sync -p libkernel-memory -p libkernel-arch \
-        -p libkernel-vfs -p fs-ext4 -p fs-fat32 \
+        -p vfs -p fs-ext4 -p fs-fat32 \
         -p fs-squashfs -p fs-tmpfs -p libkernel-proc-vm \
         -p libkernel --target "$host_target" --all-features --all-targets -- -D warnings
     cargo test \
         -p libkernel-core -p libkernel-cpu -p libkernel-pci -p libkernel-proc \
         -p libkernel-sync -p libkernel-memory -p libkernel-arch \
-        -p libkernel-vfs -p fs-ext4 -p fs-fat32 \
+        -p vfs -p fs-ext4 -p fs-fat32 \
         -p fs-squashfs -p fs-tmpfs -p libkernel-proc-vm \
         -p libkernel --all-features --target "$host_target"
     cargo test --package moss-uefi --target "$host_target"

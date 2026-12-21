@@ -8,7 +8,7 @@ license = "MIT"
 [dependencies]
 bitflags = { workspace = true }
 elymalloc-core = { git = "https://github.com/tyler274/ElyMalloc.git", branch = "main3", default-features = false, features = ["kernel"] }
-libkernel-security = { path = "../libkernel-security" }
+security = { path = "../security/security" }
 
 [target.'cfg(loom)'.dependencies]
 loom = { workspace = true }

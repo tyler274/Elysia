@@ -1,4 +1,4 @@
-//! Demand bound for `crates/libkernel-rt/src/cbs.rs::admission_check`.
+//! Demand bound for `crates/sched/rt/src/cbs.rs::admission_check`.
 //! Model only successful returns: validation has passed, `checked_add` is
 //! exact, and the final ppm sum is within the configured ceiling. For
 //! independent sporadic tasks with relative deadline = period, at most

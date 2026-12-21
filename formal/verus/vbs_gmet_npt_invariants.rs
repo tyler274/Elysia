@@ -14,7 +14,7 @@ pub const NPT_PHYS_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000u64;
 pub const NPT_2M_PHYS_ADDR_MASK: u64 = 0x000F_FFFF_FFE0_0000u64;
 pub spec const NPT_PAGES_PER_2M: nat = 512;
 
-/// Ownership classification matching `libkernel_vbs::npt::PageOwner`.
+/// Ownership classification matching `vbs::npt::PageOwner`.
 #[derive(PartialEq, Eq)]
 pub enum SpecOwner {
     Free,
@@ -25,7 +25,7 @@ pub enum SpecOwner {
     Wiping,
 }
 
-/// Permission triple matching `libkernel_vbs::npt::AccessPerm`.
+/// Permission triple matching `vbs::npt::AccessPerm`.
 pub struct SpecPerm {
     pub read: bool,
     pub write: bool,

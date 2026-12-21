@@ -23,7 +23,7 @@ use libkernel::{
     fs::{FileType, Inode, OpenFlags},
     memory::address::UA,
 };
-use libkernel_security::landlock::{
+use security::landlock::{
     CREATE_RULESET_VERSION, Domain, Error, Object, RULE_CAPABILITY, RULE_NAMESPACE,
     RULE_PATH_BENEATH, ReferError, ReferKind, Ruleset, SUPPORTED_ABI_VERSION, capability_attr,
     namespace_attr, path_beneath_v2,

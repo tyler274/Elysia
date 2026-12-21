@@ -3,20 +3,13 @@
 //!
 //! All protocol parsing, map storage, sparse arena paging, bytecode decoding,
 //! abstract-interpretation verification, hook profiles, and `bpffs` pin rules
-//! are delegated to pure-safe `libkernel-bpf` and `libkernel-security`.
+//! are delegated to pure-safe `bpf` and `security`.
 
 use alloc::{boxed::Box, collections::BTreeMap, format, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
-use elymalloc_core::{ArenaConfig, ArenaQuota};
-use libkernel::{
-    error::{FsError, KernelError, Result},
-    fs::OpenFlags,
-    memory::address::{TUA, UA},
-    proc::caps::CapabilitiesFlags,
-};
-use libkernel_bpf::{
+use bpf::{
     arena::{ARENA_PAGE_SIZE, ArenaMap, ArenaStats},
     bpffs::{BPFFS_MAX_PATH_LEN, BpffsObject, BpffsTable},
     hooks::{BpfHookProfile, TraceHookKind},
@@ -34,11 +27,18 @@ use libkernel_bpf::{
     },
     verifier::{VerifiedProgram, VerifierConfig, verify},
 };
-use libkernel_bpf_jit::{
+use bpf_jit::{
     BpfJitPolicy, DispatchPlan, JitArch, JitConfig, JitError, WxJitSlot, WxSealState,
     compile_for_arch,
 };
-use libkernel_security::{
+use elymalloc_core::{ArenaConfig, ArenaQuota};
+use libkernel::{
+    error::{FsError, KernelError, Result},
+    fs::OpenFlags,
+    memory::address::{TUA, UA},
+    proc::caps::CapabilitiesFlags,
+};
+use security::{
     SecurityError,
     bpf_cap::{BpfCapRights, BpfTokenPolicy},
     toctou::SingleFetchGuard,
@@ -66,7 +66,7 @@ const DEFAULT_ARENA_MAX_PAGES: usize = 4096;
 const ACTIVE_HOOK_PROFILE: BpfHookProfile = BpfHookProfile::MinimalTrace;
 /// OpenBSD-style default JIT policy: pure-safe interpreter only (zero native JIT emission).
 const ACTIVE_JIT_POLICY: BpfJitPolicy = BpfJitPolicy::InterpreterOnly;
-/// Matching `libkernel-bpf` execution gate mode for defense-in-depth cross-checking.
+/// Matching `bpf` execution gate mode for defense-in-depth cross-checking.
 const ACTIVE_JIT_GATE_MODE: BpfJitGateMode = BpfJitGateMode::InterpreterOnly;
 
 /// Return the [`JitArch`] corresponding to the running kernel target.
@@ -92,7 +92,7 @@ fn cpu_mask_to_u64(mask: crate::sched::sched_task::CpuMask) -> u64 {
     u64::from_le_bytes(bytes)
 }
 
-/// Map a [`JitError`] from `libkernel-bpf-jit` to Moss's [`KernelError`].
+/// Map a [`JitError`] from `bpf-jit` to Moss's [`KernelError`].
 const fn jit_err_to_kernel(err: JitError) -> KernelError {
     match err {
         JitError::PolicyDisabled | JitError::InvalidSealTransition { .. } => {
@@ -118,7 +118,7 @@ const BPF_MODIFY_RETURN: u32 = 26;
 const BPF_TRACE_KPROBE_MULTI: u32 = 42;
 const BPF_TRACE_UPROBE_MULTI: u32 = 49;
 
-/// Adapter bridging `RT-M3` `elymalloc_core::ArenaQuota` to `libkernel_bpf::QuotaAccount`.
+/// Adapter bridging `RT-M3` `elymalloc_core::ArenaQuota` to `bpf::QuotaAccount`.
 pub struct KernelBpfQuota(ArenaQuota);
 
 impl KernelBpfQuota {
@@ -350,7 +350,7 @@ impl FileOps for BpfFileOps {
         // across any unfaulted page in `[offset, offset + len)` so userspace
         // observes a fault instead of auto-allocation.
         let flags = state.arena_flags.get(&id).copied().unwrap_or(0);
-        if (flags & libkernel_bpf::BPF_F_SEGV_ON_FAULT) != 0 {
+        if (flags & bpf::BPF_F_SEGV_ON_FAULT) != 0 {
             let page_sz = ARENA_PAGE_SIZE as u64;
             let Some(end_off) = offset.checked_add(map_len) else {
                 return Some(Err(KernelError::InvalidValue));
@@ -568,7 +568,7 @@ pub fn arena_stats(id: u64) -> Option<ArenaStats> {
 /// Linux `sys_bpf(int cmd, union bpf_attr *attr, unsigned int size)`.
 ///
 /// Validates `cmd` and the extensible attribute envelope using pure-safe
-/// `libkernel-bpf` with single-fetch TOCTOU protection (`SingleFetchGuard`),
+/// `bpf` with single-fetch TOCTOU protection (`SingleFetchGuard`),
 /// installs real anonymous FDs in the caller's `fd_table`, and enforces
 /// capability/Capsicum/hook-profile boundaries fail-closed.
 pub async fn sys_bpf(ctx: &ProcessCtx, cmd: u32, attr: UA, size: usize) -> Result<usize> {
@@ -580,7 +580,7 @@ pub async fn sys_bpf(ctx: &ProcessCtx, cmd: u32, attr: UA, size: usize) -> Resul
 /// Linux 7.2 `common_attrs`-aware `sys_bpf` dispatch entry point.
 ///
 /// Copies both `common_attr` and `attr` once into kernel-owned buffers,
-/// validates both via `libkernel-bpf` and [`SingleFetchGuard`], and forwards
+/// validates both via `bpf` and [`SingleFetchGuard`], and forwards
 /// verifier/command diagnostics to `common.log_buf` when configured.
 #[allow(dead_code)]
 pub async fn sys_bpf_with_common(
@@ -984,7 +984,7 @@ impl FileOps for BpfStreamFileOps {
         if count == 0 {
             return Ok(0);
         }
-        let max_len = count.min(libkernel_bpf::MAX_BPF_STREAM_READ_LEN as usize);
+        let max_len = count.min(bpf::MAX_BPF_STREAM_READ_LEN as usize);
         let mut out = Vec::new();
         out.try_reserve_exact(max_len)
             .map_err(|_| KernelError::NoMemory)?;
@@ -1032,7 +1032,7 @@ fn handle_prog_stream_open(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
         }
     }
     let mut open_flags = OpenFlags::O_RDONLY | OpenFlags::O_CLOEXEC;
-    if (attr.flags & libkernel_bpf::BPF_F_STREAM_NONBLOCK) != 0 {
+    if (attr.flags & bpf::BPF_F_STREAM_NONBLOCK) != 0 {
         open_flags |= OpenFlags::O_NONBLOCK;
     }
     let file = Arc::new(OpenFile::new(

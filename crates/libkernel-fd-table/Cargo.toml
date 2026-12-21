@@ -7,7 +7,7 @@ license = "MIT"
 
 [dependencies]
 bitflags = { workspace = true }
-libkernel-security = { path = "../libkernel-security" }
+security = { path = "../security/security" }
 
 [lints]
 workspace = true

@@ -29,7 +29,7 @@ pub fn user_range_valid(addr: usize, len: usize) -> bool {
     if addr == 0 && len == 0 {
         return true;
     }
-    libkernel_security::uaccess::validate_user_slice(addr as u64, len).is_ok()
+    security::uaccess::validate_user_slice(addr as u64, len).is_ok()
 }
 
 #[derive(Debug)]

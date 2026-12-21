@@ -9,7 +9,7 @@ pub async fn sys_fstat(ctx: &ProcessCtx, fd: Fd, statbuf: TUA<Stat>) -> Result<u
         .shared()
         .fd_table
         .lock_save_irq()
-        .get_checked(fd, libkernel_security::capsicum::Rights::FSTAT)?;
+        .get_checked(fd, security::capsicum::Rights::FSTAT)?;
 
     let inode = fd.inode().ok_or(KernelError::BadFd)?;
 

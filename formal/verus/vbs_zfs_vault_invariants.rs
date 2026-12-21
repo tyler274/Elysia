@@ -2,7 +2,7 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Ownership classification matching `libkernel-vbs::npt::PageOwner`.
+/// Ownership classification matching `vbs::npt::PageOwner`.
 #[derive(PartialEq, Eq)]
 pub enum SpecVaultPageOwner {
     Free,

@@ -53,9 +53,9 @@ fi
 cp "$usertest_binary" "$rootfs_dir/bin/usertest"
 chmod 0755 "$rootfs_dir/bin/usertest"
 
-# Build the static moss-bhyve VMM, run by the bhyve usertests.
-cargo build --release --manifest-path "$base/crates/moss-bhyve/Cargo.toml" --target x86_64-unknown-linux-musl
-install -m 0755 "$base/target/x86_64-unknown-linux-musl/release/moss-bhyve" "$rootfs_dir/bin/moss-bhyve"
+# Build the static elysia-bhyve VMM, run by the bhyve usertests.
+cargo build --release --manifest-path "$base/crates/virt/elysia-bhyve/Cargo.toml" --target x86_64-unknown-linux-musl
+install -m 0755 "$base/target/x86_64-unknown-linux-musl/release/elysia-bhyve" "$rootfs_dir/bin/elysia-bhyve"
 
 rm -f "$img"
 mkfs.ext4 -F -q -d "$rootfs_dir" "$img" 64M

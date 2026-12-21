@@ -20,10 +20,8 @@ use core::{
 use dir::Fat32DirNode;
 use fat::Fat;
 use libkernel_core::error::{FsError, Result};
-use libkernel_vfs::{
-    FileType, Filesystem, Inode, InodeId, attr::FileAttr, blk::buffer::BlockBuffer,
-};
 use log::warn;
+use vfs::{FileType, Filesystem, Inode, InodeId, attr::FileAttr, blk::buffer::BlockBuffer};
 
 mod bpb;
 mod dir;

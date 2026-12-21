@@ -61,6 +61,15 @@ DOMAIN_GROUPS: tuple[str, ...] = (
     "virt",
 )
 
+# Paths kept verbatim for external compatibility (e.g. crates.io Trusted Publishing
+# and release/semver workflows targeting `crates/elysia/Cargo.toml`).
+PRESERVED_PATHS: tuple[str, ...] = ("crates/elysia",)
+
+# Package names kept verbatim for downstream git dependencies (e.g. `PhiLia093`
+# depends on `moss-zfs` by package name). Directories may still move into their
+# domain group under `--domain-grouped`.
+PRESERVED_PKGS: tuple[str, ...] = ("moss-zfs",)
+
 # Canonical mapping from post-rename package name (`new_pkg`) to one of the
 # 8 domain groups under `crates/<domain>/<new_pkg>`. Keying on `new_pkg` keeps
 # the table invariant across pre-rename, flat-rename, and domain-grouped layouts.
@@ -145,6 +154,7 @@ CRATE_DOMAIN_MAP: dict[str, str] = {
     "elysia-zfs-cli": "zfs",
     "elysia-zfs-ioctl": "zfs",
     "elysia-zfs-simd": "zfs",
+    "moss-zfs": "zfs",
     "zcp": "zfs",
     "zfs-container-lease": "zfs",
     # net (9)
@@ -213,6 +223,8 @@ class CrateRename:
 
 def map_crate_name(old_pkg: str) -> str:
     """Compute canonical Elysia package name for `old_pkg`."""
+    if old_pkg in PRESERVED_PKGS:
+        return old_pkg
     if old_pkg == "libkernel-core":
         return "elysia-core"
     if old_pkg == "libkernel":
@@ -233,6 +245,8 @@ def map_crate_domain(new_pkg: str) -> str | None:
 
 def map_crate_path(old_path: str, new_pkg: str, *, domain_grouped: bool = False) -> str:
     """Compute target repository path for `old_path`."""
+    if old_path in PRESERVED_PATHS:
+        return old_path
     if old_path == "libkernel":
         if domain_grouped:
             domain = CRATE_DOMAIN_MAP["elysia-lib"]
@@ -278,8 +292,13 @@ def discover_renames(
     *,
     pilot_fs_only: bool = False,
     domain_grouped: bool = False,
+    domains: frozenset[str] | None = None,
 ) -> list[CrateRename]:
     """Read `Cargo.toml` and `crates/` manifests to build the rename table."""
+    if domains is not None:
+        unknown = sorted(domains - set(DOMAIN_GROUPS))
+        if unknown:
+            raise ValueError(f"unknown domain group(s): {', '.join(unknown)}")
     root_cargo = tomllib.loads((repo_root / "Cargo.toml").read_text(encoding="utf-8"))
     members: list[str] = list(root_cargo.get("workspace", {}).get("members", ()))
     member_set = set(members)
@@ -298,7 +317,7 @@ def discover_renames(
         old_pkg = pkg_data.get("package", {}).get("name")
         if not old_pkg:
             continue
-        new_pkg = map_crate_name(old_pkg)
+        new_pkg = old_pkg if rel in PRESERVED_PATHS else map_crate_name(old_pkg)
         new_path = map_crate_path(rel, new_pkg, domain_grouped=domain_grouped)
         if new_pkg in seen_new_pkgs and seen_new_pkgs[new_pkg] != old_pkg:
             raise ValueError(
@@ -310,6 +329,13 @@ def discover_renames(
             continue
         if pilot_fs_only and not is_fs_pilot:
             continue
+        if domains is not None:
+            dom = map_crate_domain(new_pkg)
+            if dom is None:
+                if "core" not in domains:
+                    continue
+            elif dom not in domains:
+                continue
         renames.append(
             CrateRename(
                 old_path=rel,
@@ -497,13 +523,20 @@ def run(
     apply: bool,
     pilot_fs_only: bool,
     domain_grouped: bool = False,
+    domains: frozenset[str] | None = None,
 ) -> int:
     renames = discover_renames(
         repo_root,
         pilot_fs_only=pilot_fs_only,
         domain_grouped=domain_grouped,
+        domains=domains,
     )
-    scope_label = "fs-pilot" if pilot_fs_only else "full-workspace"
+    if pilot_fs_only:
+        scope_label = "fs-pilot"
+    elif domains is not None:
+        scope_label = "domains=" + ",".join(sorted(domains))
+    else:
+        scope_label = "full-workspace"
     layout_label = "domain-grouped" if domain_grouped else "flat"
     print(
         f"M10 rename planner ({scope_label}, {layout_label}): "
@@ -594,16 +627,28 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Place crates under domain subdirectories crates/{core,sched,fs,zfs,net,drivers,security,virt}/",
     )
+    parser.add_argument(
+        "--domains",
+        type=str,
+        default=None,
+        help="Comma-separated subset of domain groups to migrate (e.g. fs,zfs,sched,security,virt)",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    domains = (
+        frozenset(d.strip() for d in args.domains.split(",") if d.strip())
+        if args.domains
+        else None
+    )
     return run(
         args.repo_root.resolve(),
         apply=args.apply,
         pilot_fs_only=args.pilot_fs_only,
         domain_grouped=args.domain_grouped,
+        domains=domains,
     )
 
 

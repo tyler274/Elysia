@@ -45,11 +45,11 @@ jobs:
       - name: Run clippy for libkernel workspace crates (all features & targets)
         run: >
           cargo clippy
-          -p elysia -p libkernel-bpf -p libkernel-bpf-jit -p libkernel-core -p libkernel-cpu -p libkernel-dm-crypt -p libkernel-pci -p libkernel-proc
+          -p elysia -p bpf -p bpf-jit -p libkernel-core -p libkernel-cpu -p dm-crypt -p libkernel-pci -p libkernel-proc
           -p libkernel-sync -p libkernel-memory -p libkernel-arch
-          -p libkernel-vfs -p fs-cgroup -p fs-dev -p fs-ext4 -p fs-fat32 -p fs-overlay
+          -p vfs -p fs-cgroup -p fs-dev -p fs-ext4 -p fs-fat32 -p fs-overlay
           -p fs-squashfs -p fs-sys -p fs-tmpfs -p libkernel-iommu -p libkernel-macho -p libkernel-media -p libkernel-net-fw -p libkernel-net-wg -p libkernel-nvme -p libkernel-proc-vm
-          -p libkernel-perf -p libkernel-platform -p libkernel-rdma -p libkernel-zcp -p libkernel-zswap -p libkernel-riscv64 -p libkernel-rtl8126 -p libkernel-rt -p libkernel-ftmr -p moss-recover -p libkernel-security -p libkernel-ttd -p libkernel-usb -p libkernel-vbs -p libkernel-nvme-core -p libkernel-epoll -p libkernel-fd-table -p fs-anon -p libkernel-inotify -p libkernel-net-unix -p libkernel-partition -p libkernel-proc-fmt -p libkernel-ptrace -p libkernel-timerfd -p libkernel-userfaultfd -p libkernel-clone -p libkernel-futex -p libkernel-input -p libkernel-itimer -p libkernel-net-msg -p libkernel-nested-svm -p libkernel-ntsync -p libkernel-prctl -p libkernel-sched-state -p libkernel-tty -p libkernel-wait -p libkernel-copy-range -p libkernel-flock -p libkernel-mount -p libkernel-net-sockopt -p libkernel-pipe -p libkernel-pvclock -p libkernel-sched-policy -p libkernel-stat -p libkernel-irq-core -p libkernel-open-flags -p libkernel-proc-dir -p libkernel-seek -p libkernel-socket-desc -p libkernel-stat-abi -p libkernel-uts -p libkernel-xattr -p libkernel-caps -p libkernel-exit-state -p libkernel-iov -p libkernel-statfs-abi -p libkernel-linuxkpi -p moss-nv-shim -p libkernel-asym-sched -p libkernel-atg -p libkernel-cpufreq -p libkernel-cpufreq-amd -p libkernel-cpufreq-arm -p libkernel-cpufreq-intel -p libkernel-cpufreq-rv -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p moss-ttd -p moss-ostd -p libkernel
+          -p libkernel-perf -p libkernel-platform -p libkernel-rdma -p zcp -p libkernel-zswap -p libkernel-riscv64 -p libkernel-rtl8126 -p rt -p libkernel-ftmr -p moss-recover -p security -p libkernel-ttd -p libkernel-usb -p vbs -p libkernel-nvme-core -p libkernel-epoll -p libkernel-fd-table -p fs-anon -p inotify -p libkernel-net-unix -p partition -p libkernel-proc-fmt -p libkernel-ptrace -p libkernel-timerfd -p libkernel-userfaultfd -p libkernel-clone -p libkernel-futex -p libkernel-input -p libkernel-itimer -p libkernel-net-msg -p nested-svm -p libkernel-ntsync -p libkernel-prctl -p sched-state -p libkernel-tty -p libkernel-wait -p copy-range -p flock -p mount -p libkernel-net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p libkernel-irq-core -p open-flags -p libkernel-proc-dir -p seek -p libkernel-socket-desc -p stat-abi -p libkernel-uts -p xattr -p caps -p libkernel-exit-state -p libkernel-iov -p statfs-abi -p libkernel-linuxkpi -p moss-nv-shim -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p moss-ttd -p moss-ostd -p libkernel
           --target x86_64-unknown-linux-gnu
           --all-features --all-targets -- -D warnings
 
@@ -58,23 +58,23 @@ jobs:
           PROPTEST_CASES: "256"
         run: |
           cargo test \
-            -p elysia -p libkernel-bpf -p libkernel-bpf-jit -p libkernel-core -p libkernel-cpu -p libkernel-dm-crypt -p libkernel-pci -p libkernel-proc \
+            -p elysia -p bpf -p bpf-jit -p libkernel-core -p libkernel-cpu -p dm-crypt -p libkernel-pci -p libkernel-proc \
             -p libkernel-sync -p libkernel-memory -p libkernel-arch \
-            -p libkernel-vfs -p fs-cgroup -p fs-dev -p fs-ext4 -p fs-fat32 -p fs-overlay \
+            -p vfs -p fs-cgroup -p fs-dev -p fs-ext4 -p fs-fat32 -p fs-overlay \
             -p fs-squashfs -p fs-sys -p fs-tmpfs -p libkernel-iommu -p libkernel-macho -p libkernel-media -p libkernel-net-fw -p libkernel-net-wg -p libkernel-nvme -p libkernel-proc-vm \
-            -p libkernel-perf -p libkernel-platform -p libkernel-rdma -p libkernel-zcp -p libkernel-zswap -p libkernel-riscv64 -p libkernel-rtl8126 -p libkernel-rt -p libkernel-ftmr -p moss-recover -p libkernel-security -p libkernel-ttd -p libkernel-usb -p libkernel-vbs -p libkernel-nvme-core -p libkernel-epoll -p libkernel-fd-table -p fs-anon -p libkernel-inotify -p libkernel-net-unix -p libkernel-partition -p libkernel-proc-fmt -p libkernel-ptrace -p libkernel-timerfd -p libkernel-userfaultfd -p libkernel-clone -p libkernel-futex -p libkernel-input -p libkernel-itimer -p libkernel-net-msg -p libkernel-nested-svm -p libkernel-ntsync -p libkernel-prctl -p libkernel-sched-state -p libkernel-tty -p libkernel-wait -p libkernel-copy-range -p libkernel-flock -p libkernel-mount -p libkernel-net-sockopt -p libkernel-pipe -p libkernel-pvclock -p libkernel-sched-policy -p libkernel-stat -p libkernel-irq-core -p libkernel-open-flags -p libkernel-proc-dir -p libkernel-seek -p libkernel-socket-desc -p libkernel-stat-abi -p libkernel-uts -p libkernel-xattr -p libkernel-caps -p libkernel-exit-state -p libkernel-iov -p libkernel-statfs-abi -p libkernel-linuxkpi -p moss-nv-shim -p libkernel-asym-sched -p libkernel-atg -p libkernel-cpufreq -p libkernel-cpufreq-amd -p libkernel-cpufreq-arm -p libkernel-cpufreq-intel -p libkernel-cpufreq-rv -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p moss-ttd -p moss-ostd -p libkernel -p moss-uefi \
+            -p libkernel-perf -p libkernel-platform -p libkernel-rdma -p zcp -p libkernel-zswap -p libkernel-riscv64 -p libkernel-rtl8126 -p rt -p libkernel-ftmr -p moss-recover -p security -p libkernel-ttd -p libkernel-usb -p vbs -p libkernel-nvme-core -p libkernel-epoll -p libkernel-fd-table -p fs-anon -p inotify -p libkernel-net-unix -p partition -p libkernel-proc-fmt -p libkernel-ptrace -p libkernel-timerfd -p libkernel-userfaultfd -p libkernel-clone -p libkernel-futex -p libkernel-input -p libkernel-itimer -p libkernel-net-msg -p nested-svm -p libkernel-ntsync -p libkernel-prctl -p sched-state -p libkernel-tty -p libkernel-wait -p copy-range -p flock -p mount -p libkernel-net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p libkernel-irq-core -p open-flags -p libkernel-proc-dir -p seek -p libkernel-socket-desc -p stat-abi -p libkernel-uts -p xattr -p caps -p libkernel-exit-state -p libkernel-iov -p statfs-abi -p libkernel-linuxkpi -p moss-nv-shim -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p moss-ttd -p moss-ostd -p libkernel -p moss-uefi \
             --all-features --target x86_64-unknown-linux-gnu
           cargo test -p libkernel-arch --target x86_64-unknown-linux-gnu arm64
           cargo test -p libkernel-arch --target x86_64-unknown-linux-gnu x86_64
 
       - name: Run clippy and unit tests (standalone atg-sched)
-        working-directory: crates/atg-sched
+        working-directory: crates/sched/atg-sched
         run: |
           cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
           cargo test --target x86_64-unknown-linux-gnu
 
-      - name: Run clippy and unit tests (standalone moss-atg-cyrene-sim)
-        working-directory: crates/moss-atg-cyrene-sim
+      - name: Run clippy and unit tests (standalone elysia-atg-cyrene-sim)
+        working-directory: crates/sched/elysia-atg-cyrene-sim
         run: |
           cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
           cargo test --target x86_64-unknown-linux-gnu
@@ -86,7 +86,7 @@ jobs:
           cargo test --target x86_64-unknown-linux-gnu
 
       - name: Run clippy and unit tests (standalone storage-proto)
-        working-directory: crates/storage-proto
+        working-directory: crates/fs/storage-proto
         run: |
           cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
           cargo test --target x86_64-unknown-linux-gnu
@@ -120,19 +120,19 @@ jobs:
       - name: Verify no_std builds across libkernel-* subcrates
         run: |
           for pkg in \
-            elysia libkernel-bpf libkernel-bpf-jit libkernel-core libkernel-cpu libkernel-dm-crypt libkernel-pci libkernel-proc \
+            elysia bpf bpf-jit libkernel-core libkernel-cpu dm-crypt libkernel-pci libkernel-proc \
             libkernel-sync libkernel-memory libkernel-arch \
-            libkernel-vfs fs-cgroup fs-dev fs-ext4 fs-fat32 fs-overlay \
-            fs-squashfs fs-sys fs-tmpfs libkernel-iommu libkernel-macho libkernel-media libkernel-net-fw libkernel-net-wg libkernel-nvme libkernel-proc-vm libkernel-perf libkernel-platform libkernel-rdma libkernel-zcp libkernel-zswap moss-recover \
-            libkernel-riscv64 libkernel-rtl8126 libkernel-rt libkernel-ftmr libkernel-security libkernel-ttd libkernel-usb libkernel-vbs libkernel-nvme-core libkernel-epoll libkernel-fd-table fs-anon libkernel-inotify libkernel-net-unix libkernel-partition libkernel-proc-fmt libkernel-ptrace libkernel-timerfd libkernel-userfaultfd libkernel-clone libkernel-futex libkernel-input libkernel-itimer libkernel-net-msg libkernel-nested-svm libkernel-ntsync libkernel-prctl libkernel-sched-state libkernel-tty libkernel-wait libkernel-copy-range libkernel-flock libkernel-mount libkernel-net-sockopt libkernel-pipe libkernel-pvclock libkernel-sched-policy libkernel-stat libkernel-irq-core libkernel-open-flags libkernel-proc-dir libkernel-seek libkernel-socket-desc libkernel-stat-abi libkernel-uts libkernel-xattr libkernel-caps libkernel-exit-state libkernel-iov libkernel-statfs-abi libkernel-linuxkpi moss-nv-shim libkernel-asym-sched libkernel-atg libkernel-cpufreq libkernel-cpufreq-amd libkernel-cpufreq-arm libkernel-cpufreq-intel libkernel-cpufreq-rv cve-proofs drm drm-amd drm-intel drm-msm eac-lockdown oci-sandbox vmm-nested-multi zfs-container-lease moss-ostd
+            vfs fs-cgroup fs-dev fs-ext4 fs-fat32 fs-overlay \
+            fs-squashfs fs-sys fs-tmpfs libkernel-iommu libkernel-macho libkernel-media libkernel-net-fw libkernel-net-wg libkernel-nvme libkernel-proc-vm libkernel-perf libkernel-platform libkernel-rdma zcp libkernel-zswap moss-recover \
+            libkernel-riscv64 libkernel-rtl8126 rt libkernel-ftmr security libkernel-ttd libkernel-usb vbs libkernel-nvme-core libkernel-epoll libkernel-fd-table fs-anon inotify libkernel-net-unix partition libkernel-proc-fmt libkernel-ptrace libkernel-timerfd libkernel-userfaultfd libkernel-clone libkernel-futex libkernel-input libkernel-itimer libkernel-net-msg nested-svm libkernel-ntsync libkernel-prctl sched-state libkernel-tty libkernel-wait copy-range flock mount libkernel-net-sockopt pipe pvclock sched-policy stat libkernel-irq-core open-flags libkernel-proc-dir seek libkernel-socket-desc stat-abi libkernel-uts xattr caps libkernel-exit-state libkernel-iov statfs-abi libkernel-linuxkpi moss-nv-shim asym-sched atg cpufreq cpufreq-amd cpufreq-arm cpufreq-intel cpufreq-rv cve-proofs drm drm-amd drm-intel drm-msm eac-lockdown oci-sandbox vmm-nested-multi zfs-container-lease moss-ostd
           do
             cargo check -p "$pkg" --no-default-features --target x86_64-unknown-none
           done
-          cargo check --manifest-path crates/atg-sched/Cargo.toml --no-default-features --target x86_64-unknown-none
+          cargo check --manifest-path crates/sched/atg-sched/Cargo.toml --no-default-features --target x86_64-unknown-none
           cargo check --manifest-path crates/dmabuf-nvme/Cargo.toml --no-default-features --target x86_64-unknown-none
-          cargo check --manifest-path crates/storage-proto/Cargo.toml --no-default-features --target x86_64-unknown-none
+          cargo check --manifest-path crates/fs/storage-proto/Cargo.toml --no-default-features --target x86_64-unknown-none
           cargo check -p libkernel-memory --all-features --target x86_64-unknown-none
-          cargo check -p libkernel-vfs --all-features --target x86_64-unknown-none
+          cargo check -p vfs --all-features --target x86_64-unknown-none
 
       - name: Verify libkernel facade feature slices
         run: |
@@ -144,17 +144,17 @@ jobs:
       - name: Verify standalone per-crate host tests
         run: |
           for pkg in \
-            elysia libkernel-bpf libkernel-bpf-jit libkernel-core libkernel-cpu libkernel-dm-crypt libkernel-pci libkernel-proc \
+            elysia bpf bpf-jit libkernel-core libkernel-cpu dm-crypt libkernel-pci libkernel-proc \
             libkernel-sync libkernel-arch \
             fs-cgroup fs-dev fs-ext4 fs-fat32 fs-overlay \
-            fs-squashfs fs-sys fs-tmpfs libkernel-iommu libkernel-macho libkernel-media libkernel-net-fw libkernel-net-wg libkernel-nvme libkernel-proc-vm libkernel-perf libkernel-platform libkernel-rdma libkernel-zcp libkernel-zswap moss-recover \
-            libkernel-riscv64 libkernel-rtl8126 libkernel-rt libkernel-ftmr libkernel-security libkernel-ttd libkernel-usb libkernel-vbs libkernel-nvme-core libkernel-epoll libkernel-fd-table fs-anon libkernel-inotify libkernel-net-unix libkernel-partition libkernel-proc-fmt libkernel-ptrace libkernel-timerfd libkernel-userfaultfd libkernel-clone libkernel-futex libkernel-input libkernel-itimer libkernel-net-msg libkernel-nested-svm libkernel-ntsync libkernel-prctl libkernel-sched-state libkernel-tty libkernel-wait libkernel-copy-range libkernel-flock libkernel-mount libkernel-net-sockopt libkernel-pipe libkernel-pvclock libkernel-sched-policy libkernel-stat libkernel-irq-core libkernel-open-flags libkernel-proc-dir libkernel-seek libkernel-socket-desc libkernel-stat-abi libkernel-uts libkernel-xattr libkernel-caps libkernel-exit-state libkernel-iov libkernel-statfs-abi libkernel-linuxkpi moss-nv-shim libkernel-asym-sched libkernel-atg libkernel-cpufreq libkernel-cpufreq-amd libkernel-cpufreq-arm libkernel-cpufreq-intel libkernel-cpufreq-rv cve-proofs drm drm-amd drm-intel drm-msm eac-lockdown oci-sandbox vmm-nested-multi zfs-container-lease moss-ttd moss-ostd libkernel
+            fs-squashfs fs-sys fs-tmpfs libkernel-iommu libkernel-macho libkernel-media libkernel-net-fw libkernel-net-wg libkernel-nvme libkernel-proc-vm libkernel-perf libkernel-platform libkernel-rdma zcp libkernel-zswap moss-recover \
+            libkernel-riscv64 libkernel-rtl8126 rt libkernel-ftmr security libkernel-ttd libkernel-usb vbs libkernel-nvme-core libkernel-epoll libkernel-fd-table fs-anon inotify libkernel-net-unix partition libkernel-proc-fmt libkernel-ptrace libkernel-timerfd libkernel-userfaultfd libkernel-clone libkernel-futex libkernel-input libkernel-itimer libkernel-net-msg nested-svm libkernel-ntsync libkernel-prctl sched-state libkernel-tty libkernel-wait copy-range flock mount libkernel-net-sockopt pipe pvclock sched-policy stat libkernel-irq-core open-flags libkernel-proc-dir seek libkernel-socket-desc stat-abi libkernel-uts xattr caps libkernel-exit-state libkernel-iov statfs-abi libkernel-linuxkpi moss-nv-shim asym-sched atg cpufreq cpufreq-amd cpufreq-arm cpufreq-intel cpufreq-rv cve-proofs drm drm-amd drm-intel drm-msm eac-lockdown oci-sandbox vmm-nested-multi zfs-container-lease moss-ttd moss-ostd libkernel
           do
             cargo test -p "$pkg" --target x86_64-unknown-linux-gnu
           done
           cargo test -p libkernel-memory --no-default-features --target x86_64-unknown-linux-gnu
           cargo test -p libkernel-memory --all-features --target x86_64-unknown-linux-gnu
-          cargo test -p libkernel-vfs --all-features --target x86_64-unknown-linux-gnu
+          cargo test -p vfs --all-features --target x86_64-unknown-linux-gnu
           cargo test -p libkernel --all-features --target x86_64-unknown-linux-gnu
 
   tier1-x86_64-firecracker:
@@ -265,8 +265,8 @@ jobs:
           sudo apt-get install -y qemu-system-riscv opensbi || sudo apt-get install -y qemu-system-misc opensbi
           command -v qemu-system-riscv64
 
-      - name: fmt and clippy (moss-riscv64-virt)
-        working-directory: crates/moss-riscv64-virt
+      - name: fmt and clippy (elysia-riscv64-virt)
+        working-directory: crates/virt/elysia-riscv64-virt
         run: |
           cargo fmt -- --check
           cargo clippy --release -- -D warnings
@@ -296,7 +296,7 @@ jobs:
           - shard: core-mem-arch
             packages: >-
               libkernel-core
-              libkernel-vfs
+              vfs
               fs-tmpfs
               fs-squashfs
               libkernel-arch
@@ -308,17 +308,17 @@ jobs:
             all_features_packages: libkernel-memory
           - shard: subsys-net-sec
             packages: >-
-              libkernel-bpf
-              libkernel-bpf-jit
-              libkernel-dm-crypt
+              bpf
+              bpf-jit
+              dm-crypt
               libkernel-net-fw
               libkernel-net-wg
               libkernel-net-sockopt
-              libkernel-security
-              libkernel-vbs
-              libkernel-zcp
+              security
+              vbs
+              zcp
               libkernel-ttd
-              libkernel-rt
+              rt
               moss-recover
               cve-proofs
               eac-lockdown
@@ -330,20 +330,20 @@ jobs:
               libkernel-pci
               libkernel-media
               libkernel-usb
-              libkernel-vmm
+              vmm
               libkernel-perf
               libkernel-platform
               libkernel-rdma
               libkernel-zswap
               libkernel-ftmr
-              libkernel-copy-range
-              libkernel-flock
+              copy-range
+              flock
               libkernel-linuxkpi
               moss-nv-shim
-              libkernel-cpufreq
-              libkernel-cpufreq-amd
-              libkernel-cpufreq-arm
-              libkernel-cpufreq-intel
+              cpufreq
+              cpufreq-amd
+              cpufreq-arm
+              cpufreq-intel
               drm
               drm-amd
               drm-intel
@@ -352,28 +352,28 @@ jobs:
             all_features_packages: ""
           - shard: posix-ostd
             packages: >-
-              libkernel-mount
+              mount
               libkernel-ntsync
-              libkernel-pipe
-              libkernel-pvclock
-              libkernel-sched-policy
-              libkernel-stat
+              pipe
+              pvclock
+              sched-policy
+              stat
               libkernel-irq-core
-              libkernel-open-flags
+              open-flags
               libkernel-proc-dir
-              libkernel-seek
+              seek
               libkernel-socket-desc
-              libkernel-stat-abi
+              stat-abi
               libkernel-uts
-              libkernel-xattr
-              libkernel-caps
+              xattr
+              caps
               libkernel-exit-state
               libkernel-iov
-              libkernel-statfs-abi
+              statfs-abi
               libkernel-macho
-              libkernel-asym-sched
-              libkernel-atg
-              libkernel-cpufreq-rv
+              asym-sched
+              atg
+              cpufreq-rv
             all_features_packages: ""
 
     steps:
@@ -422,14 +422,14 @@ jobs:
 
       - name: Run standalone Kani formal proofs (atg-sched)
         if: matrix.shard == 'drivers-vmm-rt'
-        working-directory: crates/atg-sched
+        working-directory: crates/sched/atg-sched
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: cargo kani -j --output-format terse
 
-      - name: Run standalone Kani formal proofs (moss-atg-cyrene-sim)
+      - name: Run standalone Kani formal proofs (elysia-atg-cyrene-sim)
         if: matrix.shard == 'drivers-vmm-rt'
-        working-directory: crates/moss-atg-cyrene-sim
+        working-directory: crates/sched/elysia-atg-cyrene-sim
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: cargo kani -j --output-format terse
@@ -443,7 +443,7 @@ jobs:
 
       - name: Run standalone Kani formal proofs (storage-proto)
         if: matrix.shard == 'drivers-vmm-rt'
-        working-directory: crates/storage-proto
+        working-directory: crates/fs/storage-proto
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: cargo kani -j --output-format terse
@@ -494,7 +494,7 @@ jobs:
           RUSTFLAGS: "--cfg loom"
           LOOM_MAX_PREEMPTIONS: "2"
         run: |
-          cargo test --target x86_64-unknown-linux-gnu --release -p libkernel-sync -p libkernel-cpu -p libkernel-memory --all-features -p libkernel-proc-vm -p libkernel-arch -p libkernel-vmm -p libkernel-perf -p libkernel-rdma -p libkernel-rt -p libkernel-ftmr -p libkernel-ntsync -p libkernel-cpufreq-intel -p drm -p zfs-container-lease --lib loom_tests
+          cargo test --target x86_64-unknown-linux-gnu --release -p libkernel-sync -p libkernel-cpu -p libkernel-memory --all-features -p libkernel-proc-vm -p libkernel-arch -p vmm -p libkernel-perf -p libkernel-rdma -p rt -p libkernel-ftmr -p libkernel-ntsync -p cpufreq-intel -p drm -p zfs-container-lease --lib loom_tests
           cargo test --target x86_64-unknown-linux-gnu --release -p cve-proofs --test loom_cve_races
 
       - name: Run Loom exhaustive concurrency models (standalone dmabuf-nvme)
@@ -537,7 +537,7 @@ jobs:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
         run: |
           cargo miri test --target x86_64-unknown-linux-gnu -p libkernel-core --all-features
-          cargo miri test --target x86_64-unknown-linux-gnu -p libkernel-vmm -- --skip proptest_tests
+          cargo miri test --target x86_64-unknown-linux-gnu -p vmm -- --skip proptest_tests
           cargo miri test --target x86_64-unknown-linux-gnu -p libkernel-arch
           cargo miri test --target x86_64-unknown-linux-gnu -p moss-ostd
           cargo miri test --target x86_64-unknown-linux-gnu -p libkernel-memory --all-features -- --skip allocators::phys::tests --skip allocators::slab::
@@ -574,7 +574,7 @@ jobs:
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
         run: |
-          cargo miri test --target x86_64-unknown-linux-gnu -p libkernel-bpf -p libkernel-bpf-jit -p libkernel-sync -p libkernel-cpu -p libkernel-dm-crypt -p libkernel-proc-vm -p libkernel-pci -p libkernel-riscv64 -p libkernel-rt -p libkernel-ftmr -p moss-recover -p libkernel-security -p libkernel-ttd -p libkernel-iommu -p libkernel-media -p libkernel-net-fw -p libkernel-net-wg -p libkernel-usb -p libkernel-vbs -p moss-ttd -p libkernel-vfs -p fs-tmpfs -p fs-squashfs -p fs-fat32 -p fs-ext4 -p fs-anon -p fs-cgroup -p fs-dev -p fs-overlay -p fs-sys -p libkernel-nvme -p libkernel-epoll -p libkernel-fd-table -p libkernel-inotify -p libkernel-net-unix -p libkernel-partition -p libkernel-asym-sched -p libkernel-atg -p libkernel-cpufreq -p libkernel-cpufreq-amd -p libkernel-cpufreq-arm -p libkernel-cpufreq-intel -p libkernel-cpufreq-rv
+          cargo miri test --target x86_64-unknown-linux-gnu -p bpf -p bpf-jit -p libkernel-sync -p libkernel-cpu -p dm-crypt -p libkernel-proc-vm -p libkernel-pci -p libkernel-riscv64 -p rt -p libkernel-ftmr -p moss-recover -p security -p libkernel-ttd -p libkernel-iommu -p libkernel-media -p libkernel-net-fw -p libkernel-net-wg -p libkernel-usb -p vbs -p moss-ttd -p vfs -p fs-tmpfs -p fs-squashfs -p fs-fat32 -p fs-ext4 -p fs-anon -p fs-cgroup -p fs-dev -p fs-overlay -p fs-sys -p libkernel-nvme -p libkernel-epoll -p libkernel-fd-table -p inotify -p libkernel-net-unix -p partition -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv
 
   tier2-miri-crates-b:
     name: Tier 2 — Miri Tree Borrows (crates shard B)
@@ -608,17 +608,17 @@ jobs:
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
         run: |
-          cargo miri test --target x86_64-unknown-linux-gnu -p libkernel-proc-fmt -p libkernel-ptrace -p libkernel-timerfd -p libkernel-userfaultfd -p libkernel-perf -p libkernel-platform -p libkernel-rdma -p libkernel-zcp -p libkernel-zswap -p libkernel-clone -p libkernel-futex -p libkernel-input -p libkernel-itimer -p libkernel-net-msg -p libkernel-nested-svm -p libkernel-prctl -p libkernel-sched-state -p libkernel-tty -p libkernel-wait -p libkernel-copy-range -p libkernel-flock -p libkernel-mount -p libkernel-net-sockopt -p libkernel-pipe -p libkernel-pvclock -p libkernel-sched-policy -p libkernel-stat -p libkernel-irq-core -p libkernel-open-flags -p libkernel-proc-dir -p libkernel-seek -p libkernel-socket-desc -p libkernel-stat-abi -p libkernel-uts -p libkernel-xattr -p libkernel-caps -p libkernel-exit-state -p libkernel-iov -p libkernel-statfs-abi -p libkernel-macho -p libkernel-linuxkpi -p moss-nv-shim -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease
+          cargo miri test --target x86_64-unknown-linux-gnu -p libkernel-proc-fmt -p libkernel-ptrace -p libkernel-timerfd -p libkernel-userfaultfd -p libkernel-perf -p libkernel-platform -p libkernel-rdma -p zcp -p libkernel-zswap -p libkernel-clone -p libkernel-futex -p libkernel-input -p libkernel-itimer -p libkernel-net-msg -p nested-svm -p libkernel-prctl -p sched-state -p libkernel-tty -p libkernel-wait -p copy-range -p flock -p mount -p libkernel-net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p libkernel-irq-core -p open-flags -p libkernel-proc-dir -p seek -p libkernel-socket-desc -p stat-abi -p libkernel-uts -p xattr -p caps -p libkernel-exit-state -p libkernel-iov -p statfs-abi -p libkernel-macho -p libkernel-linuxkpi -p moss-nv-shim -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease
           cargo miri test --target x86_64-unknown-linux-gnu -p libkernel-ntsync -- --skip model_tests
 
       - name: Run Miri Tree Borrows checks (atg-sched)
-        working-directory: crates/atg-sched
+        working-directory: crates/sched/atg-sched
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
         run: cargo miri test --target x86_64-unknown-linux-gnu
 
-      - name: Run Miri Tree Borrows checks (moss-atg-cyrene-sim)
-        working-directory: crates/moss-atg-cyrene-sim
+      - name: Run Miri Tree Borrows checks (elysia-atg-cyrene-sim)
+        working-directory: crates/sched/elysia-atg-cyrene-sim
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
         run: cargo miri test --target x86_64-unknown-linux-gnu
@@ -630,7 +630,7 @@ jobs:
         run: cargo miri test --target x86_64-unknown-linux-gnu
 
       - name: Run Miri Tree Borrows checks (storage-proto)
-        working-directory: crates/storage-proto
+        working-directory: crates/fs/storage-proto
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
         run: cargo miri test --target x86_64-unknown-linux-gnu

@@ -295,9 +295,9 @@ pub struct Task {
     /// Lock-free fast-path flag mirroring `sud.is_some()`.
     pub sud_armed: AtomicBool,
     /// Syscall User Dispatch configuration (per thread, cleared on clone/exec).
-    pub sud: SpinLock<Option<libkernel_security::sud::SudConfig>>,
+    pub sud: SpinLock<Option<security::sud::SudConfig>>,
     /// Per-process CET `SHSTK` and ARM64 `PAC+BTI` control state (inherited on fork/clone).
-    pub hardening: SpinLock<libkernel_security::mitigations::ArchHardeningState>,
+    pub hardening: SpinLock<security::mitigations::ArchHardeningState>,
 }
 
 /// Per-user-namespace UID/GID mapping and `setgroups` denial state (`M7.3`).
@@ -322,7 +322,7 @@ pub struct DeadlineState {
 impl Task {
     /// Updates this task's Syscall User Dispatch configuration and its
     /// lock-free `sud_armed` fast-path flag.
-    pub fn set_sud(&self, config: Option<libkernel_security::sud::SudConfig>) {
+    pub fn set_sud(&self, config: Option<security::sud::SudConfig>) {
         let mut guard = self.sud.lock_save_irq();
         *guard = config;
         self.sud_armed.store(config.is_some(), Ordering::Release);
@@ -330,7 +330,7 @@ impl Task {
 
     /// Reads this task's Syscall User Dispatch configuration without taking
     /// the lock when disarmed.
-    pub fn sud(&self) -> Option<libkernel_security::sud::SudConfig> {
+    pub fn sud(&self) -> Option<security::sud::SudConfig> {
         if !self.sud_armed.load(Ordering::Acquire) {
             return None;
         }

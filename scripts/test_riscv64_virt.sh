@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Boots crates/moss-riscv64-virt on QEMU virt (riscv64gc, OpenSBI fw_dynamic)
+# Boots crates/virt/elysia-riscv64-virt on QEMU virt (riscv64gc, OpenSBI fw_dynamic)
 # with 1 and 4 harts and asserts S-mode entry, Sv39 with a faulting W^X probe,
 # every hart online via SBI HSM, then PID 1 (user/init.rs) running in U-mode:
 # getpid() == 1, .data loaded, .bss zeroed, write() of a kernel pointer
 # refused with -EFAULT, and exit(0) powering off through SBI SRST.
 set -euo pipefail
 
-cd "$(dirname "$0")/../crates/moss-riscv64-virt"
+cd "$(dirname "$0")/../crates/virt/elysia-riscv64-virt"
 cargo build --release
-kernel=target/riscv64gc-unknown-none-elf/release/moss-riscv64-virt
+kernel=target/riscv64gc-unknown-none-elf/release/elysia-riscv64-virt
 qemu=${QEMU:-qemu-system-riscv64}
 "$qemu" --version | head -1
 

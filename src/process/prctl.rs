@@ -8,7 +8,7 @@ use libkernel::error::{KernelError, Result};
 use libkernel::memory::address::TUA;
 use libkernel::proc::caps::CapabilitiesFlags;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-use libkernel_security::sud::{PR_SET_SYSCALL_USER_DISPATCH, SudConfig};
+use security::sud::{PR_SET_SYSCALL_USER_DISPATCH, SudConfig};
 
 use libkernel_prctl::{
     AmbientCapOp, PR_CAP_AMBIENT, PR_CAPBSET_DROP, PR_CAPBSET_READ, PR_GET_DUMPABLE, PR_GET_NAME,
@@ -123,8 +123,8 @@ pub async fn sys_prctl(
             .load(core::sync::atomic::Ordering::Acquire) as usize),
         PR_SET_DUMPABLE => {
             let raw = validate_dumpable(arg1).map_err(|_| KernelError::InvalidValue)?;
-            let state = libkernel_security::ptrace::DumpableState::from_raw(raw)
-                .ok_or(KernelError::InvalidValue)?;
+            let state =
+                security::ptrace::DumpableState::from_raw(raw).ok_or(KernelError::InvalidValue)?;
             ctx.shared()
                 .dumpable
                 .store(state as u8, core::sync::atomic::Ordering::Release);
@@ -204,7 +204,7 @@ pub async fn sys_prctl(
             if (arg2 | arg3 | arg4) != 0 {
                 return Err(KernelError::InvalidValue);
             }
-            libkernel_security::mitigations::PacBtiControl::validate_reset_keys(arg1)
+            security::mitigations::PacBtiControl::validate_reset_keys(arg1)
                 .map_err(crate::memory::uaccess::map_sec_err)?;
             Ok(0)
         }

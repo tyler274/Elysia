@@ -23,7 +23,7 @@ use crate::memory::uaccess::{copy_from_user, copy_to_user, copy_to_user_slice, v
 use crate::process::fd_table::{Fd, FdFlags, ReservedFd};
 use crate::sched::current_work;
 use crate::sync::SpinLock;
-use libkernel_security::{SecurityError, toctou::SingleFetchGuard};
+use security::{SecurityError, toctou::SingleFetchGuard};
 
 const DRM_IOCTL_VERSION: usize = 0xC040_6400;
 const DRM_IOCTL_GEM_CLOSE: usize = 0x4008_6409;

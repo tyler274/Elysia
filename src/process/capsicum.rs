@@ -1,6 +1,6 @@
 //! Capsicum capability mode and per-descriptor rights.
 //!
-//! The policy lives in [`libkernel_security::capsicum`]; this module maps it
+//! The policy lives in [`security::capsicum`]; this module maps it
 //! onto processes and descriptors and exposes it through `prctl`:
 //!
 //! - `PR_MOSS_CAP_ENTER`: enter capability mode. One-way, inherited by
@@ -21,7 +21,7 @@ use libkernel::{
     error::{KernelError, Result},
     memory::address::UA,
 };
-use libkernel_security::{
+use security::{
     bpf_cap::{BpfAuthDecision, BpfAuthDenyReason, BpfAuthRequest, BpfCapRights, effective_rights},
     capsicum::{CapError, CapMode, IoctlList, MAX_IOCTLS, Rights},
 };
@@ -136,7 +136,7 @@ pub fn authorize_bpf_for_process(
 ) -> Result<BpfCapRights> {
     let mut scoped = *req;
     scoped.cap_mode = mode(process);
-    match libkernel_security::bpf_cap::authorize_bpf(&scoped) {
+    match security::bpf_cap::authorize_bpf(&scoped) {
         BpfAuthDecision::Allow { effective, .. } => Ok(effective),
         BpfAuthDecision::Deny { reason, .. } => Err(bpf_deny_errno(reason)),
     }

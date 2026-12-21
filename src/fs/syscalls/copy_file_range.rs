@@ -7,7 +7,7 @@ use crate::memory::uaccess::{copy_from_user, copy_to_user};
 use crate::process::fd_table::Fd;
 use crate::sched::syscall_ctx::ProcessCtx;
 
-use libkernel_copy_range::{
+use copy_range::{
     advance_offset, chunk_size_for_pipe, reject_same_file, resolve_transfer_error, validate_flags,
     validate_signed_offset,
 };

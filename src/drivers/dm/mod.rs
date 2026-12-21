@@ -1,7 +1,7 @@
 //! Pure-safe Linux `device-mapper` (`dm-crypt`) kernel driver and encrypted
 //! [`BlockDevice`] adapter.
 //!
-//! Built entirely without `unsafe` on top of [`libkernel_dm_crypt`]. Exposes
+//! Built entirely without `unsafe` on top of [`dm_crypt`]. Exposes
 //! `/dev/mapper/control` on demand via [`init_dm_control`] handling:
 //! - `DM_VERSION`
 //! - `DM_DEV_CREATE` / `DM_DEV_REMOVE`
@@ -15,17 +15,17 @@
 
 use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec};
 use async_trait::async_trait;
+use dm_crypt::{
+    DM_DEV_CREATE, DM_DEV_REMOVE, DM_DEV_STATUS, DM_DEV_SUSPEND, DM_IOCTL_SIZE, DM_READONLY_FLAG,
+    DM_SUSPEND_FLAG, DM_TABLE_CLEAR, DM_TABLE_LOAD, DM_TARGET_SPEC_SIZE, DM_VERSION,
+    DM_VERSION_MAJOR, DM_VERSION_MINOR, DM_VERSION_PATCHLEVEL, DmCryptSession, DmCryptTable,
+    DmIoctlError, DmIoctlHeader, DmTargetSpecHeader, parse_crypt_target_params, wipe_param_buf,
+};
 use libkernel::{
     driver::CharDevDescriptor,
     error::{FsError, KernelError, Result},
     fs::{BlockDevice, OpenFlags, attr::FilePermissions},
     memory::address::UA,
-};
-use libkernel_dm_crypt::{
-    DM_DEV_CREATE, DM_DEV_REMOVE, DM_DEV_STATUS, DM_DEV_SUSPEND, DM_IOCTL_SIZE, DM_READONLY_FLAG,
-    DM_SUSPEND_FLAG, DM_TABLE_CLEAR, DM_TABLE_LOAD, DM_TARGET_SPEC_SIZE, DM_VERSION,
-    DM_VERSION_MAJOR, DM_VERSION_MINOR, DM_VERSION_PATCHLEVEL, DmCryptSession, DmCryptTable,
-    DmIoctlError, DmIoctlHeader, DmTargetSpecHeader, parse_crypt_target_params, wipe_param_buf,
 };
 use log::info;
 

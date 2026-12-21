@@ -10,8 +10,8 @@ use libkernel::error::{FsError, KernelError, Result};
 use libkernel::fs::Inode;
 use libkernel::fs::path::Path;
 use libkernel::memory::address::{TUA, UA};
-pub use libkernel_xattr::SetXattrFlags;
-use libkernel_xattr::{XattrError, validate_setxattr_request};
+pub use xattr::SetXattrFlags;
+use xattr::{XattrError, validate_setxattr_request};
 
 async fn setxattr(
     node: Arc<dyn Inode>,

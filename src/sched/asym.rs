@@ -1,18 +1,18 @@
 //! Live Elysia firmware-assisted asymmetric scheduler, `sched_ext` `cpuperf`,
 //! lazy preemption, and proxy execution integration facade (`DAB-630`, `M9.5f.2`).
 //!
-//! Bridges the pure-safe `#![forbid(unsafe_code)]` crates `libkernel-asym-sched`
-//! (`#325`) and `libkernel-rt::scx_cpuperf` (`#324`) to live kernel scheduling
+//! Bridges the pure-safe `#![forbid(unsafe_code)]` crates `asym-sched`
+//! (`#325`) and `rt::scx_cpuperf` (`#324`) to live kernel scheduling
 //! state (`rt_isolated_cpu_mask`, `rt_maf` determinism lock). Zero `unsafe` blocks.
 
 #![forbid(unsafe_code)]
 
 use alloc::vec::Vec;
-use libkernel::error::{KernelError, Result};
-use libkernel_asym_sched::{
+use asym_sched::{
     ArbitrationCandidate, CoreDescriptor, TaskDemand, arbitrate_candidates, should_migrate_misfit,
 };
-use libkernel_rt::scx_cpuperf::{
+use libkernel::error::{KernelError, Result};
+use rt::scx_cpuperf::{
     LazyPreemptState, MAX_SCX_CPUS, PreemptModel, ProxyExecState, ScxCpuPerfError, ScxCpuPerfTable,
 };
 

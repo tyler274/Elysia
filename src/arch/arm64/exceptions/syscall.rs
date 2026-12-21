@@ -138,7 +138,7 @@ use libkernel::{
     error::{KernelError, syscall_error::kern_err_to_syscall},
     memory::address::{TUA, UA, VA},
 };
-use libkernel_security::{
+use security::{
     seccomp::AUDIT_ARCH_AARCH64,
     sud::{SYS_USER_DISPATCH, SelectorVerdict, selector_verdict},
 };

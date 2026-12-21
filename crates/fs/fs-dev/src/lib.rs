@@ -25,7 +25,7 @@ use libkernel_core::{
     error::{FsError, KernelError, Result},
 };
 use libkernel_sync::spinlock::SpinLockIrq as SpinLock;
-use libkernel_vfs::{
+use vfs::{
     DEVFS_ID, DirStream, Dirent, FileType, Filesystem, Inode, InodeId,
     attr::{FileAttr, FilePermissions},
 };

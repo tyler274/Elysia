@@ -6,7 +6,7 @@ use libkernel::error::{KernelError, Result};
 use libkernel::fs::path::Path;
 use libkernel::memory::address::{TUA, UA};
 use libkernel::proc::caps::CapabilitiesFlags;
-use libkernel_mount::{
+use mount::{
     MountAction, MountError, MountFlags, classify_mount_flags, format_zfs_mount_options,
     normalize_fs_name,
 };

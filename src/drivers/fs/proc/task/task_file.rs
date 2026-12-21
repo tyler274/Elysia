@@ -205,7 +205,7 @@ impl ProcTaskFileInode {
                 crate::process::ptrace::check_ptrace_or_vm_access(
                     &caller,
                     &target,
-                    libkernel_security::ptrace::PtraceMode::Attach,
+                    security::ptrace::PtraceMode::Attach,
                 )?;
             }
         }
