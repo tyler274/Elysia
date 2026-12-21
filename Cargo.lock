@@ -407,6 +407,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "drm-amd"
+version = "0.1.0"
+dependencies = [
+ "drm",
+]
+
+[[package]]
+name = "drm-intel"
+version = "0.1.0"
+dependencies = [
+ "drm",
+]
+
+[[package]]
+name = "drm-msm"
+version = "0.1.0"
+dependencies = [
+ "drm",
+]
+
+[[package]]
 name = "eac-lockdown"
 version = "0.1.0"
 

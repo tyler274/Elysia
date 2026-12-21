@@ -1,0 +1,12 @@
+[package]
+name = "drm-amd"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-safe no_std Elysia AMDGPU DRM driver model (Cyrene Radeon 610M / RDNA 2/3/4, CS/BO/VA, IH ring, DCN scanout, VCN codec stub)"
+license = "MIT"
+
+[dependencies]
+drm = { path = "../drm" }
+
+[lints]
+workspace = true
