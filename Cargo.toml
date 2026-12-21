@@ -108,6 +108,7 @@ members = [
     "crates/vmm-nested-multi",
     "crates/moss-ostd",
     "crates/oci-sandbox",
+    "crates/zfs-container-lease",
     "libkernel",
     "moss-macros",
     "uefi-stub",

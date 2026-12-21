@@ -108,6 +108,7 @@ PURE_SAFE_CRATES=(
     "crates/moss-zfs-cli"
     "crates/moss-zfs-ioctl"
     "crates/oci-sandbox"
+    "crates/zfs-container-lease"
 )
 
 AUDITED_CRATES=(
