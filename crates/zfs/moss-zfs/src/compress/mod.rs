@@ -1,5 +1,6 @@
-//! Pure-Rust `no_std` OpenZFS decompression (`lz4`, `zle`, `zstd`, `empty`, `off`).
+//! Pure-Rust `no_std` OpenZFS decompression (`lz4`, `zle`, `zstd`, `gzip-1..=9`, `empty`, `off`).
 
+pub mod deflate;
 pub mod lz4;
 pub mod zle;
 pub mod zstd;
@@ -10,6 +11,7 @@ use alloc::vec::Vec;
 use crate::blkptr::CompressionAlgo;
 use crate::error::ZfsError;
 
+pub use self::deflate::{gzip_decompress, inflate_raw};
 pub use self::lz4::{lz4_decompress_block, zfs_lz4_decompress};
 pub use self::zle::{ZLE_DEFAULT_N, zfs_zle_decompress};
 pub use self::zstd::{
@@ -46,11 +48,26 @@ pub fn decompress_basic_into(
 /// Decompress an OpenZFS block payload (`src`) into an exact `lsize`-byte buffer
 /// according to `algo`.
 pub fn decompress(algo: CompressionAlgo, src: &[u8], lsize: usize) -> Result<Vec<u8>, ZfsError> {
-    let mut dst = vec![0u8; lsize];
     if algo == CompressionAlgo::Zstd {
+        let mut dst = vec![0u8; lsize];
         zfs_zstd_decompress(src, &mut dst)?;
-    } else {
-        decompress_basic_into(algo, src, &mut dst)?;
+        return Ok(dst);
     }
+    if matches!(
+        algo,
+        CompressionAlgo::Gzip1
+            | CompressionAlgo::Gzip2
+            | CompressionAlgo::Gzip3
+            | CompressionAlgo::Gzip4
+            | CompressionAlgo::Gzip5
+            | CompressionAlgo::Gzip6
+            | CompressionAlgo::Gzip7
+            | CompressionAlgo::Gzip8
+            | CompressionAlgo::Gzip9
+    ) {
+        return gzip_decompress(src, lsize);
+    }
+    let mut dst = vec![0u8; lsize];
+    decompress_basic_into(algo, src, &mut dst)?;
     Ok(dst)
 }
