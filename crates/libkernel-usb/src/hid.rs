@@ -713,6 +713,198 @@ impl MouseState {
     }
 }
 
+/// Translates a Linux `evdev` `KEY_*` code (US QWERTY layout) into an ASCII/VT byte.
+///
+/// Handles letters (with Shift/Caps and Ctrl-`A`..`Z` -> `0x01..=0x1a`), digits
+/// and shifted symbols, Enter (`\r`), Backspace (`0x7f`), Tab (`\t`), Space, and Escape (`0x1b`).
+#[must_use]
+pub const fn linux_key_to_ascii(code: u16, shift: bool, ctrl: bool) -> Option<u8> {
+    if ctrl {
+        let ch = match code {
+            30 => Some(b'a'),
+            48 => Some(b'b'),
+            46 => Some(b'c'),
+            32 => Some(b'd'),
+            18 => Some(b'e'),
+            33 => Some(b'f'),
+            34 => Some(b'g'),
+            35 => Some(b'h'),
+            23 => Some(b'i'),
+            36 => Some(b'j'),
+            37 => Some(b'k'),
+            38 => Some(b'l'),
+            50 => Some(b'm'),
+            49 => Some(b'n'),
+            24 => Some(b'o'),
+            25 => Some(b'p'),
+            16 => Some(b'q'),
+            19 => Some(b'r'),
+            31 => Some(b's'),
+            20 => Some(b't'),
+            22 => Some(b'u'),
+            47 => Some(b'v'),
+            17 => Some(b'w'),
+            45 => Some(b'x'),
+            21 => Some(b'y'),
+            44 => Some(b'z'),
+            _ => None,
+        };
+        if let Some(c) = ch {
+            return Some((c - b'a') + 1);
+        }
+    }
+
+    let letter = match code {
+        30 => Some(b'a'),
+        48 => Some(b'b'),
+        46 => Some(b'c'),
+        32 => Some(b'd'),
+        18 => Some(b'e'),
+        33 => Some(b'f'),
+        34 => Some(b'g'),
+        35 => Some(b'h'),
+        23 => Some(b'i'),
+        36 => Some(b'j'),
+        37 => Some(b'k'),
+        38 => Some(b'l'),
+        50 => Some(b'm'),
+        49 => Some(b'n'),
+        24 => Some(b'o'),
+        25 => Some(b'p'),
+        16 => Some(b'q'),
+        19 => Some(b'r'),
+        31 => Some(b's'),
+        20 => Some(b't'),
+        22 => Some(b'u'),
+        47 => Some(b'v'),
+        17 => Some(b'w'),
+        45 => Some(b'x'),
+        21 => Some(b'y'),
+        44 => Some(b'z'),
+        _ => None,
+    };
+    if let Some(c) = letter {
+        return Some(if shift { c - 32 } else { c });
+    }
+
+    match code {
+        1 => Some(0x1b),  // KEY_ESC
+        14 => Some(0x7f), // KEY_BACKSPACE
+        15 => Some(b'\t'),
+        28 => Some(b'\r'), // KEY_ENTER
+        57 => Some(b' '),
+        2 => Some(if shift { b'!' } else { b'1' }),
+        3 => Some(if shift { b'@' } else { b'2' }),
+        4 => Some(if shift { b'#' } else { b'3' }),
+        5 => Some(if shift { b'$' } else { b'4' }),
+        6 => Some(if shift { b'%' } else { b'5' }),
+        7 => Some(if shift { b'^' } else { b'6' }),
+        8 => Some(if shift { b'&' } else { b'7' }),
+        9 => Some(if shift { b'*' } else { b'8' }),
+        10 => Some(if shift { b'(' } else { b'9' }),
+        11 => Some(if shift { b')' } else { b'0' }),
+        12 => Some(if shift { b'_' } else { b'-' }),
+        13 => Some(if shift { b'+' } else { b'=' }),
+        26 => Some(if shift { b'{' } else { b'[' }),
+        27 => Some(if shift { b'}' } else { b']' }),
+        39 => Some(if shift { b':' } else { b';' }),
+        40 => Some(if shift { b'"' } else { b'\'' }),
+        41 => Some(if shift { b'~' } else { b'`' }),
+        43 => Some(if shift { b'|' } else { b'\\' }),
+        51 => Some(if shift { b'<' } else { b',' }),
+        52 => Some(if shift { b'>' } else { b'.' }),
+        53 => Some(if shift { b'?' } else { b'/' }),
+        _ => None,
+    }
+}
+
+/// Per-keyboard VT/TTY0 modifier-tracking decoder converting Linux `evdev`
+/// `(code, value)` key events into ASCII/control bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VtKeyDecoder {
+    left_shift: bool,
+    right_shift: bool,
+    left_ctrl: bool,
+    right_ctrl: bool,
+    caps_lock: bool,
+}
+
+impl VtKeyDecoder {
+    /// Creates a fresh decoder with all modifiers released.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            left_shift: false,
+            right_shift: false,
+            left_ctrl: false,
+            right_ctrl: false,
+            caps_lock: false,
+        }
+    }
+
+    /// Returns whether either Shift key or CapsLock affects letter casing.
+    #[must_use]
+    pub const fn shift_active(&self) -> bool {
+        self.left_shift || self.right_shift
+    }
+
+    /// Returns whether either Ctrl key is currently held.
+    #[must_use]
+    pub const fn ctrl_active(&self) -> bool {
+        self.left_ctrl || self.right_ctrl
+    }
+
+    /// Resets all tracked modifier state (for example on hot-plug detach).
+    pub const fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    /// Feeds one Linux `evdev` `EV_KEY` event (`value`: `0`=release, `1`=press, `2`=repeat).
+    ///
+    /// Returns a VT/TTY0 byte for press/repeat events that map to ASCII or control codes.
+    pub const fn feed_evdev(&mut self, code: u16, value: i32) -> Option<u8> {
+        let pressed = value != 0;
+        match code {
+            42 => {
+                self.left_shift = pressed;
+                return None;
+            }
+            54 => {
+                self.right_shift = pressed;
+                return None;
+            }
+            29 => {
+                self.left_ctrl = pressed;
+                return None;
+            }
+            97 => {
+                self.right_ctrl = pressed;
+                return None;
+            }
+            58 => {
+                if value == 1 {
+                    self.caps_lock = !self.caps_lock;
+                }
+                return None;
+            }
+            _ => {}
+        }
+        if !pressed {
+            return None;
+        }
+        let is_letter = matches!(
+            code,
+            16..=25 | 30..=38 | 44..=50
+        );
+        let shift = if is_letter {
+            self.shift_active() ^ self.caps_lock
+        } else {
+            self.shift_active()
+        };
+        linux_key_to_ascii(code, shift, self.ctrl_active())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -888,5 +1080,36 @@ mod tests {
         assert_eq!(mouse_button_to_linux_btn(0), Some(0x110));
         assert_eq!(mouse_button_to_linux_btn(7), Some(0x117));
         assert_eq!(mouse_button_to_linux_btn(8), None);
+    }
+
+    #[test]
+    fn vt_key_decoder_shift_caps_ctrl_and_reset() {
+        let mut dec = VtKeyDecoder::new();
+        // Plain 'a'
+        assert_eq!(dec.feed_evdev(30, 1), Some(b'a'));
+        assert_eq!(dec.feed_evdev(30, 0), None);
+        // Shift + 'a' -> 'A', Shift + '1' -> '!'
+        assert_eq!(dec.feed_evdev(42, 1), None);
+        assert_eq!(dec.feed_evdev(30, 1), Some(b'A'));
+        assert_eq!(dec.feed_evdev(2, 1), Some(b'!'));
+        assert_eq!(dec.feed_evdev(42, 0), None);
+        // CapsLock toggles letters only, not digits
+        assert_eq!(dec.feed_evdev(58, 1), None);
+        assert_eq!(dec.feed_evdev(30, 1), Some(b'A'));
+        assert_eq!(dec.feed_evdev(2, 1), Some(b'1'));
+        // Shift cancels CapsLock for letters
+        assert_eq!(dec.feed_evdev(54, 1), None);
+        assert_eq!(dec.feed_evdev(30, 1), Some(b'a'));
+        assert_eq!(dec.feed_evdev(54, 0), None);
+        // Ctrl-C -> ETX (0x03)
+        assert_eq!(dec.feed_evdev(29, 1), None);
+        assert_eq!(dec.feed_evdev(46, 1), Some(0x03));
+        assert_eq!(dec.feed_evdev(28, 1), Some(b'\r'));
+        assert_eq!(dec.feed_evdev(14, 1), Some(0x7f));
+        assert_eq!(dec.feed_evdev(1, 1), Some(0x1b));
+        dec.reset();
+        assert!(!dec.shift_active());
+        assert!(!dec.ctrl_active());
+        assert_eq!(dec.feed_evdev(30, 1), Some(b'a'));
     }
 }

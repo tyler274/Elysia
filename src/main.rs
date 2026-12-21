@@ -870,6 +870,7 @@ pub fn kmain(args: String, ctx_frame: *mut UserCtx) {
         drivers::iommu::probe_x86_64(&args);
         drivers::nvme::probe_pci_nvme();
         drivers::usb::xhci::probe_pci_xhci();
+        drivers::display::simplefb::probe_early_console(None);
         drivers::virtio::probe_x86_64(&args);
         net::rtl8126::probe_pci_rtl8126();
         drivers::gpu::nvidia::probe_pci_nvidia();

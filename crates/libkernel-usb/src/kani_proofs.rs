@@ -551,3 +551,27 @@ fn verify_gamepad_parser_and_detach_reset() {
     let bit: u8 = kani::any();
     assert!(xinput_button_to_linux_btn(bit).is_some() == (bit < 16 && bit != 11));
 }
+
+#[kani::proof]
+fn verify_vt_key_decoder_total_and_safe() {
+    use crate::hid::{VtKeyDecoder, linux_key_to_ascii};
+
+    let code: u16 = kani::any();
+    let shift: bool = kani::any();
+    let ctrl: bool = kani::any();
+    if let Some(b) = linux_key_to_ascii(code, shift, ctrl) {
+        assert!(b <= 0x7f);
+    }
+
+    let mut dec = VtKeyDecoder::new();
+    let c1: u16 = kani::any();
+    let v1: i32 = kani::any();
+    let c2: u16 = kani::any();
+    let v2: i32 = kani::any();
+    let _ = dec.feed_evdev(c1, v1);
+    if let Some(b) = dec.feed_evdev(c2, v2) {
+        assert!(b <= 0x7f);
+    }
+    dec.reset();
+    assert!(!dec.shift_active() && !dec.ctrl_active());
+}

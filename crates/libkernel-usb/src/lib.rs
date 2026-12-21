@@ -55,8 +55,8 @@ pub use hid::{
     CYRENE_HID_DEVICES, HidDeviceClass, HidDeviceEntry, HidError, KEY_ERR_ROLL_OVER,
     KEY_ERR_UNDEFINED, KEY_POST_FAIL, KeyEvent, KeyEventBatch, KeyboardReport, KeyboardState,
     MAX_KEY_EVENTS, MAX_MOUSE_EVENTS, MouseEvent, MouseEventBatch, MouseReport, MouseState,
-    REL_WHEEL, REL_X, REL_Y, hid_modifier_to_linux_key, hid_usage_to_linux_key, key_event_to_linux,
-    lookup_cyrene_hid, mouse_button_to_linux_btn,
+    REL_WHEEL, REL_X, REL_Y, VtKeyDecoder, hid_modifier_to_linux_key, hid_usage_to_linux_key,
+    key_event_to_linux, linux_key_to_ascii, lookup_cyrene_hid, mouse_button_to_linux_btn,
 };
 pub use quirks::{
     CYRENE_USB4_HOST_ROUTER_ID, CYRENE_XHCI_CONTROLLER_COUNT, CYRENE_XHCI_QUIRKS, ControllerKind,

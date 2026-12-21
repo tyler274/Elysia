@@ -58,6 +58,7 @@ impl Tty {
         let tty_as_handler: Arc<dyn TtyInputHandler> = this.input_cooker.clone();
 
         console.register_input_handler(Arc::downgrade(&tty_as_handler));
+        super::set_console_input_handler(Arc::downgrade(&tty_as_handler));
 
         Ok(this)
     }
