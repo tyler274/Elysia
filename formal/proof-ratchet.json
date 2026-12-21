@@ -4,7 +4,7 @@
     "verus_proof_fns": 417,
     "kani_harnesses": 726,
     "loom_tests": 57,
-    "miri_tests": 1513,
+    "miri_tests": 1544,
     "miri_doctests": 24
   },
   "approved_escapes": [
@@ -98,20 +98,6 @@
       "code": "kani::assume(init_preempt < u32::MAX - 4);",
       "count": 1,
       "justification": "Precondition: The preempt counter is far below u32::MAX in any real nesting depth; leaves room for the bounded increments the harness performs."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/fs/fs-squashfs/src/lib.rs",
-      "code": "kani::assume((12..=20).contains(&block_log));",
-      "count": 1,
-      "justification": "Input domain: SquashFS block_log is validated to 12..=20 (4 KiB to 1 MiB) when the superblock is parsed."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/fs/fs-squashfs/src/lib.rs",
-      "code": "kani::assume(file_size <= (1u64 << 40));",
-      "count": 1,
-      "justification": "Tractability bound: Bounds file sizes to 1 TiB, covering every realistic image while keeping block-index arithmetic tractable."
     },
     {
       "kind": "kani::assume",
@@ -346,97 +332,6 @@
     },
     {
       "kind": "kani::assume",
-      "file": "crates/drivers/pci/src/amd_vi.rs",
-      "code": "kani::assume((RING_MIN_LOG2..=RING_MAX_LOG2).contains(&log2));",
-      "count": 1,
-      "justification": "Input domain: AMD-Vi command/event ring sizes are a power of two in this range per the IOMMU spec, enforced at ring setup."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/drivers/pci/src/amd_vi_domain.rs",
-      "code": "kani::assume(devid < 4);",
-      "count": 1,
-      "justification": "Tractability bound: Bounds the device-table model to four devices; the domain attach/detach invariant is per-entry."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/drivers/pci/src/amd_vi_domain.rs",
-      "code": "kani::assume(domain < 6);",
-      "count": 1,
-      "justification": "Tractability bound: Bounds the domain id space for the state-machine model; the invariant is per-domain."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/drivers/pci/src/gsp_msgq.rs",
-      "code": "kani::assume((2..=64).contains(&count));",
-      "count": 1,
-      "justification": "Input domain: GSP message-queue entry counts are validated to this range when the queue is created."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/drivers/pci/src/gsp_msgq.rs",
-      "code": "kani::assume(backing <= 1 << 24);",
-      "count": 1,
-      "justification": "Tractability bound: Bounds the shared-memory backing to 16 MiB, above any GSP queue size, so the header parse stays tractable."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/drivers/pci/src/lib.rs",
-      "code": "kani::assume((1..=6).contains(&shift));",
-      "count": 1,
-      "justification": "Input domain: NVMe queue depth is a power of two from 2 to 64 entries in the driver's configuration."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/drivers/pci/src/lib.rs",
-      "code": "kani::assume((base_phys & 0xFFF) == 0);",
-      "count": 1,
-      "justification": "Input domain: ECAM regions are page aligned per the PCIe spec and MCFG parsing rejects unaligned bases."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/drivers/pci/src/lib.rs",
-      "code": "kani::assume(base_phys <= 0x0000_FFFF_0000_0000);",
-      "count": 1,
-      "justification": "Input domain: ECAM bases come from the MCFG table and lie inside the 48-bit physical address space."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/drivers/pci/src/lib.rs",
-      "code": "kani::assume(start_bus <= end_bus);",
-      "count": 1,
-      "justification": "Precondition: MCFG parsing rejects segments whose start bus exceeds the end bus."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/drivers/pci/src/lib.rs",
-      "code": "kani::assume(steps <= 8);",
-      "count": 1,
-      "justification": "Tractability bound: Bounds the number of symbolic head/tail advances so CBMC unrolls the loop; covers wrap-around at every depth."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/drivers/pci/src/nvidia.rs",
-      "code": "kani::assume(flip_idx < payload.len());",
-      "count": 1,
-      "justification": "Input domain: Selects a byte inside the payload to corrupt."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/drivers/pci/src/nvidia.rs",
-      "code": "kani::assume(trunc_len < GspRpcHeader::WIRE_SIZE);",
-      "count": 1,
-      "justification": "Precondition: States the truncated-header case being proved: any length shorter than the wire header must be rejected."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/drivers/pci/src/nvidia.rs",
-      "code": "kani::assume(vflip != 0);",
-      "count": 1,
-      "justification": "Precondition: States the corrupted-version case being proved: a non-zero XOR changes the version field."
-    },
-    {
-      "kind": "kani::assume",
       "file": "crates/core/perf/src/kani_proofs.rs",
       "code": "kani::assume(b0 < 8 && b1 < 8);",
       "count": 1,
@@ -532,6 +427,139 @@
       "code": "kani::assume(vma_start <= 64 && seal_start <= 64);",
       "count": 1,
       "justification": "Tractability bound: Keeps both regions inside a 64-page window so CBMC stays small; seal_split is translation-invariant, so the split rule does not depend on absolute addresses."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/core/sync/src/kani_proofs.rs",
+      "code": "kani::assume(p_owner > 0 && p_w1 > 0 && p_w2 > 0);",
+      "count": 1,
+      "justification": "Input domain: Priority 0 is reserved for idle and never owns or waits on a PI mutex."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/core/sync/src/kani_proofs.rs",
+      "code": "kani::assume(p_owner > 0 && p_w1a > 0 && p_w1b > 0 && p_w2 > 0);",
+      "count": 1,
+      "justification": "Input domain: Priority 0 is reserved for idle and never owns or waits on a PI mutex."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/core/ttd/src/kani_proofs.rs",
+      "code": "kani::assume(!(a1 == a2 && s1 == s2));",
+      "count": 1,
+      "justification": "Precondition: States the distinct-write case being proved; identical writes are covered by idempotence."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/core/ttd/src/kani_proofs.rs",
+      "code": "kani::assume(len <= 4);",
+      "count": 2,
+      "justification": "Tractability bound: Bounds the COBS frame to four bytes so CBMC enumerates every zero placement; the encoding is local."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/drivers/pci/src/amd_vi.rs",
+      "code": "kani::assume((RING_MIN_LOG2..=RING_MAX_LOG2).contains(&log2));",
+      "count": 1,
+      "justification": "Input domain: AMD-Vi command/event ring sizes are a power of two in this range per the IOMMU spec, enforced at ring setup."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/drivers/pci/src/amd_vi_domain.rs",
+      "code": "kani::assume(devid < 4);",
+      "count": 1,
+      "justification": "Tractability bound: Bounds the device-table model to four devices; the domain attach/detach invariant is per-entry."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/drivers/pci/src/amd_vi_domain.rs",
+      "code": "kani::assume(domain < 6);",
+      "count": 1,
+      "justification": "Tractability bound: Bounds the domain id space for the state-machine model; the invariant is per-domain."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/drivers/pci/src/gsp_msgq.rs",
+      "code": "kani::assume((2..=64).contains(&count));",
+      "count": 1,
+      "justification": "Input domain: GSP message-queue entry counts are validated to this range when the queue is created."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/drivers/pci/src/gsp_msgq.rs",
+      "code": "kani::assume(backing <= 1 << 24);",
+      "count": 1,
+      "justification": "Tractability bound: Bounds the shared-memory backing to 16 MiB, above any GSP queue size, so the header parse stays tractable."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/drivers/pci/src/lib.rs",
+      "code": "kani::assume((1..=6).contains(&shift));",
+      "count": 1,
+      "justification": "Input domain: NVMe queue depth is a power of two from 2 to 64 entries in the driver's configuration."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/drivers/pci/src/lib.rs",
+      "code": "kani::assume((base_phys & 0xFFF) == 0);",
+      "count": 1,
+      "justification": "Input domain: ECAM regions are page aligned per the PCIe spec and MCFG parsing rejects unaligned bases."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/drivers/pci/src/lib.rs",
+      "code": "kani::assume(base_phys <= 0x0000_FFFF_0000_0000);",
+      "count": 1,
+      "justification": "Input domain: ECAM bases come from the MCFG table and lie inside the 48-bit physical address space."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/drivers/pci/src/lib.rs",
+      "code": "kani::assume(start_bus <= end_bus);",
+      "count": 1,
+      "justification": "Precondition: MCFG parsing rejects segments whose start bus exceeds the end bus."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/drivers/pci/src/lib.rs",
+      "code": "kani::assume(steps <= 8);",
+      "count": 1,
+      "justification": "Tractability bound: Bounds the number of symbolic head/tail advances so CBMC unrolls the loop; covers wrap-around at every depth."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/drivers/pci/src/nvidia.rs",
+      "code": "kani::assume(flip_idx < payload.len());",
+      "count": 1,
+      "justification": "Input domain: Selects a byte inside the payload to corrupt."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/drivers/pci/src/nvidia.rs",
+      "code": "kani::assume(trunc_len < GspRpcHeader::WIRE_SIZE);",
+      "count": 1,
+      "justification": "Precondition: States the truncated-header case being proved: any length shorter than the wire header must be rejected."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/drivers/pci/src/nvidia.rs",
+      "code": "kani::assume(vflip != 0);",
+      "count": 1,
+      "justification": "Precondition: States the corrupted-version case being proved: a non-zero XOR changes the version field."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/fs/fs-squashfs/src/lib.rs",
+      "code": "kani::assume((12..=20).contains(&block_log));",
+      "count": 1,
+      "justification": "Input domain: SquashFS block_log is validated to 12..=20 (4 KiB to 1 MiB) when the superblock is parsed."
+    },
+    {
+      "kind": "kani::assume",
+      "file": "crates/fs/fs-squashfs/src/lib.rs",
+      "code": "kani::assume(file_size <= (1u64 << 40));",
+      "count": 1,
+      "justification": "Tractability bound: Bounds file sizes to 1 TiB, covering every realistic image while keeping block-index arithmetic tractable."
     },
     {
       "kind": "kani::assume",
@@ -644,34 +672,6 @@
       "code": "kani::assume(handled != 0);",
       "count": 1,
       "justification": "Precondition: Landlock rejects rulesets that handle no access rights."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/core/sync/src/kani_proofs.rs",
-      "code": "kani::assume(p_owner > 0 && p_w1 > 0 && p_w2 > 0);",
-      "count": 1,
-      "justification": "Input domain: Priority 0 is reserved for idle and never owns or waits on a PI mutex."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/core/sync/src/kani_proofs.rs",
-      "code": "kani::assume(p_owner > 0 && p_w1a > 0 && p_w1b > 0 && p_w2 > 0);",
-      "count": 1,
-      "justification": "Input domain: Priority 0 is reserved for idle and never owns or waits on a PI mutex."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/core/ttd/src/kani_proofs.rs",
-      "code": "kani::assume(!(a1 == a2 && s1 == s2));",
-      "count": 1,
-      "justification": "Precondition: States the distinct-write case being proved; identical writes are covered by idempotence."
-    },
-    {
-      "kind": "kani::assume",
-      "file": "crates/core/ttd/src/kani_proofs.rs",
-      "code": "kani::assume(len <= 4);",
-      "count": 2,
-      "justification": "Tractability bound: Bounds the COBS frame to four bytes so CBMC enumerates every zero placement; the encoding is local."
     },
     {
       "kind": "kani::assume",
