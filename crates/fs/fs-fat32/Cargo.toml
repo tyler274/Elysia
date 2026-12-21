@@ -1,5 +1,5 @@
 [package]
-name = "libkernel-fs-fat32"
+name = "fs-fat32"
 version = "0.2.2"
 edition = "2024"
 description = "FAT32 filesystem driver built on libkernel-vfs"

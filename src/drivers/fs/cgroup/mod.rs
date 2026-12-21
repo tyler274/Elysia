@@ -1,17 +1,17 @@
 //! cgroup v2 virtual filesystem kernel facade.
 //!
 //! All hierarchy, limit, freeze, and control-file logic lives in the pure-safe
-//! `#![forbid(unsafe_code)]` crate `libkernel_fs_cgroup`. This module wires
+//! `#![forbid(unsafe_code)]` crate `fs_cgroup`. This module wires
 //! that state machine to kernel process lookups, signal delivery, and the
 //! global mounted singleton.
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use async_trait::async_trait;
+use fs_cgroup::CgroupHost;
 use libkernel::{
     error::{KernelError, Result},
     fs::{BlockDevice, Filesystem},
 };
-use libkernel_fs_cgroup::CgroupHost;
 use log::warn;
 
 use crate::{
@@ -26,7 +26,7 @@ use crate::{
     sync::OnceLock,
 };
 
-/// Kernel process-table adapter for [`libkernel_fs_cgroup::CgroupFs`].
+/// Kernel process-table adapter for [`fs_cgroup::CgroupFs`].
 pub struct KernelCgroupHost;
 
 impl CgroupHost for KernelCgroupHost {
@@ -65,7 +65,7 @@ impl CgroupHost for KernelCgroupHost {
 }
 
 /// Mounted cgroup v2 filesystem bound to kernel CPU ops and process hooks.
-pub type CgroupFs = libkernel_fs_cgroup::CgroupFs<ArchImpl, KernelCgroupHost>;
+pub type CgroupFs = fs_cgroup::CgroupFs<ArchImpl, KernelCgroupHost>;
 
 static CGROUPFS_INSTANCE: OnceLock<Arc<CgroupFs>> = OnceLock::new();
 

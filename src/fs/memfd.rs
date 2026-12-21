@@ -1,4 +1,4 @@
-//! `memfd_create(2)` kernel facade backed by [`libkernel_fs_anon::memfd`].
+//! `memfd_create(2)` kernel facade backed by [`fs_anon::memfd`].
 
 use crate::fs::fops::FileOps;
 use crate::fs::open_file::{FileCtx, OpenFile};
@@ -12,16 +12,16 @@ use alloc::vec;
 use async_trait::async_trait;
 use core::ffi::c_char;
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+pub use fs_anon::memfd::{F_SEAL_FUTURE_WRITE, F_SEAL_WRITE};
+use fs_anon::memfd::{
+    MFD_CLOEXEC, MemFdError, check_truncate, check_write, initial_seals, merge_seals,
+    parse_create_flags, saturating_add_signed,
+};
 use libkernel::error::{FsError, KernelError, Result};
 use libkernel::fs::attr::{FileAttr, FilePermissions};
 use libkernel::fs::{FileType, Inode, InodeId, OpenFlags, SeekFrom};
 use libkernel::memory::PAGE_SIZE;
 use libkernel::memory::address::{TUA, UA};
-pub use libkernel_fs_anon::memfd::{F_SEAL_FUTURE_WRITE, F_SEAL_WRITE};
-use libkernel_fs_anon::memfd::{
-    MFD_CLOEXEC, MemFdError, check_truncate, check_write, initial_seals, merge_seals,
-    parse_create_flags, saturating_add_signed,
-};
 
 const MEMFD_FS_ID: u64 = 0x6d65_6d66_6400;
 static NEXT_MEMFD_INO: AtomicU64 = AtomicU64::new(1);

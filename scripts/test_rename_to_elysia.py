@@ -48,11 +48,16 @@ class RealRepoCoverageTests(unittest.TestCase):
     def test_all_crates_mapped_to_valid_domains(self) -> None:
         root_cargo = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
         members = set(root_cargo["workspace"]["members"])
-        crates_dirs = sorted(
-            p.name
-            for p in (REPO_ROOT / "crates").iterdir()
-            if p.is_dir() and (p / "Cargo.toml").is_file()
-        )
+        crates_dirs: list[str] = []
+        for entry in sorted((REPO_ROOT / "crates").iterdir()):
+            if not entry.is_dir():
+                continue
+            if (entry / "Cargo.toml").is_file():
+                crates_dirs.append(entry.relative_to(REPO_ROOT).as_posix())
+            elif entry.name in renamer.DOMAIN_GROUPS:
+                for sub in sorted(entry.iterdir()):
+                    if sub.is_dir() and (sub / "Cargo.toml").is_file():
+                        crates_dirs.append(sub.relative_to(REPO_ROOT).as_posix())
         self.assertEqual(len(crates_dirs), 116)
 
         domain_set = set(renamer.DOMAIN_GROUPS)
@@ -75,28 +80,37 @@ class RealRepoCoverageTests(unittest.TestCase):
                 self.assertIn(parts[1], domain_set)
                 self.assertEqual(parts[2], item.new_pkg)
 
-        self.assertEqual(len(renames), 119)
-        flat_renames = renamer.discover_renames(REPO_ROOT, pilot_fs_only=False, domain_grouped=False)
-        self.assertEqual(len(flat_renames), 106)
+        # Already-moved crates under crates/fs/ are skipped as idempotent no-ops.
+        fs_moved = [p for p in crates_dirs if p.startswith("crates/fs/fs-")]
+        self.assertEqual(len(fs_moved), 9)
+        self.assertEqual(len(renames), 119 - len(fs_moved))
 
-        # Ensure every directory under crates/ is either a member or standalone and accounted for.
+        # Every crate under crates/ is either already in its domain directory or queued.
         discovered_old = {r.old_path for r in renames}
-        for name in crates_dirs:
-            rel = f"crates/{name}"
-            self.assertIn(rel, discovered_old, f"unmoved crate under crates/: {rel}")
-            self.assertTrue(rel in members or (REPO_ROOT / rel / "Cargo.toml").is_file())
+        for rel in crates_dirs:
+            if rel in fs_moved:
+                self.assertIn(rel, members)
+                self.assertNotIn(rel, discovered_old)
+            else:
+                self.assertIn(rel, discovered_old, f"unmoved crate under crates/: {rel}")
+                self.assertTrue(rel in members or (REPO_ROOT / rel / "Cargo.toml").is_file())
 
-    def test_fs_pilot_flat_and_domain_grouped(self) -> None:
-        flat_pilot = renamer.discover_renames(REPO_ROOT, pilot_fs_only=True, domain_grouped=False)
+    def test_fs_pilot_converged_under_crates_fs(self) -> None:
         dom_pilot = renamer.discover_renames(REPO_ROOT, pilot_fs_only=True, domain_grouped=True)
-        self.assertEqual(len(flat_pilot), 9)
-        self.assertEqual(len(dom_pilot), 9)
-        for item in flat_pilot:
-            self.assertTrue(item.new_path.startswith("crates/fs-"), item.new_path)
-            self.assertTrue(item.new_pkg.startswith("fs-"), item.new_pkg)
-        for item in dom_pilot:
-            self.assertTrue(item.new_path.startswith("crates/fs/fs-"), item.new_path)
-            self.assertTrue(item.new_pkg.startswith("fs-"), item.new_pkg)
+        self.assertEqual(dom_pilot, [])
+        for name in (
+            "fs-anon",
+            "fs-cgroup",
+            "fs-dev",
+            "fs-ext4",
+            "fs-fat32",
+            "fs-overlay",
+            "fs-squashfs",
+            "fs-sys",
+            "fs-tmpfs",
+        ):
+            self.assertTrue((REPO_ROOT / "crates/fs" / name / "Cargo.toml").is_file(), name)
+            self.assertFalse((REPO_ROOT / "crates" / f"libkernel-{name}").exists(), name)
 
 
 class ReplacerUnitTests(unittest.TestCase):

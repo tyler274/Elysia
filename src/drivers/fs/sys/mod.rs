@@ -1,17 +1,17 @@
 //! `sysfs` kernel facade delegating the static hierarchy and `/sys/block`
 //! attribute dispatch to pure-safe `#![forbid(unsafe_code)]` crate
-//! `libkernel_fs_sys`.
+//! `fs_sys`.
 
 pub mod cpufreq;
 
 use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use async_trait::async_trait;
+pub use fs_sys::{
+    SysFs, SysfsAttrOps, SysfsBlockProvider, SysfsClassEntryKind, SysfsClassProvider,
+};
 use libkernel::{
     error::{KernelError, Result},
     fs::{BlockDevice, Filesystem},
-};
-pub use libkernel_fs_sys::{
-    SysFs, SysfsAttrOps, SysfsBlockProvider, SysfsClassEntryKind, SysfsClassProvider,
 };
 use log::warn;
 

@@ -129,7 +129,7 @@ async fn mount_and_walk(root: Result<Arc<dyn Inode>>) {
 
 /// Mounts `data` as SquashFS 4.0 and walks the tree.
 pub fn squashfs_mount(data: &[u8]) {
-    use libkernel_fs_squashfs::SquashFs;
+    use fs_squashfs::SquashFs;
     use libkernel_vfs::Filesystem;
     block_on(async {
         if let Ok(fs) = SquashFs::new(device(data), 1).await {
@@ -141,7 +141,7 @@ pub fn squashfs_mount(data: &[u8]) {
 
 /// Mounts `data` as FAT32 and walks the tree.
 pub fn fat32_mount(data: &[u8]) {
-    use libkernel_fs_fat32::Fat32Filesystem;
+    use fs_fat32::Fat32Filesystem;
     use libkernel_vfs::Filesystem;
     block_on(async {
         if let Ok(fs) = Fat32Filesystem::new(device(data), 1).await {
@@ -154,7 +154,7 @@ pub fn fat32_mount(data: &[u8]) {
 /// Mounts `data` as ext4 (read-only use) and walks the tree.
 pub fn ext4_mount(data: &[u8]) {
     use libkernel_core::test::MockCpuOps;
-    use libkernel_fs_ext4::Ext4Filesystem;
+    use fs_ext4::Ext4Filesystem;
     use libkernel_vfs::Filesystem;
     block_on(async {
         if let Ok(fs) = Ext4Filesystem::<MockCpuOps>::new(device(data), 1).await {

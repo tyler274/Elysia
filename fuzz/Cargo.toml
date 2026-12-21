@@ -17,9 +17,9 @@ cargo-fuzz = true
 async-trait = "0.1.89"
 libfuzzer-sys = "0.4"
 libkernel-core = { path = "../crates/libkernel-core", features = ["test-utils"] }
-libkernel-fs-ext4 = { path = "../crates/libkernel-fs-ext4" }
-libkernel-fs-fat32 = { path = "../crates/libkernel-fs-fat32" }
-libkernel-fs-squashfs = { path = "../crates/libkernel-fs-squashfs" }
+fs-ext4 = { path = "../crates/fs/fs-ext4" }
+fs-fat32 = { path = "../crates/fs/fs-fat32" }
+fs-squashfs = { path = "../crates/fs/fs-squashfs" }
 libkernel-pci = { path = "../crates/libkernel-pci" }
 libkernel-vfs = { path = "../crates/libkernel-vfs" }
 tokio = { version = "1.47.1", features = ["rt"] }

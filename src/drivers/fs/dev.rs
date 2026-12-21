@@ -1,7 +1,7 @@
 //! Device virtual filesystem (`devfs`) kernel facade.
 //!
 //! All directory, device-node, and stream logic lives in the pure-safe
-//! `#![forbid(unsafe_code)]` crate `libkernel_fs_dev`.
+//! `#![forbid(unsafe_code)]` crate `fs_dev`.
 
 use alloc::{boxed::Box, sync::Arc};
 use async_trait::async_trait;
@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// In-memory `devfs` bound to the kernel's CPU interrupt-save ops.
-pub type DevFs = libkernel_fs_dev::DevFs<ArchImpl>;
+pub type DevFs = fs_dev::DevFs<ArchImpl>;
 
 /// The driver for the `devfs` filesystem itself.
 pub struct DevFsDriver {}

@@ -20,10 +20,10 @@ fs = [
     "proc",
     "sync",
     "dep:libkernel-vfs",
-    "dep:libkernel-fs-ext4",
-    "dep:libkernel-fs-fat32",
-    "dep:libkernel-fs-squashfs",
-    "dep:libkernel-fs-tmpfs",
+    "dep:fs-ext4",
+    "dep:fs-fat32",
+    "dep:fs-squashfs",
+    "dep:fs-tmpfs",
 ]
 proc_vm = ["address_space", "fs", "dep:libkernel-proc-vm"]
 kbuf = ["sync", "libkernel-memory/kbuf"]
@@ -36,10 +36,10 @@ libkernel-memory = { workspace = true }
 libkernel-pci = { workspace = true }
 
 libkernel-arch = { workspace = true, optional = true }
-libkernel-fs-ext4 = { workspace = true, optional = true }
-libkernel-fs-fat32 = { workspace = true, optional = true }
-libkernel-fs-squashfs = { workspace = true, optional = true }
-libkernel-fs-tmpfs = { workspace = true, optional = true }
+fs-ext4 = { workspace = true, optional = true }
+fs-fat32 = { workspace = true, optional = true }
+fs-squashfs = { workspace = true, optional = true }
+fs-tmpfs = { workspace = true, optional = true }
 libkernel-proc = { workspace = true, optional = true }
 libkernel-proc-vm = { workspace = true, optional = true }
 libkernel-sync = { workspace = true, optional = true }

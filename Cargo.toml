@@ -63,15 +63,15 @@ members = [
     "crates/libkernel-memory",
     "crates/libkernel-arch",
     "crates/libkernel-vfs",
-    "crates/libkernel-fs-ext4",
-    "crates/libkernel-fs-anon",
-    "crates/libkernel-fs-cgroup",
-    "crates/libkernel-fs-dev",
-    "crates/libkernel-fs-fat32",
-    "crates/libkernel-fs-overlay",
-    "crates/libkernel-fs-squashfs",
-    "crates/libkernel-fs-sys",
-    "crates/libkernel-fs-tmpfs",
+    "crates/fs/fs-ext4",
+    "crates/fs/fs-anon",
+    "crates/fs/fs-cgroup",
+    "crates/fs/fs-dev",
+    "crates/fs/fs-fat32",
+    "crates/fs/fs-overlay",
+    "crates/fs/fs-squashfs",
+    "crates/fs/fs-sys",
+    "crates/fs/fs-tmpfs",
     "crates/libkernel-inotify",
     "crates/libkernel-macho",
     "crates/libkernel-media",
@@ -182,15 +182,15 @@ libkernel-memory = { path = "crates/libkernel-memory" }
 libkernel-nvme-core = { path = "crates/libkernel-nvme-core" }
 libkernel-arch = { path = "crates/libkernel-arch" }
 libkernel-vfs = { path = "crates/libkernel-vfs" }
-libkernel-fs-ext4 = { path = "crates/libkernel-fs-ext4" }
-libkernel-fs-anon = { path = "crates/libkernel-fs-anon" }
-libkernel-fs-cgroup = { path = "crates/libkernel-fs-cgroup" }
-libkernel-fs-dev = { path = "crates/libkernel-fs-dev" }
-libkernel-fs-fat32 = { path = "crates/libkernel-fs-fat32" }
-libkernel-fs-overlay = { path = "crates/libkernel-fs-overlay" }
-libkernel-fs-squashfs = { path = "crates/libkernel-fs-squashfs" }
-libkernel-fs-sys = { path = "crates/libkernel-fs-sys" }
-libkernel-fs-tmpfs = { path = "crates/libkernel-fs-tmpfs" }
+fs-ext4 = { path = "crates/fs/fs-ext4" }
+fs-anon = { path = "crates/fs/fs-anon" }
+fs-cgroup = { path = "crates/fs/fs-cgroup" }
+fs-dev = { path = "crates/fs/fs-dev" }
+fs-fat32 = { path = "crates/fs/fs-fat32" }
+fs-overlay = { path = "crates/fs/fs-overlay" }
+fs-squashfs = { path = "crates/fs/fs-squashfs" }
+fs-sys = { path = "crates/fs/fs-sys" }
+fs-tmpfs = { path = "crates/fs/fs-tmpfs" }
 libkernel-nvme = { path = "crates/libkernel-nvme" }
 libkernel-iommu = { path = "crates/libkernel-iommu" }
 libkernel-proc-vm = { path = "crates/libkernel-proc-vm" }
@@ -259,11 +259,11 @@ libkernel-tty = { workspace = true }
 libkernel-uts = { workspace = true }
 libkernel-wait = { workspace = true }
 libkernel-xattr = { workspace = true }
-libkernel-fs-anon = { workspace = true }
-libkernel-fs-cgroup = { workspace = true }
-libkernel-fs-dev = { workspace = true }
-libkernel-fs-overlay = { workspace = true }
-libkernel-fs-sys = { workspace = true }
+fs-anon = { workspace = true }
+fs-cgroup = { workspace = true }
+fs-dev = { workspace = true }
+fs-overlay = { workspace = true }
+fs-sys = { workspace = true }
 libkernel-inotify = { workspace = true }
 libkernel-media = { path = "crates/libkernel-media" }
 libkernel-net-fw = { path = "crates/libkernel-net-fw" }

@@ -12,7 +12,7 @@
 //! - `reset`: `"1"` trigger
 //! - `initstate`: `"1\n"` when configured, `"0\n"` otherwise
 //!
-//! Kept strictly `#![forbid(unsafe_code)]` and decoupled from `libkernel-fs-sys`
+//! Kept strictly `#![forbid(unsafe_code)]` and decoupled from `fs-sys`
 //! so `/sys/block/zram0` mount wiring can attach these hooks cleanly.
 
 #![forbid(unsafe_code)]

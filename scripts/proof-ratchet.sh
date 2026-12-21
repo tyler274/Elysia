@@ -120,18 +120,38 @@ grep -ohE 'macro_rules![[:space:]]*[A-Za-z0-9_]+' "${files[@]}" |
 ' .github/workflows/*.yml >"${work}/miri-plan.jsonl"
 
 # Crates under the forbid rule of scripts/tcb-coverage-report.sh.
+# Supports both flat `crates/<pkg>` and domain-grouped `crates/<domain>/<pkg>`.
+crate_dirs=()
 for dir in crates/* libkernel; do
-    [[ -d "${dir}/src" ]] || continue
-    printf '{"crate":"%s","lib":%s}\n' "${dir}" "$([[ -f "${dir}/src/lib.rs" ]] && echo true || echo false)"
+    [[ -d "${dir}" ]] || continue
+    if [[ -f "${dir}/Cargo.toml" && -d "${dir}/src" ]]; then
+        crate_dirs+=("${dir}")
+    elif [[ "${dir}" == crates/* && ! -f "${dir}/Cargo.toml" ]]; then
+        for sub in "${dir}"/*; do
+            [[ -f "${sub}/Cargo.toml" && -d "${sub}/src" ]] && crate_dirs+=("${sub}")
+        done
+    fi
+done
+for dir in "${crate_dirs[@]}"; do
+    pkg="$(awk -F'"' '/^name[[:space:]]*=/{print $2; exit}' "${dir}/Cargo.toml")"
+    [[ -n "${pkg}" ]] || pkg="${dir##*/}"
+    printf '{"crate":"%s","pkg":"%s","lib":%s}\n' "${dir}" "${pkg}" "$([[ -f "${dir}/src/lib.rs" ]] && echo true || echo false)"
 done >"${work}/crates.jsonl"
 
 jq -n \
     --slurpfile scan "${work}/scan.jsonl" \
     --slurpfile plan "${work}/miri-plan.jsonl" \
     --slurpfile crates "${work}/crates.jsonl" '
-    def dir_of($pkg): if $pkg == "libkernel" then "libkernel" else "crates/" + $pkg end;
-    def crate_of($f): if ($f | startswith("libkernel/")) then "libkernel"
-        elif ($f | startswith("crates/")) then ($f | split("/") | .[0:2] | join("/"))
+    ($crates | map({(.pkg): .crate}) | add // {}) as $pkg_dir
+    | ($crates | map({(.crate): true}) | add // {}) as $crate_set
+    | def dir_of($pkg): $pkg_dir[$pkg] // (if $pkg == "libkernel" then "libkernel" else "crates/" + $pkg end);
+    def crate_of($f):
+        if ($f | startswith("libkernel/")) then "libkernel"
+        elif ($f | startswith("crates/")) then
+            ($f | split("/")) as $p
+            | if ($p | length) >= 3 and $crate_set[$p[0:2] | join("/")] then ($p[0:2] | join("/"))
+              elif ($p | length) >= 4 and $crate_set[$p[0:3] | join("/")] then ($p[0:3] | join("/"))
+              else null end
         else null end;
     def under($mods): . as $p | any($mods[]; . as $m | $p == $m or ($p | startswith($m + "::")));
     def pct($n; $d): if $d == 0 then 0 else (($n * 1000 / $d | floor) / 10) end;
@@ -163,7 +183,7 @@ jq -n \
     | ($scan | map(select(.t == "forbid") | .file | sub("/src/lib\\.rs$"; ""))) as $forbid_set
     | ($crates | map(.crate) | map(select(. as $c | $forbid_set | index($c)))) as $forbid
     | ($scan | map(select(.t == "loc")
-        | select(.file | test("^(crates/[^/]+/src|libkernel/src|src)/"))
+        | select((crate_of(.file) as $c | $c != null and (.file | startswith($c + "/src/"))) or (.file | startswith("src/")))
         | select(.file | test("/(fuzz|tests|benches|target)/") | not))) as $loc
     | ($loc | map(.lines) | add // 0) as $total_loc
     | ($loc | map(select(crate_of(.file) as $c | $c != null and ($forbid | index($c)))) | map(.lines) | add // 0) as $forbid_loc
