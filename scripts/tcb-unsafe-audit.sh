@@ -9,6 +9,7 @@ PURE_SAFE_CRATES=(
     "crates/atg-sched"
     "crates/cve-proofs"
     "crates/dmabuf-nvme"
+    "crates/drm"
     "crates/elysia"
     "crates/eac-lockdown"
     "crates/libkernel-asym-sched"
