@@ -21,6 +21,7 @@ pub mod dma_buf;
 pub mod drm;
 pub mod simplefb;
 pub mod syncobj;
+pub mod vendor_drm;
 pub mod virtio;
 
 /// Kernel display abstraction: a framebuffer (RGBA8888) and the

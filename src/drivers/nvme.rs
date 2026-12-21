@@ -5,6 +5,7 @@
 //! that state machine to PCIe BAR0 MMIO, coherent DMA buffers, MSI/MSI-X IRQ
 //! registration, GPT partition discovery, and VFS `BlockDevice` handles.
 
+pub mod dmabuf;
 pub mod gpt;
 
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec, vec::Vec};
@@ -663,6 +664,17 @@ pub fn probe_pci_nvme() {
             let next_idx = NVME_DEVICES.lock_save_irq().len();
             match NvmeDevice::attach_pci(&dev, next_idx) {
                 Ok(nvme) => {
+                    if let Err(e) = dmabuf::register_pci_controller(
+                        dev.bdf.segment,
+                        dev.bdf.bus,
+                        dev.bdf.device,
+                        dev.bdf.function,
+                    ) {
+                        warn!(
+                            "nvme: dmabuf-nvme registration failed for {:02x}:{:02x}.{}: {e:?}",
+                            dev.bdf.bus, dev.bdf.device, dev.bdf.function
+                        );
+                    }
                     let parts = probe_partitions_for(&nvme);
                     NVME_DEVICES.lock_save_irq().push(nvme);
                     if !parts.is_empty() {

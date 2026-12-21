@@ -1,7 +1,7 @@
 //! Linux `v7.4` `io_uring` `IO_REGBUF_TYPE_DMABUF`, `REQ_DMABUF`, and
 //! `nvme-pci` scatter-gather validation constants and codecs.
 
-use core::mem::{offset_of, size_of};
+use core::mem::{align_of, offset_of, size_of};
 
 /// `enum io_uring_regbuf_type::IO_REGBUF_TYPE_EMPTY` (`include/uapi/linux/io_uring.h:813`).
 pub const IO_REGBUF_TYPE_EMPTY: u32 = 0;
@@ -12,15 +12,22 @@ pub const IO_REGBUF_TYPE_DMABUF: u32 = 2;
 /// `enum io_uring_regbuf_type::__IO_REGBUF_TYPE_MAX` (`include/uapi/linux/io_uring.h:817`).
 pub const IO_REGBUF_TYPE_MAX: u32 = 3;
 
+/// `IORING_RSRC_REGISTER_SPARSE` (`include/uapi/linux/io_uring.h:777`).
+pub const IORING_RSRC_REGISTER_SPARSE: u32 = 1 << 0;
 /// `IORING_RSRC_UPDATE_EXTENDED` (`include/uapi/linux/io_uring.h:808`).
 pub const IORING_RSRC_UPDATE_EXTENDED: u32 = 1 << 1;
 
-/// Internal `io_uring` buffer flag marking a registered `dma-buf` slot.
-pub const IO_REGBUF_F_DMABUF: u32 = 1 << 0;
-/// Internal `io_uring` import flag allowing `dma-buf` attachment (`io_uring/rw.c:364`).
-pub const IO_REGBUF_IMPORT_ALLOW_DMABUF: u32 = 1 << 0;
+/// Internal `io_uring` buffer flag marking a kernel-mapped buffer slot
+/// (`io_uring/rsrc.h:29`).
+pub const IO_REGBUF_F_KBUF: u32 = 1 << 0;
+/// Internal `io_uring` buffer flag marking a registered `dma-buf` slot
+/// (`io_uring/rsrc.h:30`).
+pub const IO_REGBUF_F_DMABUF: u32 = 1 << 1;
+/// Internal `io_uring` import flag allowing `dma-buf` attachment
+/// (`io_uring/rsrc.h:34`, used at `io_uring/rw.c:364`).
+pub const IO_REGBUF_IMPORT_ALLOW_DMABUF: u32 = 1 << 1;
 
-/// Bit index for `blk_types.h:__REQ_DMABUF` (`include/linux/blk_types.h:390-411,444`;
+/// Bit index for `blk_types.h:__REQ_DMABUF` (`include/linux/blk_types.h:337,390-411,444`;
 /// `REQ_OP_BITS = 8` through `__REQ_ATOMIC = 27`, so `__REQ_DMABUF = 28`).
 pub const REQ_DMABUF_BIT: u32 = 28;
 /// Block request flag `REQ_DMABUF` (`include/linux/blk_types.h:444`).
@@ -29,6 +36,8 @@ pub const REQ_DMABUF: u64 = 1u64 << REQ_DMABUF_BIT;
 /// NVMe controller minimum page size (`drivers/nvme/host/pci-dmabuf.c:37`).
 pub const NVME_CTRL_PAGE_SIZE: u64 = 4096;
 
+/// Exact byte size of Linux `v7.4` `struct io_uring_rsrc_update2`.
+pub const IO_URING_RSRC_UPDATE2_SIZE: usize = 32;
 /// Exact byte size of Linux `v7.4` `struct io_uring_regbuf_desc`.
 pub const IO_URING_REGBUF_DESC_SIZE: usize = 80;
 
@@ -79,6 +88,35 @@ impl DmabufError {
     }
 }
 
+/// Linux `v7.4` `struct io_uring_rsrc_update2` (`include/uapi/linux/io_uring.h:793-800`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IoUringRsrcUpdate2 {
+    /// Starting resource table slot offset.
+    pub offset: u32,
+    /// `IORING_RSRC_UPDATE_*` flags (e.g. [`IORING_RSRC_UPDATE_EXTENDED`]).
+    pub flags: u32,
+    /// Pointer to `struct io_uring_regbuf_desc` array when extended.
+    pub data: u64,
+    /// Optional pointer to user tag array.
+    pub tags: u64,
+    /// Number of entries to update.
+    pub nr: u32,
+    /// Reserved; must be `0`.
+    pub resv2: u32,
+}
+
+const _: () = {
+    assert!(size_of::<IoUringRsrcUpdate2>() == IO_URING_RSRC_UPDATE2_SIZE);
+    assert!(align_of::<IoUringRsrcUpdate2>() == 8);
+    assert!(offset_of!(IoUringRsrcUpdate2, offset) == 0);
+    assert!(offset_of!(IoUringRsrcUpdate2, flags) == 4);
+    assert!(offset_of!(IoUringRsrcUpdate2, data) == 8);
+    assert!(offset_of!(IoUringRsrcUpdate2, tags) == 16);
+    assert!(offset_of!(IoUringRsrcUpdate2, nr) == 24);
+    assert!(offset_of!(IoUringRsrcUpdate2, resv2) == 28);
+};
+
 /// Linux `v7.4` `struct io_uring_regbuf_desc` (`include/uapi/linux/io_uring.h:820-829`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -101,6 +139,7 @@ pub struct IoUringRegbufDesc {
 
 const _: () = {
     assert!(size_of::<IoUringRegbufDesc>() == IO_URING_REGBUF_DESC_SIZE);
+    assert!(align_of::<IoUringRegbufDesc>() == 8);
     assert!(offset_of!(IoUringRegbufDesc, reg_type) == 0);
     assert!(offset_of!(IoUringRegbufDesc, flags) == 4);
     assert!(offset_of!(IoUringRegbufDesc, size) == 8);
@@ -154,6 +193,12 @@ pub fn decode_regbuf_desc(raw: &[u8]) -> Result<IoUringRegbufDesc, DmabufError> 
 /// - `uaddr == 0` (must not mix user VA with `dma-buf` fd)
 /// - `dmabuf_fd >= 0` and `target_fd >= 0`
 /// - `0 < size <= u32::MAX` and `size % NVME_CTRL_PAGE_SIZE == 0`
+///
+/// Note: upstream `io_uring/dma-buf.c:29-30` requires `desc->size == 0` on the
+/// syscall descriptor and then validates `dmabuf->size` with the same NVMe
+/// constraints in `drivers/nvme/host/pci-dmabuf.c:36-38`. In this pure-safe
+/// model without VFS fd lookup, callers supply the resolved `dma-buf` byte
+/// length in `desc.size`.
 pub const fn validate_dmabuf_regbuf_desc(desc: &IoUringRegbufDesc) -> Result<(), DmabufError> {
     if desc.reg_type >= IO_REGBUF_TYPE_MAX {
         return Err(DmabufError::Invalid);
@@ -311,5 +356,87 @@ mod tests {
             len: 4096,
         }];
         assert_eq!(validate_sg_table(&ov, 4096), Err(DmabufError::Overflow));
+    }
+
+    #[test]
+    fn linux_v7_4_uapi_constants_and_layout_parity() {
+        // include/uapi/linux/io_uring.h:777,808,812-818
+        assert_eq!(IORING_RSRC_REGISTER_SPARSE, 1 << 0);
+        assert_eq!(IORING_RSRC_UPDATE_EXTENDED, 1 << 1);
+        assert_eq!(IORING_RSRC_REGISTER_SPARSE & IORING_RSRC_UPDATE_EXTENDED, 0);
+        assert_eq!(IO_REGBUF_TYPE_EMPTY, 0);
+        assert_eq!(IO_REGBUF_TYPE_UADDR, 1);
+        assert_eq!(IO_REGBUF_TYPE_DMABUF, 2);
+        assert_eq!(IO_REGBUF_TYPE_MAX, 3);
+
+        // io_uring/rsrc.h:29-34
+        assert_eq!(IO_REGBUF_F_KBUF, 1 << 0);
+        assert_eq!(IO_REGBUF_F_DMABUF, 1 << 1);
+        assert_eq!(IO_REGBUF_F_KBUF & IO_REGBUF_F_DMABUF, 0);
+        assert_eq!(IO_REGBUF_IMPORT_ALLOW_DMABUF, 1 << 1);
+
+        // include/linux/blk_types.h:337,390-411,444
+        assert_eq!(REQ_DMABUF_BIT, 28);
+        assert_eq!(REQ_DMABUF, 1u64 << 28);
+
+        // include/uapi/linux/io_uring.h:793-800
+        assert_eq!(size_of::<IoUringRsrcUpdate2>(), 32);
+        assert_eq!(align_of::<IoUringRsrcUpdate2>(), 8);
+        assert_eq!(offset_of!(IoUringRsrcUpdate2, offset), 0);
+        assert_eq!(offset_of!(IoUringRsrcUpdate2, flags), 4);
+        assert_eq!(offset_of!(IoUringRsrcUpdate2, data), 8);
+        assert_eq!(offset_of!(IoUringRsrcUpdate2, tags), 16);
+        assert_eq!(offset_of!(IoUringRsrcUpdate2, nr), 24);
+        assert_eq!(offset_of!(IoUringRsrcUpdate2, resv2), 28);
+
+        // include/uapi/linux/io_uring.h:820-829
+        assert_eq!(size_of::<IoUringRegbufDesc>(), 80);
+        assert_eq!(align_of::<IoUringRegbufDesc>(), 8);
+        assert_eq!(offset_of!(IoUringRegbufDesc, reg_type), 0);
+        assert_eq!(offset_of!(IoUringRegbufDesc, flags), 4);
+        assert_eq!(offset_of!(IoUringRegbufDesc, size), 8);
+        assert_eq!(offset_of!(IoUringRegbufDesc, uaddr), 16);
+        assert_eq!(offset_of!(IoUringRegbufDesc, dmabuf_fd), 24);
+        assert_eq!(offset_of!(IoUringRegbufDesc, target_fd), 28);
+        assert_eq!(offset_of!(IoUringRegbufDesc, resv), 32);
+
+        // Reject deprecated draft flags or wrong IO_REGBUF_TYPE_EMPTY/UADDR.
+        let mut wrong_type = IoUringRegbufDesc {
+            reg_type: IO_REGBUF_TYPE_UADDR,
+            flags: 0,
+            size: NVME_CTRL_PAGE_SIZE,
+            uaddr: 0,
+            dmabuf_fd: 3,
+            target_fd: 4,
+            resv: [0; 6],
+        };
+        assert_eq!(
+            validate_dmabuf_regbuf_desc(&wrong_type),
+            Err(DmabufError::Invalid)
+        );
+        wrong_type.reg_type = IO_REGBUF_TYPE_MAX;
+        assert_eq!(
+            validate_dmabuf_regbuf_desc(&wrong_type),
+            Err(DmabufError::Invalid)
+        );
+    }
+
+    #[test]
+    fn pci_acs_constants_match_linux_v7_4() {
+        use crate::acs_iommu::{
+            PCI_ACS_CAP, PCI_ACS_CR, PCI_ACS_CTRL, PCI_ACS_DT, PCI_ACS_EC, PCI_ACS_RR, PCI_ACS_SV,
+            PCI_ACS_TB, PCI_ACS_UF, PCI_EXT_CAP_ID_ACS,
+        };
+        // include/uapi/linux/pci_regs.h:738,1018-1028
+        assert_eq!(PCI_EXT_CAP_ID_ACS, 0x000D);
+        assert_eq!(PCI_ACS_CAP, 0x04);
+        assert_eq!(PCI_ACS_CTRL, 0x06);
+        assert_eq!(PCI_ACS_SV, 0x0001);
+        assert_eq!(PCI_ACS_TB, 0x0002);
+        assert_eq!(PCI_ACS_RR, 0x0004);
+        assert_eq!(PCI_ACS_CR, 0x0008);
+        assert_eq!(PCI_ACS_UF, 0x0010);
+        assert_eq!(PCI_ACS_EC, 0x0020);
+        assert_eq!(PCI_ACS_DT, 0x0040);
     }
 }
