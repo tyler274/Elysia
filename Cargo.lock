@@ -485,6 +485,10 @@ name = "dm-crypt"
 version = "0.1.0"
 
 [[package]]
+name = "dmabuf-nvme"
+version = "0.1.0"
+
+[[package]]
 name = "drm"
 version = "0.1.0"
 dependencies = [
@@ -1225,6 +1229,11 @@ dependencies = [
  "cpufreq-amd",
  "cpufreq-intel",
  "dm-crypt",
+ "dmabuf-nvme",
+ "drm",
+ "drm-amd",
+ "drm-intel",
+ "drm-msm",
  "elymalloc-core",
  "elysia-fw-tables",
  "elysia-lib",

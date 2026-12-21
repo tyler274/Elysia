@@ -662,11 +662,14 @@ impl FileOps for DrmFileOps {
                 ver.version_minor = 0;
                 ver.version_patchlevel = 0;
                 let has_nvidia = !crate::drivers::gpu::nvidia::chardev::attached_gpus().is_empty();
+                let vendor_id = super::vendor_drm::active_driver_identity();
                 let (driver_name, desc) = if has_nvidia {
                     (
                         b"nvidia-drm".as_slice(),
                         b"NVIDIA DRM kernel mode setting".as_slice(),
                     )
+                } else if let Some((vname, vdesc)) = vendor_id {
+                    (vname.as_bytes(), vdesc.as_bytes())
                 } else if system_display().is_some() {
                     (b"virtio_gpu".as_slice(), b"Moss VirtIO-GPU DRM".as_slice())
                 } else {
@@ -1426,6 +1429,7 @@ impl OpenableDevice for DrmDev {
     fn open(&self, flags: OpenFlags) -> Result<Arc<OpenFile>> {
         if system_display().is_none()
             && crate::drivers::gpu::nvidia::chardev::attached_gpus().is_empty()
+            && !super::vendor_drm::is_active()
         {
             return Err(FsError::NotFound.into());
         }

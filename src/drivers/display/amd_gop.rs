@@ -244,6 +244,10 @@ mod live {
             );
         }
 
+        if let Some(ref snap) = igpu {
+            let _ = crate::drivers::display::vendor_drm::attach_amd_igpu(snap.info.device_id);
+        }
+
         let mut guard = AMD_GOP_STATE.lock_save_irq();
         let mut telemetry = guard
             .as_ref()

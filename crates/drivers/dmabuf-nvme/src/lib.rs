@@ -13,6 +13,7 @@
 
 pub mod acs_iommu;
 pub mod container_scope;
+pub mod dispatch;
 pub mod p2p_fsm;
 pub mod uapi;
 
