@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "dmabuf-nvme"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pure-safe Linux v7.4 io_uring dma-buf <-> nvme-pci P2P DMA state machine, PCIe ACS/AMD-Vi quarantine, and container CDI/VRAM/SCM_RIGHTS scoping for Elysia"
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)'] }
+
+[lints.clippy]
+semicolon_if_nothing_returned = "warn"
+uninlined_format_args = "warn"
