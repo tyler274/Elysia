@@ -1,0 +1,9 @@
+[package]
+name = "vmm-nested-multi"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-safe no_std multi-arch nested virtualization (VMCS12/eVMCS, ARM64 NV2/VNCR, RISC-V H-ext) and Hyper-V hv_vmbus/hv_sock"
+license = "MIT"
+
+[lints]
+workspace = true

@@ -105,6 +105,7 @@ members = [
     "crates/moss-nv-shim",
     "crates/moss-recover",
     "crates/moss-ttd",
+    "crates/vmm-nested-multi",
     "crates/moss-ostd",
     "crates/oci-sandbox",
     "libkernel",
