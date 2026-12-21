@@ -664,102 +664,11 @@ pub fn zfs_gzip_compress_level(src: &[u8], level: u8) -> Result<Vec<u8>, ZfsErro
     Ok(out)
 }
 
-/// Decompress an RFC 1952 GZIP stream of stored DEFLATE blocks and verify
-/// header magic, method, CRC-32, ISIZE, and exact `lsize`.
+/// Decompress an RFC 1952 GZIP stream (`BTYPE=0/1/2` and optional header flags
+/// `FTEXT`/`FEXTRA`/`FNAME`/`FCOMMENT`/`FHCRC`), verifying CRC-32, ISIZE, and
+/// exact `lsize`.
 pub fn zfs_gzip_decompress(src: &[u8], lsize: usize) -> Result<Vec<u8>, ZfsError> {
-    if src.len() < GZIP_HDR_LEN + GZIP_TRL_LEN {
-        return Err(ZfsError::DecompressionFailed("gzip stream truncated"));
-    }
-    if src[0] != 0x1f || src[1] != 0x8b || src[2] != 0x08 {
-        return Err(ZfsError::DecompressionFailed("invalid gzip magic/method"));
-    }
-    let flg = src[3];
-    if flg != 0 {
-        return Err(ZfsError::DecompressionFailed(
-            "gzip optional header flags not supported",
-        ));
-    }
-
-    let trailer_start = src.len() - GZIP_TRL_LEN;
-    let mut pos = GZIP_HDR_LEN;
-    let mut dst = Vec::with_capacity(lsize);
-    let mut saw_final = false;
-
-    while pos < trailer_start {
-        let header = src[pos];
-        pos += 1;
-        let bfinal = (header & 1) != 0;
-        let btype = (header >> 1) & 0x03;
-        if btype != 0 {
-            return Err(ZfsError::DecompressionFailed(
-                "only stored DEFLATE blocks supported",
-            ));
-        }
-        if pos + 4 > trailer_start {
-            return Err(ZfsError::DecompressionFailed(
-                "gzip stored block header truncated",
-            ));
-        }
-        let len = u16::from_le_bytes([src[pos], src[pos + 1]]);
-        let nlen = u16::from_le_bytes([src[pos + 2], src[pos + 3]]);
-        pos += 4;
-        if len != !nlen {
-            return Err(ZfsError::DecompressionFailed(
-                "gzip stored block LEN/NLEN mismatch",
-            ));
-        }
-        let n = len as usize;
-        let end = pos
-            .checked_add(n)
-            .ok_or(ZfsError::DecompressionFailed("gzip block length overflow"))?;
-        if end > trailer_start {
-            return Err(ZfsError::DecompressionFailed(
-                "gzip stored block exceeds stream",
-            ));
-        }
-        if dst.len().checked_add(n).is_none_or(|t| t > lsize) {
-            return Err(ZfsError::DecompressionFailed(
-                "gzip decompressed data exceeds lsize",
-            ));
-        }
-        dst.extend_from_slice(&src[pos..end]);
-        pos = end;
-        if bfinal {
-            saw_final = true;
-            break;
-        }
-    }
-
-    if !saw_final || pos != trailer_start {
-        return Err(ZfsError::DecompressionFailed(
-            "gzip stream missing final block or trailing garbage",
-        ));
-    }
-    if dst.len() != lsize {
-        return Err(ZfsError::DecompressionFailed(
-            "gzip decoded size does not match lsize",
-        ));
-    }
-
-    let expected_crc = u32::from_le_bytes([
-        src[trailer_start],
-        src[trailer_start + 1],
-        src[trailer_start + 2],
-        src[trailer_start + 3],
-    ]);
-    let expected_isize = u32::from_le_bytes([
-        src[trailer_start + 4],
-        src[trailer_start + 5],
-        src[trailer_start + 6],
-        src[trailer_start + 7],
-    ]);
-    if crc32_ieee(&dst) != expected_crc {
-        return Err(ZfsError::DecompressionFailed("gzip CRC-32 mismatch"));
-    }
-    if (dst.len() as u32) != expected_isize {
-        return Err(ZfsError::DecompressionFailed("gzip ISIZE mismatch"));
-    }
-    Ok(dst)
+    crate::compress::deflate::gzip_decompress(src, lsize)
 }
 
 // ---------------------------------------------------------------------------
@@ -1915,11 +1824,17 @@ impl DdtTable {
     ) -> Result<DdtWriteOutcome, ZfsError> {
         let sidx = slot as usize;
         if let Some(rec) = self.entries.get_mut(&key) {
-            if let (Some(incoming), Some(stored)) = (verify_bytes, rec.verify_payload.as_deref())
-                && incoming != stored
-            {
-                self.verify_collisions = self.verify_collisions.saturating_add(1);
-                return Ok(DdtWriteOutcome::CollisionFallback);
+            if let Some(incoming) = verify_bytes {
+                if let Some(stored) = rec.verify_payload.as_deref() {
+                    if incoming != stored {
+                        self.verify_collisions = self.verify_collisions.saturating_add(1);
+                        return Ok(DdtWriteOutcome::CollisionFallback);
+                    }
+                } else {
+                    // Retain the payload on upgrade from non-verify to dedup=verify so
+                    // later colliding writes cannot slip through unchecked.
+                    rec.verify_payload = Some(incoming.to_vec());
+                }
             }
             let phys = &mut rec.entry.phys[sidx];
             if phys.refcnt == 0 {

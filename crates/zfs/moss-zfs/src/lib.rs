@@ -28,6 +28,7 @@ pub mod arc_pressure;
 pub mod blkptr;
 pub mod bookmark;
 pub mod boot_key;
+pub mod brt;
 pub mod casefold;
 pub mod checksum;
 pub mod codec_ddt;
