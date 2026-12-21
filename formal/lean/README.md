@@ -1,23 +1,40 @@
-# Lean 4 Certificate Template (`DAB-585`)
+# Lean 4 Certificates & Verus Refinement Links (`DAB-585`, `DAB-694`)
 
-`AtgCyreneCertificate.lean` is a starter **core Lean 4** (zero Mathlib, zero
-`sorry`, zero `axiom`) certificate schema mirroring:
+All certificates under `formal/lean/` are **core Lean 4** (zero Mathlib, zero
+`sorry`, zero `admit`, zero custom `axiom`). CI (`.github/workflows/lean4.yml`)
+installs Lean `4.35.0` (SHA-256 verified), compiles every `.lean` file with
+`--require-lean`, verifies `#print axioms` stays inside standard core axioms
+(`propext`, `Classical.choice`, `Quot.sound`), and checks every refinement link
+below against real files and symbols in `crates/` and `formal/verus/`.
 
-- `crates/sched/elysia-atg-cyrene-sim/src/cert.rs` (`PlacementCert`, `check_vram_budget`)
-- `crates/sched/elysia-atg-cyrene-sim/src/raidz_cut_rank.rs` (`mds_cut_rank_formula`)
+## Verus & Rust Refinement Cross-Reference
 
-## Checking locally (when Lean 4 is installed)
+| Lean File | Lean Theorem | Verus/Rust File | Symbol |
+| --- | --- | --- | --- |
+| `formal/lean/AtgCyreneCertificate.lean` | `cutRank_submodular_general` | `crates/sched/elysia-atg-cyrene-sim/src/raidz_cut_rank.rs` | `mds_cut_rank_formula` |
+| `formal/lean/AtgCyreneCertificate.lean` | `cutRank_eq_min4` | `crates/sched/elysia-atg-cyrene-sim/src/raidz_cut_rank.rs` | `verify_generator_cut_rank` |
+| `formal/lean/AtgCyreneCertificate.lean` | `checkVramBudget_iff` | `crates/sched/elysia-atg-cyrene-sim/src/cert.rs` | `check_vram_budget` |
+| `formal/lean/AtgCyreneCertificate.lean` | `valid_cert_vram_bounded` | `crates/sched/elysia-atg-cyrene-sim/src/cert.rs` | `AtgCyreneCertificate` |
+| `formal/lean/AtgCyreneCertificate.lean` | `cyrene_mirror_cut_rank_table` | `crates/sched/elysia-atg-cyrene-sim/src/cyrene.rs` | `TreeEdge` |
+| `formal/lean/AtgSchedulerCertificate.lean` | `parError_le_seqError` | `formal/verus/atg_geometry_invariants.rs` | `lemma_two_error_bound_parallel_le_sequential` |
+| `formal/lean/AtgSchedulerCertificate.lean` | `parError_mono` | `formal/verus/atg_geometry_invariants.rs` | `lemma_two_error_bound_monotone_comm_assoc` |
+| `formal/lean/AtgSchedulerCertificate.lean` | `orient2d_antisymm` | `formal/verus/atg_geometry_invariants.rs` | `lemma_orient_antisymmetric_and_self_zero` |
+| `formal/lean/AtgSchedulerCertificate.lean` | `orient2d_translation_invariant` | `formal/verus/atg_geometry_invariants.rs` | `lemma_orient_translation_invariant` |
+| `formal/lean/AtgSchedulerCertificate.lean` | `cutRank_budget_monotone` | `formal/verus/atg_geometry_invariants.rs` | `lemma_cut_rank_budget_monotone` |
+| `formal/lean/AtgSchedulerCertificate.lean` | `ceilDiv_round_up_bounds` | `formal/verus/zfs_raidz_invariants.rs` | `lemma_div_mod_round_up` |
+| `formal/lean/AtgSchedulerCertificate.lean` | `erasure_threshold_monotone` | `formal/verus/zfs_raidz_invariants.rs` | `lemma_erasure_threshold_monotonic` |
+
+## Checking Locally
 
 ```sh
-./scripts/check-lean.sh                # static zero-sorry/zero-axiom scan + lean if installed
-./scripts/check-lean.sh --require-lean # fail closed if lean is absent (used by Tier 2 CI)
-./scripts/check-lean.sh --self-test    # verify comment-aware escape scanner
+./scripts/check-lean.sh                                # static scan + lean if installed
+./scripts/check-lean.sh --require-lean --check-links   # full CI gate (fails if lean absent)
+./scripts/check-lean.sh --require-lean --check-links --json
+./scripts/check-lean.sh --self-test                    # positive & negative scanner/axiom tests
 ```
 
-Note: Lean 4 (`lean`/`lake`) is optional tooling and is **not** part of the
-kernel TCB or default CI gate. When absent on a host, `./scripts/check-lean.sh`
-runs the comment-aware zero-`sorry`/zero-`axiom` static scan and prints an
-explicit notice that Lean compilation was skipped; finite-dimensional
-properties remain checked in Rust by the `#![forbid(unsafe_code)]` verifier in
-`crates/sched/elysia-atg-cyrene-sim/` (host unit tests, Miri strict provenance, and
-zero-`kani::assume` Kani proofs).
+With Nix:
+
+```sh
+nix shell nixpkgs#lean4 -c bash scripts/check-lean.sh --require-lean --check-links --json
+```

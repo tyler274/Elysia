@@ -3,18 +3,21 @@
 #   1. Zero `sorry`, `admit`, `axiom`, `unsafe`, `implemented_by`, or `extern`
 #      outside comments (`-- ...` and nested `/- ... -/`).
 #   2. Full Lean 4 type-checking when `lean` (or $LEAN) is installed.
+#   3. Strict `#print axioms` verification allowing only standard core axioms:
+#      `propext`, `Classical.choice`, `Quot.sound`.
+#   4. Optional (`--check-links`) automated verification of Verus/Rust refinement
+#      cross-references in `formal/lean/README.md`.
+#   5. Optional (`--json`) deterministic JSON report emission.
 #
 # Usage:
-#   scripts/check-lean.sh [--require-lean] [file.lean ...]
+#   scripts/check-lean.sh [--require-lean] [--check-links] [--json] [file.lean ...]
 #   scripts/check-lean.sh --self-test
-#
-# Without --require-lean, missing `lean` exits 0 after passing the static
-# scanner and prints an explicit notice that Lean compilation was skipped.
-# With --require-lean (used by Tier 2 CI), missing `lean` exits non-zero.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+
+ALLOWED_AXIOMS_REGEX='^(propext|Classical\.choice|Quot\.sound)$'
 
 strip_lean_comments() {
     awk '
@@ -71,8 +74,167 @@ scan_file() {
     return 0
 }
 
+extract_theorems() {
+    local file="$1"
+    local stripped
+    stripped="$(mktemp)"
+    strip_lean_comments "${file}" >"${stripped}"
+    awk '
+    /^[[:space:]]*namespace[[:space:]]+[A-Za-z0-9_.]+/ {
+        ns = $2
+        depth++
+        ns_stack[depth] = ns
+        next
+    }
+    /^[[:space:]]*end[[:space:]]+[A-Za-z0-9_.]+/ {
+        if (depth > 0) depth--
+        next
+    }
+    /^[[:space:]]*theorem[[:space:]]+[A-Za-z0-9_]+/ {
+        thm = $2
+        sub(/[:(].*$/, "", thm)
+        full = ""
+        for (k = 1; k <= depth; k++) {
+            full = (full == "" ? ns_stack[k] : full "." ns_stack[k])
+        }
+        print (full == "" ? thm : full "." thm)
+    }
+    ' "${stripped}"
+    rm -f "${stripped}"
+}
+
+check_axioms() {
+    local lean_bin="$1"
+    local file="$2"
+    local probe out bad_axioms thm count=0
+    local -a theorems=()
+    mapfile -t theorems < <(extract_theorems "${file}")
+    if [[ ${#theorems[@]} -eq 0 ]]; then
+        echo "error: no theorems found in ${file}" >&2
+        return 1
+    fi
+
+    probe="$(mktemp --suffix=.lean)"
+    out="$(mktemp)"
+    cp "${file}" "${probe}"
+    printf '\n' >>"${probe}"
+    for thm in "${theorems[@]}"; do
+        printf '#print axioms %s\n' "${thm}" >>"${probe}"
+        count=$((count + 1))
+    done
+
+    if ! "${lean_bin}" "${probe}" >"${out}" 2>&1; then
+        cat "${out}" >&2
+        rm -f "${probe}" "${out}"
+        echo "error: lean #print axioms pass failed for ${file}" >&2
+        return 1
+    fi
+
+    if grep -Eq 'sorryAx|declaration uses .sorry.' "${out}"; then
+        cat "${out}" >&2
+        rm -f "${probe}" "${out}"
+        echo "error: lean output reported sorry usage for ${file}" >&2
+        return 1
+    fi
+
+    # Parse lines of the form: "'Foo.bar' depends on axioms: [propext, Quot.sound]"
+    bad_axioms="$(awk '
+        /depends on axioms: \[/ {
+            s = $0
+            sub(/^.*\[/, "", s)
+            sub(/\].*$/, "", s)
+            n = split(s, arr, ",")
+            for (i = 1; i <= n; i++) {
+                ax = arr[i]
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", ax)
+                if (ax != "" && ax !~ /^(propext|Classical\.choice|Quot\.sound)$/) {
+                    print ax
+                }
+            }
+        }
+    ' "${out}" | sort -u)"
+
+    rm -f "${probe}" "${out}"
+    if [[ -n "${bad_axioms}" ]]; then
+        echo "error: disallowed Lean axioms detected in ${file}: ${bad_axioms}" >&2
+        return 1
+    fi
+    echo "${count}"
+    return 0
+}
+
+check_refinement_links() {
+    local readme="$1"
+    local root="$2"
+    if [[ ! -r "${readme}" ]]; then
+        echo "error: cannot read ${readme}" >&2
+        return 1
+    fi
+    python3 -W error -B - "${readme}" "${root}" <<'PY'
+import pathlib, re, sys
+
+readme = pathlib.Path(sys.argv[1])
+root = pathlib.Path(sys.argv[2])
+checked = 0
+for lineno, line in enumerate(readme.read_text(encoding="utf-8").splitlines(), 1):
+    if not line.startswith("| `formal/lean/"):
+        continue
+    cols = [c.strip() for c in line.strip().strip("|").split("|")]
+    if len(cols) != 4:
+        print(f"error: {readme}:{lineno}: expected 4 columns in refinement table", file=sys.stderr)
+        sys.exit(1)
+    lean_rel, lean_thm, rs_rel, rs_sym = [c.strip("`") for c in cols]
+    lean_path = root / lean_rel
+    rs_path = root / rs_rel
+    if not lean_path.is_file():
+        print(f"error: {readme}:{lineno}: missing Lean file {lean_rel}", file=sys.stderr)
+        sys.exit(1)
+    if not rs_path.is_file():
+        print(f"error: {readme}:{lineno}: missing Verus/Rust file {rs_rel}", file=sys.stderr)
+        sys.exit(1)
+    lean_text = lean_path.read_text(encoding="utf-8")
+    if not re.search(rf"^\s*theorem\s+{re.escape(lean_thm)}\b", lean_text, re.MULTILINE):
+        print(f"error: {readme}:{lineno}: theorem '{lean_thm}' not found in {lean_rel}", file=sys.stderr)
+        sys.exit(1)
+    rs_text = rs_path.read_text(encoding="utf-8")
+    if not re.search(rf"\b(?:fn|struct|enum|const)\s+{re.escape(rs_sym)}\b", rs_text):
+        print(f"error: {readme}:{lineno}: symbol '{rs_sym}' not found in {rs_rel}", file=sys.stderr)
+        sys.exit(1)
+    checked += 1
+
+if checked == 0:
+    print(f"error: no refinement links found in {readme}", file=sys.stderr)
+    sys.exit(1)
+print(checked)
+PY
+}
+
+emit_json() {
+    local lean_ver="$1"
+    local files_csv="$2"
+    local theorem_total="$3"
+    local links_checked="$4"
+    local compiled="$5"
+    python3 -W error -B - "${lean_ver}" "${files_csv}" "${theorem_total}" "${links_checked}" "${compiled}" <<'PY'
+import json, sys
+ver, files_csv, thms, links, compiled = sys.argv[1:]
+files = [f for f in files_csv.split(",") if f]
+payload = {
+    "schema": "elysia-lean-check/v1",
+    "lean_version": ver,
+    "compiled": compiled == "1",
+    "files": sorted(files),
+    "theorems_checked": int(thms),
+    "links_checked": int(links),
+    "allowed_axioms": ["Classical.choice", "Quot.sound", "propext"],
+    "all_ok": True,
+}
+print(json.dumps(payload, sort_keys=True))
+PY
+}
+
 run_self_test() {
-    local tmpdir
+    local tmpdir lean_bin
     tmpdir="$(mktemp -d)"
     trap 'rm -rf "${tmpdir}"' RETURN
 
@@ -95,11 +257,46 @@ EOF
         fi
     done
 
-    scan_file "${REPO_ROOT}/formal/lean/AtgCyreneCertificate.lean"
+    # Negative test: missing refinement link must fail closed.
+    cat >"${tmpdir}/bad_readme.md" <<'EOF'
+| `formal/lean/AtgCyreneCertificate.lean` | `does_not_exist` | `formal/verus/atg_geometry_invariants.rs` | `missing_sym` |
+EOF
+    if check_refinement_links "${tmpdir}/bad_readme.md" "${REPO_ROOT}" >/dev/null 2>&1; then
+        echo "error: self-test failed to reject broken refinement link" >&2
+        return 1
+    fi
+
+    lean_bin="${LEAN:-$(command -v lean || true)}"
+    if [[ -n "${lean_bin}" ]] && [[ -x "${lean_bin}" ]]; then
+        # Negative test: Lean `#print axioms` must reject custom axiom declarations.
+        cat >"${tmpdir}/bad_ax.lean" <<'EOF'
+axiom customAx : True
+theorem uses_custom : True := customAx
+EOF
+        if check_axioms "${lean_bin}" "${tmpdir}/bad_ax.lean" >/dev/null 2>&1; then
+            echo "error: self-test failed to reject custom axiom" >&2
+            return 1
+        fi
+        # Negative test: Lean must reject sorryAx in proof term.
+        cat >"${tmpdir}/bad_sorry.lean" <<'EOF'
+theorem uses_sorry : 1 = 2 := by sorry
+EOF
+        if check_axioms "${lean_bin}" "${tmpdir}/bad_sorry.lean" >/dev/null 2>&1; then
+            echo "error: self-test failed to reject sorry theorem" >&2
+            return 1
+        fi
+    fi
+
+    for f in "${REPO_ROOT}/formal/lean"/*.lean; do
+        scan_file "${f}"
+    done
+    check_refinement_links "${REPO_ROOT}/formal/lean/README.md" "${REPO_ROOT}" >/dev/null
     echo "check-lean self-test: PASSED"
 }
 
 require_lean=0
+check_links=0
+json_out=0
 files=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -111,8 +308,16 @@ while [[ $# -gt 0 ]]; do
             require_lean=1
             shift
             ;;
+        --check-links)
+            check_links=1
+            shift
+            ;;
+        --json)
+            json_out=1
+            shift
+            ;;
         -h|--help)
-            sed -n '2,12p' "$0"
+            sed -n '2,15p' "$0"
             exit 0
             ;;
         *)
@@ -125,6 +330,7 @@ done
 if [[ ${#files[@]} -eq 0 ]]; then
     shopt -s nullglob
     files=("${REPO_ROOT}/formal/lean"/*.lean)
+    check_links=1
 fi
 
 if [[ ${#files[@]} -eq 0 ]]; then
@@ -132,22 +338,45 @@ if [[ ${#files[@]} -eq 0 ]]; then
     exit 1
 fi
 
+links_checked=0
+if [[ "${check_links}" -eq 1 ]]; then
+    links_checked="$(check_refinement_links "${REPO_ROOT}/formal/lean/README.md" "${REPO_ROOT}")"
+    if [[ "${json_out}" -eq 0 ]]; then
+        echo "refinement links OK: ${links_checked}"
+    fi
+fi
+
+rel_files=()
 for f in "${files[@]}"; do
     scan_file "${f}"
-    echo "static scan OK: ${f}"
+    if [[ "${json_out}" -eq 0 ]]; then
+        echo "static scan OK: ${f}"
+    fi
+    rel="${f#"${REPO_ROOT}/"}"
+    rel_files+=("${rel}")
 done
 
+files_csv="$(IFS=,; echo "${rel_files[*]}")"
 LEAN_BIN="${LEAN:-$(command -v lean || true)}"
 if [[ -z "${LEAN_BIN}" ]] || [[ ! -x "${LEAN_BIN}" ]]; then
     if [[ "${require_lean}" -eq 1 ]]; then
         echo "error: lean compiler not found in PATH (--require-lean set)" >&2
         exit 1
     fi
-    echo "NOTE: lean4 not installed; static zero-sorry/zero-axiom scan PASSED (lean compilation skipped)."
+    if [[ "${json_out}" -eq 1 ]]; then
+        emit_json "not-installed" "${files_csv}" "0" "${links_checked}" "0"
+    else
+        echo "NOTE: lean4 not installed; static zero-sorry/zero-axiom scan PASSED (lean compilation skipped)."
+    fi
     exit 0
 fi
 
-echo "Using Lean: $("${LEAN_BIN}" --version)"
+lean_ver="$("${LEAN_BIN}" --version | head -n 1)"
+if [[ "${json_out}" -eq 0 ]]; then
+    echo "Using Lean: ${lean_ver}"
+fi
+
+theorem_total=0
 for f in "${files[@]}"; do
     out="$(mktemp)"
     if ! "${LEAN_BIN}" "${f}" >"${out}" 2>&1; then
@@ -162,7 +391,15 @@ for f in "${files[@]}"; do
         echo "error: lean output reported sorry usage for ${f}" >&2
         exit 1
     fi
-    cat "${out}"
     rm -f "${out}"
-    echo "lean check OK: ${f}"
+
+    count="$(check_axioms "${LEAN_BIN}" "${f}")"
+    theorem_total=$((theorem_total + count))
+    if [[ "${json_out}" -eq 0 ]]; then
+        echo "lean check + axioms OK (${count} theorems): ${f}"
+    fi
 done
+
+if [[ "${json_out}" -eq 1 ]]; then
+    emit_json "${lean_ver}" "${files_csv}" "${theorem_total}" "${links_checked}" "1"
+fi

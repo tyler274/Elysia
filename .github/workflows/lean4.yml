@@ -1,0 +1,53 @@
+name: Lean 4 Formal Certificates
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - formal/lean/**
+      - formal/verus/atg_geometry_invariants.rs
+      - formal/verus/zfs_raidz_invariants.rs
+      - crates/sched/elysia-atg-cyrene-sim/**
+      - scripts/check-lean.sh
+      - .github/workflows/lean4.yml
+  pull_request:
+    paths:
+      - formal/lean/**
+      - formal/verus/atg_geometry_invariants.rs
+      - formal/verus/zfs_raidz_invariants.rs
+      - crates/sched/elysia-atg-cyrene-sim/**
+      - scripts/check-lean.sh
+      - .github/workflows/lean4.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lean4-certificates:
+    name: Verify Lean 4 certificates and Verus links
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install Lean 4.35.0 (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          URL="https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst"
+          EXPECTED_SHA256="7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d"
+          curl -fsSL "$URL" -o /tmp/lean4.tar.zst
+          echo "${EXPECTED_SHA256}  /tmp/lean4.tar.zst" | sha256sum -c -
+          mkdir -p /tmp/lean4
+          tar --zstd -xf /tmp/lean4.tar.zst -C /tmp/lean4 --strip-components=1
+          rm -f /tmp/lean4.tar.zst
+          echo "/tmp/lean4/bin" >> "$GITHUB_PATH"
+      - name: Run check-lean self-test, live compilation, axiom check, and refinement links
+        run: |
+          set -euo pipefail
+          bash scripts/check-lean.sh --self-test
+          bash scripts/check-lean.sh --require-lean --check-links --json
