@@ -11,13 +11,19 @@
 # Usage:
 #   scripts/check-no-moss-refs.sh               # strict mode (exits 1 if residual hits remain)
 #   scripts/check-no-moss-refs.sh --report-only # prints summary counts and exits 0
+#   scripts/check-no-moss-refs.sh --max-hits N  # monotonic ratchet (exits 1 if hits > N)
 set -euo pipefail
 
 REPORT_ONLY=0
-if [ "${1:-}" = "--report-only" ]; then
+MAX_HITS=""
+if [ "$#" -eq 0 ]; then
+    :
+elif [ "${1}" = "--report-only" ] && [ "$#" -eq 1 ]; then
     REPORT_ONLY=1
-elif [ "$#" -gt 0 ]; then
-    echo "usage: $0 [--report-only]" >&2
+elif [ "${1}" = "--max-hits" ] && [ "$#" -eq 2 ] && [[ "${2}" =~ ^[0-9]+$ ]]; then
+    MAX_HITS="${2}"
+else
+    echo "usage: $0 [--report-only | --max-hits N]" >&2
     exit 2
 fi
 
@@ -56,6 +62,15 @@ awk -F: '{
 if [ "${REPORT_ONLY}" -eq 1 ]; then
     echo "check-no-moss-refs: REPORT-ONLY exit 0"
     exit 0
+fi
+
+if [ -n "${MAX_HITS}" ]; then
+    if [ "${TOTAL}" -le "${MAX_HITS}" ]; then
+        echo "check-no-moss-refs: PASS (${TOTAL} <= ${MAX_HITS} monotonic ratchet; preserving elysia and zfs package aliases)"
+        exit 0
+    fi
+    echo "check-no-moss-refs: FAIL (${TOTAL} > ${MAX_HITS} monotonic ratchet regression!)" >&2
+    exit 1
 fi
 
 echo "check-no-moss-refs: FAIL (run with --report-only during M10 migration)" >&2

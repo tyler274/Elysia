@@ -49,7 +49,7 @@ jobs:
           -p sync -p memory -p arch
           -p vfs -p fs-cgroup -p fs-dev -p fs-ext4 -p fs-fat32 -p fs-overlay
           -p fs-squashfs -p fs-sys -p fs-tmpfs -p iommu -p macho -p media -p net-fw -p net-wg -p nvme -p proc-vm
-          -p perf -p platform -p rdma -p zcp -p zswap -p riscv64 -p rtl8126 -p rt -p ftmr -p elysia-recover -p security -p ttd -p usb -p vbs -p nvme-core -p epoll -p fd-table -p fs-anon -p inotify -p net-unix -p partition -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p ntsync -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p linuxkpi -p elysia-nv-shim -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p elysia-ttd -p elysia-ostd -p elysia-lib
+          -p perf -p platform -p rdma -p zcp -p zswap -p riscv64 -p rtl8126 -p rt -p ftmr -p elysia-recover -p security -p ttd -p usb -p vbs -p nvme-core -p epoll -p fd-table -p fs-anon -p inotify -p net-unix -p partition -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p ntsync -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p linuxkpi -p elysia-nv-shim -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p wireless -p elysia-bhyve -p elysia-fw-tables -p elysia-ttd -p elysia-ostd -p elysia-lib
           --target x86_64-unknown-linux-gnu
           --all-features --all-targets -- -D warnings
 
@@ -62,7 +62,7 @@ jobs:
             -p sync -p memory -p arch \
             -p vfs -p fs-cgroup -p fs-dev -p fs-ext4 -p fs-fat32 -p fs-overlay \
             -p fs-squashfs -p fs-sys -p fs-tmpfs -p iommu -p macho -p media -p net-fw -p net-wg -p nvme -p proc-vm \
-            -p perf -p platform -p rdma -p zcp -p zswap -p riscv64 -p rtl8126 -p rt -p ftmr -p elysia-recover -p security -p ttd -p usb -p vbs -p nvme-core -p epoll -p fd-table -p fs-anon -p inotify -p net-unix -p partition -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p ntsync -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p linuxkpi -p elysia-nv-shim -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p elysia-ttd -p elysia-ostd -p elysia-lib -p elysia-uefi \
+            -p perf -p platform -p rdma -p zcp -p zswap -p riscv64 -p rtl8126 -p rt -p ftmr -p elysia-recover -p security -p ttd -p usb -p vbs -p nvme-core -p epoll -p fd-table -p fs-anon -p inotify -p net-unix -p partition -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p ntsync -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p linuxkpi -p elysia-nv-shim -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p wireless -p elysia-bhyve -p elysia-fw-tables -p elysia-ttd -p elysia-ostd -p elysia-lib -p elysia-uefi \
             --all-features --target x86_64-unknown-linux-gnu
           cargo test -p arch --target x86_64-unknown-linux-gnu arm64
           cargo test -p arch --target x86_64-unknown-linux-gnu x86_64
@@ -90,6 +90,13 @@ jobs:
         run: |
           cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
           cargo test --target x86_64-unknown-linux-gnu
+
+      - name: Run clippy and unit tests (standalone elysia-zfs-simd)
+        working-directory: crates/zfs/elysia-zfs-simd
+        run: |
+          cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
+          cargo test --target x86_64-unknown-linux-gnu
+          cargo test --features std --target x86_64-unknown-linux-gnu
 
       - name: Replay fuzz corpora (squashfs, fat32, ext4, pci_ecam)
         run: cargo test --manifest-path fuzz/Cargo.toml --target x86_64-unknown-linux-gnu --test replay
@@ -124,13 +131,14 @@ jobs:
             sync memory arch \
             vfs fs-cgroup fs-dev fs-ext4 fs-fat32 fs-overlay \
             fs-squashfs fs-sys fs-tmpfs iommu macho media net-fw net-wg nvme proc-vm perf platform rdma zcp zswap elysia-recover \
-            riscv64 rtl8126 rt ftmr security ttd usb vbs nvme-core epoll fd-table fs-anon inotify net-unix partition proc-fmt ptrace timerfd userfaultfd clone futex input itimer net-msg nested-svm ntsync prctl sched-state tty wait copy-range flock mount net-sockopt pipe pvclock sched-policy stat irq-core open-flags proc-dir seek socket-desc stat-abi uts xattr caps exit-state iov statfs-abi linuxkpi elysia-nv-shim asym-sched atg cpufreq cpufreq-amd cpufreq-arm cpufreq-intel cpufreq-rv cve-proofs drm drm-amd drm-intel drm-msm eac-lockdown oci-sandbox vmm-nested-multi zfs-container-lease elysia-ostd
+            riscv64 rtl8126 rt ftmr security ttd usb vbs nvme-core epoll fd-table fs-anon inotify net-unix partition proc-fmt ptrace timerfd userfaultfd clone futex input itimer net-msg nested-svm ntsync prctl sched-state tty wait copy-range flock mount net-sockopt pipe pvclock sched-policy stat irq-core open-flags proc-dir seek socket-desc stat-abi uts xattr caps exit-state iov statfs-abi linuxkpi elysia-nv-shim asym-sched atg cpufreq cpufreq-amd cpufreq-arm cpufreq-intel cpufreq-rv cve-proofs drm drm-amd drm-intel drm-msm eac-lockdown oci-sandbox vmm-nested-multi zfs-container-lease wireless elysia-fw-tables elysia-ostd
           do
             cargo check -p "$pkg" --no-default-features --target x86_64-unknown-none
           done
           cargo check --manifest-path crates/sched/atg-sched/Cargo.toml --no-default-features --target x86_64-unknown-none
           cargo check --manifest-path crates/drivers/dmabuf-nvme/Cargo.toml --no-default-features --target x86_64-unknown-none
           cargo check --manifest-path crates/fs/storage-proto/Cargo.toml --no-default-features --target x86_64-unknown-none
+          cargo check --manifest-path crates/zfs/elysia-zfs-simd/Cargo.toml --no-default-features --target x86_64-unknown-none
           cargo check -p memory --all-features --target x86_64-unknown-none
           cargo check -p vfs --all-features --target x86_64-unknown-none
 
@@ -148,7 +156,7 @@ jobs:
             sync arch \
             fs-cgroup fs-dev fs-ext4 fs-fat32 fs-overlay \
             fs-squashfs fs-sys fs-tmpfs iommu macho media net-fw net-wg nvme proc-vm perf platform rdma zcp zswap elysia-recover \
-            riscv64 rtl8126 rt ftmr security ttd usb vbs nvme-core epoll fd-table fs-anon inotify net-unix partition proc-fmt ptrace timerfd userfaultfd clone futex input itimer net-msg nested-svm ntsync prctl sched-state tty wait copy-range flock mount net-sockopt pipe pvclock sched-policy stat irq-core open-flags proc-dir seek socket-desc stat-abi uts xattr caps exit-state iov statfs-abi linuxkpi elysia-nv-shim asym-sched atg cpufreq cpufreq-amd cpufreq-arm cpufreq-intel cpufreq-rv cve-proofs drm drm-amd drm-intel drm-msm eac-lockdown oci-sandbox vmm-nested-multi zfs-container-lease elysia-ttd elysia-ostd elysia-lib
+            riscv64 rtl8126 rt ftmr security ttd usb vbs nvme-core epoll fd-table fs-anon inotify net-unix partition proc-fmt ptrace timerfd userfaultfd clone futex input itimer net-msg nested-svm ntsync prctl sched-state tty wait copy-range flock mount net-sockopt pipe pvclock sched-policy stat irq-core open-flags proc-dir seek socket-desc stat-abi uts xattr caps exit-state iov statfs-abi linuxkpi elysia-nv-shim asym-sched atg cpufreq cpufreq-amd cpufreq-arm cpufreq-intel cpufreq-rv cve-proofs drm drm-amd drm-intel drm-msm eac-lockdown oci-sandbox vmm-nested-multi zfs-container-lease wireless elysia-bhyve elysia-fw-tables elysia-ttd elysia-ostd elysia-lib
           do
             cargo test -p "$pkg" --target x86_64-unknown-linux-gnu
           done
@@ -182,8 +190,8 @@ jobs:
         run: |
           if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
             reason='/dev/kvm is not readable and writable'
-          elif ! command -v curie-firecracker >/dev/null && ! command -v firecracker >/dev/null; then
-            reason='neither curie-firecracker nor firecracker is on PATH'
+          elif ! command -v firecracker >/dev/null; then
+            reason='firecracker is not on PATH'
           else
             echo 'available=true' >> "$GITHUB_OUTPUT"
             exit 0
@@ -349,6 +357,7 @@ jobs:
               drm-intel
               drm-msm
               vmm-nested-multi
+              wireless
             all_features_packages: ""
           - shard: posix-ostd
             packages: >-
@@ -374,6 +383,7 @@ jobs:
               asym-sched
               atg
               cpufreq-rv
+              elysia-fw-tables
             all_features_packages: ""
 
     steps:
@@ -448,6 +458,17 @@ jobs:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: cargo kani -j --output-format terse
 
+      - name: Run standalone Kani formal proofs (elysia-zfs-simd)
+        if: matrix.shard == 'drivers-vmm-rt'
+        working-directory: crates/zfs/elysia-zfs-simd
+        env:
+          CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+        run: >-
+          cargo kani -j --output-format terse
+          --harness kani_guarded_simd_accel_fails_closed_without_guard
+          --harness kani_cpuid_xcr0_gating_sound
+          --harness kani_batch_partition_bounds
+
   tier2-tcb-and-loom:
     name: Tier 2 — TCB Audit & Loom exhaustive concurrency models
     needs: tier0-lint-and-unit
@@ -460,6 +481,9 @@ jobs:
 
       - name: Run TCB & pure-safe unsafe audit
         run: ./scripts/tcb-unsafe-audit.sh
+
+      - name: Check residual legacy identifier refs (monotonic ratchet)
+        run: bash scripts/check-no-moss-refs.sh --max-hits 865
 
       - name: Report forbid(unsafe_code) coverage and TCB size
         run: |
@@ -608,7 +632,7 @@ jobs:
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
         run: |
-          cargo miri test --target x86_64-unknown-linux-gnu -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p perf -p platform -p rdma -p zcp -p zswap -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p macho -p linuxkpi -p elysia-nv-shim -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease
+          cargo miri test --target x86_64-unknown-linux-gnu -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p perf -p platform -p rdma -p zcp -p zswap -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p macho -p linuxkpi -p elysia-nv-shim -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p wireless -p elysia-bhyve -p elysia-fw-tables
           cargo miri test --target x86_64-unknown-linux-gnu -p ntsync -- --skip model_tests
 
       - name: Run Miri Tree Borrows checks (atg-sched)
