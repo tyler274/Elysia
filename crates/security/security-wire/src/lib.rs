@@ -22,6 +22,16 @@ pub enum WireError {
 
 pub type WireResult<T> = core::result::Result<T, WireError>;
 
+/// Caller identity and privilege bit passed from `prctl(2)` into pure-safe
+/// dispatchers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallerCreds {
+    pub pid: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub is_cap_sys_admin: bool,
+}
+
 // ---------------------------------------------------------------------------
 // 1. Rootless OCI Sandbox (`oci-sandbox`)
 // ---------------------------------------------------------------------------
@@ -58,13 +68,15 @@ impl OciState {
 
     pub fn dispatch(
         &mut self,
-        caller_uid: u32,
-        caller_gid: u32,
+        creds: CallerCreds,
         op: u32,
         arg2: u64,
         arg3: u64,
         arg4: u64,
     ) -> WireResult<usize> {
+        let caller_uid = creds.uid;
+        let caller_gid = creds.gid;
+        let is_cap_sys_admin = creds.is_cap_sys_admin;
         match op {
             OCI_OP_SELF_CHECK => oci_self_check(caller_uid, caller_gid),
             OCI_OP_ISSUE_GRANT => {
@@ -72,7 +84,14 @@ impl OciState {
                 let count = u32::try_from(arg3).map_err(|_| WireError::InvalidValue)?;
                 let range = oci_sandbox::SubIdRange::new(start, count)
                     .map_err(|_| WireError::InvalidValue)?;
-                let owner_uid = if arg4 == 0 { caller_uid } else { arg4 as u32 };
+                let owner_uid = if arg4 == 0 {
+                    caller_uid
+                } else {
+                    u32::try_from(arg4).map_err(|_| WireError::InvalidValue)?
+                };
+                if owner_uid != caller_uid && !is_cap_sys_admin {
+                    return Err(WireError::NotPermitted);
+                }
                 let grant = self
                     .registry
                     .issue_grant(
@@ -92,7 +111,14 @@ impl OciState {
             }
             OCI_OP_CREATE_SANDBOX => {
                 let tier = decode_tier(arg2)?;
-                let owner_uid = if arg3 == 0 { caller_uid } else { arg3 as u32 };
+                let owner_uid = if arg3 == 0 {
+                    caller_uid
+                } else {
+                    u32::try_from(arg3).map_err(|_| WireError::InvalidValue)?
+                };
+                if owner_uid != caller_uid && !is_cap_sys_admin {
+                    return Err(WireError::NotPermitted);
+                }
                 let peer_gen = self.next_peer_gen;
                 self.next_peer_gen = peer_gen.wrapping_add(1).max(1);
                 let sb = oci_sandbox::SandboxInstance::new(
@@ -125,6 +151,9 @@ impl OciState {
                     .get_mut(slot)
                     .and_then(Option::as_mut)
                     .ok_or(WireError::NotFound)?;
+                if sb.owner_uid != caller_uid && !is_cap_sys_admin {
+                    return Err(WireError::NotPermitted);
+                }
                 sb.upgrade_tier(
                     oci_sandbox::TierPolicy::default_for(target),
                     &emulated_hw_features(),
@@ -145,6 +174,9 @@ impl OciState {
                     .get(slot)
                     .and_then(Option::as_ref)
                     .ok_or(WireError::NotFound)?;
+                if sb.owner_uid != caller_uid && !is_cap_sys_admin {
+                    return Err(WireError::NotPermitted);
+                }
                 Ok(sb.policy.tier as usize)
             }
             _ => Err(WireError::InvalidValue),
@@ -325,13 +357,15 @@ impl ZfsLeaseState {
 
     pub fn dispatch(
         &mut self,
-        owner_pid: u32,
-        owner_uid: u32,
+        creds: CallerCreds,
         op: u32,
         arg2: u64,
         arg3: u64,
         _arg4: u64,
     ) -> WireResult<usize> {
+        let owner_pid = creds.pid;
+        let owner_uid = creds.uid;
+        let is_cap_sys_admin = creds.is_cap_sys_admin;
         match op {
             LEASE_OP_ACQUIRE => {
                 let mode = match arg2 {
@@ -348,15 +382,19 @@ impl ZfsLeaseState {
                     .table
                     .acquire_lease(owner, arg3, mode)
                     .map_err(|_| WireError::NoMemory)?;
+                let packed = pack_lease_id(id)?;
                 let slot_idx = usize::from(id.slot);
                 if slot_idx < MAX_ZFS_LEASES {
                     self.owners[slot_idx] = Some((id, owner_pid));
                 }
-                Ok(pack_lease_id(id))
+                Ok(packed)
             }
             LEASE_OP_QUERY_STATE => {
                 let id = unpack_lease_id(arg2);
                 let entry = self.table.get(id).ok_or(WireError::NotFound)?;
+                if entry.owner.uid != owner_uid && !is_cap_sys_admin {
+                    return Err(WireError::NotPermitted);
+                }
                 Ok(entry.state as usize)
             }
             LEASE_OP_REAP_TOTAL => Ok(self.table.reaped_total() as usize),
@@ -378,8 +416,13 @@ impl ZfsLeaseState {
     }
 }
 
-const fn pack_lease_id(id: zfs_container_lease::LeaseId) -> usize {
-    ((id.generation as usize) << 16) | (id.slot as usize)
+const MAX_PACKED_LEASE_GEN: u64 = (isize::MAX as u64) >> 16;
+
+const fn pack_lease_id(id: zfs_container_lease::LeaseId) -> WireResult<usize> {
+    if id.generation > MAX_PACKED_LEASE_GEN {
+        return Err(WireError::InvalidValue);
+    }
+    Ok(((id.generation as usize) << 16) | (id.slot as usize))
 }
 
 const fn unpack_lease_id(raw: u64) -> zfs_container_lease::LeaseId {
@@ -583,7 +626,11 @@ pub fn vmm_nested_probe(op: u32, arg2: u64, _arg3: u64, _arg4: u64) -> WireResul
     }
 
     // 4. Hyper-V hv_sock GUID roundtrip + ring wraparound.
-    let port = if arg2 == 0 { 3389 } else { arg2 as u32 };
+    let port = if arg2 == 0 {
+        3389
+    } else {
+        u32::try_from(arg2).map_err(|_| WireError::InvalidValue)?
+    };
     let guid = vmm_nested_multi::vsock_port_to_hvsock_guid(port);
     let ring = vmm_nested_multi::VmbusRingHeader {
         write_index: 16,
@@ -691,34 +738,88 @@ pub fn format_security_wire_report(
 mod tests {
     use super::*;
 
+    fn cred(pid: u32, uid: u32, gid: u32, is_cap_sys_admin: bool) -> CallerCreds {
+        CallerCreds {
+            pid,
+            uid,
+            gid,
+            is_cap_sys_admin,
+        }
+    }
+
     #[test]
     fn oci_dispatch_enforces_overlap_and_no_downgrade() {
         let mut st = OciState::new();
-        assert_eq!(
-            st.dispatch(1000, 1000, OCI_OP_SELF_CHECK, 0, 0, 0),
-            Ok(0x0F)
-        );
+        let u1000 = cred(10, 1000, 1000, false);
+        let u1000_admin = cred(10, 1000, 1000, true);
+        let u2000 = cred(20, 2000, 2000, false);
+        let root = cred(1, 0, 0, true);
+        assert_eq!(st.dispatch(u1000, OCI_OP_SELF_CHECK, 0, 0, 0), Ok(0x0F));
         assert!(
-            st.dispatch(1000, 1000, OCI_OP_ISSUE_GRANT, 200_000, 65_536, 1000)
+            st.dispatch(u1000, OCI_OP_ISSUE_GRANT, 200_000, 65_536, 1000)
                 .is_ok()
         );
+        // Unprivileged cross-UID grant and >u32::MAX truncation must be rejected.
         assert_eq!(
-            st.dispatch(1000, 1000, OCI_OP_ISSUE_GRANT, 210_000, 1024, 1001),
-            Err(WireError::AlreadyExists)
-        );
-        let slot = st
-            .dispatch(1000, 1000, OCI_OP_CREATE_SANDBOX, 0, 1000, 0)
-            .expect("create sandbox");
-        assert_eq!(
-            st.dispatch(1000, 1000, OCI_OP_UPGRADE_TIER, slot as u64, 1, 0),
-            Ok(1)
-        );
-        assert_eq!(
-            st.dispatch(1000, 1000, OCI_OP_UPGRADE_TIER, slot as u64, 0, 0),
+            st.dispatch(u1000, OCI_OP_ISSUE_GRANT, 300_000, 65_536, 1001),
             Err(WireError::NotPermitted)
         );
         assert_eq!(
-            st.dispatch(1000, 1000, OCI_OP_QUERY_TIER, slot as u64, 0, 0),
+            st.dispatch(
+                u1000_admin,
+                OCI_OP_ISSUE_GRANT,
+                300_000,
+                65_536,
+                (1u64 << 32) | 1000
+            ),
+            Err(WireError::InvalidValue)
+        );
+        // Privileged cross-UID overlap still reports AlreadyExists.
+        assert_eq!(
+            st.dispatch(u1000_admin, OCI_OP_ISSUE_GRANT, 210_000, 1024, 1001),
+            Err(WireError::AlreadyExists)
+        );
+        // Unprivileged cross-UID sandbox creation and >u32::MAX truncation rejected.
+        assert_eq!(
+            st.dispatch(u1000, OCI_OP_CREATE_SANDBOX, 0, 1001, 0),
+            Err(WireError::NotPermitted)
+        );
+        assert_eq!(
+            st.dispatch(
+                u1000_admin,
+                OCI_OP_CREATE_SANDBOX,
+                0,
+                (1u64 << 32) | 1000,
+                0
+            ),
+            Err(WireError::InvalidValue)
+        );
+        let slot = st
+            .dispatch(u1000, OCI_OP_CREATE_SANDBOX, 0, 1000, 0)
+            .expect("create sandbox");
+        // Cross-UID unprivileged upgrade and query denied; admin allowed to query.
+        assert_eq!(
+            st.dispatch(u2000, OCI_OP_UPGRADE_TIER, slot as u64, 1, 0),
+            Err(WireError::NotPermitted)
+        );
+        assert_eq!(
+            st.dispatch(u2000, OCI_OP_QUERY_TIER, slot as u64, 0, 0),
+            Err(WireError::NotPermitted)
+        );
+        assert_eq!(
+            st.dispatch(root, OCI_OP_QUERY_TIER, slot as u64, 0, 0),
+            Ok(0)
+        );
+        assert_eq!(
+            st.dispatch(u1000, OCI_OP_UPGRADE_TIER, slot as u64, 1, 0),
+            Ok(1)
+        );
+        assert_eq!(
+            st.dispatch(u1000, OCI_OP_UPGRADE_TIER, slot as u64, 0, 0),
+            Err(WireError::NotPermitted)
+        );
+        assert_eq!(
+            st.dispatch(u1000, OCI_OP_QUERY_TIER, slot as u64, 0, 0),
             Ok(1)
         );
     }
@@ -726,22 +827,41 @@ mod tests {
     #[test]
     fn zfs_lease_ephemeral_reaps_and_persistent_retains() {
         let mut st = ZfsLeaseState::new();
+        let owner = cred(42, 1000, 1000, false);
+        let other = cred(99, 2000, 2000, false);
+        let root = cred(1, 0, 0, true);
         let eph = st
-            .dispatch(42, 1000, LEASE_OP_ACQUIRE, 0, 0x101, 0)
+            .dispatch(owner, LEASE_OP_ACQUIRE, 0, 0x101, 0)
             .expect("acquire ephemeral") as u64;
         let per = st
-            .dispatch(42, 1000, LEASE_OP_ACQUIRE, 1, 0x102, 0)
+            .dispatch(owner, LEASE_OP_ACQUIRE, 1, 0x102, 0)
             .expect("acquire persistent") as u64;
+        // Cross-UID unprivileged query denied; admin allowed.
+        assert_eq!(
+            st.dispatch(other, LEASE_OP_QUERY_STATE, eph, 0, 0),
+            Err(WireError::NotPermitted)
+        );
+        assert_eq!(
+            st.dispatch(root, LEASE_OP_QUERY_STATE, eph, 0, 0),
+            Ok(zfs_container_lease::LeaseState::Active as usize)
+        );
         st.reap_owner_leases(42);
         assert_eq!(
-            st.dispatch(42, 1000, LEASE_OP_QUERY_STATE, eph, 0, 0),
+            st.dispatch(owner, LEASE_OP_QUERY_STATE, eph, 0, 0),
             Ok(zfs_container_lease::LeaseState::Reaped as usize)
         );
         assert_eq!(
-            st.dispatch(42, 1000, LEASE_OP_QUERY_STATE, per, 0, 0),
+            st.dispatch(owner, LEASE_OP_QUERY_STATE, per, 0, 0),
             Ok(zfs_container_lease::LeaseState::Retained as usize)
         );
         assert_eq!(st.reaped_total(), 1);
+        assert_eq!(
+            pack_lease_id(zfs_container_lease::LeaseId {
+                slot: 0,
+                generation: MAX_PACKED_LEASE_GEN + 1,
+            }),
+            Err(WireError::InvalidValue)
+        );
     }
 
     #[test]
@@ -763,6 +883,10 @@ mod tests {
     #[test]
     fn vmm_nested_and_cve_selftests_pass_all_bits() {
         assert_eq!(vmm_nested_probe(0, 0, 0, 0), Ok(0x0F));
+        assert_eq!(
+            vmm_nested_probe(0, (1u64 << 32) | 3389, 0, 0),
+            Err(WireError::InvalidValue)
+        );
         assert_eq!(security_selftest(0), Ok(0x0F));
         assert_eq!(vmm_nested_probe(1, 0, 0, 0), Err(WireError::InvalidValue));
         assert_eq!(security_selftest(1), Err(WireError::InvalidValue));

@@ -306,30 +306,35 @@ pub async fn sys_prctl(
             let core = usize::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
             crate::kernel::memguard::configure_core(core, arg2, arg3, arg4)
         }
-        PR_ELYSIA_OCI_SANDBOX_OP => {
-            let (uid, gid) = {
+        PR_ELYSIA_OCI_SANDBOX_OP | PR_ELYSIA_ZFS_LEASE_OP | PR_ELYSIA_EAC_LOCKDOWN_OP => {
+            let caller = {
                 let creds = ctx.task().creds.lock_save_irq();
-                (u32::from(creds.uid()), u32::from(creds.gid()))
+                security_wire::CallerCreds {
+                    pid: ctx.shared().process.tgid.value(),
+                    uid: u32::from(creds.uid()),
+                    gid: u32::from(creds.gid()),
+                    is_cap_sys_admin: creds
+                        .caps()
+                        .check_capable(CapabilitiesFlags::CAP_SYS_ADMIN)
+                        .is_ok(),
+                }
             };
-            let op = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
-            crate::kernel::security_wire::oci_sandbox_op(uid, gid, op, arg2, arg3, arg4)
-        }
-        PR_ELYSIA_ZFS_LEASE_OP => {
-            let pid = ctx.shared().process.tgid.value();
-            let uid = u32::from(ctx.task().creds.lock_save_irq().uid());
-            let op = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
-            crate::kernel::security_wire::zfs_lease_op(pid, uid, op, arg2, arg3, arg4)
-        }
-        PR_ELYSIA_EAC_LOCKDOWN_OP => {
-            let is_admin = ctx
-                .task()
-                .creds
-                .lock_save_irq()
-                .caps()
-                .check_capable(CapabilitiesFlags::CAP_SYS_ADMIN)
-                .is_ok();
-            let op = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
-            crate::kernel::security_wire::eac_lockdown_op(is_admin, op, arg2, arg3, arg4)
+            let sub_op = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
+            match op {
+                PR_ELYSIA_OCI_SANDBOX_OP => {
+                    crate::kernel::security_wire::oci_sandbox_op(caller, sub_op, arg2, arg3, arg4)
+                }
+                PR_ELYSIA_ZFS_LEASE_OP => {
+                    crate::kernel::security_wire::zfs_lease_op(caller, sub_op, arg2, arg3, arg4)
+                }
+                _ => crate::kernel::security_wire::eac_lockdown_op(
+                    caller.is_cap_sys_admin,
+                    sub_op,
+                    arg2,
+                    arg3,
+                    arg4,
+                ),
+            }
         }
         PR_ELYSIA_VMM_NESTED_PROBE => {
             let op = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;

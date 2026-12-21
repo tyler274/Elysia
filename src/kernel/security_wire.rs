@@ -7,7 +7,7 @@
 use core::fmt;
 
 use elysia_lib::error::{FsError, KernelError, Result};
-use security_wire::WireError;
+use security_wire::{CallerCreds, WireError};
 
 use crate::sync::SpinLock;
 
@@ -28,8 +28,7 @@ const fn map_err(err: WireError) -> KernelError {
 
 /// Dispatches `PR_ELYSIA_OCI_SANDBOX_OP` operations through `oci-sandbox`.
 pub fn oci_sandbox_op(
-    caller_uid: u32,
-    caller_gid: u32,
+    creds: CallerCreds,
     op: u32,
     arg2: u64,
     arg3: u64,
@@ -37,7 +36,7 @@ pub fn oci_sandbox_op(
 ) -> Result<usize> {
     OCI_STATE
         .lock_save_irq()
-        .dispatch(caller_uid, caller_gid, op, arg2, arg3, arg4)
+        .dispatch(creds, op, arg2, arg3, arg4)
         .map_err(map_err)
 }
 
@@ -48,17 +47,10 @@ pub fn reap_owner_leases(owner_pid: u32) {
 }
 
 /// Dispatches `PR_ELYSIA_ZFS_LEASE_OP` operations through `zfs-container-lease`.
-pub fn zfs_lease_op(
-    owner_pid: u32,
-    owner_uid: u32,
-    op: u32,
-    arg2: u64,
-    arg3: u64,
-    arg4: u64,
-) -> Result<usize> {
+pub fn zfs_lease_op(creds: CallerCreds, op: u32, arg2: u64, arg3: u64, arg4: u64) -> Result<usize> {
     ZFS_LEASE_STATE
         .lock_save_irq()
-        .dispatch(owner_pid, owner_uid, op, arg2, arg3, arg4)
+        .dispatch(creds, op, arg2, arg3, arg4)
         .map_err(map_err)
 }
 
