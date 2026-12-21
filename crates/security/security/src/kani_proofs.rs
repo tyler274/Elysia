@@ -956,3 +956,77 @@ fn kani_secret_directmap_requires_scrub_before_restore() {
     assert!(!tracker.is_isolated(pfn));
     assert_eq!(tracker.tlb_shootdown_gen(), 2);
 }
+
+#[kani::proof]
+fn kani_kcfi_cet_indirect_branch_fail_closed() {
+    use crate::kcfi_cet::{
+        CetTrackMode, CetTransitionState, CfiDomain, ENDBR64_OPCODE, KcfiEntry, KcfiTable,
+        KcfiTypeId,
+    };
+    use crate::pke_cet::{CR4_CET, MSR_S_CET_ENDBR_EN, MSR_S_CET_SH_STK_EN};
+
+    let expected_raw: u32 = 0x1A2B_3C4D;
+    let expected = KcfiTypeId::new(expected_raw).unwrap();
+    let observed_raw: u32 = kani::any();
+    let landing_opcode: u32 = kani::any();
+    let target: u64 = kani::any();
+
+    let base = 0xFFFF_FFFF_8100_0000u64;
+    let mut table = KcfiTable::<2>::new();
+    table
+        .register(KcfiEntry {
+            start: base,
+            end: base + 0x100,
+            type_id: expected,
+            domain: CfiDomain::Kernel,
+        })
+        .unwrap();
+    table.seal();
+
+    let mut cet = CetTransitionState::new(
+        CfiDomain::Kernel,
+        CR4_CET,
+        MSR_S_CET_SH_STK_EN | MSR_S_CET_ENDBR_EN,
+    )
+    .unwrap();
+
+    let res = cet.verify_indirect_call(&table, target, expected, observed_raw, landing_opcode);
+    let expected_ok = observed_raw == expected_raw
+        && landing_opcode == ENDBR64_OPCODE
+        && (target & 0x3) == 0
+        && target >= base
+        && target < base + 0x100;
+    assert_eq!(res.is_ok(), expected_ok);
+    assert_eq!(cet.mode(), CetTrackMode::Idle);
+    assert_eq!(cet.verified_branches(), u64::from(expected_ok));
+}
+
+#[kani::proof]
+fn kani_shadow_stack_token_and_rop_invariant() {
+    use crate::kcfi_cet::{CetTransitionState, CfiDomain, SHSTK_TOKEN_BUSY, ShadowStackWindow};
+    use crate::pke_cet::{CR4_CET, MSR_S_CET_ENDBR_EN, MSR_S_CET_SH_STK_EN};
+
+    let base = 0xFFFF_FFFF_9000_0000u64;
+    let mut shstk = ShadowStackWindow::<1>::new(CfiDomain::Kernel, base).unwrap();
+    let saved_rip = 0xFFFF_FFFF_8100_4000u64;
+    shstk.push_call(saved_rip).unwrap();
+
+    let mut cet = CetTransitionState::new(
+        CfiDomain::Kernel,
+        CR4_CET,
+        MSR_S_CET_SH_STK_EN | MSR_S_CET_ENDBR_EN,
+    )
+    .unwrap();
+
+    let observed_rip: u64 = kani::any();
+    let pop_res = shstk.pop_ret(observed_rip, &mut cet);
+    assert_eq!(pop_res.is_ok(), observed_rip == saved_rip);
+    assert_eq!(shstk.depth(), usize::from(observed_rip != saved_rip));
+
+    let token_val: u64 = kani::any();
+    let tok_res = shstk.validate_restore_token(base, token_val);
+    assert_eq!(
+        tok_res.is_ok(),
+        token_val == base && (token_val & SHSTK_TOKEN_BUSY) == 0
+    );
+}
