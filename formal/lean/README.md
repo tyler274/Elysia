@@ -9,11 +9,15 @@
 ## Checking locally (when Lean 4 is installed)
 
 ```sh
-lean formal/lean/AtgCyreneCertificate.lean
+./scripts/check-lean.sh                # static zero-sorry/zero-axiom scan + lean if installed
+./scripts/check-lean.sh --require-lean # fail closed if lean is absent (used by Tier 2 CI)
+./scripts/check-lean.sh --self-test    # verify comment-aware escape scanner
 ```
 
 Note: Lean 4 (`lean`/`lake`) is optional tooling and is **not** part of the
-kernel TCB or default CI gate. When absent on a host, finite-dimensional
+kernel TCB or default CI gate. When absent on a host, `./scripts/check-lean.sh`
+runs the comment-aware zero-`sorry`/zero-`axiom` static scan and prints an
+explicit notice that Lean compilation was skipped; finite-dimensional
 properties remain checked in Rust by the `#![forbid(unsafe_code)]` verifier in
 `crates/moss-atg-cyrene-sim/` (host unit tests, Miri strict provenance, and
 zero-`kani::assume` Kani proofs).

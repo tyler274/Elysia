@@ -7,7 +7,9 @@
 //! - Exact bipartite adjacency rank over `GF(2)` (`cut_rank_gf2`), computed by
 //!   bit-packed Gaussian elimination over `u64` rows (symmetric and submodular).
 
-use crate::AtgError;
+use super::AtgError;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 /// Maximum graph vertex count supported by `u64` subset bitmasks.
 pub const MAX_CUT_NODES: usize = 64;
@@ -119,6 +121,13 @@ pub fn cut_weight_weighted(weights: &[u64], n: usize, subset: u64) -> Result<u12
 
 /// Verifies `f(A) + f(B) >= f(A ∪ B) + f(A ∩ B)` for arbitrary non-negative
 /// set-function evaluations.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+    ensures
+        ret <==> (f_a as int + f_b as int <= u128::MAX as int
+            && f_union as int + f_inter as int <= u128::MAX as int
+            && f_a as int + f_b as int >= f_union as int + f_inter as int)
+))]
 #[inline]
 pub const fn verify_submodularity(f_a: u128, f_b: u128, f_union: u128, f_inter: u128) -> bool {
     let lhs = match f_a.checked_add(f_b) {
@@ -133,6 +142,12 @@ pub const fn verify_submodularity(f_a: u128, f_b: u128, f_union: u128, f_inter: 
 }
 
 /// Verifies subadditivity `f(A ∪ B) <= f(A) + f(B)`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+    ensures
+        ret <==> (f_a as int + f_b as int <= u128::MAX as int
+            && f_union as int <= f_a as int + f_b as int)
+))]
 #[inline]
 pub const fn verify_subadditivity(f_a: u128, f_b: u128, f_union: u128) -> bool {
     match f_a.checked_add(f_b) {

@@ -7,8 +7,10 @@
 //! 2. Weighted finite trees ([`TreeMetric`]), exact discrete CAT(0) metric
 //!    spaces with unique geodesics and exact LCA distance computation.
 
-use crate::AtgError;
-use crate::convex_hull::{Point2D, Q16_SHIFT, isqrt_u128};
+use super::AtgError;
+use super::convex_hull::{Point2D, Q16_SHIFT, isqrt_u128};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 /// Default maximum node count supported by [`TreeMetric`].
 pub const MAX_TREE_NODES: usize = 64;
@@ -34,6 +36,13 @@ pub struct BarycenterResult {
 /// `4 * d(a, m)^2 + d(b, c)^2 <= 2 * d(a, b)^2 + 2 * d(a, c)^2`.
 ///
 /// Returns `false` on arithmetic overflow (fail closed).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(ret =>
+    ensures
+        ret <==> (4 * (d_am_sq as int) + (d_bc_sq as int) <= u128::MAX as int
+            && 2 * ((d_ab_sq as int) + (d_ac_sq as int)) <= u128::MAX as int
+            && 4 * (d_am_sq as int) + (d_bc_sq as int) <= 2 * (d_ab_sq as int) + 2 * (d_ac_sq as int))
+))]
 #[inline]
 pub const fn check_cn_inequality(
     d_ab_sq: u128,
