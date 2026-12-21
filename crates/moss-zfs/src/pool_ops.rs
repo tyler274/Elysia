@@ -285,7 +285,10 @@ pub fn plan_pool_create(
     let mut seen = Vec::new();
     let mut data_vdevs = 0usize;
     for top in &top_vdevs {
-        if top.guid == 0 || seen.contains(&top.guid) || !(9..=16).contains(&top.ashift) {
+        if top.guid == 0 || !(9..=16).contains(&top.ashift) {
+            return Err(PoolOpError::InvalidArg);
+        }
+        if seen.contains(&top.guid) {
             return Err(PoolOpError::DuplicateGuid);
         }
         seen.push(top.guid);
@@ -296,7 +299,10 @@ pub fn plan_pool_create(
             return Err(PoolOpError::InvalidArg);
         }
         for leaf in &top.leaves {
-            if leaf.guid == 0 || seen.contains(&leaf.guid) || leaf.path.is_empty() {
+            if leaf.guid == 0 || leaf.path.is_empty() {
+                return Err(PoolOpError::InvalidArg);
+            }
+            if seen.contains(&leaf.guid) {
                 return Err(PoolOpError::DuplicateGuid);
             }
             seen.push(leaf.guid);
@@ -941,6 +947,8 @@ mod kani_proofs {
     use super::*;
 
     #[kani::proof]
+    #[kani::unwind(2)]
+    #[kani::solver(cadical)]
     fn kani_checkpoint_and_reguid_fail_closed_on_readonly_or_checkpoint() {
         let exported: bool = kani::any();
         let readonly: bool = kani::any();
@@ -949,7 +957,7 @@ mod kani_proofs {
         let removal: bool = kani::any();
         let new_guid: u64 = kani::any();
         let pool = PoolTopologyState {
-            pool_name: String::from("p"),
+            pool_name: String::new(),
             pool_guid: 42,
             txg: 10,
             exported,
