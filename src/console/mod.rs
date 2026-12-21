@@ -36,6 +36,29 @@ enum ConsoleState {
 }
 
 static CONSOLE: SpinLock<ConsoleState> = SpinLock::new(ConsoleState::Buffered);
+static CONSOLE_INPUT_HANDLER: SpinLock<Option<Weak<dyn TtyInputHandler>>> = SpinLock::new(None);
+
+/// Registers the active TTY input handler so keyboard drivers (for example USB
+/// xHCI HID keyboards) can deliver decoded VT/TTY0 bytes even when the active
+/// output console is a serial port or early framebuffer.
+pub fn set_console_input_handler(handler: Weak<dyn TtyInputHandler>) {
+    *CONSOLE_INPUT_HANDLER.lock_save_irq() = Some(handler);
+}
+
+/// Delivers one decoded keystroke byte to the registered TTY0 input handler, if any.
+///
+/// Upgrades the weak reference under the lock and invokes `push_byte` after
+/// releasing the lock to avoid lock-order nesting.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub fn push_console_input_byte(byte: u8) {
+    let handler = CONSOLE_INPUT_HANDLER
+        .lock_save_irq()
+        .as_ref()
+        .and_then(Weak::upgrade);
+    if let Some(h) = handler {
+        h.push_byte(byte);
+    }
+}
 
 /// Writes formatted output to the active console.
 pub fn write_fmt(args: fmt::Arguments) -> fmt::Result {

@@ -11,7 +11,7 @@
 //!   `/dev/input/event*`.
 
 use alloc::{format, string::String, sync::Arc, vec::Vec};
-use core::sync::atomic::{AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 
 use libkernel::{
     error::{KernelError, Result},
@@ -21,9 +21,9 @@ use libkernel_usb::{
     CompletionCode, ContextSize, EventRing, GamepadState, HID_BOOT_KBD_REPORT_LEN, HidFunctionKind,
     HidInterfaceInfo, KeyboardState, MouseEvent, MouseState, PortMmio, PortResetResult,
     ProducerRing, REL_WHEEL, REL_X, REL_Y, RawTrb, TRB_BYTES, Trb, USB_CONFIG_HEADER_LEN,
-    USB_DEVICE_DESC_LEN, UsbSpeed, XHCI_PORTSC_CCS, XHCI_PORTSC_PED, XHCI_USBCMD_HCRST,
-    XHCI_USBCMD_INTE, XHCI_USBCMD_RS, XHCI_USBSTS_CNR, XHCI_USBSTS_EINT, XHCI_USBSTS_HCH,
-    XHCI_USBSTS_PCD, XhciEnumState, XhciQuirks, build_address_device_input_ctx,
+    USB_DEVICE_DESC_LEN, UsbSpeed, VtKeyDecoder, XHCI_PORTSC_CCS, XHCI_PORTSC_PED,
+    XHCI_USBCMD_HCRST, XHCI_USBCMD_INTE, XHCI_USBCMD_RS, XHCI_USBSTS_CNR, XHCI_USBSTS_EINT,
+    XHCI_USBSTS_HCH, XHCI_USBSTS_PCD, XhciEnumState, XhciQuirks, build_address_device_input_ctx,
     build_configure_interrupt_in_ctx, device_context_bytes, encode_erst_entry, endpoint_id,
     find_hid_interface, get_config_descriptor_trbs, get_device_descriptor_trbs,
     hid_kbd_interrupt_in_trb, hid_set_boot_protocol_trbs, hid_set_configuration_trbs,
@@ -102,9 +102,11 @@ const IR0_ERDP_HI: Reg<u32, 0x3C, Rw> = Reg::new();
 
 static XHCI_CONTROLLERS: SpinLock<Vec<Arc<XhciController>>> = SpinLock::new(Vec::new());
 static XHCI_IRQ_HITS: AtomicU64 = AtomicU64::new(0);
+static XHCI_IRQ_PENDING: AtomicBool = AtomicBool::new(false);
 
 fn on_xhci_irq(_vec: u8) {
     XHCI_IRQ_HITS.fetch_add(1, Ordering::Relaxed);
+    XHCI_IRQ_PENDING.store(true, Ordering::Release);
 }
 
 /// Snapshot metadata for one probed xHCI host controller.
@@ -188,6 +190,7 @@ struct HidSlotDevice {
     hidraw_minor: Option<usize>,
     enum_state: XhciEnumState,
     kbd_state: KeyboardState,
+    vt_decoder: VtKeyDecoder,
     mouse_state: MouseState,
     gamepad_state: GamepadState,
     _dev_ctx: DmaBuf<DmaBuffer, DeviceOwned>,
@@ -205,6 +208,7 @@ struct XhciState {
     dcbaa: Option<DmaBuf<DmaBuffer, DeviceOwned>>,
     _erst: DmaBuf<DmaBuffer, DeviceOwned>,
     kbd_state: libkernel_usb::KeyboardState,
+    vt_decoder: VtKeyDecoder,
     hid_devices: Vec<HidSlotDevice>,
     events_seen: u64,
     port_changes_seen: u64,
@@ -543,6 +547,7 @@ fn init_single_xhci(dev: &PciDevice) -> Result<Arc<XhciController>> {
             dcbaa: Some(dcbaa_dev),
             _erst: erst_dev,
             kbd_state: libkernel_usb::KeyboardState::new(),
+            vt_decoder: VtKeyDecoder::new(),
             hid_devices: Vec::new(),
             events_seen: 0,
             port_changes_seen: 0,
@@ -607,6 +612,7 @@ impl XhciController {
     fn poll_events(&self) -> usize {
         let mut drained = 0usize;
         let mut pending_keys: Vec<(u16, i32)> = Vec::new();
+        let mut pending_vt_bytes: Vec<u8> = Vec::new();
         let mut pending_mouse: Vec<(u16, u16, i32)> = Vec::new();
         let mut pending_raw: Vec<(usize, Vec<u8>)> = Vec::new();
         let mut rearm_doorbells: Vec<(u8, u32)> = Vec::new();
@@ -703,8 +709,14 @@ impl XhciController {
                                                         &mut dev.kbd_state,
                                                     )
                                                 {
-                                                    pending_keys
-                                                        .extend_from_slice(outcome.as_slice());
+                                                    for &(code, val) in outcome.as_slice() {
+                                                        pending_keys.push((code, val));
+                                                        if let Some(b) =
+                                                            dev.vt_decoder.feed_evdev(code, val)
+                                                        {
+                                                            pending_vt_bytes.push(b);
+                                                        }
+                                                    }
                                                 }
                                             }
                                             HidFunctionKind::Mouse => {
@@ -799,6 +811,9 @@ impl XhciController {
             && let Some(ref handle) = self.kbd_input
         {
             handle.inject_key_events(&pending_keys);
+        }
+        for b in pending_vt_bytes {
+            crate::console::push_console_input_byte(b);
         }
         if !pending_mouse.is_empty()
             && let Some(ref handle) = *self.mouse_input.lock_save_irq()
@@ -1260,6 +1275,7 @@ impl XhciController {
                 hidraw_minor,
                 enum_state,
                 kbd_state: KeyboardState::new(),
+                vt_decoder: VtKeyDecoder::new(),
                 mouse_state: MouseState::new(),
                 gamepad_state: GamepadState::new(),
                 _dev_ctx: dev_ctx_dev,
@@ -1345,12 +1361,53 @@ pub fn probe_pci_xhci() -> usize {
 
     if attached > 0 {
         hidraw::ensure_hidraw0();
-        let enumerated = enumerate_connected_ports(0);
+        let mut total_enumerated = 0usize;
+        for idx in 0..attached {
+            let count = enumerate_connected_ports(idx);
+            total_enumerated += count;
+            if count > 0 {
+                info!("xhci: controller {idx} boot enumerated {count} HID device(s)");
+            }
+        }
         info!(
-            "xhci: initialized {attached} controller(s) (boot enumerated {enumerated} HID device(s) on controller 0)"
+            "xhci: initialized {attached} controller(s) (boot enumerated {total_enumerated} HID device(s) across all controllers)"
         );
     }
     attached
+}
+
+/// Returns the number of enumerated HID slot devices on `controller_idx`.
+pub fn enumerated_hid_count(controller_idx: usize) -> usize {
+    XHCI_CONTROLLERS
+        .lock_save_irq()
+        .get(controller_idx)
+        .map(|c| c.state.lock_save_irq().hid_devices.len())
+        .unwrap_or(0)
+}
+
+/// Returns the active xHCI slot IDs for enumerated HID devices on `controller_idx`.
+pub fn enumerated_slot_ids(controller_idx: usize) -> Vec<u8> {
+    XHCI_CONTROLLERS
+        .lock_save_irq()
+        .get(controller_idx)
+        .map(|c| {
+            c.state
+                .lock_save_irq()
+                .hid_devices
+                .iter()
+                .map(|d| d.slot_id)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Polls all attached xHCI controllers if an MSI/MSI-X interrupt arrived since the last poll.
+pub fn poll_if_pending() -> usize {
+    if XHCI_IRQ_PENDING.swap(false, Ordering::AcqRel) {
+        poll_all_events()
+    } else {
+        0
+    }
 }
 
 /// Returns a snapshot of all currently attached xHCI host controllers.
@@ -1447,6 +1504,7 @@ pub fn inject_boot_kbd_report(controller_idx: usize, report: &[u8]) -> Result<us
         .ok_or(KernelError::InvalidValue)?;
 
     let mut translated = Vec::new();
+    let mut vt_bytes = Vec::new();
     {
         let mut st = ctrl.state.lock_save_irq();
         let (batch, rollover_ignored) = st
@@ -1457,8 +1515,11 @@ pub fn inject_boot_kbd_report(controller_idx: usize, report: &[u8]) -> Result<us
             return Ok(0);
         }
         for &ev in batch.as_slice() {
-            if let Some(pair) = key_event_to_linux(ev) {
-                translated.push(pair);
+            if let Some((code, val)) = key_event_to_linux(ev) {
+                translated.push((code, val));
+                if let Some(b) = st.vt_decoder.feed_evdev(code, val) {
+                    vt_bytes.push(b);
+                }
             }
         }
     }
@@ -1466,6 +1527,59 @@ pub fn inject_boot_kbd_report(controller_idx: usize, report: &[u8]) -> Result<us
     let count = translated.len();
     if let Some(ref handle) = ctrl.kbd_input {
         handle.inject_key_events(&translated);
+    }
+    for b in vt_bytes {
+        crate::console::push_console_input_byte(b);
+    }
+    Ok(count)
+}
+
+/// Decodes an 8-byte boot-protocol keyboard report using the per-slot
+/// [`HidSlotDevice`] keyboard and VT modifier state for `(controller_idx, slot_id)`,
+/// forwarding events to both `/dev/input/event*` and VT/TTY0.
+pub fn inject_slot_boot_kbd_report(
+    controller_idx: usize,
+    slot_id: u8,
+    report: &[u8],
+) -> Result<usize> {
+    let ctrl = XHCI_CONTROLLERS
+        .lock_save_irq()
+        .get(controller_idx)
+        .cloned()
+        .ok_or(KernelError::InvalidValue)?;
+
+    let mut translated = Vec::new();
+    let mut vt_bytes = Vec::new();
+    {
+        let mut st = ctrl.state.lock_save_irq();
+        let dev = st
+            .hid_devices
+            .iter_mut()
+            .find(|d| d.slot_id == slot_id && d.kind == HidFunctionKind::Keyboard)
+            .ok_or(KernelError::InvalidValue)?;
+        let (batch, rollover_ignored) = dev
+            .kbd_state
+            .process_report(report)
+            .map_err(|_| KernelError::InvalidValue)?;
+        if rollover_ignored {
+            return Ok(0);
+        }
+        for &ev in batch.as_slice() {
+            if let Some((code, val)) = key_event_to_linux(ev) {
+                translated.push((code, val));
+                if let Some(b) = dev.vt_decoder.feed_evdev(code, val) {
+                    vt_bytes.push(b);
+                }
+            }
+        }
+    }
+
+    let count = translated.len();
+    if let Some(ref handle) = ctrl.kbd_input {
+        handle.inject_key_events(&translated);
+    }
+    for b in vt_bytes {
+        crate::console::push_console_input_byte(b);
     }
     Ok(count)
 }

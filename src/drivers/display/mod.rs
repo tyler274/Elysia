@@ -19,6 +19,7 @@ use libkernel::memory::address::UA;
 pub mod amd_gop;
 pub mod dma_buf;
 pub mod drm;
+pub mod simplefb;
 pub mod syncobj;
 pub mod virtio;
 
