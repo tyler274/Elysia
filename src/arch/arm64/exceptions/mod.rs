@@ -16,8 +16,7 @@ use aarch64_cpu::{
     registers::{CPACR_EL1, ReadWriteable, VBAR_EL1},
 };
 use core::{arch::global_asm, fmt::Display, mem::offset_of};
-use esr::{Esr, Exception};
-use libkernel::{
+use elysia_lib::{
     error::Result,
     memory::{
         address::VA,
@@ -26,6 +25,7 @@ use libkernel::{
         region::{PhysMemoryRegion, VirtMemoryRegion},
     },
 };
+use esr::{Esr, Exception};
 use syscall::handle_syscall;
 use tock_registers::interfaces::Writeable;
 
@@ -196,7 +196,7 @@ extern "C" fn el1_serror_spx(state: &mut ExceptionState) {
     default_handler(state);
 }
 
-use libkernel::arm64_sigframe::fpsr_to_fpe_code;
+use elysia_lib::arm64_sigframe::fpsr_to_fpe_code;
 
 // Linux `si_code` values for synchronous EL0 faults.
 const ILL_ILLOPC: i32 = 1;

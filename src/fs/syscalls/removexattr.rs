@@ -4,10 +4,10 @@ use crate::process::{fd_table::Fd, inotify::notify_attrib};
 use crate::sched::syscall_ctx::ProcessCtx;
 use alloc::sync::Arc;
 use core::ffi::c_char;
-use libkernel::error::{FsError, KernelError, Result};
-use libkernel::fs::Inode;
-use libkernel::fs::path::Path;
-use libkernel::memory::address::TUA;
+use elysia_lib::error::{FsError, KernelError, Result};
+use elysia_lib::fs::Inode;
+use elysia_lib::fs::path::Path;
+use elysia_lib::memory::address::TUA;
 
 async fn removexattr(node: Arc<dyn Inode>, name: &str) -> Result<usize> {
     match node.removexattr(name).await {

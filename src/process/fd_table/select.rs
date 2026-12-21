@@ -1,6 +1,6 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::{future::poll_fn, iter, pin::pin, task::Poll};
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::TUA,
     pod::Pod,
@@ -21,7 +21,7 @@ const SET_SIZE: usize = 1024;
 
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 pub struct FdSet {
     set: [u64; SET_SIZE / (8 * core::mem::size_of::<u64>())],
 }

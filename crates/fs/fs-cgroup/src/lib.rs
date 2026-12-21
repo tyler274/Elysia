@@ -23,11 +23,11 @@ use async_trait::async_trait;
 use core::any::Any;
 use core::str;
 use core::sync::atomic::{AtomicU64, Ordering};
-use libkernel_core::{
+use elysia_core::{
     CpuOps,
     error::{FsError, KernelError, Result},
 };
-use libkernel_sync::spinlock::SpinLockIrq as SpinLock;
+use sync::spinlock::SpinLockIrq as SpinLock;
 use vfs::{
     CGROUPFS_ID, DirStream, Dirent, FileType, Filesystem, Inode, InodeId, SimpleDirStream,
     attr::{FileAttr, FilePermissions},
@@ -906,7 +906,7 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> Filesystem for CgroupFs<C
 
 #[cfg(test)]
 mod tests {
-    use libkernel_core::test::MockCpuOps;
+    use elysia_core::test::MockCpuOps;
 
     use super::*;
 

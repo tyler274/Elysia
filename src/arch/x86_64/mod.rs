@@ -3,7 +3,7 @@
 use alloc::{string::String, sync::Arc};
 use core::arch::asm;
 
-use libkernel::{
+use elysia_lib::{
     CpuOps,
     arch::x86_64::memory::pg_tables::PML4Table,
     error::Result,
@@ -139,7 +139,7 @@ impl Arch for X86_64 {
 
     fn create_idle_task() -> OwnedTask {
         use crate::memory::{PageOffsetTranslator, page::ClaimedPage};
-        use libkernel::memory::{
+        use elysia_lib::memory::{
             address_space::UserAddressSpace,
             paging::permissions::PtePermissions,
             proc_vm::vmarea::{VMAPermissions, VMArea, VMAreaKind},

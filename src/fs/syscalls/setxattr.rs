@@ -6,10 +6,10 @@ use crate::sched::syscall_ctx::ProcessCtx;
 use alloc::sync::Arc;
 use alloc::vec;
 use core::ffi::c_char;
-use libkernel::error::{FsError, KernelError, Result};
-use libkernel::fs::Inode;
-use libkernel::fs::path::Path;
-use libkernel::memory::address::{TUA, UA};
+use elysia_lib::error::{FsError, KernelError, Result};
+use elysia_lib::fs::Inode;
+use elysia_lib::fs::path::Path;
+use elysia_lib::memory::address::{TUA, UA};
 pub use xattr::SetXattrFlags;
 use xattr::{XattrError, validate_setxattr_request};
 

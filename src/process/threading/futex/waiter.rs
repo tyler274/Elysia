@@ -1,5 +1,5 @@
 use alloc::sync::Arc;
-use libkernel::sync::waker_set::WakerSet;
+use elysia_lib::sync::waker_set::WakerSet;
 
 use crate::sync::SpinLock;
 

@@ -5,7 +5,7 @@
 
 use alloc::{boxed::Box, sync::Arc};
 use async_trait::async_trait;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::{BlockDevice, Filesystem},
 };

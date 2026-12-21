@@ -1,18 +1,18 @@
 //! Read-only `/proc/driver/nvidia/*` procfs directory tree.
 //!
-//! Formatting and path classification live in the pure-safe `moss-nv-shim` crate.
+//! Formatting and path classification live in the pure-safe `elysia-nv-shim` crate.
 
 use alloc::{boxed::Box, format, string::String, string::ToString, sync::Arc, vec::Vec};
 use async_trait::async_trait;
 use core::any::Any;
-use libkernel::{
+use elysia_lib::{
     error::{FsError, Result},
     fs::{
         DirStream, Dirent, FileType, Inode, InodeId, PROCFS_ID, SimpleDirStream, SimpleFile,
         attr::{FileAttr, FilePermissions},
     },
 };
-use moss_nv_shim::procfs::{
+use elysia_nv_shim::procfs::{
     NVIDIA_PROC_STATIC_ENTRIES, NvidiaProcEntry, ProcGpuInfo, format_gpu_information,
     format_params, format_registry, format_version, parse_nvidia_proc_entry,
 };

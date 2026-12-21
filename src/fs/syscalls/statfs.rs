@@ -5,12 +5,12 @@ use crate::process::fd_table::Fd;
 use crate::sched::syscall_ctx::ProcessCtx;
 use alloc::sync::Arc;
 use core::ffi::c_char;
-use libkernel::error::{FsError, KernelError};
-use libkernel::fs::Inode;
-use libkernel::fs::path::Path;
-use libkernel::fs::stats::FilesystemStats;
-use libkernel::memory::address::TUA;
-use libkernel::pod::Pod;
+use elysia_lib::error::{FsError, KernelError};
+use elysia_lib::fs::Inode;
+use elysia_lib::fs::path::Path;
+use elysia_lib::fs::stats::FilesystemStats;
+use elysia_lib::memory::address::TUA;
+use elysia_lib::pod::Pod;
 use statfs_abi::{normalize_frsize, split_fsid_i32};
 
 // `__statfs_word` is `__kernel_long_t` on AArch64. Keep this definition in
@@ -20,7 +20,7 @@ type FsBlockCntT = u64;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct Fsid {
     val: [i32; 2],
 }
@@ -35,7 +35,7 @@ impl From<u64> for Fsid {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 pub struct StatFs {
     /// Type of filesystem
     f_type: FswordT,
@@ -65,7 +65,7 @@ pub struct StatFs {
 
 crate::impl_user_copyable_pod!(StatFs);
 
-async fn statfs_impl(inode: Arc<dyn Inode>) -> libkernel::error::Result<StatFs> {
+async fn statfs_impl(inode: Arc<dyn Inode>) -> elysia_lib::error::Result<StatFs> {
     let fs = VFS.get_fs(inode).await?;
     Ok(fs.statfs().await?.into())
 }
@@ -93,7 +93,7 @@ pub async fn sys_statfs(
     ctx: &ProcessCtx,
     path: TUA<c_char>,
     stat: TUA<StatFs>,
-) -> libkernel::error::Result<usize> {
+) -> elysia_lib::error::Result<usize> {
     crate::process::capsicum::check_global(&ctx.shared().process)?;
     let mut buf = [0; 1024];
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
@@ -112,7 +112,7 @@ pub async fn sys_fstatfs(
     ctx: &ProcessCtx,
     fd: Fd,
     stat: TUA<StatFs>,
-) -> libkernel::error::Result<usize> {
+) -> elysia_lib::error::Result<usize> {
     let fd = ctx
         .shared()
         .fd_table
@@ -129,8 +129,8 @@ pub async fn sys_fstatfs(
 mod tests {
     use super::StatFs;
     use core::mem::{align_of, offset_of, size_of};
-    use libkernel::fs::stats::FilesystemStats;
-    use moss_macros::ktest;
+    use elysia_lib::fs::stats::FilesystemStats;
+    use elysia_macros::ktest;
 
     #[ktest]
     fn statfs_matches_aarch64_uapi_layout() {

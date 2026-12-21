@@ -14,7 +14,7 @@ use crate::{
 use alloc::{boxed::Box, string::ToString, sync::Arc, vec};
 use async_trait::async_trait;
 use core::{future::Future, pin::Pin};
-use libkernel::{
+use elysia_lib::{
     driver::CharDevDescriptor,
     error::Result,
     fs::{OpenFlags, attr::FilePermissions},

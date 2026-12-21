@@ -3,7 +3,7 @@
 
 //! MediaTek `MT7925` Wi-Fi 7 (`14c3:0717`) PCIe driver scaffold.
 //!
-//! Built entirely without `unsafe` on top of [`libkernel_wireless::mt7925`].
+//! Built entirely without `unsafe` on top of [`wireless::mt7925`].
 //! Discovery maps the controller's MMIO BAR only when firmware already enabled
 //! memory decoding, keeps bus mastering disabled and `rfkill` soft-blocked by
 //! default, and validates externally supplied firmware headers before any
@@ -14,16 +14,16 @@
 mod live {
     use alloc::{sync::Arc, vec::Vec};
 
-    use libkernel::{
+    use elysia_lib::{
         error::{KernelError, Result},
         pci::{PciBar, PciBdf},
     };
-    use libkernel_wireless::{
+    use log::{debug, info, warn};
+    use wireless::{
         Cfg80211Cmd, Cfg80211Event, ConnectRequest, EffectiveRadioState, FirmwareHeader,
         MT7925_PCI_DEVICE, MT7925_PCI_VENDOR, McuHeader, MloConfig, Nl80211Session, RadioKind,
         ScanRequest, ScanResult, Ssid, StationState, WfdmaDesc, WfdmaRing, WirelessError,
     };
-    use log::{debug, info, warn};
 
     use crate::{
         drivers::{

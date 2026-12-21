@@ -6,15 +6,15 @@ use crate::process::{ITimer, Task, Tid, find_task_by_tid};
 use crate::sched::syscall_ctx::ProcessCtx;
 use alloc::boxed::Box;
 use core::time::Duration;
-use libkernel::{error::KernelError, memory::address::TUA};
+use elysia_lib::{error::KernelError, memory::address::TUA};
 
-use libkernel_itimer::{
+use itimer::{
     ITimerType, alarm_remaining_secs, duration_to_timeval, is_disabled, is_oneshot,
     timeval_to_duration,
 };
 
-#[derive(Copy, Clone, Debug, Default, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Copy, Clone, Debug, Default, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 #[repr(C)]
 pub struct TimeVal {
     pub tv_sec: i64,
@@ -27,13 +27,13 @@ impl TimeVal {
         Self { tv_sec, tv_usec }
     }
 
-    fn to_duration(self) -> libkernel::error::Result<Duration> {
+    fn to_duration(self) -> elysia_lib::error::Result<Duration> {
         timeval_to_duration(self.tv_sec, self.tv_usec).map_err(|_| KernelError::InvalidValue)
     }
 }
 
-#[derive(Copy, Clone, Default, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Copy, Clone, Default, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 #[repr(C)]
 pub struct ITimerVal {
     it_interval: TimeVal,
@@ -88,7 +88,7 @@ pub fn itimer_irq_handler(tid: Tid, id: u64) -> Option<Instant> {
     }
 }
 
-async fn getitimer(current_task: &Task, which: ITimerType) -> libkernel::error::Result<ITimerVal> {
+async fn getitimer(current_task: &Task, which: ITimerType) -> elysia_lib::error::Result<ITimerVal> {
     let now = match which {
         ITimerType::Real => now().unwrap(),
         _ => unimplemented!(),
@@ -113,9 +113,9 @@ pub async fn sys_getitimer(
     ctx: &ProcessCtx,
     which: i32,
     curr_value: TUA<ITimerVal>,
-) -> libkernel::error::Result<usize> {
+) -> elysia_lib::error::Result<usize> {
     let timer_type =
-        ITimerType::try_from(which).map_err(|_| libkernel::error::KernelError::InvalidValue)?;
+        ITimerType::try_from(which).map_err(|_| elysia_lib::error::KernelError::InvalidValue)?;
     let value = getitimer(ctx.shared(), timer_type).await?;
     copy_to_user(curr_value, value).await?;
     Ok(0)
@@ -127,9 +127,9 @@ pub async fn sys_setitimer(
     which: i32,
     new_value: TUA<ITimerVal>,
     old_value: TUA<ITimerVal>,
-) -> libkernel::error::Result<usize> {
+) -> elysia_lib::error::Result<usize> {
     let timer_type =
-        ITimerType::try_from(which).map_err(|_| libkernel::error::KernelError::InvalidValue)?;
+        ITimerType::try_from(which).map_err(|_| elysia_lib::error::KernelError::InvalidValue)?;
     if !old_value.is_null() {
         let old_timer = getitimer(ctx.shared(), timer_type).await?;
         copy_to_user(old_value, old_timer).await?;
@@ -180,7 +180,7 @@ pub async fn sys_setitimer(
 
 /// <https://man7.org/linux/man-pages/man2/alarm.2.html>
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-pub async fn sys_alarm(ctx: &ProcessCtx, seconds: u32) -> libkernel::error::Result<usize> {
+pub async fn sys_alarm(ctx: &ProcessCtx, seconds: u32) -> elysia_lib::error::Result<usize> {
     let current_task = ctx.shared();
     let now_instant = now().unwrap();
     let mut timers = current_task.i_timers.lock_save_irq();

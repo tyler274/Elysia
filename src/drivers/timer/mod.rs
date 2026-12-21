@@ -14,7 +14,7 @@ use core::{
     task::{Context, Poll, Waker},
     time::Duration,
 };
-use libkernel::CpuOps;
+use elysia_lib::CpuOps;
 
 #[cfg(target_arch = "aarch64")]
 pub mod armv8_arch;

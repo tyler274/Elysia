@@ -3,7 +3,7 @@
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use libkernel::error::{KernelError, Result};
+use elysia_lib::error::{KernelError, Result};
 use log::info;
 use virtio_drivers::device::net::VirtIONet;
 

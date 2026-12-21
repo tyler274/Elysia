@@ -5,7 +5,7 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
-use libkernel::{
+use elysia_lib::{
     arch::x86_64::xsave::{
         Cpuid0dSubleaf0, DEFAULT_MXCSR, DEFAULT_MXCSR_MASK, MOSS_MAX_XSAVE_BYTES,
         XCOMP_BV_COMPACTED_FLAG, ZEN5_USER_COMPONENTS, calc_compacted_area_size, derive_zen5_xcr0,
@@ -16,7 +16,7 @@ use libkernel::{
         CpuidRaw, MAX_XSAVE_SIZE, XCR0_SSE, XCR0_X87, XsaveMode,
     },
 };
-use moss_ostd::typed_io::{Msr, MsrBackend, Ro, Wo};
+use elysia_ostd::typed_io::{Msr, MsrBackend, Ro, Wo};
 
 use crate::arch::x86_64::typed_io::X86Msr;
 use crate::sync::OnceLock;
@@ -710,7 +710,7 @@ static __x86_64_uaccess_rep_movsb_min: AtomicU64 = AtomicU64::new(u64::MAX);
 static LAST_PQR_ASSOC: [AtomicU64; crate::arch::x86_64::percpu::MAX_CPUS] =
     [const { AtomicU64::new(u64::MAX) }; crate::arch::x86_64::percpu::MAX_CPUS];
 
-/// Probes x86_64 `CPUID` leaves and decodes them through `libkernel::cpu_features`.
+/// Probes x86_64 `CPUID` leaves and decodes them through `elysia_lib::cpu_features`.
 pub fn probe_cpu_features() -> CpuFeatures {
     let leaf0 = cpuid(0, 0);
     let max_leaf = leaf0.eax;
@@ -832,7 +832,7 @@ pub fn active_xsave_mode() -> XsaveMode {
     f.active_xsave_mode(active_xcr0())
 }
 
-/// Returns the computed XSAVE save-area byte budget from `libkernel_arch::x86_64::xsave`.
+/// Returns the computed XSAVE save-area byte budget from `arch::x86_64::xsave`.
 #[inline]
 pub fn active_xsave_bytes() -> usize {
     ACTIVE_XSAVE_BYTES.load(Ordering::Relaxed)
@@ -931,11 +931,11 @@ pub fn enable_cpu_features(cpu_id: usize) {
     }
 
     // Program IA32_PAT on every CPU so PAT index 4 maps Write-Combining (WC)
-    // matching `libkernel::arch::x86_64::memory::pg_descriptors::MemoryType::WC`.
+    // matching `elysia_lib::arch::x86_64::memory::pg_descriptors::MemoryType::WC`.
     if (cpuid(1, 0).edx & (1 << 16)) != 0 {
         let _ = Msr::<IA32_PAT, Wo>::new().write(
             &msr,
-            libkernel::arch::x86_64::memory::pg_descriptors::IA32_PAT_DEFAULT_WITH_WC,
+            elysia_lib::arch::x86_64::memory::pg_descriptors::IA32_PAT_DEFAULT_WITH_WC,
         );
     }
 
@@ -947,14 +947,14 @@ pub fn enable_cpu_features(cpu_id: usize) {
         CLZERO_ACTIVE.store(
             matches!(
                 plan.zero_line,
-                libkernel::cpu_features::ZeroLineStrategy::Clzero64B
+                elysia_lib::cpu_features::ZeroLineStrategy::Clzero64B
             ),
             Ordering::Relaxed,
         );
         INVPCID_ACTIVE.store(
             matches!(
                 plan.tlb_flush,
-                libkernel::cpu_features::TlbFlushStrategy::InvpcidAllNonGlobal
+                elysia_lib::cpu_features::TlbFlushStrategy::InvpcidAllNonGlobal
             ),
             Ordering::Relaxed,
         );
@@ -1076,7 +1076,7 @@ pub fn init_fpu_area(bytes: &mut [u8; MAX_XSAVE_SIZE]) {
 }
 
 /// Sanitizes a userspace-supplied FPU/XSAVE buffer (e.g., from `rt_sigreturn` or
-/// `PR_MOSS_SET_FAULT_POLICY`) via `libkernel_arch::x86_64::xsave` so
+/// `PR_MOSS_SET_FAULT_POLICY`) via `arch::x86_64::xsave` so
 /// `XRSTORS`/`XRSTOR`/`FXRSTOR` can never `#GP` in Ring 0.
 pub fn sanitize_fpu_area(bytes: &mut [u8; MAX_XSAVE_SIZE]) {
     let mode = ACTIVE_XSAVE_MODE.load(Ordering::Relaxed);

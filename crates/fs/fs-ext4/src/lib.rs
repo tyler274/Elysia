@@ -23,19 +23,19 @@ use core::marker::PhantomData;
 use core::num::NonZeroU32;
 use core::ops::{Deref, DerefMut};
 use core::time::Duration;
+use elysia_core::error::FsError;
+use elysia_core::{
+    CpuOps,
+    error::{KernelError, Result},
+};
 use ext4plus::prelude::{
     AsyncIterator, AsyncSkip, Dir, DirEntryName, Ext4, Ext4Error, Ext4Read, Ext4Write, File,
     FollowSymlinks, Inode as ExtInode, InodeCreationOptions, InodeFlags, InodeMode, Metadata,
     PathBuf as ExtPathBuf, ReadDir, read_at, write_at,
 };
-use libkernel_core::error::FsError;
-use libkernel_core::{
-    CpuOps,
-    error::{KernelError, Result},
-};
-use libkernel_proc::ids::{Gid, Uid};
-use libkernel_sync::mutex::Mutex;
 use log::error;
+use proc::ids::{Gid, Uid};
+use sync::mutex::Mutex;
 use vfs::path::Path;
 use vfs::pathbuf::PathBuf;
 use vfs::{DirStream, Dirent};

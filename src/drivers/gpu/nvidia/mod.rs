@@ -17,9 +17,9 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(target_arch = "x86_64")]
-use libkernel::pci::gsp_r620::rm_ctrl::{RmObjectError, RmObjectTable};
+use elysia_lib::pci::gsp_r620::rm_ctrl::{RmObjectError, RmObjectTable};
 #[cfg(target_arch = "x86_64")]
-use libkernel::pci::{
+use elysia_lib::pci::{
     PciBar,
     gsp_r620::{
         boot_seq::GspBootPhase,
@@ -29,7 +29,7 @@ use libkernel::pci::{
         NV_PCFG_BASE, NV_PCFG_SIZE, NVIDIA_VENDOR_ID, NvArch, PCI_CLASS_DISPLAY, lookup_pci_device,
     },
 };
-use libkernel::{
+use elysia_lib::{
     error::{FsError, KernelError, Result},
     pci::gsp_r620::{
         kms::{DisplayMode, KmsError, ModesetState, ScanoutFb},
@@ -257,9 +257,9 @@ pub fn probe_pci_nvidia() -> usize {
 pub fn export_prime_gem(
     backing: alloc::sync::Arc<crate::memory::shared_anon::SharedAnon>,
     size: u64,
-    flags: libkernel::fs::OpenFlags,
+    flags: elysia_lib::fs::OpenFlags,
     meta: crate::drivers::display::dma_buf::NvidiaGemMeta,
-) -> libkernel::error::Result<alloc::sync::Arc<crate::fs::open_file::OpenFile>> {
+) -> elysia_lib::error::Result<alloc::sync::Arc<crate::fs::open_file::OpenFile>> {
     crate::drivers::display::dma_buf::export_nvidia_gem(backing, size, flags, meta)
 }
 

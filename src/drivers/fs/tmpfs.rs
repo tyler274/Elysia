@@ -6,7 +6,7 @@ use crate::{
 };
 use alloc::{boxed::Box, sync::Arc};
 use async_trait::async_trait;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::{BlockDevice, Filesystem},
 };
@@ -42,7 +42,7 @@ impl FilesystemDriver for TmpFsDriver {
                 warn!("Unexpected block device for tmpfs");
                 Err(KernelError::InvalidValue)
             }
-            None => Ok(libkernel::fs::filesystems::tmpfs::TmpFs::<
+            None => Ok(elysia_lib::fs::filesystems::tmpfs::TmpFs::<
                 ArchImpl,
                 PgAllocGetter,
                 PageOffsetTranslator,

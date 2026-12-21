@@ -4,10 +4,10 @@ use crate::memory::uaccess::cstr::UserCStr;
 use crate::process::fd_table::Fd;
 use crate::sched::syscall_ctx::ProcessCtx;
 use alloc::{sync::Arc, vec::Vec};
-use libkernel::error::{KernelError, Result};
-use libkernel::fs::Inode;
-use libkernel::fs::path::Path;
-use libkernel::memory::address::{TUA, UA};
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::fs::Inode;
+use elysia_lib::fs::path::Path;
+use elysia_lib::memory::address::{TUA, UA};
 
 async fn listxattr(node: Arc<dyn Inode>, ua: UA, size: usize) -> Result<usize> {
     let mut keys = match node.listxattr().await {

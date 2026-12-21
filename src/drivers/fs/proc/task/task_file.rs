@@ -1,4 +1,4 @@
-//! `/proc/<pid>/*` kernel facade backed by [`libkernel_proc_fmt`].
+//! `/proc/<pid>/*` kernel facade backed by [`proc_fmt`].
 
 use crate::{
     drivers::fs::cgroup::cgroup_path_for_thread_group,
@@ -12,13 +12,13 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use async_trait::async_trait;
 use core::{any::Any, sync::atomic::Ordering};
-use libkernel::error::{FsError, KernelError};
-use libkernel::fs::attr::{FileAttr, FilePermissions};
-use libkernel::fs::pathbuf::PathBuf;
-use libkernel::fs::{DirStream, FileType, Inode, InodeId};
-use libkernel::proc::caps::CapabilitiesFlags;
-pub use libkernel_proc_fmt::TaskFileType;
-use libkernel_proc_fmt::{
+use elysia_lib::error::{FsError, KernelError};
+use elysia_lib::fs::attr::{FileAttr, FilePermissions};
+use elysia_lib::fs::pathbuf::PathBuf;
+use elysia_lib::fs::{DirStream, FileType, Inode, InodeId};
+use elysia_lib::proc::caps::CapabilitiesFlags;
+pub use proc_fmt::TaskFileType;
+use proc_fmt::{
     MapsVmaRow, ProcMapError, format_id_map, format_status, parse_id_map, parse_setgroups,
     push_maps_line,
 };
@@ -59,7 +59,7 @@ impl ProcTaskFileInode {
         }
     }
 
-    async fn read_contents(&self) -> libkernel::error::Result<Vec<u8>> {
+    async fn read_contents(&self) -> elysia_lib::error::Result<Vec<u8>> {
         let Some(task) = find_task_by_tid(self.tid) else {
             return Ok(b"State:\tGone\n".to_vec());
         };
@@ -189,7 +189,7 @@ impl ProcTaskFileInode {
         Ok(text.into_bytes())
     }
 
-    fn write_userns_file(&self, buf: &[u8]) -> libkernel::error::Result<usize> {
+    fn write_userns_file(&self, buf: &[u8]) -> elysia_lib::error::Result<usize> {
         let target = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
         let caller = current_work();
         if !target.in_user_ns.load(Ordering::Acquire) {
@@ -269,7 +269,7 @@ impl Inode for ProcTaskFileInode {
         self.id
     }
 
-    async fn read_at(&self, offset: u64, buf: &mut [u8]) -> libkernel::error::Result<usize> {
+    async fn read_at(&self, offset: u64, buf: &mut [u8]) -> elysia_lib::error::Result<usize> {
         let bytes = self.read_contents().await?;
         let end = usize::min(bytes.len().saturating_sub(offset as usize), buf.len());
         if end == 0 {
@@ -279,18 +279,18 @@ impl Inode for ProcTaskFileInode {
         Ok(end)
     }
 
-    async fn write_at(&self, _offset: u64, buf: &[u8]) -> libkernel::error::Result<usize> {
+    async fn write_at(&self, _offset: u64, buf: &[u8]) -> elysia_lib::error::Result<usize> {
         self.write_userns_file(buf)
     }
 
-    async fn truncate(&self, _len: u64) -> libkernel::error::Result<()> {
+    async fn truncate(&self, _len: u64) -> elysia_lib::error::Result<()> {
         match self.file_type {
             TaskFileType::Setgroups | TaskFileType::UidMap | TaskFileType::GidMap => Ok(()),
             _ => Err(KernelError::NotPermitted),
         }
     }
 
-    async fn getattr(&self) -> libkernel::error::Result<FileAttr> {
+    async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
         let mut attr = self.attr.clone();
         if let Some(task) = find_task_by_tid(self.tid) {
             let creds = task.creds.lock_save_irq();
@@ -300,11 +300,11 @@ impl Inode for ProcTaskFileInode {
         Ok(attr)
     }
 
-    async fn lookup(&self, _name: &str) -> libkernel::error::Result<Arc<dyn Inode>> {
+    async fn lookup(&self, _name: &str) -> elysia_lib::error::Result<Arc<dyn Inode>> {
         Err(FsError::NotADirectory.into())
     }
 
-    async fn readdir(&self, _start_offset: u64) -> libkernel::error::Result<Box<dyn DirStream>> {
+    async fn readdir(&self, _start_offset: u64) -> elysia_lib::error::Result<Box<dyn DirStream>> {
         Err(FsError::NotADirectory.into())
     }
 
@@ -312,7 +312,7 @@ impl Inode for ProcTaskFileInode {
         self
     }
 
-    async fn readlink(&self) -> libkernel::error::Result<PathBuf> {
+    async fn readlink(&self) -> elysia_lib::error::Result<PathBuf> {
         let task = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
         match self.file_type {
             TaskFileType::Cwd => Ok(task.cwd.lock_save_irq().1.clone()),

@@ -3,7 +3,7 @@ use core::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use libkernel::memory::address::{PA, VA};
+use elysia_lib::memory::address::{PA, VA};
 
 pub mod address_space;
 pub mod fault;
@@ -27,7 +27,7 @@ static KIMAGE_START: AtomicUsize = AtomicUsize::new(BOGUS_START.value());
 #[macro_export]
 macro_rules! ksym_pa {
     ($sym:expr) => {{
-        let v = libkernel::memory::address::VA::from_value((&raw const $sym).addr());
+        let v = elysia_lib::memory::address::VA::from_value((&raw const $sym).addr());
         $crate::arch::arm64::memory::translate_kernel_va(v)
     }};
 }
@@ -35,7 +35,7 @@ macro_rules! ksym_pa {
 #[macro_export]
 macro_rules! kfunc_pa {
     ($sym:expr) => {{
-        let v = libkernel::memory::address::VA::from_value($sym as usize);
+        let v = elysia_lib::memory::address::VA::from_value($sym as usize);
         $crate::arch::arm64::memory::translate_kernel_va(v)
     }};
 }

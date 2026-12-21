@@ -10,8 +10,8 @@ use crate::{
 };
 use blake2::{Blake2s256, Digest};
 use chacha20::ChaCha20Rng;
-use libkernel::memory::address::TUA;
-use libkernel::{error::Result, sync::condvar::WakeupType};
+use elysia_lib::memory::address::TUA;
+use elysia_lib::{error::Result, sync::condvar::WakeupType};
 use rand::{Rng, SeedableRng};
 
 /// A hardware or software source of entropy that the pool can query.
@@ -210,13 +210,13 @@ const GRND_NONBLOCK: u32 = 0x0001;
 
 pub async fn sys_getrandom(ubuf: TUA<u8>, size: isize, flags: u32) -> Result<usize> {
     if size < 0 {
-        return Err(libkernel::error::KernelError::InvalidValue);
+        return Err(elysia_lib::error::KernelError::InvalidValue);
     }
     if (flags & GRND_NONBLOCK) != 0 && !CPU_RNG.borrow().seeded {
         if let Some(seed) = entropy_pool().try_extract_seed() {
             CPU_RNG.borrow_mut().apply_seed(seed);
         } else {
-            return Err(libkernel::error::KernelError::TryAgain);
+            return Err(elysia_lib::error::KernelError::TryAgain);
         }
     }
 

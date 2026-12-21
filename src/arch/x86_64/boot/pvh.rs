@@ -2,7 +2,7 @@
 //!
 //! Reference: Xen `include/public/arch-x86/hvm/start_info.h` and Firecracker's
 //! `linux-loader` PVH direct ELF boot contract. All wire decoding is delegated
-//! to the pure-safe `#![forbid(unsafe_code)]` [`moss_fw_tables::pvh`] module.
+//! to the pure-safe `#![forbid(unsafe_code)]` [`elysia_fw_tables::pvh`] module.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
@@ -10,14 +10,14 @@ use core::cell::SyncUnsafeCell;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use libkernel::error::{KernelError, Result};
-use moss_fw_tables::pvh::{
+use elysia_fw_tables::pvh::{
     HVM_MEMMAP_ENTRY_LEN, HVM_MODLIST_ENTRY_LEN, HVM_START_INFO_LEN, MOSS_BOOT_KEY_HANDOFF_LEN,
     parse_boot_key_handoff, parse_hvm_start_info, parse_memmap_entry, parse_modlist_entry,
 };
-pub use moss_fw_tables::pvh::{HVM_MEMMAP_TYPE_RAM, HvmMemmapEntry, MossBootKeyHandoff};
+pub use elysia_fw_tables::pvh::{HVM_MEMMAP_TYPE_RAM, HvmMemmapEntry, MossBootKeyHandoff};
+use elysia_lib::error::{KernelError, Result};
 
-/// Optional `HvmStartInfo::flags` bit set when handed off from Moss's UEFI EFI-stub (`moss-uefi`).
+/// Optional `HvmStartInfo::flags` bit set when handed off from Moss's UEFI EFI-stub (`elysia-uefi`).
 pub const MOSS_BOOT_FLAG_UEFI: u32 = 1 << 0;
 
 /// Optional `HvmStartInfo::flags` bit indicating `modlist[0]` carries a `MossBootKeyHandoff`.
@@ -240,7 +240,7 @@ pub unsafe fn parse_and_store(pvh_start_info_pa: usize) -> Result<&'static PvhBo
         && let Ok(modlist_pa) = usize::try_from(raw_info.modlist_paddr)
     {
         let mut mod_buf = [0u8; HVM_MODLIST_ENTRY_LEN];
-        // SAFETY: Identity map covers low physical RAM where `moss-uefi` placed the modlist.
+        // SAFETY: Identity map covers low physical RAM where `elysia-uefi` placed the modlist.
         if unsafe { read_phys_bytes(modlist_pa, &mut mod_buf) }
             && let Ok(mod_entry) = parse_modlist_entry(&mod_buf)
             && mod_entry.paddr != 0
@@ -327,7 +327,7 @@ pub fn memmap_entries() -> &'static [HvmMemmapEntry] {
     unsafe { (&*PVH_INFO.get()).memmap_entries() }
 }
 
-/// Returns `true` when Moss was booted via the UEFI EFI-stub (`moss-uefi`).
+/// Returns `true` when Moss was booted via the UEFI EFI-stub (`elysia-uefi`).
 pub fn is_uefi_boot() -> bool {
     if !PVH_INFO_READY.load(Ordering::Acquire) {
         return false;

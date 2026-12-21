@@ -15,15 +15,15 @@ use crate::{
     sync::SpinLock,
 };
 use alloc::boxed::Box;
+pub use clone::CloneFlags;
+use clone::{ClonePlan, CloneTraceKind};
 use core::sync::atomic::AtomicUsize;
-use libkernel::memory::address::TUA;
-use libkernel::{
+use elysia_lib::memory::address::TUA;
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::UA,
     sync::waker_set::WakerSet,
 };
-pub use libkernel_clone::CloneFlags;
-use libkernel_clone::{ClonePlan, CloneTraceKind};
 use ringbuf::Arc;
 
 pub static NUM_FORKS: AtomicUsize = AtomicUsize::new(0);

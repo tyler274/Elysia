@@ -1,1 +1,1 @@
-pub use libkernel::memory::paging::smalloc_page_allocator::SmallocPageAlloc;
+pub use elysia_lib::memory::paging::smalloc_page_allocator::SmallocPageAlloc;

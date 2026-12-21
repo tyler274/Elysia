@@ -5,7 +5,7 @@ use crate::{
     memory::uaccess::{UserCopyable, copy_to_user},
     sched::syscall_ctx::ProcessCtx,
 };
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::TUA,
     proc::{

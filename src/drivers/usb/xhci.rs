@@ -1,11 +1,11 @@
 //! Live PCIe xHCI USB3/USB4 host controller driver and `usbhid` keyboard bridge (`M6.8c`).
 //!
 //! Built entirely without `unsafe` on top of:
-//! - [`libkernel_usb`]: Cyrene controller quirks (all 6 xHCI controllers + `ASM4242`
+//! - [`usb`]: Cyrene controller quirks (all 6 xHCI controllers + `ASM4242`
 //!   USB4 host router marker), 16-byte TRB codecs, `ProducerRing`/`EventRing` cycle
 //!   state machines, `usbhid` boot-protocol keyboard decoder, and Linux `evdev` mapping.
-//! - [`moss_ostd::typed_io`]: compile-time permission- and bounds-checked MMIO register banks.
-//! - [`moss_ostd::dma_typed`]: typestate `CpuOwned`/`DeviceOwned` DMA wrappers with
+//! - [`elysia_ostd::typed_io`]: compile-time permission- and bounds-checked MMIO register banks.
+//! - [`elysia_ostd::dma_typed`]: typestate `CpuOwned`/`DeviceOwned` DMA wrappers with
 //!   explicit `Release`/`Acquire` fences.
 //! - [`crate::drivers::chrdev::input::KernelInputHandle`]: key event injection into
 //!   `/dev/input/event*`.
@@ -13,11 +13,16 @@
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     pci::{PciBar, PciBdf},
 };
-use libkernel_usb::{
+use elysia_ostd::{
+    dma_typed::{DeviceOwned, DmaBuf},
+    typed_io::{MmioBank, Reg, Ro, Rw, Rw1c},
+};
+use log::{info, warn};
+use usb::{
     CompletionCode, ContextSize, EventRing, GamepadState, HID_BOOT_KBD_REPORT_LEN, HidFunctionKind,
     HidInterfaceInfo, KeyboardState, MouseEvent, MouseState, PortMmio, PortResetResult,
     ProducerRing, REL_WHEEL, REL_X, REL_Y, RawTrb, TRB_BYTES, Trb, USB_CONFIG_HEADER_LEN,
@@ -31,11 +36,6 @@ use libkernel_usb::{
     mouse_button_to_linux_btn, parse_config_header, parse_device_descriptor,
     parse_hccparams1_context_size, parse_hcsparams1_max_ports, parse_hcsparams1_max_slots,
     parse_portsc_speed, reset_root_port,
-};
-use log::{info, warn};
-use moss_ostd::{
-    dma_typed::{DeviceOwned, DmaBuf},
-    typed_io::{MmioBank, Reg, Ro, Rw, Rw1c},
 };
 
 use crate::{
@@ -207,7 +207,7 @@ struct XhciState {
     evt_dma: DmaBuffer,
     dcbaa: Option<DmaBuf<DmaBuffer, DeviceOwned>>,
     _erst: DmaBuf<DmaBuffer, DeviceOwned>,
-    kbd_state: libkernel_usb::KeyboardState,
+    kbd_state: usb::KeyboardState,
     vt_decoder: VtKeyDecoder,
     hid_devices: Vec<HidSlotDevice>,
     events_seen: u64,
@@ -546,7 +546,7 @@ fn init_single_xhci(dev: &PciDevice) -> Result<Arc<XhciController>> {
             evt_dma,
             dcbaa: Some(dcbaa_dev),
             _erst: erst_dev,
-            kbd_state: libkernel_usb::KeyboardState::new(),
+            kbd_state: usb::KeyboardState::new(),
             vt_decoder: VtKeyDecoder::new(),
             hid_devices: Vec::new(),
             events_seen: 0,
@@ -592,7 +592,7 @@ impl XhciController {
         let _ = self.op_bank.clear_bits(OP_USBSTS, XHCI_USBSTS_EINT);
     }
 
-    /// Resets a connected root-hub port using `libkernel_usb::reset_root_port`.
+    /// Resets a connected root-hub port using `usb::reset_root_port`.
     fn reset_port(&self, port_1based: u8) -> Result<PortResetResult> {
         let mut backend = MmioPortBackend {
             bar0: &self.bar0,
@@ -1051,7 +1051,7 @@ impl XhciController {
             *slot = cfg_dma_ref.read_volatile::<u8>(i)?;
         }
         let info = find_hid_interface(&cfg_bytes)
-            .ok_or(KernelError::Fs(libkernel::error::FsError::NoDevice))?;
+            .ok_or(KernelError::Fs(elysia_lib::error::FsError::NoDevice))?;
         Ok((dev_desc.vendor_id, dev_desc.product_id, info))
     }
 

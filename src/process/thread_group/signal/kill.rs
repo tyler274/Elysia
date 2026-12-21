@@ -8,7 +8,7 @@ use crate::{
 
 use super::{SigId, uaccess::UserSigId};
 use crate::process::thread_group::TG_LIST;
-use libkernel::error::{KernelError, Result};
+use elysia_lib::error::{KernelError, Result};
 
 pub fn sys_kill(ctx: &ProcessCtx, pid: PidT, signal: UserSigId) -> Result<usize> {
     let current_task = ctx.shared();

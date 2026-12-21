@@ -1,25 +1,25 @@
 //! AMD-Vi (AMD I/O Virtualization Technology) IOMMU kernel facade.
 //!
 //! All protocol, table, ring, and domain lifecycle logic lives in the pure-safe
-//! `#![forbid(unsafe_code)]` crate `libkernel_iommu::amd_vi`. This module binds
+//! `#![forbid(unsafe_code)]` crate `iommu::amd_vi`. This module binds
 //! that state machine to kernel MMIO mappings, coherent DMA buffers, PCI config
 //! reads, ACPI `IVRS` bytes, and IRQ-safe spinlocks.
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::{PAGE_SIZE, address::PA},
     pci::{PciBdf, amd_vi::Dte, amd_vi_domain::DomainRegistry},
 };
-use libkernel_iommu::amd_vi::{
+use iommu::amd_vi::{
     self as core_vi, AmdViController, AmdViDomainState, IommuDmaBuf, IommuMmio, IommuPlatform,
     MAX_BOUND_DEVICES,
 };
 use log::{debug, info, warn};
 
-pub use libkernel_iommu::amd_vi::{AmdViSummary, PASSTHROUGH_DOMAIN_ID};
+pub use iommu::amd_vi::{AmdViSummary, PASSTHROUGH_DOMAIN_ID};
 
 use crate::{
     arch::x86_64::acpi,

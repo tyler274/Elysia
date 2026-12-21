@@ -4,7 +4,7 @@ use crate::{
     sched::syscall_ctx::ProcessCtx,
 };
 use core::ffi::c_char;
-use libkernel::{
+use elysia_lib::{
     error::Result,
     fs::{attr::AccessMode, path::Path},
     memory::address::TUA,

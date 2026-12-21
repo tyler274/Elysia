@@ -9,8 +9,8 @@ use core::{
     sync::atomic::{AtomicU64, Ordering},
     task::Poll,
 };
+use elysia_lib::memory::{address::UA, region::UserMemoryRegion};
 use ksigaction::{KSignalAction, UserspaceSigAction};
-use libkernel::memory::{address::UA, region::UserMemoryRegion};
 
 pub mod kill;
 pub mod ksigaction;

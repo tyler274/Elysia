@@ -10,7 +10,7 @@ use crate::{
 use alloc::{boxed::Box, sync::Arc};
 use async_trait::async_trait;
 use core::{cmp::min, pin::Pin};
-use libkernel::{
+use elysia_lib::{
     error::Result,
     fs::{Inode, OpenFlags, SeekFrom},
     memory::{PAGE_SIZE, address::UA},

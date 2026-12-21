@@ -8,7 +8,7 @@ license = "MIT"
 [dependencies]
 async-trait = { workspace = true }
 bitflags = { workspace = true }
-libkernel-core = { workspace = true }
+elysia-core = { workspace = true }
 vfs = { workspace = true }
 log = { workspace = true }
 

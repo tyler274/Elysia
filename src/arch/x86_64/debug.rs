@@ -10,7 +10,7 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use libkernel::arch::x86_64::memory::{UPPER_HALF_MIN, is_canonical_va};
+use elysia_lib::arch::x86_64::memory::{UPPER_HALF_MIN, is_canonical_va};
 
 use crate::{arch::Arch, memory::heap};
 

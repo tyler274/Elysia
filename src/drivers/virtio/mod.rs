@@ -5,9 +5,9 @@ use alloc::{boxed::Box, format, sync::Arc, vec::Vec};
 #[cfg(target_arch = "x86_64")]
 use core::ptr::NonNull;
 
-use libkernel::fs::BlockDevice;
+use elysia_lib::fs::BlockDevice;
 #[cfg(target_arch = "x86_64")]
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::{
         address::{PA, VA},

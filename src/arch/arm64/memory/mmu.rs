@@ -1,6 +1,6 @@
 use super::{MMIO_BASE, tlb::AllEl1TlbInvalidator};
 use crate::sync::{OnceLock, SpinLock};
-use libkernel::{
+use elysia_lib::{
     arch::arm64::memory::{
         pg_descriptors::MemoryType,
         pg_tables::{L0Table, MapAttributes, map_range},
@@ -103,5 +103,5 @@ pub fn setup_kern_addr_space(pa: TPA<PgTableArray<L0Table>>) -> Result<()> {
 
     KERN_ADDR_SPC
         .set(addr_space)
-        .map_err(|_| libkernel::error::KernelError::InUse)
+        .map_err(|_| elysia_lib::error::KernelError::InUse)
 }

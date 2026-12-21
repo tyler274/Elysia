@@ -20,9 +20,8 @@ use alloc::{
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use core::time::Duration;
 use creds::Credentials;
-use fd_table::FileDescriptorTable;
-use libkernel::memory::address_space::{AccessKind, UserAddressSpace, VirtualMemory};
-use libkernel::{
+use elysia_lib::memory::address_space::{AccessKind, UserAddressSpace, VirtualMemory};
+use elysia_lib::{
     error::{KernelError, Result},
     fs::{Inode, pathbuf::PathBuf},
     memory::{
@@ -32,6 +31,7 @@ use libkernel::{
     },
     sync::waker_set::WakerSet,
 };
+use fd_table::FileDescriptorTable;
 use ptrace::PTrace;
 use thread_group::pid::PidT;
 use thread_group::signal::{AtomicSigSet, SigId};

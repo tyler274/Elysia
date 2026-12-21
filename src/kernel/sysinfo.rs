@@ -2,8 +2,8 @@ use crate::drivers::timer::uptime;
 use crate::memory::uaccess::{UserCopyable, copy_to_user};
 use crate::{memory::PAGE_ALLOC, process::TASK_LIST};
 use core::mem::size_of;
-use libkernel::memory::PAGE_SIZE;
-use libkernel::{error::Result, memory::address::TUA};
+use elysia_lib::memory::PAGE_SIZE;
+use elysia_lib::{error::Result, memory::address::TUA};
 
 #[repr(C)]
 #[derive(Copy, Clone)]

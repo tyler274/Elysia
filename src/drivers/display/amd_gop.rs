@@ -4,14 +4,14 @@
 //! AMD Granite Ridge Radeon 610M (`1002:13c0`) UEFI GOP validation and dual-GPU
 //! DRM arbitration (`M6.8f`).
 //!
-//! Built entirely without `unsafe` on top of [`libkernel::pci::amd`]. Probes
+//! Built entirely without `unsafe` on top of [`elysia_lib::pci::amd`]. Probes
 //! PCIe display controllers, validates `BAR0`/`BAR2`/`BAR5` apertures and any
 //! active UEFI GOP framebuffer descriptor, pairs the companion HDMI/DP HD Audio
 //! function (`1002:1640`), and computes a deterministic conflict-free primary
 //! KMS / secondary render assignment. Stays gracefully dormant when no AMD
 //! Granite Ridge iGPU is attached.
 
-pub use libkernel::pci::amd::{
+pub use elysia_lib::pci::amd::{
     AMD_GRANITE_RIDGE_HDA_DEVICE_ID, AMD_GRANITE_RIDGE_IGPU_DEVICE_ID, AMD_VENDOR_ID,
     AmdBarAperture, AmdBarError, AmdBarRole, AmdGpuBarLayout, AmdGpuDeviceInfo, AmdGpuFamily,
     AmdPciMatch, ArbitrationPolicy, DrmNodeAssignment, GopFramebuffer, GopPixelFormat,
@@ -24,7 +24,7 @@ pub use libkernel::pci::amd::{
 mod live {
     use alloc::{format, string::String, vec::Vec};
 
-    use libkernel::pci::{PciBar, PciBdf};
+    use elysia_lib::pci::{PciBar, PciBdf};
     use log::{debug, info, warn};
 
     use super::*;

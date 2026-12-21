@@ -72,7 +72,7 @@ else
     cp "${KERNEL_ELF}" "${STAGED_ELF}"
 fi
 
-CARGO_ARGS=(build --manifest-path "${REPO_ROOT}/Cargo.toml" -p moss-uefi --target x86_64-unknown-uefi)
+CARGO_ARGS=(build --manifest-path "${REPO_ROOT}/Cargo.toml" -p elysia-uefi --target x86_64-unknown-uefi)
 if [ "${PROFILE}" = "release" ]; then
     CARGO_ARGS+=(--release)
 fi
@@ -91,6 +91,6 @@ fi
 
 env "${BUILD_ENV[@]}" cargo "${CARGO_ARGS[@]}"
 
-BUILT_EFI="${TARGET_BASE}/x86_64-unknown-uefi/${PROFILE}/moss-uefi.efi"
+BUILT_EFI="${TARGET_BASE}/x86_64-unknown-uefi/${PROFILE}/elysia-uefi.efi"
 cp "${BUILT_EFI}" "${OUT_PATH}"
 echo "Built Moss x86_64 UEFI UKI: ${OUT_PATH} ($(ls -lh "${OUT_PATH}" | awk '{print $5}'))"

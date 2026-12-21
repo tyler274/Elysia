@@ -3,7 +3,7 @@
 //! Implements every `<linux/ntsync.h>` ioctl so Wine/Proton can run NT
 //! semaphores, mutexes and events in-kernel. The object rules (ownership,
 //! abandonment, event resets, wait-any/wait-all hand-off and alerts) live in
-//! [`libkernel_ntsync`]; this driver copies arguments to and from userspace,
+//! [`ntsync`]; this driver copies arguments to and from userspace,
 //! maps file descriptors to objects, and sleeps.
 //!
 //! Each open `/dev/ntsync` keeps its [`NtsyncDevice`] inside one [`CondVar`].
@@ -15,17 +15,17 @@ use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use async_trait::async_trait;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
+use elysia_lib::driver::CharDevDescriptor;
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::fs::OpenFlags;
+use elysia_lib::fs::attr::FilePermissions;
+use elysia_lib::memory::address::{TUA, UA};
+use elysia_lib::sync::condvar::WakeupType;
 use futures::future::select;
-use libkernel::driver::CharDevDescriptor;
-use libkernel::error::{KernelError, Result};
-use libkernel::fs::OpenFlags;
-use libkernel::fs::attr::FilePermissions;
-use libkernel::memory::address::{TUA, UA};
-use libkernel::sync::condvar::WakeupType;
-use libkernel_ntsync::NtsyncError;
-use libkernel_ntsync::device::{Changed, NtsyncDevice, ObjId, WaitId, WaitOutcome};
-use libkernel_ntsync::object::ObjState;
-use libkernel_ntsync::uapi::{
+use ntsync::NtsyncError;
+use ntsync::device::{Changed, NtsyncDevice, ObjId, WaitId, WaitOutcome};
+use ntsync::object::ObjState;
+use ntsync::uapi::{
     NTSYNC_IOC_CREATE_EVENT, NTSYNC_IOC_CREATE_MUTEX, NTSYNC_IOC_CREATE_SEM,
     NTSYNC_IOC_EVENT_PULSE, NTSYNC_IOC_EVENT_READ, NTSYNC_IOC_EVENT_RESET, NTSYNC_IOC_EVENT_SET,
     NTSYNC_IOC_MUTEX_KILL, NTSYNC_IOC_MUTEX_READ, NTSYNC_IOC_MUTEX_UNLOCK, NTSYNC_IOC_SEM_READ,
@@ -48,7 +48,7 @@ use crate::process::thread_group::signal::{InterruptResult, Interruptable};
 use crate::sched::current_work;
 use crate::sync::CondVar;
 
-/// Newtypes so the uAPI structs from `libkernel-ntsync` can cross the user
+/// Newtypes so the uAPI structs from `ntsync` can cross the user
 /// boundary.
 #[repr(transparent)]
 #[derive(Clone, Copy)]

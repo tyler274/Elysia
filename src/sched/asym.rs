@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use asym_sched::{
     ArbitrationCandidate, CoreDescriptor, TaskDemand, arbitrate_candidates, should_migrate_misfit,
 };
-use libkernel::error::{KernelError, Result};
+use elysia_lib::error::{KernelError, Result};
 use rt::scx_cpuperf::{
     LazyPreemptState, MAX_SCX_CPUS, PreemptModel, ProxyExecState, ScxCpuPerfError, ScxCpuPerfTable,
 };

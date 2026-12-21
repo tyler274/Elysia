@@ -29,7 +29,7 @@
 use alloc::{boxed::Box, collections::BTreeMap, format, string::String, sync::Arc, vec, vec::Vec};
 use async_trait::async_trait;
 use core::sync::atomic::{AtomicU64, Ordering, compiler_fence};
-use libkernel::{
+use elysia_lib::{
     driver::CharDevDescriptor,
     error::{FsError, KernelError, Result},
     fs::{OpenFlags, attr::FilePermissions},
@@ -525,13 +525,13 @@ mod tests {
         BLKBSZGET, BLKDISCARD, BLKFLSBUF, BLKGETSIZE64, BLKROGET, BLKROSET, BLKSSZGET,
         is_read_only_ioctl, zvol_err,
     };
-    use libkernel::error::{
+    use elysia_lib::error::{
         FsError, KernelError,
         syscall_error::{
             EBUSY, EEXIST, EINVAL, ENOENT, ENOSPC, EOPNOTSUPP, EROFS, kern_err_to_syscall,
         },
     };
-    use moss_macros::ktest;
+    use elysia_macros::ktest;
     use moss_zfs::zvol::ZvolError;
 
     #[ktest]

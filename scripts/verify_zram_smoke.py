@@ -2,11 +2,11 @@
 """Verify `/dev/zram0` pure-safe invariants, uAPI ioctl contract, and smoke tests.
 
 Checks:
-1. `crates/libkernel-zswap/src/{lib,sysfs,uapi}.rs` enforce `#![forbid(unsafe_code)]`.
+1. `crates/core/zswap/src/{lib,sysfs,uapi}.rs` enforce `#![forbid(unsafe_code)]`.
 2. `src/drivers/chrdev/zram.rs` contains zero non-comment `unsafe` tokens.
 3. All Linux-style `ZRAM_IOC_*` numbers and wire sizes in `uapi.rs` match the
    canonical `(dir, 'Z', nr, size)` definitions without drift.
-4. Runs `cargo test -p libkernel-zswap --target x86_64-unknown-linux-gnu --test zram_control_smoke`
+4. Runs `cargo test -p zswap --target x86_64-unknown-linux-gnu --test zram_control_smoke`
    (and optional `--miri` with Tree Borrows).
 """
 
@@ -73,9 +73,9 @@ def strip_line_comments(text: str) -> list[tuple[int, str]]:
 def check_forbid_unsafe(repo_root: Path) -> list[str]:
     errors: list[str] = []
     for rel in (
-        "crates/libkernel-zswap/src/lib.rs",
-        "crates/libkernel-zswap/src/sysfs.rs",
-        "crates/libkernel-zswap/src/uapi.rs",
+        "crates/core/zswap/src/lib.rs",
+        "crates/core/zswap/src/sysfs.rs",
+        "crates/core/zswap/src/uapi.rs",
         "crates/fs/fs-sys/src/lib.rs",
     ):
         path = repo_root / rel
@@ -124,7 +124,7 @@ def check_sysfs_mount_wiring(repo_root: Path) -> list[str]:
 
 
 def check_uapi_contract(repo_root: Path) -> list[str]:
-    path = repo_root / "crates/libkernel-zswap/src/uapi.rs"
+    path = repo_root / "crates/core/zswap/src/uapi.rs"
     text = re.sub(r"\s+", " ", path.read_text(encoding="utf-8"))
     errors: list[str] = []
     for name, expected in EXPECTED_SIZES.items():
@@ -191,7 +191,7 @@ def main() -> int:
                 "cargo",
                 "test",
                 "-p",
-                "libkernel-zswap",
+                "zswap",
                 "--target",
                 "x86_64-unknown-linux-gnu",
                 "--test",
@@ -211,7 +211,7 @@ def main() -> int:
                     "miri",
                     "test",
                     "-p",
-                    "libkernel-zswap",
+                    "zswap",
                     "--target",
                     "x86_64-unknown-linux-gnu",
                     "--test",

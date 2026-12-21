@@ -1,8 +1,8 @@
 //! Audio driver wiring for PCIe Intel HDA and USB Audio Class devices.
 //!
-//! Built entirely without `unsafe` on top of [`libkernel_media::hda`],
-//! [`libkernel_media::uac`], [`libkernel_media::iso_ring`], and
-//! [`libkernel_media::uapi`]. Exposes `/dev/snd/controlC{n}` and
+//! Built entirely without `unsafe` on top of [`media::hda`],
+//! [`media::uac`], [`media::iso_ring`], and
+//! [`media::uapi`]. Exposes `/dev/snd/controlC{n}` and
 //! `/dev/snd/pcmC{n}D0{p,c}` character devices on demand when matching
 //! controllers or USB audio descriptors are attached.
 
@@ -12,13 +12,14 @@ use alloc::{
 use async_trait::async_trait;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use libkernel::{
+use elysia_lib::{
     driver::CharDevDescriptor,
     error::{KernelError, Result},
     fs::{OpenFlags, attr::FilePermissions},
     memory::address::UA,
 };
-use libkernel_media::{
+use log::info;
+use media::{
     AlsaPcmCaps, AlsaPcmHwParams, AlsaPcmInfo, AlsaPcmState, AlsaPcmStateMachine, AlsaPcmStatus,
     AlsaPcmSwParams, CorbRing, HdaPciId, HdaQuirks, IsoPcmRing, IsoRingStats, IsoSyncType,
     MediaUapiError, PcmSampleFormat, RirbRing, SND_PCM_HW_PARAMS_SIZE, SND_PCM_SW_PARAMS_SIZE,
@@ -32,7 +33,6 @@ use libkernel_media::{
     UsbAudioProfile, UsbId, lookup_cyrene_usb_audio, nominal_feedback_q16_16,
     profile_supports_rate,
 };
-use log::info;
 
 use crate::{
     drivers::{CharDriver, DriverManager, OpenableDevice, fs::dev::devfs},
@@ -70,10 +70,10 @@ const HDA_CAP_WINDOW_BYTES: usize = 0x40;
 
 #[cfg(target_arch = "x86_64")]
 mod hda_regs {
-    use libkernel_media::hda::{
+    use elysia_ostd::typed_io::{Reg, Ro, Rw};
+    use media::hda::{
         HDA_REG_GCAP, HDA_REG_GCTL, HDA_REG_STATESTS, HDA_REG_VMAJ, HDA_REG_VMIN, HDA_REG_WALLCLK,
     };
-    use moss_ostd::typed_io::{Reg, Ro, Rw};
 
     pub const GCAP: Reg<u16, HDA_REG_GCAP, Ro> = Reg::new();
     pub const VMIN: Reg<u8, HDA_REG_VMIN, Ro> = Reg::new();
@@ -835,8 +835,8 @@ fn register_card_nodes(
 #[cfg(target_arch = "x86_64")]
 pub fn probe_pci_hda() -> usize {
     use crate::drivers::{mmio::MmioRegion, pci};
-    use libkernel_media::{HdaControllerProfile, RingSizeCode, lookup_cyrene_hda};
-    use moss_ostd::typed_io::MmioBank;
+    use elysia_ostd::typed_io::MmioBank;
+    use media::{HdaControllerProfile, RingSizeCode, lookup_cyrene_hda};
 
     let mut attached = 0usize;
     for dev in pci::devices() {

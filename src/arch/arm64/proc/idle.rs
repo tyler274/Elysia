@@ -4,7 +4,7 @@ use crate::{
     process::owned::OwnedTask,
 };
 use core::arch::global_asm;
-use libkernel::memory::{
+use elysia_lib::memory::{
     address::VA,
     address_space::{UserAddressSpace, VirtualMemory},
     paging::permissions::PtePermissions,

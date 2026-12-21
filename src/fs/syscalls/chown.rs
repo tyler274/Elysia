@@ -1,4 +1,4 @@
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     proc::{
         caps::CapabilitiesFlags,

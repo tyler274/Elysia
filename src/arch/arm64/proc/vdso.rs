@@ -1,5 +1,5 @@
 use core::arch::global_asm;
-use libkernel::{
+use elysia_lib::{
     error::Result,
     memory::{
         address::VA,

@@ -1,6 +1,6 @@
 use core::ffi::{CStr, c_char};
-use libkernel::error::{KernelError, Result};
-use libkernel::memory::address::TUA;
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::memory::address::TUA;
 
 use crate::arch::{Arch, ArchImpl};
 

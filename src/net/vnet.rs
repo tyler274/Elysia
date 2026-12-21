@@ -1,4 +1,4 @@
-//! Thin kernel wrapper around [`libkernel_net_fw::vnet::VnetTable`] providing
+//! Thin kernel wrapper around [`net_fw::vnet::VnetTable`] providing
 //! virtual network device (`tun`/`tap`/`veth`/`bridge`) state and ABI hooks for
 //! Tailscale, Firecracker, and container sandboxes (`DAB-245`).
 
@@ -7,9 +7,9 @@
 
 use crate::sync::SpinLock;
 use alloc::boxed::Box;
-use libkernel::error::{FsError, KernelError, Result};
-use libkernel_net_fw::packet::IfName;
-use libkernel_net_fw::vnet::{VnetError, VnetIf, VnetTable};
+use elysia_lib::error::{FsError, KernelError, Result};
+use net_fw::packet::IfName;
+use net_fw::vnet::{VnetError, VnetIf, VnetTable};
 
 /// Maximum virtual interfaces tracked in the kernel registry.
 pub const MAX_VNET_IFS: usize = 16;
@@ -101,8 +101,8 @@ pub fn delete_if(ifindex: u32, has_cap_net_admin: bool) -> Result<()> {
         .map_err(map_vnet_err)
 }
 
-pub use libkernel_net_msg::rtnetlink::NETLINK_ROUTE;
-use libkernel_net_msg::rtnetlink::{
+pub use net_msg::rtnetlink::NETLINK_ROUTE;
+use net_msg::rtnetlink::{
     DelLinkTarget, NLM_F_ACK, NLMSG_HDR_LEN, NewLinkOp, RTM_DELLINK, RTM_NEWLINK, decode_nlmsg_hdr,
     encode_nlmsg_error, parse_rtm_dellink, parse_rtm_newlink,
 };
@@ -125,14 +125,14 @@ fn caller_has_net_admin() -> bool {
         .creds
         .lock_save_irq()
         .caps()
-        .check_capable(libkernel::proc::caps::CapabilitiesFlags::CAP_NET_ADMIN)
+        .check_capable(elysia_lib::proc::caps::CapabilitiesFlags::CAP_NET_ADMIN)
         .is_ok();
     if !has_cap {
         return false;
     }
     crate::process::landlock::check_capability(
         &work,
-        libkernel::proc::caps::CapabilitiesFlags::CAP_NET_ADMIN
+        elysia_lib::proc::caps::CapabilitiesFlags::CAP_NET_ADMIN
             .bits()
             .trailing_zeros(),
     )
@@ -188,7 +188,7 @@ impl RtNetlinkSocket {
 
     async fn process_send(
         &self,
-        buf: libkernel::memory::address::UA,
+        buf: elysia_lib::memory::address::UA,
         count: usize,
     ) -> Result<usize> {
         if !(NLMSG_HDR_LEN..=4096).contains(&count) {
@@ -229,7 +229,7 @@ impl RtNetlinkSocket {
 
     async fn process_recv(
         &self,
-        buf: libkernel::memory::address::UA,
+        buf: elysia_lib::memory::address::UA,
         count: usize,
     ) -> Result<(usize, Option<crate::net::SockAddr>)> {
         let Some(msg) = self.rx_queue.lock_save_irq().pop_front() else {
@@ -268,7 +268,7 @@ impl crate::net::sops::SocketOps for RtNetlinkSocket {
     async fn recv(
         &mut self,
         _ctx: &mut crate::fs::open_file::FileCtx,
-        buf: libkernel::memory::address::UA,
+        buf: elysia_lib::memory::address::UA,
         count: usize,
         _flags: crate::net::sops::RecvFlags,
     ) -> Result<(usize, Option<crate::net::SockAddr>)> {
@@ -278,7 +278,7 @@ impl crate::net::sops::SocketOps for RtNetlinkSocket {
     async fn recvfrom(
         &mut self,
         _ctx: &mut crate::fs::open_file::FileCtx,
-        buf: libkernel::memory::address::UA,
+        buf: elysia_lib::memory::address::UA,
         count: usize,
         _flags: crate::net::sops::RecvFlags,
         _addr: Option<crate::net::SockAddr>,
@@ -289,7 +289,7 @@ impl crate::net::sops::SocketOps for RtNetlinkSocket {
     async fn send(
         &mut self,
         _ctx: &mut crate::fs::open_file::FileCtx,
-        buf: libkernel::memory::address::UA,
+        buf: elysia_lib::memory::address::UA,
         count: usize,
         _flags: crate::net::sops::SendFlags,
     ) -> Result<usize> {
@@ -299,7 +299,7 @@ impl crate::net::sops::SocketOps for RtNetlinkSocket {
     async fn sendto(
         &mut self,
         _ctx: &mut crate::fs::open_file::FileCtx,
-        buf: libkernel::memory::address::UA,
+        buf: elysia_lib::memory::address::UA,
         count: usize,
         _flags: crate::net::sops::SendFlags,
         addr: crate::net::SockAddr,

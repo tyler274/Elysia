@@ -3,12 +3,12 @@
 use crate::BlockDevice;
 use alloc::boxed::Box;
 use async_trait::async_trait;
-use libkernel_core::{
+use elysia_core::{
     CpuOps,
     error::{IoError, KernelError, Result},
 };
-use libkernel_memory::{PAGE_SIZE, address_space::MappedRegion};
-use libkernel_sync::spinlock::SpinLockIrq;
+use memory::{PAGE_SIZE, address_space::MappedRegion};
+use sync::spinlock::SpinLockIrq;
 
 /// A block device backed by a region of RAM.
 pub struct RamdiskBlkDev<C: CpuOps> {
@@ -97,7 +97,7 @@ impl<C: CpuOps> BlockDevice for RamdiskBlkDev<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libkernel_core::test::MockCpuOps;
+    use elysia_core::test::MockCpuOps;
 
     #[tokio::test]
     async fn ramdisk_read_write_and_bounds() {

@@ -4,7 +4,7 @@
 #
 # Usage: scripts/proof-ratchet.sh [--update] [--json] [ROOT]
 #
-# Every tracked-style `*.rs` file in the tree (crates/, libkernel/, src/,
+# Every tracked-style `*.rs` file in the tree (crates/, crates/core/elysia-lib/, src/,
 # formal/, fuzz/, usertest/ and the rest, but not target/) goes through
 # scripts/proof-ratchet-scan.awk, which reads whole statements and
 # attributes with comments and literals removed, and evaluates `cfg`
@@ -32,9 +32,9 @@
 #
 # formal/tcb-ratchet.json records the `#![forbid(unsafe_code)]` share of the
 # trusted computing base two ways, with the rule of
-# scripts/tcb-coverage-report.sh: crates under crates/ and libkernel/ whose
+# scripts/tcb-coverage-report.sh: crates under crates/ and crates/core/elysia-lib/ whose
 # lib.rs forbids unsafe code, and the lines of those crates over all lines in
-# crates/*/src, libkernel/src and src (skipping fuzz/, tests/ and benches/).
+# crates/*/src, crates/core/elysia-lib/src and src (skipping fuzz/, tests/ and benches/).
 # Both are reported against the 88% target.
 #
 # The check fails when a count drops, a crate loses `forbid(unsafe_code)`,
@@ -122,7 +122,7 @@ grep -ohE 'macro_rules![[:space:]]*[A-Za-z0-9_]+' "${files[@]}" |
 # Crates under the forbid rule of scripts/tcb-coverage-report.sh.
 # Supports both flat `crates/<pkg>` and domain-grouped `crates/<domain>/<pkg>`.
 crate_dirs=()
-for dir in crates/* libkernel; do
+for dir in crates/* elysia-lib; do
     [[ -d "${dir}" ]] || continue
     if [[ -f "${dir}/Cargo.toml" && -d "${dir}/src" ]]; then
         crate_dirs+=("${dir}")
@@ -144,9 +144,9 @@ jq -n \
     --slurpfile crates "${work}/crates.jsonl" '
     ($crates | map({(.pkg): .crate}) | add // {}) as $pkg_dir
     | ($crates | map({(.crate): true}) | add // {}) as $crate_set
-    | def dir_of($pkg): $pkg_dir[$pkg] // (if $pkg == "libkernel" then "libkernel" else "crates/" + $pkg end);
+    | def dir_of($pkg): $pkg_dir[$pkg] // (if $pkg == "elysia-lib" then "elysia-lib" else "crates/" + $pkg end);
     def crate_of($f):
-        if ($f | startswith("libkernel/")) then "libkernel"
+        if ($f | startswith("crates/core/elysia-lib/")) then "elysia-lib"
         elif ($f | startswith("crates/")) then
             ($f | split("/")) as $p
             | if ($p | length) >= 3 and $crate_set[$p[0:2] | join("/")] then ($p[0:2] | join("/"))

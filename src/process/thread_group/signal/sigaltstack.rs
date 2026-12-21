@@ -3,7 +3,7 @@ use crate::{
     sched::syscall_ctx::ProcessCtx,
 };
 use bitflags::bitflags;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::{
         address::{TUA, UA},

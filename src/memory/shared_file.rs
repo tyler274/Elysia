@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use core::any::Any;
-use libkernel::{
+use elysia_lib::{
     error::{IoError, Result},
     fs::{Inode, InodeId},
     memory::{PAGE_SIZE, page::PageFrame, proc_vm::vmarea::SharedAnonBacking},
@@ -148,7 +148,7 @@ impl SharedAnonBacking for SharedFileBacking {
         // Synchronous path only used when the page is already cached; uncached
         // file pages go through `ensure_page_and_claim` via `FaultResolution::Deferred`.
         self.try_claim_existing(offset)
-            .ok_or(libkernel::error::KernelError::TryAgain)
+            .ok_or(elysia_lib::error::KernelError::TryAgain)
     }
 
     fn as_any(&self) -> Option<&dyn Any> {

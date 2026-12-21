@@ -2,17 +2,17 @@
 name = "fs-dev"
 version = "0.1.0"
 edition = "2024"
-description = "Pure-safe no_std device virtual filesystem (devfs) built on vfs and libkernel-sync"
+description = "Pure-safe no_std device virtual filesystem (devfs) built on vfs and sync"
 license = "MIT"
 
 [dependencies]
 async-trait = { workspace = true }
-libkernel-core = { workspace = true }
-libkernel-sync = { workspace = true }
+elysia-core = { workspace = true }
+sync = { workspace = true }
 vfs = { workspace = true }
 
 [dev-dependencies]
-libkernel-core = { workspace = true, features = ["test-utils"] }
+elysia-core = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true }
 
 [lints]

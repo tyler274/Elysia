@@ -10,7 +10,7 @@ use core::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     task::Poll,
 };
-use libkernel::{
+use elysia_lib::{
     error::Result,
     fs::{Inode, OpenFlags, path::Path, pathbuf::PathBuf},
 };

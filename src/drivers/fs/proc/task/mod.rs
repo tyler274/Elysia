@@ -14,9 +14,9 @@ use alloc::vec::Vec;
 use async_trait::async_trait;
 use core::any::Any;
 use core::str::FromStr;
-use libkernel::error::FsError;
-use libkernel::fs::attr::{FileAttr, FilePermissions};
-use libkernel::fs::{
+use elysia_lib::error::FsError;
+use elysia_lib::fs::attr::{FileAttr, FilePermissions};
+use elysia_lib::fs::{
     DirStream, Dirent, FileType, Filesystem, Inode, InodeId, PROCFS_ID, SimpleDirStream,
 };
 
@@ -48,7 +48,7 @@ impl Inode for ProcTaskInode {
         self.id
     }
 
-    async fn lookup(&self, name: &str) -> libkernel::error::Result<Arc<dyn Inode>> {
+    async fn lookup(&self, name: &str) -> elysia_lib::error::Result<Arc<dyn Inode>> {
         let fs = procfs();
         let inode_id = InodeId::from_fsid_and_inodeid(
             fs.id(),
@@ -73,11 +73,11 @@ impl Inode for ProcTaskInode {
         }
     }
 
-    async fn getattr(&self) -> libkernel::error::Result<FileAttr> {
+    async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
         Ok(self.attr.clone())
     }
 
-    async fn readdir(&self, start_offset: u64) -> libkernel::error::Result<Box<dyn DirStream>> {
+    async fn readdir(&self, start_offset: u64) -> elysia_lib::error::Result<Box<dyn DirStream>> {
         let mut entries: Vec<Dirent> = Vec::new();
         let initial_str = self.tid.value().to_string();
         entries.push(Dirent::new(

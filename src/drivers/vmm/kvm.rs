@@ -16,7 +16,7 @@ use core::{
     pin::Pin,
 };
 
-use libkernel::{
+use elysia_lib::{
     driver::CharDevDescriptor,
     error::{FsError, KernelError, Result},
     fs::{OpenFlags, attr::FilePermissions},
@@ -72,7 +72,7 @@ use crate::{
     sched::current_work,
     sync::SpinLock,
 };
-use libkernel::pod::{Pod, as_bytes, from_bytes};
+use elysia_lib::pod::{Pod, as_bytes, from_bytes};
 use security::{
     SecurityError,
     toctou::{CopyOnceSlice, SingleFetchGuard},
@@ -109,7 +109,7 @@ const MAX_KERNEL_EXITS_PER_RUN: usize = 4096;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct UserKvmNestedStateHeader {
     flags: u16,
     format: u16,
@@ -127,7 +127,7 @@ crate::impl_user_copyable_pod!(UserKvmNestedStateHeader);
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct KvmSegment {
     base: u64,
     limit: u32,
@@ -146,7 +146,7 @@ struct KvmSegment {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct KvmDtable {
     base: u64,
     limit: u16,
@@ -155,7 +155,7 @@ struct KvmDtable {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct KvmSregs {
     cs: KvmSegment,
     ds: KvmSegment,
@@ -186,7 +186,7 @@ const _: () = {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct UserKvmRegs {
     rax: u64,
     rbx: u64,
@@ -260,7 +260,7 @@ impl From<UserKvmRegs> for KvmRegs {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct UserKvmMemRegion {
     slot: u32,
     flags: u32,

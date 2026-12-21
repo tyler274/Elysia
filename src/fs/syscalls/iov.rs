@@ -4,11 +4,11 @@ use crate::{
     process::fd_table::Fd,
     sched::syscall_ctx::ProcessCtx,
 };
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::{TUA, UA},
 };
-use libkernel_iov::iov_array_byte_len;
+use iov::iov_array_byte_len;
 
 #[derive(Clone, Copy)]
 #[repr(C)]

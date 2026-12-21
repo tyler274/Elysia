@@ -10,11 +10,11 @@ use alloc::string::ToString;
 use alloc::{boxed::Box, sync::Arc};
 use async_trait::async_trait;
 use core::pin::Pin;
-use libkernel::driver::CharDevDescriptor;
-use libkernel::error::{FsError, KernelError};
-use libkernel::fs::OpenFlags;
-use libkernel::fs::attr::FilePermissions;
-use libkernel::memory::address::UA;
+use elysia_lib::driver::CharDevDescriptor;
+use elysia_lib::error::{FsError, KernelError};
+use elysia_lib::fs::OpenFlags;
+use elysia_lib::fs::attr::FilePermissions;
+use elysia_lib::memory::address::UA;
 
 pub mod amd_gop;
 pub mod dma_buf;
@@ -40,7 +40,7 @@ pub trait Display: Send + Sync + super::Driver {
     fn lock_framebuffer(&self) -> FramebufferGuard<'_>;
 
     /// Flush any pending framebuffer updates to the physical display.
-    fn flush(&self) -> libkernel::error::Result<()>;
+    fn flush(&self) -> elysia_lib::error::Result<()>;
 }
 
 /// A guard that keeps the underlying display locked while the framebuffer slice is borrowed.
@@ -118,7 +118,7 @@ impl FileOps for FbFileOps {
         buf: UA,
         count: usize,
         offset: u64,
-    ) -> libkernel::error::Result<usize> {
+    ) -> elysia_lib::error::Result<usize> {
         let display = system_display().ok_or(KernelError::Other("no display device"))?;
         let (width, height) = display.resolution();
         let fb_size = width * height * 4;
@@ -137,7 +137,7 @@ impl FileOps for FbFileOps {
         buf: UA,
         count: usize,
         offset: u64,
-    ) -> libkernel::error::Result<usize> {
+    ) -> elysia_lib::error::Result<usize> {
         let display = system_display().ok_or(KernelError::Other("no display device"))?;
         let (width, height) = display.resolution();
         let fb_size = width * height * 4;
@@ -155,14 +155,14 @@ impl FileOps for FbFileOps {
 
     fn poll_read_ready(
         &self,
-    ) -> Pin<Box<dyn Future<Output = libkernel::error::Result<()>> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = elysia_lib::error::Result<()>> + Send>> {
         // Always ready to read (but will return EOF).
         Box::pin(async { Ok(()) })
     }
 
     fn poll_write_ready(
         &self,
-    ) -> Pin<Box<dyn Future<Output = libkernel::error::Result<()>> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = elysia_lib::error::Result<()>> + Send>> {
         // Always ready to accept writes.
         Box::pin(async { Ok(()) })
     }
@@ -172,7 +172,7 @@ impl FileOps for FbFileOps {
         _ctx: &mut FileCtx,
         request: usize,
         _argp: usize,
-    ) -> libkernel::error::Result<usize> {
+    ) -> elysia_lib::error::Result<usize> {
         const FBIOGET_VSCREENINFO: usize = 0x4600;
         const FBIOPUT_VSCREENINFO: usize = 0x4601;
         const FBIOGET_FSCREENINFO: usize = 0x4602;
@@ -191,7 +191,7 @@ impl FileOps for FbFileOps {
 struct FbDev;
 
 impl OpenableDevice for FbDev {
-    fn open(&self, flags: OpenFlags) -> libkernel::error::Result<Arc<OpenFile>> {
+    fn open(&self, flags: OpenFlags) -> elysia_lib::error::Result<Arc<OpenFile>> {
         if system_display().is_none() {
             Err(FsError::NotFound)?;
         }
@@ -204,7 +204,7 @@ struct FbCharDev {
 }
 
 impl FbCharDev {
-    fn new() -> libkernel::error::Result<Self> {
+    fn new() -> elysia_lib::error::Result<Self> {
         // Register the /dev/fb0 node in devfs.
         devfs().mknod(
             "fb0".to_string(),
@@ -235,7 +235,7 @@ impl CharDriver for FbCharDev {
 pub fn fb0_chardev_init(
     _bus: &mut PlatformBus,
     dm: &mut DriverManager,
-) -> libkernel::error::Result<()> {
+) -> elysia_lib::error::Result<()> {
     let cdev = FbCharDev::new()?;
     dm.register_char_driver(ReservedMajors::Fb as _, Arc::new(cdev))
 }

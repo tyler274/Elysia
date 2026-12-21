@@ -16,7 +16,7 @@ use crate::sync::OnceLock;
 use alloc::{boxed::Box, sync::Arc};
 use async_trait::async_trait;
 use core::hash::Hasher;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::{BlockDevice, Filesystem, Inode, PROCFS_ID},
 };

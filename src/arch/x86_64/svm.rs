@@ -2,7 +2,7 @@
 
 use core::{arch::asm, mem::offset_of};
 
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::PAGE_SIZE,
 };

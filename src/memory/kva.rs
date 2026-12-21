@@ -1,5 +1,5 @@
 //! Live kernel wrapper around the pure-safe randomized KVA arena selector
-//! [`libkernel::memory::kva_arena::RandomizedKvaArena`] (`DAB-297`).
+//! [`elysia_lib::memory::kva_arena::RandomizedKvaArena`] (`DAB-297`).
 //!
 //! Enforces mandatory non-zero unmapped leading and trailing guard pages on
 //! every reservation, exact-base freeing, and lock-free health reporting for
@@ -12,7 +12,7 @@ use core::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-use libkernel::memory::{
+use elysia_lib::memory::{
     address::VA,
     kva_arena::{GuardPolicy, KvaClass, KvaCsprng, KvaError, KvaReservation, RandomizedKvaArena},
 };

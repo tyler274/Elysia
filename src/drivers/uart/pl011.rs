@@ -12,7 +12,7 @@ use arm_pl011_uart::{
     DataBits, Interrupts, LineConfig, PL011Registers, Parity, StopBits, UniqueMmioPointer,
 };
 use core::ptr::NonNull;
-use libkernel::{
+use elysia_lib::{
     error::{ProbeError, Result},
     memory::{
         address::{PA, VA},

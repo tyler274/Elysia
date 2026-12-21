@@ -1,4 +1,4 @@
-use libkernel_core::error::{FsError, Result};
+use elysia_core::error::{FsError, Result};
 use log::warn;
 use vfs::blk::buffer::BlockBuffer;
 

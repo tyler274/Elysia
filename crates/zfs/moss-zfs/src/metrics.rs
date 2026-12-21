@@ -4,7 +4,7 @@
 //! latency histograms ([`ZioLatencyHistogram`]) covering TXG syncs/aborts, ARC hits/misses/
 //! evictions, RAIDZ parity reconstructions/repairs, and scrub checksum errors. Both snapshots
 //! expose plain POD/slice representations cleanly exportable to external kernel telemetry crates
-//! (`libkernel-perf`, `moss-ttd`) without introducing cross-crate dependencies.
+//! (`perf`, `elysia-ttd`) without introducing cross-crate dependencies.
 
 use crate::sync_prim::{AtomicU64, Ordering};
 

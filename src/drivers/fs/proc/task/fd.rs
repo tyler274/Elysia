@@ -8,11 +8,11 @@ use alloc::string::ToString;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use async_trait::async_trait;
-use libkernel::error::Result;
-use libkernel::error::{FsError, KernelError};
-use libkernel::fs::attr::FileAttr;
-use libkernel::fs::pathbuf::PathBuf;
-use libkernel::fs::{
+use elysia_lib::error::Result;
+use elysia_lib::error::{FsError, KernelError};
+use elysia_lib::fs::attr::FileAttr;
+use elysia_lib::fs::pathbuf::PathBuf;
+use elysia_lib::fs::{
     DirStream, Dirent, FileType, Filesystem, Inode, InodeId, SimpleDirStream, SimpleFile,
 };
 

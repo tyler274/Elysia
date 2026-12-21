@@ -8,15 +8,15 @@ license = "MIT"
 [dependencies]
 async-trait = { workspace = true }
 ext4plus = { workspace = true }
-libkernel-core = { workspace = true }
-libkernel-proc = { workspace = true }
-libkernel-sync = { workspace = true }
+elysia-core = { workspace = true }
+proc = { workspace = true }
+sync = { workspace = true }
 vfs = { workspace = true }
 log = { workspace = true }
 
 [dev-dependencies]
 proptest = "1.6"
-libkernel-core = { workspace = true, features = ["test-utils"] }
+elysia-core = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true }
 
 [lints]

@@ -4,9 +4,9 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use async_trait::async_trait;
-use libkernel::fs::attr::FileAttr;
-use libkernel::fs::{InodeId, SimpleFile};
-use libkernel::memory::PAGE_SIZE;
+use elysia_lib::fs::attr::FileAttr;
+use elysia_lib::fs::{InodeId, SimpleFile};
+use elysia_lib::memory::PAGE_SIZE;
 
 pub struct ProcMeminfoInode {
     id: InodeId,
@@ -18,7 +18,7 @@ impl ProcMeminfoInode {
         Self {
             id: inode_id,
             attr: FileAttr {
-                file_type: libkernel::fs::FileType::File,
+                file_type: elysia_lib::fs::FileType::File,
                 ..FileAttr::default()
             },
         }
@@ -31,11 +31,11 @@ impl SimpleFile for ProcMeminfoInode {
         self.id
     }
 
-    async fn getattr(&self) -> libkernel::error::Result<FileAttr> {
+    async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
         Ok(self.attr.clone())
     }
 
-    async fn read(&self) -> libkernel::error::Result<Vec<u8>> {
+    async fn read(&self) -> elysia_lib::error::Result<Vec<u8>> {
         // Gather memory statistics from the global page allocator.
         let page_alloc = PAGE_ALLOC.get().expect("PAGE_ALLOC must be initialised");
 

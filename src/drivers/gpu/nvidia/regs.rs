@@ -3,7 +3,7 @@
 
 use core::sync::atomic::{Ordering, fence};
 
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     pci::{
         PciBar,

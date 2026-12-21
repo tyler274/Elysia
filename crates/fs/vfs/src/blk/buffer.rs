@@ -3,7 +3,7 @@
 use core::mem;
 
 use crate::BlockDevice;
-use libkernel_core::{
+use elysia_core::{
     error::{IoError, Result},
     pod::{self, Pod},
 };
@@ -177,7 +177,7 @@ mod tests {
 
     #[repr(C)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Pod)]
-    #[pod(crate = libkernel_core)]
+    #[pod(crate = elysia_core)]
     struct TestHeader {
         magic: u32,
         seq: u16,

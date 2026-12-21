@@ -8,13 +8,13 @@
 # and `#[cfg(test)]` modules are skipped when counting `unsafe` sites):
 #
 #   crate_forbid_pct  LOC in crates whose lib.rs has `#![forbid(unsafe_code)]`,
-#                     over all LOC in crates/, libkernel/ and src/.
+#                     over all LOC in crates/, crates/core/elysia-lib/ and src/.
 #   file_safe_pct     LOC in files with no `unsafe` token, over the same total.
 #                     This counts safe kernel modules in src/ that cannot carry
 #                     a crate-level `forbid` because they share a crate with
 #                     the TCB.
 #   unsafe_sites      Non-comment lines containing an `unsafe` token.
-#   ostd_*            Size of the audited moss-ostd hardware TCB.
+#   ostd_*            Size of the audited elysia-ostd hardware TCB.
 #
 # The report is informational and always exits 0 on success;
 # scripts/tcb-unsafe-audit.sh is the gate.
@@ -89,7 +89,7 @@ area_of() {
                 echo "${f#crates/}" | cut -d/ -f1
             fi
             ;;
-        libkernel/*) echo "libkernel" ;;
+        crates/core/elysia-lib/*) echo "elysia-lib" ;;
         src/arch/*) echo "src/arch/$(echo "${f#src/arch/}" | cut -d/ -f1)" ;;
         src/*) echo "src/$(echo "${f#src/}" | cut -d/ -f1 | sed 's/\.rs$//')" ;;
     esac
@@ -103,7 +103,7 @@ forbid_crate() {
 declare -A crate_is_known=()
 declare -A crate_is_forbid=()
 crate_src_dirs=()
-for dir in crates/* libkernel; do
+for dir in crates/* elysia-lib; do
     [[ -d "${dir}" ]] || continue
     if [[ -f "${dir}/Cargo.toml" && -d "${dir}/src" ]]; then
         found_dirs=("${dir}")
@@ -127,7 +127,7 @@ done
 crate_of_file() {
     local f="$1"
     case "${f}" in
-        libkernel/*) echo "libkernel" ;;
+        crates/core/elysia-lib/*) echo "elysia-lib" ;;
         crates/*)
             local p1 p2
             p1="crates/$(echo "${f#crates/}" | cut -d/ -f1)"
@@ -161,12 +161,12 @@ done < <(list_sources "${crate_src_dirs[@]}" src)
 
 ostd_loc=0
 ostd_sites=0
-if [[ -d crates/moss-ostd/src ]]; then
+if [[ -d crates/core/elysia-ostd/src ]]; then
     while IFS= read -r f; do
         read -r hits loc < <(scan_file "${f}")
         ostd_loc=$((ostd_loc + loc))
         ostd_sites=$((ostd_sites + hits))
-    done < <(list_sources crates/moss-ostd/src)
+    done < <(list_sources crates/core/elysia-ostd/src)
 fi
 
 pct() {
@@ -215,12 +215,12 @@ case "${format}" in
         echo ""
         echo "| Metric | Value |"
         echo "| --- | --- |"
-        echo "| Total LOC (crates/, libkernel/, src/) | ${total_loc} |"
+        echo "| Total LOC (crates/, crates/core/elysia-lib/, src/) | ${total_loc} |"
         echo "| LOC under crate-level \`#![forbid(unsafe_code)]\` | ${crate_forbid_loc} (${crate_pct}%) |"
         echo "| LOC in files with no \`unsafe\` | ${file_safe_loc} (${file_pct}%) |"
         echo "| TCB LOC (files containing \`unsafe\`) | ${tcb_loc} |"
         echo "| Production \`unsafe\` sites | ${unsafe_sites} |"
-        echo "| moss-ostd LOC / \`unsafe\` sites | ${ostd_loc} / ${ostd_sites} |"
+        echo "| elysia-ostd LOC / \`unsafe\` sites | ${ostd_loc} / ${ostd_sites} |"
         echo ""
         echo "| Area | \`unsafe\` sites | LOC |"
         echo "| --- | ---: | ---: |"
@@ -235,7 +235,7 @@ case "${format}" in
         printf '  Files with no unsafe:         %d LOC (%s%%)\n' "${file_safe_loc}" "${file_pct}"
         printf '  TCB (files with unsafe):      %d LOC\n' "${tcb_loc}"
         printf '  Production unsafe sites:      %d\n' "${unsafe_sites}"
-        printf '  moss-ostd:                    %d LOC, %d unsafe sites\n' "${ostd_loc}" "${ostd_sites}"
+        printf '  elysia-ostd:                    %d LOC, %d unsafe sites\n' "${ostd_loc}" "${ostd_sites}"
         echo ""
         echo "  Top areas by unsafe sites:"
         while read -r sites loc area; do

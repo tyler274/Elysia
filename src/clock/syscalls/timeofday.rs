@@ -2,11 +2,11 @@ use crate::clock::realtime::{date, set_date};
 use crate::clock::timespec::TimeSpec;
 use crate::memory::uaccess::{copy_from_user, copy_to_user};
 use core::time::Duration;
-use libkernel::{error::Result, memory::address::TUA};
+use elysia_lib::{error::Result, memory::address::TUA};
 
 #[repr(C)]
-#[derive(Copy, Clone, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Copy, Clone, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 pub struct TimeZone {
     _tz_minuteswest: i32,
     _tz_dsttime: i32,

@@ -1,11 +1,11 @@
 use alloc::vec;
 use alloc::vec::Vec;
-use libkernel::memory::address_space::UserAddressSpace;
+use elysia_lib::memory::address_space::UserAddressSpace;
 
 use crate::memory::uaccess::copy_to_user_slice;
 use crate::sched::syscall_ctx::ProcessCtx;
-use libkernel::memory::region::VirtMemoryRegion;
-use libkernel::{
+use elysia_lib::memory::region::VirtMemoryRegion;
+use elysia_lib::{
     error::{KernelError, Result},
     memory::PAGE_SHIFT,
     memory::address::{UA, VA},

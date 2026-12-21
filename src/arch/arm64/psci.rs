@@ -1,6 +1,6 @@
 use crate::drivers::fdt_prober::get_fdt;
 use core::arch::naked_asm;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::PA,
 };

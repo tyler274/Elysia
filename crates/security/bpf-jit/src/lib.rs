@@ -1,9 +1,9 @@
 //! Pure-safe `#![no_std]` eBPF JIT compiler for Moss (`M7.12b`).
 //!
-//! Decoupled from `moss-ostd` following the NetBSD `bpfjit` model:
+//! Decoupled from `elysia-ostd` following the NetBSD `bpfjit` model:
 //! - [`policy`]: OpenBSD-style [`BpfJitPolicy`] (`Strict`, `Fast`, `InterpreterOnly`, `Off`),
 //!   monotone [`WxSealState`] (`Writable -> SealedRx -> Rejected`, never `RWX`),
-//!   and [`JitImage`] descriptors ready for `moss-ostd` `W^X` and `M8.6b` HVCI `VTL1`.
+//!   and [`JitImage`] descriptors ready for `elysia-ostd` `W^X` and `M8.6b` HVCI `VTL1`.
 //! - [`backend`]: architecture-neutral [`JitBackend`] trait, relocation records,
 //!   branch-displacement bounds checks, and deterministic constant-blinding helpers.
 //! - [`x86_64`]: primary Zen 5 AMD64 backend emitting CET `ENDBR64`, constant blinding,

@@ -4,7 +4,7 @@ use super::{Cluster, Fat32Operations, file::Fat32FileNode, reader::Fat32Reader};
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use async_trait::async_trait;
 use core::any::Any;
-use libkernel_core::error::{FsError, KernelError, Result};
+use elysia_core::error::{FsError, KernelError, Result};
 use log::warn;
 use vfs::{
     DirStream, Dirent, FileType, Inode, InodeId,

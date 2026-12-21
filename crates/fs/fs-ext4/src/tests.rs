@@ -1,6 +1,6 @@
 //! Supplemental disk-format tests of the MOSS driver (not host syscall tests).
 use super::*;
-use libkernel_core::test::MockCpuOps;
+use elysia_core::test::MockCpuOps;
 use std::{fs, os::unix::fs::FileExt, process::Command};
 use vfs::BlockDevice;
 

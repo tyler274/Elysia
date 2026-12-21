@@ -1,4 +1,4 @@
-use libkernel::error::{KernelError, Result};
+use elysia_lib::error::{KernelError, Result};
 
 use crate::sched::syscall_ctx::ProcessCtx;
 use core::convert::Infallible;

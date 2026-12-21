@@ -10,8 +10,8 @@ use alloc::ffi::CString;
 use core::ffi::CStr;
 use core::ffi::c_char;
 use core::str::FromStr;
-use libkernel::{error::Result, memory::address::TUA};
-use libkernel_uts::{
+use elysia_lib::{error::Result, memory::address::TUA};
+use uts::{
     DEFAULT_RELEASE as RELEASE, DEFAULT_SYSNAME as SYSNAME, UTS_FIELD_LEN, copy_bytes_to_c_char_arr,
 };
 
@@ -94,7 +94,7 @@ pub async fn sys_uname(ctx: &ProcessCtx, uts_ptr: TUA<OldUtsname>) -> Result<usi
 mod tests {
     use crate::kernel::uname::{SYSNAME, build_utsname};
     use core::ffi::CStr;
-    use moss_macros::ktest;
+    use elysia_macros::ktest;
 
     #[ktest]
     fn sysname_correct() {
@@ -109,9 +109,6 @@ mod tests {
         let version_cstr = unsafe { CStr::from_ptr(uts.version.as_ptr()) };
         let version = version_cstr.to_str().unwrap();
 
-        assert!(libkernel_uts::is_valid_uts_version(
-            version,
-            cfg!(feature = "smp")
-        ));
+        assert!(uts::is_valid_uts_version(version, cfg!(feature = "smp")));
     }
 }

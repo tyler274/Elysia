@@ -1,0 +1,36 @@
+[package]
+name = "memory"
+version = "0.2.2"
+edition = "2024"
+description = "Typed addresses, regions, page allocators, paging traits, address spaces, and kbuf"
+license = "MIT"
+
+[features]
+default = []
+alloc = ["dep:sync", "dep:intrusive-collections", "dep:log"]
+paging = ["alloc"]
+address_space = ["paging"]
+kbuf = ["dep:sync", "dep:ringbuf"]
+all = ["alloc", "paging", "address_space", "kbuf"]
+test-utils = ["alloc", "paging", "elysia-core/test-utils"]
+
+[dependencies]
+intrusive-collections = { workspace = true, optional = true }
+elysia-core = { workspace = true }
+sync = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
+ringbuf = { workspace = true, optional = true }
+
+[dev-dependencies]
+elysia-core = { workspace = true, features = ["test-utils"] }
+rand = { workspace = true, features = ["default"] }
+tokio = { workspace = true }
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+proptest = "1.6"
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
+
+[lints]
+workspace = true

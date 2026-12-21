@@ -1,4 +1,4 @@
-use libkernel::memory::address::TUA;
+use elysia_lib::memory::address::TUA;
 
 use super::{SigId, SigSet, sigaction::SigActionFlags};
 

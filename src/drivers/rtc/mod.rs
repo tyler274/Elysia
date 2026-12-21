@@ -16,7 +16,7 @@ pub trait Rtc: Send + Sync {
 
     /// Sets the RTC time. The provided `Duration` should represent the time since the Unix epoch.
     #[expect(unused)]
-    fn set_time(&mut self, time: Duration) -> libkernel::error::Result<()>;
+    fn set_time(&mut self, time: Duration) -> elysia_lib::error::Result<()>;
 }
 
 pub static RTC_DRIVER: OnceLock<Arc<dyn Rtc>> = OnceLock::new();

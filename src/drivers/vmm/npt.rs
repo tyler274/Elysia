@@ -7,7 +7,7 @@ use core::{
     sync::atomic::{AtomicU64, Ordering, fence},
 };
 
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::{PAGE_SIZE, address::PA, allocators::phys::PageAllocation},
 };

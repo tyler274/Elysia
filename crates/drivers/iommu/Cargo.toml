@@ -1,0 +1,14 @@
+[package]
+name = "iommu"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-safe no_std AMD-Vi IOMMU protocol, page-table, command-ring, and domain state machine"
+license = "MIT"
+
+[dependencies]
+elysia-core = { workspace = true }
+pci = { workspace = true }
+log = { workspace = true }
+
+[lints]
+workspace = true

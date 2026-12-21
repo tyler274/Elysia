@@ -2,7 +2,7 @@ use crate::{
     memory::uaccess::{copy_from_user, copy_obj_array_from_user, copy_objs_to_user, copy_to_user},
     sched::syscall_ctx::ProcessCtx,
 };
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::TUA,
     pod::Pod,
@@ -17,7 +17,7 @@ use caps::{
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 pub struct CapUserHeader {
     version: u32,
     pid: PidT,
@@ -25,7 +25,7 @@ pub struct CapUserHeader {
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 pub struct CapUserData {
     effective: u32,
     permitted: u32,

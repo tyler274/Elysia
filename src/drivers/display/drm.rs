@@ -3,13 +3,13 @@ use async_trait::async_trait;
 use core::mem::{align_of, size_of};
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, Ordering};
-use libkernel::driver::CharDevDescriptor;
-use libkernel::error::{FsError, KernelError, Result};
-use libkernel::fs::OpenFlags;
-use libkernel::fs::attr::FilePermissions;
-use libkernel::memory::PAGE_SIZE;
-use libkernel::memory::address::{TUA, UA};
-use libkernel::pod::Pod;
+use elysia_lib::driver::CharDevDescriptor;
+use elysia_lib::error::{FsError, KernelError, Result};
+use elysia_lib::fs::OpenFlags;
+use elysia_lib::fs::attr::FilePermissions;
+use elysia_lib::memory::PAGE_SIZE;
+use elysia_lib::memory::address::{TUA, UA};
+use elysia_lib::pod::Pod;
 
 use crate::drivers::display::{dma_buf, system_display};
 use crate::drivers::fs::dev::devfs;
@@ -52,9 +52,9 @@ const DRM_PRIME_CAP_IMPORT: u64 = 1;
 const DRM_PRIME_CAP_EXPORT: u64 = 2;
 const DRM_CAP_TIMESTAMP_MONOTONIC: u64 = 6;
 
-const DEFAULT_CRTC_ID: u32 = libkernel::pci::gsp_r620::kms::DRM_CRTC_ID_BASE;
-const DEFAULT_CONNECTOR_ID: u32 = libkernel::pci::gsp_r620::kms::DRM_CONNECTOR_ID_BASE;
-const DEFAULT_ENCODER_ID: u32 = libkernel::pci::gsp_r620::kms::DRM_ENCODER_ID_BASE;
+const DEFAULT_CRTC_ID: u32 = elysia_lib::pci::gsp_r620::kms::DRM_CRTC_ID_BASE;
+const DEFAULT_CONNECTOR_ID: u32 = elysia_lib::pci::gsp_r620::kms::DRM_CONNECTOR_ID_BASE;
+const DEFAULT_ENCODER_ID: u32 = elysia_lib::pci::gsp_r620::kms::DRM_ENCODER_ID_BASE;
 
 /// `DRM_MODE_TYPE_PREFERRED | DRM_MODE_TYPE_DRIVER`.
 const DRM_MODE_TYPE_PREFERRED_DRIVER: u32 = (1 << 3) | (1 << 6);
@@ -75,7 +75,7 @@ const DRM_FORMAT_XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmVersion {
     version_major: i32,
     version_minor: i32,
@@ -91,7 +91,7 @@ struct DrmVersion {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmGetCap {
     capability: u64,
     value: u64,
@@ -99,7 +99,7 @@ struct DrmGetCap {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmModeCardRes {
     fb_id_ptr: u64,
     crtc_id_ptr: u64,
@@ -117,7 +117,7 @@ struct DrmModeCardRes {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmModeModeInfo {
     clock: u32,
     hdisplay: u16,
@@ -137,7 +137,7 @@ struct DrmModeModeInfo {
 }
 
 impl DrmModeModeInfo {
-    fn from_display_mode(m: &libkernel::pci::gsp_r620::kms::DisplayMode) -> Self {
+    fn from_display_mode(m: &elysia_lib::pci::gsp_r620::kms::DisplayMode) -> Self {
         let mut name = [0u8; 32];
         let mut pos = write_u16_dec(&mut name, 0, m.h_active);
         if pos < name.len() {
@@ -177,7 +177,7 @@ impl DrmModeModeInfo {
         let v_sync_end = v_sync_start.checked_add(3)?;
         let v_total = v_sync_end.checked_add(3)?;
         let clock_khz = (u64::from(h_total) * u64::from(v_total) * 60 / 1000) as u32;
-        let mode = libkernel::pci::gsp_r620::kms::DisplayMode {
+        let mode = elysia_lib::pci::gsp_r620::kms::DisplayMode {
             clock_khz: clock_khz.max(1),
             h_active,
             h_sync_start,
@@ -191,8 +191,8 @@ impl DrmModeModeInfo {
         Some(Self::from_display_mode(&mode))
     }
 
-    const fn to_display_mode(self) -> libkernel::pci::gsp_r620::kms::DisplayMode {
-        libkernel::pci::gsp_r620::kms::DisplayMode {
+    const fn to_display_mode(self) -> elysia_lib::pci::gsp_r620::kms::DisplayMode {
+        elysia_lib::pci::gsp_r620::kms::DisplayMode {
             clock_khz: self.clock,
             h_active: self.hdisplay,
             h_sync_start: self.hsync_start,
@@ -249,7 +249,7 @@ fn write_u16_dec(dst: &mut [u8], mut pos: usize, mut val: u16) -> usize {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmModeCrtc {
     set_connectors_ptr: u64,
     count_connectors: u32,
@@ -264,7 +264,7 @@ struct DrmModeCrtc {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmModeGetEncoder {
     encoder_id: u32,
     encoder_type: u32,
@@ -275,7 +275,7 @@ struct DrmModeGetEncoder {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmModeGetConnector {
     encoders_ptr: u64,
     modes_ptr: u64,
@@ -297,7 +297,7 @@ struct DrmModeGetConnector {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmModeCreateDumb {
     height: u32,
     width: u32,
@@ -310,7 +310,7 @@ struct DrmModeCreateDumb {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmModeMapDumb {
     handle: u32,
     pad: u32,
@@ -319,14 +319,14 @@ struct DrmModeMapDumb {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmModeDestroyDumb {
     handle: u32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmGemClose {
     handle: u32,
     pad: u32,
@@ -334,7 +334,7 @@ struct DrmGemClose {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmGemFlink {
     handle: u32,
     name: u32,
@@ -342,7 +342,7 @@ struct DrmGemFlink {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmGemOpen {
     name: u32,
     handle: u32,
@@ -351,7 +351,7 @@ struct DrmGemOpen {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmPrimeHandle {
     handle: u32,
     flags: u32,
@@ -360,7 +360,7 @@ struct DrmPrimeHandle {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmModeFbCmd {
     fb_id: u32,
     width: u32,
@@ -373,7 +373,7 @@ struct DrmModeFbCmd {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmModeFbCmd2 {
     fb_id: u32,
     width: u32,
@@ -389,7 +389,7 @@ struct DrmModeFbCmd2 {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
-#[pod(crate = libkernel)]
+#[pod(crate = elysia_lib)]
 struct DrmModeCrtcPageFlip {
     crtc_id: u32,
     fb_id: u32,
@@ -446,8 +446,8 @@ crate::impl_user_copyable_pod!(
     DrmPrimeHandle,
 );
 
-fn map_kms_err(err: libkernel::pci::gsp_r620::kms::KmsError) -> KernelError {
-    use libkernel::pci::gsp_r620::kms::KmsError;
+fn map_kms_err(err: elysia_lib::pci::gsp_r620::kms::KmsError) -> KernelError {
+    use elysia_lib::pci::gsp_r620::kms::KmsError;
     match err {
         KmsError::InvalidMode
         | KmsError::InvalidFramebuffer
@@ -474,7 +474,7 @@ struct DumbBuffer {
 }
 
 struct DrmFramebuffer {
-    fb: libkernel::pci::gsp_r620::kms::ScanoutFb,
+    fb: elysia_lib::pci::gsp_r620::kms::ScanoutFb,
     _backing: Arc<SharedAnon>,
 }
 
@@ -483,14 +483,14 @@ struct DrmFileOps {
     next_fb_id: u32,
     dumb_buffers: SpinLock<BTreeMap<u32, DumbBuffer>>,
     framebuffers: SpinLock<BTreeMap<u32, DrmFramebuffer>>,
-    crtc_fbs: SpinLock<[u32; libkernel::pci::gsp_r620::kms::MAX_CRTCS]>,
-    fallback_kms: SpinLock<libkernel::pci::gsp_r620::kms::ModesetState>,
+    crtc_fbs: SpinLock<[u32; elysia_lib::pci::gsp_r620::kms::MAX_CRTCS]>,
+    fallback_kms: SpinLock<elysia_lib::pci::gsp_r620::kms::ModesetState>,
     syncobjs: super::syncobj::SyncobjTable,
 }
 
 impl DrmFileOps {
     fn new() -> Self {
-        let mut fallback = libkernel::pci::gsp_r620::kms::ModesetState::new();
+        let mut fallback = elysia_lib::pci::gsp_r620::kms::ModesetState::new();
         if system_display().is_some() {
             let _ = fallback.set_connected(0, None);
         }
@@ -499,7 +499,7 @@ impl DrmFileOps {
             next_fb_id: 1,
             dumb_buffers: SpinLock::new(BTreeMap::new()),
             framebuffers: SpinLock::new(BTreeMap::new()),
-            crtc_fbs: SpinLock::new([0; libkernel::pci::gsp_r620::kms::MAX_CRTCS]),
+            crtc_fbs: SpinLock::new([0; elysia_lib::pci::gsp_r620::kms::MAX_CRTCS]),
             fallback_kms: SpinLock::new(fallback),
             syncobjs: super::syncobj::SyncobjTable::new(),
         }
@@ -515,7 +515,7 @@ impl DrmFileOps {
         pitch: u32,
         fourcc: u32,
     ) -> Result<u32> {
-        use libkernel::pci::gsp_r620::kms::{FB_PAGE_SIZE, FB_PITCH_ALIGN};
+        use elysia_lib::pci::gsp_r620::kms::{FB_PAGE_SIZE, FB_PITCH_ALIGN};
         if handle == 0
             || width == 0
             || height == 0
@@ -536,7 +536,7 @@ impl DrmFileOps {
         if size == 0 || (size & (FB_PAGE_SIZE - 1)) != 0 || needed > size {
             return Err(KernelError::InvalidValue);
         }
-        let fb = libkernel::pci::gsp_r620::kms::ScanoutFb {
+        let fb = elysia_lib::pci::gsp_r620::kms::ScanoutFb {
             width,
             height,
             pitch,
@@ -874,7 +874,7 @@ impl FileOps for DrmFileOps {
                 Ok(0)
             }
             DRM_IOCTL_MODE_GETRESOURCES => {
-                use libkernel::pci::gsp_r620::kms::{MAX_CONNECTORS, MAX_CRTCS};
+                use elysia_lib::pci::gsp_r620::kms::{MAX_CONNECTORS, MAX_CRTCS};
                 let mut res = SingleFetchGuard::from_single_copy(
                     copy_from_user(TUA::<DrmModeCardRes>::from_value(argp)).await?,
                 )
@@ -968,7 +968,7 @@ impl FileOps for DrmFileOps {
                 if !crate::drivers::gpu::nvidia::chardev::attached_gpus().is_empty() {
                     let kms = crate::drivers::gpu::nvidia::modeset_snapshot();
                     let cq = kms.query_crtc(req.crtc_id).ok_or(FsError::NotFound)?;
-                    let idx = libkernel::pci::gsp_r620::kms::ModesetState::crtc_index(req.crtc_id)
+                    let idx = elysia_lib::pci::gsp_r620::kms::ModesetState::crtc_index(req.crtc_id)
                         .ok_or(FsError::NotFound)?;
                     req.fb_id = self.crtc_fbs.lock_save_irq()[idx];
                     req.x = 0;
@@ -1017,7 +1017,7 @@ impl FileOps for DrmFileOps {
                 Ok(0)
             }
             DRM_IOCTL_MODE_SETCRTC => {
-                use libkernel::pci::gsp_r620::kms::ModesetState;
+                use elysia_lib::pci::gsp_r620::kms::ModesetState;
                 let req = SingleFetchGuard::from_single_copy(
                     copy_from_user(TUA::<DrmModeCrtc>::from_value(argp)).await?,
                 )
@@ -1165,7 +1165,7 @@ impl FileOps for DrmFileOps {
                 Ok(0)
             }
             DRM_IOCTL_MODE_PAGE_FLIP => {
-                use libkernel::pci::gsp_r620::kms::ModesetState;
+                use elysia_lib::pci::gsp_r620::kms::ModesetState;
                 let req = SingleFetchGuard::from_single_copy(
                     copy_from_user(TUA::<DrmModeCrtcPageFlip>::from_value(argp)).await?,
                 )
@@ -1209,7 +1209,7 @@ impl FileOps for DrmFileOps {
                 Ok(0)
             }
             DRM_IOCTL_MODE_GETENCODER => {
-                use libkernel::pci::gsp_r620::kms::DRM_MODE_ENCODER_TMDS;
+                use elysia_lib::pci::gsp_r620::kms::DRM_MODE_ENCODER_TMDS;
                 let mut req = SingleFetchGuard::from_single_copy(
                     copy_from_user(TUA::<DrmModeGetEncoder>::from_value(argp)).await?,
                 )
@@ -1240,7 +1240,7 @@ impl FileOps for DrmFileOps {
                 Ok(0)
             }
             DRM_IOCTL_MODE_GETCONNECTOR => {
-                use libkernel::pci::gsp_r620::kms::{
+                use elysia_lib::pci::gsp_r620::kms::{
                     DRM_MODE_CONNECTED, DRM_MODE_CONNECTOR_DISPLAYPORT, DRM_MODE_DISCONNECTED,
                 };
                 let mut req = SingleFetchGuard::from_single_copy(

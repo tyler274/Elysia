@@ -3,7 +3,7 @@ use crate::{
     process::fd_table::{Fd, FdFlags},
     sched::syscall_ctx::ProcessCtx,
 };
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::{OpenFlags, casefold::CaseSensitivity},
     memory::address::TUA,

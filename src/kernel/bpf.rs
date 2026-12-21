@@ -32,7 +32,7 @@ use bpf_jit::{
     compile_for_arch,
 };
 use elymalloc_core::{ArenaConfig, ArenaQuota};
-use libkernel::{
+use elysia_lib::{
     error::{FsError, KernelError, Result},
     fs::OpenFlags,
     memory::address::{TUA, UA},

@@ -7,7 +7,7 @@ license = "MIT"
 
 [dependencies]
 elymalloc-core = { git = "https://github.com/tyler274/ElyMalloc.git", branch = "main3", default-features = false, features = ["kernel"] }
-libkernel-cpu = { workspace = true }
+cpu = { workspace = true }
 rt = { path = "../rt" }
 
 [lints]

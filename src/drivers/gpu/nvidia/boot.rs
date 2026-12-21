@@ -1,21 +1,21 @@
 //! Ada (`AD102`) firmware staging preflight, delegating ELF64/signature and
 //! `WPR2` slot validation to the `#![forbid(unsafe_code)]`
-//! `libkernel::pci::gsp_r620::boot_seq` module.
+//! `elysia_lib::pci::gsp_r620::boot_seq` module.
 //!
 //! No signature verification, WPR programming, or firmware launch occurs here.
 //! Run standalone with `rustc --edition 2024 --test src/drivers/gpu/nvidia/boot.rs`.
 
 #[cfg(target_os = "none")]
-use libkernel::pci::{gsp_r620::boot_seq, nvidia::Wpr2Bounds};
+use elysia_lib::pci::{gsp_r620::boot_seq, nvidia::Wpr2Bounds};
 
 #[cfg(not(target_os = "none"))]
 #[allow(dead_code)]
-#[path = "../../../../crates/libkernel-pci/src/nvidia.rs"]
+#[path = "../../../../crates/drivers/pci/src/nvidia.rs"]
 mod nvidia;
 
 #[cfg(not(target_os = "none"))]
 #[allow(dead_code)]
-#[path = "../../../../crates/libkernel-pci/src/gsp_r620/boot_seq.rs"]
+#[path = "../../../../crates/drivers/pci/src/gsp_r620/boot_seq.rs"]
 mod boot_seq;
 
 #[cfg(not(target_os = "none"))]

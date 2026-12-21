@@ -1,7 +1,7 @@
 //! `/dev/infiniband/uverbs0`: the Linux uverbs legacy `write(2)` ABI over a pure-safe
 //! software RoCEv2 loopback RDMA device (`DAB-375` / `M6.6`).
 //!
-//! Each open owns a [`UverbsFile`] from `libkernel-rdma`, whose resource DAG holds the
+//! Each open owns a [`UverbsFile`] from `rdma`, whose resource DAG holds the
 //! file's context, protection domains, memory regions, completion queues, and queue pairs.
 //! `write(2)` copies the command once into a kernel buffer, decodes it with
 //! [`decode_write`], executes it, and copies the response out. `ioctl(2)` is `ENOTTY`,
@@ -25,15 +25,15 @@ use alloc::{
 };
 use async_trait::async_trait;
 use core::{future::Future, pin::Pin};
-use libkernel::{
+use elysia_lib::{
     driver::CharDevDescriptor,
     error::{FsError, KernelError, Result},
     fs::{OpenFlags, attr::FilePermissions},
     memory::address::UA,
     proc::caps::CapabilitiesFlags,
 };
-use libkernel_net_sockopt::{RecvFlags, SendFlags};
-use libkernel_rdma::{
+use net_sockopt::{RecvFlags, SendFlags};
+use rdma::{
     handle::Key,
     loopback::{LoopbackCopyOp, PreparedSend, compute_icrc},
     quota::PinLimits,

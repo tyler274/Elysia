@@ -1,11 +1,11 @@
 //! Maps device registers into the kernel address space as bounds-checked
 //! [`MmioRegion`] windows.
 //!
-//! The audited accessors live in `moss_ostd::mmio`; this module is the one
+//! The audited accessors live in `elysia_ostd::mmio`; this module is the one
 //! place that vouches for a fresh MMIO mapping, so drivers never construct a
 //! region themselves.
 
-use libkernel::{
+use elysia_lib::{
     error::Result,
     memory::{
         address::PA,
@@ -13,7 +13,7 @@ use libkernel::{
         region::PhysMemoryRegion,
     },
 };
-pub use moss_ostd::mmio::MmioRegion;
+pub use elysia_ostd::mmio::MmioRegion;
 
 use crate::arch::ArchImpl;
 

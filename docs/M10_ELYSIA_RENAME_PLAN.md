@@ -190,11 +190,12 @@ flat and domain-grouped modes. Top-level `elysia-macros`, `uefi-stub`, and
 
 1. **`M10a` (`Elysia#16`, merged)**: Author initial plan, idempotent `scripts/rename-to-elysia.py`, and `scripts/check-no-moss-refs.sh`. Zero crate moves.
 2. **`M10b` (non-kernel repos)**: Rebrand `PhiLia093` (formerly `sprout`), `nixos` (with backward-compatible aliases), and `elysian-realm`.
-3. **`24C-1` (CI & ratchet lock)**: Wire all Wave 21/22 crates in `.github/workflows/ci.yml` and lock `formal/{proof,tcb}-ratchet.json`.
-4. **`24C-2a` (this PR)**: Refresh this plan to 116 crates under `crates/` (120 total) and standalone `tyler274/Elysia` URLs; add `--domain-grouped` mode and depth-aware `Cargo.toml` `path =` rewriting to `scripts/rename-to-elysia.py`. Zero crate moves.
-5. **`24C-2b` pilot**: Run `scripts/rename-to-elysia.py --dry-run --pilot-fs-only --domain-grouped`, then `--apply --pilot-fs-only --domain-grouped` (moves the 9 `libkernel-fs-*` crates into `crates/fs/fs-*`), verify full CI + proof ratchets, merge.
-6. **`24C-2c` full**: Run `scripts/rename-to-elysia.py --apply --domain-grouped` in one clean batch for the remaining crates, update `formal/*-ratchet.json`, `scripts/tcb-unsafe-audit.sh`, and `.github/workflows/ci.yml`, verify CI green.
-7. **`M10d` sweep**: Rename remaining `src/`/`docs/`/procfs/cmdline strings, then enforce `scripts/check-no-moss-refs.sh` (strict mode, exit 0) in CI.
+3. **`24C-1` (`Elysia#24`, merged)**: Wire all Wave 21/22 crates in `.github/workflows/ci.yml` and lock `formal/{proof,tcb}-ratchet.json`.
+4. **`24C-2a` (`Elysia#25`, merged)**: Refresh this plan to 116 crates under `crates/` (120 total) and standalone `tyler274/Elysia` URLs; add `--domain-grouped` mode and depth-aware `Cargo.toml` `path =` rewriting to `scripts/rename-to-elysia.py`. Zero crate moves.
+5. **`24C-2b` pilot (`Elysia#26`, merged)**: Moved the 9 `libkernel-fs-*` crates into `crates/fs/fs-*` and updated 1-level `crates/*` scanner scripts (`tcb-unsafe-audit.sh`, `proof-ratchet.sh`, `tcb-coverage-report.sh`).
+6. **`24C-2c` batch 1 (`Elysia#27`, merged)**: Moved 47 crates across `fs,zfs,sched,security,virt` (incl. 8 standalone workspaces); added `PRESERVED_PATHS = ("crates/elysia",)` (crates.io Trusted Publishing `#47364`), `PRESERVED_PKGS = ("moss-zfs",)` (`PhiLia093` git dep), and `--domains`.
+7. **`24C-2d` final (this PR)**: Moved the remaining 62 crates across `net,drivers,core` (incl. `libkernel` -> `crates/core/elysia-lib`, `moss-macros` -> `elysia-macros`, `uefi-stub` pkg `elysia-uefi`); all 8 domain groups are now live (`0` crates remaining in `--dry-run --domain-grouped`).
+8. **`M10d` sweep**: Rename remaining `src/`/`docs/`/procfs/cmdline strings, then enforce `scripts/check-no-moss-refs.sh` (strict mode, exit 0) in CI.
 
 ## Tooling
 

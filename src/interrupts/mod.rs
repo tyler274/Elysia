@@ -2,9 +2,9 @@ use alloc::{
     boxed::Box,
     sync::{Arc, Weak},
 };
-use libkernel::error::{KernelError, Result};
-use libkernel_irq_core::IrqClaimTable;
-pub use libkernel_irq_core::{InterruptConfig, InterruptDescriptor, TriggerMode};
+use elysia_lib::error::{KernelError, Result};
+use irq_core::IrqClaimTable;
+pub use irq_core::{InterruptConfig, InterruptDescriptor, TriggerMode};
 use log::{debug, info, warn};
 
 use crate::{

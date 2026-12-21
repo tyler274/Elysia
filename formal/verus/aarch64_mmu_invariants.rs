@@ -1,4 +1,4 @@
-//! Bit-level model of libkernel-arch's arm64::mmu, not the live page walker.
+//! Bit-level model of arch's arm64::mmu, not the live page walker.
 //! Prove properties of the encoder's image: decode accepts only an exact
 //! re-encoding. No parent permission overrides, aliases, or hardware updates.
 use vstd::prelude::*;

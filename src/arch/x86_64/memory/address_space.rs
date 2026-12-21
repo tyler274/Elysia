@@ -1,8 +1,8 @@
-//! x86_64 per-process `UserAddressSpace` implementation backed by `libkernel`'s
+//! x86_64 per-process `UserAddressSpace` implementation backed by `elysia_lib`'s
 //! 4-level `PML4Table` paging engine.
 
 use alloc::vec::Vec;
-use libkernel::{
+use elysia_lib::{
     arch::x86_64::memory::{
         UPPER_HALF_MIN,
         pg_descriptors::{MemoryType, PTE},

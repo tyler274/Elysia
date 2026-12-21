@@ -1,5 +1,5 @@
 //! Live `/dev/zram0` compressed block/control character device backed by the
-//! pure-safe `#![forbid(unsafe_code)]` [`libkernel_zswap`] crate.
+//! pure-safe `#![forbid(unsafe_code)]` [`zswap`] crate.
 //!
 //! Exposes sector-aligned `read`/`write` over the compressed swap device plus
 //! fixed-layout little-endian ioctls for:
@@ -14,18 +14,19 @@
 //! - point-in-time [`ZramStatsSnapshot`] queries.
 //!
 //! All temporary kernel page staging buffers are scrubbed on drop via
-//! [`libkernel_zswap::zeroize_bytes`]. This module contains zero `unsafe` blocks.
+//! [`zswap::zeroize_bytes`]. This module contains zero `unsafe` blocks.
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use async_trait::async_trait;
-use libkernel::{
+use elysia_lib::{
     driver::CharDevDescriptor,
     error::{FsError, KernelError, Result},
     fs::{OpenFlags, attr::FilePermissions},
     memory::address::UA,
     proc::caps::CapabilitiesFlags,
 };
-use libkernel_zswap::{
+use log::info;
+use zswap::{
     AnonSwapMeta, CgroupId, PAGE_SIZE, PageSensitivity, SECTOR_SIZE, ZRAM_BACKING_CHECK_REQ_SIZE,
     ZRAM_CODEC_REQ_SIZE, ZRAM_DISCARD_REQ_SIZE, ZRAM_DISKSIZE_REQ_SIZE, ZRAM_IOC_CHECK_BACKING,
     ZRAM_IOC_DISCARD, ZRAM_IOC_EVAL_WATERMARK, ZRAM_IOC_GET_STATS, ZRAM_IOC_READ_PAGE,
@@ -35,7 +36,6 @@ use libkernel_zswap::{
     ZramCodecReq, ZramController, ZramDiscardReq, ZramDisksizeReq, ZramError, ZramMemLimitReq,
     ZramPageHeader, ZramShrinkReq, ZramWatermarkReq, ZswapError, zeroize_bytes,
 };
-use log::info;
 
 use crate::{
     drivers::{
@@ -588,18 +588,18 @@ kernel_driver!(zram_chardev_init);
 #[cfg(test)]
 mod tests {
     use super::{is_read_only_ioctl, zram_err};
-    use libkernel::error::{
+    use elysia_lib::error::{
         FsError, KernelError,
         syscall_error::{
             EBUSY, EINVAL, EIO, ENOMEM, ENOSPC, EOPNOTSUPP, EPERM, kern_err_to_syscall,
         },
     };
-    use libkernel_zswap::{
+    use elysia_macros::ktest;
+    use zswap::{
         ZRAM_IOC_CHECK_BACKING, ZRAM_IOC_DISCARD, ZRAM_IOC_EVAL_WATERMARK, ZRAM_IOC_GET_STATS,
         ZRAM_IOC_READ_PAGE, ZRAM_IOC_RESET, ZRAM_IOC_SET_CODEC, ZRAM_IOC_SET_DISKSIZE,
         ZRAM_IOC_SET_MEM_LIMIT, ZRAM_IOC_SHRINK, ZRAM_IOC_WRITE_PAGE, ZramError, ZswapError,
     };
-    use moss_macros::ktest;
 
     #[ktest]
     fn zram_error_maps_non_swappable_to_eperm_and_config_to_einval() {
@@ -665,7 +665,7 @@ mod tests {
 
     #[ktest]
     fn zram_sysfs_hooks_render_and_parse_roundtrip() {
-        let mut ctrl = libkernel_zswap::ZramController::with_defaults().expect("default zram");
+        let mut ctrl = zswap::ZramController::with_defaults().expect("default zram");
         assert_eq!(ctrl.sysfs_read_initstate(), "1\n");
         assert_eq!(
             ctrl.sysfs_read_comp_algorithm(),
@@ -680,8 +680,7 @@ mod tests {
         ctrl.sysfs_write_disksize("65536\n")
             .expect("resize to 64 KiB");
         assert_eq!(ctrl.sysfs_read_disksize(), "65536\n");
-        let parsed =
-            libkernel_zswap::ZramMmStat::parse(&ctrl.sysfs_read_mm_stat()).expect("valid mm_stat");
+        let parsed = zswap::ZramMmStat::parse(&ctrl.sysfs_read_mm_stat()).expect("valid mm_stat");
         assert_eq!(parsed.orig_data_size, 0);
         assert_eq!(parsed.compr_data_size, 0);
         assert_eq!(
@@ -692,31 +691,31 @@ mod tests {
 
     #[ktest]
     fn zram_mlocked_flag_refused_with_eperm_and_writeback_budget_bounded() {
-        let mut ctrl = libkernel_zswap::ZramController::with_defaults().expect("default zram");
-        let hdr = libkernel_zswap::ZramPageHeader {
+        let mut ctrl = zswap::ZramController::with_defaults().expect("default zram");
+        let hdr = zswap::ZramPageHeader {
             page_idx: 0,
-            sensitivity: libkernel_zswap::PageSensitivity::Normal,
-            flags: libkernel_zswap::ZRAM_PAGE_FLAG_MLOCKED,
+            sensitivity: zswap::PageSensitivity::Normal,
+            flags: zswap::ZRAM_PAGE_FLAG_MLOCKED,
             now_ms: 10,
         };
-        let decoded = libkernel_zswap::ZramPageHeader::decode(&hdr.encode()).expect("valid flags");
+        let decoded = zswap::ZramPageHeader::decode(&hdr.encode()).expect("valid flags");
         assert_eq!(
-            decoded.flags & libkernel_zswap::ZRAM_PAGE_FLAG_MLOCKED,
-            libkernel_zswap::ZRAM_PAGE_FLAG_MLOCKED
+            decoded.flags & zswap::ZRAM_PAGE_FLAG_MLOCKED,
+            zswap::ZRAM_PAGE_FLAG_MLOCKED
         );
         let err = ctrl
             .write_page_for_cgroup(
-                libkernel_zswap::CgroupId::ROOT,
+                zswap::CgroupId::ROOT,
                 0,
-                &[0u8; libkernel_zswap::PAGE_SIZE],
+                &[0u8; zswap::PAGE_SIZE],
                 decoded.sensitivity,
-                (decoded.flags & libkernel_zswap::ZRAM_PAGE_FLAG_MLOCKED) != 0,
+                (decoded.flags & zswap::ZRAM_PAGE_FLAG_MLOCKED) != 0,
                 decoded.now_ms,
             )
             .unwrap_err();
         assert_eq!(zram_err(err), KernelError::NotPermitted);
         assert_eq!(kern_err_to_syscall(zram_err(err)), EPERM);
-        assert_eq!(libkernel_zswap::bounded_writeback_budget(100, 16), 16);
-        assert_eq!(libkernel_zswap::bounded_writeback_budget(4, 16), 4);
+        assert_eq!(zswap::bounded_writeback_budget(100, 16), 16);
+        assert_eq!(zswap::bounded_writeback_budget(4, 16), 4);
     }
 }

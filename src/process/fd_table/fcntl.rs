@@ -2,8 +2,8 @@ use super::Fd;
 use crate::process::fd_table::dup::dup_fd;
 use crate::{process::fd_table::FdFlags, sched::syscall_ctx::ProcessCtx};
 use bitflags::Flags;
-use libkernel::error::{KernelError, Result};
-use libkernel::fs::OpenFlags;
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::fs::OpenFlags;
 
 const F_DUPFD: u32 = 0; // Duplicate file descriptor.
 const F_GETFD: u32 = 1; // Get file descriptor flags.

@@ -15,7 +15,7 @@ use crate::{
     sync::{OnceLock, SpinLock},
 };
 use alloc::{sync::Arc, vec::Vec};
-use libkernel::{
+use elysia_lib::{
     CpuOps,
     error::{KernelError, Result},
 };

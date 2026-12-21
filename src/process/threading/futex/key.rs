@@ -1,8 +1,8 @@
 use crate::{memory::page::ClaimedPage, sched::syscall_ctx::ProcessCtx};
-use libkernel::error::{KernelError, Result};
-use libkernel::memory::address::{TUA, VA};
-use libkernel::memory::address_space::{AccessKind, UserAddressSpace};
-use libkernel::memory::proc_vm::vmarea::VMAreaKind;
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::memory::address::{TUA, VA};
+use elysia_lib::memory::address_space::{AccessKind, UserAddressSpace};
+use elysia_lib::memory::proc_vm::vmarea::VMAreaKind;
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Debug)]
 pub enum FutexKey {
@@ -13,8 +13,7 @@ pub enum FutexKey {
 impl FutexKey {
     pub fn new_private(ctx: &ProcessCtx, uaddr: TUA<u32>) -> Result<Self> {
         // Futex words must be 4-byte aligned, matching Linux `get_futex_key`.
-        libkernel_futex::check_key_alignment(uaddr.value())
-            .map_err(|_| KernelError::InvalidValue)?;
+        futex::check_key_alignment(uaddr.value()).map_err(|_| KernelError::InvalidValue)?;
 
         let pid = ctx.shared().process.tgid.value();
 
@@ -25,8 +24,7 @@ impl FutexKey {
     }
 
     pub fn new_shared(ctx: &ProcessCtx, uaddr: TUA<u32>) -> Result<Self> {
-        libkernel_futex::check_key_alignment(uaddr.value())
-            .map_err(|_| KernelError::InvalidValue)?;
+        futex::check_key_alignment(uaddr.value()).map_err(|_| KernelError::InvalidValue)?;
         let proc_vm = ctx.shared().vm.shared_vm();
         let mut vm = proc_vm.lock_save_irq();
         let va = VA::from_value(uaddr.value());

@@ -12,7 +12,7 @@ use core::{
     fmt::{self, Write},
     hint::spin_loop,
 };
-use libkernel::{
+use elysia_lib::{
     KernAddressSpace, VirtualMemory,
     error::Result,
     memory::{
@@ -187,7 +187,7 @@ pub fn bcm2835_aux_probe(
 ) -> Result<Arc<dyn Driver>> {
     match d {
         DeviceDescriptor::Fdt(fdt_node) => {
-            use libkernel::error::ProbeError::*;
+            use elysia_lib::error::ProbeError::*;
 
             let mut regs = fdt_node.reg().ok_or(NoReg)?;
             let region = regs.next().ok_or(NoReg)?;

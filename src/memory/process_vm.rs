@@ -10,7 +10,7 @@ use crate::process::{
 };
 use crate::sched::current_work;
 use crate::{fs::syscalls::iov::IoVec, process::Task};
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::{PAGE_SIZE, address::TUA, address_space::AccessKind},
 };
@@ -78,7 +78,7 @@ async fn process_vm_rw(
             .iov_base
             .value()
             .checked_add(remote_iov_curr_offset)
-            .map(libkernel::memory::address::UA::from_value)
+            .map(elysia_lib::memory::address::UA::from_value)
             .ok_or(KernelError::Fault)?;
 
         let chunk_sz = min(
@@ -105,7 +105,7 @@ async fn process_vm_rw(
             .iov_base
             .value()
             .checked_add(local_iov_curr_offset)
-            .map(libkernel::memory::address::UA::from_value)
+            .map(elysia_lib::memory::address::UA::from_value)
             .ok_or(KernelError::Fault)?;
 
         let copy_result = if let Some(buf) = kbuf.as_mut() {

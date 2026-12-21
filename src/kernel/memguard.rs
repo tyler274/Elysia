@@ -1,7 +1,7 @@
 //! Per-core MemGuard memory-bandwidth regulation runtime (`RT-M8.1b`, `DAB-250`).
 //!
 //! Connects [`rt::memguard::CoreMonitor`] to platform PMU counter
-//! plans from [`libkernel_perf::pmu`], overflow interrupts, periodic timer
+//! plans from [`perf::pmu`], overflow interrupts, periodic timer
 //! replenishment, scheduler best-effort throttling, and `/proc/kdebug`.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
@@ -12,10 +12,10 @@ use core::{
     time::Duration,
 };
 
-use libkernel::error::{KernelError, Result};
-use libkernel_perf::pmu::MemGuardCounterPlan;
+use elysia_lib::error::{KernelError, Result};
 #[cfg(target_arch = "x86_64")]
-use moss_ostd::typed_io::MsrBackend;
+use elysia_ostd::typed_io::MsrBackend;
+use perf::pmu::MemGuardCounterPlan;
 use rt::{
     RtError,
     memguard::{
@@ -141,8 +141,8 @@ pub fn probe_platform_plan() -> Option<MemGuardCounterPlan> {
     #[cfg(target_arch = "x86_64")]
     {
         use crate::arch::x86_64::cpu_ops::{cpu_features, cpuid};
-        use libkernel::cpu_features::CpuVendor;
-        use libkernel_perf::pmu::{
+        use elysia_lib::cpu_features::CpuVendor;
+        use perf::pmu::{
             CPUID_AMD_PERFMON_V2, CPUID_INTEL_ARCH_PMU, IntelArchPmuCapabilities,
             PerfMonV2Capabilities, select_amd_memguard_counter, select_intel_memguard_counter,
         };
@@ -177,7 +177,7 @@ pub fn probe_platform_plan() -> Option<MemGuardCounterPlan> {
     #[cfg(target_arch = "aarch64")]
     {
         use core::arch::asm;
-        use libkernel_perf::pmu::{ArmPmuV3Capabilities, select_arm_memguard_counter};
+        use perf::pmu::{ArmPmuV3Capabilities, select_arm_memguard_counter};
 
         let dfr0: u64;
         // SAFETY: `ID_AA64DFR0_EL1` is readable at EL1 on all AArch64 cores.

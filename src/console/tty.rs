@@ -13,14 +13,14 @@ use alloc::{boxed::Box, sync::Arc};
 use async_trait::async_trait;
 use cooker::TtyInputCooker;
 use core::{cmp::min, pin::Pin};
-use futures::{
-    future::{Either, select},
-    pin_mut,
-};
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::SeekFrom,
     memory::address::{TUA, UA},
+};
+use futures::{
+    future::{Either, select},
+    pin_mut,
 };
 use meta::{
     TCGETS, TCGETS2, TCSETS, TCSETS2, TCSETSW, TCSETSW2, TIOCGPGRP, TIOCGWINSZ, TIOCSPGRP,
@@ -66,7 +66,7 @@ impl Tty {
     fn process_and_write_chunk(&mut self, chunk: &[u8]) {
         let termios_flags = self.meta.lock_save_irq().termios.c_oflag;
         let console = &self.console;
-        libkernel_tty::emit_output(
+        tty::emit_output(
             chunk,
             termios_flags,
             |raw| console.write_buf(raw),

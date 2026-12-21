@@ -1,6 +1,6 @@
 use alloc::sync::Arc;
-use libkernel::error::KernelError;
-use libkernel::memory::address::TUA;
+use elysia_lib::error::KernelError;
+use elysia_lib::memory::address::TUA;
 
 use crate::kernel::kpipe::KPipe;
 use crate::memory::uaccess::{copy_from_user, copy_to_user};
@@ -20,7 +20,7 @@ pub async fn sys_copy_file_range(
     off_out: TUA<i64>,
     size: usize,
     flags: u32,
-) -> libkernel::error::Result<usize> {
+) -> elysia_lib::error::Result<usize> {
     validate_flags(flags).map_err(|_| KernelError::InvalidValue)?;
 
     if size == 0 {

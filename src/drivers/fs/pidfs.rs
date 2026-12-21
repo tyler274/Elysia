@@ -3,7 +3,7 @@
 use crate::{fs::VFS, process::Tid, sync::OnceLock};
 use alloc::{boxed::Box, sync::Arc};
 use async_trait::async_trait;
-use libkernel::{
+use elysia_lib::{
     error::{FsError, KernelError, Result},
     fs::{
         Filesystem, Inode, InodeId, PIDFS_ID,

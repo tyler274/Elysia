@@ -2,7 +2,7 @@ use crate::{
     fs::syscalls::chmod::clear_suid_sgid_if_needed, memory::uaccess::validate_user_buf,
     process::fd_table::Fd, sched::syscall_ctx::ProcessCtx,
 };
-use libkernel::{error::Result, memory::address::UA};
+use elysia_lib::{error::Result, memory::address::UA};
 
 pub async fn sys_write(ctx: &ProcessCtx, fd: Fd, user_buf: UA, count: usize) -> Result<usize> {
     let task = ctx.shared().clone();

@@ -4,7 +4,7 @@ use aarch64_cpu::registers::{
     CNTFRQ_EL0, CNTP_CTL_EL0, CNTP_CVAL_EL0, CNTPCT_EL0, Readable, Writeable,
 };
 use alloc::{boxed::Box, sync::Arc};
-use libkernel::error::Result;
+use elysia_lib::error::Result;
 use log::warn;
 
 use crate::{
@@ -53,7 +53,7 @@ impl HwTimer for Armv8Timer {
 fn armv8_timer_probe(dm: &mut DriverManager, d: DeviceDescriptor) -> Result<Arc<dyn Driver>> {
     match d {
         DeviceDescriptor::Fdt(fdt_node, _) => {
-            use libkernel::error::ProbeError::*;
+            use elysia_lib::error::ProbeError::*;
 
             let interrupt_node = fdt_node.interrupt_parent().ok_or(NoParentInterrupt)?.node;
 

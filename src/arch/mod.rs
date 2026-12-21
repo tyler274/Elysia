@@ -19,7 +19,7 @@ use crate::{
 };
 use alloc::string::String;
 use alloc::sync::Arc;
-use libkernel::{
+use elysia_lib::{
     CpuOps,
     error::Result,
     memory::{

@@ -12,11 +12,11 @@ use core::{
     sync::atomic::{AtomicU32, Ordering},
     task::{Poll, Waker},
 };
-use futures::FutureExt;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::{address::TUA, address_space::AccessKind, allocators::phys::PageAllocation},
 };
+use futures::FutureExt;
 
 use crate::{
     arch::ArchImpl,

@@ -6,7 +6,7 @@ use crate::{
     process::{Tid, find_task_by_tid, thread_group::pid::PidT},
     sched::syscall_ctx::ProcessCtx,
 };
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::TUA,
 };

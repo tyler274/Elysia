@@ -1,5 +1,5 @@
 //! Linux `epoll` kernel facade backed by the pure-safe `#![forbid(unsafe_code)]`
-//! crate [`libkernel_epoll`].
+//! crate [`epoll`].
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{
@@ -8,16 +8,16 @@ use core::{
     task::Poll,
     time::Duration,
 };
-use libkernel::{
+use elysia_lib::{
     error::{FsError, KernelError, Result},
     fs::OpenFlags,
     memory::address::TUA,
 };
-use libkernel_epoll::{
+use epoll::{
     EPOLL_CLOEXEC, EpollError, EpollEventDesc, EpollTable, validate_create_flags,
     validate_maxevents,
 };
-pub use libkernel_epoll::{EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD};
+pub use epoll::{EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD};
 
 use crate::{
     clock::timespec::TimeSpec,
@@ -34,8 +34,8 @@ use crate::{
 
 #[cfg_attr(target_arch = "x86_64", repr(C, packed))]
 #[cfg_attr(not(target_arch = "x86_64"), repr(C))]
-#[derive(Clone, Copy, Debug, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, Debug, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 pub struct EpollEvent {
     pub events: u32,
     #[cfg(not(target_arch = "x86_64"))]
@@ -110,7 +110,7 @@ impl EpollOps for Epoll {
 impl FileOps for Epoll {
     async fn readat(
         &mut self,
-        _buf: libkernel::memory::address::UA,
+        _buf: elysia_lib::memory::address::UA,
         _count: usize,
         _offset: u64,
     ) -> Result<usize> {
@@ -119,7 +119,7 @@ impl FileOps for Epoll {
 
     async fn writeat(
         &mut self,
-        _buf: libkernel::memory::address::UA,
+        _buf: elysia_lib::memory::address::UA,
         _count: usize,
         _offset: u64,
     ) -> Result<usize> {

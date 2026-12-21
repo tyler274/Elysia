@@ -25,7 +25,7 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
-use libkernel::{
+use elysia_lib::{
     CpuOps,
     error::{KernelError, Result},
     memory::{

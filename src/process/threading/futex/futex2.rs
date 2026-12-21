@@ -8,8 +8,8 @@
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use libkernel::error::{KernelError, Result};
-use libkernel::memory::address::TUA;
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::memory::address::TUA;
 
 use super::key::FutexKey;
 use super::wait::{ParsedWaiter, futex_wait_multi};
@@ -19,7 +19,7 @@ use crate::clock::timespec::TimeSpec;
 use crate::memory::uaccess::{copy_from_user, copy_obj_array_from_user};
 use crate::sched::syscall_ctx::ProcessCtx;
 
-use libkernel_futex::{
+use futex::{
     FUTEX_BITSET_MATCH_ANY, FutexClock, FutexError, validate_futex2_clockid,
     validate_futex2_requeue_header, validate_futex2_requeue_pair, validate_futex2_uaddr,
     validate_futex2_wait, validate_futex2_waitv_entry, validate_futex2_waitv_header,
@@ -36,8 +36,8 @@ fn map_futex_err(err: FutexError) -> KernelError {
 
 /// Userspace `struct futex_waitv`.
 #[repr(C)]
-#[derive(Clone, Copy, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 pub struct FutexWaitvUser {
     val: u64,
     uaddr: u64,

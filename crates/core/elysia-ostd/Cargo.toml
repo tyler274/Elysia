@@ -1,0 +1,23 @@
+[package]
+name = "elysia-ostd"
+version = "0.1.0"
+edition = "2024"
+description = "Audited hardware-unsafe TCB for Moss: safe APIs over DMA memory and other hardware resources"
+license = "MIT"
+
+[dependencies]
+elysia-core = { workspace = true }
+memory = { workspace = true, features = ["alloc"] }
+pci = { workspace = true }
+paste = { workspace = true }
+
+[target.'cfg(all(target_arch = "x86_64", target_os = "none"))'.dependencies]
+cpu = { workspace = true }
+
+[dev-dependencies]
+elysia-core = { workspace = true, features = ["test-utils"] }
+memory = { workspace = true, features = ["test-utils"] }
+sync = { workspace = true }
+
+[lints]
+workspace = true

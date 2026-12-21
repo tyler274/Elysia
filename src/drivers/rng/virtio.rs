@@ -12,8 +12,8 @@ use crate::{
 };
 use alloc::{boxed::Box, sync::Arc};
 use core::ptr::NonNull;
-use libkernel::memory::address_space::{KernAddressSpace, VirtualMemory};
-use libkernel::{
+use elysia_lib::memory::address_space::{KernAddressSpace, VirtualMemory};
+use elysia_lib::{
     error::{KernelError, ProbeError, Result},
     memory::{
         address::{PA, VA},

@@ -6,9 +6,9 @@ use alloc::string::ToString;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use async_trait::async_trait;
-use libkernel::error::FsError;
-use libkernel::fs::attr::FileAttr;
-use libkernel::fs::{DirStream, Dirent, FileType, Filesystem, Inode, InodeId, SimpleDirStream};
+use elysia_lib::error::FsError;
+use elysia_lib::fs::attr::FileAttr;
+use elysia_lib::fs::{DirStream, Dirent, FileType, Filesystem, Inode, InodeId, SimpleDirStream};
 
 pub struct ProcTaskDirInode {
     id: InodeId,
@@ -36,11 +36,11 @@ impl Inode for ProcTaskDirInode {
         self.id
     }
 
-    async fn getattr(&self) -> libkernel::error::Result<FileAttr> {
+    async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
         Ok(self.attr.clone())
     }
 
-    async fn lookup(&self, name: &str) -> libkernel::error::Result<Arc<dyn Inode>> {
+    async fn lookup(&self, name: &str) -> elysia_lib::error::Result<Arc<dyn Inode>> {
         let tid = match name.parse::<u32>() {
             Ok(tid) => Tid(tid),
             Err(_) => return Err(FsError::NotFound.into()),
@@ -54,7 +54,7 @@ impl Inode for ProcTaskDirInode {
         Ok(Arc::new(ProcTaskInode::new(self.tid, true, inode_id)))
     }
 
-    async fn readdir(&self, start_offset: u64) -> libkernel::error::Result<Box<dyn DirStream>> {
+    async fn readdir(&self, start_offset: u64) -> elysia_lib::error::Result<Box<dyn DirStream>> {
         let process = &find_task_by_tid(self.tid).ok_or(FsError::NotFound)?.process;
         let tasks = process.tasks.lock_save_irq();
         let mut entries = Vec::new();

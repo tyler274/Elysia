@@ -4,7 +4,7 @@
 use alloc::boxed::Box;
 use core::sync::atomic::Ordering;
 
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result, syscall_error::kern_err_to_syscall},
     fs::OpenFlags,
     memory::address::{TUA, UA, VA},
@@ -210,7 +210,7 @@ pub fn init_for_current_cpu() {
 async fn sys_arch_prctl(ctx: &mut ProcessCtx, code: u64, addr: u64) -> Result<usize> {
     match code {
         ARCH_SET_FS => {
-            if !libkernel::arch::x86_64::memory::is_canonical_va(addr as usize)
+            if !elysia_lib::arch::x86_64::memory::is_canonical_va(addr as usize)
                 || (addr as usize) >= crate::arch::x86_64::memory::uaccess::USER_VA_LIMIT
             {
                 return Err(KernelError::InvalidValue);
@@ -795,7 +795,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             crate::kernel::kmsg::sys_syslog(
                 &ctx,
                 arg1 as _,
-                libkernel::memory::address::UA::from_value(arg2 as _),
+                elysia_lib::memory::address::UA::from_value(arg2 as _),
                 arg3 as _,
             )
             .await
@@ -1465,7 +1465,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             "[trace-syscalls] pid={} tid={} cpu={} nr={} (0x{:x}, 0x{:x}, 0x{:x}) -> {}",
             ctx.task().process.tgid.value(),
             ctx.task().tid.value(),
-            <crate::arch::x86_64::X86_64 as libkernel::CpuOps>::id(),
+            <crate::arch::x86_64::X86_64 as elysia_lib::CpuOps>::id(),
             nr,
             arg1,
             arg2,
@@ -1475,7 +1475,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
     }
 
     ctx.task_mut().ctx.user_mut().rax = ret_val.cast_unsigned() as u64;
-    let sc_elapsed_ns = libkernel::arch::x86_64::tsc::cycles_to_ns_sat(
+    let sc_elapsed_ns = elysia_lib::arch::x86_64::tsc::cycles_to_ns_sat(
         crate::arch::x86_64::cpu_ops::rdtsc().saturating_sub(sc_start_tsc),
         crate::drivers::timer::x86_64_apic::tsc_freq_hz(),
     );

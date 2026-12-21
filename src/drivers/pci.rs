@@ -7,7 +7,7 @@ pub mod switch;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::{
         address::{PA, VA},
@@ -1037,8 +1037,8 @@ pub fn configure_msi_or_msix(dev: &PciDevice, handler: Option<fn(u8)>) -> PciInt
 mod tests {
     use super::switch;
     use alloc::vec;
-    use libkernel::pci::PciBdf;
-    use moss_macros::ktest;
+    use elysia_lib::pci::PciBdf;
+    use elysia_macros::ktest;
 
     #[ktest]
     fn cyrene_prom21_switch_hierarchy_decodes_and_validates() {

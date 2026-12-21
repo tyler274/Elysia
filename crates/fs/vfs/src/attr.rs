@@ -1,7 +1,7 @@
 //! File attribute types (permissions, modes, and metadata).
 
-use libkernel_core::error::{KernelError, Result};
-use libkernel_proc::{
+use elysia_core::error::{KernelError, Result};
+use proc::{
     caps::{Capabilities, CapabilitiesFlags},
     ids::{Gid, Uid},
 };
@@ -229,7 +229,7 @@ impl FileAttr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libkernel_core::error::KernelError;
+    use elysia_core::error::KernelError;
 
     const ROOT_UID: Uid = Uid::new(0);
     const ROOT_GID: Gid = Gid::new(0);

@@ -15,7 +15,7 @@ use alloc::{
 use builder::ThreadGroupBuilder;
 use core::sync::atomic::{AtomicBool, AtomicUsize};
 use core::{fmt::Display, sync::atomic::Ordering};
-use libkernel::{fs::pathbuf::PathBuf, sync::condvar::WakeupType};
+use elysia_lib::{fs::pathbuf::PathBuf, sync::condvar::WakeupType};
 use pid::PidT;
 use rsrc_lim::ResourceLimits;
 use signal::{SigId, SigSet, SignalActionState};
@@ -70,8 +70,8 @@ impl Display for Tgid {
 
 /// Process Group ID.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 pub struct Pgid(pub u32);
 
 impl Pgid {

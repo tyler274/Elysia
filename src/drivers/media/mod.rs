@@ -1,12 +1,12 @@
 //! Cyrene audio and video subsystem wiring (`M6.8e` / `DAB-228`).
 //!
-//! Connects the pure-safe `#![forbid(unsafe_code)]` [`libkernel_media`] crate
+//! Connects the pure-safe `#![forbid(unsafe_code)]` [`media`] crate
 //! to Moss's `devfs` and `DriverManager` character-device layer:
 //! - [`audio`]: PCIe Intel HDA (`10de:22ba`, `1002:1640`, `1022:15e3`) and USB
 //!   Audio Class 1.0/2.0 (Focusrite Scarlett 4i4 Gen 4 `1235:821a`, Realtek
 //!   ALC408x `26ce:0a0b`, EMEET SmartCam C960 mic `328f:00e2`) exposing
 //!   `/dev/snd/controlC*` and `/dev/snd/pcmC*D0{p,c}` backed by lock-free
-//!   [`libkernel_media::IsoPcmRing`] buffers.
+//!   [`media::IsoPcmRing`] buffers.
 //! - [`video`]: UVC 1.0/1.1/1.5 cameras (EMEET SmartCam C960 `328f:00e2`) and
 //!   on-demand virtual `v4l2loopback` queues exposing `/dev/video*`.
 //!
@@ -18,7 +18,7 @@
 #![cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 
 use alloc::{string::String, vec::Vec};
-use libkernel::error::Result;
+use elysia_lib::error::Result;
 
 use crate::{
     drivers::{DriverManager, init::PlatformBus},

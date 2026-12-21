@@ -4,14 +4,14 @@
 use alloc::{boxed::Box, sync::Arc};
 use async_trait::async_trait;
 use core::{future::poll_fn, mem::size_of, pin::Pin, task::Poll};
-use fs_anon::eventfd::{
-    EFD_CLOEXEC, EFD_NONBLOCK, EFD_SEMAPHORE, EventFdCore, validate_create_flags,
-};
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::OpenFlags,
     memory::address::UA,
     sync::waker_set::WakerSet,
+};
+use fs_anon::eventfd::{
+    EFD_CLOEXEC, EFD_NONBLOCK, EFD_SEMAPHORE, EventFdCore, validate_create_flags,
 };
 
 use crate::{

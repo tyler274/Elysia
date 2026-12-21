@@ -8,7 +8,7 @@ fn main() {
     println!("cargo:rerun-if-changed=user/init.ld");
 
     // Build PID 1 as a standalone static U-mode executable; the kernel embeds
-    // it with `include_bytes!` and loads it through `libkernel_riscv64::elf`.
+    // it with `include_bytes!` and loads it through `riscv64::elf`.
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("init");
     let rustc = env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let status = Command::new(rustc)

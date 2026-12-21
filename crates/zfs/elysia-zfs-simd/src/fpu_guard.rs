@@ -2,7 +2,7 @@
 //!
 //! `elysia-zfs-simd` is a standalone `#![no_std]` crate (used both by the
 //! soft-float kernel and by the host `moss-zfs` CLI) that cannot depend
-//! directly on the root-workspace `moss-ostd` crate. [`FpuGuardToken`] and
+//! directly on the root-workspace `elysia-ostd` crate. [`FpuGuardToken`] and
 //! [`GuardedSimdAccel`] enforce the kernel FPU-guard contract in the type
 //! system without adding workspace dependencies:
 //!
@@ -13,8 +13,8 @@
 //!   [`FpuGuardToken`] requires calling the audited
 //!   [`FpuGuardToken::from_active_kernel_fpu_guard`] (or
 //!   [`with_active_kernel_fpu`]) inside an active, preempt-disabled
-//!   `KernelFpuGuard` (such as `moss_ostd::fpu_simd::KernelFpuGuard` or
-//!   `libkernel_cpu::fpu_state::KernelFpuGuard`).
+//!   `KernelFpuGuard` (such as `elysia_ostd::fpu_simd::KernelFpuGuard` or
+//!   `cpu::fpu_state::KernelFpuGuard`).
 //! - [`GuardedSimdAccel::from_optional_guard`] fails closed to
 //!   [`CpuSimdCaps::scalar()`] whenever `guard` is `None` (e.g. hard-IRQ
 //!   context or failed FPU save).

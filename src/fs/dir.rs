@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use alloc::ffi::CString;
 use async_trait::async_trait;
 use core::alloc::Layout;
-use libkernel::{
+use elysia_lib::{
     error::{FsError, KernelError, Result},
     fs::{DirStream, Dirent, FileType, Inode},
     memory::address::UA,

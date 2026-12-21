@@ -250,14 +250,14 @@ fn lock_raidz_mut<D: BlockDeviceMut>(
 #[cfg(not(moss_zfs_host))]
 fn lock_raidz<D: BlockDevice>(
     v: &crate::sync::SpinLock<RaidzVdev<D>>,
-) -> libkernel::sync::spinlock::SpinLockIrqGuard<'_, RaidzVdev<D>, crate::arch::ArchImpl> {
+) -> elysia_lib::sync::spinlock::SpinLockIrqGuard<'_, RaidzVdev<D>, crate::arch::ArchImpl> {
     v.lock_save_irq()
 }
 
 #[cfg(not(moss_zfs_host))]
 fn lock_raidz_mut<D: BlockDeviceMut>(
     v: &crate::sync::SpinLock<RaidzVdev<D>>,
-) -> libkernel::sync::spinlock::SpinLockIrqGuard<'_, RaidzVdev<D>, crate::arch::ArchImpl> {
+) -> elysia_lib::sync::spinlock::SpinLockIrqGuard<'_, RaidzVdev<D>, crate::arch::ArchImpl> {
     v.lock_save_irq()
 }
 
@@ -278,13 +278,13 @@ fn lock_mirror_mut<D: BlockDeviceMut>(
 #[cfg(not(moss_zfs_host))]
 fn lock_mirror<D: BlockDevice>(
     v: &crate::sync::SpinLock<MirrorVdev<D>>,
-) -> libkernel::sync::spinlock::SpinLockIrqGuard<'_, MirrorVdev<D>, crate::arch::ArchImpl> {
+) -> elysia_lib::sync::spinlock::SpinLockIrqGuard<'_, MirrorVdev<D>, crate::arch::ArchImpl> {
     v.lock_save_irq()
 }
 
 #[cfg(not(moss_zfs_host))]
 fn lock_mirror_mut<D: BlockDeviceMut>(
     v: &crate::sync::SpinLock<MirrorVdev<D>>,
-) -> libkernel::sync::spinlock::SpinLockIrqGuard<'_, MirrorVdev<D>, crate::arch::ArchImpl> {
+) -> elysia_lib::sync::spinlock::SpinLockIrqGuard<'_, MirrorVdev<D>, crate::arch::ArchImpl> {
     v.lock_save_irq()
 }

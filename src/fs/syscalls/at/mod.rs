@@ -4,7 +4,7 @@ use crate::{
     sched::syscall_ctx::ProcessCtx,
 };
 use alloc::sync::Arc;
-use libkernel::{
+use elysia_lib::{
     error::{FsError, KernelError, Result},
     fs::{FileType, Inode, path::Path},
 };

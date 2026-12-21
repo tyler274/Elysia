@@ -19,8 +19,8 @@ use auxv::{
     AT_PHENT, AT_PHNUM, AT_RANDOM, AT_SECURE, AT_UID,
 };
 use core::{ffi::c_char, mem, slice};
-use libkernel::memory::address_space::{UserAddressSpace, VirtualMemory};
-use libkernel::{
+use elysia_lib::memory::address_space::{UserAddressSpace, VirtualMemory};
+use elysia_lib::{
     error::{ExecError, KernelError, Result},
     fs::{Inode, path::Path},
     memory::{

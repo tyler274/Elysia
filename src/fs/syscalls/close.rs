@@ -1,7 +1,7 @@
 use crate::{process::fd_table::Fd, sched::syscall_ctx::ProcessCtx};
 use alloc::sync::Arc;
 use bitflags::bitflags;
-use libkernel::error::{KernelError, Result};
+use elysia_lib::error::{KernelError, Result};
 
 async fn close(ctx: &ProcessCtx, fd: Fd) -> Result<()> {
     let file = ctx

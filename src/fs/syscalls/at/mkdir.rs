@@ -4,16 +4,16 @@ use crate::memory::uaccess::cstr::UserCStr;
 use crate::process::fd_table::Fd;
 use crate::sched::syscall_ctx::ProcessCtx;
 use core::ffi::c_char;
-use libkernel::fs::attr::FilePermissions;
-use libkernel::fs::path::Path;
-use libkernel::memory::address::TUA;
+use elysia_lib::fs::attr::FilePermissions;
+use elysia_lib::fs::path::Path;
+use elysia_lib::memory::address::TUA;
 
 pub async fn sys_mkdirat(
     ctx: &ProcessCtx,
     dirfd: Fd,
     path: TUA<c_char>,
     mode: u16,
-) -> libkernel::error::Result<usize> {
+) -> elysia_lib::error::Result<usize> {
     let mut buf = [0; 1024];
 
     let task = ctx.shared().clone();

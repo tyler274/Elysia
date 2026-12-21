@@ -3,7 +3,7 @@
 
 use alloc::{sync::Arc, vec::Vec};
 use core::sync::atomic::Ordering;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::{TUA, UA},
     proc::caps::CapabilitiesFlags,

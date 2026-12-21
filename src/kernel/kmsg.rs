@@ -172,10 +172,10 @@ pub fn scrub_kmsg_bytes(raw: &[u8], has_cap_syslog: bool) -> Vec<u8> {
 pub async fn sys_syslog(
     ctx: &crate::sched::syscall_ctx::ProcessCtx,
     action: i32,
-    buf: libkernel::memory::address::UA,
+    buf: elysia_lib::memory::address::UA,
     len: usize,
-) -> libkernel::error::Result<usize> {
-    use libkernel::{error::KernelError, proc::caps::CapabilitiesFlags};
+) -> elysia_lib::error::Result<usize> {
+    use elysia_lib::{error::KernelError, proc::caps::CapabilitiesFlags};
     let has_cap = ctx
         .shared()
         .creds

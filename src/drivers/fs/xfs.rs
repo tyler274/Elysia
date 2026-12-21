@@ -16,7 +16,7 @@ use dm_crypt::{
     XFS_SB_MAGIC, XfsBmbtBlock, XfsBmdrRoot, XfsError, XfsInoFormat, XfsInode, XfsSuperblock,
     fsblock_to_byte_offset, inode_to_byte_offset, lookup_extent_in_fork,
 };
-use libkernel::{
+use elysia_lib::{
     error::{FsError, KernelError, Result},
     fs::{
         BlockDevice, DirStream, Dirent, FileType, Filesystem, Inode, InodeId,

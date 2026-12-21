@@ -4,7 +4,7 @@ use core::{
     fmt::{self, Write},
     str,
 };
-use libkernel::{driver::CharDevDescriptor, error::KernelError};
+use elysia_lib::{driver::CharDevDescriptor, error::KernelError};
 use log::{LevelFilter, Log};
 use tty::TtyInputHandler;
 

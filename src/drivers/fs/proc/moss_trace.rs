@@ -1,7 +1,7 @@
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use async_trait::async_trait;
 use core::any::Any;
-use libkernel::{
+use elysia_lib::{
     error::FsError,
     fs::{
         DirStream, FileType, Inode, InodeId, SimpleFile,
@@ -36,11 +36,11 @@ impl SimpleFile for ProcMossTraceInode {
         self.id
     }
 
-    async fn getattr(&self) -> libkernel::error::Result<FileAttr> {
+    async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
         Ok(self.attr.clone())
     }
 
-    async fn read(&self) -> libkernel::error::Result<Vec<u8>> {
+    async fn read(&self) -> elysia_lib::error::Result<Vec<u8>> {
         Ok(perf::export_moss_trace_bytes())
     }
 }
@@ -69,11 +69,11 @@ impl SimpleFile for ProcMossPerfInode {
         self.id
     }
 
-    async fn getattr(&self) -> libkernel::error::Result<FileAttr> {
+    async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
         Ok(self.attr.clone())
     }
 
-    async fn read(&self) -> libkernel::error::Result<Vec<u8>> {
+    async fn read(&self) -> elysia_lib::error::Result<Vec<u8>> {
         Ok(perf::export_moss_perf_text().into_bytes())
     }
 }
@@ -104,7 +104,7 @@ impl Inode for ProcMossWireInode {
         self.id
     }
 
-    async fn read_at(&self, offset: u64, buf: &mut [u8]) -> libkernel::error::Result<usize> {
+    async fn read_at(&self, offset: u64, buf: &mut [u8]) -> elysia_lib::error::Result<usize> {
         let mut guard = self.snapshot.lock_save_irq();
         if offset == 0 || guard.is_none() {
             *guard = Some(perf::export_moss_wire_bytes());
@@ -122,23 +122,23 @@ impl Inode for ProcMossWireInode {
         Ok(end)
     }
 
-    async fn getattr(&self) -> libkernel::error::Result<FileAttr> {
+    async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
         Ok(self.attr.clone())
     }
 
-    async fn lookup(&self, _name: &str) -> libkernel::error::Result<Arc<dyn Inode>> {
+    async fn lookup(&self, _name: &str) -> elysia_lib::error::Result<Arc<dyn Inode>> {
         Err(FsError::NotADirectory.into())
     }
 
-    async fn readdir(&self, _start_offset: u64) -> libkernel::error::Result<Box<dyn DirStream>> {
+    async fn readdir(&self, _start_offset: u64) -> elysia_lib::error::Result<Box<dyn DirStream>> {
         Err(FsError::NotADirectory.into())
     }
 
-    async fn readlink(&self) -> libkernel::error::Result<PathBuf> {
+    async fn readlink(&self) -> elysia_lib::error::Result<PathBuf> {
         Err(FsError::InvalidInput.into())
     }
 
-    async fn follow_link(&self) -> libkernel::error::Result<Option<Arc<dyn Inode>>> {
+    async fn follow_link(&self) -> elysia_lib::error::Result<Option<Arc<dyn Inode>>> {
         Ok(None)
     }
 

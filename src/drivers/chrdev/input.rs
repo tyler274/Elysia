@@ -3,12 +3,12 @@ use async_trait::async_trait;
 use core::mem::{align_of, size_of};
 use core::pin::Pin;
 use core::sync::atomic::{AtomicU32, Ordering};
-use libkernel::driver::CharDevDescriptor;
-use libkernel::error::{KernelError, Result};
-use libkernel::fs::OpenFlags;
-use libkernel::fs::attr::FilePermissions;
-use libkernel::memory::address::{TUA, UA};
-use libkernel::sync::condvar::WakeupType;
+use elysia_lib::driver::CharDevDescriptor;
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::fs::OpenFlags;
+use elysia_lib::fs::attr::FilePermissions;
+use elysia_lib::memory::address::{TUA, UA};
+use elysia_lib::sync::condvar::WakeupType;
 
 use crate::drivers::fs::dev::devfs;
 use crate::drivers::init::PlatformBus;
@@ -22,7 +22,7 @@ use crate::memory::uaccess::{
 };
 use crate::sync::{CondVar, OnceLock, SpinLock};
 
-use libkernel_input::{
+use input::{
     BUS_USB, BoundedEventQueue, EV_KEY, EV_SYN, EVDEV_VERSION, EVENT_MINOR_BASE, EvdevIoctl,
     KEY_BITS_WORDS, MAX_QUEUED_EVENTS, MAX_UINPUT_DEVS, SYN_REPORT, UI_DEV_CREATE, UI_DEV_DESTROY,
     UI_DEV_SETUP, UI_SET_ABSBIT, UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_RELBIT, UINPUT_MAX_NAME_SIZE,
@@ -31,8 +31,8 @@ use libkernel_input::{
 };
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, Default, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 struct InputId {
     bustype: u16,
     vendor: u16,
@@ -41,8 +41,8 @@ struct InputId {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 struct UinputUserDev {
     name: [u8; UINPUT_MAX_NAME_SIZE],
     id: InputId,
@@ -54,8 +54,8 @@ struct UinputUserDev {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 struct UinputSetup {
     id: InputId,
     name: [u8; UINPUT_MAX_NAME_SIZE],
@@ -63,8 +63,8 @@ struct UinputSetup {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, Default, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 struct InputEvent {
     tv_sec: i64,
     tv_usec: i64,
@@ -397,7 +397,7 @@ impl FileOps for UinputFileOps {
             let now_usec = i64::from(now.subsec_micros());
             let mut events = Vec::with_capacity(n_events);
             for chunk in raw.as_chunks::<{ size_of::<InputEvent>() }>().0 {
-                let mut ev = libkernel::pod::from_bytes::<InputEvent>(chunk)
+                let mut ev = elysia_lib::pod::from_bytes::<InputEvent>(chunk)
                     .ok_or(KernelError::InvalidValue)?;
                 if ev.tv_sec == 0 && ev.tv_usec == 0 {
                     ev.tv_sec = now_sec;
@@ -534,7 +534,7 @@ impl FileOps for EvdevFileOps {
             if !drained.is_empty() {
                 let mut raw = Vec::with_capacity(drained.len() * ev_sz);
                 for ev in drained {
-                    let bytes = libkernel::pod::as_bytes(&ev);
+                    let bytes = elysia_lib::pod::as_bytes(&ev);
                     raw.extend_from_slice(bytes);
                 }
                 copy_to_user_slice(&raw, buf).await?;

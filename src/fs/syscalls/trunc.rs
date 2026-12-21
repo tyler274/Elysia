@@ -6,7 +6,7 @@ use crate::{
     process::fd_table::Fd,
     sched::syscall_ctx::ProcessCtx,
 };
-use libkernel::{
+use elysia_lib::{
     error::Result,
     fs::{OpenFlags, attr::FilePermissions, path::Path},
     memory::address::TUA,

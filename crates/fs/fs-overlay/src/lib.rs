@@ -25,11 +25,11 @@ use core::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
-use libkernel_core::{
+use elysia_core::{
     CpuOps,
     error::{FsError, KernelError, Result},
 };
-use libkernel_sync::mutex::Mutex;
+use sync::mutex::Mutex;
 use vfs::{
     DirStream, Dirent, FileType, Filesystem, Inode, InodeId, SimpleDirStream,
     attr::{FileAttr, FilePermissions},
@@ -501,8 +501,8 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for OverlayInode<C> {
 mod tests {
     use alloc::collections::BTreeMap;
     use core::sync::atomic::AtomicU64;
-    use libkernel_core::test::MockCpuOps;
-    use libkernel_sync::spinlock::SpinLockIrq as SpinLock;
+    use elysia_core::test::MockCpuOps;
+    use sync::spinlock::SpinLockIrq as SpinLock;
 
     use super::*;
 

@@ -1,6 +1,6 @@
 use core::arch::asm;
 
-use libkernel::memory::paging::{TLBInvalidator, TranslationChange};
+use elysia_lib::memory::paging::{TLBInvalidator, TranslationChange};
 
 pub struct AllEl1TlbInvalidator;
 

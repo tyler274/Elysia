@@ -21,7 +21,7 @@ use aarch64_cpu::{
     registers::{ReadWriteable, SCTLR_EL1, TCR_EL1, TTBR0_EL1},
 };
 use core::arch::global_asm;
-use libkernel::{
+use elysia_lib::{
     CpuOps,
     arch::arm64::memory::pg_tables::L0Table,
     error::Result,

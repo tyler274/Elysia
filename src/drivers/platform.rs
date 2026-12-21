@@ -4,27 +4,27 @@
 //! ACPI fTPM 2.0 (`TPM2` / `MSFT0101` CRB) and AMD FCH SMBus / thermal sensor
 //! discovery probes (`M6.8f` / `DAB-221` / `DAB-249`).
 //!
-//! Built entirely without `unsafe` on top of [`libkernel_platform`] and
+//! Built entirely without `unsafe` on top of [`platform`] and
 //! [`crate::arch::x86_64::acpi::tables`]. Stays gracefully dormant when the
 //! host platform exposes no matching ACPI `TPM2` table or AMD FCH SMBus /
 //! `k10temp` / `PSP/CCP` PCIe functions.
 
-pub use libkernel_platform::*;
+pub use platform::*;
 
 #[cfg(target_arch = "x86_64")]
 mod live {
     use alloc::{format, string::String, vec::Vec};
 
-    use libkernel::error::{KernelError, Result};
-    use libkernel::memory::address::PA;
-    use libkernel::pci::PciBdf;
-    use libkernel_platform::{
+    use elysia_lib::error::{KernelError, Result};
+    use elysia_lib::memory::address::PA;
+    use elysia_lib::pci::PciBdf;
+    use log::{debug, info, warn};
+    use platform::{
         CYRENE_SPD5118_ADDRS, CrbBufferLayout, CrbError, CrbMmio, FTPM_ACPI_HID,
         PHILIA_HANDOFF_GUID_BYTES, ParsedPhiliaHandoff, PhiliaHandoffError, PlatformRole,
         crb_unseal_persistent_handle, crb_unseal_with_policy_pcr, lookup_cyrene_platform_pci,
         parse_philia_handoff_v1,
     };
-    use log::{debug, info, warn};
 
     use crate::{
         arch::x86_64::{acpi, cpu_ops},

@@ -10,7 +10,7 @@ use alloc::string::ToString;
 use alloc::{boxed::Box, sync::Arc};
 use async_trait::async_trait;
 use core::{future::Future, pin::Pin};
-use libkernel::{
+use elysia_lib::{
     driver::CharDevDescriptor,
     error::Result,
     fs::{OpenFlags, attr::FilePermissions},

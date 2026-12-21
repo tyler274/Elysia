@@ -7,7 +7,7 @@ license = "MIT"
 
 [dependencies]
 async-trait = { workspace = true }
-libkernel-core = { workspace = true }
+elysia-core = { workspace = true }
 vfs = { workspace = true }
 rustc-hash = { version = "2.1", default-features = false }
 

@@ -1,0 +1,15 @@
+[package]
+name = "pci"
+version = "0.2.2"
+edition = "2024"
+description = "Architecture-independent PCIe ECAM, BAR decoding, MSI/MSI-X, and NVMe queue helpers"
+license = "MIT"
+
+[dependencies]
+elysia-core = { workspace = true }
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+proptest = "1.6"
+
+[lints]
+workspace = true

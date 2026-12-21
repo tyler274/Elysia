@@ -1,4 +1,4 @@
-use libkernel_core::error::{FsError, IoError, Result};
+use elysia_core::error::{FsError, IoError, Result};
 use vfs::blk::buffer::BlockBuffer;
 
 use alloc::vec;
@@ -121,7 +121,7 @@ mod test {
     use crate::bpb::test::create_test_bpb;
     use crate::fat::{Fat, FatEntry};
     use async_trait::async_trait;
-    use libkernel_core::error::{IoError, KernelError, Result};
+    use elysia_core::error::{IoError, KernelError, Result};
     use vfs::{BlockDevice, blk::buffer::BlockBuffer};
 
     const EOC: u32 = 0xFFFFFFFF;

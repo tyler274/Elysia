@@ -4,8 +4,8 @@
 #![forbid(unsafe_code)]
 
 use alloc::{format, string::String, sync::Arc};
+use elysia_lib::error::{KernelError, Result};
 use fs_sys::SysfsAttrOps;
-use libkernel::error::{KernelError, Result};
 use sched_policy::uclamp::{AVAILABLE_EPPS, AVAILABLE_GOVERNORS, AmdX3dMode, CpufreqPolicyState};
 
 use crate::{
@@ -127,7 +127,7 @@ impl SysfsAttrOps for CpufreqAttr {
             }
             CpufreqAttrKind::Epp => p.set_epp(raw).map_err(|_| KernelError::InvalidValue),
             _ => Err(KernelError::Fs(
-                libkernel::error::FsError::ReadOnlyFilesystem,
+                elysia_lib::error::FsError::ReadOnlyFilesystem,
             )),
         }
     }

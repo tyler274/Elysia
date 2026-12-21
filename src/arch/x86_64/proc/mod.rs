@@ -1,7 +1,7 @@
 //! x86_64 process context switching, signal delivery, and user `rt_sigreturn` trampoline.
 
 use alloc::sync::Arc;
-use libkernel::memory::{PAGE_SIZE, address::VA, page::PageFrame, region::PhysMemoryRegion};
+use elysia_lib::memory::{PAGE_SIZE, address::VA, page::PageFrame, region::PhysMemoryRegion};
 
 use crate::{
     memory::{PAGE_ALLOC, PageOffsetTranslator, page::ClaimedPage},

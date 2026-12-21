@@ -8,10 +8,10 @@ use crate::process::fd_table::FdFlags;
 use crate::sched::syscall_ctx::ProcessCtx;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use libkernel::error::KernelError;
-use libkernel::fs::OpenFlags;
-use libkernel::memory::address::UA;
-use libkernel_socket_desc::{
+use elysia_lib::error::KernelError;
+use elysia_lib::fs::OpenFlags;
+use elysia_lib::memory::address::UA;
+use socket_desc::{
     SocketKind, SocketPlanError, UnixPairKind, decode_socket_request, decode_socketpair_request,
     encode_socketpair_fds,
 };
@@ -29,7 +29,7 @@ pub async fn sys_socket(
     domain: i32,
     type_: i32,
     protocol: i32,
-) -> libkernel::error::Result<usize> {
+) -> elysia_lib::error::Result<usize> {
     crate::process::capsicum::check_global(&ctx.shared().process)?;
     let (new_socket, cloexec, nonblock): (Box<dyn FileOps>, bool, bool) =
         match decode_socket_request(domain, type_, protocol) {
@@ -43,21 +43,18 @@ pub async fn sys_socket(
                 (sock, plan.cloexec, plan.nonblock)
             }
             Err(SocketPlanError::AddressFamilyNotSupported) => {
-                let cloexec = (type_ & libkernel_socket_desc::CLOSE_ON_EXEC) != 0;
-                let nonblock = (type_ & libkernel_socket_desc::NONBLOCK) != 0;
-                let sock_type = type_
-                    & !(libkernel_socket_desc::CLOSE_ON_EXEC | libkernel_socket_desc::NONBLOCK);
+                let cloexec = (type_ & socket_desc::CLOSE_ON_EXEC) != 0;
+                let nonblock = (type_ & socket_desc::NONBLOCK) != 0;
+                let sock_type = type_ & !(socket_desc::CLOSE_ON_EXEC | socket_desc::NONBLOCK);
                 let sock: Box<dyn FileOps> = match (domain, sock_type, protocol) {
                     (
                         crate::net::wireguard::AF_NETLINK,
                         crate::net::wireguard::SOCK_RAW | SOCK_DGRAM,
                         crate::net::wireguard::NETLINK_GENERIC,
                     ) => Box::new(crate::net::wireguard::GenlWgSocket::new()),
-                    (
-                        AF_NETLINK,
-                        SOCK_RAW | SOCK_DGRAM,
-                        libkernel_rdma::rdma_core::NETLINK_RDMA,
-                    ) => Box::new(crate::drivers::chrdev::uverbs::RdmaNetlinkSocket::new()),
+                    (AF_NETLINK, SOCK_RAW | SOCK_DGRAM, rdma::rdma_core::NETLINK_RDMA) => {
+                        Box::new(crate::drivers::chrdev::uverbs::RdmaNetlinkSocket::new())
+                    }
                     (AF_NETLINK, SOCK_RAW, NETLINK_NETFILTER)
                     | (AF_NETLINK, SOCK_DGRAM, NETLINK_NETFILTER) => {
                         Box::new(crate::net::firewall::NetfilterNetlinkSocket::new())
@@ -97,7 +94,7 @@ pub async fn sys_socketpair(
     type_: i32,
     protocol: i32,
     sv: UA,
-) -> libkernel::error::Result<usize> {
+) -> elysia_lib::error::Result<usize> {
     let plan =
         decode_socketpair_request(sv.is_null(), domain, type_, protocol).map_err(map_sock_err)?;
 

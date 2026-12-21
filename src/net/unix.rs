@@ -1,5 +1,5 @@
 //! `AF_UNIX` socket kernel facade backed by the pure-safe
-//! `#![forbid(unsafe_code)]` crate [`libkernel_net_unix`].
+//! `#![forbid(unsafe_code)]` crate [`net_unix`].
 
 use crate::fs::open_file::FileCtx;
 use crate::kernel::kpipe::KPipe;
@@ -18,13 +18,13 @@ use async_trait::async_trait;
 use core::future::poll_fn;
 use core::pin::{Pin, pin};
 use core::task::{Poll, Waker};
+use elysia_lib::error::{FsError, KernelError, Result};
+use elysia_lib::fs::OpenFlags;
+use elysia_lib::memory::address::UA;
+use elysia_lib::sync::condvar::WakeupType;
+use elysia_lib::sync::waker_set::WakerSet;
 use futures::FutureExt;
-use libkernel::error::{FsError, KernelError, Result};
-use libkernel::fs::OpenFlags;
-use libkernel::memory::address::UA;
-use libkernel::sync::condvar::WakeupType;
-use libkernel::sync::waker_set::WakerSet;
-use libkernel_net_unix::{
+use net_unix::{
     DEFAULT_UNIX_BUF_SIZE, UnixDgramQueue, UnixEndpointTable, UnixError, UnixShutdownState,
     UnixSocketType, extract_unix_path,
 };

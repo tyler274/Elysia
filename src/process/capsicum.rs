@@ -17,7 +17,7 @@ use crate::{
     memory::uaccess::copy_from_user_slice, process::fd_table::Fd,
     process::thread_group::ThreadGroup, sched::syscall_ctx::ProcessCtx,
 };
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::UA,
 };

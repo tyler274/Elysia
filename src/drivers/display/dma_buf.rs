@@ -17,10 +17,10 @@ use async_trait::async_trait;
 use core::mem::{align_of, size_of};
 use core::pin::Pin;
 use core::sync::atomic::{AtomicU64, Ordering, fence};
-use libkernel::error::{FsError, KernelError, Result};
-use libkernel::fs::{OpenFlags, SeekFrom};
-use libkernel::memory::address::{TUA, UA};
-use moss_nv_shim::prime::{
+use elysia_lib::error::{FsError, KernelError, Result};
+use elysia_lib::fs::{OpenFlags, SeekFrom};
+use elysia_lib::memory::address::{TUA, UA};
+use elysia_nv_shim::prime::{
     self, DMA_BUF_NAME_LEN, NvidiaPrimeMeta, PrimeError, sanitize_dmabuf_name, validate_export,
     validate_import, validate_sync_flags,
 };
@@ -93,7 +93,7 @@ pub struct NvidiaGemMeta {
 }
 
 impl NvidiaGemMeta {
-    /// Converts to the pure-safe `moss-nv-shim` validation metadata type.
+    /// Converts to the pure-safe `elysia-nv-shim` validation metadata type.
     pub const fn to_shim(self) -> NvidiaPrimeMeta {
         NvidiaPrimeMeta {
             gpu_index: self.gpu_index,

@@ -25,8 +25,7 @@ use core::{
     task::Poll,
     time::Duration,
 };
-use futures::FutureExt;
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     fs::{
         FileType, Inode, InodeId, OpenFlags, SeekFrom,
@@ -40,6 +39,7 @@ use libkernel::{
     proc::ids::{Gid, Uid},
     sync::condvar::WakeupType,
 };
+use futures::FutureExt;
 use pipe::{
     BlockingReadPoll, NonblockReadDecision, PIPE_INODE_MODE, WritePoll, decide_blocking_read,
     decide_nonblock_read, decide_write,

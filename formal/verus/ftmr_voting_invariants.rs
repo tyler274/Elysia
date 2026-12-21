@@ -3,7 +3,7 @@ use vstd::prelude::*;
 verus! {
 
 // ---------------------------------------------------------------------------
-// Exact 2oo3 voting (`crates/libkernel-ftmr/src/exact.rs`).
+// Exact 2oo3 voting (`crates/core/ftmr/src/exact.rs`).
 // A missing (fail-silent) output is `None` and never counts as a vote.
 // ---------------------------------------------------------------------------
 
@@ -91,7 +91,7 @@ pub proof fn lemma_pair_vote_requires_both(x: Option<int>, y: Option<int>)
 }
 
 // ---------------------------------------------------------------------------
-// Monotone quorum degradation (`crates/libkernel-ftmr/src/quorum.rs`).
+// Monotone quorum degradation (`crates/core/ftmr/src/quorum.rs`).
 // ---------------------------------------------------------------------------
 
 pub struct SpecQuorum {
@@ -216,7 +216,7 @@ pub proof fn lemma_run_is_monotone(q: SpecQuorum, ops: Seq<int>, allow_simplex: 
 }
 
 // ---------------------------------------------------------------------------
-// Mid-Value Select and persistence (`crates/libkernel-ftmr/src/inexact.rs`).
+// Mid-Value Select and persistence (`crates/core/ftmr/src/inexact.rs`).
 // ---------------------------------------------------------------------------
 
 pub open spec fn spec_min(a: int, b: int) -> int {
@@ -300,7 +300,7 @@ pub proof fn lemma_persistence_requires_consecutive_misses(frames: Seq<bool>, k:
 }
 
 // ---------------------------------------------------------------------------
-// Byzantine OM(1), N = 4, f = 1 (`crates/libkernel-ftmr/src/consensus.rs`).
+// Byzantine OM(1), N = 4, f = 1 (`crates/core/ftmr/src/consensus.rs`).
 // ---------------------------------------------------------------------------
 
 pub open spec fn spec_maj3(a: int, b: int, c: int, dflt: int) -> int {

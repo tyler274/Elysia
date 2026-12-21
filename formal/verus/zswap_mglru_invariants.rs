@@ -3,7 +3,7 @@ use verus_state_machines_macros::tokenized_state_machine;
 
 verus! {
 
-/// Standard 4 KiB page size matching `libkernel_zswap::PAGE_SIZE`.
+/// Standard 4 KiB page size matching `zswap::PAGE_SIZE`.
 pub spec const PAGE_SIZE_BYTES: nat = 4096;
 
 /// Ring bucket index for a generation sequence number.

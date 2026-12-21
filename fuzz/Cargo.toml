@@ -3,7 +3,7 @@ name = "libkernel-fuzz"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "libFuzzer parser targets, checked-in seed corpora and a corpus replay test for libkernel"
+description = "libFuzzer parser targets, checked-in seed corpora and a corpus replay test for elysia-lib"
 license = "MIT"
 
 [package.metadata]
@@ -16,11 +16,11 @@ cargo-fuzz = true
 [dependencies]
 async-trait = "0.1.89"
 libfuzzer-sys = "0.4"
-libkernel-core = { path = "../crates/libkernel-core", features = ["test-utils"] }
+elysia-core = { path = "../crates/core/elysia-core", features = ["test-utils"] }
 fs-ext4 = { path = "../crates/fs/fs-ext4" }
 fs-fat32 = { path = "../crates/fs/fs-fat32" }
 fs-squashfs = { path = "../crates/fs/fs-squashfs" }
-libkernel-pci = { path = "../crates/libkernel-pci" }
+pci = { path = "../crates/drivers/pci" }
 vfs = { path = "../crates/fs/vfs" }
 tokio = { version = "1.47.1", features = ["rt"] }
 

@@ -1,5 +1,5 @@
 use crate::{memory::uaccess::UserCopyable, process::thread_group::Pgid};
-pub use libkernel_tty::{
+pub use tty::{
     Cc, DEFAULT_BAUD, DEFAULT_WIN_COLS, DEFAULT_WIN_ROWS, NCCS, TCGETS, TCGETS2, TCSETS, TCSETS2,
     TCSETSW, TCSETSW2, TIOCGPGRP, TIOCGWINSZ, TIOCSPGRP, TIOCSWINSZ, TermiosControlFlags,
     TermiosInputFlags, TermiosLocalFlags, TermiosOutputFlags, default_termios_cc,

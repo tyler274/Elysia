@@ -6,7 +6,7 @@ use core::{
     pin::Pin,
     task::{Context, Poll},
 };
-use libkernel::{
+use elysia_lib::{
     error::{KernelError, Result},
     memory::address::UA,
 };

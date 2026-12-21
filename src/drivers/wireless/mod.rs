@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_imports)]
 
 //! Wireless radio subsystem (`M6.8f`) — pure-safe kernel integration layer over
-//! [`libkernel_wireless`].
+//! [`wireless`].
 //!
 //! Coordinates MediaTek `MT7925` Wi-Fi 7 (`14c3:0717`), `btmtk` USB Bluetooth
 //! (`0e8d:0717`), and the unified fail-closed `rfkill` lattice (both radios
@@ -13,7 +13,7 @@ pub mod btmtk;
 pub mod mt7925;
 pub mod rfkill_dev;
 
-pub use libkernel_wireless::*;
+pub use wireless::*;
 
 use crate::sync::SpinLock;
 

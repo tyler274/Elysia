@@ -3,9 +3,9 @@ use crate::memory::uaccess::{copy_from_user, copy_to_user, copy_to_user_slice};
 use crate::net::SocketLen;
 use crate::process::fd_table::Fd;
 use crate::sched::syscall_ctx::ProcessCtx;
-use libkernel::error::KernelError;
-use libkernel::fs::OpenFlags;
-use libkernel::memory::address::{TUA, UA};
+use elysia_lib::error::KernelError;
+use elysia_lib::fs::OpenFlags;
+use elysia_lib::memory::address::{TUA, UA};
 
 pub async fn sys_accept4(
     ctx: &ProcessCtx,
@@ -13,7 +13,7 @@ pub async fn sys_accept4(
     addr: UA,
     addrlen: TUA<SocketLen>,
     _flags: i32,
-) -> libkernel::error::Result<usize> {
+) -> elysia_lib::error::Result<usize> {
     let file = ctx
         .shared()
         .fd_table
@@ -53,6 +53,6 @@ pub async fn sys_accept(
     fd: Fd,
     addr: UA,
     addrlen: TUA<SocketLen>,
-) -> libkernel::error::Result<usize> {
+) -> elysia_lib::error::Result<usize> {
     sys_accept4(ctx, fd, addr, addrlen, 0).await
 }

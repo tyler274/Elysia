@@ -13,16 +13,16 @@ use core::{
     pin::Pin,
     sync::atomic::{AtomicU32, AtomicUsize, Ordering},
 };
+use elysia_lib::{
+    error::{FsError, KernelError, Result},
+    fs::{FileType, Inode, InodeId, OpenFlags, attr::AccessMode, path::Path},
+    memory::address::{TUA, UA},
+};
 pub use inotify::{
     IN_ACCESS, IN_ATTRIB, IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_DONT_FOLLOW, IN_IGNORED,
     IN_ISDIR, IN_MODIFY, IN_MOVE_SELF, IN_MOVED_FROM, IN_MOVED_TO, IN_ONLYDIR,
 };
 use inotify::{InotifyError, InotifyRegistry, InotifyState, PopEventOutcome, validate_watch_mask};
-use libkernel::{
-    error::{FsError, KernelError, Result},
-    fs::{FileType, Inode, InodeId, OpenFlags, attr::AccessMode, path::Path},
-    memory::address::{TUA, UA},
-};
 
 use crate::{
     drivers::timer::sleep,
@@ -59,8 +59,8 @@ fn map_err(err: InotifyError) -> KernelError {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, libkernel::pod::Pod)]
-#[pod(crate = libkernel)]
+#[derive(Clone, Copy, Default, elysia_lib::pod::Pod)]
+#[pod(crate = elysia_lib)]
 pub struct InotifyEvent {
     pub wd: i32,
     pub mask: u32,

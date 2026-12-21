@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use async_trait::async_trait;
 use core::any::Any;
-use libkernel_core::error::Result;
+use elysia_core::error::Result;
 use vfs::{Inode, InodeId, attr::FileAttr};
 
 use super::{Cluster, Fat32Operations, reader::Fat32Reader};
@@ -47,7 +47,7 @@ impl<T: Fat32Operations> Inode for Fat32FileNode<T> {
 #[cfg(test)]
 pub mod test {
     use crate::Sector;
-    use libkernel_core::error::FsError;
+    use elysia_core::error::FsError;
 
     use super::*;
     use alloc::{collections::BTreeMap, sync::Arc, vec};

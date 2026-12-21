@@ -9,14 +9,14 @@ use alloc::{boxed::Box, format, sync::Arc, vec, vec::Vec};
 use core::pin::Pin;
 
 use async_trait::async_trait;
-use libkernel::{
+use elysia_lib::{
     driver::CharDevDescriptor,
     error::{KernelError, Result},
     fs::{OpenFlags, attr::FilePermissions},
     memory::address::UA,
     sync::condvar::WakeupType,
 };
-use libkernel_usb::{HIDRAW_BUS_USB, HIDRAW_IOC_GRAWINFO, HidrawRing, encode_hidraw_devinfo};
+use usb::{HIDRAW_BUS_USB, HIDRAW_IOC_GRAWINFO, HidrawRing, encode_hidraw_devinfo};
 
 use crate::{
     drivers::{CharDriver, DM, OpenableDevice, fs::dev::devfs},

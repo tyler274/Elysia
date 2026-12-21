@@ -9,7 +9,7 @@
 # logs.
 #
 # Cases executed:
-#   1. Positive RW boot: sealed key at TPM2 persistent handle -> moss-uefi
+#   1. Positive RW boot: sealed key at TPM2 persistent handle -> elysia-uefi
 #      unseals via EFI_TCG2_PROTOCOL -> Moss mounts encrypted root RW as / ->
 #      /init writes + fsyncs /boot_rw_test.txt -> CURIE_FC_EXIT=0.
 #   2. Positive reboot readback: fresh QEMU/OVMF/swtpm boot against mutated
@@ -556,7 +556,7 @@ fi
 
 echo "[case 1] positive encrypted rpool/root RW boot + write + fsync (mirror=${MIRROR_MODE})"
 run_vm_case "pos-write" "${WORK_DIR}/esp-write.img" "${WORK_DIR}/tpm-good" "${WORK_DIR}/rpool.img" "CURIE_FC_EXIT=" "${DISK2_ARG}"
-assert_grep '\[moss-uefi\] TPM2 unseal OK' "${SERIAL_LOG}" "moss-uefi TPM2 unseal"
+assert_grep '\[elysia-uefi\] TPM2 unseal OK' "${SERIAL_LOG}" "elysia-uefi TPM2 unseal"
 assert_grep "zfs: mounted encrypted root dataset \"${DATASET}\".*mode=rw, encryption=aes-gcm" "${SERIAL_LOG}" "encrypted RW root mount"
 if [ "${MIRROR_MODE}" -eq 1 ]; then
     assert_grep "zfs: mirror children=2 healthy=2 degraded_mask=0x0" "${SERIAL_LOG}" "healthy 2-disk mirror mount"
@@ -579,7 +579,7 @@ echo "  PASS"
 
 echo "[case 2] positive reboot readback from encrypted rpool/root"
 run_vm_case "pos-verify" "${WORK_DIR}/esp-verify.img" "${WORK_DIR}/tpm-good" "${WORK_DIR}/rpool.img" "CURIE_FC_EXIT=" "${DISK2_ARG}"
-assert_grep '\[moss-uefi\] TPM2 unseal OK' "${SERIAL_LOG}" "moss-uefi TPM2 unseal on reboot"
+assert_grep '\[elysia-uefi\] TPM2 unseal OK' "${SERIAL_LOG}" "elysia-uefi TPM2 unseal on reboot"
 assert_grep "RPOOL_READBACK_OK" "${SERIAL_LOG}" "reboot readback matches written file"
 assert_grep "CURIE_FC_EXIT=0" "${SERIAL_LOG}" "clean exit after readback"
 echo "  PASS"
@@ -588,7 +588,7 @@ if [ "${MIRROR_MODE}" -eq 1 ]; then
     echo "[case 2b] positive degraded single-disk mirror readback (disk 1 only)"
     cp "${WORK_DIR}/rpool2.img" "${WORK_DIR}/degraded-d1.img"
     run_vm_case "pos-degraded" "${WORK_DIR}/esp-verify.img" "${WORK_DIR}/tpm-good" "${WORK_DIR}/degraded-d1.img" "CURIE_FC_EXIT="
-    assert_grep '\[moss-uefi\] TPM2 unseal OK' "${SERIAL_LOG}" "moss-uefi TPM2 unseal degraded"
+    assert_grep '\[elysia-uefi\] TPM2 unseal OK' "${SERIAL_LOG}" "elysia-uefi TPM2 unseal degraded"
     assert_grep "zfs: mirror children=2 healthy=1 degraded_mask=0x[12]" "${SERIAL_LOG}" "degraded single-disk mirror mount"
     assert_grep "RPOOL_READBACK_OK" "${SERIAL_LOG}" "degraded mirror readback matches written file"
     assert_grep "CURIE_FC_EXIT=0" "${SERIAL_LOG}" "clean exit after degraded readback"
@@ -603,7 +603,7 @@ if [ "${MIRROR_MODE}" -eq 1 ]; then
 fi
 echo "[case 3] negative missing TPM key fails boot closed"
 run_vm_case "neg-missing" "${WORK_DIR}/esp-verify.img" "${WORK_DIR}/tpm-missing" "${WORK_DIR}/neg-missing.img" "CURIE_FC_EXIT=" "${NEG2_MISSING}"
-assert_grep '\[moss-uefi\] TPM2 unseal FAILED' "${SERIAL_LOG}" "moss-uefi reports missing TPM key"
+assert_grep '\[elysia-uefi\] TPM2 unseal FAILED' "${SERIAL_LOG}" "elysia-uefi reports missing TPM key"
 assert_grep "Refusing boot:" "${SERIAL_LOG}" "kernel fails closed on missing TPM key"
 assert_grep "CURIE_FC_EXIT=1" "${SERIAL_LOG}" "non-zero fail-closed exit"
 [ "$(sha256sum "${WORK_DIR}/neg-missing.img" | awk '{print $1}')" = "${sha_after}" ] || {
@@ -626,7 +626,7 @@ if [ "${MIRROR_MODE}" -eq 1 ]; then
 fi
 echo "[case 4] negative wrong TPM key fails boot closed"
 run_vm_case "neg-wrong" "${WORK_DIR}/esp-verify.img" "${WORK_DIR}/tpm-wrong" "${WORK_DIR}/neg-wrong.img" "CURIE_FC_EXIT=" "${NEG2_WRONG}"
-assert_grep '\[moss-uefi\] TPM2 unseal OK' "${SERIAL_LOG}" "moss-uefi unseals wrong handle value"
+assert_grep '\[elysia-uefi\] TPM2 unseal OK' "${SERIAL_LOG}" "elysia-uefi unseals wrong handle value"
 assert_grep "Refusing boot:" "${SERIAL_LOG}" "kernel fails closed on wrong TPM key"
 assert_grep "CURIE_FC_EXIT=1" "${SERIAL_LOG}" "non-zero fail-closed exit"
 [ "$(sha256sum "${WORK_DIR}/neg-wrong.img" | awk '{print $1}')" = "${sha_after}" ] || {

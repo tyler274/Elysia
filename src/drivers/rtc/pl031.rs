@@ -7,8 +7,8 @@ use crate::kernel_driver;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::time::Duration;
-use libkernel::error::{ProbeError, Result};
-use libkernel::memory::address::PA;
+use elysia_lib::error::{ProbeError, Result};
+use elysia_lib::memory::address::PA;
 
 /// Data register: current time in seconds (read-only).
 const PL031_DR: usize = 0x00;
@@ -34,7 +34,7 @@ impl Rtc for PL031 {
         Some(Duration::new(secs as u64, 0))
     }
 
-    fn set_time(&mut self, time: Duration) -> libkernel::error::Result<()> {
+    fn set_time(&mut self, time: Duration) -> elysia_lib::error::Result<()> {
         self.regs.write::<u32>(PL031_LR, time.as_secs() as u32)
     }
 }

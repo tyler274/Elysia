@@ -1,4 +1,4 @@
-use libkernel::{
+use elysia_lib::{
     error::Result,
     memory::address::TPA,
     memory::paging::{PageTableMapper, PgTable, PgTableArray},
