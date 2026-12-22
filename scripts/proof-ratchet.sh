@@ -186,7 +186,7 @@ jq -n \
         | select((crate_of(.file) as $c | $c != null and (.file | startswith($c + "/src/"))) or (.file | startswith("crates/kernel/src/")))
         | select(.file | test("/(fuzz|tests|benches|target)/") | not))) as $loc
     | ($loc | map(.lines) | add // 0) as $total_loc
-    | ($loc | map(select(crate_of(.file) as $c | $c != null and ($forbid | index($c)))) | map(.lines) | add // 0) as $forbid_loc
+    | ($loc | map(select(crate_of(.file) as $c | $c != null and ($forbid | index($c)) and ($c != "crates/kernel" or .file == "crates/kernel/src/lib.rs"))) | map(.lines) | add // 0) as $forbid_loc
     | {
         counts: {
           verus_proof_fns: ($scan | map(select(.t == "verus_proof_fn")) | length),

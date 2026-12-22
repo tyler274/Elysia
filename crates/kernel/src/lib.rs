@@ -22,7 +22,7 @@ pub const ELYSIA_BOOT_MAGIC: u64 = 0x454C_5953_4941_0001;
 pub const ELYSIA_KERNEL_NAME: &str = "elysia";
 
 /// Semantic version of the current `elysia` crate release.
-pub const ELYSIA_VERSION: ElysiaVersion = ElysiaVersion::new(0, 1, 0, Some("alpha.1"));
+pub const ELYSIA_VERSION: ElysiaVersion = ElysiaVersion::new(0, 1, 0, Some("alpha.2"));
 
 /// Semantic version descriptor for the Elysia kernel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -387,7 +387,7 @@ impl KernelIdentity {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "none")))]
 mod tests {
     extern crate alloc;
 
@@ -400,9 +400,9 @@ mod tests {
         assert_eq!(ELYSIA_KERNEL_NAME, "elysia");
         assert_eq!(ELYSIA_BOOT_MAGIC, 0x454C_5953_4941_0001);
         assert_eq!(ELYSIA_VERSION.as_tuple(), (0, 1, 0));
-        assert_eq!(ELYSIA_VERSION.pre, Some("alpha.1"));
+        assert_eq!(ELYSIA_VERSION.pre, Some("alpha.2"));
         assert!(ELYSIA_VERSION.is_prerelease());
-        assert_eq!(ELYSIA_VERSION.to_string(), "0.1.0-alpha.1");
+        assert_eq!(ELYSIA_VERSION.to_string(), "0.1.0-alpha.2");
     }
 
     #[test]

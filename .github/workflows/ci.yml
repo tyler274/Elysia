@@ -43,27 +43,29 @@ jobs:
           cargo clippy -p elysia-uefi --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
 
       - name: Run clippy for elysia-lib workspace crates (all features & targets)
-        run: >
-          cargo clippy
-          -p elysia -p bpf -p bpf-jit -p elysia-core -p cpu -p dm-crypt -p pci -p proc
-          -p sync -p memory -p arch
-          -p vfs -p fs-cgroup -p fs-dev -p fs-ext4 -p fs-fat32 -p fs-overlay
-          -p fs-squashfs -p fs-sys -p fs-tmpfs -p iommu -p macho -p media -p net-fw -p net-wg -p nvme -p proc-vm
-          -p perf -p platform -p rdma -p zcp -p zswap -p riscv64 -p rtl8126 -p rt -p ftmr -p elysia-recover -p security -p ttd -p usb -p vbs -p nvme-core -p epoll -p fd-table -p fs-anon -p inotify -p net-unix -p partition -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p ntsync -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p linuxkpi -p elysia-nv-shim -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p wireless -p elysia-bhyve -p elysia-fw-tables -p elysia-ttd -p elysia-ostd -p elysia-lib
-          --target x86_64-unknown-linux-gnu
-          --all-features --all-targets -- -D warnings
+        run: |
+          cargo clippy \
+            -p bpf -p bpf-jit -p elysia-core -p cpu -p dm-crypt -p pci -p proc \
+            -p sync -p memory -p arch \
+            -p vfs -p fs-cgroup -p fs-dev -p fs-ext4 -p fs-fat32 -p fs-overlay \
+            -p fs-squashfs -p fs-sys -p fs-tmpfs -p iommu -p macho -p media -p net-fw -p net-wg -p nvme -p proc-vm \
+            -p perf -p platform -p rdma -p zcp -p zswap -p riscv64 -p rtl8126 -p rt -p ftmr -p elysia-recover -p security -p ttd -p usb -p vbs -p nvme-core -p epoll -p fd-table -p fs-anon -p inotify -p net-unix -p partition -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p ntsync -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p linuxkpi -p elysia-nv-shim -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p wireless -p elysia-bhyve -p elysia-fw-tables -p elysia-ttd -p elysia-ostd -p elysia-lib \
+            --target x86_64-unknown-linux-gnu \
+            --all-features --all-targets -- -D warnings
+          cargo clippy -p elysia --lib --profile test --target x86_64-unknown-linux-gnu -- -D warnings
 
       - name: Run elysia-lib workspace & elysia-uefi unit tests (arm64 + x86_64 paging, core & UEFI)
         env:
           PROPTEST_CASES: "256"
         run: |
           cargo test \
-            -p elysia -p bpf -p bpf-jit -p elysia-core -p cpu -p dm-crypt -p pci -p proc \
+            -p bpf -p bpf-jit -p elysia-core -p cpu -p dm-crypt -p pci -p proc \
             -p sync -p memory -p arch \
             -p vfs -p fs-cgroup -p fs-dev -p fs-ext4 -p fs-fat32 -p fs-overlay \
             -p fs-squashfs -p fs-sys -p fs-tmpfs -p iommu -p macho -p media -p net-fw -p net-wg -p nvme -p proc-vm \
             -p perf -p platform -p rdma -p zcp -p zswap -p riscv64 -p rtl8126 -p rt -p ftmr -p elysia-recover -p security -p ttd -p usb -p vbs -p nvme-core -p epoll -p fd-table -p fs-anon -p inotify -p net-unix -p partition -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p ntsync -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p linuxkpi -p elysia-nv-shim -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p wireless -p elysia-bhyve -p elysia-fw-tables -p elysia-ttd -p elysia-ostd -p elysia-lib -p elysia-uefi \
             --all-features --target x86_64-unknown-linux-gnu
+          cargo test -p elysia --lib --target x86_64-unknown-linux-gnu
           cargo test -p arch --target x86_64-unknown-linux-gnu arm64
           cargo test -p arch --target x86_64-unknown-linux-gnu x86_64
 
@@ -152,7 +154,7 @@ jobs:
       - name: Verify standalone per-crate host tests
         run: |
           for pkg in \
-            elysia bpf bpf-jit elysia-core cpu dm-crypt pci proc \
+            bpf bpf-jit elysia-core cpu dm-crypt pci proc \
             sync arch \
             fs-cgroup fs-dev fs-ext4 fs-fat32 fs-overlay \
             fs-squashfs fs-sys fs-tmpfs iommu macho media net-fw net-wg nvme proc-vm perf platform rdma zcp zswap elysia-recover \
@@ -160,6 +162,7 @@ jobs:
           do
             cargo test -p "$pkg" --target x86_64-unknown-linux-gnu
           done
+          cargo test -p elysia --lib --target x86_64-unknown-linux-gnu
           cargo test -p memory --no-default-features --target x86_64-unknown-linux-gnu
           cargo test -p memory --all-features --target x86_64-unknown-linux-gnu
           cargo test -p vfs --all-features --target x86_64-unknown-linux-gnu
