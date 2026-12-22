@@ -19,6 +19,7 @@ const NTFS_VBR_MIN_BYTES: usize = 512;
 const EXFAT_VBR_REGION_BYTES: usize = 12 * 512;
 
 /// Probes and validates an XFS v5 superblock sector via [`fs_xfs`].
+#[allow(dead_code)] // Retained for follow-up RW XFS v5 mount bridge (DAB-761).
 pub fn probe_xfs_v5_superblock(sector: &[u8]) -> Result<fs_xfs::sb::Superblock> {
     fs_xfs::sb::Superblock::decode(sector).map_err(|_| KernelError::InvalidValue)
 }
@@ -34,6 +35,7 @@ pub fn probe_exfat_vbr(region: &[u8]) -> Result<fs_exfat::vbr::ExfatVbr> {
 }
 
 /// Decodes and CRC32C-validates a Ceph `msgr2` wire frame via [`fs_ceph`].
+#[allow(dead_code)] // Retained for follow-up CephFS network mount transport (DAB-761).
 pub fn probe_ceph_msgr2_frame(wire: &[u8]) -> Result<usize> {
     fs_ceph::msgr2::decode_frame(wire)
         .map(|(_, consumed)| consumed)
@@ -41,6 +43,7 @@ pub fn probe_ceph_msgr2_frame(wire: &[u8]) -> Result<usize> {
 }
 
 /// Decodes an NFSv4 `COMPOUND` RPC argument payload via [`fs_nfs`].
+#[allow(dead_code)] // Retained for follow-up NFSv4 network mount transport (DAB-761).
 pub fn probe_nfs4_compound(wire: &[u8]) -> Result<u32> {
     let mut dec = fs_nfs::xdr::XdrDecoder::new(wire);
     fs_nfs::nfs4::decode_compound_args(&mut dec)
