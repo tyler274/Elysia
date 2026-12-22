@@ -3,7 +3,7 @@
 
 Checks:
 1. `crates/core/zswap/src/{lib,sysfs,uapi}.rs` enforce `#![forbid(unsafe_code)]`.
-2. `src/drivers/chrdev/zram.rs` contains zero non-comment `unsafe` tokens.
+2. `crates/kernel/src/drivers/chrdev/zram.rs` contains zero non-comment `unsafe` tokens.
 3. All Linux-style `ZRAM_IOC_*` numbers and wire sizes in `uapi.rs` match the
    canonical `(dir, 'Z', nr, size)` definitions without drift.
 4. Runs `cargo test -p zswap --target x86_64-unknown-linux-gnu --test zram_control_smoke`
@@ -90,7 +90,7 @@ def check_forbid_unsafe(repo_root: Path) -> list[str]:
 
 def check_chrdev_zero_unsafe(repo_root: Path) -> list[str]:
     errors: list[str] = []
-    for rel in ("src/drivers/chrdev/zram.rs", "src/drivers/fs/sys/mod.rs"):
+    for rel in ("crates/kernel/src/drivers/chrdev/zram.rs", "crates/kernel/src/drivers/fs/sys/mod.rs"):
         path = repo_root / rel
         if not path.is_file():
             errors.append(f"missing {rel}")
@@ -108,18 +108,18 @@ def check_chrdev_zero_unsafe(repo_root: Path) -> list[str]:
 
 
 def check_sysfs_mount_wiring(repo_root: Path) -> list[str]:
-    path = repo_root / "src/drivers/chrdev/zram.rs"
+    path = repo_root / "crates/kernel/src/drivers/chrdev/zram.rs"
     text = path.read_text(encoding="utf-8")
     errors: list[str] = []
     for attr in ("disksize", "comp_algorithm", "mem_limit", "reset", "mm_stat", "initstate"):
         if f'register_block_attr("zram0", "{attr}"' not in text:
             errors.append(f"missing /sys/block/zram0/{attr} registration in zram.rs")
     if "#[expect(dead_code" in text:
-        errors.append("stale #[expect(dead_code)] remains in src/drivers/chrdev/zram.rs")
-    sys_path = repo_root / "src/drivers/fs/sys/mod.rs"
+        errors.append("stale #[expect(dead_code)] remains in crates/kernel/src/drivers/chrdev/zram.rs")
+    sys_path = repo_root / "crates/kernel/src/drivers/fs/sys/mod.rs"
     sys_text = sys_path.read_text(encoding="utf-8")
     if 'name != "."' not in sys_text or 'name != ".."' not in sys_text:
-        errors.append("src/drivers/fs/sys/mod.rs missing '.' / '..' traversal guard")
+        errors.append("crates/kernel/src/drivers/fs/sys/mod.rs missing '.' / '..' traversal guard")
     return errors
 
 

@@ -127,6 +127,9 @@ AUDITED_CRATES=(
     "crates/core/elysia-ostd"
     "crates/virt/elysia-bhyve"
     "crates/virt/elysia-riscv64-virt"
+    "crates/kernel"
+    "crates/macros"
+    "crates/boot/elysia-uefi"
 )
 
 STRICT_SAFETY_CRATES=(
@@ -277,10 +280,6 @@ for crate in "${AUDITED_CRATES[@]}"; do
         fi
     done
 done
-
-kernel_src_loc="$(count_loc "src")"
-tcb_loc=$((tcb_loc + kernel_src_loc))
-printf "  %-32s %6d LOC\n" "src/" "${kernel_src_loc}"
 
 total_loc=$((pure_safe_loc + tcb_loc))
 pct_tenths=$((pure_safe_loc * 1000 / total_loc))

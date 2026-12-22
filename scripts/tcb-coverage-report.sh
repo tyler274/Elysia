@@ -8,9 +8,9 @@
 # and `#[cfg(test)]` modules are skipped when counting `unsafe` sites):
 #
 #   crate_forbid_pct  LOC in crates whose lib.rs has `#![forbid(unsafe_code)]`,
-#                     over all LOC in crates/, crates/core/elysia-lib/ and src/.
+#                     over all LOC in crates/ (including crates/kernel/, crates/macros/, crates/boot/elysia-uefi/).
 #   file_safe_pct     LOC in files with no `unsafe` token, over the same total.
-#                     This counts safe kernel modules in src/ that cannot carry
+#                     This counts safe kernel modules in crates/kernel/src/ that cannot carry
 #                     a crate-level `forbid` because they share a crate with
 #                     the TCB.
 #   unsafe_sites      Non-comment lines containing an `unsafe` token.
@@ -90,8 +90,8 @@ area_of() {
             fi
             ;;
         crates/core/elysia-lib/*) echo "elysia-lib" ;;
-        src/arch/*) echo "src/arch/$(echo "${f#src/arch/}" | cut -d/ -f1)" ;;
-        src/*) echo "src/$(echo "${f#src/}" | cut -d/ -f1 | sed 's/\.rs$//')" ;;
+        crates/kernel/src/arch/*) echo "crates/kernel/src/arch/$(echo "${f#crates/kernel/src/arch/}" | cut -d/ -f1)" ;;
+        crates/kernel/src/*) echo "crates/kernel/src/$(echo "${f#crates/kernel/src/}" | cut -d/ -f1 | sed 's/\.rs$//')" ;;
     esac
 }
 
@@ -215,7 +215,7 @@ case "${format}" in
         echo ""
         echo "| Metric | Value |"
         echo "| --- | --- |"
-        echo "| Total LOC (crates/, crates/core/elysia-lib/, src/) | ${total_loc} |"
+        echo "| Total LOC (crates/) | ${total_loc} |"
         echo "| LOC under crate-level \`#![forbid(unsafe_code)]\` | ${crate_forbid_loc} (${crate_pct}%) |"
         echo "| LOC in files with no \`unsafe\` | ${file_safe_loc} (${file_pct}%) |"
         echo "| TCB LOC (files containing \`unsafe\`) | ${tcb_loc} |"

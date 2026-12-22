@@ -1,8 +1,21 @@
 #!/usr/bin/env python3
 
 import argparse
+from pathlib import Path
 import shutil
 import subprocess
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def resolve_rootfs(raw: str) -> str:
+    candidate = Path(raw)
+    if candidate.is_absolute() or candidate.exists():
+        return str(candidate)
+    repo_candidate = REPO_ROOT / candidate
+    if repo_candidate.exists():
+        return str(repo_candidate)
+    return str(candidate)
 
 def find_objcopy():
     for candidate in ["aarch64-none-elf-objcopy", "llvm-objcopy", "rust-objcopy"]:
@@ -15,7 +28,7 @@ parser = argparse.ArgumentParser(description="QEMU runner")
 parser.add_argument("elf_executable", help="Location of compiled ELF executable to run")
 # QEMU options
 parser.add_argument("--init", default="/bin/sh", help="Location of the init process (in the rootfs)")
-parser.add_argument("--rootfs", default="moss.img", help="Location of the root filesystem image to use")
+parser.add_argument("--rootfs", default=str(REPO_ROOT / "moss.img"), help="Location of the root filesystem image to use")
 parser.add_argument("--cpu", default="cortex-a72")
 parser.add_argument("--smp", default=4, help="Number of CPU cores to use")
 parser.add_argument("--memory", default="2G")
@@ -41,7 +54,7 @@ else:
 
 default_args = {
     "-M": "virt,gic-version=3",
-    "-initrd": args.rootfs,
+    "-initrd": resolve_rootfs(args.rootfs),
     "-cpu": args.cpu,
     "-m": args.memory,
     "-smp": str(args.smp),
