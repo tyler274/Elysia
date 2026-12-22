@@ -96,7 +96,7 @@ impl OwnedTask {
             seccomp_mode: AtomicU8::new(0),
             seccomp_filters: SpinLock::new(Vec::new()),
             uts_hostname: SpinLock::new(Arc::new(SpinLock::new(alloc::string::String::from(
-                "moss-machine",
+                "elysia-machine",
             )))),
             uts_is_private: AtomicBool::new(false),
             in_user_ns: AtomicBool::new(false),

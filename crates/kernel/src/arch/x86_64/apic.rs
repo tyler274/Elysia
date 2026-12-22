@@ -468,7 +468,7 @@ impl Drop for X86_64InterruptContext {
     }
 }
 
-/// Moss `InterruptController` backed by x2APIC/xAPIC + IOAPIC.
+/// Elysia `InterruptController` backed by x2APIC/xAPIC + IOAPIC.
 pub struct X86_64ApicController {
     ioapic: Option<IoApic>,
     bsp_apic_id: u32,
@@ -561,7 +561,7 @@ impl InterruptController for X86_64ApicController {
 }
 
 /// Initializes the BSP Local APIC (x2APIC preferred, xAPIC MMIO fallback) and
-/// IOAPIC, and registers `X86_64ApicController` as Moss's root interrupt manager.
+/// IOAPIC, and registers `X86_64ApicController` as Elysia's root interrupt manager.
 pub fn init_bsp() -> Result<()> {
     let topo = acpi::topology();
 

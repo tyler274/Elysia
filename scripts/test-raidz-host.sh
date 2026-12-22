@@ -6,7 +6,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-work=${TMPDIR:-/tmp}/moss-raidz-host
+work=${TMPDIR:-/tmp}/elysia-raidz-host
 target_dir=${CARGO_TARGET_DIR:-$work/target}
 fixtures=$work/fixtures
 mkdir -p "$fixtures"
@@ -34,8 +34,8 @@ for crate in elysia-zfs elysia-zfs-ioctl; do
     done
 done
 
-rustc --edition=2024 --test --cfg moss_zfs_host -O "${externs[@]}" \
+rustc --edition=2024 --test --cfg elysia_zfs_host -O "${externs[@]}" \
     "$root/usertest/raidz_host.rs" -o "$work/raidz_host"
 
 zdb -V 2>/dev/null | grep -m1 '^zfs-' || true
-MOSS_ZFS_M5B_ORACLE_DIR=$fixtures MOSS_ZFS_REQUIRE_ZDB=1 "$work/raidz_host" "$@"
+ELYSIA_ZFS_M5B_ORACLE_DIR=$fixtures ELYSIA_ZFS_REQUIRE_ZDB=1 "$work/raidz_host" "$@"

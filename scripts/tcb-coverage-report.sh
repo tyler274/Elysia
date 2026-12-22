@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reports how much of the Moss source tree is free of `unsafe` and how large
+# Reports how much of the Elysia source tree is free of `unsafe` and how large
 # the trusted computing base (TCB) is.
 #
 # Usage: scripts/tcb-coverage-report.sh [--json] [--markdown] [ROOT]
@@ -211,7 +211,7 @@ case "${format}" in
         printf '\n  }\n}\n'
         ;;
     markdown)
-        echo "### Moss unsafe coverage"
+        echo "### Elysia unsafe coverage"
         echo ""
         echo "| Metric | Value |"
         echo "| --- | --- |"
@@ -229,7 +229,7 @@ case "${format}" in
         done < <(top_areas 15)
         ;;
     *)
-        echo "=== Moss unsafe coverage ==="
+        echo "=== Elysia unsafe coverage ==="
         printf '  Total LOC:                    %d\n' "${total_loc}"
         printf '  Crate-level forbid(unsafe):   %d LOC (%s%%)\n' "${crate_forbid_loc}" "${crate_pct}"
         printf '  Files with no unsafe:         %d LOC (%s%%)\n' "${file_safe_loc}" "${file_pct}"

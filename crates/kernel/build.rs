@@ -15,7 +15,9 @@ fn main() {
     };
 
     println!("cargo::rerun-if-changed={}", linker_script.display());
-    println!("cargo::rustc-link-arg=-T{}", linker_script.display());
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none") {
+        println!("cargo::rustc-link-arg=-T{}", linker_script.display());
+    }
 
     // Set an environment variable with the date and time of the build
     let now = OffsetDateTime::now_utc();
@@ -24,7 +26,7 @@ fn main() {
     );
     let timestamp = now.format(&format).unwrap();
     #[cfg(feature = "smp")]
-    println!("cargo:rustc-env=MOSS_VERSION=#1 Moss SMP {timestamp}");
+    println!("cargo:rustc-env=ELYSIA_VERSION=#1 Elysia SMP {timestamp}");
     #[cfg(not(feature = "smp"))]
-    println!("cargo:rustc-env=MOSS_VERSION=#1 Moss {timestamp}");
+    println!("cargo:rustc-env=ELYSIA_VERSION=#1 Elysia {timestamp}");
 }

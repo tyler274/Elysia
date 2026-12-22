@@ -14,7 +14,7 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 fn temp_dir(tag: &str) -> PathBuf {
     let id = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "moss-zpool-parity-{tag}-{}-{id}",
+        "elysia-zpool-parity-{tag}-{}-{id}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&dir);

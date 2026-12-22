@@ -1,5 +1,5 @@
 //! Pure-safe `#![no_std]` Intel CPU frequency scaling and Thread Director
-//! primitives for Moss (`M6.10` / `DAB-530`):
+//! primitives for Elysia (`M6.10` / `DAB-530`):
 //! - [`hwp`]: Intel Hardware P-States (`HWP`) MSR encoders, decoders, and capability parsing.
 //! - [`itmt`]: Intel Turbo Boost Max Technology 3.0 (`ITMT`) core priority ranking.
 //! - [`hfi`]: Intel Hardware Feedback Interface (`HFI`) and Thread Director table parser.

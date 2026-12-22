@@ -1,7 +1,7 @@
 //! Exhaustive interleaving model of the driver's wait protocol, checking that
 //! no wait-any or wait-all is left asleep after a concurrent release.
 //!
-//! Each step below is one critical section of the moss driver, which runs
+//! Each step below is one critical section of the elysia driver, which runs
 //! every device call under the `CondVar` lock:
 //! - a waiter queues itself ([`NtsyncDevice::begin_wait`]) and wakes all;
 //! - a waiter checks its outcome and, if unsatisfied, registers to sleep in

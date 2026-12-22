@@ -1,4 +1,4 @@
-//! `.mosstrace` (`MOSSTRC1`) & `moss-wire` loader, Pernosco `WriteIndex`
+//! `.elysiatrace` (`ELYSTRC1`) & `elysia-wire` loader, Pernosco `WriteIndex`
 //! queries, and deterministic forward/reverse replay cursor (`M7.7b`).
 
 use std::fmt;
@@ -22,11 +22,11 @@ pub const CHECKPOINT_FLAG_REG_WRITE: u8 = 2;
 pub enum TtdError {
     /// Underlying I/O error.
     Io(io::Error),
-    /// Missing or invalid `MOSSTRC1` magic header or unaligned record payload.
+    /// Missing or invalid `ELYSTRC1` magic header or unaligned record payload.
     InvalidTraceFormat(&'static str),
     /// Record-level trace error.
     Trace(TraceError),
-    /// `moss-wire` framing error.
+    /// `elysia-wire` framing error.
     Wire(WireError),
     /// Trace contains zero records.
     EmptyTrace,
@@ -67,16 +67,16 @@ impl From<WireError> for TtdError {
     }
 }
 
-/// Demultiplexed `moss-wire` channel payloads extracted from a serial capture.
+/// Demultiplexed `elysia-wire` channel payloads extracted from a serial capture.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MuxedWireStreams {
     /// `Ch0`: console bytes.
     pub console: Vec<u8>,
-    /// `Ch1`: `.mosstrace` / telemetry bytes.
+    /// `Ch1`: `.elysiatrace` / telemetry bytes.
     pub telemetry: Vec<u8>,
     /// `Ch2`: GDB RSP reverse / trace bytes.
     pub gdb_rsp: Vec<u8>,
-    /// `Ch3`: `moss-dev-mcp` RPC bytes.
+    /// `Ch3`: `elysia-dev-mcp` RPC bytes.
     pub mcp_rpc: Vec<u8>,
     /// Number of valid frames decoded.
     pub frames_decoded: usize,
@@ -84,7 +84,7 @@ pub struct MuxedWireStreams {
     pub bad_frames: usize,
 }
 
-/// Demultiplexes a raw `COBS`-framed `moss-wire` byte stream into `Ch0..Ch3`.
+/// Demultiplexes a raw `COBS`-framed `elysia-wire` byte stream into `Ch0..Ch3`.
 pub fn demux_wire_bytes(raw: &[u8]) -> MuxedWireStreams {
     let mut decoder = WireStreamDecoder::new();
     let mut scratch = [0u8; MAX_RAW_FRAME_LEN];
@@ -126,7 +126,7 @@ pub struct SequenceCheckpoint {
     pub sp: u64,
 }
 
-/// Loaded `.mosstrace` stream with Pernosco-style `WriteIndex` and checkpoints.
+/// Loaded `.elysiatrace` stream with Pernosco-style `WriteIndex` and checkpoints.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TraceStream {
     records: Vec<TraceRecord>,
@@ -137,10 +137,10 @@ pub struct TraceStream {
 }
 
 impl TraceStream {
-    /// Parses a `MOSSTRC1` `.mosstrace` byte buffer into a [`TraceStream`].
-    pub fn from_mosstrace_bytes(bytes: &[u8]) -> Result<Self, TtdError> {
+    /// Parses a `ELYSTRC1` `.elysiatrace` byte buffer into a [`TraceStream`].
+    pub fn from_elysiatrace_bytes(bytes: &[u8]) -> Result<Self, TtdError> {
         if bytes.len() < TRACE_MAGIC.len() || !bytes.starts_with(&TRACE_MAGIC) {
-            return Err(TtdError::InvalidTraceFormat("missing MOSSTRC1 magic"));
+            return Err(TtdError::InvalidTraceFormat("missing ELYSTRC1 magic"));
         }
         let body = &bytes[TRACE_MAGIC.len()..];
         if !body.len().is_multiple_of(TRACE_RECORD_LEN) {
@@ -179,14 +179,14 @@ impl TraceStream {
         Self::from_records_and_writes(records, mem_writes, reg_writes)
     }
 
-    /// Loads a `.mosstrace` file from disk.
+    /// Loads a `.elysiatrace` file from disk.
     pub fn from_file(path: &Path) -> Result<Self, TtdError> {
         let bytes = fs::read(path)?;
-        Self::from_mosstrace_bytes(&bytes)
+        Self::from_elysiatrace_bytes(&bytes)
     }
 
-    /// Encodes a [`TraceStream`] back into `MOSSTRC1` `.mosstrace` bytes.
-    pub fn encode_mosstrace(records: &[TraceRecord]) -> Vec<u8> {
+    /// Encodes a [`TraceStream`] back into `ELYSTRC1` `.elysiatrace` bytes.
+    pub fn encode_elysiatrace(records: &[TraceRecord]) -> Vec<u8> {
         let mut out = Vec::with_capacity(TRACE_MAGIC.len() + records.len() * TRACE_RECORD_LEN);
         out.extend_from_slice(&TRACE_MAGIC);
         let mut buf = [0u8; TRACE_RECORD_LEN];

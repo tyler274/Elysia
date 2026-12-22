@@ -1,4 +1,4 @@
-//! `elysia-bhyve`: a one-process-per-VM userspace VMM for Moss `/dev/kvm`.
+//! `elysia-bhyve`: a one-process-per-VM userspace VMM for Elysia `/dev/kvm`.
 //!
 //! Like bhyve under Capsicum, the process sets the VM up with full rights,
 //! then narrows each descriptor it keeps and enters capability mode before

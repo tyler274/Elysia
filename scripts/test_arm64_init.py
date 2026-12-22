@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 
-KERNEL = Path("target/aarch64-unknown-none-softfloat/release/moss")
+KERNEL = Path("target/aarch64-unknown-none-softfloat/release/elysia")
 CLEAN = "Init process (PID 1) exited cleanly with status 0"
 
 
@@ -17,7 +17,7 @@ def boot(tmp, virtualization, cpus, init):
         "qemu-system-aarch64", "-M", f"virt,gic-version=3,virtualization={virtualization}",
         "-cpu", "cortex-a72", "-smp", str(cpus), "-m", "2G", "-nographic",
         "-monitor", "none", "-nic", "none", "-device", "virtio-rng-device",
-        "-kernel", tmp / "moss.bin", "-initrd", tmp / "root.img",
+        "-kernel", tmp / "elysia.bin", "-initrd", tmp / "root.img",
         "-append", f"--init=/{init} --rootfs=ext4fs --automount=/dev,devfs "
         "--automount=/tmp,tmpfs --automount=/proc,procfs --automount=/sys,sysfs",
     ]
@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory() as directory:
                        input=source, text=True, check=True)
     subprocess.run(["mkfs.ext4", "-q", "-F", "-d", root, "-b", "4096",
                     tmp / "root.img", "32M"], check=True)
-    subprocess.run(["llvm-objcopy", "-O", "binary", KERNEL, tmp / "moss.bin"], check=True)
+    subprocess.run(["llvm-objcopy", "-O", "binary", KERNEL, tmp / "elysia.bin"], check=True)
     boot(tmp, "on", 4, "success")
     boot(tmp, "off", 1, "success")
     boot(tmp, "on", 4, "failure")

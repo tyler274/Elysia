@@ -1,4 +1,4 @@
-//! Pure-safe `#![no_std]` Cyrene platform hardware cores for Moss (`M6.8a`).
+//! Pure-safe `#![no_std]` Cyrene platform hardware cores for Elysia (`M6.8a`).
 //!
 //! Provides hardware-neutral, allocation-free protocol codecs, register
 //! constants, and state machines:

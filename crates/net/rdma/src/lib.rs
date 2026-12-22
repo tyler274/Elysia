@@ -1,4 +1,4 @@
-//! Pure-safe `#![no_std]` RDMA control plane for Moss (`M6.6a`):
+//! Pure-safe `#![no_std]` RDMA control plane for Elysia (`M6.6a`):
 //! - [`handle`]: generation-checked typed handles and 16+16-bit `lkey`/`rkey` encoding.
 //! - [`table`]: acyclic verbs resource DAG
 //!   `Device -> Context -> Pd -> {Mr, Cq, Srq, Ah, Job} -> {Mw, Qp}` with dependent counts.

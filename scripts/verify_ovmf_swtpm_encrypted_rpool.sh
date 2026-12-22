@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Headless QEMU q35 + OVMF Enforcing Secure Boot + swtpm TPM 2.0 + Sprout
-# verification harness for booting Moss from an encrypted read-write ZFS root
+# verification harness for booting Elysia from an encrypted read-write ZFS root
 # (`rpool/root`) with a TPM2-sealed key (DAB-169 / ZFS-M5).
 #
 # All PK/KEK/db Secure Boot keys, swtpm state, and synthetic 32-byte raw ZFS
@@ -10,7 +10,7 @@
 #
 # Cases executed:
 #   1. Positive RW boot: sealed key at TPM2 persistent handle -> elysia-uefi
-#      unseals via EFI_TCG2_PROTOCOL -> Moss mounts encrypted root RW as / ->
+#      unseals via EFI_TCG2_PROTOCOL -> Elysia mounts encrypted root RW as / ->
 #      /init writes + fsyncs /boot_rw_test.txt -> CURIE_FC_EXIT=0.
 #   2. Positive reboot readback: fresh QEMU/OVMF/swtpm boot against mutated
 #      image -> /init reads back exact file contents -> CURIE_FC_EXIT=0.
@@ -27,7 +27,7 @@
 #
 # Usage:
 #   ./scripts/verify_ovmf_swtpm_encrypted_rpool.sh \
-#       --moss-efi <moss.efi> \
+#       --elysia-efi <elysia.efi> \
 #       --sprout-efi <sprout.efi> \
 #       [--pool-img <path> [--pool-img-2 <path>] --key-file <path> --dataset <rpool/root>] \
 #       [--unenc-img <path> --unenc-dataset <pool/ds>] \
@@ -36,7 +36,7 @@
 #       [--timeout <sec>] [--accel <auto|kvm|tcg>]
 set -euo pipefail
 
-MOSS_EFI=""
+ELYSIA_EFI=""
 SPROUT_EFI=""
 POOL_IMG=""
 POOL_IMG_2=""
@@ -54,7 +54,7 @@ QEMU_ACCEL="${QEMU_ACCEL:-auto}"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --moss-efi) MOSS_EFI="$2"; shift 2 ;;
+        --elysia-efi) ELYSIA_EFI="$2"; shift 2 ;;
         --sprout-efi) SPROUT_EFI="$2"; shift 2 ;;
         --pool-img) POOL_IMG="$2"; shift 2 ;;
         --pool-img-2) POOL_IMG_2="$2"; shift 2 ;;
@@ -81,7 +81,7 @@ if [ -n "${POOL_IMG_2}" ]; then
     MIRROR_MODE=1
 fi
 
-[ -n "${MOSS_EFI}" ] && [ -f "${MOSS_EFI}" ] || { echo "ERROR: --moss-efi not found: ${MOSS_EFI}" >&2; exit 2; }
+[ -n "${ELYSIA_EFI}" ] && [ -f "${ELYSIA_EFI}" ] || { echo "ERROR: --elysia-efi not found: ${ELYSIA_EFI}" >&2; exit 2; }
 [ -n "${SPROUT_EFI}" ] && [ -f "${SPROUT_EFI}" ] || { echo "ERROR: --sprout-efi not found: ${SPROUT_EFI}" >&2; exit 2; }
 
 QEMU_BIN="${QEMU_BIN:-qemu-system-x86_64}"
@@ -137,7 +137,7 @@ if [ "${QEMU_ACCEL}" = "auto" ]; then
     fi
 fi
 
-WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/moss-enc-rpool.XXXXXX")"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/elysia-enc-rpool.XXXXXX")"
 chmod 700 "${WORK_DIR}"
 SWTPM_PID=""
 QEMU_PID=""
@@ -275,7 +275,7 @@ for role in PK KEK db; do
     openssl req -newkey rsa:2048 -nodes \
         -keyout "${WORK_DIR}/keys/${role}/${role}.key" \
         -new -x509 -sha256 -days 1 \
-        -subj "/CN=Moss Ephemeral Test ${role}/" \
+        -subj "/CN=Elysia Ephemeral Test ${role}/" \
         -out "${WORK_DIR}/keys/${role}/${role}.pem" >/dev/null 2>&1
 done
 OWNER_GUID="$(tr -d '[:space:]' <"${WORK_DIR}/GUID")"
@@ -289,11 +289,11 @@ ENROLLED_VARS="${WORK_DIR}/OVMF_VARS.enrolled.fd"
     --sb >/dev/null
 
 SPROUT_SIGNED="${WORK_DIR}/sprout.signed.efi"
-MOSS_SIGNED="${WORK_DIR}/moss.signed.efi"
+ELYSIA_SIGNED="${WORK_DIR}/elysia.signed.efi"
 "${SBSIGN_BIN}" --key "${WORK_DIR}/keys/db/db.key" --cert "${WORK_DIR}/keys/db/db.pem" \
     --output "${SPROUT_SIGNED}" "${SPROUT_EFI}" >/dev/null 2>&1
 "${SBSIGN_BIN}" --key "${WORK_DIR}/keys/db/db.key" --cert "${WORK_DIR}/keys/db/db.pem" \
-    --output "${MOSS_SIGNED}" "${MOSS_EFI}" >/dev/null 2>&1
+    --output "${ELYSIA_SIGNED}" "${ELYSIA_EFI}" >/dev/null 2>&1
 
 # Provision an ephemeral swtpm state directory optionally sealing a 32-byte key at TPM_HANDLE.
 provision_swtpm_state() {
@@ -348,9 +348,9 @@ build_esp_image() {
     "${PARTED_BIN}" --script "${img}" set 1 esp on >/dev/null 2>&1
     truncate -s 38M "${part}"
     "${MKFS_VFAT_BIN}" -F 32 -n EFI "${part}" >/dev/null
-    "${MMD_BIN}" -i "${part}" ::/EFI ::/EFI/BOOT ::/EFI/moss ::/loader
+    "${MMD_BIN}" -i "${part}" ::/EFI ::/EFI/BOOT ::/EFI/elysia ::/loader
     "${MCOPY_BIN}" -i "${part}" "${SPROUT_SIGNED}" ::/EFI/BOOT/BOOTX64.EFI
-    "${MCOPY_BIN}" -i "${part}" "${MOSS_SIGNED}" ::/EFI/moss/moss.efi
+    "${MCOPY_BIN}" -i "${part}" "${ELYSIA_SIGNED}" ::/EFI/elysia/elysia.efi
     "${MCOPY_BIN}" -i "${part}" "${sprout_toml}" ::/sprout.toml
     dd if="${part}" of="${img}" bs=1M seek=1 conv=notrunc status=none
     rm -f "${part}"
@@ -365,15 +365,15 @@ version = 1
 
 [options]
 menu-timeout = 0
-default-entry = "moss"
+default-entry = "elysia"
 
-[actions.boot-moss.chainload]
-path = "\\\\EFI\\\\moss\\\\moss.efi"
+[actions.boot-elysia.chainload]
+path = "\\\\EFI\\\\elysia\\\\elysia.efi"
 options = ["--rootfs=zfs", "--zfs-root-dataset=${ds}", "--zfs-tpm-handle=${TPM_HANDLE}", "--zfs-tpm-require", "--automount=/dev,devfs", "--init=/init", "--init-arg=${init_arg}"]
 
-[entries.moss]
-title = "Moss Encrypted ZFS Root"
-actions = ["boot-moss"]
+[entries.elysia]
+title = "Elysia Encrypted ZFS Root"
+actions = ["boot-elysia"]
 EOF
     if grep -iq -- "${KEY_HEX}" "${out}"; then
         echo "FAIL: ephemeral key leaked into sprout.toml" >&2
@@ -437,10 +437,10 @@ run_vm_case() {
             -device "pcie-root-port,id=rp0,slot=1,bus=pcie.0"
             -device "x3130-upstream,id=sw_up,bus=rp0"
             -device "xio3130-downstream,id=sw_dn0,bus=sw_up,chassis=1,slot=0"
-            -device "nvme,bus=sw_dn0,drive=rpool,serial=MOSSENC0"
+            -device "nvme,bus=sw_dn0,drive=rpool,serial=ELYSIAENC0"
         )
     elif [ "${POOL_BUS}" = "nvme" ]; then
-        qemu_args+=(-device "nvme,drive=rpool,serial=MOSSENC0")
+        qemu_args+=(-device "nvme,drive=rpool,serial=ELYSIAENC0")
     else
         qemu_args+=(-device "virtio-blk-pci,drive=rpool")
     fi
@@ -449,10 +449,10 @@ run_vm_case() {
         if [ "${POOL_BUS}" = "nvme" ] && [ "${SWITCH_TOPOLOGY}" -eq 1 ]; then
             qemu_args+=(
                 -device "xio3130-downstream,id=sw_dn1,bus=sw_up,chassis=2,slot=1"
-                -device "nvme,bus=sw_dn1,drive=rpool2,serial=MOSSENC1"
+                -device "nvme,bus=sw_dn1,drive=rpool2,serial=ELYSIAENC1"
             )
         elif [ "${POOL_BUS}" = "nvme" ]; then
-            qemu_args+=(-device "nvme,drive=rpool2,serial=MOSSENC1")
+            qemu_args+=(-device "nvme,drive=rpool2,serial=ELYSIAENC1")
         else
             qemu_args+=(-device "virtio-blk-pci,drive=rpool2")
         fi

@@ -1,4 +1,4 @@
-//! Transport-agnostic VirtIO block device driver implementing Moss's `BlockDevice`.
+//! Transport-agnostic VirtIO block device driver implementing Elysia's `BlockDevice`.
 
 use alloc::{boxed::Box, sync::Arc};
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -22,7 +22,7 @@ use crate::{
     sync::SpinLock,
 };
 
-/// Logical block size exposed to Moss's `BlockBuffer` / `Ext4Filesystem` (`4 KiB`).
+/// Logical block size exposed to Elysia's `BlockBuffer` / `Ext4Filesystem` (`4 KiB`).
 const BLOCK_SIZE: usize = PAGE_SIZE;
 /// Number of 512-byte VirtIO sectors per 4 KiB logical block.
 const SECTORS_PER_BLOCK: u64 = (BLOCK_SIZE / SECTOR_SIZE) as u64;

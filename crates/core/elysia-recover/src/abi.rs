@@ -1,30 +1,28 @@
-//! Pinned `RT-M6` `struct moss_fault_info` ([`FaultReport`]) ABI and Moss
-//! `prctl(2)` fault-recovery constants matching `include/moss/recover.h`.
+//! Pinned `RT-M6` `struct elysia_fault_info` ([`FaultReport`]) ABI and Elysia
+//! `prctl(2)` fault-recovery constants matching `include/elysia/recover.h`.
 
 use core::fmt;
 use core::mem::{align_of, offset_of, size_of};
 
 /// `prctl(2)` operation installing a fault-recovery policy and optional checkpoint.
-pub const PR_MOSS_SET_FAULT_POLICY: u64 = 0x4D4F_5353;
+pub const PR_ELYSIA_SET_FAULT_POLICY: u64 = 0x4D4F_5353;
 /// `prctl(2)` operation querying the active fault-recovery policy.
-pub const PR_MOSS_GET_FAULT_POLICY: u64 = 0x4D4F_5354;
+pub const PR_ELYSIA_GET_FAULT_POLICY: u64 = 0x4D4F_5354;
 /// `prctl(2)` operation arming a task recovery checkpoint (`prctl`).
-pub const PR_MOSS_SET_CHECKPOINT: u64 = 0x4D4F_5355;
+pub const PR_ELYSIA_SET_CHECKPOINT: u64 = 0x4D4F_5355;
 /// `prctl(2)` operation managing `VMA_CHECKPOINT_COW` scoped dirty-page checkpoints.
 ///
-/// Assigned the next free slot after `PR_MOSS_SET_MEMGUARD` (`0x4D4F_5365`).
-pub const PR_MOSS_CHECKPOINT_COW: u64 = 0x4D4F_5366;
-/// Clean Elysia alias for [`PR_MOSS_CHECKPOINT_COW`].
-pub const PR_ELYSIA_CHECKPOINT_COW: u64 = PR_MOSS_CHECKPOINT_COW;
+/// Assigned the next free slot after `PR_ELYSIA_SET_MEMGUARD` (`0x4D4F_5365`).
+pub const PR_ELYSIA_CHECKPOINT_COW: u64 = 0x4D4F_5366;
 
-/// Return value when `PR_MOSS_SET_FAULT_POLICY` initially arms a policy.
-pub const MOSS_RECOVER_ARMED: i64 = 0;
+/// Return value when `PR_ELYSIA_SET_FAULT_POLICY` initially arms a policy.
+pub const ELYSIA_RECOVER_ARMED: i64 = 0;
 /// Return value observed when rolling back to a `SafeResumeCheckpoint`.
-pub const MOSS_RECOVER_CHECKPOINT: i64 = 1;
+pub const ELYSIA_RECOVER_CHECKPOINT: i64 = 1;
 /// Return value observed on a warm `RestartPartition` recovery.
-pub const MOSS_RECOVER_RESTART_WARM: i64 = 2;
+pub const ELYSIA_RECOVER_RESTART_WARM: i64 = 2;
 /// Return value observed on a cold `RestartPartition` recovery.
-pub const MOSS_RECOVER_RESTART_COLD: i64 = 3;
+pub const ELYSIA_RECOVER_RESTART_COLD: i64 = 3;
 
 /// VMA flag enabling scoped copy-on-write dirty-page checkpointing.
 pub const VMA_CHECKPOINT_COW: u64 = 1 << 20;
@@ -33,22 +31,22 @@ pub const VMA_CHECKPOINT_ACTIVE: u64 = 1 << 21;
 /// VMA flag indicating the most recent checkpoint scope committed cleanly.
 pub const VMA_CHECKPOINT_COMMITTED: u64 = 1 << 22;
 
-/// Pinned schema version of [`FaultReport`] (`struct moss_fault_info`).
-pub const MOSS_FAULT_INFO_VERSION: u32 = 1;
-/// Exact encoded byte size of [`FaultReport`] (`struct moss_fault_info`).
-pub const MOSS_FAULT_INFO_SIZE: usize = 64;
+/// Pinned schema version of [`FaultReport`] (`struct elysia_fault_info`).
+pub const ELYSIA_FAULT_INFO_VERSION: u32 = 1;
+/// Exact encoded byte size of [`FaultReport`] (`struct elysia_fault_info`).
+pub const ELYSIA_FAULT_INFO_SIZE: usize = 64;
 
 /// All defined access-flag bits in [`FaultAccessFlags`].
-pub const MOSS_FAULT_ACCESS_MASK: u32 = 0x0F;
+pub const ELYSIA_FAULT_ACCESS_MASK: u32 = 0x0F;
 
 /// Errors returned by `elysia-recover` ABI codecs and policy checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoverError {
-    /// Provided buffer is shorter than [`MOSS_FAULT_INFO_SIZE`].
+    /// Provided buffer is shorter than [`ELYSIA_FAULT_INFO_SIZE`].
     BufferTooShort,
-    /// `version` does not match [`MOSS_FAULT_INFO_VERSION`].
+    /// `version` does not match [`ELYSIA_FAULT_INFO_VERSION`].
     VersionMismatch,
-    /// `struct_size` does not match [`MOSS_FAULT_INFO_SIZE`].
+    /// `struct_size` does not match [`ELYSIA_FAULT_INFO_SIZE`].
     InvalidStructSize,
     /// `fault_kind` discriminant is unrecognized.
     InvalidFaultKind,
@@ -70,12 +68,12 @@ impl fmt::Display for RecoverError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::BufferTooShort => f.write_str("fault info buffer shorter than 64 bytes"),
-            Self::VersionMismatch => f.write_str("unsupported moss_fault_info version"),
-            Self::InvalidStructSize => f.write_str("invalid moss_fault_info struct_size"),
+            Self::VersionMismatch => f.write_str("unsupported elysia_fault_info version"),
+            Self::InvalidStructSize => f.write_str("invalid elysia_fault_info struct_size"),
             Self::InvalidFaultKind => f.write_str("unknown fault_kind discriminant"),
             Self::InvalidPolicy => f.write_str("unknown fault policy discriminant"),
             Self::InvalidAccessFlags => f.write_str("unknown bits in access_flags"),
-            Self::NonZeroReserved => f.write_str("non-zero reserved field in moss_fault_info"),
+            Self::NonZeroReserved => f.write_str("non-zero reserved field in elysia_fault_info"),
             Self::Quarantined => f.write_str("recovery scope is permanently quarantined"),
             Self::AlreadyCheckpointed => f.write_str("checkpoint scope already active"),
             Self::NoActiveCheckpoint => f.write_str("no active checkpoint scope"),
@@ -86,7 +84,7 @@ impl fmt::Display for RecoverError {
 /// Opt-in memory-fault recovery policy matching `cpu::fault_recovery::FaultPolicy`.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum MossFaultPolicy {
+pub enum ElysiaFaultPolicy {
     /// Strict fail-closed termination (default; never recovers).
     #[default]
     FailClosed = 0,
@@ -100,7 +98,7 @@ pub enum MossFaultPolicy {
     RestartPartition = 4,
 }
 
-impl MossFaultPolicy {
+impl ElysiaFaultPolicy {
     /// Decodes a raw `u32` policy discriminant, rejecting unknown values.
     #[inline]
     pub const fn from_raw(raw: u32) -> Option<Self> {
@@ -121,7 +119,7 @@ impl MossFaultPolicy {
     }
 }
 
-/// Memory/CPU fault classification matching `MOSS_FAULT_KIND_*` in `<moss/recover.h>`.
+/// Memory/CPU fault classification matching `ELYSIA_FAULT_KIND_*` in `<elysia/recover.h>`.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FaultKind {
@@ -165,7 +163,7 @@ impl FaultKind {
     }
 }
 
-/// Bitmask describing the faulting memory access (`MOSS_FAULT_ACCESS_*`).
+/// Bitmask describing the faulting memory access (`ELYSIA_FAULT_ACCESS_*`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FaultAccessFlags(u32);
 
@@ -182,7 +180,7 @@ impl FaultAccessFlags {
     /// Constructs validated flags, rejecting any unknown reserved bits.
     #[inline]
     pub const fn from_bits(bits: u32) -> Result<Self, RecoverError> {
-        if (bits & !MOSS_FAULT_ACCESS_MASK) != 0 {
+        if (bits & !ELYSIA_FAULT_ACCESS_MASK) != 0 {
             Err(RecoverError::InvalidAccessFlags)
         } else {
             Ok(Self(bits))
@@ -196,18 +194,18 @@ impl FaultAccessFlags {
     }
 }
 
-/// Pinned 64-byte `#[repr(C)]` ABI matching `struct moss_fault_info` in
-/// `<moss/recover.h>`.
+/// Pinned 64-byte `#[repr(C)]` ABI matching `struct elysia_fault_info` in
+/// `<elysia/recover.h>`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FaultReport {
-    /// Schema version (must equal [`MOSS_FAULT_INFO_VERSION`]).
+    /// Schema version (must equal [`ELYSIA_FAULT_INFO_VERSION`]).
     pub version: u32,
-    /// Struct size in bytes (must equal [`MOSS_FAULT_INFO_SIZE`]).
+    /// Struct size in bytes (must equal [`ELYSIA_FAULT_INFO_SIZE`]).
     pub struct_size: u32,
     /// Raw [`FaultKind`] discriminant.
     pub fault_kind: u32,
-    /// Raw [`MossFaultPolicy`] discriminant active when the fault occurred.
+    /// Raw [`ElysiaFaultPolicy`] discriminant active when the fault occurred.
     pub policy: u32,
     /// Faulting linear address (`CR2` / `FAR_EL1`).
     pub fault_addr: u64,
@@ -226,7 +224,7 @@ pub struct FaultReport {
 }
 
 const _: () = {
-    assert!(size_of::<FaultReport>() == MOSS_FAULT_INFO_SIZE);
+    assert!(size_of::<FaultReport>() == ELYSIA_FAULT_INFO_SIZE);
     assert!(align_of::<FaultReport>() == 8);
     assert!(offset_of!(FaultReport, version) == 0x00);
     assert!(offset_of!(FaultReport, struct_size) == 0x04);
@@ -247,7 +245,7 @@ impl FaultReport {
     #[allow(clippy::too_many_arguments)]
     pub const fn new(
         kind: FaultKind,
-        policy: MossFaultPolicy,
+        policy: ElysiaFaultPolicy,
         fault_addr: u64,
         fault_ip: u64,
         fault_sp: u64,
@@ -256,8 +254,8 @@ impl FaultReport {
         timestamp_ns: u64,
     ) -> Self {
         Self {
-            version: MOSS_FAULT_INFO_VERSION,
-            struct_size: MOSS_FAULT_INFO_SIZE as u32,
+            version: ELYSIA_FAULT_INFO_VERSION,
+            struct_size: ELYSIA_FAULT_INFO_SIZE as u32,
             fault_kind: kind as u32,
             policy: policy as u32,
             fault_addr,
@@ -272,19 +270,19 @@ impl FaultReport {
 
     /// Validates header version, size, discriminants, access flags, and reserved field.
     pub const fn validate(&self) -> Result<(), RecoverError> {
-        if self.version != MOSS_FAULT_INFO_VERSION {
+        if self.version != ELYSIA_FAULT_INFO_VERSION {
             return Err(RecoverError::VersionMismatch);
         }
-        if self.struct_size != MOSS_FAULT_INFO_SIZE as u32 {
+        if self.struct_size != ELYSIA_FAULT_INFO_SIZE as u32 {
             return Err(RecoverError::InvalidStructSize);
         }
         if FaultKind::from_raw(self.fault_kind).is_none() {
             return Err(RecoverError::InvalidFaultKind);
         }
-        if MossFaultPolicy::from_raw(self.policy).is_none() {
+        if ElysiaFaultPolicy::from_raw(self.policy).is_none() {
             return Err(RecoverError::InvalidPolicy);
         }
-        if (self.access_flags & !MOSS_FAULT_ACCESS_MASK) != 0 {
+        if (self.access_flags & !ELYSIA_FAULT_ACCESS_MASK) != 0 {
             return Err(RecoverError::InvalidAccessFlags);
         }
         if self.reserved != 0 {
@@ -296,7 +294,7 @@ impl FaultReport {
     /// Encodes this report into a 64-byte little-endian buffer after validation.
     pub fn encode(&self, out: &mut [u8]) -> Result<(), RecoverError> {
         self.validate()?;
-        if out.len() < MOSS_FAULT_INFO_SIZE {
+        if out.len() < ELYSIA_FAULT_INFO_SIZE {
             return Err(RecoverError::BufferTooShort);
         }
         out[0x00..0x04].copy_from_slice(&self.version.to_le_bytes());
@@ -315,7 +313,7 @@ impl FaultReport {
 
     /// Decodes and strictly validates a 64-byte little-endian [`FaultReport`].
     pub fn decode(buf: &[u8]) -> Result<Self, RecoverError> {
-        if buf.len() < MOSS_FAULT_INFO_SIZE {
+        if buf.len() < ELYSIA_FAULT_INFO_SIZE {
             return Err(RecoverError::BufferTooShort);
         }
         let report = Self {

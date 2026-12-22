@@ -1925,7 +1925,7 @@ mod tests {
     #[test]
     fn zram_encrypted_roundtrip_tamper_detection_and_zero_plaintext_canaries() {
         let key = [0x5Au8; 32];
-        let canary = b"MOSS_SECRET_CANARY_9876543210!";
+        let canary = b"ELYSIA_SECRET_CANARY_9876543210!";
         let secret_page = canary_page(canary);
         let random_secret = {
             let mut p = incompressible_page(0xCAFE_BABE_DEAD_BEEF);

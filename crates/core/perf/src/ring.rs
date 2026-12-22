@@ -441,7 +441,7 @@ mod tests {
         encode_perfetto_event(
             &PerfettoTraceEvent {
                 name: "irq\"handler",
-                category: "moss,irq",
+                category: "elysia,irq",
                 phase: PerfettoPhase::Complete,
                 ts_us: 1000,
                 dur_us: Some(25),
@@ -453,7 +453,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             core::str::from_utf8(jw.as_bytes()).unwrap(),
-            r#"{"name":"irq\"handler","cat":"moss,irq","ph":"X","ts":1000,"dur":25,"pid":0,"tid":2}"#
+            r#"{"name":"irq\"handler","cat":"elysia,irq","ph":"X","ts":1000,"dur":25,"pid":0,"tid":2}"#
         );
     }
 }

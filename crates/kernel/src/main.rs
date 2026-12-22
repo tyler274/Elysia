@@ -338,7 +338,7 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
 
         while let Some(blk_dev) = drivers::virtio::block_device(idx) {
             let fs_id = VFS.alloc_fs_id();
-            match drivers::fs::zfs::MossZfsFilesystem::mount_encrypted_root(
+            match drivers::fs::zfs::ElysiaZfsFilesystem::mount_encrypted_root(
                 blk_dev,
                 fs_id,
                 &sealed_key,
@@ -361,7 +361,7 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
         }
         if root_disk.is_none() {
             let fs_id = VFS.alloc_fs_id();
-            match drivers::fs::zfs::MossZfsFilesystem::mount_encrypted_root_from_nvme(
+            match drivers::fs::zfs::ElysiaZfsFilesystem::mount_encrypted_root_from_nvme(
                 fs_id,
                 &sealed_key,
             ) {
@@ -688,7 +688,7 @@ async fn run_x86_64_nvme_gpu_smoke() {
             iommu_summary.total_events, 0,
             "AMD-Vi reported unexpected fault events during NVMe PRP DMA"
         );
-        // Moss has no xHCI driver, so the qemu-xhci function issues no DMA and
+        // Elysia has no xHCI driver, so the qemu-xhci function issues no DMA and
         // can be bound to a scratch domain without disturbing a live device.
         let idle_xhci = pci_devs
             .iter()
@@ -722,7 +722,7 @@ async fn run_x86_64_nvme_gpu_smoke() {
         nvme.interrupt_mode(),
         nvme.irq_count(),
     ));
-    arch::x86_64::serial::write_fmt(format_args!("MOSS_NVME_GPU_SMOKE_PASS\n"));
+    arch::x86_64::serial::write_fmt(format_args!("ELYSIA_NVME_GPU_SMOKE_PASS\n"));
     arch::x86_64::serial::write_fmt(format_args!("CURIE_FC_EXIT=0\n"));
     ArchImpl::power_off();
 }
@@ -775,15 +775,15 @@ fn parse_args(args: &str) -> KOptions {
         zfs_tpm_require: false,
     };
 
-    // Separate Moss `--option` arguments from standard Linux/Firecracker
+    // Separate Elysia `--option` arguments from standard Linux/Firecracker
     // positional key=value tokens (`console=ttyS0`, `virtio_mmio.device=...`,
     // `root=/dev/vda`, `init=/bin/usertest`) so `getargs` does not stop early
     // on non-option tokens.
-    let mut moss_tokens: Vec<&str> = Vec::new();
+    let mut elysia_tokens: Vec<&str> = Vec::new();
     let mut iter = args.split_whitespace();
     while let Some(tok) = iter.next() {
         if tok.starts_with('-') {
-            moss_tokens.push(tok);
+            elysia_tokens.push(tok);
             if !tok.contains('=')
                 && matches!(
                     tok,
@@ -797,7 +797,7 @@ fn parse_args(args: &str) -> KOptions {
                 )
                 && let Some(val) = iter.next()
             {
-                moss_tokens.push(val);
+                elysia_tokens.push(val);
             }
         } else if let Some(val) = tok.strip_prefix("init=") {
             kopts.init = Some(PathBuf::from(val));
@@ -809,7 +809,7 @@ fn parse_args(args: &str) -> KOptions {
         }
     }
 
-    let mut opts = Options::new(moss_tokens.into_iter());
+    let mut opts = Options::new(elysia_tokens.into_iter());
     loop {
         match opts.next_opt() {
             Ok(Some(arg)) => match arg {
@@ -869,9 +869,9 @@ pub fn kmain(args: String, ctx_frame: *mut UserCtx) {
         arch::x86_64::debug::set_trace_syscalls(kopts.trace_syscalls);
         arch::x86_64::debug::set_debug_faults(kopts.debug_faults);
         log::info!(
-            "Moss kmain online on {} ({}), cmdline=\"{}\", init={:?}, rootfs={:?}",
+            "Elysia kmain online on {} ({}), cmdline=\"{}\", init={:?}, rootfs={:?}",
             ArchImpl::name(),
-            env!("MOSS_VERSION"),
+            env!("ELYSIA_VERSION"),
             args,
             kopts.init.as_ref().map(|p| p.as_str()),
             kopts.root_fs.as_deref(),
@@ -892,7 +892,7 @@ pub fn kmain(args: String, ctx_frame: *mut UserCtx) {
         drivers::platform::register_platform_telemetry();
         drivers::media::probe_all_media();
 
-        // Transition all CPUs into Moss's EEVDF scheduler and launch init from the
+        // Transition all CPUs into Elysia's EEVDF scheduler and launch init from the
         // attached VirtIO block rootfs (or fall back to the embedded Ring-3 smoke
         // ELF64 on tmpfs when booted with `--no-rootfs`).
         ArchImpl::disable_interrupts();

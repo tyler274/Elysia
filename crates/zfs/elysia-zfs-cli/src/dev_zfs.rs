@@ -1,5 +1,5 @@
 //! `dev-zfs-frame` applet: builds, decodes, and round-trip verifies
-//! `DevZfsTransportCodec` frames matching Moss's `/dev/zfs` (`ReservedMajors::Zfs = 230`)
+//! `DevZfsTransportCodec` frames matching Elysia's `/dev/zfs` (`ReservedMajors::Zfs = 230`)
 //! `write`+`read` / `ioctl` wire protocol.
 
 use std::fs;

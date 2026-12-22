@@ -1,5 +1,5 @@
 //! Linux `x86_64` syscall MSR setup (`SYSCALL`/`SYSRET`) and full syscall
-//! dispatch table wired into Moss's arch-independent syscall implementations.
+//! dispatch table wired into Elysia's arch-independent syscall implementations.
 
 use alloc::boxed::Box;
 use core::sync::atomic::Ordering;
@@ -255,7 +255,7 @@ async fn syscall_user_dispatch(ctx: &ProcessCtx) -> bool {
     if sud.bypasses(ip) {
         return false;
     }
-    // Moss's default restorer always returns, like Linux's vDSO sigreturn.
+    // Elysia's default restorer always returns, like Linux's vDSO sigreturn.
     const SYS_RT_SIGRETURN: u64 = 15;
     const SIGTRAMP_RET: u64 = crate::arch::x86_64::proc::SIGTRAMP_VA.value() as u64 + 7;
     if nr == SYS_RT_SIGRETURN && ip == SIGTRAMP_RET {

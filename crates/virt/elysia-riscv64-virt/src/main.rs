@@ -673,7 +673,7 @@ fn load_init() -> u64 {
         pages += 1;
     }
     println!(
-        "moss-riscv64: init ELF loaded, entry={:#x}, {} segments, {pages} user pages",
+        "elysia-riscv64: init ELF loaded, entry={:#x}, {} segments, {pages} user pages",
         exec.entry,
         exec.segments().count()
     );
@@ -798,7 +798,7 @@ extern "C" fn user_trap(frame: &mut UserFrame) {
     }
     if scause != SCAUSE_ECALL_U {
         println!(
-            "moss-riscv64: PID 1 killed by trap scause={scause:#x} stval={stval:#x} sepc={:#x}",
+            "elysia-riscv64: PID 1 killed by trap scause={scause:#x} stval={stval:#x} sepc={:#x}",
             frame.sepc
         );
         sbi_shutdown(SrstReason::SystemFailure);
@@ -817,7 +817,7 @@ extern "C" fn user_trap(frame: &mut UserFrame) {
                 None => {
                     USER_EFAULTS.fetch_add(1, Ordering::Relaxed);
                     println!(
-                        "moss-riscv64: SUD selector fault at {sel_va:#x} (SIGSYS nr={nr} sepc={ecall_pc:#x})"
+                        "elysia-riscv64: SUD selector fault at {sel_va:#x} (SIGSYS nr={nr} sepc={ecall_pc:#x})"
                     );
                     sbi_shutdown(SrstReason::SystemFailure);
                 }
@@ -827,7 +827,7 @@ extern "C" fn user_trap(frame: &mut UserFrame) {
         if !matches!(verdict, riscv64::sud::SelectorVerdict::Allow) {
             USER_SUD_DISPATCHES.fetch_add(1, Ordering::Relaxed);
             println!(
-                "moss-riscv64: SUD SIGSYS={} code={} syscall={nr} sepc={ecall_pc:#x} verdict={verdict:?}",
+                "elysia-riscv64: SUD SIGSYS={} code={} syscall={nr} sepc={ecall_pc:#x} verdict={verdict:?}",
                 riscv64::sud::SIGSYS,
                 riscv64::sud::SYS_USER_DISPATCH
             );
@@ -899,12 +899,12 @@ extern "C" fn boot_main(hartid: u64, dtb: u64) -> ! {
         .into_result()
         .unwrap_or(u64::MAX);
     println!(
-        "moss-riscv64: S-mode entry on hart {hartid}, dtb={dtb:#x}, SBI v{}.{} impl={impl_id} dbcn={}",
+        "elysia-riscv64: S-mode entry on hart {hartid}, dtb={dtb:#x}, SBI v{}.{} impl={impl_id} dbcn={}",
         spec.major,
         spec.minor,
         USE_DBCN.load(Ordering::Relaxed)
     );
-    println!("moss-riscv64: Elysia stack · Miss Pink Elf");
+    println!("elysia-riscv64: Elysia stack · Miss Pink Elf");
     for (ext, name) in [(SbiExtensionId::Hsm, "HSM"), (SbiExtensionId::Srst, "SRST")] {
         assert!(sbi_probe(ext), "SBI {name} extension missing");
     }
@@ -923,12 +923,12 @@ extern "C" fn boot_main(hartid: u64, dtb: u64) -> ! {
     );
     SATP.store(installed, Ordering::Release);
     println!(
-        "moss-riscv64: Sv39 on, satp={installed:#x}, {} W^X-validated 4K leaves",
+        "elysia-riscv64: Sv39 on, satp={installed:#x}, {} W^X-validated 4K leaves",
         MAPPED_LEAVES.load(Ordering::Relaxed)
     );
 
     assert!(wx_probe(), "store to .rodata did not fault under Sv39");
-    println!("moss-riscv64: W^X probe faulted on store to .rodata as expected");
+    println!("elysia-riscv64: W^X probe faulted on store to .rodata as expected");
 
     let mut started = 0u32;
     for target in 0..MAX_HARTS as u64 {
@@ -994,7 +994,7 @@ extern "C" fn secondary_main(hartid: u64) -> ! {
     // secondary, and it covers this hart's stack (inside `__stacks`).
     unsafe { write_satp(satp) };
     assert_eq!(read_satp(), satp.raw());
-    println!("moss-riscv64: hart {hartid} online (Sv39 shared root)");
+    println!("elysia-riscv64: hart {hartid} online (Sv39 shared root)");
     ONLINE.fetch_add(1, Ordering::AcqRel);
     ecall(SbiExtensionId::Hsm.raw(), fid::HSM_HART_STOP, 0, 0, 0);
     loop {
@@ -1006,6 +1006,6 @@ extern "C" fn secondary_main(hartid: u64) -> ! {
 fn panic(info: &PanicInfo) -> ! {
     // Break a lock held by the panicking hart so the message still prints.
     CONSOLE_LOCK.store(false, Ordering::Release);
-    println!("moss-riscv64: PANIC: {info}");
+    println!("elysia-riscv64: PANIC: {info}");
     sbi_shutdown(SrstReason::SystemFailure)
 }

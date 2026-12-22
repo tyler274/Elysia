@@ -209,7 +209,7 @@ mod kani_proofs {
         // avoids 144 chained symbolic 64-bit adders in SAT while exhaustively proving
         // zio_eck_t roundtrip and single-bit tamper rejection across both byte orders.
         let mut block = [0u8; 48];
-        block[..8].copy_from_slice(b"MOSSZFS!");
+        block[..8].copy_from_slice(b"ELYSIAZFS!");
         let endian = if kani::any() {
             Endianness::Little
         } else {

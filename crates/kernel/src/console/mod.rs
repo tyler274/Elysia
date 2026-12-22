@@ -117,7 +117,7 @@ impl Log for ConsoleLogger {
             uptime.subsec_micros(),
             record
                 .module_path()
-                .map(|x| x.strip_prefix("moss::").unwrap_or(x))
+                .map(|x| x.strip_prefix("elysia::").unwrap_or(x))
                 .unwrap_or(""),
             *record.args()
         );

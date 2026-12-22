@@ -3,7 +3,7 @@ name = "elysia-recover"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Pure-safe no_std RT-M6 SEGV recovery SDK, FaultReport ABI, and VMA_CHECKPOINT_COW rollback model for Moss"
+description = "Pure-safe no_std RT-M6 SEGV recovery SDK, FaultReport ABI, and VMA_CHECKPOINT_COW rollback model for Elysia"
 
 [features]
 default = []

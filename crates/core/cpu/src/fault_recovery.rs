@@ -1,8 +1,8 @@
 //! Fail-closed fault recovery primitives (`RT-M6.1`).
 //!
 //! Provides the architecture-independent policy, anti-livelock recovery budget,
-//! and Ring-0 exception-table (`__moss_ex_table`) binary-search primitives used
-//! by Moss's opt-in memory-fault recovery architecture:
+//! and Ring-0 exception-table (`__elysia_ex_table`) binary-search primitives used
+//! by Elysia's opt-in memory-fault recovery architecture:
 //!
 //! - [`FaultPolicy`] defaults strictly to [`FaultPolicy::FailClosed`]; no fault
 //!   recovery path is ever active unless opted into explicitly.
@@ -153,7 +153,7 @@ impl RecoveryBudget {
     }
 }
 
-/// One entry in the Ring-0 `.__moss_ex_table` exception fixup section.
+/// One entry in the Ring-0 `.__elysia_ex_table` exception fixup section.
 ///
 /// Each entry pairs a faulting kernel instruction address (`insn_rip`) with
 /// the recovery landing pad (`fixup_rip`) within the same kernel image.

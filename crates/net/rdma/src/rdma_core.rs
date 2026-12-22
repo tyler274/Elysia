@@ -413,7 +413,7 @@ fn finish_nlmsg(msg_type: u16, flags: u16, seq: u32, pid: u32, attrs: &[u8]) -> 
 pub struct NldevInfo<'a> {
     /// Device index (`1`-based).
     pub dev_index: u32,
-    /// Device name (e.g. `"moss0"`).
+    /// Device name (e.g. `"elysia0"`).
     pub dev_name: &'a str,
     /// Firmware version string.
     pub fw_ver: &'a str,
@@ -956,7 +956,7 @@ mod tests {
     fn netlink_rdma_and_sysfs_format() {
         let info = NldevInfo {
             dev_index: 1,
-            dev_name: "moss0",
+            dev_name: "elysia0",
             fw_ver: "0.2.2",
             port_count: 1,
             node_guid: 0x4d4f_5353_0000_0001,
@@ -970,7 +970,7 @@ mod tests {
         assert_eq!(rdma_nl_op(ty), RDMA_NLDEV_CMD_GET);
         assert_eq!(flags, NLM_F_MULTI);
         assert_eq!((seq, pid), (7, 42));
-        assert!(msg.windows(5).any(|w| w == b"moss0"));
+        assert!(msg.windows(5).any(|w| w == b"elysia0"));
         assert_eq!(
             format_guid_colon(0x4d4f_5353_0000_0001),
             "4d4f:5353:0000:0001\n"

@@ -1,4 +1,4 @@
-//! Formal state-machine model of Moss's lock-free Dekker-synchronized x86_64
+//! Formal state-machine model of Elysia's lock-free Dekker-synchronized x86_64
 //! SMP TLB shootdown protocol (`src/arch/x86_64/memory/tlb.rs`).
 //!
 //! Models two CPUs (shooter + remote target) sharing an address space with an

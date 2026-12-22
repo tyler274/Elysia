@@ -16,7 +16,7 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
-KERNEL = HERE.parents[3] / "target/x86_64-unknown-none/release/moss"
+KERNEL = HERE.parents[3] / "target/x86_64-unknown-none/release/elysia"
 
 
 def boot(tmp, arg, rootfs, expect=()):

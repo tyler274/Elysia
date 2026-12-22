@@ -2,7 +2,7 @@
 name = "ftmr"
 version = "0.2.2"
 edition = "2024"
-description = "Pure-safe no_std redundancy voters for Moss: exact 2oo3/2oo2, mid-value select, monotone quorum degradation and OM(1)/SM(1) agreement"
+description = "Pure-safe no_std redundancy voters for Elysia: exact 2oo3/2oo2, mid-value select, monotone quorum degradation and OM(1)/SM(1) agreement"
 license = "MIT"
 
 [dependencies]

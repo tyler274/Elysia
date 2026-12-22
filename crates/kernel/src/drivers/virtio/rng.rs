@@ -24,7 +24,7 @@ unsafe impl Send for VirtioTransportRng {}
 unsafe impl Sync for VirtioTransportRng {}
 
 impl VirtioTransportRng {
-    /// Initializes a `VirtioTransportRng` and registers it with Moss's entropy pool.
+    /// Initializes a `VirtioTransportRng` and registers it with Elysia's entropy pool.
     pub fn attach(transport: StrictTransport, label: &str) -> Result<Arc<Self>> {
         let rng = VirtIORng::<VirtioHal, _>::new(transport)
             .map_err(|_| KernelError::Other("virtio-rng init failed"))?;

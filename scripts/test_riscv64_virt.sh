@@ -18,7 +18,7 @@ for harts in 1 4; do
     status=0
     timeout 30 "$qemu" -M virt -cpu rv64 -smp "$harts" -m 256M -nographic \
         -monitor none -bios default -kernel "$kernel" >"$log" 2>&1 || status=$?
-    tr -d '\r' <"$log" | grep -E '^(moss-riscv64|RISCV64_|init:)' || true
+    tr -d '\r' <"$log" | grep -E '^(elysia-riscv64|RISCV64_|init:)' || true
     missing=
     for want in \
         "RISCV64_VIRT_OK harts_online=${harts}/${harts} sv39=on wx_probe=faulted" \

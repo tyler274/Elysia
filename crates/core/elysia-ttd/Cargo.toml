@@ -2,7 +2,7 @@
 name = "elysia-ttd"
 version = "0.2.2"
 edition = "2024"
-description = "Host time-travel debugging engine, Pernosco WriteIndex queries, GDB RSP reverse server, and moss-wire demux CLI for Moss"
+description = "Host time-travel debugging engine, Pernosco WriteIndex queries, GDB RSP reverse server, and elysia-wire demux CLI for Elysia"
 license = "MIT"
 
 [dependencies]

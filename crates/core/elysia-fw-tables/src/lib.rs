@@ -8,7 +8,7 @@
 //! - Intel MultiProcessor specification tables ([`mp`]): `_MP_` floating
 //!   pointer and `PCMP` configuration table.
 //! - Xen/Firecracker PVH boot descriptors ([`pvh`]): `hvm_start_info`,
-//!   `hvm_memmap_table_entry`, `hvm_modlist_entry`, and `MossBootKeyHandoff`.
+//!   `hvm_memmap_table_entry`, `hvm_modlist_entry`, and `ElysiaBootKeyHandoff`.
 //! - Flattened Device Tree blobs ([`fdt`]): DTB header, memory reservation
 //!   entries, and structure block tokens.
 

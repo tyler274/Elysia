@@ -1,4 +1,4 @@
-//! Pure-safe `#![no_std]` LinuxKPI compatibility models for Moss driver shims.
+//! Pure-safe `#![no_std]` LinuxKPI compatibility models for Elysia driver shims.
 //!
 //! This crate isolates Linux kernel programming interface (LinuxKPI) contracts
 //! from the core unsafe TCB:

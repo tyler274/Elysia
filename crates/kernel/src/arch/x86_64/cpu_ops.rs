@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering}
 
 use elysia_lib::{
     arch::x86_64::xsave::{
-        Cpuid0dSubleaf0, DEFAULT_MXCSR, DEFAULT_MXCSR_MASK, MOSS_MAX_XSAVE_BYTES,
+        Cpuid0dSubleaf0, DEFAULT_MXCSR, DEFAULT_MXCSR_MASK, ELYSIA_MAX_XSAVE_BYTES,
         XCOMP_BV_COMPACTED_FLAG, ZEN5_USER_COMPONENTS, calc_compacted_area_size, derive_zen5_xcr0,
         prepare_user_restore_frame, sanitize_mxcsr,
     },
@@ -984,7 +984,7 @@ pub fn enable_cpu_features(cpu_id: usize) {
                 live_xcr0,
                 0,
                 &ZEN5_USER_COMPONENTS,
-                MOSS_MAX_XSAVE_BYTES,
+                ELYSIA_MAX_XSAVE_BYTES,
             )
             .unwrap_or(features.xsave_max_size)
             .min(MAX_XSAVE_SIZE)
@@ -1076,7 +1076,7 @@ pub fn init_fpu_area(bytes: &mut [u8; MAX_XSAVE_SIZE]) {
 }
 
 /// Sanitizes a userspace-supplied FPU/XSAVE buffer (e.g., from `rt_sigreturn` or
-/// `PR_MOSS_SET_FAULT_POLICY`) via `arch::x86_64::xsave` so
+/// `PR_ELYSIA_SET_FAULT_POLICY`) via `arch::x86_64::xsave` so
 /// `XRSTORS`/`XRSTOR`/`FXRSTOR` can never `#GP` in Ring 0.
 pub fn sanitize_fpu_area(bytes: &mut [u8; MAX_XSAVE_SIZE]) {
     let mode = ACTIVE_XSAVE_MODE.load(Ordering::Relaxed);

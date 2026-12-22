@@ -436,7 +436,7 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
         }
     }
 
-    // Ring-0 #GP (vector 13) fixup via `.__moss_ex_table` (e.g. non-canonical
+    // Ring-0 #GP (vector 13) fixup via `.__elysia_ex_table` (e.g. non-canonical
     // address probed by `elysia_ostd::extable::peek_u64`).
     if frame.vector == 13 && !from_user && ex_table::fixup_exception(frame) {
         return;
@@ -446,7 +446,7 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
     if frame.vector == 3 && !from_user {
         BREAKPOINT_HITS.fetch_add(1, Ordering::AcqRel);
         serial::emergency_write_fmt(format_args!(
-            "[moss-x86_64] IDT #BP handled at RIP=0x{:016x}, CS=0x{:04x}, RSP=0x{:016x}\n",
+            "[elysia-x86_64] IDT #BP handled at RIP=0x{:016x}, CS=0x{:04x}, RSP=0x{:016x}\n",
             frame.rip, frame.cs, frame.rsp
         ));
         return;

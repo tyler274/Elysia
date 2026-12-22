@@ -1,5 +1,5 @@
 //! Pure-safe `#![no_std]` redundancy voting and agreement primitives for
-//! Moss-RT multi-computer fault tolerance (`RT-M8.2`):
+//! Elysia-RT multi-computer fault tolerance (`RT-M8.2`):
 //! - [`channel`]: redundant channel identifiers and healthy-channel masks.
 //! - [`quorum`]: monotone `2oo3 -> 2oo2 -> 1oo1 -> FailSafe` degradation.
 //! - [`exact`]: bitwise and BLAKE3-digest `2oo3` / `2oo2` voters.

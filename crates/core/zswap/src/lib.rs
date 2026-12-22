@@ -1,4 +1,4 @@
-//! Pure-safe `#![no_std]` zswap compressed swap pool primitives for Moss:
+//! Pure-safe `#![no_std]` zswap compressed swap pool primitives for Elysia:
 //! - `zsmalloc`-style slab and size-class object allocator with generation-tagged
 //!   handles and strict page/byte quota enforcement (`zsmalloc`),
 //! - Virtual swap slot table decoupling logical offsets from physical backing

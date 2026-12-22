@@ -1,6 +1,6 @@
 //! # elysia-ostd
 //!
-//! The audited hardware-unsafe trusted computing base (TCB) for Moss.
+//! The audited hardware-unsafe trusted computing base (TCB) for Elysia.
 //!
 //! Each module wraps one category of hardware access behind a safe API whose
 //! invariants are checked here, so drivers built on top of it can be written
@@ -16,7 +16,7 @@
 //!   port I/O, and counter abstractions.
 //! - [`typed_frame`] — page-aligned, zeroed single frames typed as a `Pod` value.
 //! - [`extable`] — x86_64 Ring-0 loads that report `#PF`/`#GP` as `None`
-//!   through the `.__moss_ex_table` exception-fixup section.
+//!   through the `.__elysia_ex_table` exception-fixup section.
 //! - [`uaccess`] — pure-safe userspace range validation and trait-based
 //!   sequential slice reader/writer over a mockable copy backend.
 //! - [`fpu_simd`] — non-`Send`/`!Sync` RAII kernel FPU/SIMD section guard and

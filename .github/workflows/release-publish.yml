@@ -11,7 +11,7 @@ on:
         default: true
         type: boolean
       tag:
-        description: "Release tag to validate (defaults to crates/elysia/Cargo.toml v<version>)"
+        description: "Release tag to validate (defaults to crates/kernel/Cargo.toml v<version>)"
         required: false
         default: ""
         type: string
@@ -54,11 +54,11 @@ jobs:
         run: |
           python3 -W error -B scripts/check-semver.py --self-test
           if [[ "${EVENT_NAME}" == "release" ]]; then
-            python3 -W error -B scripts/check-semver.py --manifest crates/elysia/Cargo.toml --tag "${RELEASE_TAG}"
+            python3 -W error -B scripts/check-semver.py --manifest crates/kernel/Cargo.toml --tag "${RELEASE_TAG}"
           elif [[ -n "${INPUT_TAG}" ]]; then
-            python3 -W error -B scripts/check-semver.py --manifest crates/elysia/Cargo.toml --tag "${INPUT_TAG}" --allow-equal
+            python3 -W error -B scripts/check-semver.py --manifest crates/kernel/Cargo.toml --tag "${INPUT_TAG}" --allow-equal
           else
-            python3 -W error -B scripts/check-semver.py --manifest crates/elysia/Cargo.toml --allow-equal
+            python3 -W error -B scripts/check-semver.py --manifest crates/kernel/Cargo.toml --allow-equal
           fi
 
       - name: Verify crate READMEs (present, non-empty, zero em dashes)
@@ -68,7 +68,7 @@ jobs:
           import sys
 
           crates = [
-              "crates/elysia",
+              "crates/kernel",
               "crates/zfs/elysia-zfs",
           ]
           bad = []

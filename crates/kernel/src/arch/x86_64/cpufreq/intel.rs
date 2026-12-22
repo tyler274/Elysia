@@ -157,7 +157,7 @@ pub fn configure_package_therm_hfi_irq(enable: bool) -> bool {
 /// Handles a package thermal APIC interrupt by classifying and acknowledging
 /// `PACKAGE_THERM_STATUS_HFI_UPDATED`.
 ///
-/// Callers on `Moss-RT` isolated CPUs must mask the thermal LVT via
+/// Callers on `Elysia-RT` isolated CPUs must mask the thermal LVT via
 /// [`encode_thermal_lvt`] with `is_rt_isolated = true`.
 pub fn handle_package_thermal_irq() -> Option<ThermalIrqAction> {
     let leaf = cpuid(CPUID_THERMAL_POWER_LEAF, 0);

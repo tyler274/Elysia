@@ -1490,7 +1490,7 @@ mod tests {
     #[test]
     fn v4l2_cap_format_and_validation() {
         let cap = V4l2Capability::new(
-            b"moss-uvc",
+            b"elysia-uvc",
             b"EMEET SmartCam C960",
             b"usb-0000:00:14.0-1",
             0x0006_0000,

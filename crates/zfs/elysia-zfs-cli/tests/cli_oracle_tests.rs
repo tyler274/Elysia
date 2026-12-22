@@ -11,7 +11,7 @@ mod common;
 
 #[test]
 fn zpool_get_bootfs_resolves_nested_head_or_fails_closed() {
-    let img = std::env::temp_dir().join(format!("moss-bootfs-{}.img", std::process::id()));
+    let img = std::env::temp_dir().join(format!("elysia-bootfs-{}.img", std::process::id()));
     let get = |bytes: Vec<u8>| {
         std::fs::write(&img, bytes).unwrap();
         let result = run_cli(&[
@@ -37,7 +37,7 @@ fn zpool_get_bootfs_resolves_nested_head_or_fails_closed() {
 }
 
 fn oracle_dir() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("MOSS_ZFS_ORACLE_DIR") {
+    if let Ok(p) = std::env::var("ELYSIA_ZFS_ORACLE_DIR") {
         let pb = PathBuf::from(p);
         if pb.is_dir() {
             return Some(pb);
@@ -1033,7 +1033,7 @@ fn import_directory_selects_root_pool_by_name_or_guid() {
 #[test]
 fn locked_encryptionroot_follows_directory_not_head() {
     use elysia_zfs::{DatasetKey, FileDeviceMut, ZfsDatasetWriter};
-    let img = std::env::temp_dir().join(format!("moss-root-{}.img", std::process::id()));
+    let img = std::env::temp_dir().join(format!("elysia-root-{}.img", std::process::id()));
     std::fs::File::create_new(&img)
         .unwrap()
         .set_len(128 * 1024 * 1024)
@@ -1088,7 +1088,7 @@ fn encrypted_mount_requires_exact_head_and_inherited_key() {
     use elysia_zfs::{
         DatasetKey, FileDevice, FileDeviceMut, ZfsDatasetWriter, ZfsError, ZfsPool, ZplFilesystem,
     };
-    let img = std::env::temp_dir().join(format!("moss-mount-{}.img", std::process::id()));
+    let img = std::env::temp_dir().join(format!("elysia-mount-{}.img", std::process::id()));
     std::fs::File::create_new(&img)
         .unwrap()
         .set_len(128 * 1024 * 1024)
@@ -1425,7 +1425,7 @@ fn zpool_prop_set_get_roundtrip_oracle() {
     if !plain_src.is_file() {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("moss-zpool-props-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("elysia-zpool-props-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let img = dir.join("plain.img");
@@ -1488,7 +1488,7 @@ fn zpool_prop_set_get_roundtrip_oracle() {
 
 #[test]
 fn zts_phase10_props_8191_snapshot_get_zdb_and_list_parity() {
-    let dir = std::env::temp_dir().join(format!("moss-zts-p10-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("elysia-zts-p10-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let img = dir.join("tank.img");

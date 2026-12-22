@@ -8,7 +8,7 @@ VERUS_URL="https://github.com/verus-lang/verus/releases/download/${VERUS_TAG}/${
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
-CACHE_DIR="${VERUS_CACHE_DIR:-${HOME}/.cache/moss-verus}"
+CACHE_DIR="${VERUS_CACHE_DIR:-${HOME}/.cache/elysia-verus}"
 INSTALL_DIR="${CACHE_DIR}/0.2026.12.13.c2ee748"
 VERUS_BIN="${VERUS_BIN:-${INSTALL_DIR}/verus-x86-linux/verus}"
 

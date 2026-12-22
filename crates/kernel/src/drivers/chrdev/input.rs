@@ -445,7 +445,7 @@ impl FileOps for UinputFileOps {
                 let dev_name = self
                     .name
                     .clone()
-                    .unwrap_or_else(|| String::from("moss-uinput"));
+                    .unwrap_or_else(|| String::from("elysia-uinput"));
                 let (minor, node_name, dev) = {
                     let mut reg = input_registry().lock_save_irq();
                     if reg.len() >= MAX_UINPUT_DEVS {

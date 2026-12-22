@@ -1,10 +1,10 @@
 //! Run with `scripts/test-raidz-host.sh`, which CI runs too. It builds with
 //! `rustc --edition=2024 --test usertest/raidz_host.rs` and passes
 //! `--extern elysia_zfs=... --extern elysia_zfs_ioctl=...` for the two host rlibs.
-//! `--cfg moss_zfs_host` selects the std mutex; this file is not part of the kernel crate.
-//! MOSS_ZFS_M5B_ORACLE_DIR points at the RAIDZ1 oracle images from
+//! `--cfg elysia_zfs_host` selects the std mutex; this file is not part of the kernel crate.
+//! ELYSIA_ZFS_M5B_ORACLE_DIR points at the RAIDZ1 oracle images from
 //! `usertest/fixtures/m5b-raidz1`.
-#![cfg(moss_zfs_host)]
+#![cfg(elysia_zfs_host)]
 
 #[path = "../crates/kernel/src/drivers/fs/zfs/vdev.rs"]
 mod vdev;
@@ -81,7 +81,7 @@ impl vdev::ZfsBlockDeviceMut for HostDisk<'_> {
 
 #[test]
 fn scan_modes_reject_unsupported_operations_before_io() {
-    let dir = std::path::PathBuf::from(std::env::var_os("MOSS_ZFS_M5B_ORACLE_DIR").unwrap());
+    let dir = std::path::PathBuf::from(std::env::var_os("ELYSIA_ZFS_M5B_ORACLE_DIR").unwrap());
     let disks = [0, 1, 2].map(|i| std::fs::read(dir.join(format!("raidz1-d{i}.img"))).unwrap());
     let reads = Cell::new(0);
     let raidz = SharedDev::open_raidz("raidz:0:1:2", |name| {
@@ -170,7 +170,7 @@ fn invalid_sources_never_resolve_as_degraded() {
 #[test]
 fn shuffled_and_degraded_vfs_devices_read_the_same_verified_file() {
     let dir = std::path::PathBuf::from(
-        std::env::var_os("MOSS_ZFS_M5B_ORACLE_DIR").expect("RAIDZ1 oracle fixture directory"),
+        std::env::var_os("ELYSIA_ZFS_M5B_ORACLE_DIR").expect("RAIDZ1 oracle fixture directory"),
     );
     let disks = [0, 1, 2].map(|i| std::fs::read(dir.join(format!("raidz1-d{i}.img"))).unwrap());
     let resolve = |name: &str| match name {
@@ -276,7 +276,7 @@ fn vfs_raidz_writes_survive_restart_and_failed_publish() {
     };
 
     let dir = std::path::PathBuf::from(
-        std::env::var_os("MOSS_ZFS_M5B_ORACLE_DIR").expect("RAIDZ1 oracle fixture directory"),
+        std::env::var_os("ELYSIA_ZFS_M5B_ORACLE_DIR").expect("RAIDZ1 oracle fixture directory"),
     );
     for (source, label) in [
         ("raidz:vdb:vdc:vdd", "healthy"),
@@ -356,7 +356,7 @@ fn vfs_raidz_scrub_repair_heals_damaged_leaf() {
     use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
     let dir = std::path::PathBuf::from(
-        std::env::var_os("MOSS_ZFS_M5B_ORACLE_DIR").expect("RAIDZ1 oracle fixture directory"),
+        std::env::var_os("ELYSIA_ZFS_M5B_ORACLE_DIR").expect("RAIDZ1 oracle fixture directory"),
     );
     for (write_source, label) in [
         ("raidz:vdb:vdc:vdd", "overwritten leaf"),
@@ -519,7 +519,7 @@ fn vfs_raidz_read_only_mount_refuses_writes_and_repair() {
     }
 
     let dir = std::path::PathBuf::from(
-        std::env::var_os("MOSS_ZFS_M5B_ORACLE_DIR").expect("RAIDZ1 oracle fixture directory"),
+        std::env::var_os("ELYSIA_ZFS_M5B_ORACLE_DIR").expect("RAIDZ1 oracle fixture directory"),
     );
     let disks: Vec<_> = (0..3)
         .map(|i| {
@@ -633,14 +633,14 @@ fn vfs_raidz_read_only_mount_refuses_writes_and_repair() {
 
 type Disks = [std::sync::Arc<std::sync::Mutex<Vec<u8>>>];
 
-/// Whether `zdb` is on PATH. `MOSS_ZFS_REQUIRE_ZDB`, set in CI, makes its
+/// Whether `zdb` is on PATH. `ELYSIA_ZFS_REQUIRE_ZDB`, set in CI, makes its
 /// absence a failure instead of a skip.
 fn zdb_found() -> bool {
     match std::process::Command::new("zdb").arg("-V").output() {
         Ok(_) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             assert!(
-                std::env::var_os("MOSS_ZFS_REQUIRE_ZDB").is_none(),
+                std::env::var_os("ELYSIA_ZFS_REQUIRE_ZDB").is_none(),
                 "zdb is required but not on PATH"
             );
             eprintln!("zdb not found; skipping OpenZFS check");
@@ -654,7 +654,7 @@ fn zdb_found() -> bool {
 fn zdb_run(pool: &str, disks: &Disks, omit: Option<usize>, args: &[&str]) -> (bool, String) {
     static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let out = std::env::temp_dir().join(format!("moss-raidz-vfs-{}-{run}", std::process::id()));
+    let out = std::env::temp_dir().join(format!("elysia-raidz-vfs-{}-{run}", std::process::id()));
     std::fs::create_dir_all(&out).unwrap();
     for (i, d) in disks.iter().enumerate() {
         if Some(i) != omit {
@@ -680,7 +680,7 @@ fn zdb_bbcc(pool: &str, disks: &Disks, omit: Option<usize>) -> (bool, String) {
     (ok && text.contains("No leaks"), text)
 }
 
-/// OpenZFS must read the Moss-written pool with every leaf present.
+/// OpenZFS must read the Elysia-written pool with every leaf present.
 fn zdb_check(pool: &str, disks: &Disks) {
     if !zdb_found() {
         return;

@@ -1,6 +1,6 @@
 # Governance
 
-`Elysia` is an independent standalone repository in the **Elysian Realm OS Stack**, derived from [`hexagonal-sun/moss-kernel`](https://github.com/hexagonal-sun/moss-kernel). All upstream copyright and license notices (MIT / Apache-2.0) are preserved.
+`Elysia` is an independent standalone repository in the **Elysian Realm OS Stack**, derived from [`hexagonal-sun/elysia-kernel`](https://github.com/hexagonal-sun/elysia-kernel). All upstream copyright and license notices (MIT / Apache-2.0) are preserved.
 
 ## Public Roadmap & Tracking
 

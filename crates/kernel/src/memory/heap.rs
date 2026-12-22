@@ -1,9 +1,9 @@
-//! Unified Moss kernel global heap backed by `ElyMalloc` (`elymalloc-core`,
+//! Unified Elysia kernel global heap backed by `ElyMalloc` (`elymalloc-core`,
 //! `features = ["kernel"]`) with always-on `MI_SECURE` mitigations.
 //!
 //! Architecture:
-//! - [`MossKernelVmm`] implements [`elymalloc_core::platform::kernel::KernelVmm`]
-//!   over Moss's buddy physical frame allocator (`PAGE_ALLOC`) mapped linearly at
+//! - [`ElysiaKernelVmm`] implements [`elymalloc_core::platform::kernel::KernelVmm`]
+//!   over Elysia's buddy physical frame allocator (`PAGE_ALLOC`) mapped linearly at
 //!   `ArchImpl::PAGE_OFFSET` (supporting naturally aligned 4 KiB .. 4 MiB slices
 //!   with panic-free OOM returning `null_mut()`).
 //! - Per-CPU TLS slots route directly to `IA32_GS_BASE` on `x86_64` and
@@ -41,7 +41,7 @@ const _: () = {
     assert!(ArchImpl::PAGE_OFFSET & (PAGE_SIZE - 1) == 0);
 };
 
-/// Moss kernel global allocator powered by `ElyMalloc` (`MI_SECURE`).
+/// Elysia kernel global allocator powered by `ElyMalloc` (`MI_SECURE`).
 #[global_allocator]
 static K_HEAP: ElyMalloc = ElyMalloc;
 
@@ -52,7 +52,7 @@ static VMM_PAGES_FREED: AtomicU64 = AtomicU64::new(0);
 static VMM_OOM_COUNT: AtomicU64 = AtomicU64::new(0);
 static HEAP_CORRUPTION_EVENTS: AtomicU64 = AtomicU64::new(0);
 
-/// Panic-safe telemetry snapshot for `ElyMalloc` (`MI_SECURE`) and Moss's buddy allocator.
+/// Panic-safe telemetry snapshot for `ElyMalloc` (`MI_SECURE`) and Elysia's buddy allocator.
 #[derive(Clone, Copy, Debug)]
 pub struct HeapHealthSnapshot {
     pub alloc_calls: u64,
@@ -134,8 +134,8 @@ pub fn format_health_report(w: &mut impl fmt::Write) -> fmt::Result {
     crate::memory::kva::format_kva_report(w)
 }
 
-/// Zero-sized Moss VMM/PMM/SMP adapter for `elymalloc-core`'s kernel backend.
-struct MossKernelVmm;
+/// Zero-sized Elysia VMM/PMM/SMP adapter for `elymalloc-core`'s kernel backend.
+struct ElysiaKernelVmm;
 
 // SAFETY:
 // - `alloc_pages` allocates naturally aligned `2^order * PAGE_SIZE` buddy frames
@@ -143,7 +143,7 @@ struct MossKernelVmm;
 //   zero-initializes them, and returns `null_mut()` on OOM without panicking.
 // - `free_pages` reconstructs the leaked `PageAllocation` and returns it to `PAGE_ALLOC`.
 // - `cpu_id`, `irq_save`, and `irq_restore` delegate to `ArchImpl`'s `CpuOps`.
-unsafe impl KernelVmm for MossKernelVmm {
+unsafe impl KernelVmm for ElysiaKernelVmm {
     const VA_BASE: usize = ArchImpl::PAGE_OFFSET;
     const VA_BITS: usize = 47;
 
@@ -206,7 +206,7 @@ unsafe impl KernelVmm for MossKernelVmm {
         let pa = PA::from_value(addr - ArchImpl::PAGE_OFFSET);
         VMM_FREE_CALLS.fetch_add(1, Ordering::Relaxed);
         VMM_PAGES_FREED.fetch_add(size.div_ceil(PAGE_SIZE) as u64, Ordering::Relaxed);
-        // SAFETY: `ptr` originated from `MossKernelVmm::alloc_pages` via `PageAllocation::leak()`.
+        // SAFETY: `ptr` originated from `ElysiaKernelVmm::alloc_pages` via `PageAllocation::leak()`.
         // `FrameAllocatorInner::free_frames` reads the original buddy order from `AllocatedHead`.
         unsafe {
             drop(page_alloc.alloc_from_region(PhysMemoryRegion::new(pa, size)));
@@ -288,21 +288,21 @@ fn heap_corruption_abort() -> ! {
     ArchImpl::power_off()
 }
 
-static MOSS_KERNEL_HOOKS: KernelHooks = {
-    let mut hooks = KernelHooks::from_vmm::<MossKernelVmm>();
+static ELYSIA_KERNEL_HOOKS: KernelHooks = {
+    let mut hooks = KernelHooks::from_vmm::<ElysiaKernelVmm>();
     hooks.per_cpu_slot_get = Some(per_cpu_tls_get);
     hooks.per_cpu_slot_set = Some(per_cpu_tls_set);
     hooks.abort = Some(heap_corruption_abort);
     hooks
 };
 
-/// Registers Moss's `KernelVmm` hooks with `ElyMalloc` and initializes the
+/// Registers Elysia's `KernelVmm` hooks with `ElyMalloc` and initializes the
 /// BSP's per-CPU `Theap`. Must be called once after `PAGE_ALLOC` is online.
 pub fn init_bsp() {
     #[cfg(target_arch = "aarch64")]
     crate::arch::arm64::memory::heap::init_tls_for_this_cpu();
 
-    let installed = install_hooks(&MOSS_KERNEL_HOOKS);
+    let installed = install_hooks(&ELYSIA_KERNEL_HOOKS);
     assert!(installed, "ElyMalloc kernel hooks already installed");
 
     elymalloc_core::init();

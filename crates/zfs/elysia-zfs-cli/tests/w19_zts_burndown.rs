@@ -57,7 +57,7 @@ fn check_openzfs_zdb_no_leaks(img: &Path, pool: &str) {
 
 #[test]
 fn w19_zts_burndown_bookmark_copies_reservation_written_sync_upgrade() {
-    let tmp = std::env::temp_dir().join(format!("moss-w19-zts-burndown-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("elysia-w19-zts-burndown-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
     let img = tmp.join("tank");

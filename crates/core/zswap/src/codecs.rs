@@ -1160,7 +1160,7 @@ mod tests {
     }
 
     fn text_corpus_page(len: usize) -> Vec<u8> {
-        let sample = b"moss-kernel zswap codecs compress repetitive log lines and kernel structs efficiently! ";
+        let sample = b"elysia-kernel zswap codecs compress repetitive log lines and kernel structs efficiently! ";
         let mut page = vec![0u8; len];
         for (i, b) in page.iter_mut().enumerate() {
             *b = sample[i % sample.len()];

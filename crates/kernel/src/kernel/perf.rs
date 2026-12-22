@@ -1,5 +1,5 @@
-//! Kernel performance telemetry (`perf`) and `MOSSTRC1` trace
-//! stream (`ttd`) exposed via `SYS_perf_event_open` and `/proc/moss_trace`.
+//! Kernel performance telemetry (`perf`) and `ELYSTRC1` trace
+//! stream (`ttd`) exposed via `SYS_perf_event_open` and `/proc/elysia_trace`.
 
 use alloc::{boxed::Box, collections::VecDeque, format, string::String, sync::Arc, vec::Vec};
 use async_trait::async_trait;
@@ -83,7 +83,7 @@ pub fn record_vfs_latency_ns(ns: u64) {
     VFS_HIST.record(ns);
 }
 
-/// Appends one `MOSSTRC1` trace event record into the bounded kernel trace log.
+/// Appends one `ELYSTRC1` trace event record into the bounded kernel trace log.
 pub fn record_trace_event(kind: TraceEventKind, flags: u8, pid: u32, arg0: u64, arg1: u64) {
     let seq = TRACE_SEQ.fetch_add(1, Ordering::Relaxed);
     let ts_ns = uptime().as_nanos() as u64;
@@ -123,8 +123,8 @@ pub fn detect_pmu_caps() -> (PerfMonV2Capabilities, IbsCapabilities) {
     }
 }
 
-/// Serializes buffered kernel telemetry into a valid `MOSSTRC1` `.mosstrace` blob.
-pub fn export_moss_trace_bytes() -> Vec<u8> {
+/// Serializes buffered kernel telemetry into a valid `ELYSTRC1` `.elysiatrace` blob.
+pub fn export_elysia_trace_bytes() -> Vec<u8> {
     let snapshot: Vec<TraceRecord> = {
         let log = TRACE_LOG.lock_save_irq();
         if log.is_empty() {
@@ -152,11 +152,11 @@ pub fn export_moss_trace_bytes() -> Vec<u8> {
     out
 }
 
-/// Encodes buffered `MOSSTRC1` trace (`Ch1`) and `perf` telemetry
-/// (`Ch2`) into a concatenated `moss-wire` COBS + CRC32 stream for `/proc/moss_wire`.
-pub fn export_moss_wire_bytes() -> Vec<u8> {
-    let trace = export_moss_trace_bytes();
-    let perf_txt = export_moss_perf_text();
+/// Encodes buffered `ELYSTRC1` trace (`Ch1`) and `perf` telemetry
+/// (`Ch2`) into a concatenated `elysia-wire` COBS + CRC32 stream for `/proc/elysia_wire`.
+pub fn export_elysia_wire_bytes() -> Vec<u8> {
+    let trace = export_elysia_trace_bytes();
+    let perf_txt = export_elysia_perf_text();
     let mut out = Vec::new();
     let mut seq = 1u32;
 
@@ -175,8 +175,8 @@ pub fn export_moss_wire_bytes() -> Vec<u8> {
     out
 }
 
-/// Formats `O(1)` latency histograms + PMU capability summary for `/proc/moss_perf`.
-pub fn export_moss_perf_text() -> String {
+/// Formats `O(1)` latency histograms + PMU capability summary for `/proc/elysia_perf`.
+pub fn export_elysia_perf_text() -> String {
     let (pmu, ibs) = detect_pmu_caps();
     let sc = SYSCALL_HIST.snapshot();
     let vfs = VFS_HIST.snapshot();

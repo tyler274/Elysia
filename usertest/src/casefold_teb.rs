@@ -14,10 +14,10 @@ fn last_errno() -> i32 {
 }
 
 fn test_tmpfs_casefold_ioctl_and_lookup() {
-    let dir_path = CString::new("/tmp/moss_casefold_test").unwrap();
-    let orig_file = CString::new("/tmp/moss_casefold_test/ReadMe.TXT").unwrap();
-    let lower_file = CString::new("/tmp/moss_casefold_test/readme.txt").unwrap();
-    let upper_file = CString::new("/tmp/moss_casefold_test/README.TXT").unwrap();
+    let dir_path = CString::new("/tmp/elysia_casefold_test").unwrap();
+    let orig_file = CString::new("/tmp/elysia_casefold_test/ReadMe.TXT").unwrap();
+    let lower_file = CString::new("/tmp/elysia_casefold_test/readme.txt").unwrap();
+    let upper_file = CString::new("/tmp/elysia_casefold_test/README.TXT").unwrap();
 
     // Clean any leftover directory from an aborted prior run.
     // SAFETY: Static C string paths.

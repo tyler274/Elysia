@@ -1033,18 +1033,18 @@ fn test_rdma_core_sysfs_ioctl_netlink_and_rdma_cm() {
         assert_eq!(abi, "6\n");
         assert_eq!(
             std::fs::read_to_string("/sys/class/infiniband_verbs/uverbs0/ibdev").unwrap(),
-            "moss0\n"
+            "elysia0\n"
         );
         assert_eq!(
-            std::fs::read_to_string("/sys/class/infiniband/moss0/node_type").unwrap(),
+            std::fs::read_to_string("/sys/class/infiniband/elysia0/node_type").unwrap(),
             "1: CA\n"
         );
         assert_eq!(
-            std::fs::read_to_string("/sys/class/infiniband/moss0/ports/1/state").unwrap(),
+            std::fs::read_to_string("/sys/class/infiniband/elysia0/ports/1/state").unwrap(),
             "1: DOWN\n"
         );
         assert_eq!(
-            std::fs::read_to_string("/sys/class/infiniband/moss0/ports/1/link_layer").unwrap(),
+            std::fs::read_to_string("/sys/class/infiniband/elysia0/ports/1/link_layer").unwrap(),
             "Ethernet\n"
         );
     }
@@ -1099,7 +1099,7 @@ fn test_rdma_core_sysfs_ioctl_netlink_and_rdma_cm() {
     let mut rx = [0u8; 256];
     let n = unsafe { libc::recv(nl, rx.as_mut_ptr().cast(), rx.len(), 0) };
     assert!(n > 16);
-    assert!(rx[..n as usize].windows(5).any(|w| w == b"moss0"));
+    assert!(rx[..n as usize].windows(5).any(|w| w == b"elysia0"));
     unsafe { libc::close(nl) };
 
     // 4. /dev/infiniband/rdma_cm CREATE_ID / DESTROY_ID.

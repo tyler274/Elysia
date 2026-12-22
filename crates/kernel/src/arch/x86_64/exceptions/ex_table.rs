@@ -1,6 +1,6 @@
 //! Ring-0 exception fixups for x86_64 (`RT-M6.1`).
 //!
-//! The `.__moss_ex_table` section and the fault-tolerant probes live in
+//! The `.__elysia_ex_table` section and the fault-tolerant probes live in
 //! [`elysia_ostd::extable`]; this module connects them to the exception frame
 //! and runs the boot-time self-test.
 
@@ -8,7 +8,7 @@ use elysia_ostd::extable;
 
 use super::X86_64ExceptionFrame;
 
-/// Redirects a faulting Ring-0 exception frame to its `.__moss_ex_table`
+/// Redirects a faulting Ring-0 exception frame to its `.__elysia_ex_table`
 /// landing pad.
 ///
 /// Returns `false` if `frame.rip` is not a registered probe, so the fault is
@@ -23,7 +23,7 @@ pub fn fixup_exception(frame: &mut X86_64ExceptionFrame) -> bool {
     }
 }
 
-/// Boot-time self-test of `.__moss_ex_table` and [`fixup_exception`]: a valid
+/// Boot-time self-test of `.__elysia_ex_table` and [`fixup_exception`]: a valid
 /// read, a non-canonical `#GP` and an unmapped `#PF` must all return.
 pub fn run_boot_self_test() {
     let sentinel: u64 = 0x5A3C_96A5_1357_2468;
@@ -44,10 +44,10 @@ pub fn run_boot_self_test() {
     );
     assert!(
         !extable::entries().is_empty(),
-        "__moss_ex_table section unexpectedly empty"
+        "__elysia_ex_table section unexpectedly empty"
     );
     log::info!(
-        "x86_64 __moss_ex_table self-test PASSED: {} entry(ies) (valid read, #GP non-canonical, #PF unmapped recovered)",
+        "x86_64 __elysia_ex_table self-test PASSED: {} entry(ies) (valid read, #GP non-canonical, #PF unmapped recovered)",
         extable::entries().len()
     );
 }

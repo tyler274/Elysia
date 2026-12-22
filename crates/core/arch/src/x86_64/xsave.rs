@@ -55,8 +55,8 @@ pub const DEFAULT_MXCSR_MASK: u32 = 0xFFFF;
 /// `XCOMP_BV` bit 63 indicates a compacted `XSAVEC`/`XSAVES` buffer format.
 pub const XCOMP_BV_COMPACTED_FLAG: u64 = 1u64 << 63;
 
-/// Maximum inline XSAVE buffer capacity supported per task frame in Moss.
-pub const MOSS_MAX_XSAVE_BYTES: usize = 3072;
+/// Maximum inline XSAVE buffer capacity supported per task frame in Elysia.
+pub const ELYSIA_MAX_XSAVE_BYTES: usize = 3072;
 
 /// Raw `CPUID.0x0D` subleaf 0 snapshot (user `XCR0` support and standard sizes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -454,7 +454,7 @@ pub const fn sanitize_mxcsr(raw_mxcsr: u32, mxcsr_mask: u32) -> u32 {
     raw_mxcsr & eff
 }
 
-/// Sanitizes an untrusted user `XSTATE_BV` (`sigcontext` / `PR_MOSS_SET_FAULT_POLICY`) bitmask
+/// Sanitizes an untrusted user `XSTATE_BV` (`sigcontext` / `PR_ELYSIA_SET_FAULT_POLICY`) bitmask
 /// against `active_xcr0`, stripping reserved, hardware-unsupported, and supervisor `XSS` bits.
 #[inline]
 pub const fn sanitize_user_xstate_bv(raw_xstate_bv: u64, active_xcr0: u64) -> u64 {
@@ -611,7 +611,7 @@ mod kani_proofs {
 
     #[kani::proof]
     #[kani::unwind(12)]
-    fn kani_compacted_area_size_fits_zen5_within_moss_cap() {
+    fn kani_compacted_area_size_fits_zen5_within_elysia_cap() {
         let req: u64 = kani::any();
         let active_xcr0 = XCR0_ZEN5_USER_MASK;
         let result = calc_compacted_area_size(
@@ -619,12 +619,12 @@ mod kani_proofs {
             active_xcr0,
             0,
             &ZEN5_USER_COMPONENTS,
-            MOSS_MAX_XSAVE_BYTES,
+            ELYSIA_MAX_XSAVE_BYTES,
         );
         if (req & !active_xcr0) == 0 {
-            let size = result.expect("valid Zen 5 subset must fit in MOSS_MAX_XSAVE_BYTES");
+            let size = result.expect("valid Zen 5 subset must fit in ELYSIA_MAX_XSAVE_BYTES");
             assert!(size >= XSAVE_HEADER_END);
-            assert!(size <= MOSS_MAX_XSAVE_BYTES);
+            assert!(size <= ELYSIA_MAX_XSAVE_BYTES);
         } else {
             assert!(result.is_err());
         }
@@ -723,7 +723,7 @@ mod proptest_tests {
 
         #[test]
         fn proptest_sanitize_restore_frame_never_panics_and_clears_reserved(
-            mut bytes in proptest::collection::vec(any::<u8>(), XSAVE_HEADER_END..=MOSS_MAX_XSAVE_BYTES),
+            mut bytes in proptest::collection::vec(any::<u8>(), XSAVE_HEADER_END..=ELYSIA_MAX_XSAVE_BYTES),
             mxcsr_mask in any::<u32>(),
             compacted_allowed in any::<bool>(),
         ) {
@@ -771,7 +771,7 @@ mod tests {
         let std_sz = calc_standard_area_size(
             XCR0_ZEN5_USER_MASK,
             &ZEN5_USER_COMPONENTS,
-            MOSS_MAX_XSAVE_BYTES,
+            ELYSIA_MAX_XSAVE_BYTES,
         )
         .unwrap();
         // Hi16_ZMM ends at 1664 + 1024 = 2688; PKRU (+8) = 2696.
@@ -782,7 +782,7 @@ mod tests {
             XCR0_ZEN5_USER_MASK,
             0,
             &ZEN5_USER_COMPONENTS,
-            MOSS_MAX_XSAVE_BYTES,
+            ELYSIA_MAX_XSAVE_BYTES,
         )
         .unwrap();
         // 576 + 256 (YMM) + 64 (OPMASK) = 896 (64B aligned) + 512 + 1024 + 8 = 2440.
@@ -811,7 +811,7 @@ mod tests {
             calc_standard_area_size(
                 XCOMP_BV_COMPACTED_FLAG,
                 &ZEN5_USER_COMPONENTS,
-                MOSS_MAX_XSAVE_BYTES
+                ELYSIA_MAX_XSAVE_BYTES
             ),
             Err(XsaveLayoutError::InvalidComponentIndex(63))
         );
@@ -821,7 +821,7 @@ mod tests {
                 u64::MAX,
                 0,
                 &ZEN5_USER_COMPONENTS,
-                MOSS_MAX_XSAVE_BYTES
+                ELYSIA_MAX_XSAVE_BYTES
             ),
             Err(XsaveLayoutError::InvalidComponentIndex(63))
         );

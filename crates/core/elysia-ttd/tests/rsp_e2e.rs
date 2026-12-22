@@ -62,13 +62,13 @@ fn build_sample_trace() -> TraceStream {
             arg1: 2,
         },
     ];
-    let bytes = TraceStream::encode_mosstrace(&records);
-    TraceStream::from_mosstrace_bytes(&bytes).expect("valid MOSSTRC1")
+    let bytes = TraceStream::encode_elysiatrace(&records);
+    TraceStream::from_elysiatrace_bytes(&bytes).expect("valid ELYSTRC1")
 }
 
 #[test]
 fn demux_wire_extracts_trace_and_console_channels() {
-    let trace_bytes = TraceStream::encode_mosstrace(build_sample_trace().records());
+    let trace_bytes = TraceStream::encode_elysiatrace(build_sample_trace().records());
     let mut wire = Vec::new();
     wire.extend_from_slice(&encode_frame_alloc(WireChannel::Console, 0, 1, b"boot ok\n").unwrap());
     wire.extend_from_slice(
@@ -84,7 +84,7 @@ fn demux_wire_extracts_trace_and_console_channels() {
     assert_eq!(muxed.gdb_rsp, b"$bc#c5");
     assert_eq!(muxed.mcp_rpc, b"{}");
 
-    let reloaded = TraceStream::from_mosstrace_bytes(&muxed.telemetry).unwrap();
+    let reloaded = TraceStream::from_elysiatrace_bytes(&muxed.telemetry).unwrap();
     assert_eq!(reloaded.records().len(), 5);
     assert_eq!(reloaded.history_of_addr(0x4000).len(), 2);
     assert_eq!(
@@ -105,7 +105,7 @@ fn rsp_server_in_memory_reverse_watchpoint_and_step() {
         b"bs",
         b"p0",
         b"p10000",
-        b"qMossLastWriter:4000",
+        b"qElysiaLastWriter:4000",
         b"D",
     ] {
         input.extend_from_slice(&encode_packet_alloc(cmd));
@@ -194,8 +194,8 @@ fn wire_mux_bridge_incremental_trace_perfetto_and_folded() {
     use std::io;
 
     let stream = build_sample_trace();
-    let trace_bytes = TraceStream::encode_mosstrace(stream.records());
-    // Split Ch1 .mosstrace across two frames to test incremental buffering.
+    let trace_bytes = TraceStream::encode_elysiatrace(stream.records());
+    // Split Ch1 .elysiatrace across two frames to test incremental buffering.
     let split = 25;
     let mut wire = Vec::new();
     wire.extend_from_slice(&encode_frame_alloc(WireChannel::Console, 0, 1, b"boot\n").unwrap());
@@ -221,7 +221,7 @@ fn wire_mux_bridge_incremental_trace_perfetto_and_folded() {
     assert_eq!(stats.trace_records_written, 5);
     assert_eq!(console_out, b"boot\n");
 
-    let reloaded = TraceStream::from_mosstrace_bytes(&trace_out).unwrap();
+    let reloaded = TraceStream::from_elysiatrace_bytes(&trace_out).unwrap();
     let summary = EventAnalyzer::summarize(&reloaded);
     assert_eq!(summary.total_records, 5);
     assert_eq!(summary.mem_writes, 2);

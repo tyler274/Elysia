@@ -1,16 +1,16 @@
-//! UEFI PE32+ EFI-stub / UKI entrypoint (`moss.efi`) for Moss `x86_64`.
+//! UEFI PE32+ EFI-stub / UKI entrypoint (`elysia.efi`) for Elysia `x86_64`.
 //!
 //! Boot flow:
 //! 1. Log startup banner to UEFI `ConOut` and COM1 (`0x3F8`).
 //! 2. Read UTF-16LE `LoadOptions` from `EFI_LOADED_IMAGE_PROTOCOL` (passed by Sprout).
 //! 3. Discover ACPI 2.0/1.0 RSDP from `EFI_SYSTEM_TABLE::ConfigurationTable` and
 //!    optionally log UEFI GOP framebuffer geometry.
-//! 4. Validate the embedded Moss `x86_64` ELF64 (`PT_LOAD` + `.note.Moss` `_start64`).
+//! 4. Validate the embedded Elysia `x86_64` ELF64 (`PT_LOAD` + `.note.Elysia` `_start64`).
 //! 5. Allocate a `< 1 GiB` Handoff Block (`HvmStartInfo`, `HvmMemmapEntry[128]`,
 //!    `cmdline[512]`, 4-level bootstrap page tables mapping `[0, 4 GiB)` identity +
 //!    `0xffff_ffff_8000_0000..+1 GiB` higher-half, and 64-bit GDT).
 //! 6. Obtain the UEFI memory map, coalesce E820 entries, and call `ExitBootServices`.
-//! 7. Copy Moss `PT_LOAD` segments to physical LMA (`0x0010_0000+`), zero `.bss`,
+//! 7. Copy Elysia `PT_LOAD` segments to physical LMA (`0x0010_0000+`), zero `.bss`,
 //!    enable `IA32_EFER.NXE` + `CR0.WP`, switch GDT + `CR3`, and jump to `_start64`.
 
 #![cfg_attr(target_os = "uefi", no_std)]
@@ -29,14 +29,14 @@ mod efi_entry {
 
     use elysia_uefi::{
         BOOT_KEY_FLAG_ERROR, BOOT_KEY_FLAG_SEALED_TPM, BOOT_KEY_MAGIC, BOOT_KEY_RAW_LEN,
-        BOOT_KEY_VERSION, BootTpmConfig, HvmMemmapEntry, HvmModlistEntry, HvmStartInfo,
-        MAX_CMDLINE_LEN, MAX_MEMMAP_ENTRIES, MOSS_BOOT_FLAG_BOOT_KEY,
-        MOSS_BOOT_FLAG_PHILIA_HANDOFF, MOSS_BOOT_FLAG_UEFI, MossBootKeyHandoff, PAGE_SIZE,
-        PHILIA_HANDOFF_LEN, TPM2_RS_PW, XEN_HVM_START_MAGIC_VALUE, build_coalesced_memmap,
-        copy_ascii_cmdline, decode_tpm2_header_rc, decode_tpm2_start_policy_session,
-        decode_tpm2_unseal, decode_utf16le_cmdline, encode_tpm2_flush_context,
-        encode_tpm2_policy_pcr, encode_tpm2_start_policy_session, encode_tpm2_unseal,
-        parse_moss_elf, parse_tpm_cmdline, ranges_overlap,
+        BOOT_KEY_VERSION, BootTpmConfig, ELYSIA_BOOT_FLAG_BOOT_KEY,
+        ELYSIA_BOOT_FLAG_PHILIA_HANDOFF, ELYSIA_BOOT_FLAG_UEFI, ElysiaBootKeyHandoff,
+        HvmMemmapEntry, HvmModlistEntry, HvmStartInfo, MAX_CMDLINE_LEN, MAX_MEMMAP_ENTRIES,
+        PAGE_SIZE, PHILIA_HANDOFF_LEN, TPM2_RS_PW, XEN_HVM_START_MAGIC_VALUE,
+        build_coalesced_memmap, copy_ascii_cmdline, decode_tpm2_header_rc,
+        decode_tpm2_start_policy_session, decode_tpm2_unseal, decode_utf16le_cmdline,
+        encode_tpm2_flush_context, encode_tpm2_policy_pcr, encode_tpm2_start_policy_session,
+        encode_tpm2_unseal, parse_elysia_elf, parse_tpm_cmdline, ranges_overlap,
         uefi_abi::{
             ACPI_10_TABLE_GUID, ACPI_20_TABLE_GUID, ALLOCATE_ANY_PAGES, ALLOCATE_MAX_ADDRESS,
             BootServices, EFI_BUFFER_TOO_SMALL, EFI_INVALID_PARAMETER, EFI_LOAD_ERROR,
@@ -67,7 +67,7 @@ mod efi_entry {
         memmap: [HvmMemmapEntry; MAX_MEMMAP_ENTRIES],
         cmdline: [u8; MAX_CMDLINE_LEN],
         modlist: [HvmModlistEntry; 2],
-        boot_key: MossBootKeyHandoff,
+        boot_key: ElysiaBootKeyHandoff,
         philia_handoff: [u8; PHILIA_HANDOFF_LEN],
         _pad0: [u8; 4096
             - 56
@@ -314,8 +314,8 @@ mod efi_entry {
 
     /// Unseal a 32-byte OpenZFS wrapping key from TPM 2.0 via `EFI_TCG2_PROTOCOL::SubmitCommand`
     /// before `ExitBootServices`. Never logs key bytes and zeroizes all temporary buffers.
-    fn unseal_tpm2_key(bs: &BootServices, cfg: BootTpmConfig, out: &mut MossBootKeyHandoff) {
-        *out = MossBootKeyHandoff::empty();
+    fn unseal_tpm2_key(bs: &BootServices, cfg: BootTpmConfig, out: &mut ElysiaBootKeyHandoff) {
+        *out = ElysiaBootKeyHandoff::empty();
         out.magic = BOOT_KEY_MAGIC;
         out.version = BOOT_KEY_VERSION;
         out.tpm_handle = cfg.handle;
@@ -538,7 +538,7 @@ mod efi_entry {
         let pd0_pa = (&raw const handoff.pd_low[0]).addr() as u64;
         handoff.pdpt_high[510] = pd0_pa | PTE_PRESENT_RW;
 
-        // Clean 64-bit GDT matching Moss's `start.S`.
+        // Clean 64-bit GDT matching Elysia's `start.S`.
         handoff.gdt = [
             0x0000_0000_0000_0000, // 0x00: null
             0x00af_9a00_0000_ffff, // 0x08: 64-bit kernel CS (L=1, P=1, DPL=0, RX)
@@ -546,7 +546,7 @@ mod efi_entry {
         ];
     }
 
-    unsafe fn enter_moss_kernel(
+    unsafe fn enter_elysia_kernel(
         pml4_pa: u64,
         gdt_pa: u64,
         hvm_start_info_pa: u64,
@@ -558,7 +558,7 @@ mod efi_entry {
         };
 
         unsafe {
-            // Enable IA32_EFER.LME | NXE so Moss's higher-half W^X NX PTEs are legal.
+            // Enable IA32_EFER.LME | NXE so Elysia's higher-half W^X NX PTEs are legal.
             let efer_lo: u32;
             let efer_hi: u32;
             asm!(
@@ -583,7 +583,7 @@ mod efi_entry {
             cr0 |= CR0_WP;
             asm!("mov cr0, {}", in(reg) cr0, options(nomem, nostack, preserves_flags));
 
-            // Load 64-bit GDT, switch CR3 to Moss's 4 GiB identity + higher-half tables,
+            // Load 64-bit GDT, switch CR3 to Elysia's 4 GiB identity + higher-half tables,
             // reload CS/DS/ES/SS/FS/GS, pass `hvm_start_info_pa` in RDI, and jump to `_start64`.
             // Registers are pinned explicitly so `ax` segment reloads cannot clobber inputs.
             asm!(
@@ -631,23 +631,26 @@ mod efi_entry {
             let _ = (bs.set_watchdog_timer)(0, 0, 0, ptr::null());
         }
 
-        log_line(con_out, "[elysia-uefi] Moss x86_64 UEFI EFI-stub starting");
+        log_line(
+            con_out,
+            "[elysia-uefi] Elysia x86_64 UEFI EFI-stub starting",
+        );
         log_line(con_out, "[elysia-uefi] Elysia stack · Miss Pink Elf");
 
         if EMBEDDED_KERNEL_ELF.is_empty() {
             log_line(
                 con_out,
-                "[elysia-uefi] ERROR: no embedded Moss kernel ELF (set MOSS_KERNEL_ELF at build time)",
+                "[elysia-uefi] ERROR: no embedded Elysia kernel ELF (set ELYSIA_KERNEL_ELF at build time)",
             );
             return EFI_LOAD_ERROR;
         }
 
-        let parsed = match parse_moss_elf(EMBEDDED_KERNEL_ELF) {
+        let parsed = match parse_elysia_elf(EMBEDDED_KERNEL_ELF) {
             Ok(p) => p,
             Err(_) => {
                 log_line(
                     con_out,
-                    "[elysia-uefi] ERROR: invalid embedded Moss ELF64 image",
+                    "[elysia-uefi] ERROR: invalid embedded Elysia ELF64 image",
                 );
                 return EFI_LOAD_ERROR;
             }
@@ -741,7 +744,7 @@ mod efi_entry {
         ) {
             Ok(v) => v,
             Err(status) => {
-                log_line(con_out, "[elysia-uefi] ERROR: failed to stage Moss ELF");
+                log_line(con_out, "[elysia-uefi] ERROR: failed to stage Elysia ELF");
                 return status;
             }
         };
@@ -786,7 +789,7 @@ mod efi_entry {
 
         log_line(
             con_out,
-            "[elysia-uefi] Calling ExitBootServices and handing off to Moss _start64",
+            "[elysia-uefi] Calling ExitBootServices and handing off to Elysia _start64",
         );
 
         // Standard UEFI GetMemoryMap + ExitBootServices retry loop (zero allocations inside).
@@ -830,7 +833,7 @@ mod efi_entry {
             asm!("cli", "cld", options(nomem, nostack, preserves_flags));
         }
 
-        // Copy Moss PT_LOAD segments to their exact physical LMAs and zero `.bss`.
+        // Copy Elysia PT_LOAD segments to their exact physical LMAs and zero `.bss`.
         let elf_src = unsafe { core::slice::from_raw_parts(elf_src_ptr, elf_src_len) };
         for seg in parsed.load_segments() {
             let dst = seg.phys_addr as *mut u8;
@@ -859,18 +862,18 @@ mod efi_entry {
         let gdt_pa = (&raw const handoff.gdt).addr() as u64;
         let start_info_pa = (&raw const handoff.start_info).addr() as u64;
 
-        let mut flags = MOSS_BOOT_FLAG_UEFI;
+        let mut flags = ELYSIA_BOOT_FLAG_UEFI;
         let mut nr_modules = 0u32;
         if has_boot_key {
             let key_pa = (&raw const handoff.boot_key).addr() as u64;
             handoff.modlist[nr_modules as usize] = HvmModlistEntry {
                 paddr: key_pa,
-                size: size_of::<MossBootKeyHandoff>() as u64,
+                size: size_of::<ElysiaBootKeyHandoff>() as u64,
                 cmdline_paddr: 0,
                 reserved: 0,
             };
             nr_modules += 1;
-            flags |= MOSS_BOOT_FLAG_BOOT_KEY;
+            flags |= ELYSIA_BOOT_FLAG_BOOT_KEY;
         }
         if has_philia {
             let philia_pa = (&raw const handoff.philia_handoff).addr() as u64;
@@ -881,7 +884,7 @@ mod efi_entry {
                 reserved: 0,
             };
             nr_modules += 1;
-            flags |= MOSS_BOOT_FLAG_PHILIA_HANDOFF;
+            flags |= ELYSIA_BOOT_FLAG_PHILIA_HANDOFF;
         }
         let modlist_paddr = if nr_modules > 0 {
             (&raw const handoff.modlist).addr() as u64
@@ -908,7 +911,7 @@ mod efi_entry {
         com1_write_hex(parsed.entry64_vma);
         com1_write_str("\n");
 
-        unsafe { enter_moss_kernel(pml4_pa, gdt_pa, start_info_pa, parsed.entry64_vma) }
+        unsafe { enter_elysia_kernel(pml4_pa, gdt_pa, start_info_pa, parsed.entry64_vma) }
     }
 
     #[panic_handler]

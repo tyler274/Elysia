@@ -68,7 +68,7 @@ pub enum SysfsClassEntryKind {
 }
 
 /// Dynamic tree registry backing `/sys/class/<class>/...` hierarchies
-/// (e.g. `/sys/class/infiniband/moss0/ports/1/state`).
+/// (e.g. `/sys/class/infiniband/elysia0/ports/1/state`).
 pub trait SysfsClassProvider: Send + Sync {
     /// Sorted immediate children `(name, kind)` under `path` (`&[]` is `/sys/class`).
     fn children(&self, path: &[String]) -> Option<Vec<(String, SysfsClassEntryKind)>>;

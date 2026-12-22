@@ -24,7 +24,7 @@ use crate::isa::{
 use crate::pcc::sha256_program;
 
 /// 8-byte wire magic identifying a serialized geometric cost certificate.
-pub const GEO_COST_MAGIC: [u8; 8] = *b"MOSSGEO1";
+pub const GEO_COST_MAGIC: [u8; 8] = *b"ELYSGEO1";
 /// Supported geometric cost certificate wire version.
 pub const GEO_COST_VERSION: u32 = 1;
 /// Fixed header size of a serialized [`GeoCostCertificate`] (bytes).

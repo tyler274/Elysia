@@ -43,10 +43,12 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     // 1. Initialize COM1 (16550 UART @ 0x3f8) immediately for early diagnostics.
     serial::init();
     serial::write_fmt(format_args!(
-        "[moss-x86_64] Moss early boot ({}) entered higher-half _start64 (pvh_pa=0x{pvh_start_info_pa:x})\n",
-        env!("MOSS_VERSION"),
+        "[elysia-x86_64] Elysia early boot ({}) entered higher-half _start64 (pvh_pa=0x{pvh_start_info_pa:x})\n",
+        env!("ELYSIA_VERSION"),
     ));
-    serial::write_fmt(format_args!("[moss-x86_64] Elysia stack · Miss Pink Elf\n"));
+    serial::write_fmt(format_args!(
+        "[elysia-x86_64] Elysia stack · Miss Pink Elf\n"
+    ));
 
     // 2. Load BSP private GDT + TSS (with IST1 double-fault stack), initialize
     //    BSP `IA32_GS_BASE` (must happen AFTER `gdt::init_for_cpu` reloads `gs`),
@@ -62,7 +64,7 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     super::exceptions::syscall::init_for_current_cpu();
     cpu_ops::enable_cpu_features(0);
     serial::write_fmt(format_args!(
-        "[moss-x86_64] GDT + TSS (IST1 #DF) + GSBASE (cpu=0, apic={bsp_apic_id}) + 256-entry IDT loaded\n"
+        "[elysia-x86_64] GDT + TSS (IST1 #DF) + GSBASE (cpu=0, apic={bsp_apic_id}) + 256-entry IDT loaded\n"
     ));
 
     // Exercise the IDT live with a software breakpoint (#BP, vector 3).
@@ -83,7 +85,7 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
         panic!("Refusing boot: {err}");
     }
     serial::write_fmt(format_args!(
-        "[moss-x86_64] {} v{}: {} memmap entries, rsdp=0x{:x}, cmdline=\"{}\"\n",
+        "[elysia-x86_64] {} v{}: {} memmap entries, rsdp=0x{:x}, cmdline=\"{}\"\n",
         if pvh_info.is_uefi_boot() {
             "UEFI->PVH"
         } else {
@@ -122,7 +124,7 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     let mem_summary = unsafe { paging::setup_memory_and_paging(pvh_info) }
         .unwrap_or_else(|e| panic!("Failed to initialize x86_64 paging: {e:?}"));
     serial::write_fmt(format_args!(
-        "[moss-x86_64] CR3 switched to elysia_lib PML4 @ PA 0x{:x} (low identity unmapped; {} RAM region(s), {} MiB)\n",
+        "[elysia-x86_64] CR3 switched to elysia_lib PML4 @ PA 0x{:x} (low identity unmapped; {} RAM region(s), {} MiB)\n",
         mem_summary.kernel_pml4.value(),
         mem_summary.ram_regions,
         mem_summary.total_ram_bytes / (1024 * 1024),
@@ -139,7 +141,7 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     }
     kernel_heap::init_bsp();
 
-    // 6. Verify heap allocations and wire COM1 into Moss's Console + `log` subsystem.
+    // 6. Verify heap allocations and wire COM1 into Elysia's Console + `log` subsystem.
     let mut heap_check: Vec<u64> = Vec::with_capacity(16);
     for i in 0..16u64 {
         heap_check.push(i * i);
@@ -191,7 +193,7 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     smp::boot_secondaries(mem_summary.kernel_pml4.value());
     smp::verify_smp_timer_and_ipis();
 
-    // 10. Hand off to Moss's architecture-independent Rust `kmain` and enter Ring 3.
+    // 10. Hand off to Elysia's architecture-independent Rust `kmain` and enter Ring 3.
     let cmdline = X86_64::get_cmdline().unwrap_or_else(|| "".to_string());
     let mut boot_frame = X86_64ExceptionState::default();
     kmain(cmdline, &raw mut boot_frame);
@@ -199,7 +201,7 @@ pub extern "C" fn x86_64_boot_main(pvh_start_info_pa: usize) -> ! {
     unsafe { super::exceptions::enter_userspace(&raw mut boot_frame) }
 }
 
-/// Hardware `RDSEED`, then `RDRAND` (with TSC fallback) entropy source feeding Moss's global `EntropyPool`.
+/// Hardware `RDSEED`, then `RDRAND` (with TSC fallback) entropy source feeding Elysia's global `EntropyPool`.
 struct X86_64CpuEntropy;
 
 impl crate::kernel::rand::EntropySource for X86_64CpuEntropy {

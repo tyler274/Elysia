@@ -3,9 +3,9 @@ use std::io::ErrorKind;
 
 fn test_nvidia_chardev_telemetry() {
     let ctl = std::fs::read_to_string("/dev/nvidiactl")
-        .expect("/dev/nvidiactl should be readable on Moss");
+        .expect("/dev/nvidiactl should be readable on Elysia");
     let modeset = std::fs::read_to_string("/dev/nvidia-modeset")
-        .expect("/dev/nvidia-modeset should be readable on Moss");
+        .expect("/dev/nvidia-modeset should be readable on Elysia");
 
     if ctl.contains("nvidia: dormant (gpus=0)") {
         assert!(

@@ -227,7 +227,7 @@ fn test_userns_maps_and_overlayfs() {
     }
 }
 
-fn test_perf_event_open_and_moss_trace() {
+fn test_perf_event_open_and_elysia_trace() {
     #[repr(C)]
     #[derive(Default)]
     struct PerfAttrMin {
@@ -311,15 +311,15 @@ fn test_perf_event_open_and_moss_trace() {
     }
 
     let mut trace = Vec::new();
-    std::fs::File::open("/proc/moss_trace")
+    std::fs::File::open("/proc/elysia_trace")
         .unwrap()
         .read_to_end(&mut trace)
         .unwrap();
     assert!(trace.len() >= 48);
-    assert_eq!(&trace[0..8], b"MOSSTRC1");
+    assert_eq!(&trace[0..8], b"ELYSTRC1");
     assert_eq!((trace.len() - 8) % 40, 0);
 
-    let perf_txt = std::fs::read_to_string("/proc/moss_perf").unwrap();
+    let perf_txt = std::fs::read_to_string("/proc/elysia_perf").unwrap();
     assert!(perf_txt.contains("syscall:"));
 }
 
@@ -520,5 +520,5 @@ register_test!(test_uaccess_and_dumpable_hardening);
 register_test!(test_clone_settls_rejects_non_canonical);
 register_test!(test_copy_user_partial_fault_rep_movsb);
 register_test!(test_userns_maps_and_overlayfs);
-register_test!(test_perf_event_open_and_moss_trace);
+register_test!(test_perf_event_open_and_elysia_trace);
 register_test!(test_zfs_chardev_transport);

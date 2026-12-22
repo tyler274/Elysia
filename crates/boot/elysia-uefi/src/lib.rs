@@ -1,8 +1,8 @@
-//! Pure `no_std` core logic for Moss's UEFI PE32+ EFI-stub / UKI loader.
+//! Pure `no_std` core logic for Elysia's UEFI PE32+ EFI-stub / UKI loader.
 //!
-//! Handles ELF64 segment & `.note.Moss` (`_start64`) parsing, UTF-16LE UEFI
+//! Handles ELF64 segment & `.note.Elysia` (`_start64`) parsing, UTF-16LE UEFI
 //! `LoadOptions` decoding, UEFI-to-PVH/E820 memory-map coalescing, and
-//! `HvmStartInfo` construction so Moss's higher-half `_start64` boots seamlessly
+//! `HvmStartInfo` construction so Elysia's higher-half `_start64` boots seamlessly
 //! under OVMF + Sprout enforcing Secure Boot.
 
 #![no_std]
@@ -23,21 +23,21 @@ pub const PAGE_SIZE: u64 = 4096;
 pub const XEN_HVM_START_MAGIC_VALUE: u32 = 0x336e_c578;
 
 /// Optional `HvmStartInfo::flags` bit identifying UEFI EFI-stub handoff.
-pub const MOSS_BOOT_FLAG_UEFI: u32 = 1 << 0;
+pub const ELYSIA_BOOT_FLAG_UEFI: u32 = 1 << 0;
 
-/// Optional `HvmStartInfo::flags` bit indicating `modlist[0]` carries a `MossBootKeyHandoff`.
-pub const MOSS_BOOT_FLAG_BOOT_KEY: u32 = 1 << 1;
+/// Optional `HvmStartInfo::flags` bit indicating `modlist[0]` carries a `ElysiaBootKeyHandoff`.
+pub const ELYSIA_BOOT_FLAG_BOOT_KEY: u32 = 1 << 1;
 
 /// Optional `HvmStartInfo::flags` bit indicating a 64-byte PhiLia093 v1 handoff
 /// record (`PL093HND`) is carried in the PVH modlist.
-pub const MOSS_BOOT_FLAG_PHILIA_HANDOFF: u32 = 1 << 2;
+pub const ELYSIA_BOOT_FLAG_PHILIA_HANDOFF: u32 = 1 << 2;
 
 /// Exact byte length of the serialized PhiLia093 v1 EFI Configuration Table.
 pub const PHILIA_HANDOFF_LEN: usize = 64;
 
-/// Magic tag identifying a valid `MossBootKeyHandoff` record (`"MOSSTPMK"`).
+/// Magic tag identifying a valid `ElysiaBootKeyHandoff` record (`"ELYSIATPMK"`).
 pub const BOOT_KEY_MAGIC: u64 = 0x4D4F_5353_5450_4D4B;
-/// Handoff format version understood by `moss-kernel`.
+/// Handoff format version understood by `elysia-kernel`.
 pub const BOOT_KEY_VERSION: u32 = 1;
 /// Flag indicating `key` was unsealed from a TPM 2.0 sealed object prior to `ExitBootServices`.
 pub const BOOT_KEY_FLAG_SEALED_TPM: u32 = 1 << 0;
@@ -75,19 +75,19 @@ pub const HVM_MEMMAP_TYPE_ACPI: u32 = 3;
 /// E820 / PVH memory-map entry type for ACPI NVS memory.
 pub const HVM_MEMMAP_TYPE_NVS: u32 = 4;
 
-/// Maximum number of coalesced E820/PVH memory-map entries handed to Moss.
+/// Maximum number of coalesced E820/PVH memory-map entries handed to Elysia.
 pub const MAX_MEMMAP_ENTRIES: usize = 128;
 
 /// Maximum kernel command-line buffer length (including trailing NUL).
 pub const MAX_CMDLINE_LEN: usize = 512;
 
-/// Maximum `PT_LOAD` segments accepted from the embedded Moss ELF64 kernel.
+/// Maximum `PT_LOAD` segments accepted from the embedded Elysia ELF64 kernel.
 pub const MAX_LOAD_SEGMENTS: usize = 16;
 
-/// `MOSS_ELFNOTE_ENTRY64` note type carrying the 64-bit `_start64` VMA.
-pub const MOSS_ELFNOTE_ENTRY64: u32 = 1;
+/// `ELYSIA_ELFNOTE_ENTRY64` note type carrying the 64-bit `_start64` VMA.
+pub const ELYSIA_ELFNOTE_ENTRY64: u32 = 1;
 
-/// PVH `hvm_start_info` handoff struct (ABI-identical to `moss::arch::x86_64::boot::pvh`).
+/// PVH `hvm_start_info` handoff struct (ABI-identical to `elysia::arch::x86_64::boot::pvh`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HvmStartInfo {
@@ -103,7 +103,7 @@ pub struct HvmStartInfo {
     pub reserved: u32,
 }
 
-/// PVH `hvm_memmap_table_entry` (ABI-identical to `moss::arch::x86_64::boot::pvh`).
+/// PVH `hvm_memmap_table_entry` (ABI-identical to `elysia::arch::x86_64::boot::pvh`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HvmMemmapEntry {
@@ -113,7 +113,7 @@ pub struct HvmMemmapEntry {
     pub reserved: u32,
 }
 
-/// PVH `hvm_modlist_entry` (ABI-identical to Xen PVH and `moss::arch::x86_64::boot::pvh`).
+/// PVH `hvm_modlist_entry` (ABI-identical to Xen PVH and `elysia::arch::x86_64::boot::pvh`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HvmModlistEntry {
@@ -124,10 +124,10 @@ pub struct HvmModlistEntry {
 }
 
 /// Early-boot TPM2-unsealed root-key handoff record (64 bytes).
-/// ABI-identical to `moss::arch::x86_64::boot::pvh::MossBootKeyHandoff`.
+/// ABI-identical to `elysia::arch::x86_64::boot::pvh::ElysiaBootKeyHandoff`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct MossBootKeyHandoff {
+pub struct ElysiaBootKeyHandoff {
     pub magic: u64,
     pub version: u32,
     pub flags: u32,
@@ -138,13 +138,13 @@ pub struct MossBootKeyHandoff {
     pub key: [u8; BOOT_KEY_RAW_LEN],
 }
 
-impl Default for MossBootKeyHandoff {
+impl Default for ElysiaBootKeyHandoff {
     fn default() -> Self {
         Self::empty()
     }
 }
 
-impl MossBootKeyHandoff {
+impl ElysiaBootKeyHandoff {
     pub const fn empty() -> Self {
         Self {
             magic: 0,
@@ -190,11 +190,11 @@ const _: () = {
     assert!(offset_of!(HvmStartInfo, memmap_entries) == 48);
     assert!(size_of::<HvmMemmapEntry>() == 24);
     assert!(size_of::<HvmModlistEntry>() == 32);
-    assert!(size_of::<MossBootKeyHandoff>() == 64);
-    assert!(offset_of!(MossBootKeyHandoff, key) == 32);
+    assert!(size_of::<ElysiaBootKeyHandoff>() == 64);
+    assert!(offset_of!(ElysiaBootKeyHandoff, key) == 32);
 };
 
-/// One parsed `PT_LOAD` segment from the embedded Moss ELF64 kernel.
+/// One parsed `PT_LOAD` segment from the embedded Elysia ELF64 kernel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LoadSegment {
     pub file_offset: usize,
@@ -204,7 +204,7 @@ pub struct LoadSegment {
     pub virt_addr: u64,
 }
 
-/// Parsed Moss ELF64 kernel layout and 64-bit higher-half entry point.
+/// Parsed Elysia ELF64 kernel layout and 64-bit higher-half entry point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParsedKernelElf {
     pub entry64_vma: u64,
@@ -220,7 +220,7 @@ impl ParsedKernelElf {
     }
 }
 
-/// Errors returned while parsing the embedded Moss ELF64 image.
+/// Errors returned while parsing the embedded Elysia ELF64 image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ElfError {
     Truncated,
@@ -257,9 +257,9 @@ fn read_u64_le(bytes: &[u8], off: usize) -> Result<u64, ElfError> {
     ]))
 }
 
-/// Parses an embedded little-endian `ELF64` `x86_64` Moss kernel image, extracting
-/// all `PT_LOAD` segments and the 64-bit `_start64` VMA from `.note.Moss`.
-pub fn parse_moss_elf(bytes: &[u8]) -> Result<ParsedKernelElf, ElfError> {
+/// Parses an embedded little-endian `ELF64` `x86_64` Elysia kernel image, extracting
+/// all `PT_LOAD` segments and the 64-bit `_start64` VMA from `.note.Elysia`.
+pub fn parse_elysia_elf(bytes: &[u8]) -> Result<ParsedKernelElf, ElfError> {
     if bytes.len() < 64 {
         return Err(ElfError::Truncated);
     }
@@ -354,7 +354,7 @@ pub fn parse_moss_elf(bytes: &[u8]) -> Result<ParsedKernelElf, ElfError> {
                 if note_end > bytes.len() {
                     return Err(ElfError::Truncated);
                 }
-                if let Some(vma) = parse_moss_entry64_note(&bytes[note_off..note_end]) {
+                if let Some(vma) = parse_elysia_entry64_note(&bytes[note_off..note_end]) {
                     entry64_vma = Some(vma);
                 }
             }
@@ -380,8 +380,8 @@ pub fn parse_moss_elf(bytes: &[u8]) -> Result<ParsedKernelElf, ElfError> {
     })
 }
 
-/// Scans an ELF `PT_NOTE` byte slice for `("Moss\0", MOSS_ELFNOTE_ENTRY64, u64)`.
-pub fn parse_moss_entry64_note(note_bytes: &[u8]) -> Option<u64> {
+/// Scans an ELF `PT_NOTE` byte slice for `("Elysia\0", ELYSIA_ELFNOTE_ENTRY64, u64)`.
+pub fn parse_elysia_entry64_note(note_bytes: &[u8]) -> Option<u64> {
     let mut off = 0usize;
     while off + 12 <= note_bytes.len() {
         let namesz = read_u32_le(note_bytes, off).ok()? as usize;
@@ -398,7 +398,7 @@ pub fn parse_moss_entry64_note(note_bytes: &[u8]) -> Option<u64> {
         }
 
         let name = note_bytes.get(name_off..name_off + namesz)?;
-        if n_type == MOSS_ELFNOTE_ENTRY64 && name == b"Moss\0" && descsz == 8 {
+        if n_type == ELYSIA_ELFNOTE_ENTRY64 && name == b"Elys\0" && descsz == 8 {
             return read_u64_le(note_bytes, desc_off).ok();
         }
 
@@ -464,7 +464,7 @@ pub fn copy_ascii_cmdline(src: &str, out: &mut [u8]) -> usize {
 pub const fn uefi_mem_type_to_e820(uefi_ty: u32) -> u32 {
     match uefi_ty {
         // After ExitBootServices, Boot Services and Loader code/data become normal RAM
-        // (Moss reserves its own kernel image and handoff pages explicitly).
+        // (Elysia reserves its own kernel image and handoff pages explicitly).
         EFI_CONVENTIONAL_MEMORY
         | EFI_BOOT_SERVICES_CODE
         | EFI_BOOT_SERVICES_DATA
@@ -584,7 +584,7 @@ const FORBIDDEN_CMDLINE_PREFIXES: &[&str] = &[
     "zfs.key=",
     "zfs.raw_key=",
     "zfs.passphrase=",
-    "moss.zfs.key=",
+    "elysia.zfs.key=",
     "--zfs-key=",
     "--zfs-raw-key=",
     "--zfs-passphrase=",
@@ -817,7 +817,7 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    fn build_synthetic_moss_elf(entry64: u64) -> Vec<u8> {
+    fn build_synthetic_elysia_elf(entry64: u64) -> Vec<u8> {
         let mut elf = vec![0u8; 0x3000];
         // ELF64 header
         elf[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
@@ -830,7 +830,7 @@ mod tests {
         elf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
         elf[56..58].copy_from_slice(&2u16.to_le_bytes()); // e_phnum
 
-        // Note payload at 0x1000: Xen note (20B) + Moss note (28B)
+        // Note payload at 0x1000: Xen note (20B) + Elysia note (28B)
         let note_off = 0x1000usize;
         // Xen note
         elf[note_off..note_off + 4].copy_from_slice(&4u32.to_le_bytes());
@@ -838,13 +838,13 @@ mod tests {
         elf[note_off + 8..note_off + 12].copy_from_slice(&18u32.to_le_bytes());
         elf[note_off + 12..note_off + 16].copy_from_slice(b"Xen\0");
         elf[note_off + 16..note_off + 20].copy_from_slice(&0x0010_0000u32.to_le_bytes());
-        // Moss note
-        let moss_off = note_off + 20;
-        elf[moss_off..moss_off + 4].copy_from_slice(&5u32.to_le_bytes());
-        elf[moss_off + 4..moss_off + 8].copy_from_slice(&8u32.to_le_bytes());
-        elf[moss_off + 8..moss_off + 12].copy_from_slice(&MOSS_ELFNOTE_ENTRY64.to_le_bytes());
-        elf[moss_off + 12..moss_off + 17].copy_from_slice(b"Moss\0");
-        elf[moss_off + 20..moss_off + 28].copy_from_slice(&entry64.to_le_bytes());
+        // Elysia note
+        let elysia_off = note_off + 20;
+        elf[elysia_off..elysia_off + 4].copy_from_slice(&5u32.to_le_bytes());
+        elf[elysia_off + 4..elysia_off + 8].copy_from_slice(&8u32.to_le_bytes());
+        elf[elysia_off + 8..elysia_off + 12].copy_from_slice(&ELYSIA_ELFNOTE_ENTRY64.to_le_bytes());
+        elf[elysia_off + 12..elysia_off + 17].copy_from_slice(b"Elys\0");
+        elf[elysia_off + 20..elysia_off + 28].copy_from_slice(&entry64.to_le_bytes());
 
         // PHDR 0: PT_LOAD higher-half text+bss
         let ph0 = 64usize;
@@ -866,9 +866,9 @@ mod tests {
     }
 
     #[test]
-    fn parses_synthetic_moss_elf_and_note() {
-        let elf = build_synthetic_moss_elf(0xffff_ffff_8010_84e0);
-        let parsed = parse_moss_elf(&elf).expect("synthetic Moss ELF should parse");
+    fn parses_synthetic_elysia_elf_and_note() {
+        let elf = build_synthetic_elysia_elf(0xffff_ffff_8010_84e0);
+        let parsed = parse_elysia_elf(&elf).expect("synthetic Elysia ELF should parse");
         assert_eq!(parsed.entry64_vma, 0xffff_ffff_8010_84e0);
         assert_eq!(parsed.segment_count, 1);
         assert_eq!(parsed.min_paddr, 0x0010_8000);
@@ -879,13 +879,13 @@ mod tests {
 
     #[test]
     fn rejects_low_entry64_or_corrupt_elf() {
-        assert_eq!(parse_moss_elf(&[]), Err(ElfError::Truncated));
-        let mut bad = build_synthetic_moss_elf(0xffff_ffff_8010_84e0);
+        assert_eq!(parse_elysia_elf(&[]), Err(ElfError::Truncated));
+        let mut bad = build_synthetic_elysia_elf(0xffff_ffff_8010_84e0);
         bad[0] = 0;
-        assert_eq!(parse_moss_elf(&bad), Err(ElfError::BadMagic));
+        assert_eq!(parse_elysia_elf(&bad), Err(ElfError::BadMagic));
 
-        let low = build_synthetic_moss_elf(0x0010_0000);
-        assert_eq!(parse_moss_elf(&low), Err(ElfError::UnsupportedFormat));
+        let low = build_synthetic_elysia_elf(0x0010_0000);
+        assert_eq!(parse_elysia_elf(&low), Err(ElfError::UnsupportedFormat));
     }
 
     #[test]

@@ -57,7 +57,7 @@ pub fn new_inode(pid: Tid) -> Arc<dyn Inode> {
         fs
     });
     Arc::new(PidInode {
-        // MOSS allocates task IDs monotonically. Keep the inode independent
+        // ELYSIA allocates task IDs monotonically. Keep the inode independent
         // of the task table so an open pidfd survives target exit/reaping.
         id: InodeId::from_fsid_and_inodeid(PIDFS_ID, pid.value() as u64),
     })

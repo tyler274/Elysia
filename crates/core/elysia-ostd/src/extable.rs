@@ -1,13 +1,13 @@
-//! Ring-0 exception-fixup table (`.__moss_ex_table`) for x86_64.
+//! Ring-0 exception-fixup table (`.__elysia_ex_table`) for x86_64.
 //!
 //! A fault-tolerant load registers its single faulting instruction in the
-//! read-only `.__moss_ex_table` section as an `(insn_rip, fixup_rip)` pair.
+//! read-only `.__elysia_ex_table` section as an `(insn_rip, fixup_rip)` pair.
 //! When a Ring-0 `#PF` or `#GP` lands on a registered `insn_rip`, the
 //! exception handler calls `fixup` and resumes at the landing pad, which
 //! reports the fault to the caller as `None` instead of panicking.
 //!
 //! The section bounds come from the kernel linker script
-//! (`__start_moss_ex_table` / `__stop_moss_ex_table`), so `entries` and
+//! (`__start_elysia_ex_table` / `__stop_elysia_ex_table`), so `entries` and
 //! `fixup` are only available on bare-metal targets. The probes themselves
 //! also build for the host, where only non-faulting reads are exercised.
 
@@ -18,26 +18,26 @@ use cpu::fault_recovery::{ExTable, ExTableEntry};
 
 #[cfg(target_os = "none")]
 unsafe extern "C" {
-    static __start_moss_ex_table: u8;
-    static __stop_moss_ex_table: u8;
+    static __start_elysia_ex_table: u8;
+    static __stop_elysia_ex_table: u8;
 }
 
-/// Returns the linker-emitted `.__moss_ex_table` entries.
+/// Returns the linker-emitted `.__elysia_ex_table` entries.
 #[cfg(target_os = "none")]
 #[inline]
 pub fn entries() -> &'static [ExTableEntry] {
-    let start = (&raw const __start_moss_ex_table).addr();
-    let stop = (&raw const __stop_moss_ex_table).addr();
+    let start = (&raw const __start_elysia_ex_table).addr();
+    let stop = (&raw const __stop_elysia_ex_table).addr();
     let count = stop.saturating_sub(start) / size_of::<ExTableEntry>();
     if count == 0 {
         return &[];
     }
-    // SAFETY: the kernel linker script places `__start_moss_ex_table` and
-    // `__stop_moss_ex_table` around the `KEEP`ed, read-only `.__moss_ex_table`
+    // SAFETY: the kernel linker script places `__start_elysia_ex_table` and
+    // `__stop_elysia_ex_table` around the `KEEP`ed, read-only `.__elysia_ex_table`
     // input sections. Every contribution is emitted by the probes below as a
     // `.balign 8` pair of `.quad`s, matching `ExTableEntry`'s `repr(C)` layout
     // (16 bytes, 8-byte aligned), and `count` whole entries fit in the range.
-    unsafe { core::slice::from_raw_parts((&raw const __start_moss_ex_table).cast(), count) }
+    unsafe { core::slice::from_raw_parts((&raw const __start_elysia_ex_table).cast(), count) }
 }
 
 /// Returns the landing pad registered for a faulting Ring-0 `rip`, or `None`
@@ -57,7 +57,7 @@ pub fn peek_u64(addr: usize) -> Option<u64> {
     let val: u64;
     let faulted: u32;
     // SAFETY: the only instruction that may fault is the load at `2:`, which
-    // is registered in `.__moss_ex_table` with landing pad `3:`. The kernel's
+    // is registered in `.__elysia_ex_table` with landing pad `3:`. The kernel's
     // `#PF`/`#GP` handler resumes there via `fixup`, which sets `faulted`.
     // The asm touches no stack and clobbers only its declared outputs, and the
     // loaded value is returned as an integer, so no Rust reference or
@@ -72,7 +72,7 @@ pub fn peek_u64(addr: usize) -> Option<u64> {
             "3:",
             "mov {faulted:e}, 1",
             "4:",
-            ".pushsection .__moss_ex_table, \"a\"",
+            ".pushsection .__elysia_ex_table, \"a\"",
             ".balign 8",
             ".quad 2b",
             ".quad 3b",
@@ -93,7 +93,7 @@ pub fn probe_u32(addr: usize) -> Option<u32> {
     let val: u32;
     let faulted: u32;
     // SAFETY: same contract as `peek_u64`: the single load at `2:` is
-    // registered with landing pad `3:` in `.__moss_ex_table`.
+    // registered with landing pad `3:` in `.__elysia_ex_table`.
     unsafe {
         asm!(
             "xor {faulted:e}, {faulted:e}",
@@ -104,7 +104,7 @@ pub fn probe_u32(addr: usize) -> Option<u32> {
             "3:",
             "mov {faulted:e}, 1",
             "4:",
-            ".pushsection .__moss_ex_table, \"a\"",
+            ".pushsection .__elysia_ex_table, \"a\"",
             ".balign 8",
             ".quad 2b",
             ".quad 3b",

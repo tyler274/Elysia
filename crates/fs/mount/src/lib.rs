@@ -121,7 +121,7 @@ pub const fn classify_mount_flags(flags: MountFlags) -> MountAction {
     }
 }
 
-/// Maps common Linux filesystem aliases onto Moss VFS driver names.
+/// Maps common Linux filesystem aliases onto Elysia VFS driver names.
 #[must_use]
 pub fn normalize_fs_name(name: &str) -> &str {
     match name {

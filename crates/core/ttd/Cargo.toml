@@ -2,7 +2,7 @@
 name = "ttd"
 version = "0.2.2"
 edition = "2024"
-description = "Pure-safe no_std moss-wire COBS/CRC32 framing, GDB RSP reverse-debug codec, and .mosstrace WriteIndex for Moss"
+description = "Pure-safe no_std elysia-wire COBS/CRC32 framing, GDB RSP reverse-debug codec, and .elysiatrace WriteIndex for Elysia"
 license = "MIT"
 
 [dependencies]

@@ -12,7 +12,7 @@ use std::process::Command;
 use elysia_zfs_cli::dispatch;
 
 fn oracle_dir() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("MOSS_ZFS_ORACLE_DIR") {
+    if let Ok(p) = std::env::var("ELYSIA_ZFS_ORACLE_DIR") {
         let pb = PathBuf::from(p);
         if pb.is_dir() {
             return Some(pb);
@@ -63,13 +63,13 @@ fn zhack_feature_stat_matches_openzfs_245_oracle() {
         eprintln!("skipping zhack oracle test: no oracle fixtures directory");
         return;
     };
-    let tmp = std::env::temp_dir().join(format!("moss-zhack-stat-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("elysia-zhack-stat-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).expect("create temp dir");
     fs::copy(dir.join("plain.img"), tmp.join("plain.img")).expect("copy plain.img");
 
     let got = run_zhack(&["-d", tmp.to_str().unwrap(), "feature", "stat", "plain"])
-        .expect("moss zhack feature stat");
+        .expect("elysia zhack feature stat");
     assert!(got.contains("for_read_obj:"));
     assert!(got.contains("for_write_obj:"));
     assert!(got.contains("descriptions_obj:"));
@@ -169,7 +169,7 @@ fn zhack_label_repair_heals_corrupt_label0_and_passes_openzfs_zdb() {
         eprintln!("skipping zhack label repair test: no oracle fixtures directory");
         return;
     };
-    let tmp = std::env::temp_dir().join(format!("moss-zhack-repair-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("elysia-zhack-repair-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).expect("create temp dir");
     let img = tmp.join("corrupt-label0.img");

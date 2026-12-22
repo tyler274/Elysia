@@ -1,5 +1,5 @@
 //! Pure-safe `#![no_std]` cpufreq governor, `PELT`, `FIE`, `uclamp`, `EPP`, and
-//! Linux `v7.4` `steal_governor` policy models for Moss.
+//! Linux `v7.4` `steal_governor` policy models for Elysia.
 //!
 //! Zero heap allocation, zero floats, zero `unsafe`. Every Linux `v7.4` fix is backed
 //! by unit tests, strict-provenance Miri, and zero-`kani::assume` Kani proofs.

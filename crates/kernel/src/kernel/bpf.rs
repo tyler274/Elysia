@@ -92,7 +92,7 @@ fn cpu_mask_to_u64(mask: crate::sched::sched_task::CpuMask) -> u64 {
     u64::from_le_bytes(bytes)
 }
 
-/// Map a [`JitError`] from `bpf-jit` to Moss's [`KernelError`].
+/// Map a [`JitError`] from `bpf-jit` to Elysia's [`KernelError`].
 const fn jit_err_to_kernel(err: JitError) -> KernelError {
     match err {
         JitError::PolicyDisabled | JitError::InvalidSealTransition { .. } => {
@@ -385,7 +385,7 @@ impl Drop for BpfFileOps {
     }
 }
 
-/// Map a pure-safe [`BpfError`] to Moss's [`KernelError`].
+/// Map a pure-safe [`BpfError`] to Elysia's [`KernelError`].
 #[inline]
 pub const fn bpf_err_to_kernel(err: BpfError) -> KernelError {
     match err {

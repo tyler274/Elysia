@@ -3,13 +3,13 @@
 # virtio-gpu-pci and qemu-xhci, and runs the in-kernel `--nvme-gpu-smoke`
 # test: ACPI MCFG ECAM config space, MSI-X programming, AMD-Vi enable and
 # command completion, IOAPIC routing, and NVMe 4 KiB and PRP-list
-# write/read-back, plus the boot-time `.__moss_ex_table` #GP/#PF fixup
+# write/read-back, plus the boot-time `.__elysia_ex_table` #GP/#PF fixup
 # self-test. Uses KVM when available and TCG otherwise.
 #
 # Usage: scripts/test_x86_64_pcie_smoke.sh [KERNEL]
 set -euo pipefail
 
-kernel="${1:-target/x86_64-unknown-none/release/moss}"
+kernel="${1:-target/x86_64-unknown-none/release/elysia}"
 [[ -f "${kernel}" ]] || { echo "ERROR: kernel not found: ${kernel}" >&2; exit 2; }
 
 work="$(mktemp -d)"
@@ -27,7 +27,7 @@ timeout 300 qemu-system-x86_64 -M q35,kernel-irqchip=split "${accel[@]}" \
     -smp 2 -m 2G -nographic -no-reboot -monitor none \
     -device amd-iommu \
     -drive "if=none,id=nv0,file=${work}/nvme.img,format=raw" \
-    -device nvme,serial=moss0,drive=nv0 \
+    -device nvme,serial=elysia0,drive=nv0 \
     -device virtio-gpu-pci -device qemu-xhci \
     -kernel "${kernel}" -append "--nvme-gpu-smoke" >"${work}/serial.log" 2>&1
 status=$?
@@ -38,8 +38,8 @@ if [[ ${status} -ne 0 ]]; then
     echo "ERROR: QEMU exited with status ${status}" >&2
     exit 1
 fi
-for marker in "MOSS_NVME_GPU_SMOKE_PASS" "amd-vi: enabled IOMMU" "pcie: mapped MCFG ECAM" \
-    "irq_mode=MsiX" "CURIE_FC_EXIT=0" "__moss_ex_table self-test PASSED" \
+for marker in "ELYSIA_NVME_GPU_SMOKE_PASS" "amd-vi: enabled IOMMU" "pcie: mapped MCFG ECAM" \
+    "irq_mode=MsiX" "CURIE_FC_EXIT=0" "__elysia_ex_table self-test PASSED" \
     "domain bind self-test passed"; do
     grep -aqF "${marker}" "${work}/serial.log" || {
         echo "ERROR: missing serial marker: ${marker}" >&2

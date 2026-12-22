@@ -2,7 +2,7 @@
 // Netlink socket and smoltcp hook call sites wire in as AF_NETLINK lands.
 #![allow(dead_code)]
 
-//! Live stateful firewall adapter wiring [`net_fw`] into Moss.
+//! Live stateful firewall adapter wiring [`net_fw`] into Elysia.
 //!
 //! Exposes `NETLINK_NETFILTER` (`NFNL_SUBSYS_NFTABLES`) atomic batch control
 //! (`NFNL_MSG_BATCH_BEGIN` / `NFNL_MSG_BATCH_END`, `table`/`chain`/`rule`/`set`

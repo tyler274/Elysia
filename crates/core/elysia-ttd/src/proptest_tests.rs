@@ -70,8 +70,8 @@ proptest! {
             });
         }
 
-        let bytes = TraceStream::encode_mosstrace(&records);
-        let stream = TraceStream::from_mosstrace_bytes(&bytes).unwrap();
+        let bytes = TraceStream::encode_elysiatrace(&records);
+        let stream = TraceStream::from_elysiatrace_bytes(&bytes).unwrap();
         let summary = EventAnalyzer::summarize(&stream);
         prop_assert_eq!(summary.total_records, records.len());
         prop_assert_eq!(summary.mem_writes + summary.reg_writes, records.len());

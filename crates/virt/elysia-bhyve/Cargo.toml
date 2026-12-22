@@ -2,7 +2,7 @@
 name = "elysia-bhyve"
 version = "0.1.0"
 edition = "2024"
-description = "One-process-per-VM userspace VMM for Moss /dev/kvm, sandboxed with Capsicum capability mode"
+description = "One-process-per-VM userspace VMM for Elysia /dev/kvm, sandboxed with Capsicum capability mode"
 license = "MIT"
 
 [dependencies]

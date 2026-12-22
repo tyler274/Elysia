@@ -1,6 +1,6 @@
 //! `bpf_stream` (`BPF_STREAM_STDOUT`, `BPF_STREAM_STDERR`, `bpf_prog_stream_read`) with
 //! strict ring capacity caps, safe partial-read and zero-length-write handling, dropped-byte
-//! accounting, and a `.mosstrace`-compatible 40-byte record emission hook
+//! accounting, and a `.elysiatrace`-compatible 40-byte record emission hook
 //! (`#![no_std]`, `#![forbid(unsafe_code)]`).
 
 use alloc::boxed::Box;
@@ -18,10 +18,10 @@ use crate::uapi::BpfError;
 pub const BPF_STREAM_DEFAULT_CAP: usize = 65_536;
 /// Hard maximum ring capacity for a single `bpf_stream` channel (4 MiB).
 pub const BPF_STREAM_MAX_CAP: usize = 4 * 1024 * 1024;
-/// Fixed serialized byte length matching `.mosstrace` `TraceRecord` (`ttd`).
-pub const MOSSTRACE_RECORD_LEN: usize = 40;
-/// `.mosstrace` event discriminant reserved for BPF stream events.
-pub const MOSSTRACE_KIND_BPF_STREAM: u8 = 8;
+/// Fixed serialized byte length matching `.elysiatrace` `TraceRecord` (`ttd`).
+pub const ELYSIATRACE_RECORD_LEN: usize = 40;
+/// `.elysiatrace` event discriminant reserved for BPF stream events.
+pub const ELYSIATRACE_KIND_BPF_STREAM: u8 = 8;
 
 /// Standard BPF stream identifiers matching Linux `enum bpf_stream_id`.
 #[repr(u32)]
@@ -45,7 +45,7 @@ impl BpfStreamId {
     }
 }
 
-/// `.mosstrace`-compatible 40-byte event record emitted by `bpf_stream` hooks.
+/// `.elysiatrace`-compatible 40-byte event record emitted by `bpf_stream` hooks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamTraceRecord {
     /// Monotonic global or per-stream sequence number.
@@ -54,7 +54,7 @@ pub struct StreamTraceRecord {
     pub timestamp_ns: u64,
     /// Logical CPU ID emitting the record.
     pub cpu: u16,
-    /// Event discriminant (`MOSSTRACE_KIND_BPF_STREAM`).
+    /// Event discriminant (`ELYSIATRACE_KIND_BPF_STREAM`).
     pub kind: u8,
     /// Stream flags (low byte holds [`BpfStreamId`] discriminant).
     pub flags: u8,
@@ -67,8 +67,8 @@ pub struct StreamTraceRecord {
 }
 
 impl StreamTraceRecord {
-    /// Encodes this record in the exact 40-byte little-endian `.mosstrace` layout.
-    pub fn encode_mosstrace_le(&self, dst: &mut [u8; MOSSTRACE_RECORD_LEN]) {
+    /// Encodes this record in the exact 40-byte little-endian `.elysiatrace` layout.
+    pub fn encode_elysiatrace_le(&self, dst: &mut [u8; ELYSIATRACE_RECORD_LEN]) {
         dst[0..8].copy_from_slice(&self.seq.to_le_bytes());
         dst[8..16].copy_from_slice(&self.timestamp_ns.to_le_bytes());
         dst[16..18].copy_from_slice(&self.cpu.to_le_bytes());
@@ -80,7 +80,7 @@ impl StreamTraceRecord {
     }
 }
 
-/// Hook receiving `.mosstrace`-compatible records when `bpf_stream` emits bytes or drops them.
+/// Hook receiving `.elysiatrace`-compatible records when `bpf_stream` emits bytes or drops them.
 pub trait StreamTraceSink {
     /// Called after a non-zero write or drop event is recorded.
     fn on_record(&self, record: StreamTraceRecord);
@@ -174,7 +174,7 @@ impl BpfStream {
         self.write_with_trace(src, 0, 0, 0, None)
     }
 
-    /// Same as [`Self::write`], additionally invoking `sink` with a `.mosstrace`-compatible
+    /// Same as [`Self::write`], additionally invoking `sink` with a `.elysiatrace`-compatible
     /// record whenever `src` is non-empty.
     pub fn write_with_trace(
         &self,
@@ -213,7 +213,7 @@ impl BpfStream {
                 seq,
                 timestamp_ns,
                 cpu,
-                kind: MOSSTRACE_KIND_BPF_STREAM,
+                kind: ELYSIATRACE_KIND_BPF_STREAM,
                 flags: self.id as u8,
                 pid,
                 arg0: to_write as u64,

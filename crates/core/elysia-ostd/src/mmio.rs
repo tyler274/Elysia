@@ -8,7 +8,7 @@
 //! register's width. No raw pointers reach driver code.
 //!
 //! Creating a region is the only `unsafe` step: the caller vouches for the
-//! mapping. In Moss that is done once, in the kernel's `map_mmio` helpers,
+//! mapping. In Elysia that is done once, in the kernel's `map_mmio` helpers,
 //! right after the page tables are written.
 
 use core::mem::{align_of, size_of};

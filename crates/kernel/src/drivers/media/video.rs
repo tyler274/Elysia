@@ -52,7 +52,7 @@ pub const DEFAULT_MAX_UVC_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const MAX_UVC_PACKET_BYTES: usize = 65_536;
 
 /// Synthetic Linux-style driver version reported in `VIDIOC_QUERYCAP`.
-const MOSS_V4L2_VERSION: u32 = 0x0006_0800;
+const ELYSIA_V4L2_VERSION: u32 = 0x0006_0800;
 
 /// Kind of `/dev/video*` device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,10 +325,10 @@ impl FileOps for UvcVideoFileOps {
             VIDIOC_QUERYCAP => {
                 let bus = format!("usb:video{}", self.dev.summary.index);
                 let cap = V4l2Capability::new(
-                    b"moss-uvc",
+                    b"elysia-uvc",
                     self.dev.summary.name.as_bytes(),
                     bus.as_bytes(),
-                    MOSS_V4L2_VERSION,
+                    ELYSIA_V4L2_VERSION,
                     V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING | V4L2_CAP_READWRITE,
                 )
                 .encode();
@@ -522,7 +522,7 @@ impl FileOps for LoopbackFileOps {
                     b"v4l2loopback",
                     self.dev.summary.name.as_bytes(),
                     bus.as_bytes(),
-                    MOSS_V4L2_VERSION,
+                    ELYSIA_V4L2_VERSION,
                     V4L2_CAP_VIDEO_CAPTURE
                         | V4L2_CAP_VIDEO_OUTPUT
                         | V4L2_CAP_STREAMING

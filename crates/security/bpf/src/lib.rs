@@ -1,4 +1,4 @@
-//! Pure-safe `#![no_std]` eBPF subsystem primitives for Moss (`M7.12a`):
+//! Pure-safe `#![no_std]` eBPF subsystem primitives for Elysia (`M7.12a`):
 //! - [`isa`]: IETF RFC 9669 (BPF ISA v4) encoding, decoding, and validation.
 //! - [`btf`]: zero-copy BTF parser and immutable Linux 7.0 O(log N) binary-search [`BtfIndex`].
 //! - [`tnum`]: tristate numbers ([`Tnum`]) and sound 32/64-bit interval bounds ([`RegBounds`]).
@@ -10,7 +10,7 @@
 //! - [`maps`]: core BPF maps, `ArenaQuota`-compatible accounting, RCU epoch reclamation,
 //!   Linux 7.3 `.percpu` descriptors, and pure-safe atomic ring buffers.
 //! - [`arena`]: sparse file-backed `BPF_MAP_TYPE_ARENA` (4 GiB virtual span, quota-capped backing).
-//! - [`stream`]: `bpf_stream` (`stdout`/`stderr`) with capacity caps and `.mosstrace` hook.
+//! - [`stream`]: `bpf_stream` (`stdout`/`stderr`) with capacity caps and `.elysiatrace` hook.
 //! - [`bpffs`]: `/sys/fs/bpf` pin table for programs, maps, links, token mounts, and arenas.
 //! - [`hooks`]: Linux 7.3 `bpf_sock_read_xattr` LSM policy, OpenBSD `dt(4)` minimal-trace
 //!   profile, `AF_XDP`/`sch_bpf` Qdisc models, and `hid-bpf` rewrite engine.
@@ -89,7 +89,7 @@ pub use pcc::{
 };
 pub use stream::{
     BPF_STREAM_DEFAULT_CAP, BPF_STREAM_MAX_CAP, BpfStream, BpfStreamId, BpfStreamSet,
-    MOSSTRACE_KIND_BPF_STREAM, MOSSTRACE_RECORD_LEN, StreamReadResult, StreamTraceRecord,
+    ELYSIATRACE_KIND_BPF_STREAM, ELYSIATRACE_RECORD_LEN, StreamReadResult, StreamTraceRecord,
     StreamTraceSink,
 };
 pub use tnum::{RegBounds, Tnum};
@@ -425,33 +425,33 @@ mod tests {
         let kfuncs = vec![
             KfuncMeta::new(
                 KF_LOCK,
-                "moss_spin_lock",
+                "elysia_spin_lock",
                 KfuncFlags::KF_LOCK_ACQUIRE,
                 vec![],
             ),
             KfuncMeta::new(
                 KF_UNLOCK,
-                "moss_spin_unlock",
+                "elysia_spin_unlock",
                 KfuncFlags::KF_LOCK_RELEASE.union(KfuncFlags::KF_SPINLOCK_SAFE),
                 vec![KfuncArgKind::LockPtr],
             )
             .with_release_arg(0),
             KfuncMeta::new(
                 KF_SPIN_SAFE_IMPLICIT,
-                "moss_implicit_safe",
+                "elysia_implicit_safe",
                 KfuncFlags::KF_SPINLOCK_SAFE,
                 vec![KfuncArgKind::Scalar],
             )
             .with_implicit_args(2),
             KfuncMeta::new(
                 KF_UNSAFE_WHILE_LOCKED,
-                "moss_unsafe_kfunc",
+                "elysia_unsafe_kfunc",
                 KfuncFlags::NONE,
                 vec![],
             ),
             KfuncMeta::new(
                 KF_ARENA_ALLOC,
-                "moss_arena_get",
+                "elysia_arena_get",
                 KfuncFlags::KF_ARENA_RET.union(KfuncFlags::KF_RET_NULL),
                 vec![],
             ),

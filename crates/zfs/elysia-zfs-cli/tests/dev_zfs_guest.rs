@@ -1,6 +1,6 @@
-//! Copy the musl test executable into a disposable Moss guest with procfs and devfs.
-//! In that guest only: `MOSS_ZFS_DISPOSABLE_GUEST=1 ./dev_zfs_guest --ignored --test-threads=1`.
-//! Optionally set `MOSS_ZFS_TEST_POOL` to an already mounted guest fixture for a positive lookup.
+//! Copy the musl test executable into a disposable Elysia guest with procfs and devfs.
+//! In that guest only: `ELYSIA_ZFS_DISPOSABLE_GUEST=1 ./dev_zfs_guest --ignored --test-threads=1`.
+//! Optionally set `ELYSIA_ZFS_TEST_POOL` to an already mounted guest fixture for a positive lookup.
 
 #![forbid(unsafe_code)]
 
@@ -14,20 +14,20 @@ use elysia_zfs_ioctl::{
 };
 
 #[test]
-#[ignore = "requires an explicitly opted-in disposable Moss guest"]
+#[ignore = "requires an explicitly opted-in disposable Elysia guest"]
 fn live_dev_zfs_pool_stats() {
     assert_eq!(
-        std::env::var("MOSS_ZFS_DISPOSABLE_GUEST").as_deref(),
+        std::env::var("ELYSIA_ZFS_DISPOSABLE_GUEST").as_deref(),
         Ok("1")
     );
-    // Confirm the Moss kernel before even looking up the device node. Moss stat
+    // Confirm the Elysia kernel before even looking up the device node. Elysia stat
     // currently reports st_rdev = 0, so checking a Linux major is not sufficient.
     let mut magic = [0; 8];
-    File::open("/proc/moss_trace")
+    File::open("/proc/elysia_trace")
         .unwrap()
         .read_exact(&mut magic)
         .unwrap();
-    assert_eq!(&magic, b"MOSSTRC1");
+    assert_eq!(&magic, b"ELYSTRC1");
     assert!(
         fs::symlink_metadata("/dev/zfs")
             .unwrap()
@@ -44,8 +44,8 @@ fn live_dev_zfs_pool_stats() {
     };
     let mut first = open();
     let mut second = open();
-    let pool = std::env::var("MOSS_ZFS_TEST_POOL").ok();
-    let missing = "moss_m6m_absent_fixture";
+    let pool = std::env::var("ELYSIA_ZFS_TEST_POOL").ok();
+    let missing = "elysia_m6m_absent_fixture";
     // Queue both requests before reading: each open must own its pending reply.
     for (file, name, seq) in [
         (&mut first, missing, 1),

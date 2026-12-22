@@ -2,7 +2,7 @@
 name = "rdma"
 version = "0.2.2"
 edition = "2024"
-description = "Pure-safe no_std RDMA control plane: acyclic verbs resource DAG, revoke-before-free DMA pin state machine, checked SGE bounds, and partition pin quotas for Moss"
+description = "Pure-safe no_std RDMA control plane: acyclic verbs resource DAG, revoke-before-free DMA pin state machine, checked SGE bounds, and partition pin quotas for Elysia"
 license = "MIT"
 
 [dependencies]

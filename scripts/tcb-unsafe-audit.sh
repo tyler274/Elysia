@@ -13,7 +13,6 @@ PURE_SAFE_CRATES=(
     "crates/drivers/drm-amd"
     "crates/drivers/drm-intel"
     "crates/drivers/drm-msm"
-    "crates/elysia"
     "crates/security/eac-lockdown"
     "crates/sched/asym-sched"
     "crates/sched/atg"

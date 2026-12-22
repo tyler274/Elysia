@@ -32,7 +32,7 @@ fn parse_hex_or_dec_u64(s: &str) -> Result<u64, String> {
 #[derive(Debug, Parser)]
 #[command(
     name = "elysia-ttd",
-    about = "Host time-travel debugging engine, Pernosco WriteIndex queries, GDB RSP reverse server, and moss-wire demux CLI",
+    about = "Host time-travel debugging engine, Pernosco WriteIndex queries, GDB RSP reverse server, and elysia-wire demux CLI",
     disable_version_flag = true,
     subcommand_negates_reqs = true,
     args_conflicts_with_subcommands = true
@@ -48,9 +48,9 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Summarize records, checkpoints, and WriteIndex bounds in a `.mosstrace` file.
+    /// Summarize records, checkpoints, and WriteIndex bounds in a `.elysiatrace` file.
     Inspect {
-        /// Path to the `.mosstrace` file.
+        /// Path to the `.elysiatrace` file.
         trace: PathBuf,
         /// Emit machine-readable JSON output.
         #[arg(long)]
@@ -58,7 +58,7 @@ enum Command {
     },
     /// Query the last memory write to `--addr` at or before `--seq`.
     ReverseWatch {
-        /// Path to the `.mosstrace` file.
+        /// Path to the `.elysiatrace` file.
         trace: PathBuf,
         /// Target address (decimal or `0x`-prefixed hex).
         #[arg(long, value_parser = parse_hex_or_dec_u64)]
@@ -69,19 +69,19 @@ enum Command {
     },
     /// Serve a single GDB RSP reverse-debugging session over TCP.
     Serve {
-        /// Path to the `.mosstrace` file.
+        /// Path to the `.elysiatrace` file.
         #[arg(long)]
         trace: PathBuf,
         /// Listen address (`host:port`).
         #[arg(long)]
         listen: String,
     },
-    /// Demux a raw `moss-wire` binary stream into per-channel files.
+    /// Demux a raw `elysia-wire` binary stream into per-channel files.
     DemuxWire {
-        /// Path to the raw `moss-wire` binary input.
+        /// Path to the raw `elysia-wire` binary input.
         #[arg(long)]
         input: PathBuf,
-        /// Output path for the `.mosstrace` telemetry channel.
+        /// Output path for the `.elysiatrace` telemetry channel.
         #[arg(long = "out-trace")]
         out_trace: PathBuf,
         /// Optional output path for the console channel.
@@ -94,30 +94,30 @@ enum Command {
         #[arg(long = "out-mcp")]
         out_mcp: Option<PathBuf>,
     },
-    /// Export a `.mosstrace` file as Chrome/Perfetto JSON.
+    /// Export a `.elysiatrace` file as Chrome/Perfetto JSON.
     ExportPerfetto {
-        /// Path to the `.mosstrace` file.
+        /// Path to the `.elysiatrace` file.
         #[arg(long)]
         trace: PathBuf,
         /// Output JSON file path.
         #[arg(long)]
         out: PathBuf,
     },
-    /// Export folded stack samples from a `.mosstrace` file.
+    /// Export folded stack samples from a `.elysiatrace` file.
     Folded {
-        /// Path to the `.mosstrace` file.
+        /// Path to the `.elysiatrace` file.
         #[arg(long)]
         trace: PathBuf,
         /// Optional output file path (writes to stdout when omitted).
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Capture one live `moss-wire` TCP session to disk.
+    /// Capture one live `elysia-wire` TCP session to disk.
     Capture {
         /// Listen address (`host:port`).
         #[arg(long)]
         listen: String,
-        /// Output path for the `.mosstrace` telemetry channel.
+        /// Output path for the `.elysiatrace` telemetry channel.
         #[arg(long = "out-trace")]
         out_trace: PathBuf,
         /// Optional output path for the console log.
@@ -296,7 +296,7 @@ fn cmd_tcp_smoke() -> Result<(), TtdError> {
             arg1: 0,
         },
     ];
-    let trace_bytes = TraceStream::encode_mosstrace(&records);
+    let trace_bytes = TraceStream::encode_elysiatrace(&records);
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
 
@@ -306,7 +306,7 @@ fn cmd_tcp_smoke() -> Result<(), TtdError> {
             WireChannel::Console,
             0,
             1,
-            b"moss ok\n",
+            b"elys ok\n",
         )?)?;
         sock.write_all(&encode_frame_alloc(
             WireChannel::Telemetry,
@@ -333,7 +333,7 @@ fn cmd_tcp_smoke() -> Result<(), TtdError> {
         .join()
         .map_err(|_| TtdError::InvalidArgument("sender thread panicked".into()))??;
 
-    let stream = TraceStream::from_mosstrace_bytes(&trace_buf)?;
+    let stream = TraceStream::from_elysiatrace_bytes(&trace_buf)?;
     let perfetto = export_perfetto_json(&stream);
     let folded = export_folded_stacks(&stream);
 
@@ -422,12 +422,12 @@ mod tests {
 
     #[test]
     fn parse_inspect_and_json_flag() {
-        let cli = parse_cli(["elysia-ttd", "inspect", "a.mosstrace", "--json"])
+        let cli = parse_cli(["elysia-ttd", "inspect", "a.elysiatrace", "--json"])
             .unwrap()
             .unwrap();
         match cli.command {
             Some(Command::Inspect { trace, json }) => {
-                assert_eq!(trace, PathBuf::from("a.mosstrace"));
+                assert_eq!(trace, PathBuf::from("a.elysiatrace"));
                 assert!(json);
             }
             other => panic!("unexpected command: {other:?}"),
@@ -439,7 +439,7 @@ mod tests {
         let cli = parse_cli([
             "elysia-ttd",
             "reverse-watch",
-            "t.mosstrace",
+            "t.elysiatrace",
             "--addr",
             "0x4000",
             "--seq",
@@ -449,7 +449,7 @@ mod tests {
         .unwrap();
         match cli.command {
             Some(Command::ReverseWatch { trace, addr, seq }) => {
-                assert_eq!(trace, PathBuf::from("t.mosstrace"));
+                assert_eq!(trace, PathBuf::from("t.elysiatrace"));
                 assert_eq!(addr, 0x4000);
                 assert_eq!(seq, 42);
             }
@@ -465,7 +465,7 @@ mod tests {
             "--input",
             "wire.bin",
             "--out-trace",
-            "t.mosstrace",
+            "t.elysiatrace",
             "--out-console",
             "c.log",
             "--out-gdb",
@@ -491,7 +491,7 @@ mod tests {
             "--listen",
             "127.0.0.1:9000",
             "--out-trace",
-            "out.mosstrace",
+            "out.elysiatrace",
             "--max-frames",
             "16",
         ])

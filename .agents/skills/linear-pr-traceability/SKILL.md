@@ -5,7 +5,7 @@ description: Enforce end-to-end Linear ticket/subticket traceability and the uni
 
 # Linear-to-PR Traceability & PR Format Contract
 
-Keep system design (`P-DAB-15`, `P-DAB-16`, `P-DAB-17`), Linear tickets/subtickets, git branches, pull requests, verifier checks, and Linear status transitions connected end-to-end across all OS Stack repositories (`moss-kernel`, `nixos`, `sprout`, `ElyMalloc`, `ElyLD`). Legacy `TYL-*` keys remain accepted by Tier 0 CI for historical references.
+Keep system design (`P-DAB-15`, `P-DAB-16`, `P-DAB-17`), Linear tickets/subtickets, git branches, pull requests, verifier checks, and Linear status transitions connected end-to-end across all OS Stack repositories (`elysia-kernel`, `nixos`, `sprout`, `ElyMalloc`, `ElyLD`). Legacy `TYL-*` keys remain accepted by Tier 0 CI for historical references.
 
 ## 1. Core Rule — No Orphan PRs
 

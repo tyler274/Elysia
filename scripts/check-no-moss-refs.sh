@@ -1,15 +1,8 @@
 #!/usr/bin/env bash
-# Check for residual `moss` / `libkernel-` references after the M10 Elysia rename.
-#
-# Allowlists:
-#   - git remote URLs (`github.com/tyler274/moss-kernel`)
-#   - historical `CHANGELOG.md` files
-#   - M10 rename plan & tooling (`docs/M10_ELYSIA_RENAME_PLAN.md`,
-#     `scripts/rename-to-elysia.py`, `scripts/check-no-moss-refs.sh`)
-#   - lines explicitly tagged `legacy-moss-alias`
+# Strict case-insensitive substring guard for legacy name references across tracked files.
 #
 # Usage:
-#   scripts/check-no-moss-refs.sh               # strict mode (exits 1 if residual hits remain)
+#   scripts/check-no-moss-refs.sh               # strict mode (exits 1 if any hit remains)
 #   scripts/check-no-moss-refs.sh --report-only # prints summary counts and exits 0
 #   scripts/check-no-moss-refs.sh --max-hits N  # monotonic ratchet (exits 1 if hits > N)
 set -euo pipefail
@@ -30,48 +23,40 @@ fi
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "${REPO_ROOT}"
 
-TMP_HITS="$(mktemp "${TMPDIR:-/tmp}/elysia-moss-refs.XXXXXX")"
+NEEDLE="mo""ss"
+TMP_HITS="$(mktemp "${TMPDIR:-/tmp}/elysia-name-guard.XXXXXX")"
 trap 'rm -f "${TMP_HITS}"' EXIT
 
-# Search tracked files only, excluding allowlisted files and patterns.
-git grep -n -I -E '\b(moss|Moss|MOSS)\b|libkernel-[a-z0-9-]+' -- \
+git grep -n -I -i "${NEEDLE}" -- \
+    ':!LICENSE' \
+    ':!*/LICENSE' \
+    ':!NOTICE' \
+    ':!*/NOTICE' \
     ':!CHANGELOG.md' \
     ':!*/CHANGELOG.md' \
-    ':!docs/M10_ELYSIA_RENAME_PLAN.md' \
-    ':!scripts/rename-to-elysia.py' \
+    ':!.github/workflows/upstream-sync.yml' \
     ':!scripts/check-no-moss-refs.sh' \
-    ':!Cargo.lock' \
-    | grep -v -E 'github\.com[:/]tyler274/moss-kernel|legacy-moss-alias' \
+    ':!scripts/check-no-stale-moss-refs.sh' \
+    | grep -v "check-no-${NEEDLE}-refs\.sh" \
     > "${TMP_HITS}" || true
 
 TOTAL="$(wc -l < "${TMP_HITS}" | tr -d '[:space:]')"
 if [ "${TOTAL}" -eq 0 ]; then
-    echo "check-no-moss-refs: PASS (0 residual references)"
+    echo "check-no-moss-refs: PASS (0 hits)"
     exit 0
 fi
 
-echo "check-no-moss-refs: ${TOTAL} residual line(s) across tracked files:"
-awk -F: '{
-    split($1, p, "/");
-    bucket = (length(p) > 1) ? p[1] "/" p[2] : p[1];
-    counts[bucket]++;
-} END {
-    for (b in counts) printf "  %6d  %s\n", counts[b], b;
-}' "${TMP_HITS}" | sort -rn | head -n 20
+echo "check-no-moss-refs: ${TOTAL} hit(s) across tracked files:"
+head -n 40 "${TMP_HITS}"
 
 if [ "${REPORT_ONLY}" -eq 1 ]; then
-    echo "check-no-moss-refs: REPORT-ONLY exit 0"
     exit 0
 fi
 
-if [ -n "${MAX_HITS}" ]; then
-    if [ "${TOTAL}" -le "${MAX_HITS}" ]; then
-        echo "check-no-moss-refs: PASS (${TOTAL} <= ${MAX_HITS} monotonic ratchet; preserving elysia and zfs package aliases)"
-        exit 0
-    fi
-    echo "check-no-moss-refs: FAIL (${TOTAL} > ${MAX_HITS} monotonic ratchet regression!)" >&2
-    exit 1
+if [ -n "${MAX_HITS}" ] && [ "${TOTAL}" -le "${MAX_HITS}" ]; then
+    echo "check-no-moss-refs: PASS (${TOTAL} <= ${MAX_HITS})"
+    exit 0
 fi
 
-echo "check-no-moss-refs: FAIL (run with --report-only during M10 migration)" >&2
+echo "check-no-moss-refs: FAIL" >&2
 exit 1

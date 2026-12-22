@@ -455,7 +455,7 @@ pub struct BpfMapCreateAttr {
 impl BpfMapCreateAttr {
     /// Decode and validate a `BPF_MAP_CREATE` attribute buffer.
     ///
-    /// Wire offsets follow the Moss v1 ABI slice:
+    /// Wire offsets follow the Elysia v1 ABI slice:
     /// - `0..4`: `map_type` (`u32`)
     /// - `4..8`: `key_size` (`u32`)
     /// - `8..12`: `value_size` (`u32`)

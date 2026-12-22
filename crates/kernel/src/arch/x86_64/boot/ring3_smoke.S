@@ -2,7 +2,7 @@
  * Position-independent x86_64 Ring-3 ELF64 userspace smoke test (zero relocations).
  *
  * Linked into `.rodata` and wrapped into a valid ELF64 `ET_EXEC` `EM_X86_64`
- * binary (`e_entry = 0x401000`, RW data page at `0x402000`) executed by Moss's
+ * binary (`e_entry = 0x401000`, RW data page at `0x402000`) executed by Elysia's
  * real `kernel_exec` -> `exec_elf` loader in Firecracker.
  *
  * Tests exercised live in Ring 3:

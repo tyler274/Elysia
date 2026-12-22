@@ -20,7 +20,7 @@ fi
 base="$( cd "$( dirname "${BASH_SOURCE[0]}" )"/.. && pwd )"
 pushd "$base" &>/dev/null || exit 1
 
-img="$base/moss.img"
+img="$base/elysia.img"
 
 if [ -f "$img" ]; then
     rm "$img"

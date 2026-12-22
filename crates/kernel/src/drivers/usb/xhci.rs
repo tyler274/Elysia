@@ -504,7 +504,7 @@ fn init_single_xhci(dev: &PciDevice) -> Result<Arc<XhciController>> {
 
     // Register a /dev/input/event* keyboard node for boot-protocol HID injection.
     let kbd_name = format!(
-        "moss-xhci-kbd-{:02x}{:02x}.{}",
+        "elysia-xhci-kbd-{:02x}{:02x}.{}",
         dev.bdf.bus, dev.bdf.device, dev.bdf.function
     );
     let kbd_input = match KernelInputHandle::register_usb_keyboard(
@@ -1214,7 +1214,7 @@ impl XhciController {
             let mut m = self.mouse_input.lock_save_irq();
             if m.is_none() {
                 let mouse_name = format!(
-                    "moss-xhci-mouse-{:02x}{:02x}.{}",
+                    "elysia-xhci-mouse-{:02x}{:02x}.{}",
                     self.bdf.bus, self.bdf.device, self.bdf.function
                 );
                 if let Ok(h) =

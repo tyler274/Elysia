@@ -1,4 +1,4 @@
-//! `moss-wire` multiplexed serial framing (`COBS` + `CRC32`).
+//! `elysia-wire` multiplexed serial framing (`COBS` + `CRC32`).
 //!
 //! Frames carry a 12-byte little-endian header, a payload of up to
 //! [`MAX_PAYLOAD_LEN`] bytes, and a trailing 4-byte IEEE `CRC32` trailer,
@@ -7,9 +7,9 @@
 
 use alloc::vec::Vec;
 
-/// `moss-wire` frame magic (`"MW"` in little-endian: `0x4D57`).
+/// `elysia-wire` frame magic (`"MW"` in little-endian: `0x4D57`).
 pub const WIRE_MAGIC: u16 = 0x4D57;
-/// Current `moss-wire` protocol version.
+/// Current `elysia-wire` protocol version.
 pub const WIRE_VERSION: u8 = 1;
 /// Size of the fixed raw frame header in bytes.
 pub const WIRE_HEADER_LEN: usize = 12;
@@ -22,7 +22,7 @@ pub const MAX_RAW_FRAME_LEN: usize = WIRE_HEADER_LEN + MAX_PAYLOAD_LEN + WIRE_CR
 /// Maximum COBS-encoded frame size (excluding trailing `0x00` delimiter).
 pub const MAX_COBS_FRAME_LEN: usize = cobs_max_encoded_len(MAX_RAW_FRAME_LEN);
 
-/// Logical `moss-wire` multiplex channel.
+/// Logical `elysia-wire` multiplex channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum WireChannel {
@@ -30,9 +30,9 @@ pub enum WireChannel {
     Console = 0,
     /// `Ch1`: live telemetry / `EventAnalyzer` stream.
     Telemetry = 1,
-    /// `Ch2`: GDB RSP Reverse / `.mosstrace` channel.
+    /// `Ch2`: GDB RSP Reverse / `.elysiatrace` channel.
     GdbRsp = 2,
-    /// `Ch3`: `moss-dev-mcp` structured RPC channel.
+    /// `Ch3`: `elysia-dev-mcp` structured RPC channel.
     McpRpc = 3,
 }
 
@@ -50,7 +50,7 @@ impl WireChannel {
     }
 }
 
-/// Errors produced by `COBS` or `moss-wire` frame encoding/decoding.
+/// Errors produced by `COBS` or `elysia-wire` frame encoding/decoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WireError {
     /// Input ended before the expected frame or COBS block completed.
@@ -73,7 +73,7 @@ pub enum WireError {
     BufferTooSmall,
 }
 
-/// Decoded `moss-wire` frame header.
+/// Decoded `elysia-wire` frame header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WireHeader {
     /// Protocol version (`WIRE_VERSION`).
@@ -88,7 +88,7 @@ pub struct WireHeader {
     pub len: u16,
 }
 
-/// Borrowed view of a validated `moss-wire` frame.
+/// Borrowed view of a validated `elysia-wire` frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WireFrame<'a> {
     /// Decoded header fields.
@@ -226,7 +226,7 @@ pub fn cobs_decode(src: &[u8], dst: &mut [u8]) -> Result<usize, WireError> {
     Ok(write_idx)
 }
 
-/// Encodes a `moss-wire` frame (`header + payload + CRC32`) into `raw_dst`
+/// Encodes a `elysia-wire` frame (`header + payload + CRC32`) into `raw_dst`
 /// without `COBS` framing, returning the raw byte length.
 pub fn encode_raw_frame(
     channel: WireChannel,
@@ -258,7 +258,7 @@ pub fn encode_raw_frame(
     Ok(total)
 }
 
-/// Validates and decodes a raw (already un-COBS'd) `moss-wire` frame.
+/// Validates and decodes a raw (already un-COBS'd) `elysia-wire` frame.
 pub fn decode_raw_frame(raw: &[u8]) -> Result<WireFrame<'_>, WireError> {
     if raw.len() < WIRE_HEADER_LEN + WIRE_CRC_LEN {
         return Err(WireError::Truncated);
@@ -306,7 +306,7 @@ pub fn decode_raw_frame(raw: &[u8]) -> Result<WireFrame<'_>, WireError> {
     })
 }
 
-/// Zero-alloc `moss-wire` frame encoder (`COBS` + trailing `0x00` delimiter).
+/// Zero-alloc `elysia-wire` frame encoder (`COBS` + trailing `0x00` delimiter).
 ///
 /// Requires `out.len() >= cobs_max_encoded_len(WIRE_HEADER_LEN + payload.len() + WIRE_CRC_LEN) + 1`.
 pub fn encode_frame(
@@ -343,7 +343,7 @@ pub fn encode_frame_alloc(
     Ok(out)
 }
 
-/// Decodes a `COBS`-encoded `moss-wire` packet (with or without trailing `0x00`)
+/// Decodes a `COBS`-encoded `elysia-wire` packet (with or without trailing `0x00`)
 /// into `scratch`, returning a [`WireFrame`] borrowing `scratch`.
 pub fn decode_frame<'a>(packet: &[u8], scratch: &'a mut [u8]) -> Result<WireFrame<'a>, WireError> {
     let body = packet.strip_suffix(&[0]).unwrap_or(packet);
@@ -351,7 +351,7 @@ pub fn decode_frame<'a>(packet: &[u8], scratch: &'a mut [u8]) -> Result<WireFram
     decode_raw_frame(&scratch[..raw_len])
 }
 
-/// Fixed-buffer incremental `moss-wire` serial stream decoder.
+/// Fixed-buffer incremental `elysia-wire` serial stream decoder.
 pub struct WireStreamDecoder {
     cobs_buf: [u8; MAX_COBS_FRAME_LEN],
     cobs_len: usize,

@@ -11,18 +11,19 @@ use elysia_lib::proc::caps::CapabilitiesFlags;
 use security::sud::{PR_SET_SYSCALL_USER_DISPATCH, SudConfig};
 
 use prctl::{
-    AmbientCapOp, PR_CAP_AMBIENT, PR_CAPBSET_DROP, PR_CAPBSET_READ, PR_ELYSIA_EAC_LOCKDOWN_OP,
-    PR_ELYSIA_OCI_SANDBOX_OP, PR_ELYSIA_SECURITY_SELFTEST, PR_ELYSIA_VMM_NESTED_PROBE,
-    PR_ELYSIA_ZFS_LEASE_OP, PR_GET_DUMPABLE, PR_GET_NAME, PR_GET_NO_NEW_PRIVS, PR_GET_PDEATHSIG,
-    PR_GET_SECCOMP, PR_GET_SECUREBITS, PR_GET_SHADOW_STACK_STATUS, PR_GET_TAGGED_ADDR_CTRL,
-    PR_LOCK_SHADOW_STACK_STATUS, PR_MOSS_CAP_ENTER, PR_MOSS_CAP_GETMODE, PR_MOSS_CAP_IOCTLS_LIMIT,
-    PR_MOSS_CAP_RIGHTS_GET, PR_MOSS_CAP_RIGHTS_LIMIT, PR_MOSS_GET_FAULT_POLICY,
-    PR_MOSS_PARTITION_ACL, PR_MOSS_SET_CACHE_EXCLUSIVE, PR_MOSS_SET_CBS_BUDGET,
-    PR_MOSS_SET_CHECKPOINT, PR_MOSS_SET_FAULT_POLICY, PR_MOSS_SET_MEMGUARD,
-    PR_MOSS_SET_PARTITION_QOS, PR_PAC_GET_ENABLED_KEYS, PR_PAC_RESET_KEYS, PR_PAC_SET_ENABLED_KEYS,
-    PR_SET_DUMPABLE, PR_SET_NAME, PR_SET_NO_NEW_PRIVS, PR_SET_PDEATHSIG, PR_SET_SECCOMP,
-    PR_SET_SHADOW_STACK_STATUS, PR_SET_TAGGED_ADDR_CTRL, capability_bit_mask,
-    validate_cache_exclusive, validate_dumpable, validate_no_new_privs, validate_pdeathsig,
+    AmbientCapOp, PR_CAP_AMBIENT, PR_CAPBSET_DROP, PR_CAPBSET_READ, PR_ELYSIA_CAP_ENTER,
+    PR_ELYSIA_CAP_GETMODE, PR_ELYSIA_CAP_IOCTLS_LIMIT, PR_ELYSIA_CAP_RIGHTS_GET,
+    PR_ELYSIA_CAP_RIGHTS_LIMIT, PR_ELYSIA_EAC_LOCKDOWN_OP, PR_ELYSIA_GET_FAULT_POLICY,
+    PR_ELYSIA_OCI_SANDBOX_OP, PR_ELYSIA_PARTITION_ACL, PR_ELYSIA_SECURITY_SELFTEST,
+    PR_ELYSIA_SET_CACHE_EXCLUSIVE, PR_ELYSIA_SET_CBS_BUDGET, PR_ELYSIA_SET_CHECKPOINT,
+    PR_ELYSIA_SET_FAULT_POLICY, PR_ELYSIA_SET_MEMGUARD, PR_ELYSIA_SET_PARTITION_QOS,
+    PR_ELYSIA_VMM_NESTED_PROBE, PR_ELYSIA_ZFS_LEASE_OP, PR_GET_DUMPABLE, PR_GET_NAME,
+    PR_GET_NO_NEW_PRIVS, PR_GET_PDEATHSIG, PR_GET_SECCOMP, PR_GET_SECUREBITS,
+    PR_GET_SHADOW_STACK_STATUS, PR_GET_TAGGED_ADDR_CTRL, PR_LOCK_SHADOW_STACK_STATUS,
+    PR_PAC_GET_ENABLED_KEYS, PR_PAC_RESET_KEYS, PR_PAC_SET_ENABLED_KEYS, PR_SET_DUMPABLE,
+    PR_SET_NAME, PR_SET_NO_NEW_PRIVS, PR_SET_PDEATHSIG, PR_SET_SECCOMP, PR_SET_SHADOW_STACK_STATUS,
+    PR_SET_TAGGED_ADDR_CTRL, capability_bit_mask, validate_cache_exclusive, validate_dumpable,
+    validate_no_new_privs, validate_pdeathsig,
 };
 
 fn cap_flag(what: u64) -> Result<CapabilitiesFlags> {
@@ -250,7 +251,7 @@ pub async fn sys_prctl(
                 .pac
                 .tagged_addr_ctrl() as usize)
         }
-        PR_MOSS_SET_FAULT_POLICY => {
+        PR_ELYSIA_SET_FAULT_POLICY => {
             let policy = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
             #[allow(clippy::clone_on_copy)]
             let snapshot = ctx.task().ctx.user().clone();
@@ -263,40 +264,40 @@ pub async fn sys_prctl(
                 arg4,
             )
         }
-        PR_MOSS_GET_FAULT_POLICY => Ok(ctx.task().fault_recovery.lock_save_irq().policy as usize),
-        PR_MOSS_SET_CHECKPOINT => {
+        PR_ELYSIA_GET_FAULT_POLICY => Ok(ctx.task().fault_recovery.lock_save_irq().policy as usize),
+        PR_ELYSIA_SET_CHECKPOINT => {
             #[allow(clippy::clone_on_copy)]
             let snapshot = ctx.task().ctx.user().clone();
             crate::process::partition::arm_checkpoint(ctx.task(), snapshot, arg1, arg2)
         }
-        PR_MOSS_SET_PARTITION_QOS => {
+        PR_ELYSIA_SET_PARTITION_QOS => {
             let clos = u16::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
             let rmid = u16::try_from(arg2).map_err(|_| KernelError::InvalidValue)?;
             let cbm = u32::try_from(arg3).map_err(|_| KernelError::InvalidValue)?;
             let mba = u16::try_from(arg4).map_err(|_| KernelError::InvalidValue)?;
             crate::process::partition::configure_partition_qos(ctx.task(), clos, rmid, cbm, mba)
         }
-        PR_MOSS_PARTITION_ACL => {
+        PR_ELYSIA_PARTITION_ACL => {
             let acl_op = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
             let dst_part = u32::try_from(arg2).map_err(|_| KernelError::InvalidValue)?;
             crate::process::partition::partition_acl_op(ctx.task(), acl_op, dst_part)
         }
-        PR_MOSS_SET_CBS_BUDGET => {
+        PR_ELYSIA_SET_CBS_BUDGET => {
             crate::process::partition::configure_partition_cbs(ctx.task(), arg1, arg2)
         }
-        PR_MOSS_SET_CACHE_EXCLUSIVE => {
+        PR_ELYSIA_SET_CACHE_EXCLUSIVE => {
             let exclusive = validate_cache_exclusive(arg1, arg2, arg3, arg4)
                 .map_err(|_| KernelError::InvalidValue)?;
             crate::process::partition::configure_cache_exclusive(ctx.task(), exclusive)
         }
-        PR_MOSS_CAP_ENTER => crate::process::capsicum::cap_enter(ctx),
-        PR_MOSS_CAP_GETMODE => crate::process::capsicum::cap_getmode(ctx),
-        PR_MOSS_CAP_RIGHTS_LIMIT => crate::process::capsicum::cap_rights_limit(ctx, arg1, arg2),
-        PR_MOSS_CAP_IOCTLS_LIMIT => {
+        PR_ELYSIA_CAP_ENTER => crate::process::capsicum::cap_enter(ctx),
+        PR_ELYSIA_CAP_GETMODE => crate::process::capsicum::cap_getmode(ctx),
+        PR_ELYSIA_CAP_RIGHTS_LIMIT => crate::process::capsicum::cap_rights_limit(ctx, arg1, arg2),
+        PR_ELYSIA_CAP_IOCTLS_LIMIT => {
             crate::process::capsicum::cap_ioctls_limit(ctx, arg1, arg2, arg3).await
         }
-        PR_MOSS_CAP_RIGHTS_GET => crate::process::capsicum::cap_rights_get(ctx, arg1),
-        PR_MOSS_SET_MEMGUARD => {
+        PR_ELYSIA_CAP_RIGHTS_GET => crate::process::capsicum::cap_rights_get(ctx, arg1),
+        PR_ELYSIA_SET_MEMGUARD => {
             {
                 let creds = ctx.task().creds.lock_save_irq();
                 creds

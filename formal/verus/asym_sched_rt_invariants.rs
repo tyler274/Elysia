@@ -1,4 +1,4 @@
-//! Direct Verus-to-crate refinement proofs for the `M6.10` `Moss-RT` hard-RT
+//! Direct Verus-to-crate refinement proofs for the `M6.10` `Elysia-RT` hard-RT
 //! determinism lock (`DAB-535`), binding `crates/sched/rt/src/rt_asym_lock.rs`
 //! via `#[path]`.
 //!

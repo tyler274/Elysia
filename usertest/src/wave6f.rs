@@ -3,10 +3,10 @@ use std::ffi::CString;
 use std::fs;
 use std::io::Read;
 
-const PR_MOSS_SET_FAULT_POLICY: u64 = 0x4d4f_5353;
-const PR_MOSS_PARTITION_ACL: u64 = 0x4d4f_5357;
-const PR_MOSS_SET_CACHE_EXCLUSIVE: u64 = 0x4d4f_5359;
-const PR_MOSS_SET_CBS_BUDGET: u64 = 0x4d4f_5358;
+const PR_ELYSIA_SET_FAULT_POLICY: u64 = 0x4d4f_5353;
+const PR_ELYSIA_PARTITION_ACL: u64 = 0x4d4f_5357;
+const PR_ELYSIA_SET_CACHE_EXCLUSIVE: u64 = 0x4d4f_5359;
+const PR_ELYSIA_SET_CBS_BUDGET: u64 = 0x4d4f_5358;
 
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
@@ -416,7 +416,7 @@ fn test_libkernel_rt_acl_cbs_and_quarantine() {
     unsafe {
         let part_id = libc::syscall(
             libc::SYS_prctl,
-            PR_MOSS_PARTITION_ACL,
+            PR_ELYSIA_PARTITION_ACL,
             3u64,
             0u64,
             0u64,
@@ -432,7 +432,7 @@ fn test_libkernel_rt_acl_cbs_and_quarantine() {
         assert_eq!(
             libc::syscall(
                 libc::SYS_prctl,
-                PR_MOSS_PARTITION_ACL,
+                PR_ELYSIA_PARTITION_ACL,
                 0u64,
                 peer_id,
                 0u64,
@@ -449,7 +449,7 @@ fn test_libkernel_rt_acl_cbs_and_quarantine() {
         assert_eq!(
             libc::syscall(
                 libc::SYS_prctl,
-                PR_MOSS_PARTITION_ACL,
+                PR_ELYSIA_PARTITION_ACL,
                 0u64,
                 (part_id as u64) + 32,
                 0u64,
@@ -466,7 +466,7 @@ fn test_libkernel_rt_acl_cbs_and_quarantine() {
         assert_eq!(
             libc::syscall(
                 libc::SYS_prctl,
-                PR_MOSS_PARTITION_ACL,
+                PR_ELYSIA_PARTITION_ACL,
                 1u64,
                 peer_id,
                 0u64,
@@ -477,7 +477,7 @@ fn test_libkernel_rt_acl_cbs_and_quarantine() {
         assert_eq!(
             libc::syscall(
                 libc::SYS_prctl,
-                PR_MOSS_PARTITION_ACL,
+                PR_ELYSIA_PARTITION_ACL,
                 0u64,
                 peer_id,
                 0u64,
@@ -488,7 +488,7 @@ fn test_libkernel_rt_acl_cbs_and_quarantine() {
         assert_eq!(
             libc::syscall(
                 libc::SYS_prctl,
-                PR_MOSS_PARTITION_ACL,
+                PR_ELYSIA_PARTITION_ACL,
                 2u64,
                 peer_id,
                 0u64,
@@ -499,7 +499,7 @@ fn test_libkernel_rt_acl_cbs_and_quarantine() {
         assert_eq!(
             libc::syscall(
                 libc::SYS_prctl,
-                PR_MOSS_PARTITION_ACL,
+                PR_ELYSIA_PARTITION_ACL,
                 0u64,
                 peer_id,
                 0u64,
@@ -514,7 +514,7 @@ fn test_libkernel_rt_acl_cbs_and_quarantine() {
         assert_eq!(
             libc::syscall(
                 libc::SYS_prctl,
-                PR_MOSS_SET_CBS_BUDGET,
+                PR_ELYSIA_SET_CBS_BUDGET,
                 50_000_000u64,
                 200_000_000u64,
                 0u64,
@@ -574,7 +574,7 @@ fn test_libkernel_rt_acl_cbs_and_quarantine() {
         assert_eq!(
             libc::syscall(
                 libc::SYS_prctl,
-                PR_MOSS_SET_CBS_BUDGET,
+                PR_ELYSIA_SET_CBS_BUDGET,
                 9_600_000u64,
                 10_000_000u64,
                 0u64,
@@ -593,7 +593,7 @@ fn test_libkernel_rt_acl_cbs_and_quarantine() {
         if pid == 0 {
             if libc::syscall(
                 libc::SYS_prctl,
-                PR_MOSS_SET_FAULT_POLICY,
+                PR_ELYSIA_SET_FAULT_POLICY,
                 0u64,
                 0u64,
                 0u64,
@@ -613,7 +613,7 @@ fn test_libkernel_rt_acl_cbs_and_quarantine() {
         assert_eq!(
             libc::syscall(
                 libc::SYS_prctl,
-                PR_MOSS_SET_FAULT_POLICY,
+                PR_ELYSIA_SET_FAULT_POLICY,
                 0u64,
                 0u64,
                 0u64,
@@ -632,7 +632,7 @@ fn test_libkernel_rt_acl_cbs_and_quarantine() {
     assert!(kdebug.contains("rt_faults="));
 }
 
-fn test_moss_wire_frame_decode() {
+fn test_elysia_wire_frame_decode() {
     fn ieee_crc32(data: &[u8]) -> u32 {
         let mut crc = 0xFFFF_FFFFu32;
         for &b in data {
@@ -663,7 +663,7 @@ fn test_moss_wire_frame_decode() {
     }
 
     let mut wire = Vec::new();
-    fs::File::open("/proc/moss_wire")
+    fs::File::open("/proc/elysia_wire")
         .unwrap()
         .read_to_end(&mut wire)
         .unwrap();
@@ -690,7 +690,7 @@ fn test_moss_wire_frame_decode() {
     }
 
     assert!(ch1_trace.len() >= 48);
-    assert_eq!(&ch1_trace[..8], b"MOSSTRC1");
+    assert_eq!(&ch1_trace[..8], b"ELYSTRC1");
     assert_eq!((ch1_trace.len() - 8) % 40, 0);
     let perf_txt = String::from_utf8(ch2_perf).unwrap();
     assert!(perf_txt.contains("pmu:") && perf_txt.contains("syscall:"));
@@ -765,7 +765,7 @@ register_test!(test_seccomp_abi_confusion_and_stacking);
 register_test!(test_nvidia_rm_control_and_drm_gem_single_fetch);
 register_test!(test_libkernel_rt_acl_cbs_and_quarantine);
 register_test!(test_cache_exclusive_partition_flag);
-register_test!(test_moss_wire_frame_decode);
+register_test!(test_elysia_wire_frame_decode);
 register_test!(test_fd_table_nofile_and_large_fd_dos_bounds);
 
 fn test_cache_exclusive_partition_flag() {
@@ -774,7 +774,7 @@ fn test_cache_exclusive_partition_flag() {
         assert_eq!(
             libc::syscall(
                 libc::SYS_prctl,
-                PR_MOSS_SET_CACHE_EXCLUSIVE,
+                PR_ELYSIA_SET_CACHE_EXCLUSIVE,
                 2u64,
                 0u64,
                 0u64,
@@ -789,7 +789,7 @@ fn test_cache_exclusive_partition_flag() {
         assert_eq!(
             libc::syscall(
                 libc::SYS_prctl,
-                PR_MOSS_SET_CACHE_EXCLUSIVE,
+                PR_ELYSIA_SET_CACHE_EXCLUSIVE,
                 1u64,
                 1u64,
                 0u64,
@@ -815,7 +815,7 @@ fn test_cache_exclusive_partition_flag() {
         );
         let ret = libc::syscall(
             libc::SYS_prctl,
-            PR_MOSS_SET_CACHE_EXCLUSIVE,
+            PR_ELYSIA_SET_CACHE_EXCLUSIVE,
             1u64,
             0u64,
             0u64,
@@ -837,7 +837,7 @@ fn test_cache_exclusive_partition_flag() {
         assert_eq!(
             libc::syscall(
                 libc::SYS_prctl,
-                PR_MOSS_SET_CACHE_EXCLUSIVE,
+                PR_ELYSIA_SET_CACHE_EXCLUSIVE,
                 0u64,
                 0u64,
                 0u64,

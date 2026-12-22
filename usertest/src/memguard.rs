@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PR_MOSS_SET_MEMGUARD: u64 = 0x4d4f_5365;
+const PR_ELYSIA_SET_MEMGUARD: u64 = 0x4d4f_5365;
 const MEMGUARD_FLAG_REGULATED: u64 = 1 << 0;
 const MEMGUARD_FLAG_DISARM: u64 = 1 << 1;
 
@@ -94,7 +94,7 @@ fn prctl_memguard(core: u64, budget: u64, period_ns: u64, flags: u64) -> i64 {
     unsafe {
         libc::syscall(
             libc::SYS_prctl,
-            PR_MOSS_SET_MEMGUARD,
+            PR_ELYSIA_SET_MEMGUARD,
             core,
             budget,
             period_ns,

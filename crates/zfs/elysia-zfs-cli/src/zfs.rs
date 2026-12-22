@@ -557,10 +557,10 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         ZfsCmd::Unshare(a) => cmd_unshare(a),
         ZfsCmd::Upgrade(a) => cmd_upgrade(a, out),
         ZfsCmd::Jail(_) => Err(String::from(
-            "zfs jail is only supported on FreeBSD (unsupported on Linux/Moss)",
+            "zfs jail is only supported on FreeBSD (unsupported on Linux/Elysia)",
         )),
         ZfsCmd::Unjail(_) => Err(String::from(
-            "zfs unjail is only supported on FreeBSD (unsupported on Linux/Moss)",
+            "zfs unjail is only supported on FreeBSD (unsupported on Linux/Elysia)",
         )),
         ZfsCmd::Wait(a) => cmd_wait(a, out),
         ZfsCmd::Zone(a) => cmd_zone(a),
@@ -3111,7 +3111,7 @@ fn cmd_share(parsed: ShareArgs) -> Result<(), String> {
             validate_share_proto(proto)?;
         }
         return Err(String::from(
-            "zfs share -a is not supported on Moss (no kernel NFS/SMB share daemon wired)",
+            "zfs share -a is not supported on Elysia (no kernel NFS/SMB share daemon wired)",
         ));
     }
     if parsed.pos.is_empty() {
@@ -3120,7 +3120,7 @@ fn cmd_share(parsed: ShareArgs) -> Result<(), String> {
         ));
     }
     Err(format!(
-        "zfs share '{}' is not supported on Moss (no kernel NFS/SMB share daemon wired)",
+        "zfs share '{}' is not supported on Elysia (no kernel NFS/SMB share daemon wired)",
         parsed.pos[0]
     ))
 }
@@ -3131,7 +3131,7 @@ fn cmd_unshare(parsed: UnshareArgs) -> Result<(), String> {
             validate_share_proto(proto)?;
         }
         return Err(String::from(
-            "zfs unshare -a is not supported on Moss (no kernel NFS/SMB share daemon wired)",
+            "zfs unshare -a is not supported on Elysia (no kernel NFS/SMB share daemon wired)",
         ));
     }
     if parsed.pos.is_empty() {
@@ -3140,7 +3140,7 @@ fn cmd_unshare(parsed: UnshareArgs) -> Result<(), String> {
         ));
     }
     Err(format!(
-        "zfs unshare '{}' is not supported on Moss (no kernel NFS/SMB share daemon wired)",
+        "zfs unshare '{}' is not supported on Elysia (no kernel NFS/SMB share daemon wired)",
         parsed.pos[0]
     ))
 }
@@ -3236,7 +3236,7 @@ fn cmd_zone(parsed: ZoneArgs) -> Result<(), String> {
         return Err(String::from("usage: zfs zone <nsfile> <filesystem>"));
     }
     Err(format!(
-        "zfs zone '{}' '{}' is not supported on Moss (namespace delegation unavailable)",
+        "zfs zone '{}' '{}' is not supported on Elysia (namespace delegation unavailable)",
         parsed.pos[0], parsed.pos[1]
     ))
 }
