@@ -16,7 +16,7 @@
 
 **Elysia** is an asynchronous, Unix-like, Linux-compatible operating system kernel written in Rust. Forming the kernel core of the **Elysian Realm OS Stack**, it expands across `x86_64`, `AArch64`, and `RISC-V64` with full workstation and microVM bring-up, a pure-Rust OpenZFS core, hard real-time and INTEGRITY-style safety isolation, hardware virtualization, arithmetic tensor geometry scheduling bounds, and continuous formal verification.
 
-> **Upstream Attribution:** `Elysia` is an independent standalone repository derived from [`hexagonal-sun/moss-kernel`](https://github.com/hexagonal-sun/moss-kernel) (Matthew Leach; previous fork archived read-only at [`tyler274/moss-kernel`](https://github.com/tyler274/moss-kernel)). Upstream commits are tracked weekly on branch `upstream/master`. All upstream MIT / Apache-2.0 copyright notices are preserved. The Miss Pink Elf♪ emblem is original fan-inspired artwork and not an official HoYoverse asset.
+> **Upstream Attribution:** `Elysia` is an independent standalone repository derived from [`hexagonal-sun/moss-kernel`](https://github.com/hexagonal-sun/moss-kernel) (Matthew Leach). Upstream commits are tracked weekly on branch `upstream/master`. All upstream MIT / Apache-2.0 copyright notices are preserved. The Miss Pink Elf♪ emblem is original fan-inspired artwork and not an official HoYoverse asset.
 
 ## Current Status — What Works Today
 
