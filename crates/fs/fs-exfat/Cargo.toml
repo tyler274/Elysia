@@ -1,6 +1,3 @@
-[workspace]
-resolver = "3"
-
 [package]
 name = "fs-exfat"
 version = "0.1.0"

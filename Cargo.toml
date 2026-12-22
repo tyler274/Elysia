@@ -67,13 +67,18 @@ members = [
     "crates/fs/vfs",
     "crates/fs/fs-ext4",
     "crates/fs/fs-anon",
+    "crates/fs/fs-ceph",
     "crates/fs/fs-cgroup",
     "crates/fs/fs-dev",
+    "crates/fs/fs-exfat",
     "crates/fs/fs-fat32",
+    "crates/fs/fs-nfs",
+    "crates/fs/fs-ntfs",
     "crates/fs/fs-overlay",
     "crates/fs/fs-squashfs",
     "crates/fs/fs-sys",
     "crates/fs/fs-tmpfs",
+    "crates/fs/fs-xfs",
     "crates/fs/inotify",
     "crates/core/macho",
     "crates/drivers/media",
@@ -188,13 +193,18 @@ arch = { path = "crates/core/arch" }
 vfs = { path = "crates/fs/vfs" }
 fs-ext4 = { path = "crates/fs/fs-ext4" }
 fs-anon = { path = "crates/fs/fs-anon" }
+fs-ceph = { path = "crates/fs/fs-ceph" }
 fs-cgroup = { path = "crates/fs/fs-cgroup" }
 fs-dev = { path = "crates/fs/fs-dev" }
+fs-exfat = { path = "crates/fs/fs-exfat" }
 fs-fat32 = { path = "crates/fs/fs-fat32" }
+fs-nfs = { path = "crates/fs/fs-nfs" }
+fs-ntfs = { path = "crates/fs/fs-ntfs" }
 fs-overlay = { path = "crates/fs/fs-overlay" }
 fs-squashfs = { path = "crates/fs/fs-squashfs" }
 fs-sys = { path = "crates/fs/fs-sys" }
 fs-tmpfs = { path = "crates/fs/fs-tmpfs" }
+fs-xfs = { path = "crates/fs/fs-xfs", default-features = false }
 nvme = { path = "crates/drivers/nvme" }
 iommu = { path = "crates/drivers/iommu" }
 proc-vm = { path = "crates/core/proc-vm" }
