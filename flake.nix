@@ -30,6 +30,7 @@
             e2fsprogs
             just
             jq
+            lean4
             lld
             mtools
             parted
