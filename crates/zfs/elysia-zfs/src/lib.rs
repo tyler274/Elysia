@@ -47,6 +47,7 @@ pub mod metrics;
 pub mod mirror;
 pub mod mos;
 pub mod nvlist;
+pub mod nvme_p2p;
 pub mod pool;
 pub mod pool_ops;
 pub mod props;

@@ -16,6 +16,7 @@ pub mod container_scope;
 pub mod dispatch;
 pub mod p2p_fsm;
 pub mod uapi;
+pub mod zfs_bridge;
 
 #[cfg(all(test, loom))]
 mod loom_tests;

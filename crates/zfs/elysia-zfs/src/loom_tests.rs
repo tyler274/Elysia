@@ -255,3 +255,77 @@ fn loom_metaslab_alloc_vs_deferred_free_txg() {
         }
     });
 }
+
+#[test]
+fn loom_nvme_p2p_pin_vs_txg_commit_signals_once() {
+    loom::model(|| {
+        let coord = Arc::new(crate::nvme_p2p::P2pPinTxgCoordinator::new(20));
+        let signals = Arc::new(loom::sync::atomic::AtomicUsize::new(0));
+
+        let c1 = Arc::clone(&coord);
+        let s1 = Arc::clone(&signals);
+        let pinner = thread::spawn(move || {
+            if let Some(tok) = c1.try_acquire_pin() {
+                if c1.release_pin(tok) {
+                    s1.fetch_add(1, loom::sync::atomic::Ordering::AcqRel);
+                }
+            }
+        });
+
+        let c2 = Arc::clone(&coord);
+        let s2 = Arc::clone(&signals);
+        let committer = thread::spawn(move || {
+            if c2.begin_txg_commit() {
+                s2.fetch_add(1, loom::sync::atomic::Ordering::AcqRel);
+            }
+        });
+
+        pinner.join().expect("pinner join");
+        committer.join().expect("committer join");
+
+        assert_eq!(signals.load(loom::sync::atomic::Ordering::Acquire), 1);
+        assert!(coord.is_fence_done());
+        assert_eq!(coord.pin_count(), 0);
+        assert!(coord.try_acquire_pin().is_none());
+    });
+}
+
+#[test]
+fn loom_nvme_p2p_two_pins_vs_txg_commit() {
+    loom::model(|| {
+        let coord = Arc::new(crate::nvme_p2p::P2pPinTxgCoordinator::new(21));
+        let signals = Arc::new(loom::sync::atomic::AtomicUsize::new(0));
+
+        let c1 = Arc::clone(&coord);
+        let s1 = Arc::clone(&signals);
+        let t1 = thread::spawn(move || {
+            if let Some(tok) = c1.try_acquire_pin() {
+                if c1.release_pin(tok) {
+                    s1.fetch_add(1, loom::sync::atomic::Ordering::AcqRel);
+                }
+            }
+        });
+
+        let c2 = Arc::clone(&coord);
+        let s2 = Arc::clone(&signals);
+        let t2 = thread::spawn(move || {
+            if let Some(tok) = c2.try_acquire_pin() {
+                if c2.release_pin(tok) {
+                    s2.fetch_add(1, loom::sync::atomic::Ordering::AcqRel);
+                }
+            }
+        });
+
+        if coord.begin_txg_commit() {
+            signals.fetch_add(1, loom::sync::atomic::Ordering::AcqRel);
+        }
+
+        t1.join().expect("t1 join");
+        t2.join().expect("t2 join");
+
+        assert_eq!(signals.load(loom::sync::atomic::Ordering::Acquire), 1);
+        assert!(coord.is_fence_done());
+        assert_eq!(coord.pin_count(), 0);
+        assert!(coord.try_acquire_pin().is_none());
+    });
+}

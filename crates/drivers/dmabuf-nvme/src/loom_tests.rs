@@ -80,3 +80,39 @@ fn loom_atomic_map_ref_two_readers_and_invalidate() {
         assert!(!r.try_get_live());
     });
 }
+
+/// Proves concurrent `try_pin_for_txg` + `unpin_and_check_drain` racing with
+/// `begin_commit_and_check_drain` + `mark_txg_committed` drains exactly once
+/// and advances the committed TXG watermark monotonically.
+#[test]
+fn loom_zfs_p2p_fence_drains_once_and_monotonic_txg() {
+    loom::model(|| {
+        let fence = Arc::new(crate::zfs_bridge::ZfsP2pFence::new(10));
+        let drains = Arc::new(AtomicUsize::new(0));
+
+        let f1 = Arc::clone(&fence);
+        let d1 = Arc::clone(&drains);
+        let t_pinner = thread::spawn(move || {
+            if f1.try_pin_for_txg(11) && f1.unpin_and_check_drain() {
+                d1.fetch_add(1, Ordering::AcqRel);
+            }
+        });
+
+        let f2 = Arc::clone(&fence);
+        let d2 = Arc::clone(&drains);
+        let t_commit = thread::spawn(move || {
+            if f2.begin_commit_and_check_drain() {
+                d2.fetch_add(1, Ordering::AcqRel);
+            }
+            f2.mark_txg_committed(11);
+            f2.mark_txg_committed(9);
+        });
+
+        t_pinner.join().unwrap();
+        t_commit.join().unwrap();
+
+        assert_eq!(drains.load(Ordering::Acquire), 1);
+        assert_eq!(fence.committed_txg(), 11);
+        assert!(!fence.try_pin_for_txg(12));
+    });
+}
