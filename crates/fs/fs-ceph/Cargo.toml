@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "fs-ceph"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pure-safe no_std CephFS/RADOS client and MON/OSD/MDS server daemons for Elysia"
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
