@@ -33,6 +33,7 @@ pub mod dma_drtm;
 pub mod enclave;
 pub mod gmet_npt;
 pub mod hvci;
+pub mod hyperv;
 pub mod key_guard_bridge;
 pub mod lsa_guard;
 pub mod npt;
@@ -72,6 +73,10 @@ pub use hvci::{
     ExecModeCaps, ExecPriv, HvciError, HvciPolicyEngine, HvciRegion, KeyringOrigin, PAGE_SIZE_1G,
     PAGE_SIZE_2M, PageSize, RegionKind, SigStatus, SigVerification, SignatureVerifier,
     Stage2ExecModel, Stage2ExecPerm, digests_equal,
+};
+pub use hyperv::{
+    GpadlRange, HV_PAGE_SIZE, HypervError, IC_HEADER_LEN, IcHeader, IcMsgType, KvpExchangeHeader,
+    MonotonicRefTsc, RefTscPage, VmbusRing, VssOp, VssState,
 };
 pub use key_guard_bridge::{AuthorizedKeyOp, KeyGuardBridge, KeyGuardBridgeError};
 pub use lsa_guard::{
