@@ -17,6 +17,18 @@ fn kani_mmio_bytes_bounds_checked() {
 }
 
 #[kani::proof]
+#[kani::unwind(4)]
+fn kani_mmio_zero_bytes_bounds_checked() {
+    let mut backing = [0xFFFF_FFFF_FFFF_FFFFu64; 2];
+    // SAFETY: `backing` outlives `r` and is accessed single-threaded in this proof.
+    let r = unsafe { MmioRegion::from_ptr(backing.as_mut_ptr().cast(), 16) };
+    let offset: usize = kani::any();
+    let res = r.zero_bytes(offset, 2);
+    let valid = offset.checked_add(2).is_some_and(|end| end <= 16);
+    assert!(res.is_ok() == valid);
+}
+
+#[kani::proof]
 fn kani_mmio_array_stride_alignment_and_bounds() {
     let mut backing = [0u64; 4];
     // SAFETY: `backing` outlives `r` and is accessed single-threaded in this proof.

@@ -41,7 +41,7 @@ Measured by scanning non-comment `unsafe` lines and their immediate 6-line windo
 1. `crates/kernel/src/arch/x86_64/cpu_ops.rs` (42)
 2. `crates/core/arch/src/x86_64/memory/pg_tables.rs` (34)
 3. `crates/core/memory/src/paging/test.rs` (26)
-4. `crates/kernel/src/arch/x86_64/boot/pvh.rs` (20)
+4. `crates/kernel/src/arch/x86_64/boot/pvh.rs` (20 pre-Batch 2; **1 post-Batch 2**)
 5. `crates/kernel/src/arch/x86_64/boot/smp.rs` (17)
 6. `crates/core/arch/src/arm64/memory/pg_tables.rs` (17)
 7. `crates/kernel/src/arch/x86_64/exceptions/mod.rs` (13)
@@ -63,6 +63,14 @@ Measured by scanning non-comment `unsafe` lines and their immediate 6-line windo
 - **`crates/core/elysia-ostd/src/mmio.rs`**: added bounds-checked volatile byte slice operations (`MmioRegion::read_bytes`, `MmioRegion::write_bytes`) and stride-/alignment-checked register array view (`MmioArray<V>`).
 - **Kernel migration (`crates/kernel/src/arch/x86_64/acpi.rs`)**: replaced `ACPI_TABLES`, `TOPOLOGY`, `TOPOLOGY_READY`, `IVRS_DATA`, and `IVRS_LEN` with `EarlyInitCell` and routed `EarlyPhysMem::read_phys_bytes` through `MmioRegion::read_bytes`. Eliminated **6 of 8** `unsafe {}` blocks in `acpi.rs` (`8 -> 2`, **-75%**).
 - **Verification**: Miri strict-provenance Tree Borrows (leak detection ON), Kani `0.68.0` (zero `kani::assume`), Loom (`LOOM_MAX_PREEMPTIONS=2`), and Verus (`formal/verus/ostd_hoist_invariants.rs`, raising `verus_proof_fns` from `417` to `421`). Also fixed 4 pre-existing `rustdoc::broken_intra_doc_links` in `crates/core/elysia-ostd/src/{extable.rs,fpu_simd.rs}`.
+
+## 4b. Batch 2 Delivered (`DAB-760`)
+
+- **`crates/core/sync/src/early_init.rs`** (`TakeOnceCell<T>`): lock-free single-use handoff cell (`UNINIT -> INITIALIZING -> READY -> TAKING -> TAKEN`) with `try_init`, `take`, and `take_zeroed` (volatile byte wipe + `SeqCst` compiler fence) and exact-once `Drop`.
+- **`crates/core/elysia-ostd/src/mmio.rs`** (`MmioRegion::zero_bytes`): bounds-checked volatile zeroization with `SeqCst` compiler fence.
+- **Kernel migration (`crates/kernel/src/arch/x86_64/boot/pvh.rs`)**: replaced `PVH_INFO`/`PVH_INFO_READY`, `BOOT_KEY_HANDOFF`/`BOOT_KEY_PRESENT`, and `PHILIA_HANDOFF_RAW`/`PHILIA_HANDOFF_PRESENT` with `EarlyInitCell`/`TakeOnceCell`, and routed all 7 physical-memory reads and the key-handoff wipe through a single `MmioRegion`. Eliminated **19 of 20** `unsafe {}` blocks in `pvh.rs` (`20 -> 1`, **-95%**).
+- **Cumulative Batch 1 + 2 kernel reduction**: **25 `unsafe {}` blocks eliminated** (`acpi.rs`: `8 -> 2`; `pvh.rs`: `20 -> 1`).
+- **Verification**: Verus (`formal/verus/ostd_hoist_b2_invariants.rs`), Kani (`kani_mmio_zero_bytes_bounds_checked`, `kani_take_once_cell_single_consume`), Loom (`loom_take_once_single_consumer`), Miri Tree Borrows leak-ON, dual-arch `moss --features smp` check, `tcb-unsafe-audit.sh`, and `proof-ratchet.sh`.
 
 ## 5. Prioritized Roadmap Toward 88% Pure-Safe LOC
 

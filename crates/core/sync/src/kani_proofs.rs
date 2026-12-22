@@ -158,3 +158,23 @@ fn kani_early_init_cell_write_once() {
     assert!(cell.try_init(v2).is_err());
     assert!(*cell.get().unwrap() == v1);
 }
+
+#[kani::proof]
+fn kani_take_once_cell_single_consume() {
+    use crate::early_init::TakeOnceCell;
+
+    let v1: u32 = kani::any();
+    let v2: u32 = kani::any();
+    let cell: TakeOnceCell<u32> = TakeOnceCell::new();
+
+    assert!(!cell.is_ready());
+    assert!(cell.take().is_none());
+    assert!(cell.try_init(v1).is_ok());
+    assert!(cell.is_ready());
+    assert!(cell.try_init(v2).is_err());
+    let taken = cell.take();
+    assert!(taken == Some(v1));
+    assert!(!cell.is_ready());
+    assert!(cell.take().is_none());
+    assert!(cell.try_init(v2).is_err());
+}
