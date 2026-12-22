@@ -32,6 +32,7 @@ PURE_SAFE_CRATES=(
     "crates/core/exit-state"
     "crates/core/fd-table"
     "crates/fs/flock"
+    "crates/fs/fs-ceph"
     "crates/fs/fs-ext4"
     "crates/fs/fs-anon"
     "crates/fs/fs-cgroup"
