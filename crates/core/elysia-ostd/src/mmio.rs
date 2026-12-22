@@ -195,6 +195,22 @@ impl MmioRegion {
         }
         Ok(())
     }
+
+    /// Overwrites `offset..offset + len` with volatile zeroes followed by a
+    /// `SeqCst` compiler fence so the wipe cannot be elided.
+    pub fn zero_bytes(&self, offset: usize, len: usize) -> Result<()> {
+        let end = offset.checked_add(len).ok_or(KernelError::InvalidValue)?;
+        if end > self.len {
+            return Err(KernelError::InvalidValue);
+        }
+        for i in 0..len {
+            // SAFETY: `end <= self.len` guarantees `offset + i < self.len`,
+            // staying inside the writable window covered by `self.base`.
+            unsafe { self.base.byte_add(offset + i).write_volatile(0) };
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
 }
 
 /// Bounds-, stride-, and alignment-checked array of `V`-wide registers inside
@@ -346,6 +362,11 @@ mod tests {
         assert_eq!(out, payload);
         assert!(r.read_bytes(30, &mut out).is_err());
         assert!(r.write_bytes(usize::MAX - 1, &payload).is_err());
+        r.zero_bytes(3, 5).unwrap();
+        r.read_bytes(3, &mut out).unwrap();
+        assert_eq!(out, [0u8; 5]);
+        assert!(r.zero_bytes(30, 5).is_err());
+        assert!(r.zero_bytes(usize::MAX, 2).is_err());
 
         let arr = MmioArray::<u32>::new(r.clone(), 8, 4, 4).unwrap();
         assert_eq!(arr.len(), 4);

@@ -6,16 +6,14 @@
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
-use core::cell::SyncUnsafeCell;
-use core::ptr;
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use elysia_fw_tables::pvh::{
     HVM_MEMMAP_ENTRY_LEN, HVM_MODLIST_ENTRY_LEN, HVM_START_INFO_LEN, MOSS_BOOT_KEY_HANDOFF_LEN,
     parse_boot_key_handoff, parse_hvm_start_info, parse_memmap_entry, parse_modlist_entry,
 };
 pub use elysia_fw_tables::pvh::{HVM_MEMMAP_TYPE_RAM, HvmMemmapEntry, MossBootKeyHandoff};
 use elysia_lib::error::{KernelError, Result};
+use elysia_lib::sync::early_init::{EarlyInitCell, TakeOnceCell};
+use elysia_ostd::mmio::MmioRegion;
 
 /// Optional `HvmStartInfo::flags` bit set when handed off from Moss's UEFI EFI-stub (`elysia-uefi`).
 pub const MOSS_BOOT_FLAG_UEFI: u32 = 1 << 0;
@@ -38,17 +36,6 @@ pub const MAX_CMDLINE_LEN: usize = 2048;
 
 /// Upper bound of the early bootstrap 4 GiB identity mapping (`start.S` `PML4[0]`).
 const EARLY_IDENTITY_LIMIT: usize = 0x1_0000_0000;
-
-const EMPTY_BOOT_KEY: MossBootKeyHandoff = MossBootKeyHandoff {
-    magic: 0,
-    version: 0,
-    flags: 0,
-    key_len: 0,
-    tpm_handle: 0,
-    tpm_rc: 0,
-    reserved: 0,
-    key: [0u8; 32],
-};
 
 const _: () = {
     assert!(HVM_START_INFO_LEN == 56);
@@ -113,13 +100,9 @@ impl PvhBootInfo {
     }
 }
 
-static PVH_INFO_READY: AtomicBool = AtomicBool::new(false);
-static PVH_INFO: SyncUnsafeCell<PvhBootInfo> = SyncUnsafeCell::new(PvhBootInfo::empty());
-static BOOT_KEY_PRESENT: AtomicBool = AtomicBool::new(false);
-static BOOT_KEY_HANDOFF: SyncUnsafeCell<MossBootKeyHandoff> = SyncUnsafeCell::new(EMPTY_BOOT_KEY);
-static PHILIA_HANDOFF_PRESENT: AtomicBool = AtomicBool::new(false);
-static PHILIA_HANDOFF_RAW: SyncUnsafeCell<[u8; PHILIA_HANDOFF_LEN]> =
-    SyncUnsafeCell::new([0u8; PHILIA_HANDOFF_LEN]);
+static PVH_INFO: EarlyInitCell<PvhBootInfo> = EarlyInitCell::new();
+static BOOT_KEY_HANDOFF: TakeOnceCell<MossBootKeyHandoff> = TakeOnceCell::new();
+static PHILIA_HANDOFF_RAW: TakeOnceCell<[u8; PHILIA_HANDOFF_LEN]> = TakeOnceCell::new();
 
 #[inline]
 fn range_in_early_identity(pa: usize, len: usize) -> bool {
@@ -130,34 +113,9 @@ fn range_in_early_identity(pa: usize, len: usize) -> bool {
             .is_some_and(|end| end <= EARLY_IDENTITY_LIMIT)
 }
 
-/// Copies `dst.len()` volatile bytes from early identity-mapped physical memory.
-///
-/// # Safety
-/// Must only be called while `[0, EARLY_IDENTITY_LIMIT)` is identity-mapped
-/// and `pa` references readable boot metadata.
-unsafe fn read_phys_bytes(pa: usize, dst: &mut [u8]) -> bool {
-    if !range_in_early_identity(pa, dst.len()) {
-        return false;
-    }
-    let src = ptr::with_exposed_provenance::<u8>(pa);
-    for (i, slot) in dst.iter_mut().enumerate() {
-        // SAFETY: `range_in_early_identity` bounds `pa + i < EARLY_IDENTITY_LIMIT`
-        // without overflow, and caller guarantees the early boot range is readable.
-        *slot = unsafe { src.add(i).read_volatile() };
-    }
-    true
-}
-
-/// Overwrites memory bytes using volatile writes so the compiler cannot elide zeroization.
-///
-/// # Safety
-/// `ptr` must be valid for writes of `len` bytes.
-unsafe fn volatile_zeroize(ptr: *mut u8, len: usize) {
-    for i in 0..len {
-        // SAFETY: Caller guarantees `ptr..ptr.add(len)` is writable.
-        unsafe { ptr::write_volatile(ptr.add(i), 0) };
-    }
-    core::sync::atomic::compiler_fence(Ordering::SeqCst);
+#[inline]
+fn read_phys_bytes(mem: &MmioRegion, pa: usize, dst: &mut [u8]) -> bool {
+    range_in_early_identity(pa, dst.len()) && mem.read_bytes(pa, dst).is_ok()
 }
 
 /// Parses `hvm_start_info` at physical address `pvh_start_info_pa` while the
@@ -168,9 +126,17 @@ unsafe fn volatile_zeroize(ptr: *mut u8, len: usize) {
 /// Must be called once during early single-core boot while `[0, 4 GiB)` is
 /// identity-mapped.
 pub unsafe fn parse_and_store(pvh_start_info_pa: usize) -> Result<&'static PvhBootInfo> {
+    // SAFETY: Caller guarantees `[0, EARLY_IDENTITY_LIMIT)` is identity-mapped
+    // during single-core early boot; `read_phys_bytes` rejects `pa == 0` and
+    // delegates checked volatile loads/wipes to `MmioRegion`.
+    let mem = unsafe {
+        MmioRegion::from_ptr(
+            core::ptr::with_exposed_provenance_mut(0),
+            EARLY_IDENTITY_LIMIT,
+        )
+    };
     let mut info_buf = [0u8; HVM_START_INFO_LEN];
-    // SAFETY: Caller guarantees `[0, EARLY_IDENTITY_LIMIT)` is identity-mapped during early boot.
-    if !unsafe { read_phys_bytes(pvh_start_info_pa, &mut info_buf) } {
+    if !read_phys_bytes(&mem, pvh_start_info_pa, &mut info_buf) {
         return Err(KernelError::InvalidValue);
     }
 
@@ -199,8 +165,7 @@ pub unsafe fn parse_and_store(pvh_start_info_pa: usize) -> Result<&'static PvhBo
             let Some(entry_pa) = memmap_pa.checked_add(off) else {
                 break;
             };
-            // SAFETY: Early boot identity map covers boot tables within `EARLY_IDENTITY_LIMIT`.
-            if !unsafe { read_phys_bytes(entry_pa, &mut entry_buf) } {
+            if !read_phys_bytes(&mem, entry_pa, &mut entry_buf) {
                 break;
             }
             let Ok(entry) = parse_memmap_entry(&entry_buf) else {
@@ -223,8 +188,7 @@ pub unsafe fn parse_and_store(pvh_start_info_pa: usize) -> Result<&'static PvhBo
             let Some(addr) = cmdline_pa.checked_add(len) else {
                 break;
             };
-            // SAFETY: Early boot identity map covers the command-line buffer within bounds.
-            if !unsafe { read_phys_bytes(addr, &mut byte) } || byte[0] == 0 {
+            if !read_phys_bytes(&mem, addr, &mut byte) || byte[0] == 0 {
                 break;
             }
             parsed.cmdline[len] = byte[0];
@@ -240,25 +204,18 @@ pub unsafe fn parse_and_store(pvh_start_info_pa: usize) -> Result<&'static PvhBo
         && let Ok(modlist_pa) = usize::try_from(raw_info.modlist_paddr)
     {
         let mut mod_buf = [0u8; HVM_MODLIST_ENTRY_LEN];
-        // SAFETY: Identity map covers low physical RAM where `elysia-uefi` placed the modlist.
-        if unsafe { read_phys_bytes(modlist_pa, &mut mod_buf) }
+        if read_phys_bytes(&mem, modlist_pa, &mut mod_buf)
             && let Ok(mod_entry) = parse_modlist_entry(&mod_buf)
             && mod_entry.paddr != 0
             && mod_entry.size >= MOSS_BOOT_KEY_HANDOFF_LEN as u64
             && let Ok(key_pa) = usize::try_from(mod_entry.paddr)
         {
             let mut key_buf = [0u8; MOSS_BOOT_KEY_HANDOFF_LEN];
-            // SAFETY: Single-core early boot before `BOOT_KEY_PRESENT` is published.
-            if unsafe { read_phys_bytes(key_pa, &mut key_buf) }
+            if read_phys_bytes(&mem, key_pa, &mut key_buf)
                 && let Ok(handoff) = parse_boot_key_handoff(&key_buf)
             {
-                let key_ptr = ptr::with_exposed_provenance_mut::<u8>(key_pa);
-                // SAFETY: `read_phys_bytes` verified `[key_pa, key_pa + 64)` lies within the
-                // writable early-boot identity map; wipe immediately so key bytes cannot linger.
-                unsafe { volatile_zeroize(key_ptr, MOSS_BOOT_KEY_HANDOFF_LEN) };
-                // SAFETY: Single-core early boot before `BOOT_KEY_PRESENT` is published.
-                unsafe { BOOT_KEY_HANDOFF.get().write(handoff) };
-                BOOT_KEY_PRESENT.store(true, Ordering::Release);
+                let _ = mem.zero_bytes(key_pa, MOSS_BOOT_KEY_HANDOFF_LEN);
+                let _ = BOOT_KEY_HANDOFF.try_init(handoff);
             }
         }
     }
@@ -275,8 +232,7 @@ pub unsafe fn parse_and_store(pvh_start_info_pa: usize) -> Result<&'static PvhBo
                 break;
             };
             let mut mod_buf = [0u8; HVM_MODLIST_ENTRY_LEN];
-            // SAFETY: Identity map covers the early PVH modlist entries.
-            if !unsafe { read_phys_bytes(entry_pa, &mut mod_buf) } {
+            if !read_phys_bytes(&mem, entry_pa, &mut mod_buf) {
                 break;
             }
             let Ok(mod_entry) = parse_modlist_entry(&mod_buf) else {
@@ -289,71 +245,38 @@ pub unsafe fn parse_and_store(pvh_start_info_pa: usize) -> Result<&'static PvhBo
                 continue;
             };
             let mut tbl_buf = [0u8; PHILIA_HANDOFF_LEN];
-            // SAFETY: Identity map covers the early 64-byte PhiLia093 handoff table.
-            if unsafe { read_phys_bytes(tbl_pa, &mut tbl_buf) } && &tbl_buf[0..8] == b"PL093HND" {
-                // SAFETY: Single-core early boot before `PHILIA_HANDOFF_PRESENT` is published.
-                unsafe { PHILIA_HANDOFF_RAW.get().write(tbl_buf) };
-                PHILIA_HANDOFF_PRESENT.store(true, Ordering::Release);
+            if read_phys_bytes(&mem, tbl_pa, &mut tbl_buf) && &tbl_buf[0..8] == b"PL093HND" {
+                let _ = PHILIA_HANDOFF_RAW.try_init(tbl_buf);
                 break;
             }
         }
     }
 
-    // SAFETY: Single-core early boot initialization before `PVH_INFO_READY` is published.
-    unsafe {
-        PVH_INFO.get().write(parsed);
-    }
-    PVH_INFO_READY.store(true, Ordering::Release);
-
-    // SAFETY: `PVH_INFO` is immutable once `PVH_INFO_READY` is published.
-    Ok(unsafe { &*PVH_INFO.get() })
+    let _ = PVH_INFO.try_init(parsed);
+    PVH_INFO.get().ok_or(KernelError::InvalidValue)
 }
 
 /// Returns the parsed kernel command line, if PVH boot info was initialized.
 pub fn get_cmdline() -> Option<&'static str> {
-    if !PVH_INFO_READY.load(Ordering::Acquire) {
-        return None;
-    }
-    // SAFETY: `PVH_INFO` is immutable once `PVH_INFO_READY` is true.
-    Some(unsafe { (&*PVH_INFO.get()).cmdline_str() })
+    PVH_INFO.get().map(PvhBootInfo::cmdline_str)
 }
 
 /// Returns the parsed PVH physical memory map entries, if PVH boot info was initialized.
 pub fn memmap_entries() -> &'static [HvmMemmapEntry] {
-    if !PVH_INFO_READY.load(Ordering::Acquire) {
-        return &[];
-    }
-    // SAFETY: `PVH_INFO` is immutable once `PVH_INFO_READY` is true.
-    unsafe { (&*PVH_INFO.get()).memmap_entries() }
+    PVH_INFO.get().map_or(&[], PvhBootInfo::memmap_entries)
 }
 
-/// Returns `true` when Moss was booted via the UEFI EFI-stub (`elysia-uefi`).
+/// Returns `true` when Elysia was booted via the UEFI EFI-stub (`elysia-uefi`).
 pub fn is_uefi_boot() -> bool {
-    if !PVH_INFO_READY.load(Ordering::Acquire) {
-        return false;
-    }
-    // SAFETY: `PVH_INFO` is immutable once `PVH_INFO_READY` is true.
-    unsafe { (&*PVH_INFO.get()).is_uefi_boot() }
+    PVH_INFO.get().is_some_and(PvhBootInfo::is_uefi_boot)
 }
 
 /// Consumes and returns the raw 64-byte PhiLia093 v1 handoff table if present.
 pub fn take_philia_handoff() -> Option<[u8; PHILIA_HANDOFF_LEN]> {
-    if !PHILIA_HANDOFF_PRESENT.swap(false, Ordering::AcqRel) {
-        return None;
-    }
-    // SAFETY: `swap(false)` grants exclusive ownership to this single consumer.
-    Some(unsafe { *PHILIA_HANDOFF_RAW.get() })
+    PHILIA_HANDOFF_RAW.take()
 }
 
 /// Consumes and zeroizes the single-use early-boot TPM2 key handoff record, if present.
 pub fn take_boot_key() -> Option<MossBootKeyHandoff> {
-    if !BOOT_KEY_PRESENT.swap(false, Ordering::AcqRel) {
-        return None;
-    }
-    let ptr = BOOT_KEY_HANDOFF.get();
-    // SAFETY: Exclusive access granted by the `swap(false)` above.
-    let handoff = unsafe { ptr::read(ptr) };
-    // SAFETY: Zeroize the static handoff slot immediately after taking ownership.
-    unsafe { volatile_zeroize(ptr.cast::<u8>(), MOSS_BOOT_KEY_HANDOFF_LEN) };
-    Some(handoff)
+    BOOT_KEY_HANDOFF.take_zeroed()
 }
