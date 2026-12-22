@@ -408,9 +408,15 @@ impl<const N: usize, const LOCKS: usize> RtAsyncExecutor<N, LOCKS> {
         }
 
         if completed {
-            self.release_all_locks_for(slot.0);
+            let old_wait = meta.waiting_on;
             self.slots[slot.0] = None;
             self.active_count = self.active_count.saturating_sub(1);
+            if let Some(lock_id) = old_wait
+                && let Some(owner_idx) = self.lock_owners.get(lock_id).copied().flatten()
+            {
+                self.propagate_recompute(owner_idx);
+            }
+            self.release_all_locks_for(slot.0);
             return Ok(PollStep::Completed { slot, throttled });
         }
 
@@ -509,7 +515,7 @@ impl<const N: usize, const LOCKS: usize> RtAsyncExecutor<N, LOCKS> {
             return Err(RtError::InvalidSchedule);
         }
         self.lock_owners[lock_id] = None;
-        self.recompute_effective_priority(holder.0);
+        self.propagate_recompute(holder.0);
 
         let woke = self.pick_best_waiter_for_lock(lock_id);
         if let Some(waiter_slot) = woke {
@@ -792,5 +798,50 @@ mod tests {
         exec.cancel_task(low).unwrap();
         assert_eq!(exec.active_count(), 0);
         assert_eq!(exec.lock_owner(0), None);
+    }
+
+    #[test]
+    fn unlock_and_finish_poll_complete_restore_upstream_pip_chain() {
+        let mut exec = RtAsyncExecutor::<4, 3>::new();
+        let params = CbsParams {
+            runtime_ns: 500,
+            period_ns: 1000,
+        };
+        // Case 1: unlock(0, low) must propagate priority drop upstream to root.
+        let root = exec.spawn(10, params, 0).unwrap();
+        let low = exec.spawn(10, params, 0).unwrap();
+        let high = exec.spawn(90, params, 0).unwrap();
+
+        assert_eq!(exec.try_lock(2, root), Ok(LockOutcome::Acquired));
+        assert_eq!(exec.try_lock(0, low), Ok(LockOutcome::Acquired));
+        assert_eq!(
+            exec.try_lock(2, low),
+            Ok(LockOutcome::Blocked { owner: root })
+        );
+        assert_eq!(
+            exec.try_lock(0, high),
+            Ok(LockOutcome::Blocked { owner: low })
+        );
+        assert_eq!(exec.task_meta(low).unwrap().effective_priority, 90);
+        assert_eq!(exec.task_meta(root).unwrap().effective_priority, 90);
+
+        assert_eq!(exec.unlock(0, low), Ok(Some(high)));
+        assert_eq!(exec.task_meta(low).unwrap().effective_priority, 10);
+        assert_eq!(exec.task_meta(root).unwrap().effective_priority, 10);
+
+        // Case 2: finish_poll(..., completed = true) while Polling with waiting_on = Some(2)
+        // must drop the waiter edge and restore root's effective priority.
+        let poller = exec.spawn(85, params, 0).unwrap();
+        exec.begin_poll(poller).unwrap();
+        assert_eq!(
+            exec.try_lock(2, poller),
+            Ok(LockOutcome::Blocked { owner: root })
+        );
+        assert_eq!(exec.task_meta(root).unwrap().effective_priority, 85);
+        assert!(matches!(
+            exec.finish_poll(poller, 10, 10, true).unwrap(),
+            PollStep::Completed { slot, .. } if slot == poller
+        ));
+        assert_eq!(exec.task_meta(root).unwrap().effective_priority, 10);
     }
 }
