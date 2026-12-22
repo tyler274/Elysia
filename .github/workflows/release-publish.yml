@@ -61,16 +61,49 @@ jobs:
             python3 -W error -B scripts/check-semver.py --manifest crates/elysia/Cargo.toml --allow-equal
           fi
 
+      - name: Verify crate READMEs (present, non-empty, zero em dashes)
+        run: |
+          python3 -W error -B - <<'PY'
+          from pathlib import Path
+          import sys
+
+          crates = [
+              "crates/elysia",
+              "crates/zfs/elysia-zfs",
+          ]
+          bad = []
+          for c in crates:
+              toml = Path(c) / "Cargo.toml"
+              readme = Path(c) / "README.md"
+              if 'readme = "README.md"' not in toml.read_text(encoding="utf-8"):
+                  bad.append(f'{toml}: missing readme = "README.md"')
+              if not readme.is_file() or not readme.read_text(encoding="utf-8").strip():
+                  bad.append(f"{readme}: missing or empty")
+              elif "\u2014" in readme.read_text(encoding="utf-8"):
+                  bad.append(f"{readme}: contains Unicode em dash (U+2014)")
+          if bad:
+              for msg in bad:
+                  print(msg, file=sys.stderr)
+              sys.exit(1)
+          print(f"README_GATE_OK count={len(crates)}")
+          PY
+
       - name: Verify RustDoc with warnings and broken intra-doc links denied
         env:
           RUSTDOCFLAGS: "-D warnings -D rustdoc::broken_intra_doc_links"
-        run: cargo doc --no-deps --locked -p elysia --target x86_64-unknown-linux-gnu
+        run: |
+          cargo doc --no-deps --locked -p elysia --target x86_64-unknown-linux-gnu
+          cargo doc --no-deps --manifest-path crates/zfs/elysia-zfs/Cargo.toml --target x86_64-unknown-linux-gnu
 
-      - name: Run elysia crate tests
-        run: cargo test --locked -p elysia --target x86_64-unknown-linux-gnu
+      - name: Run elysia and elysia-zfs crate tests
+        run: |
+          cargo test --locked -p elysia --target x86_64-unknown-linux-gnu
+          cargo test --manifest-path crates/zfs/elysia-zfs/Cargo.toml --lib --target x86_64-unknown-linux-gnu
 
       - name: Dry-run crate publish
-        run: cargo publish --dry-run --locked -p elysia --target x86_64-unknown-linux-gnu
+        run: |
+          cargo publish --dry-run --locked -p elysia --target x86_64-unknown-linux-gnu
+          cargo publish --dry-run --manifest-path crates/zfs/elysia-zfs/Cargo.toml --target x86_64-unknown-linux-gnu
 
   publish:
     name: Publish elysia to crates.io

@@ -1,4 +1,4 @@
-//! `elysia-zfs` — Pure-Rust `#![no_std]` + `alloc` OpenZFS implementation for Moss.
+//! `elysia-zfs` - Pure-Rust `#![no_std]` + `alloc` OpenZFS implementation for Elysia.
 //!
 //! - **ZFS-M1**: On-disk vdev labels (`L0..L3`), XDR `nvlist`, uberblock election,
 //!   128-byte `Blkptr`, and checksums (`fletcher2`, `fletcher4`, `sha256`, `blake3`, `zio_eck_t`).

@@ -56,7 +56,7 @@ jobs:
           cat > "${ASKPASS}" <<'EOF'
           #!/usr/bin/env bash
           case "${1:-}" in
-            *Username*|*username*) printf '%s\n' "oauth2" ;;
+            *Username*|*username*) printf '%s\n' "${ACTIVE_MIRROR_USER:-oauth2}" ;;
             *) printf '%s\n' "${ACTIVE_MIRROR_TOKEN:-}" ;;
           esac
           EOF
@@ -120,8 +120,13 @@ jobs:
             case "${url}" in
               https://*)
                 if [ -n "${token}" ]; then
+                  local user="oauth2"
+                  case "${name}" in
+                    CODEBERG|GITEA) user="token" ;;
+                  esac
                   echo "Mirroring ${DEFAULT_BRANCH} and tags to ${name} (HTTPS)..."
-                  ACTIVE_MIRROR_TOKEN="${token}" \
+                  ACTIVE_MIRROR_USER="${user}" \
+                    ACTIVE_MIRROR_TOKEN="${token}" \
                     GIT_ASKPASS="${ASKPASS}" \
                     GIT_TERMINAL_PROMPT=0 \
                     git push --prune "${url}" \
@@ -151,7 +156,9 @@ jobs:
             esac
           }
 
-          push_target "GITLAB" "${MIRROR_GITLAB_URL:-}" "${MIRROR_GITLAB_TOKEN:-}"
-          push_target "CODEBERG" "${MIRROR_CODEBERG_URL:-}" "${MIRROR_CODEBERG_TOKEN:-}"
-          push_target "GITEA" "${MIRROR_GITEA_URL:-}" "${MIRROR_GITEA_TOKEN:-}"
-          push_target "GITCODE" "${MIRROR_GITCODE_URL:-}" "${MIRROR_GITCODE_TOKEN:-}"
+          FAILED=0
+          push_target "GITLAB" "${MIRROR_GITLAB_URL:-}" "${MIRROR_GITLAB_TOKEN:-}" || FAILED=1
+          push_target "CODEBERG" "${MIRROR_CODEBERG_URL:-}" "${MIRROR_CODEBERG_TOKEN:-}" || FAILED=1
+          push_target "GITEA" "${MIRROR_GITEA_URL:-}" "${MIRROR_GITEA_TOKEN:-}" || FAILED=1
+          push_target "GITCODE" "${MIRROR_GITCODE_URL:-}" "${MIRROR_GITCODE_TOKEN:-}" || FAILED=1
+          exit "${FAILED}"

@@ -620,7 +620,7 @@ version = "0.1.0"
 
 [[package]]
 name = "elysia-zfs"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "elysia-zfs-ioctl"
