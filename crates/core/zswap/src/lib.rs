@@ -26,6 +26,9 @@ pub mod watermark;
 pub mod zram;
 pub mod zsmalloc;
 
+#[cfg(all(test, loom))]
+mod loom_tests;
+
 #[cfg(kani)]
 mod kani_proofs;
 

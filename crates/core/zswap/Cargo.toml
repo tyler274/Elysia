@@ -8,5 +8,8 @@ license = "MIT"
 [dev-dependencies]
 proptest = "1.6"
 
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
+
 [lints]
 workspace = true

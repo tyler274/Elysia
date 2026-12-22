@@ -19,6 +19,9 @@ pub mod mon;
 pub mod msgr2;
 pub mod osd;
 
+#[cfg(all(test, loom))]
+mod loom_tests;
+
 #[cfg(kani)]
 mod kani_proofs;
 
