@@ -575,3 +575,54 @@ fn verify_vt_key_decoder_total_and_safe() {
     dec.reset();
     assert!(!dec.shift_active() && !dec.ctrl_active());
 }
+
+#[kani::proof]
+fn verify_usb4_tunnel_bandwidth_conservation() {
+    use crate::usb4_uac2::{USB4_GEN3_X2_CAPACITY_MBPS, Usb4TunnelBandwidth};
+
+    let mut bw = Usb4TunnelBandwidth::new(USB4_GEN3_X2_CAPACITY_MBPS);
+    let dp: u32 = kani::any();
+    let pcie: u32 = kani::any();
+    let rel: u32 = kani::any();
+    let _ = bw.alloc_dp(dp);
+    assert!(bw.conservation_holds());
+    let _ = bw.alloc_pcie(pcie);
+    assert!(bw.conservation_holds());
+    let _ = bw.release_dp(rel);
+    assert!(bw.conservation_holds());
+    assert!(bw.allocated_mbps() + bw.available_mbps() == bw.capacity_mbps());
+}
+
+#[kani::proof]
+fn verify_uac2_clock_domain_overflow_free() {
+    use crate::usb4_uac2::{UAC2_MAX_CHANNELS, Uac2ClockDomain};
+
+    let rate: u32 = kani::any();
+    let depth: u8 = kani::any();
+    let ch: u8 = kani::any();
+    if let Ok(clk) = Uac2ClockDomain::new(rate, depth, ch) {
+        assert!(ch >= 1 && ch <= UAC2_MAX_CHANNELS);
+        assert!(clk.bytes_per_frame() >= 2 && clk.bytes_per_frame() <= 128);
+        assert!(clk.max_bytes_per_microframe() >= clk.bytes_per_frame());
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn verify_uac2_iso_ring_wraparound_conservation() {
+    use crate::usb4_uac2::{ISO_FRAME_MOD, Uac2IsoRing};
+
+    let mut ring: Uac2IsoRing<4> = Uac2IsoRing::new().unwrap();
+    let mut step = 0u32;
+    while step < 5 {
+        if kani::any() {
+            if let Ok(frame) = ring.enqueue() {
+                assert!(frame < ISO_FRAME_MOD);
+            }
+        } else {
+            let _ = ring.drain_one();
+        }
+        assert!(ring.conservation_holds());
+        step += 1;
+    }
+}

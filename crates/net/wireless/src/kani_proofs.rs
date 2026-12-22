@@ -350,3 +350,74 @@ fn verify_rfkill_broadcast_ring_cursors_and_bounds() {
     assert!(ring.pending_for(c1) == 0);
     assert!(ring.pending_for(c2) == p1);
 }
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn verify_wfdma_ring_queue_bounds_and_conservation() {
+    use crate::ring_bounds::WfdmaRingQueue;
+
+    let mut q: WfdmaRingQueue<4> = WfdmaRingQueue::new().unwrap();
+    let mut step = 0u32;
+    while step < 5 {
+        let do_submit: bool = kani::any();
+        if do_submit {
+            let addr: u64 = kani::any();
+            let len: u32 = kani::any();
+            let res = q.submit(addr, len, step);
+            if res.is_ok() {
+                assert!(addr != 0 && (addr & 0x3) == 0);
+                assert!(len > 0 && len <= 0xFFFF);
+            }
+        } else {
+            let slot: usize = kani::any();
+            let _ = q.mark_dma_done(slot);
+            let _ = q.complete_one();
+        }
+        assert!(q.conservation_holds());
+        step += 1;
+    }
+}
+
+#[kani::proof]
+fn verify_mcu_cmd_quota_rejects_dup_and_overflow() {
+    use crate::ring_bounds::McuCmdQuota;
+
+    let mut quota = McuCmdQuota::new(2).unwrap();
+    let s0 = quota.issue().unwrap();
+    let s1 = quota.issue().unwrap();
+    assert!(s0 != s1);
+    assert!(quota.issue().is_err());
+    assert!(quota.in_flight() == 2);
+    let bad_seq: u8 = kani::any();
+    if bad_seq != s0 && bad_seq != s1 {
+        assert!(quota.complete(bad_seq).is_err());
+    }
+    assert!(quota.complete(s0).is_ok());
+    assert!(quota.complete(s0).is_err());
+    assert!(quota.in_flight() == 1);
+}
+
+#[kani::proof]
+fn verify_bt_patch_chunk_guard_fail_closed() {
+    use crate::btmtk::WMT_MAX_PATCH_CHUNK;
+    use crate::ring_bounds::BtPatchChunkGuard;
+
+    let total: u32 = kani::any();
+    let c1: u32 = kani::any();
+    let c2: u32 = kani::any();
+    if let Ok(mut guard) = BtPatchChunkGuard::new(total) {
+        if guard.push_chunk(c1).is_ok() {
+            assert!(c1 > 0 && c1 <= WMT_MAX_PATCH_CHUNK as u32 && c1 <= total);
+            if guard.push_chunk(c2).is_ok() {
+                assert!(c2 > 0 && c2 <= WMT_MAX_PATCH_CHUNK as u32);
+                assert!(guard.sent_bytes() <= total);
+            } else {
+                assert!(guard.is_failed());
+                assert!(!guard.is_complete());
+            }
+        } else {
+            assert!(guard.is_failed());
+            assert!(!guard.is_complete());
+        }
+    }
+}
