@@ -933,3 +933,38 @@ fn kani_writeback_backoff_bounds_and_recovery() {
         assert!(backoff.check_invariants());
     }
 }
+
+/// Non-vacuous proof that `SwapfileCoordinator` handles `free_pages == 0` OOM
+/// bursts strictly via the `PF_MEMALLOC` reserve, restores the reserve on
+/// completion, and refuses exhausted reserves (zero `kani::assume`).
+#[kani::proof]
+fn kani_swapfile_oom_reserve_and_histogram_monotonic() {
+    let free_pages: u64 = kani::any();
+    let reserve: u64 = kani::any();
+    let incomp: bool = kani::any();
+    let lat: u64 = kani::any();
+
+    let mut coord = crate::swapfile::SwapfileCoordinator::new(free_pages, reserve);
+    let res = coord.writeback_page(incomp, lat);
+
+    if free_pages == 0 && reserve == 0 {
+        assert!(res == Err(crate::swapfile::SwapfileError::ReserveExhausted));
+        assert!(coord.pages_written == 0);
+    } else {
+        let out = res.unwrap();
+        assert!(out.used_memalloc_reserve == (free_pages == 0));
+        assert!(out.bypassed_zswap == incomp);
+        assert!(coord.memalloc_reserve_pages == reserve);
+        assert!(coord.pages_written == 1);
+        let (p50, p95, p99, p999) = coord.latency.summary_us();
+        assert!(p50 <= p95 && p95 <= p99 && p99 <= p999);
+    }
+
+    // Non-vacuity witness: empty reserve at free_pages == 0 fails closed; non-empty succeeds.
+    let mut empty = crate::swapfile::SwapfileCoordinator::new(0, 0);
+    assert!(
+        empty.writeback_page(false, 42) == Err(crate::swapfile::SwapfileError::ReserveExhausted)
+    );
+    let mut ok = crate::swapfile::SwapfileCoordinator::new(0, 1);
+    assert!(ok.writeback_page(true, 42).unwrap().used_memalloc_reserve);
+}
