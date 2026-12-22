@@ -1,13 +1,20 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! Pure-safe register model, PHY/MDIO auto-negotiation, firmware validation,
-//! and MSI-X TX/RX descriptor ring state machines for the Realtek RTL8126 5GbE
-//! NIC (`10ec:8126`).
+//! Pure-safe register model, isolated BAR MMIO abstraction, MSI-X IRQ-to-waker
+//! bridge, PHY/MDIO auto-negotiation, firmware load/verify state machine, and
+//! TX/RX descriptor ring state machines for the Realtek RTL8126 5GbE NIC
+//! (`10ec:8126`).
 //!
-//! No MMIO, DMA, or vendor firmware blobs live in this crate. Live PCIe
+//! No unsafe MMIO, DMA, or vendor firmware blobs live in this crate. Live PCIe
 //! probing, BAR mapping, DMA allocation, and `request_firmware` I/O are wired
 //! separately on top of these validated state machines.
+
+#[cfg(kani)]
+mod kani_proofs;
+pub mod mmio;
+pub mod msix_bridge;
+pub mod phy_fw;
 
 /// Realtek Semiconductor Corp. PCI vendor ID.
 pub const REALTEK_VENDOR_ID: u16 = 0x10EC;
@@ -140,7 +147,7 @@ pub const MAX_TSO_MSS: u16 = TX_MSS_MASK as u16;
 /// Bounded poll limit waiting for `CR_RST` to clear.
 pub const MAX_RESET_POLLS: u32 = 1000;
 
-/// Synthetic container header magic for Moss's `request_firmware` validation contract.
+/// Synthetic container header magic for Elysia's `request_firmware` validation contract.
 ///
 /// This module does not contain or decode proprietary vendor firmware blobs.
 pub const FW_MAGIC: [u8; 8] = *b"R8126FW\0";
@@ -1892,5 +1899,169 @@ mod tests {
         assert_eq!(core.rx.total_received, 10);
         // 1 wrap from initial pre-post of 4 slots + 2 wraps across 10 reposts.
         assert_eq!(core.rx.wrap_count, 3);
+    }
+
+    #[test]
+    fn mmio_aperture_and_registers() {
+        use mmio::{BarAperture, BarError, FakeMmioBus, MmioBus, RTL8126_BAR_SIZE, Rtl8126Mmio};
+
+        let ap = BarAperture::new(0xFEB0_0000, RTL8126_BAR_SIZE);
+        assert!(ap.check_access(regs::TNPDS_LO, 4).is_ok());
+        assert_eq!(
+            ap.check_access(0x0002, 4),
+            Err(BarError::Misaligned {
+                offset: 0x0002,
+                width: 4
+            })
+        );
+        assert_eq!(
+            ap.check_access(RTL8126_BAR_SIZE, 4),
+            Err(BarError::OutOfBounds {
+                offset: RTL8126_BAR_SIZE,
+                width: 4,
+                bar_len: RTL8126_BAR_SIZE
+            })
+        );
+        assert!(ap.check_access(RTL8126_BAR_SIZE - 4, 4).is_ok());
+
+        let mut bus: FakeMmioBus<0x100> = FakeMmioBus::new();
+        bus.seed_mac([0x02, 0x10, 0xEC, 0x81, 0x26, 0x01]);
+        bus.seed_phy_reg(0x05, 0xABCD);
+        assert_eq!(Rtl8126Mmio::soft_reset(&mut bus), Ok(1));
+        assert_eq!(
+            Rtl8126Mmio::read_mac(&bus),
+            Ok([0x02, 0x10, 0xEC, 0x81, 0x26, 0x01])
+        );
+        assert_eq!(Rtl8126Mmio::phy_read(&mut bus, 0x05), Ok(0xABCD));
+        assert_eq!(Rtl8126Mmio::phy_write(&mut bus, 0x06, 0x4321), Ok(()));
+        assert_eq!(bus.phy_reg(0x06), 0x4321);
+        assert_eq!(Rtl8126Mmio::program_tx_ring(&mut bus, 0x0020_0000), Ok(()));
+        assert_eq!(Rtl8126Mmio::program_rx_ring(&mut bus, 0x0030_0000), Ok(()));
+        assert_eq!(
+            Rtl8126Mmio::program_tx_ring(&mut bus, 0x0020_0001),
+            Err(Rtl8126Error::InvalidDmaAddress)
+        );
+        assert_eq!(Rtl8126Mmio::doorbell_tx(&mut bus), Ok(()));
+        assert_eq!(bus.read_u8(regs::TP_POLL_8125), Ok(regs::TP_POLL_NPQ));
+        assert_eq!(Rtl8126Mmio::set_engines(&mut bus, true, true), Ok(()));
+        assert_eq!(bus.read_u8(regs::CHIP_CMD), Ok(regs::CR_TE | regs::CR_RE));
+        assert_eq!(Rtl8126Mmio::set_cfg9346_unlocked(&mut bus, true), Ok(()));
+        assert_eq!(bus.read_u8(regs::CFG9346), Ok(regs::CFG9346_UNLOCK));
+        assert_eq!(Rtl8126Mmio::set_rx_max_size(&mut bus, 9018), Ok(()));
+        assert_eq!(bus.read_u16(regs::RX_MAX_SIZE), Ok(9018));
+        assert_eq!(
+            Rtl8126Mmio::set_imr(&mut bus, regs::INTR_ROK | regs::INTR_TOK),
+            Ok(())
+        );
+        bus.write_u32(regs::ISR0_8125, regs::INTR_ROK).unwrap();
+        assert_eq!(Rtl8126Mmio::ack_isr(&mut bus), Ok(regs::INTR_ROK));
+    }
+
+    #[test]
+    fn mmio_soft_reset_timeout() {
+        use mmio::{FakeMmioBus, Rtl8126Mmio};
+
+        let mut bus: FakeMmioBus<0x100> = FakeMmioBus::new();
+        bus.set_auto_clear_rst(false);
+        assert_eq!(
+            Rtl8126Mmio::soft_reset(&mut bus),
+            Err(Rtl8126Error::ResetTimeout {
+                polls: MAX_RESET_POLLS
+            })
+        );
+    }
+
+    #[test]
+    fn msix_bridge_raise_drain_and_conservation() {
+        use msix_bridge::MsixIrqBridge;
+
+        let bridge: MsixIrqBridge<2> = MsixIrqBridge::new();
+        let epoch0 = bridge.wake_epoch();
+        // Masked raise records event without bumping wake_epoch.
+        assert_eq!(bridge.raise(MsixVector::TxQueue(0)), Ok(false));
+        assert!(!bridge.has_wakeup_since(epoch0));
+        assert_eq!(bridge.is_pending(MsixVector::TxQueue(0)), Ok(true));
+        assert_eq!(bridge.conservation_holds(MsixVector::TxQueue(0)), Ok(true));
+
+        // Unmasked raise bumps wake_epoch and coalesces cleanly.
+        assert_eq!(bridge.set_masked(MsixVector::RxQueue(1), false), Ok(()));
+        assert_eq!(bridge.raise(MsixVector::RxQueue(1)), Ok(true));
+        assert_eq!(bridge.raise(MsixVector::RxQueue(1)), Ok(true));
+        assert!(bridge.has_wakeup_since(epoch0));
+        assert_eq!(bridge.drain(MsixVector::RxQueue(1)), Ok(2));
+        assert_eq!(bridge.is_pending(MsixVector::RxQueue(1)), Ok(false));
+
+        // Out-of-bounds vector fails closed.
+        assert_eq!(
+            bridge.raise(MsixVector::TxQueue(2)),
+            Err(Rtl8126Error::InvalidMsixVector { vector: 2 })
+        );
+        assert_eq!(bridge.raise(MsixVector::LinkChange), Ok(false));
+        let all = bridge.drain_all();
+        assert_eq!(all.tx_events, 1);
+        assert_eq!(all.rx_events, 0);
+        assert_eq!(all.link_events, 1);
+    }
+
+    #[test]
+    fn phy_fw_loader_full_lifecycle_and_fail_closed() {
+        use mmio::FakeMmioBus;
+        use phy_fw::{PhyFirmwareLoader, PhyFwError, PhyFwPhase};
+
+        const CHIP_REV: u16 = 0x8126;
+        let payload = [0xDEu8, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE];
+        let mut img = [0u8; FW_HEADER_LEN + 6];
+        img[0..8].copy_from_slice(&FW_MAGIC);
+        img[8..10].copy_from_slice(&FW_FORMAT_VERSION.to_le_bytes());
+        img[10..12].copy_from_slice(&CHIP_REV.to_le_bytes());
+        img[12..16].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        img[16..20].copy_from_slice(&crc32_ieee(&payload).to_le_bytes());
+        img[24..30].copy_from_slice(&payload);
+        let mut bus: FakeMmioBus<0x100> = FakeMmioBus::new();
+        let mut loader = PhyFirmwareLoader::new();
+
+        // Out-of-order transitions rejected.
+        assert_eq!(
+            loader.validate_image(&img, CHIP_REV),
+            Err(PhyFwError::InvalidTransition)
+        );
+        assert_eq!(loader.begin_reset(&mut bus), Ok(1));
+        assert_eq!(loader.phase(), PhyFwPhase::Validating);
+        let p = loader.validate_image(&img, CHIP_REV).unwrap();
+        assert_eq!(
+            loader.upload_chunk(&mut bus, &p[..2]),
+            Ok(PhyFwPhase::Uploading {
+                offset: 2,
+                total: 6
+            })
+        );
+        assert_eq!(
+            loader.upload_chunk(&mut bus, &p[2..]),
+            Ok(PhyFwPhase::Verifying)
+        );
+        assert_eq!(loader.finalize_verify(p), Ok(crc32_ieee(&payload)));
+        assert!(loader.is_ready());
+
+        // Tampered staged payload fails final verification.
+        let mut bad_loader = PhyFirmwareLoader::new();
+        bad_loader.begin_reset(&mut bus).unwrap();
+        let p2 = bad_loader.validate_image(&img, CHIP_REV).unwrap();
+        bad_loader.upload_chunk(&mut bus, p2).unwrap();
+        let mut corrupt = payload;
+        corrupt[0] ^= 0x01;
+        assert!(matches!(
+            bad_loader.finalize_verify(&corrupt),
+            Err(PhyFwError::CrcMismatch { .. })
+        ));
+        assert!(!bad_loader.is_ready());
+
+        // Oversized chunk fails closed.
+        let mut ov_loader = PhyFirmwareLoader::new();
+        ov_loader.begin_reset(&mut bus).unwrap();
+        ov_loader.validate_image(&img, CHIP_REV).unwrap();
+        assert!(matches!(
+            ov_loader.upload_chunk(&mut bus, &[0u8; 7]),
+            Err(PhyFwError::ChunkOverflow { .. })
+        ));
     }
 }
