@@ -3,12 +3,12 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+use elysia_zfs::{ExtentTree, MetaslabState};
 use elysia_zfs_cli::dispatch;
 use elysia_zfs_cli::zdb::{parse_raw_read_spec, verify_metaslab_invariants};
-use moss_zfs::{ExtentTree, MetaslabState};
 
-use moss_zfs as zfs_root;
-#[path = "../../moss-zfs/tests/common/mod.rs"]
+use elysia_zfs as zfs_root;
+#[path = "../../elysia-zfs/tests/common/mod.rs"]
 mod common;
 
 fn oracle_dir() -> Option<PathBuf> {
@@ -81,7 +81,7 @@ fn metaslab_verifier_enforces_bounds_disjointness_and_conservation() {
 
     // Header smp_alloc mismatch (checked when no log space maps are active).
     let bad_phys = MetaslabState {
-        sm_phys: Some(moss_zfs::SpaceMapPhys {
+        sm_phys: Some(elysia_zfs::SpaceMapPhys {
             smp_object: 10,
             smp_length: 16,
             smp_alloc: 0x1000,

@@ -11,7 +11,7 @@ use elysia_zfs_ioctl::{
     ZfsIoctlRequest,
 };
 
-/// Execute `moss-zfs dev-zfs-frame (--encode <cmd> --pool <name> | --roundtrip <hex-or-file>) [--json]`.
+/// Execute `elysia-zfs dev-zfs-frame (--encode <cmd> --pool <name> | --roundtrip <hex-or-file>) [--json]`.
 pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let mut encode_cmd: Option<String> = None;
     let mut pool_name: Option<String> = None;

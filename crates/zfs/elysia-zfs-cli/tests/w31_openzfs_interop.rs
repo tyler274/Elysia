@@ -8,16 +8,16 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use elysia_zfs::blkptr::{CompressionAlgo, Dva};
+use elysia_zfs::brt::{BRT_ENTRY_SIZE, BrtEndian, BrtEntry, BrtReleaseOutcome, BrtTable};
+use elysia_zfs::checksum::{ZioCksum, sha256_digest};
+use elysia_zfs::codec_ddt::{DdtKey, DdtPhysSlot, DdtTable, DdtWriteOutcome, zfs_gzip_decompress};
+use elysia_zfs::compress::{decompress, zstd_decompress_frame};
+use elysia_zfs::{FileDeviceMut, ZfsDatasetWriter, ZplFilesystem};
 use elysia_zfs_cli::dispatch;
-use moss_zfs::blkptr::{CompressionAlgo, Dva};
-use moss_zfs::brt::{BRT_ENTRY_SIZE, BrtEndian, BrtEntry, BrtReleaseOutcome, BrtTable};
-use moss_zfs::checksum::{ZioCksum, sha256_digest};
-use moss_zfs::codec_ddt::{DdtKey, DdtPhysSlot, DdtTable, DdtWriteOutcome, zfs_gzip_decompress};
-use moss_zfs::compress::{decompress, zstd_decompress_frame};
-use moss_zfs::{FileDeviceMut, ZfsDatasetWriter, ZplFilesystem};
 
 fn run_cli(args: &[&str]) -> Result<String, String> {
-    let argv: Vec<String> = std::iter::once("moss-zfs")
+    let argv: Vec<String> = std::iter::once("elysia-zfs")
         .chain(args.iter().copied())
         .map(String::from)
         .collect();
@@ -246,9 +246,9 @@ fn live_ephemeral_agents_and_rpool_rw_interop_sha256_zero_mismatch() {
         // Write multi-block payload via RW ZfsDatasetWriter, commit TXG, snapshot + bookmark copy.
         let root_ino = {
             let dev = FileDeviceMut::open(&img).expect("open ro handle for root_ino");
-            let pool = moss_zfs::ZfsPool::open(&dev).expect("open pool");
+            let pool = elysia_zfs::ZfsPool::open(&dev).expect("open pool");
             let opened = pool
-                .open_dataset(pool_name, moss_zfs::DatasetKey::None)
+                .open_dataset(pool_name, elysia_zfs::DatasetKey::None)
                 .expect("open dataset");
             let fs = ZplFilesystem::open(&dev, &opened).expect("open zpl");
             fs.root_ino()
@@ -283,9 +283,9 @@ fn live_ephemeral_agents_and_rpool_rw_interop_sha256_zero_mismatch() {
         // Re-open read-only and verify 0-byte SHA-256 mismatch.
         {
             let dev = FileDeviceMut::open(&img).expect("open ro image");
-            let pool = moss_zfs::ZfsPool::open(&dev).expect("reopen pool");
+            let pool = elysia_zfs::ZfsPool::open(&dev).expect("reopen pool");
             let opened = pool
-                .open_dataset(pool_name, moss_zfs::DatasetKey::None)
+                .open_dataset(pool_name, elysia_zfs::DatasetKey::None)
                 .expect("reopen dataset");
             let fs = ZplFilesystem::open(&dev, &opened).expect("open zpl");
             let entry = fs

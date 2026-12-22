@@ -2,7 +2,7 @@
 //! `decompress`, `recompress`, `token`, `redup`) over OpenZFS DRR backup
 //! stream records (`dmu_replay_record_t`, 312 bytes little-endian).
 //!
-//! Standalone module wired into the `moss-zfs` multicall dispatcher by `18M`.
+//! Standalone module wired into the `elysia-zfs` multicall dispatcher by `18M`.
 //! Zero `unsafe`, zero new dependencies, and zero `kani::assume` proofs.
 
 use std::collections::BTreeMap;
@@ -11,9 +11,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, error::ErrorKind};
-use moss_zfs::checksum::fletcher::Fletcher4Hasher;
-use moss_zfs::compress::decompress;
-use moss_zfs::{
+use elysia_zfs::checksum::fletcher::Fletcher4Hasher;
+use elysia_zfs::compress::decompress;
+use elysia_zfs::{
     CompressionAlgo, NvList, NvValue, ZLE_DEFAULT_N, ZioCksum, decode_xdr_nvlist, encode_xdr_nvlist,
 };
 
@@ -979,7 +979,7 @@ pub fn encode_stream(records: &[DrrRecord]) -> Result<Vec<u8>, StreamError> {
 }
 
 /// Pure-Rust OpenZFS Zero-Length Encoding (ZLE) compressor (`n = 64`), exact
-/// inverse of [`moss_zfs::compress::zfs_zle_decompress`].
+/// inverse of [`elysia_zfs::compress::zfs_zle_decompress`].
 #[must_use]
 pub fn zfs_zle_compress(src: &[u8]) -> Vec<u8> {
     let mut out = vec![0u8; src.len().saturating_add(src.len() / ZLE_DEFAULT_N + 2)];
@@ -1034,7 +1034,7 @@ pub fn zfs_zle_compress_into(src: &[u8], out: &mut [u8]) -> Option<usize> {
 
 /// Pure-Rust OpenZFS LZ4 block compressor (4-byte BE compressed length prefix
 /// followed by a valid raw LZ4 block), exact inverse of
-/// [`moss_zfs::compress::zfs_lz4_decompress`].
+/// [`elysia_zfs::compress::zfs_lz4_decompress`].
 #[must_use]
 pub fn zfs_lz4_compress(src: &[u8]) -> Vec<u8> {
     let mut block = Vec::with_capacity(src.len() + 16);
@@ -2234,7 +2234,7 @@ mod kani_proofs {
             panic!("enc buffer of 4 bytes must fit 2-byte ZLE output");
         };
         let mut dec = [0u8; 2];
-        assert!(moss_zfs::compress::zfs_zle_decompress(&enc[..enc_len], &mut dec).is_ok());
+        assert!(elysia_zfs::compress::zfs_zle_decompress(&enc[..enc_len], &mut dec).is_ok());
         assert_eq!(dec[0], src[0]);
         assert_eq!(dec[1], src[1]);
     }

@@ -13,7 +13,7 @@
 //!   `EFER.NXE`, `MSR_LSTAR`, and `MSR_CSTAR` against weakening writes.
 //! - [`hvci`]: pure-safe HVCI / KMCI policy engine, NPT `W^X`, AMD Zen 5 `GMET` model,
 //!   hugepage preservation, and Vulnerable Driver Blocklist (`M8.6b`).
-//! - [`zfs_vault`]: [`Vtl1ZfsKeyVault`] handle-only Moss-ZFS key vault and RPC policy
+//! - [`zfs_vault`]: [`Vtl1ZfsKeyVault`] handle-only Elysia-ZFS key vault and RPC policy
 //!   enforcing `VTL1`-private storage, PCR/dataset binding, lifetime/use bounds, and
 //!   ingress bounce scrubbing (`M8.6c.1`).
 //! - [`enclave`]: [`VbsEnclaveRuntime`] general-purpose `VTL1` enclave & Credential/Key Guard

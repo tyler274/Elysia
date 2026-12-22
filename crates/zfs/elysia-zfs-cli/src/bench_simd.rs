@@ -1,12 +1,12 @@
 //! `bench-simd` applet: differential correctness + throughput benchmark comparing
 //! `elysia_zfs_simd` accelerated checksums and RAIDZ1/RAIDZ2 PQ erasure paths
-//! against scalar `moss_zfs` reference implementations.
+//! against scalar `elysia_zfs` reference implementations.
 
 use std::io::Write;
 use std::time::Instant;
 
-use moss_zfs::checksum::{fletcher4_native, zio_checksum_blake3_native, zio_checksum_sha256};
-use moss_zfs::raidz::{RaidzParity, raidz_generate_parity, raidz_reconstruct_slices};
+use elysia_zfs::checksum::{fletcher4_native, zio_checksum_blake3_native, zio_checksum_sha256};
+use elysia_zfs::raidz::{RaidzParity, raidz_generate_parity, raidz_reconstruct_slices};
 
 struct BenchRow {
     name: &'static str,
@@ -16,7 +16,7 @@ struct BenchRow {
     matched: bool,
 }
 
-/// Execute `moss-zfs bench-simd [--bytes <size>] [--json]`.
+/// Execute `elysia-zfs bench-simd [--bytes <size>] [--json]`.
 pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let mut json = false;
     let mut bytes: usize = 1024 * 1024;

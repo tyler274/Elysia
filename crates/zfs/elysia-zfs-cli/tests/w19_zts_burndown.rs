@@ -1,6 +1,6 @@
 //! Wave 19 Track 19B ZTS burn-down integration and OpenZFS `2.4.5` differential tests.
 //!
-//! Exercises the 9 live `moss-zfs` / `elysia-zfs-cli` gaps closed in Track 19B:
+//! Exercises the 9 live `elysia-zfs` / `elysia-zfs-cli` gaps closed in Track 19B:
 //! - `zfs bookmark <img_path> <ds>@<snap> <ds>#<bm>` (persisted `com.delphix:bookmarks` ZAP)
 //! - `zfs set copies=2` + rejection of `copies=9` / `copies=0`
 //! - `zfs set reservation=16M`, `refreservation=8M`, `quota=64M`, `refquota=32M`, reset `none`
@@ -16,7 +16,7 @@ use std::process::Command;
 use elysia_zfs_cli::dispatch;
 
 fn run_cli(args: &[&str]) -> Result<String, String> {
-    let argv: Vec<String> = std::iter::once("moss-zfs")
+    let argv: Vec<String> = std::iter::once("elysia-zfs")
         .chain(args.iter().copied())
         .map(String::from)
         .collect();

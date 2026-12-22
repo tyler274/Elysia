@@ -1,7 +1,7 @@
 //! Pure `#![no_std]` runtime x86_64 CPUID + `XGETBV` (`OSXSAVE`) SIMD feature detection.
 //!
 //! Never assumes SIMD support at compile time: callers probe `CpuSimdCaps::detect()`
-//! at runtime and fall back to portable `#![forbid(unsafe_code)]` scalar `moss-zfs`
+//! at runtime and fall back to portable `#![forbid(unsafe_code)]` scalar `elysia-zfs`
 //! implementations whenever a feature or OS XSAVE state bit is absent.
 
 /// Runtime-detected x86_64 SIMD & cryptographic ISA capabilities.

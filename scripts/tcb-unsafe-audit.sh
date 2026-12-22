@@ -109,7 +109,7 @@ PURE_SAFE_CRATES=(
     "crates/core/elysia-recover"
     "crates/core/elysia-ttd"
     "crates/virt/vmm-nested-multi"
-    "crates/zfs/moss-zfs"
+    "crates/zfs/elysia-zfs"
     "crates/zfs/elysia-zfs-cli"
     "crates/zfs/elysia-zfs-ioctl"
     "crates/security/oci-sandbox"

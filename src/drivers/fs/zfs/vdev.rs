@@ -7,7 +7,7 @@
 extern crate alloc;
 
 use alloc::{sync::Arc, vec::Vec};
-use moss_zfs::{BlockDevice, BlockDeviceMut, Dva, MirrorVdev, RaidzVdev, ZfsError, ZfsPool};
+use elysia_zfs::{BlockDevice, BlockDeviceMut, Dva, MirrorVdev, RaidzVdev, ZfsError, ZfsPool};
 
 /// Leaf disks are shared through `Arc`, so writes go through interior mutability
 /// rather than `BlockDeviceMut` on the arc itself.
@@ -107,7 +107,7 @@ impl<D: BlockDevice> SharedDev<D> {
                     return (ReplyStatus::ReadOnly, txg, 0, 0);
                 }
                 let mut v = lock_raidz_mut(v);
-                match moss_zfs::scrub_raidz_pool(&mut v, true, &[]) {
+                match elysia_zfs::scrub_raidz_pool(&mut v, true, &[]) {
                     Ok(rep) => {
                         let errors = rep.checksum_errors.saturating_add(rep.io_errors);
                         let status = if rep.is_clean() {
@@ -224,7 +224,7 @@ impl<D: ZfsBlockDeviceMut + BlockDeviceMut> BlockDeviceMut for SharedDev<D> {
         psize: usize,
         repair: bool,
         verify: &mut dyn FnMut(&[u8]) -> bool,
-    ) -> Option<Result<moss_zfs::DvaScrubOutcome, ZfsError>> {
+    ) -> Option<Result<elysia_zfs::DvaScrubOutcome, ZfsError>> {
         match self {
             Self::Leaf(_) => None,
             Self::Raidz(v) => lock_raidz_mut(v).scrub_dva_bytes(dva, psize, repair, verify),

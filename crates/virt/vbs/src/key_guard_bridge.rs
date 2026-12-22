@@ -229,7 +229,7 @@ impl KeyGuardBridge {
         })
     }
 
-    /// Validates a `VTL0` handle-only Moss-ZFS vault request against boot posture and lifetime.
+    /// Validates a `VTL0` handle-only Elysia-ZFS vault request against boot posture and lifetime.
     ///
     /// Never accepts raw key export (`export_raw_key == true` always returns
     /// [`KeyGuardBridgeError::RawKeyExportDenied`]).

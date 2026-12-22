@@ -4,10 +4,10 @@
 //! lanes using Zen 5 native single-cycle `VPRORD` (`_mm512_ror_epi32`), then folds the
 //! resulting 16 chunk chaining values into the exact BLAKE3 Merkle parent tree.
 //!
-//! Produces bit-for-bit identical digests to `moss_zfs::checksum::blake3_hash` and
-//! `moss_zfs::checksum::zio_checksum_blake3_{native,byteswap}`.
+//! Produces bit-for-bit identical digests to `elysia_zfs::checksum::blake3_hash` and
+//! `elysia_zfs::checksum::zio_checksum_blake3_{native,byteswap}`.
 
-use moss_zfs::checksum::{
+use elysia_zfs::checksum::{
     ZioCksum, blake3_hash, blake3_keyed_hash, zio_checksum_blake3_byteswap,
     zio_checksum_blake3_native,
 };

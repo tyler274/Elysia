@@ -1,12 +1,12 @@
 //! Standalone OpenZFS `2.4.5` `zinject` fault-injection CLI applet.
 //!
-//! Reuses [`inject`] (`crates/zfs/moss-zfs/src/inject.rs`) as the single owner for rule
+//! Reuses [`inject`] (`crates/zfs/elysia-zfs/src/inject.rs`) as the single owner for rule
 //! validation, fixed-point frequency sampling, label bounds, and ZIO evaluation.
 //! Not wired into `crates/zfs/elysia-zfs-cli/src/main.rs` until the integration pass.
 
 #![forbid(unsafe_code)]
 
-#[path = "../../moss-zfs/src/inject.rs"]
+#[path = "../../elysia-zfs/src/inject.rs"]
 pub mod inject;
 
 use std::io::Write;

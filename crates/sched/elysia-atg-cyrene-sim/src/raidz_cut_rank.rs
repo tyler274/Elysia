@@ -1,5 +1,5 @@
 //! RAIDZ1 / RAIDZ2 MDS cut-rank verification over `GF(2^8)` cross-checked
-//! directly against `moss_zfs::raidz`.
+//! directly against `elysia_zfs::raidz`.
 //!
 //! For an `[n, k]` linear code with generator matrix `G` (`n` rows by `k`
 //! columns over `GF(2^8)`):
@@ -11,8 +11,8 @@
 //!   every subset `A` satisfies `rank(G_A) = min(|A|, k)` and hence
 //!   `ρ(A) = min(|A|, n - |A|, k, n - k)`.
 
-use moss_zfs::error::ZfsError;
-use moss_zfs::raidz::{
+use elysia_zfs::error::ZfsError;
+use elysia_zfs::raidz::{
     RaidzParity, gf256_inv, gf256_mul, gf256_pow2, raidz_generate_byte_parity,
     raidz_reconstruct_slices,
 };
@@ -23,7 +23,7 @@ use moss_zfs::raidz::{
 /// - `0..k`: identity matrix `I_k` (data columns `D_0 .. D_{k-1}`).
 /// - `k`: `P` parity row (`[1, 1, ..., 1]`).
 /// - `k + 1` (for `Raidz2`): `Q` parity row (`[2^0, 2^1, ..., 2^{k-1}]`),
-///   matching `moss_zfs::raidz::raidz_generate_byte_parity`.
+///   matching `elysia_zfs::raidz::raidz_generate_byte_parity`.
 #[must_use]
 pub fn build_raidz_generator(k: usize, parity: RaidzParity) -> Vec<Vec<u8>> {
     let p = parity.nparity();
@@ -195,7 +195,7 @@ pub fn verify_generator_cut_rank(matrix: &[Vec<u8>], k: usize) -> CutRankReport 
     }
 }
 
-/// Cross-checks `moss_zfs::raidz::raidz_reconstruct_slices` against exact
+/// Cross-checks `elysia_zfs::raidz::raidz_reconstruct_slices` against exact
 /// `GF(2^8)` surviving-subset rank for every failure pattern of `[k + p, k]`.
 ///
 /// For every surviving mask `S` (where bit `0..K` marks data columns `D_i`,
@@ -204,7 +204,7 @@ pub fn verify_generator_cut_rank(matrix: &[Vec<u8>], k: usize) -> CutRankReport 
 ///   `raidz_reconstruct_slices` MUST succeed and recover every original byte
 ///   (data **and** parity) verbatim.
 /// - If `rank(G_S) < k`, reconstruction MUST fail closed (`Err(_)`).
-pub fn verify_moss_zfs_raidz_matches_cut_rank<const K: usize>(
+pub fn verify_elysia_zfs_raidz_matches_cut_rank<const K: usize>(
     parity: RaidzParity,
     data: [u8; K],
 ) -> Result<usize, String> {
@@ -336,18 +336,18 @@ mod tests {
     }
 
     #[test]
-    fn moss_zfs_raidz_reconstruction_matches_gf256_cut_rank() {
+    fn elysia_zfs_raidz_reconstruction_matches_gf256_cut_rank() {
         assert_eq!(
-            verify_moss_zfs_raidz_matches_cut_rank(RaidzParity::Raidz1, [0x41, 0x54, 0x47])
+            verify_elysia_zfs_raidz_matches_cut_rank(RaidzParity::Raidz1, [0x41, 0x54, 0x47])
                 .unwrap(),
             16
         );
         assert_eq!(
-            verify_moss_zfs_raidz_matches_cut_rank(RaidzParity::Raidz2, [0xC9, 0xE7]).unwrap(),
+            verify_elysia_zfs_raidz_matches_cut_rank(RaidzParity::Raidz2, [0xC9, 0xE7]).unwrap(),
             16
         );
         assert_eq!(
-            verify_moss_zfs_raidz_matches_cut_rank(RaidzParity::Raidz2, [0x11, 0x22, 0x33, 0x44])
+            verify_elysia_zfs_raidz_matches_cut_rank(RaidzParity::Raidz2, [0x11, 0x22, 0x33, 0x44])
                 .unwrap(),
             64
         );

@@ -1,6 +1,6 @@
-//! OpenZFS (`Moss-ZFS`) VFS filesystem driver (`ZFS-M3b` / `ZFS-M3c`).
+//! OpenZFS (`Elysia-ZFS`) VFS filesystem driver (`ZFS-M3b` / `ZFS-M3c`).
 //!
-//! Bridges `moss-zfs`'s `#![no_std]` + `#![forbid(unsafe_code)]` pool/DMU/ZPL
+//! Bridges `elysia-zfs`'s `#![no_std]` + `#![forbid(unsafe_code)]` pool/DMU/ZPL
 //! stack to Moss's `elysia_lib::fs::{Filesystem, Inode, BlockDevice}` VFS
 //! traits, enabling live read-write kernel mounting of OpenZFS pools
 //! (`--rootfs=zfs`, `mount -t zfs`, `--automount=/zfs,zfs`, and secondary ZFS
@@ -37,11 +37,11 @@ use elysia_lib::{
     },
     proc::ids::{Gid, Uid},
 };
-use log::{info, warn};
-use moss_zfs::{
+use elysia_zfs::{
     BlockDevice as ZfsBlockDevice, BlockDeviceMut as ZfsBlockDeviceMut, DatasetKey, OpenedDataset,
     ScalarAccel, ZfsDatasetWriter, ZfsError, ZplFilesystem, ZplNodeType, ZplStat,
 };
+use log::{info, warn};
 
 use crate::{drivers::Driver, fs::FilesystemDriver, sync::SpinLock};
 
@@ -258,7 +258,7 @@ fn find_mount_for_name<'a>(
 
 fn resolve_pool_get_prop(
     prop_name: &str,
-    pool: &moss_zfs::ZfsPool<SharedZfsDev>,
+    pool: &elysia_zfs::ZfsPool<SharedZfsDev>,
     dev_size: u64,
     is_read_only: bool,
 ) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
@@ -315,7 +315,7 @@ fn resolve_pool_get_prop(
                 .unwrap_or(0);
             (ReplyStatus::Ok, txg, 0, len)
         }
-        p if moss_zfs::is_supported_pool_prop(p) => {
+        p if elysia_zfs::is_supported_pool_prop(p) => {
             let len = pool
                 .pool_props()
                 .ok()
@@ -364,11 +364,11 @@ fn handle_dataset_prop_mutation(
     if elysia_zfs_ioctl::is_readonly_dataset_prop(prop_name) {
         return (ReplyStatus::InvalidArg, 0, 0, 0);
     }
-    if !moss_zfs::is_supported_dataset_prop(prop_name) {
+    if !elysia_zfs::is_supported_dataset_prop(prop_name) {
         return (ReplyStatus::NotSupported, 0, 0, 0);
     }
     if let DatasetPropMutation::Set(val) = mutation
-        && moss_zfs::encode_dataset_prop(prop_name, val).is_err()
+        && elysia_zfs::encode_dataset_prop(prop_name, val).is_err()
     {
         return (ReplyStatus::InvalidArg, 0, 0, 0);
     }
@@ -1076,7 +1076,7 @@ fn pool_vdev_status(
 }
 
 /// Dispatches one packed `/dev/zfs` `DevZfsTransportCodec` frame against live
-/// mounted `Moss-ZFS` instances and returns `(encoded_reply, reply)`.
+/// mounted `Elysia-ZFS` instances and returns `(encoded_reply, reply)`.
 pub fn handle_zfs_ioctl_envelope(raw: &[u8]) -> Result<(Vec<u8>, elysia_zfs_ioctl::ZfsIoctlReply)> {
     use elysia_zfs_ioctl::{DevZfsTransportCodec, ReplyStatus, ZfsIoctlReply, ZfsIoctlRequest};
 
@@ -1139,9 +1139,9 @@ pub fn handle_zfs_ioctl_envelope(raw: &[u8]) -> Result<(Vec<u8>, elysia_zfs_ioct
                     (ReplyStatus::ReadOnly, 0, 0, 0)
                 } else if elysia_zfs_ioctl::is_readonly_pool_prop(&r.prop_name) {
                     (ReplyStatus::InvalidArg, 0, 0, 0)
-                } else if !moss_zfs::is_supported_pool_prop(&r.prop_name) {
+                } else if !elysia_zfs::is_supported_pool_prop(&r.prop_name) {
                     (ReplyStatus::NotSupported, 0, 0, 0)
-                } else if moss_zfs::encode_pool_prop(&r.prop_name, &r.prop_value).is_err() {
+                } else if elysia_zfs::encode_pool_prop(&r.prop_name, &r.prop_value).is_err() {
                     (ReplyStatus::InvalidArg, 0, 0, 0)
                 } else if m.flush_locked(&mut rw).is_err() {
                     (ReplyStatus::IoChecksum, 0, 1, 0)
@@ -1225,7 +1225,7 @@ pub fn handle_zfs_ioctl_envelope(raw: &[u8]) -> Result<(Vec<u8>, elysia_zfs_ioct
                     if repair && !can_repair {
                         return (ReplyStatus::ReadOnly, 0, 0, 0);
                     }
-                    match moss_zfs::scrub_pool(&mut m.dev.clone(), repair) {
+                    match elysia_zfs::scrub_pool(&mut m.dev.clone(), repair) {
                         Ok(rep) => {
                             let st = if rep.checksum_errors > 0 {
                                 ReplyStatus::IoChecksum
@@ -1581,7 +1581,7 @@ pub struct MossZfsFilesystem {
 
 impl MossZfsFilesystem {
     /// Mount an explicitly selected encrypted root dataset read-write using a
-    /// TPM2-unsealed [`moss_zfs::SealedRootKey`].
+    /// TPM2-unsealed [`elysia_zfs::SealedRootKey`].
     ///
     /// Fails closed if the dataset is unencrypted, absent, fails key/HMAC
     /// verification, or cannot be opened read-write.
@@ -1589,7 +1589,7 @@ impl MossZfsFilesystem {
     pub fn mount_encrypted_root(
         dev: Box<dyn VfsBlockDevice>,
         fs_id: u64,
-        sealed_key: &moss_zfs::SealedRootKey,
+        sealed_key: &elysia_zfs::SealedRootKey,
     ) -> Result<Arc<Self>> {
         let adapter = SharedZfsDev::Leaf(Arc::new(MossZfsBlockAdapter::new(dev)?));
         Self::mount_encrypted_root_vdev(adapter, fs_id, sealed_key)
@@ -1597,13 +1597,13 @@ impl MossZfsFilesystem {
 
     /// Discover and mount an encrypted root dataset from attached NVMe GPT
     /// partitions (then whole namespaces). Mirror members sharing a `pool_guid`
-    /// are grouped into a single [`moss_zfs::MirrorVdev`] (supporting both full
+    /// are grouped into a single [`elysia_zfs::MirrorVdev`] (supporting both full
     /// multi-disk mirrors and degraded single-disk survival) and never fall back
     /// to an unmirrored single-leaf mount.
     #[cfg(target_arch = "x86_64")]
     pub fn mount_encrypted_root_from_nvme(
         fs_id: u64,
-        sealed_key: &moss_zfs::SealedRootKey,
+        sealed_key: &elysia_zfs::SealedRootKey,
     ) -> Result<(Arc<Self>, Vec<String>)> {
         let dataset_name = sealed_key.dataset();
         let mut mirror_groups: BTreeMap<u64, Vec<(String, MossZfsBlockAdapter)>> = BTreeMap::new();
@@ -1619,14 +1619,14 @@ impl MossZfsFilesystem {
             let Ok(adapter) = MossZfsBlockAdapter::new(blk_dev) else {
                 continue;
             };
-            let Ok(probe) = moss_zfs::probe_vdev(&adapter) else {
+            let Ok(probe) = elysia_zfs::probe_vdev(&adapter) else {
                 continue;
             };
             let cfg = &probe.best_label().config;
             if !is_filesystem_in_pool(dataset_name, &cfg.name) {
                 continue;
             }
-            if moss_zfs::is_mirror_label(cfg) {
+            if elysia_zfs::is_mirror_label(cfg) {
                 mirror_groups
                     .entry(cfg.pool_guid)
                     .or_default()
@@ -1670,7 +1670,7 @@ impl MossZfsFilesystem {
     fn mount_encrypted_root_vdev(
         adapter: SharedZfsDev,
         fs_id: u64,
-        sealed_key: &moss_zfs::SealedRootKey,
+        sealed_key: &elysia_zfs::SealedRootKey,
     ) -> Result<Arc<Self>> {
         let dataset_name = sealed_key.dataset();
         let pool = adapter.open_pool().map_err(zfs_err_to_kernel)?;
@@ -1679,7 +1679,7 @@ impl MossZfsFilesystem {
         if !is_filesystem_in_pool(dataset_name, &pool_name) {
             return Err(FsError::NotFound.into());
         }
-        let wrapping_key = moss_zfs::verify_encrypted_root_key(&pool, dataset_name, sealed_key)
+        let wrapping_key = elysia_zfs::verify_encrypted_root_key(&pool, dataset_name, sealed_key)
             .map_err(zfs_err_to_kernel)?;
         let key = DatasetKey::Wrapping(&wrapping_key);
         let dataset = pool
@@ -1938,12 +1938,12 @@ fn zpl_type_to_vfs(st: &ZplStat) -> FileType {
 
 fn zpl_dtype_to_vfs(d_type: u8) -> FileType {
     match d_type {
-        moss_zfs::DT_DIR => FileType::Directory,
-        moss_zfs::DT_LNK => FileType::Symlink,
-        moss_zfs::DT_FIFO => FileType::Fifo,
-        moss_zfs::DT_SOCK => FileType::Socket,
-        moss_zfs::DT_CHR => FileType::CharDevice(CharDevDescriptor { major: 0, minor: 0 }),
-        moss_zfs::DT_BLK => FileType::BlockDevice(CharDevDescriptor { major: 0, minor: 0 }),
+        elysia_zfs::DT_DIR => FileType::Directory,
+        elysia_zfs::DT_LNK => FileType::Symlink,
+        elysia_zfs::DT_FIFO => FileType::Fifo,
+        elysia_zfs::DT_SOCK => FileType::Socket,
+        elysia_zfs::DT_CHR => FileType::CharDevice(CharDevDescriptor { major: 0, minor: 0 }),
+        elysia_zfs::DT_BLK => FileType::BlockDevice(CharDevDescriptor { major: 0, minor: 0 }),
         _ => FileType::File,
     }
 }
@@ -2420,7 +2420,7 @@ mod tests {
         },
     };
     use elysia_macros::ktest;
-    use moss_zfs::ZfsError;
+    use elysia_zfs::ZfsError;
 
     #[ktest]
     fn parse_zfs_mount_options_accepts_raidz_ro_and_dataset() {

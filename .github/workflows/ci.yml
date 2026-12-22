@@ -660,7 +660,7 @@ jobs:
         run: cargo miri test --target x86_64-unknown-linux-gnu
 
   tier2-verus-verification:
-    name: Tier 2 — Verus unbounded formal proofs (kernel + Moss-ZFS)
+    name: Tier 2 — Verus unbounded formal proofs (kernel + Elysia-ZFS)
     needs: tier0-lint-and-unit
     runs-on: ubuntu-latest
     timeout-minutes: 25

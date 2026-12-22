@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo-elysia.png" alt="Elysia kernel — Miss Pink Elf♪ emblem" width="240" />
+<img src="assets/logo-elysia.png" alt="Elysia kernel - Miss Pink Elf♪ emblem" width="240" />
 
 # Elysia
 
@@ -18,7 +18,7 @@
 
 > **Upstream Attribution:** `Elysia` is an independent standalone repository derived from [`hexagonal-sun/moss-kernel`](https://github.com/hexagonal-sun/moss-kernel) (Matthew Leach). Upstream commits are tracked weekly on branch `upstream/master`. All upstream MIT / Apache-2.0 copyright notices are preserved. The Miss Pink Elf♪ emblem is original fan-inspired artwork and not an official HoYoverse asset.
 
-## Current Status — What Works Today
+## Current Status - What Works Today
 
 ### Architectures & Boot
 
@@ -38,9 +38,9 @@
 ### Async Core & 116-Crate Modular Workspace
 
 * Non-trivial syscalls are written as Rust `async` functions; spinlocks cannot be held across `.await` points, and `.interruptable()` lets signals cleanly interrupt pending waits.
-* **117 modular crates** under [`crates/`](crates/) (alongside the root kernel, `elysia-macros`, `uefi-stub`, and `usertest`), organized into 8 domain groups — `crates/{core,sched,fs,zfs,net,drivers,security,virt}/` — covering core/arch/memory/VFS (`elysia-lib` facade), filesystems (`ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `anon`), pure-Rust ZFS, networking/RDMA, storage/PCIe/USB/media/wireless drivers, graphics/DRM (`drm`, `drm-amd`, `drm-intel`, `drm-msm`), container sandboxing/leases (`oci-sandbox`, `zfs-container-lease`, `eac-lockdown`), virtualization/VBS/eBPF (`vmm-nested-multi`, `cve-proofs`), real-time and asymmetric scheduling, arithmetic tensor geometry bounds, compressed RAM (`zswap`), and time-travel debugging.
+* **117 modular crates** under [`crates/`](crates/) (alongside the root kernel, `elysia-macros`, `uefi-stub`, and `usertest`), organized into 8 domain groups (`crates/{core,sched,fs,zfs,net,drivers,security,virt}/`) covering core/arch/memory/VFS (`elysia-lib` facade), filesystems (`ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `anon`), pure-Rust ZFS, networking/RDMA, storage/PCIe/USB/media/wireless drivers, graphics/DRM (`drm`, `drm-amd`, `drm-intel`, `drm-msm`), container sandboxing/leases (`oci-sandbox`, `zfs-container-lease`, `eac-lockdown`), virtualization/VBS/eBPF (`vmm-nested-multi`, `cve-proofs`), real-time and asymmetric scheduling, arithmetic tensor geometry bounds, compressed RAM (`zswap`), and time-travel debugging.
 * [`crates/elysia`](crates/elysia/) defines the `#![no_std]`, `#![forbid(unsafe_code)]`, zero-dependency kernel identity and boot contract crate (`0.1.0-alpha.1`), kept at its exact path and package name for crates.io Trusted Publishing.
-* `crates/zfs/moss-zfs` preserves Cargo package name `moss-zfs` for downstream `PhiLia093` git dependencies.
+* `crates/zfs/elysia-zfs` is the canonical Cargo package name for the pure-Rust OpenZFS core.
 
 ### Scheduling, Arithmetic Tensor Geometry & Power Management
 
@@ -59,7 +59,7 @@
 ### Pure-Rust ZFS & Storage
 
 * VFS with `ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `pidfs`, NVMe (`nvme`, `nvme-core`), `dm-crypt` (`dm-crypt`), and `virtio-blk`.
-* Pure-Rust OpenZFS core (`crates/zfs/moss-zfs`, `crates/zfs/elysia-zfs-simd`, `crates/zfs/elysia-zfs-ioctl`, `crates/zfs/elysia-zfs-cli`): read-write encrypted datasets (`aes-256-gcm` `/dev/zfs` key delivery with OpenZFS round-trip interop), read-write `RAIDZ1`/`RAIDZ2` pools, feature-flag compatibility testing, and ongoing upstream ZTS conformance work.
+* Pure-Rust OpenZFS core (`crates/zfs/elysia-zfs`, `crates/zfs/elysia-zfs-simd`, `crates/zfs/elysia-zfs-ioctl`, `crates/zfs/elysia-zfs-cli`): read-write encrypted datasets (`aes-256-gcm` `/dev/zfs` key delivery with OpenZFS round-trip interop), read-write `RAIDZ1`/`RAIDZ2` pools, feature-flag compatibility testing, and ongoing upstream ZTS conformance work.
 
 ### Graphics, Networking, Compatibility & Time-Travel Debugging
 
@@ -92,7 +92,7 @@ Monotonic CI ratchets ([`formal/proof-ratchet.json`](formal/proof-ratchet.json) 
 ### Active Roadmap Tracks
 
 * **Workspace & Releases:** Consolidate into the domain-grouped Elysia workspace layout with automated `crates.io` Trusted Publishing releases (SemVer) for `elysia`.
-* **Bare-Metal Bring-Up & Drivers:** Complete live hardware oracle validation across the 3-device matrix — RTX 5090 GSP-RM + closed-source shim + NVMe/GPU P2P DMA, AMD/Intel/Qualcomm GPUs via Vulkan/`wgpu`, full xHCI/USB4/HID/audio, RTL8126 5GbE, and MT7925 Wi-Fi 7.
+* **Bare-Metal Bring-Up & Drivers:** Complete live hardware oracle validation across the 3-device matrix: RTX 5090 GSP-RM + closed-source shim + NVMe/GPU P2P DMA, AMD/Intel/Qualcomm GPUs via Vulkan/`wgpu`, full xHCI/USB4/HID/audio, RTL8126 5GbE, and MT7925 Wi-Fi 7.
 * **OpenZFS & Sandboxed Containers:** Drive OpenZFS ZTS conformance to 100%, expand CI scratch-pool torture and non-destructive dual-boot pool verification, and ship ZFS-backed rootless OCI container sandboxing.
 * **Deep Exploit Mitigations & Virtualization:** `ElyLD` FG-KASLR/KARL, `pinsyscalls`/`XOM`, Rust `kcfi` + Zen 5 `CET SHSTK`, `HVCI` + AMD `GMET` + `VTL1` Key Guard, `AMD SKINIT` DRTM, and verified nested virtualization parity across hypervisors.
 * **Userspace, AI & Ecosystem Parity:** `elysian-relibc` + `ElyMalloc` unified allocator, multi-distro drop-in compatibility, CUDA SDK and local LLM/TTS inference parity, browser/Electron and cross-OS compatibility oracles, and complete architecture documentation in *The Design and Implementation of the Elysian Realm Operating System - As I've Written* (in [`tyler274/elysian-realm`](https://github.com/tyler274/elysian-realm)).

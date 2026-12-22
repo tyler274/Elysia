@@ -682,329 +682,329 @@
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume((1..=(1u64 << 25)).contains(&emb_lsize));",
       "count": 1,
       "justification": "Input domain: Embedded blkptr LSIZE is a 25-bit (bytes - 1) field."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume((1..=112).contains(&emb_psize));",
       "count": 1,
       "justification": "Input domain: Embedded payload is at most 112 bytes, the space inside a blkptr."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume((1..=4).contains(&lsize));",
       "count": 1,
       "justification": "Tractability bound: Bounds embedded logical size for tractability; the field is checked against its width separately."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume((1..=4).contains(&psize));",
       "count": 1,
       "justification": "Tractability bound: Bounds embedded physical size for tractability; the field is checked against its width separately."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume((1..=65536).contains(&lsize_sectors));",
       "count": 1,
       "justification": "Input domain: blkptr LSIZE is a 16-bit (sectors - 1) field."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume((1..=65536).contains(&psize_sectors));",
       "count": 1,
       "justification": "Input domain: blkptr PSIZE is a 16-bit (sectors - 1) field."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume((1..=8).contains(&s1_pages));",
       "count": 2,
       "justification": "Tractability bound: Non-empty extents inside the modelled 8-page window; coalescing is size-independent."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume((1..=8).contains(&s2_pages));",
       "count": 2,
       "justification": "Tractability bound: Non-empty extents inside the modelled 8-page window; coalescing is size-independent."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume((1..=8).contains(&sz_sec));",
       "count": 1,
       "justification": "Tractability bound: Non-empty blocks up to eight sectors cover every column-wrap pattern for the modelled widths."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume((3..=6).contains(&dcols) && dcols > parity.nparity());",
       "count": 1,
       "justification": "Input domain: RAIDZ vdev widths in the model; a vdev needs more columns than parity."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(action < 4);",
       "count": 1,
       "justification": "Input domain: Space map debug action is a 2-bit field."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(ashift_off <= 3);",
       "count": 1,
       "justification": "Tractability bound: Covers ashift 9 to 12, the sector sizes in use."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(asize_sectors >= 1 && asize_sectors <= 0x00ff_ffff);",
       "count": 1,
       "justification": "Input domain: DVA asize is a non-zero 24-bit sector count on disk."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(bad_iv > MAX_GCM_IV_96);",
       "count": 1,
       "justification": "Precondition: States the IV-exhaustion case being proved: an IV past the 96-bit space must be refused."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(c0 < dcols && c1 < dcols && c2 < dcols);",
       "count": 1,
       "justification": "Input domain: Failed columns index real columns."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(cksum_raw <= ChecksumAlgorithm::Blake3 as u8);",
       "count": 1,
       "justification": "Input domain: Only defined checksum enum values roundtrip; others are rejected on decode."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(comp_raw <= CompressionAlgo::Zstd as u8);",
       "count": 1,
       "justification": "Input domain: Only defined compression enum values roundtrip; others are rejected on decode."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(d_type <= 15);",
       "count": 1,
       "justification": "Input domain: The dirent type is a 4-bit field."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(dst_len <= 4);",
       "count": 2,
       "justification": "Tractability bound: Bounds the destination buffer so CBMC unrolls the decoder; overrun checks are per-byte."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(f1 < 5 && f2 < 5);",
       "count": 1,
       "justification": "Input domain: Selects failed columns out of the five RAIDZ2 columns modelled."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(f1 < f2 && f2 < 4);",
       "count": 1,
       "justification": "Input domain: Selects an ordered pair of distinct failed columns out of four."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(fail_col < 4);",
       "count": 1,
       "justification": "Input domain: Selects which of the four RAIDZ1 columns fails."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(fill_low > 0);",
       "count": 1,
       "justification": "Precondition: Encrypted L0 blkptrs always have a non-zero fill count."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(flip_bit < 8);",
       "count": 3,
       "justification": "Input domain: Selects a bit within the corrupted byte."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(flip_byte < 16);",
       "count": 1,
       "justification": "Input domain: Selects a byte inside the 16-byte GCM MAC to corrupt."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(flip_byte < 8);",
       "count": 2,
       "justification": "Input domain: Selects a byte inside the 8-byte modelled block to corrupt."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(ino < (1u64 << 48));",
       "count": 1,
       "justification": "Input domain: ZPL directory entries store the object number in the low 48 bits."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(iv0 < MAX_GCM_IV_96);",
       "count": 1,
       "justification": "Input domain: Starting IVs lie inside the 96-bit GCM IV space."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(labels_written <= 4);",
       "count": 1,
       "justification": "Input domain: A vdev has four labels; the crash point is any prefix of the label writes."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(len <= buf.len());",
       "count": 4,
       "justification": "Input domain: Selects a prefix of the symbolic buffer to parse; every length up to the buffer is explored."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(level <= 31);",
       "count": 1,
       "justification": "Input domain: blkptr LEVEL is a 5-bit field."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(level <= 7);",
       "count": 1,
       "justification": "Input domain: Indirect block levels in use are at most 7 (dnode nlevels bound)."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(lsize1 <= 16 * 1024 * 1024 && psize1 <= 16 * 1024 * 1024);",
       "count": 1,
       "justification": "Input domain: ZFS blocks are at most 16 MiB (SPA_MAXBLOCKSIZE)."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(lsize2 <= 16 * 1024 * 1024 && psize2 <= 16 * 1024 * 1024);",
       "count": 1,
       "justification": "Input domain: ZFS blocks are at most 16 MiB (SPA_MAXBLOCKSIZE)."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(off1 <= SM1_MAX_OFFSET_UNITS);",
       "count": 1,
       "justification": "Input domain: Single-word space map entries have a bounded offset field."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(off2 <= SM2_MAX_OFFSET_UNITS);",
       "count": 1,
       "justification": "Input domain: Two-word space map entries have a bounded offset field."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(off_sec <= 15);",
       "count": 1,
       "justification": "Tractability bound: Bounds the block offset for tractability; column mapping is periodic in dcols."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(offset_sectors <= (1u64 << 40));",
       "count": 1,
       "justification": "Tractability bound: Bounds DVA offsets to 512 TiB for tractability; the 63-bit field encode is width-checked separately."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(old_txg >= 1 && old_txg < u64::MAX);",
       "count": 1,
       "justification": "Precondition: TXG 0 is never committed and the next TXG must be representable."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(oob >= dcols && oob <= 16);",
       "count": 1,
       "justification": "Precondition: States the out-of-range case being proved: a column index past dcols must be rejected."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(pass < 1024);",
       "count": 1,
       "justification": "Input domain: Space map debug sync pass is a 10-bit field."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(perms <= 0o7777);",
       "count": 1,
       "justification": "Input domain: Mode permission bits occupy the low 12 bits."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(run1 >= 1 && run1 <= SM1_MAX_RUN_UNITS);",
       "count": 1,
       "justification": "Input domain: Single-word space map runs are non-zero and fit their field."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(run2 >= 1 && run2 <= SM2_MAX_RUN_UNITS);",
       "count": 1,
       "justification": "Input domain: Two-word space map runs are non-zero and fit their field."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(src_len <= src.len());",
       "count": 2,
       "justification": "Input domain: Selects a prefix of the symbolic source buffer to decompress."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(txg < (1u64 << 50));",
       "count": 1,
       "justification": "Input domain: Space map debug txg is a 50-bit field."
     },
     {
       "kind": "kani::assume",
-      "file": "crates/zfs/moss-zfs/src/verify.rs",
+      "file": "crates/zfs/elysia-zfs/src/verify.rs",
       "code": "kani::assume(vdev <= 0x00ff_ffff);",
       "count": 2,
       "justification": "Input domain: The ZFS on-disk vdev field is 24 bits wide."

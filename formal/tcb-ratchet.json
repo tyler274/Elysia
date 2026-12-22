@@ -112,7 +112,7 @@
       "crates/virt/vmm-nested-multi",
       "crates/zfs/elysia-zfs-cli",
       "crates/zfs/elysia-zfs-ioctl",
-      "crates/zfs/moss-zfs",
+      "crates/zfs/elysia-zfs",
       "crates/zfs/zcp",
       "crates/zfs/zfs-container-lease"
     ]

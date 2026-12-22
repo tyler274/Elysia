@@ -2,11 +2,11 @@
 //!
 //! Implements the exact 8-lane recurrence and polynomial lane reduction used in
 //! OpenZFS `module/zcommon/zfs_fletcher_avx512.c`, producing bit-for-bit identical
-//! 256-bit `ZioCksum` results to `moss_zfs::fletcher4_native` and
-//! `moss_zfs::fletcher4_byteswap`.
+//! 256-bit `ZioCksum` results to `elysia_zfs::fletcher4_native` and
+//! `elysia_zfs::fletcher4_byteswap`.
 
-use moss_zfs::checksum::{ZioCksum, fletcher4_byteswap, fletcher4_native};
-use moss_zfs::error::ZfsError;
+use elysia_zfs::checksum::{ZioCksum, fletcher4_byteswap, fletcher4_native};
+use elysia_zfs::error::ZfsError;
 
 use crate::cpuid::CpuSimdCaps;
 
@@ -77,7 +77,7 @@ pub const fn reduce_fletcher4_8lanes(
 }
 
 /// Compute native-endian OpenZFS Fletcher-4 using `AVX-512F` when available in `caps`,
-/// falling back to scalar `moss_zfs::fletcher4_native`.
+/// falling back to scalar `elysia_zfs::fletcher4_native`.
 pub fn fletcher4_native_simd(data: &[u8], caps: CpuSimdCaps) -> Result<ZioCksum, ZfsError> {
     if !data.len().is_multiple_of(4) {
         return Err(ZfsError::InvalidBufferLength {
@@ -95,7 +95,7 @@ pub fn fletcher4_native_simd(data: &[u8], caps: CpuSimdCaps) -> Result<ZioCksum,
 }
 
 /// Compute byteswapped OpenZFS Fletcher-4 using `AVX-512F` when available in `caps`,
-/// falling back to scalar `moss_zfs::fletcher4_byteswap`.
+/// falling back to scalar `elysia_zfs::fletcher4_byteswap`.
 pub fn fletcher4_byteswap_simd(data: &[u8], caps: CpuSimdCaps) -> Result<ZioCksum, ZfsError> {
     if !data.len().is_multiple_of(4) {
         return Err(ZfsError::InvalidBufferLength {

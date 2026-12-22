@@ -1,6 +1,6 @@
 //! Run with `scripts/test-raidz-host.sh`, which CI runs too. It builds with
 //! `rustc --edition=2024 --test usertest/raidz_host.rs` and passes
-//! `--extern moss_zfs=... --extern elysia_zfs_ioctl=...` for the two host rlibs.
+//! `--extern elysia_zfs=... --extern elysia_zfs_ioctl=...` for the two host rlibs.
 //! `--cfg moss_zfs_host` selects the std mutex; this file is not part of the kernel crate.
 //! MOSS_ZFS_M5B_ORACLE_DIR points at the RAIDZ1 oracle images from
 //! `usertest/fixtures/m5b-raidz1`.
@@ -9,7 +9,7 @@
 #[path = "../src/drivers/fs/zfs/vdev.rs"]
 mod vdev;
 
-use moss_zfs::{DatasetKey, ZplFilesystem, checksum::sha256_digest};
+use elysia_zfs::{DatasetKey, ZplFilesystem, checksum::sha256_digest};
 use elysia_zfs_ioctl::{DevZfsTransportCodec, PoolScanReq, ReplyStatus, ScanMode, ZfsIoctlRequest};
 use std::cell::Cell;
 use vdev::SharedDev;
@@ -34,25 +34,25 @@ impl<'a> HostDisk<'a> {
     }
 }
 
-impl moss_zfs::BlockDevice for HostDisk<'_> {
+impl elysia_zfs::BlockDevice for HostDisk<'_> {
     fn size(&self) -> u64 {
         self.data.len() as u64
     }
 
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), moss_zfs::ZfsError> {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), elysia_zfs::ZfsError> {
         if let Some(reads) = self.reads {
             reads.set(reads.get() + 1);
         }
         let device_size = self.size();
         let end = offset
             .checked_add(buf.len() as u64)
-            .ok_or(moss_zfs::ZfsError::OutOfBounds {
+            .ok_or(elysia_zfs::ZfsError::OutOfBounds {
                 offset,
                 len: buf.len(),
                 device_size,
             })?;
         if end > device_size {
-            return Err(moss_zfs::ZfsError::OutOfBounds {
+            return Err(elysia_zfs::ZfsError::OutOfBounds {
                 offset,
                 len: buf.len(),
                 device_size,
@@ -63,18 +63,18 @@ impl moss_zfs::BlockDevice for HostDisk<'_> {
     }
 }
 
-impl moss_zfs::BlockDeviceMut for HostDisk<'_> {
-    fn write_at(&mut self, _offset: u64, _data: &[u8]) -> Result<(), moss_zfs::ZfsError> {
-        Err(moss_zfs::ZfsError::ReadOnlyDataset)
+impl elysia_zfs::BlockDeviceMut for HostDisk<'_> {
+    fn write_at(&mut self, _offset: u64, _data: &[u8]) -> Result<(), elysia_zfs::ZfsError> {
+        Err(elysia_zfs::ZfsError::ReadOnlyDataset)
     }
 }
 
 impl vdev::ZfsBlockDeviceMut for HostDisk<'_> {
-    fn write_at_inner(&self, _offset: u64, _data: &[u8]) -> Result<(), moss_zfs::ZfsError> {
-        Err(moss_zfs::ZfsError::ReadOnlyDataset)
+    fn write_at_inner(&self, _offset: u64, _data: &[u8]) -> Result<(), elysia_zfs::ZfsError> {
+        Err(elysia_zfs::ZfsError::ReadOnlyDataset)
     }
 
-    fn flush_inner(&self) -> Result<(), moss_zfs::ZfsError> {
+    fn flush_inner(&self) -> Result<(), elysia_zfs::ZfsError> {
         Ok(())
     }
 }
@@ -142,7 +142,7 @@ fn scan_modes_reject_unsupported_operations_before_io() {
 
 #[test]
 fn single_leaf_keeps_direct_access() {
-    use moss_zfs::BlockDevice;
+    use elysia_zfs::BlockDevice;
     let leaf = SharedDev::Leaf(std::sync::Arc::new(HostDisk::new(b"012345")));
     let mut buf = [0; 3];
     leaf.clone().read_at(2, &mut buf).unwrap();
@@ -224,41 +224,41 @@ struct MemDisk {
     fail_flush: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl moss_zfs::BlockDevice for MemDisk {
+impl elysia_zfs::BlockDevice for MemDisk {
     fn size(&self) -> u64 {
         self.data.lock().unwrap().len() as u64
     }
 
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), moss_zfs::ZfsError> {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), elysia_zfs::ZfsError> {
         HostDisk::new(&self.data.lock().unwrap()).read_at(offset, buf)
     }
 }
 
-impl moss_zfs::BlockDeviceMut for MemDisk {
-    fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<(), moss_zfs::ZfsError> {
+impl elysia_zfs::BlockDeviceMut for MemDisk {
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<(), elysia_zfs::ZfsError> {
         vdev::ZfsBlockDeviceMut::write_at_inner(self, offset, data)
     }
 
-    fn flush(&mut self) -> Result<(), moss_zfs::ZfsError> {
+    fn flush(&mut self) -> Result<(), elysia_zfs::ZfsError> {
         vdev::ZfsBlockDeviceMut::flush_inner(self)
     }
 }
 
 impl vdev::ZfsBlockDeviceMut for MemDisk {
-    fn write_at_inner(&self, offset: u64, data: &[u8]) -> Result<(), moss_zfs::ZfsError> {
+    fn write_at_inner(&self, offset: u64, data: &[u8]) -> Result<(), elysia_zfs::ZfsError> {
         let mut disk = self.data.lock().unwrap();
-        let start = usize::try_from(offset).map_err(|_| moss_zfs::ZfsError::IoError(-5))?;
+        let start = usize::try_from(offset).map_err(|_| elysia_zfs::ZfsError::IoError(-5))?;
         let end = start
             .checked_add(data.len())
             .filter(|&end| end <= disk.len())
-            .ok_or(moss_zfs::ZfsError::IoError(-5))?;
+            .ok_or(elysia_zfs::ZfsError::IoError(-5))?;
         disk[start..end].copy_from_slice(data);
         Ok(())
     }
 
-    fn flush_inner(&self) -> Result<(), moss_zfs::ZfsError> {
+    fn flush_inner(&self) -> Result<(), elysia_zfs::ZfsError> {
         if self.fail_flush.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(moss_zfs::ZfsError::IoError(-5));
+            return Err(elysia_zfs::ZfsError::IoError(-5));
         }
         Ok(())
     }
@@ -269,7 +269,7 @@ impl vdev::ZfsBlockDeviceMut for MemDisk {
 /// result passes OpenZFS `zdb -e -bbcc` and `zdb -e -d` when `zdb` is present.
 #[test]
 fn vfs_raidz_writes_survive_restart_and_failed_publish() {
-    use moss_zfs::ZfsDatasetWriter;
+    use elysia_zfs::ZfsDatasetWriter;
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -352,7 +352,7 @@ fn vfs_raidz_writes_survive_restart_and_failed_publish() {
 /// for every one-leaf-missing pool.
 #[test]
 fn vfs_raidz_scrub_repair_heals_damaged_leaf() {
-    use moss_zfs::ZfsDatasetWriter;
+    use elysia_zfs::ZfsDatasetWriter;
     use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
     let dir = std::path::PathBuf::from(
@@ -391,8 +391,8 @@ fn vfs_raidz_scrub_repair_heals_damaged_leaf() {
 
         if label == "overwritten leaf" {
             let mut d1 = disks[1].lock().unwrap();
-            let start = moss_zfs::VDEV_LABEL_START_SIZE as usize;
-            let end = d1.len() - moss_zfs::VDEV_LABEL_END_SIZE as usize;
+            let start = elysia_zfs::VDEV_LABEL_START_SIZE as usize;
+            let end = d1.len() - elysia_zfs::VDEV_LABEL_END_SIZE as usize;
             d1[start..end].fill(0x55);
         }
 
@@ -460,7 +460,7 @@ fn vfs_raidz_scrub_repair_heals_damaged_leaf() {
 /// while a writable RAIDZ mount still opens a writer, writes, and repairs.
 #[test]
 fn vfs_raidz_read_only_mount_refuses_writes_and_repair() {
-    use moss_zfs::ZfsDatasetWriter;
+    use elysia_zfs::ZfsDatasetWriter;
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -473,46 +473,46 @@ fn vfs_raidz_read_only_mount_refuses_writes_and_repair() {
         read_only: bool,
     }
 
-    impl moss_zfs::BlockDevice for TrackedDisk {
+    impl elysia_zfs::BlockDevice for TrackedDisk {
         fn size(&self) -> u64 {
             self.data.lock().unwrap().len() as u64
         }
 
-        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), moss_zfs::ZfsError> {
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), elysia_zfs::ZfsError> {
             HostDisk::new(&self.data.lock().unwrap()).read_at(offset, buf)
         }
     }
 
-    impl moss_zfs::BlockDeviceMut for TrackedDisk {
-        fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<(), moss_zfs::ZfsError> {
+    impl elysia_zfs::BlockDeviceMut for TrackedDisk {
+        fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<(), elysia_zfs::ZfsError> {
             vdev::ZfsBlockDeviceMut::write_at_inner(self, offset, data)
         }
 
-        fn flush(&mut self) -> Result<(), moss_zfs::ZfsError> {
+        fn flush(&mut self) -> Result<(), elysia_zfs::ZfsError> {
             vdev::ZfsBlockDeviceMut::flush_inner(self)
         }
     }
 
     impl vdev::ZfsBlockDeviceMut for TrackedDisk {
-        fn write_at_inner(&self, offset: u64, data: &[u8]) -> Result<(), moss_zfs::ZfsError> {
+        fn write_at_inner(&self, offset: u64, data: &[u8]) -> Result<(), elysia_zfs::ZfsError> {
             self.writes.fetch_add(1, Ordering::Relaxed);
             if self.read_only {
-                return Err(moss_zfs::ZfsError::ReadOnlyDataset);
+                return Err(elysia_zfs::ZfsError::ReadOnlyDataset);
             }
             let mut disk = self.data.lock().unwrap();
-            let start = usize::try_from(offset).map_err(|_| moss_zfs::ZfsError::IoError(-5))?;
+            let start = usize::try_from(offset).map_err(|_| elysia_zfs::ZfsError::IoError(-5))?;
             let end = start
                 .checked_add(data.len())
                 .filter(|&end| end <= disk.len())
-                .ok_or(moss_zfs::ZfsError::IoError(-5))?;
+                .ok_or(elysia_zfs::ZfsError::IoError(-5))?;
             disk[start..end].copy_from_slice(data);
             Ok(())
         }
 
-        fn flush_inner(&self) -> Result<(), moss_zfs::ZfsError> {
+        fn flush_inner(&self) -> Result<(), elysia_zfs::ZfsError> {
             self.flushes.fetch_add(1, Ordering::Relaxed);
             if self.read_only {
-                return Err(moss_zfs::ZfsError::ReadOnlyDataset);
+                return Err(elysia_zfs::ZfsError::ReadOnlyDataset);
             }
             Ok(())
         }
@@ -564,7 +564,7 @@ fn vfs_raidz_read_only_mount_refuses_writes_and_repair() {
         hash,
         "a8f1cabe40297c09275e2e91851ba89479e3799f8e787ff82578f0496d59eb4a"
     );
-    let ro_writer: Option<ZfsDatasetWriter<SharedDev<TrackedDisk>, moss_zfs::ScalarAccel>> = None;
+    let ro_writer: Option<ZfsDatasetWriter<SharedDev<TrackedDisk>, elysia_zfs::ScalarAccel>> = None;
     let can_repair = ro_writer.is_some();
     assert!(!can_repair);
     let verify = dev.scan(ScanMode::ScrubVerify, can_repair, |_| unreachable!());
@@ -596,8 +596,8 @@ fn vfs_raidz_read_only_mount_refuses_writes_and_repair() {
     // Damage one leaf; read-only refuses repair without writes, RW repairs.
     {
         let mut d1 = disks[1].lock().unwrap();
-        let start = moss_zfs::VDEV_LABEL_START_SIZE as usize;
-        let end = d1.len() - moss_zfs::VDEV_LABEL_END_SIZE as usize;
+        let start = elysia_zfs::VDEV_LABEL_START_SIZE as usize;
+        let end = d1.len() - elysia_zfs::VDEV_LABEL_END_SIZE as usize;
         d1[start..end].fill(0xaa);
     }
     let damaged_d1 = disks[1].lock().unwrap().clone();

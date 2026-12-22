@@ -2,7 +2,7 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Maximum data columns supported by `GF(2^8)` RAIDZ2 (`crates/zfs/moss-zfs/src/raidz.rs`).
+/// Maximum data columns supported by `GF(2^8)` RAIDZ2 (`crates/zfs/elysia-zfs/src/raidz.rs`).
 pub spec const MAX_RAIDZ_DATA_COLS: nat = 254;
 
 /// Parity column count (`1` for RAIDZ1, `2` for RAIDZ2).
@@ -10,7 +10,7 @@ pub open spec fn spec_valid_nparity(nparity: nat) -> bool {
     nparity == 1 || nparity == 2
 }
 
-/// Valid RAIDZ `raidz_map_geometry` parameters matching `crates/zfs/moss-zfs/src/raidz.rs`.
+/// Valid RAIDZ `raidz_map_geometry` parameters matching `crates/zfs/elysia-zfs/src/raidz.rs`.
 pub open spec fn spec_raidz_valid_params(
     ashift: nat,
     dcols: nat,
@@ -40,7 +40,7 @@ pub struct RaidzGeometrySpec {
     pub swap_p_d0: bool,
 }
 
-/// Pure specification of `raidz_map_geometry` in `crates/zfs/moss-zfs/src/raidz.rs`.
+/// Pure specification of `raidz_map_geometry` in `crates/zfs/elysia-zfs/src/raidz.rs`.
 pub open spec fn spec_raidz_geometry(
     size: nat,
     dcols: nat,
@@ -282,7 +282,7 @@ pub open spec fn spec_metaslab_valid(st: MetaslabSpecState) -> bool {
         && st.free_bytes + st.alloc_bytes == st.total_bytes
 }
 
-/// Pure specification of `MetaslabAllocator::align_asize` (`crates/zfs/moss-zfs/src/spacemap.rs`).
+/// Pure specification of `MetaslabAllocator::align_asize` (`crates/zfs/elysia-zfs/src/spacemap.rs`).
 pub open spec fn spec_align_asize(
     req_bytes: nat,
     sector_size: nat,

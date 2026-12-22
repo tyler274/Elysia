@@ -1,9 +1,9 @@
 //! Cooperative memory-pressure watermark protocol between `zswap` and
-//! `Moss-ZFS` ARC.
+//! `Elysia-ZFS` ARC.
 //!
 //! [`WatermarkCoordinator`] consumes instantaneous [`MemoryTelemetry`] samples and emits
 //! bounded [`ReclaimDirective`] budgets across three reclaim levers:
-//! 1. Shrinking clean `Moss-ZFS` ARC pages while preserving `arc_min_pages`.
+//! 1. Shrinking clean `Elysia-ZFS` ARC pages while preserving `arc_min_pages`.
 //! 2. Compressing cold anonymous folios into `zswap` while respecting `zswap_max_pages`.
 //! 3. Writing back cold `zswap` entries to backing swap while preserving a swap reserve.
 //!
@@ -33,7 +33,7 @@ pub struct MemoryTelemetry {
     pub total_pages: u64,
     /// Currently free physical pages.
     pub free_pages: u64,
-    /// Total pages currently occupied by the `Moss-ZFS` ARC cache.
+    /// Total pages currently occupied by the `Elysia-ZFS` ARC cache.
     pub arc_pages: u64,
     /// Subset of `arc_pages` that are clean/unpinned and eligible for eviction.
     pub arc_clean_pages: u64,
@@ -82,7 +82,7 @@ pub struct WatermarkConfig {
     pub critical_water_permille: u16,
     /// Hysteresis drop (`0..elevated_water_permille`) required before stepping down a level.
     pub hysteresis_permille: u16,
-    /// Minimum `Moss-ZFS` ARC page floor protected from reclaim.
+    /// Minimum `Elysia-ZFS` ARC page floor protected from reclaim.
     pub arc_min_pages: u64,
     /// Damping cooldown ticks between consecutive non-critical reclaim bursts.
     pub cooldown_ticks: u32,
@@ -152,7 +152,7 @@ impl WatermarkConfig {
 /// Bounded per-tick reclaim directive emitted by [`WatermarkCoordinator::evaluate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReclaimDirective {
-    /// Clean `Moss-ZFS` ARC pages to evict (respects `arc_min_pages` and `arc_clean_pages`).
+    /// Clean `Elysia-ZFS` ARC pages to evict (respects `arc_min_pages` and `arc_clean_pages`).
     pub arc_shrink_pages: u64,
     /// Cold anonymous pages to compress into `zswap` (respects `anon_cold_pages` and cap).
     pub zswap_compress_pages: u64,
@@ -332,7 +332,7 @@ impl WatermarkCoordinator {
         self.total_zswap_writeback_requested
     }
 
-    /// Dynamically adjust the protected `Moss-ZFS` ARC floor.
+    /// Dynamically adjust the protected `Elysia-ZFS` ARC floor.
     pub const fn set_arc_min_pages(&mut self, arc_min_pages: u64) {
         self.config.arc_min_pages = arc_min_pages;
     }

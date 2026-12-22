@@ -8,11 +8,11 @@ Architecture-independent kernel building blocks for operating systems.
 
 | Feature         | Enables                                               | Implies               |
 |-----------------|-------------------------------------------------------|-----------------------|
-| `sync`          | Synchronisation primitives (spinlock, mutex, rwlock…) | —                     |
+| `sync`          | Synchronisation primitives (spinlock, mutex, rwlock…) | -                     |
 | `alloc`         | Memory allocators (buddy, slab) and collection types  | `sync`                |
 | `paging`        | Page tables, PTE helpers                              | `alloc`               |
 | `address_space` | Kernel/user address-space traits and access kinds     | `paging`              |
-| `proc`          | Process identity types (UID/GID, capabilities)        | —                     |
+| `proc`          | Process identity types (UID/GID, capabilities)        | -                     |
 | `fs`            | VFS traits, path manipulation, block I/O              | `proc`, `sync`        |
 | `proc_vm`       | Process virtual-memory management (mmap, brk, CoW)    | `address_space`, `fs` |
 | `kbuf`          | Async-aware circular kernel buffers                   | `sync`                |

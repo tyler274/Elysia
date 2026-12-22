@@ -3,14 +3,14 @@
 use std::io::Write;
 
 use clap::{ArgAction, ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
-use elysia_zfs_ioctl::{
-    DevZfsTransportCodec, PoolDestroyReq, PoolExportReq, PoolImportReq, PoolScanFunc, PoolScanReq,
-    PoolTrimReq, TrimCmd, ZfsIoctlRequest,
-};
-use moss_zfs::{
+use elysia_zfs::{
     BlockDevice, BlockDeviceMut, DatasetInfo, DatasetKey, FileDevice, FileDeviceMut, RaidzVdev,
     ScrubReport, ZfsDatasetWriter, ZfsError, ZfsPool, probe_vdev, scrub_pool, scrub_pool_with_keys,
     vdev_label_offset,
+};
+use elysia_zfs_ioctl::{
+    DevZfsTransportCodec, PoolDestroyReq, PoolExportReq, PoolImportReq, PoolScanFunc, PoolScanReq,
+    PoolTrimReq, TrimCmd, ZfsIoctlRequest,
 };
 
 use crate::key::SecretKeyMaterial;
@@ -986,7 +986,7 @@ struct DiscoveredVdev {
     pool_name: String,
     pool_guid: u64,
     vdev_guid: u64,
-    vdev_tree: moss_zfs::VdevTreeConfig,
+    vdev_tree: elysia_zfs::VdevTreeConfig,
     valid_labels: usize,
     txg: u64,
 }
@@ -1345,10 +1345,10 @@ fn validate_pool_get_props(prop_arg: &str) -> Result<(), String> {
         for p in prop_arg.split(',').map(str::trim) {
             let is_known_feature = p
                 .strip_prefix("feature@")
-                .is_some_and(|short| moss_zfs::feature_guid_for_short_name(short).is_some());
+                .is_some_and(|short| elysia_zfs::feature_guid_for_short_name(short).is_some());
             let is_valid = VALID_POOL_PROPS.contains(&p)
                 || is_known_feature
-                || moss_zfs::props::is_user_prop(p);
+                || elysia_zfs::props::is_user_prop(p);
             if !is_valid {
                 return Err(format!("unknown zpool property `{p}`"));
             }
@@ -1557,7 +1557,7 @@ fn cmd_get(parsed: GetArgs, out: &mut dyn Write) -> Result<(), String> {
                 .any(|p| p.trim().starts_with("feature@"));
         if wants_features {
             let feats = pool.pool_features().unwrap_or_default();
-            for &(short, guid) in moss_zfs::ZFS_FEATURE_GUIDS {
+            for &(short, guid) in elysia_zfs::ZFS_FEATURE_GUIDS {
                 let state = match feats.get(guid) {
                     None => "disabled",
                     Some(&0) => "enabled",
@@ -1581,13 +1581,13 @@ fn cmd_get(parsed: GetArgs, out: &mut dyn Write) -> Result<(), String> {
             props.push((String::from("bootfs"), v, s));
         }
         for (k, v) in &disk_props {
-            if moss_zfs::props::is_user_prop(k) {
+            if elysia_zfs::props::is_user_prop(k) {
                 props.push((k.clone(), v.clone(), String::from("local")));
             }
         }
         if prop_arg != "all" {
             for req in prop_arg.split(',').map(str::trim) {
-                if moss_zfs::props::is_user_prop(req) && !props.iter().any(|(k, _, _)| k == req) {
+                if elysia_zfs::props::is_user_prop(req) && !props.iter().any(|(k, _, _)| k == req) {
                     props.push((
                         String::from(req),
                         String::from("-"),
@@ -1622,7 +1622,7 @@ fn validate_pool_set_kv(prop_kv: &str) -> Result<(&str, &str), String> {
         .ok_or_else(|| format!("property `{prop_kv}` must be `<prop>=<value>`"))?;
     elysia_zfs_ioctl::validate_prop_name(prop)
         .map_err(|_| format!("invalid property name `{prop}`"))?;
-    let allow_empty = prop == "comment" || moss_zfs::props::is_user_prop(prop);
+    let allow_empty = prop == "comment" || elysia_zfs::props::is_user_prop(prop);
     if !(allow_empty && val.is_empty()) {
         elysia_zfs_ioctl::validate_prop_value(val)
             .map_err(|_| format!("invalid property value for `{prop}`"))?;
@@ -2283,7 +2283,7 @@ mod tests {
     fn zpool_get_no_args_exits_2_with_usage() {
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let args: Vec<String> = ["moss-zfs", "zpool", "get"]
+        let args: Vec<String> = ["elysia-zfs", "zpool", "get"]
             .into_iter()
             .map(String::from)
             .collect();

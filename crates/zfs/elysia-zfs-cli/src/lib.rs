@@ -21,7 +21,7 @@ use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{ArgMatches, CommandFactory, Parser};
-use moss_zfs::{BlockDevice, BlockDeviceMut, FileDevice, ZfsError};
+use elysia_zfs::{BlockDevice, BlockDeviceMut, FileDevice, ZfsError};
 
 /// Parse `args` with `clap` without panicking or coloring output.
 ///
@@ -121,7 +121,7 @@ impl BlockDeviceMut for ReadOnlyScrubDevice {
     }
 }
 
-/// Run the multi-call `moss-zfs` CLI using process arguments.
+/// Run the multi-call `elysia-zfs` CLI using process arguments.
 pub fn run_from_env() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     let mut stdout = io::stdout().lock();
@@ -145,7 +145,7 @@ fn should_read_stdin(args: &[String]) -> bool {
         .first()
         .and_then(|s| Path::new(s).file_name())
         .and_then(|s| s.to_str())
-        .unwrap_or("moss-zfs");
+        .unwrap_or("elysia-zfs");
     let (applet, rest) = if matches!(prog, "zstream" | "zstreamdump") {
         (prog, args.get(1..).unwrap_or(&[]))
     } else if matches!(
@@ -194,7 +194,7 @@ pub fn dispatch_with_stdin(
         .first()
         .and_then(|s| Path::new(s).file_name())
         .and_then(|s| s.to_str())
-        .unwrap_or("moss-zfs");
+        .unwrap_or("elysia-zfs");
 
     let (applet, rest) = match prog {
         "zdb" | "zpool" | "zfs" | "ztest" | "zhack" | "zinject" | "zstream" | "zstreamdump"
@@ -212,7 +212,7 @@ pub fn dispatch_with_stdin(
                     return Ok(());
                 }
                 "-V" | "--version" => {
-                    let _ = writeln!(out, "moss-zfs {}", env!("CARGO_PKG_VERSION"));
+                    let _ = writeln!(out, "elysia-zfs {}", env!("CARGO_PKG_VERSION"));
                     return Ok(());
                 }
                 "zdb" | "zpool" | "zfs" | "ztest" | "zhack" | "zinject" | "zstream"
@@ -303,7 +303,7 @@ pub fn format_bytes(bytes: u64, parseable: bool) -> String {
 }
 
 fn usage() -> &'static str {
-    "usage: moss-zfs <zdb|zpool|zfs|ztest|zhack|zinject|zstream|zstreamdump|redteam-audit|zts-suite|bench-simd|dev-zfs-frame> [args...]"
+    "usage: elysia-zfs <zdb|zpool|zfs|ztest|zhack|zinject|zstream|zstreamdump|redteam-audit|zts-suite|bench-simd|dev-zfs-frame> [args...]"
 }
 
 #[cfg(test)]

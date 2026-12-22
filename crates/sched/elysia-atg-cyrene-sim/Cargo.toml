@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 description = "Offline Cyrene 9950X3D + 4xNVMe + RTX 4090 ATG placement simulator, RAIDZ MDS cut-rank verifier, and certificate checker (zero kernel TCB impact)"
 
 [dependencies]
-moss-zfs = { path = "../../zfs/moss-zfs", features = ["std"] }
+elysia-zfs = { path = "../../zfs/elysia-zfs", features = ["std"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)'] }

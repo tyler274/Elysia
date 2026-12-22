@@ -3,12 +3,12 @@
 use std::io::{Read, Write};
 
 use clap::{ArgAction, Args, Parser, Subcommand};
+use elysia_zfs::{DatasetKey, FileDevice, FileDeviceMut, ZfsDatasetWriter, ZfsPool, ZplFilesystem};
 use elysia_zfs_ioctl::drr::{DrrStreamEncoder, validate_drr_stream, validate_recursive_drr_stream};
 use elysia_zfs_ioctl::{
     CloneReq, DatasetCreateReq, DevZfsTransportCodec, HoldReq, KeyFormat, LoadKeyReq, MountReq,
     PromoteReq, RenameReq, SnapshotReq, ZfsIoctlRequest,
 };
-use moss_zfs::{DatasetKey, FileDevice, FileDeviceMut, ZfsDatasetWriter, ZfsPool, ZplFilesystem};
 
 use crate::key::SecretKeyMaterial;
 use crate::{format_bytes, ordered_sort_keys, parse_clap, parse_clap_with_matches};
@@ -823,7 +823,7 @@ fn validate_get_props(prop_arg: &str) -> Result<(), String> {
     ];
     if prop_arg != "all" {
         for p in prop_arg.split(',').map(str::trim) {
-            if !VALID_PROPS.contains(&p) && !moss_zfs::props::is_user_prop(p) {
+            if !VALID_PROPS.contains(&p) && !elysia_zfs::props::is_user_prop(p) {
                 return Err(format!("unknown zfs property `{p}`"));
             }
         }
@@ -1051,7 +1051,7 @@ fn cmd_get(parsed: ZfsGetArgs, out: &mut dyn Write) -> Result<(), String> {
                     (String::from("xattr"), xattr_val, xattr_src),
                 ];
                 for (k, (v, s)) in &parent_props {
-                    if moss_zfs::props::is_user_prop(k) {
+                    if elysia_zfs::props::is_user_prop(k) {
                         let src = if s == "local" {
                             format!("inherited from {parent_name}")
                         } else {
@@ -1062,7 +1062,7 @@ fn cmd_get(parsed: ZfsGetArgs, out: &mut dyn Write) -> Result<(), String> {
                 }
                 if prop_arg != "all" {
                     for req in prop_arg.split(',').map(str::trim) {
-                        if moss_zfs::props::is_user_prop(req)
+                        if elysia_zfs::props::is_user_prop(req)
                             && !props.iter().any(|(k, _, _)| k == req)
                         {
                             props.push((String::from(req), String::from("-"), String::from("-")));
@@ -1314,13 +1314,13 @@ fn cmd_get(parsed: ZfsGetArgs, out: &mut dyn Write) -> Result<(), String> {
             ),
         ];
         for (k, (v, s)) in &disk_props {
-            if moss_zfs::props::is_user_prop(k) {
+            if elysia_zfs::props::is_user_prop(k) {
                 props.push((k.clone(), v.clone(), s.clone()));
             }
         }
         if prop_arg != "all" {
             for req in prop_arg.split(',').map(str::trim) {
-                if moss_zfs::props::is_user_prop(req) && !props.iter().any(|(k, _, _)| k == req) {
+                if elysia_zfs::props::is_user_prop(req) && !props.iter().any(|(k, _, _)| k == req) {
                     props.push((String::from(req), String::from("-"), String::from("-")));
                 }
             }
@@ -1366,7 +1366,7 @@ fn emit_get_props(
         let requested = prop_arg == "all"
             || prop_arg
                 .split(',')
-                .any(|p| moss_zfs::props::canonical_dataset_prop(p.trim()) == k.as_str());
+                .any(|p| elysia_zfs::props::canonical_dataset_prop(p.trim()) == k.as_str());
         if requested {
             let mut row = Vec::with_capacity(fields.len());
             for f in fields {
@@ -1607,7 +1607,7 @@ fn cmd_send(parsed: SendArgs, out: &mut dyn Write) -> Result<(), String> {
     }
     if parsed.from_snap_intermediary.is_some() {
         return Err(String::from(
-            "zfs send `-I` (intermediary snapshots) awaits Track 18M wiring into moss_zfs",
+            "zfs send `-I` (intermediary snapshots) awaits Track 18M wiring into elysia_zfs",
         ));
     }
     let from_snap_arg = parsed.from_snap;
@@ -1619,23 +1619,23 @@ fn cmd_send(parsed: SendArgs, out: &mut dyn Write) -> Result<(), String> {
             ));
         }
         return Err(String::from(
-            "zfs send `-t` (resumable send token) awaits Track 18M wiring into moss_zfs",
+            "zfs send `-t` (resumable send token) awaits Track 18M wiring into elysia_zfs",
         ));
     }
     if parsed.saved {
         return Err(String::from(
-            "zfs send `--saved` (partially received state) awaits Track 18M wiring into moss_zfs",
+            "zfs send `--saved` (partially received state) awaits Track 18M wiring into elysia_zfs",
         ));
     }
     if let Some(ref bm) = parsed.redact_bookmark {
         validate_bookmark_spec(bm)?;
         return Err(String::from(
-            "zfs send `--redact` awaits Track 18M redaction bookmark support in moss_zfs",
+            "zfs send `--redact` awaits Track 18M redaction bookmark support in elysia_zfs",
         ));
     }
     if parsed.raw {
         return Err(String::from(
-            "zfs send `-w`/`--raw` awaits Track 18M raw encrypted stream wiring into moss_zfs",
+            "zfs send `-w`/`--raw` awaits Track 18M raw encrypted stream wiring into elysia_zfs",
         ));
     }
     let key_mat = parsed.key.material()?;
@@ -1897,7 +1897,7 @@ fn cmd_recv(parsed: RecvArgs, out: &mut dyn Write) -> Result<(), String> {
             ));
         }
         return Err(String::from(
-            "zfs receive `-A` (abort resumable receive) awaits Track 18M wiring into moss_zfs",
+            "zfs receive `-A` (abort resumable receive) awaits Track 18M wiring into elysia_zfs",
         ));
     }
 
@@ -2065,7 +2065,7 @@ fn cmd_set(parsed: KeyPosArgs, _out: &mut dyn Write) -> Result<(), String> {
         ));
     }
     let (raw_prop, val) = validate_dataset_set_kv(&pos[0])?;
-    let prop = moss_zfs::props::canonical_dataset_prop(raw_prop);
+    let prop = elysia_zfs::props::canonical_dataset_prop(raw_prop);
     let img = &pos[1];
     let ds_name = &pos[2];
     let req = elysia_zfs_ioctl::ZfsIoctlRequest::SetProp(elysia_zfs_ioctl::SetPropReq {
@@ -2097,7 +2097,7 @@ fn cmd_inherit(parsed: InheritArgs, _out: &mut dyn Write) -> Result<(), String> 
         ));
     }
     let raw_prop = &pos[0];
-    let prop = moss_zfs::props::canonical_dataset_prop(raw_prop);
+    let prop = elysia_zfs::props::canonical_dataset_prop(raw_prop);
     let img = &pos[1];
     let ds_name = &pos[2];
     elysia_zfs_ioctl::validate_prop_name(raw_prop)
@@ -2281,7 +2281,7 @@ fn cmd_rollback(parsed: RollbackArgs, _out: &mut dyn Write) -> Result<(), String
         ));
     }
     Err(format!(
-        "rollback to `{spec}` is not yet supported by moss_zfs::ZfsDatasetWriter"
+        "rollback to `{spec}` is not yet supported by elysia_zfs::ZfsDatasetWriter"
     ))
 }
 
@@ -2691,7 +2691,7 @@ fn cmd_unmount(parsed: UnmountArgs, out: &mut dyn Write) -> Result<(), String> {
 }
 
 fn cmd_version(parsed: VersionArgs, out: &mut dyn Write) -> Result<(), String> {
-    let ver = concat!("moss-zfs-", env!("CARGO_PKG_VERSION"));
+    let ver = concat!("elysia-zfs-", env!("CARGO_PKG_VERSION"));
     if parsed.json {
         let _ = writeln!(
             out,
@@ -2920,7 +2920,7 @@ fn cmd_allow(parsed: AllowArgs, out: &mut dyn Write) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "zfs allow on '{ds}' ({who}: {}) awaits Track 18M delegation ZAP wiring into moss_zfs",
+        "zfs allow on '{ds}' ({who}: {}) awaits Track 18M delegation ZAP wiring into elysia_zfs",
         perms.join(",")
     ))
 }
@@ -3006,7 +3006,7 @@ fn cmd_unallow(parsed: UnallowArgs, out: &mut dyn Write) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "zfs unallow on '{ds}' ({who}) awaits Track 18M delegation ZAP wiring into moss_zfs"
+        "zfs unallow on '{ds}' ({who}) awaits Track 18M delegation ZAP wiring into elysia_zfs"
     ))
 }
 
@@ -3091,7 +3091,7 @@ fn cmd_space(
     }
     let _ = (parsed.scripted, fields);
     Err(format!(
-        "zfs {sub} accounting on '{ds}' awaits Track 18M wiring of quota.rs into moss_zfs"
+        "zfs {sub} accounting on '{ds}' awaits Track 18M wiring of quota.rs into elysia_zfs"
     ))
 }
 
@@ -3162,7 +3162,7 @@ fn cmd_upgrade(parsed: UpgradeArgs, out: &mut dyn Write) -> Result<(), String> {
     if let Some(ref v) = parsed.version {
         let ver = validate_upgrade_version(v)?;
         return Err(format!(
-            "zfs upgrade -V {ver} awaits Track 18M dataset version mutation in moss_zfs"
+            "zfs upgrade -V {ver} awaits Track 18M dataset version mutation in elysia_zfs"
         ));
     }
     if parsed.verbose {
@@ -3194,7 +3194,7 @@ fn cmd_upgrade(parsed: UpgradeArgs, out: &mut dyn Write) -> Result<(), String> {
         return Ok(());
     }
     Err(String::from(
-        "zfs upgrade mutation awaits Track 18M dataset version mutation in moss_zfs",
+        "zfs upgrade mutation awaits Track 18M dataset version mutation in elysia_zfs",
     ))
 }
 
@@ -3269,7 +3269,7 @@ fn cmd_redact(parsed: RedactArgs) -> Result<(), String> {
         return Err(format!("snapshot '{snap}' does not exist"));
     }
     Err(format!(
-        "zfs redact '{snap}' '{bm}' awaits Track 18M redaction support in moss_zfs"
+        "zfs redact '{snap}' '{bm}' awaits Track 18M redaction support in elysia_zfs"
     ))
 }
 
@@ -3328,7 +3328,7 @@ mod tests {
 
     #[test]
     fn zfs_get_cli_rejects_uppercase_native_props_and_accepts_lowercase() {
-        let dir = std::env::temp_dir().join(format!("moss-zfs-get-case-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("elysia-zfs-get-case-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let img = dir.join("pool.img");
@@ -3336,7 +3336,7 @@ mod tests {
 
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let create_args: Vec<String> = ["moss-zfs", "zpool", "create", "tank", &img_str]
+        let create_args: Vec<String> = ["elysia-zfs", "zpool", "create", "tank", &img_str]
             .into_iter()
             .map(String::from)
             .collect();
@@ -3345,7 +3345,7 @@ mod tests {
         for valid in ["type", "used", "mounted", "all"] {
             let mut o = Vec::new();
             let mut e = Vec::new();
-            let args: Vec<String> = ["moss-zfs", "zfs", "get", valid, &img_str]
+            let args: Vec<String> = ["elysia-zfs", "zfs", "get", valid, &img_str]
                 .into_iter()
                 .map(String::from)
                 .collect();
@@ -3358,7 +3358,7 @@ mod tests {
         for invalid in ["Type", "USED", "MOUNTED", "ALL"] {
             let mut o = Vec::new();
             let mut e = Vec::new();
-            let args: Vec<String> = ["moss-zfs", "zfs", "get", invalid, &img_str]
+            let args: Vec<String> = ["elysia-zfs", "zfs", "get", invalid, &img_str]
                 .into_iter()
                 .map(String::from)
                 .collect();
@@ -3400,7 +3400,7 @@ mod tests {
 
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let args: Vec<String> = ["moss-zfs", "zfs", "inherit", "BadProp", "/no.img", "tank"]
+        let args: Vec<String> = ["elysia-zfs", "zfs", "inherit", "BadProp", "/no.img", "tank"]
             .into_iter()
             .map(String::from)
             .collect();
@@ -3409,7 +3409,7 @@ mod tests {
 
         let mut out2 = Vec::new();
         let mut err2 = Vec::new();
-        let args2: Vec<String> = ["moss-zfs", "zfs", "inherit", "used", "/no.img", "tank"]
+        let args2: Vec<String> = ["elysia-zfs", "zfs", "inherit", "used", "/no.img", "tank"]
             .into_iter()
             .map(String::from)
             .collect();

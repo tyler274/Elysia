@@ -1,4 +1,4 @@
-//! `VTL1` Moss-ZFS key vault and handle-only unwrap RPC (`M8.6c.1`).
+//! `VTL1` Elysia-ZFS key vault and handle-only unwrap RPC (`M8.6c.1`).
 //!
 //! Raw 32-byte master and unwrapped data keys live exclusively in fixed `VTL1`-private
 //! slots whose backing physical frames are verified to be owned by
@@ -25,7 +25,7 @@ use crate::backend::{VbsError, VtlId};
 use crate::npt::{PAGE_SIZE, PageOwner, VsmMemoryMap, is_page_aligned};
 use crate::vmcall::{BounceChannel, VmcallState, zeroize_bytes};
 
-/// Length in bytes of a raw Moss-ZFS master or data key.
+/// Length in bytes of a raw Elysia-ZFS master or data key.
 pub const VAULT_KEY_LEN: usize = 32;
 
 /// Length in bytes of an AEAD nonce (96-bit).
@@ -111,7 +111,7 @@ impl fmt::Display for VaultError {
     }
 }
 
-/// PCR measurement binding for a Moss-ZFS key slot.
+/// PCR measurement binding for a Elysia-ZFS key slot.
 ///
 /// Always binds the `Sprout` TPM2 PCR policy digest, and optionally binds
 /// `AMD SKINIT` DRTM PCRs 17–19.
@@ -167,7 +167,7 @@ pub struct KeyHandle {
     pub slot: usize,
     /// Monotonically increasing slot generation (0 is never issued).
     pub generation: u64,
-    /// Digest identifying the owning Moss-ZFS dataset.
+    /// Digest identifying the owning Elysia-ZFS dataset.
     pub dataset_hash: [u8; 32],
     /// Policy digest derived from [`PcrBinding::policy_digest`].
     pub pcr_policy_digest: [u8; 32],
@@ -230,7 +230,7 @@ impl KeyHandle {
 /// Policy parameters supplied when sealing a new key into `VTL1`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SealParams {
-    /// Digest identifying the owning Moss-ZFS dataset.
+    /// Digest identifying the owning Elysia-ZFS dataset.
     pub dataset_hash: [u8; 32],
     /// Required `Sprout` TPM2 and optional `AMD SKINIT` PCR policy binding.
     pub pcr_binding: PcrBinding,
@@ -243,7 +243,7 @@ pub struct SealParams {
 /// Caller authorization context checked against the authoritative `VTL1` key slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VaultCallContext {
-    /// Caller-asserted Moss-ZFS dataset digest.
+    /// Caller-asserted Elysia-ZFS dataset digest.
     pub dataset_hash: [u8; 32],
     /// Current measured PCR state.
     pub current_pcr: PcrBinding,
@@ -469,7 +469,7 @@ pub fn wrap_data_key<C: VaultCipher>(
     })
 }
 
-/// Bounded `VTL0` -> `VTL1` RPC commands for the Moss-ZFS key vault.
+/// Bounded `VTL0` -> `VTL1` RPC commands for the Elysia-ZFS key vault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VaultRpc<const MAX_BLOCK: usize = DEFAULT_MAX_BLOCK_LEN> {
     /// Registers a raw 32-byte master key from a dedicated single-fetch ingress request.
@@ -477,7 +477,7 @@ pub enum VaultRpc<const MAX_BLOCK: usize = DEFAULT_MAX_BLOCK_LEN> {
     /// Immediately zeroizes the bounce request buffer before returning only the opaque
     /// [`KeyHandle`].
     SealAndRegister {
-        /// Digest identifying the owning Moss-ZFS dataset.
+        /// Digest identifying the owning Elysia-ZFS dataset.
         dataset_hash: [u8; 32],
         /// Required `Sprout` TPM2 and optional `AMD SKINIT` PCR binding.
         pcr_binding: PcrBinding,
@@ -667,7 +667,7 @@ impl KeySlot {
     }
 }
 
-/// `VTL1`-private Moss-ZFS key vault backed by verified [`PageOwner::Vtl1Private`] frames.
+/// `VTL1`-private Elysia-ZFS key vault backed by verified [`PageOwner::Vtl1Private`] frames.
 #[derive(Debug)]
 pub struct Vtl1ZfsKeyVault<
     const MAX_SLOTS: usize = DEFAULT_MAX_VAULT_SLOTS,
@@ -1427,7 +1427,7 @@ mod tests {
 
         // 3. EncryptBlock returns ciphertext + tag only.
         let plaintext =
-            BoundedBytes::<128>::from_slice(b"moss-zfs encrypted block payload").unwrap();
+            BoundedBytes::<128>::from_slice(b"elysia-zfs encrypted block payload").unwrap();
         let nonce = [0x42; VAULT_NONCE_LEN];
         ch.begin_vmcall(VtlId::Vtl0, unwrap_hdr, &[], &map).unwrap();
         let enc_resp = vault
@@ -1474,7 +1474,7 @@ mod tests {
         };
         assert_eq!(
             decrypted.as_slice().unwrap(),
-            b"moss-zfs encrypted block payload"
+            b"elysia-zfs encrypted block payload"
         );
         let n = ch.copy_out_response(VtlId::Vtl0, &mut vtl0_resp).unwrap();
         vtl0_ram[512..512 + n].copy_from_slice(&vtl0_resp[..n]);

@@ -16,7 +16,7 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(tag: &str) -> Self {
         let dir =
-            std::env::temp_dir().join(format!("moss-zfs-parity-{tag}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("elysia-zfs-parity-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp dir");
         Self(dir)
@@ -143,7 +143,7 @@ fn zfs_cli_parity_subcommands_against_real_pool_image() {
     // version (text and -j JSON matching OpenZFS 2.4.5 schema)
     let (ok, out, _) = run_zfs(&["version"]);
     assert!(ok);
-    assert!(out.contains("moss-zfs-"));
+    assert!(out.contains("elysia-zfs-"));
     assert!(out.contains("zfs-kmod-2.4.5-1"));
 
     let (ok, out, _) = run_zfs(&["version", "-j"]);
@@ -374,7 +374,7 @@ fn upgrade_verbose_matches_host_openzfs_when_available() {
     }
     let host_out = String::from_utf8_lossy(&host.stdout);
     let (ok, our_out, err) = run_zfs(&["upgrade", "-v"]);
-    assert!(ok, "moss-zfs upgrade -v failed: {err}");
+    assert!(ok, "elysia-zfs upgrade -v failed: {err}");
     for ver_num in 1..=5 {
         let marker = format!(" {ver_num}   ");
         let host_line = host_out
