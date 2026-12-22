@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "fs-xfs"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tyler274/Elysia"
+description = "Pure-safe no_std-compatible RW XFS v5 filesystem with CRC32C, AG allocators, B+tree extents, journal framing, and xfstests-compatible oracle"
+readme = "README.md"
+rust-version = "1.85"
+
+[features]
+default = ["std"]
+std = []
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+[lints.clippy]
+all = "warn"
