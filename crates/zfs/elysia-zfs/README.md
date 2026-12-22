@@ -27,6 +27,8 @@ cargo run --manifest-path crates/zfs/elysia-zfs/Cargo.toml --features std --exam
 
 ## Links and License
 
-- Repository: https://github.com/tyler274/Elysia
+- Repository: [tyler274/Elysia](https://github.com/tyler274/Elysia)
+- API documentation: [docs.rs/elysia-zfs](https://docs.rs/elysia-zfs)
+- OS stack: [tyler274/elysian-realm](https://github.com/tyler274/elysian-realm)
 - Upstream findings: `UPSTREAM_FINDINGS.md`
 - License: MIT OR Apache-2.0.

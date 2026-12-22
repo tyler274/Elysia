@@ -89,7 +89,7 @@ mod tests {
     fn copies_and_truncates_safely() {
         let mut buf = [0 as c_char; 5];
         copy_bytes_to_c_char_arr(&mut buf, b"Elys\0");
-        assert_eq!(buf[0] as u8, b'M');
+        assert_eq!(buf[0] as u8, b'E');
         assert_eq!(buf[3] as u8, b's');
         assert_eq!(buf[4], 0);
 

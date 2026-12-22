@@ -970,7 +970,7 @@ mod tests {
         assert_eq!(rdma_nl_op(ty), RDMA_NLDEV_CMD_GET);
         assert_eq!(flags, NLM_F_MULTI);
         assert_eq!((seq, pid), (7, 42));
-        assert!(msg.windows(5).any(|w| w == b"elysia0"));
+        assert!(msg.windows(7).any(|w| w == b"elysia0"));
         assert_eq!(
             format_guid_colon(0x4d4f_5353_0000_0001),
             "4d4f:5353:0000:0001\n"

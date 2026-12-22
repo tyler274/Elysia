@@ -18,7 +18,7 @@
 /* ELYSIA_ELFNOTE_ENTRY64 = 1: higher-half 64-bit entry VMA for UEFI EFI-stub handoff. */
 .section .note.Elysia, "a", @note
     .p2align 2
-    .long 5                 /* n_namesz = sizeof("Elysia\0") */
+    .long 7                 /* n_namesz = sizeof("Elysia\0") */
     .long 8                 /* n_descsz = sizeof(u64) */
     .long 1                 /* n_type   = ELYSIA_ELFNOTE_ENTRY64 */
     .asciz "Elysia"
