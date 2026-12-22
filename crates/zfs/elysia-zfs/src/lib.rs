@@ -58,6 +58,7 @@ pub mod sa;
 pub mod scrub;
 pub mod send_recv;
 pub mod spacemap;
+pub mod swap_bypass;
 mod sync_prim;
 pub mod txg;
 pub mod uberblock;

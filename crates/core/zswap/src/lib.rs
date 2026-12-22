@@ -19,6 +19,7 @@ pub mod mglru;
 pub mod pool;
 pub mod shrinker;
 pub mod swap_slot;
+pub mod swapfile;
 pub mod sysfs;
 pub mod uapi;
 pub mod watermark;
