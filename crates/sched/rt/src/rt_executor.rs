@@ -9,8 +9,11 @@
 
 use core::future::Future;
 use core::pin::Pin;
+#[cfg(not(loom))]
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::task::{Context, Poll, Waker};
+#[cfg(loom)]
+use loom::sync::atomic::{AtomicU64, Ordering};
 
 use crate::RtError;
 use crate::cbs::{CbsParams, CbsServerState};
@@ -110,7 +113,16 @@ impl Default for WakeBitset {
 
 impl WakeBitset {
     /// Creates an empty wake bitset.
+    #[cfg(not(loom))]
     pub const fn new() -> Self {
+        Self {
+            bits: AtomicU64::new(0),
+        }
+    }
+
+    /// Creates an empty wake bitset (non-`const` under `cfg(loom)`).
+    #[cfg(loom)]
+    pub fn new() -> Self {
         Self {
             bits: AtomicU64::new(0),
         }
@@ -193,7 +205,23 @@ impl<const N: usize, const LOCKS: usize> Default for RtAsyncExecutor<N, LOCKS> {
 
 impl<const N: usize, const LOCKS: usize> RtAsyncExecutor<N, LOCKS> {
     /// Creates an empty executor with zero active tasks.
+    #[cfg(not(loom))]
     pub const fn new() -> Self {
+        assert!(N <= MAX_RT_TASKS);
+        assert!(LOCKS <= MAX_PIP_LOCKS);
+        Self {
+            slots: [None; N],
+            lock_owners: [None; LOCKS],
+            active_count: 0,
+            waker_bits: WakeBitset::new(),
+            cbs_throttles: 0,
+            pip_boosts: 0,
+        }
+    }
+
+    /// Creates an empty executor with zero active tasks (non-`const` under `cfg(loom)`).
+    #[cfg(loom)]
+    pub fn new() -> Self {
         assert!(N <= MAX_RT_TASKS);
         assert!(LOCKS <= MAX_PIP_LOCKS);
         Self {

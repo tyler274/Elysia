@@ -124,3 +124,111 @@ fn loom_mif_dispatcher_advances_generation_and_counts_overrun() {
         assert_eq!(disp.overrun_count(), 1);
     });
 }
+
+#[test]
+fn loom_wake_bitset_coalesces_concurrent_wakes() {
+    use crate::rt_executor::{TaskSlot, WakeBitset};
+
+    loom::model(|| {
+        let bits = Arc::new(WakeBitset::new());
+        let shared = TaskSlot::new(3).unwrap();
+        let other = TaskSlot::new(7).unwrap();
+
+        let b1 = Arc::clone(&bits);
+        let b2 = Arc::clone(&bits);
+        let t1 = thread::spawn(move || b1.wake(shared));
+        let t2 = thread::spawn(move || {
+            let fresh_shared = b2.wake(shared);
+            let fresh_other = b2.wake(other);
+            (fresh_shared, fresh_other)
+        });
+
+        let w1 = t1.join().unwrap();
+        let (w2, w_other) = t2.join().unwrap();
+        assert_ne!(w1, w2, "exactly one producer observes 0->1 for shared slot");
+        assert!(w_other);
+
+        let drained = bits.take_all();
+        assert_eq!(drained, (1u64 << 3) | (1u64 << 7));
+        assert_eq!(bits.take_all(), 0);
+    });
+}
+
+#[test]
+fn loom_wake_during_poll_prevents_lost_wakeup() {
+    use crate::rt_executor::{TaskSlot, WakeBitset};
+    use loom::sync::atomic::{AtomicBool, Ordering};
+
+    loom::model(|| {
+        let bits = Arc::new(WakeBitset::new());
+        let parked = Arc::new(AtomicBool::new(false));
+        let slot = TaskSlot::new(1).unwrap();
+
+        let b_irq = Arc::clone(&bits);
+        let irq = thread::spawn(move || {
+            let _ = b_irq.wake(slot);
+        });
+
+        let b_exec = Arc::clone(&bits);
+        let p_exec = Arc::clone(&parked);
+        let exec = thread::spawn(move || {
+            // Simulate finish_poll(): consume any mid-poll wake bit before parking.
+            if !b_exec.take_slot(slot) {
+                p_exec.store(true, Ordering::Release);
+            }
+        });
+
+        irq.join().unwrap();
+        exec.join().unwrap();
+
+        // After both complete, either the executor stayed ready (never parked)
+        // or the wake bit remains pending for the next sync_wakes().
+        let stayed_ready = !parked.load(Ordering::Acquire);
+        let wake_pending = bits.take_slot(slot);
+        assert!(stayed_ready || wake_pending);
+    });
+}
+
+#[test]
+fn loom_concurrent_pip_boost_and_restore() {
+    use crate::cbs::CbsParams;
+    use crate::rt_executor::{LockOutcome, RtAsyncExecutor};
+    use loom::sync::Mutex;
+
+    loom::model(|| {
+        let params = CbsParams {
+            runtime_ns: 500,
+            period_ns: 1_000,
+        };
+        let mut exec = RtAsyncExecutor::<4, 2>::new();
+        let low = exec.spawn(10, params, 0).unwrap();
+        let high = exec.spawn(80, params, 0).unwrap();
+        assert_eq!(exec.try_lock(0, low), Ok(LockOutcome::Acquired));
+
+        let shared = Arc::new(Mutex::new(exec));
+        let s1 = Arc::clone(&shared);
+        let s2 = Arc::clone(&shared);
+
+        let t_high = thread::spawn(move || {
+            let mut g = s1.lock().unwrap();
+            let outcome = g.try_lock(0, high).unwrap();
+            let eff = g.task_meta(low).unwrap().effective_priority;
+            assert!(eff >= 10);
+            if matches!(outcome, LockOutcome::Blocked { .. }) {
+                assert_eq!(eff, 80);
+            }
+        });
+
+        let t_low = thread::spawn(move || {
+            let mut g = s2.lock().unwrap();
+            let _ = g.unlock(0, low).unwrap();
+            assert_eq!(g.task_meta(low).unwrap().effective_priority, 10);
+        });
+
+        t_high.join().unwrap();
+        t_low.join().unwrap();
+
+        let g = shared.lock().unwrap();
+        assert_eq!(g.task_meta(low).unwrap().effective_priority, 10);
+    });
+}
