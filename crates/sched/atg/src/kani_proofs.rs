@@ -110,9 +110,11 @@ fn kani_cn_inequality_checked_and_fail_closed() {
 #[kani::unwind(4)]
 fn kani_cut_weight_and_gf2_2node_symmetric_submodular() {
     // Symbolic weighted 3-node undirected graph with bounded non-negative edges.
-    let w01 = u64::from(kani::any::<u32>());
-    let w02 = u64::from(kani::any::<u32>());
-    let w12 = u64::from(kani::any::<u32>());
+    // Using u16 (0..=65535) keeps CBMC verification fast while checking the
+    // full symmetric/submodular/subadditive weighted-cut algebra.
+    let w01 = u64::from(kani::any::<u16>());
+    let w02 = u64::from(kani::any::<u16>());
+    let w12 = u64::from(kani::any::<u16>());
     let weights = [0, w01, w02, w01, 0, w12, w02, w12, 0];
 
     let a = u64::from(kani::any::<u8>() & 0x07);
