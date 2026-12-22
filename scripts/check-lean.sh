@@ -10,7 +10,7 @@
 #   5. Optional (`--json`) deterministic JSON report emission.
 #
 # Usage:
-#   scripts/check-lean.sh [--require-lean] [--check-links] [--json] [file.lean ...]
+#   scripts/check-lean.sh [--require-lean] [--check-links] [--export-ndjson DIR] [--json] [file.lean ...]
 #   scripts/check-lean.sh --self-test
 set -euo pipefail
 
@@ -209,16 +209,73 @@ print(checked)
 PY
 }
 
+export_ndjson_file() {
+    local lean_bin="$1"
+    local leanexport_bin="$2"
+    local file="$3"
+    local out_dir="$4"
+    local mod_name olean_dir olean_path lean_libdir out_ndjson err_out
+    local -a theorems=()
+
+    mapfile -t theorems < <(extract_theorems "${file}")
+    if [[ ${#theorems[@]} -eq 0 ]]; then
+        echo "error: no theorems found to export in ${file}" >&2
+        return 1
+    fi
+
+    mkdir -p "${out_dir}"
+    mod_name="$(basename "${file}" .lean)"
+    olean_dir="$(mktemp -d)"
+    olean_path="${olean_dir}/${mod_name}.olean"
+    out_ndjson="${out_dir}/${mod_name}.ndjson"
+    err_out="$(mktemp)"
+
+    if ! "${lean_bin}" --root="$(dirname "${file}")" -o "${olean_path}" "${file}" >"${err_out}" 2>&1; then
+        cat "${err_out}" >&2
+        rm -rf "${olean_dir}" "${err_out}"
+        echo "error: lean -o failed for ${file}" >&2
+        return 1
+    fi
+
+    lean_libdir="$("${lean_bin}" --print-libdir)"
+    # Never pass --version to leanexport (it ignores the flag and dumps stdin/empty env).
+    if ! PATH="$(dirname "${lean_bin}"):${PATH}" LEAN_PATH="${olean_dir}:${lean_libdir}" \
+        "${leanexport_bin}" "${mod_name}" -- "${theorems[@]}" >"${out_ndjson}" 2>"${err_out}"; then
+        cat "${err_out}" >&2
+        rm -rf "${olean_dir}" "${err_out}"
+        echo "error: leanexport failed for ${file}" >&2
+        return 1
+    fi
+
+    rm -rf "${olean_dir}" "${err_out}"
+
+    if ! head -n 1 "${out_ndjson}" | grep -q '"format":{"version":"3.1.0"}'; then
+        echo "error: exported NDJSON missing format version 3.1.0 header in ${out_ndjson}" >&2
+        return 1
+    fi
+    if ! grep -q '"thm":' "${out_ndjson}"; then
+        echo "error: exported NDJSON contains no theorem records in ${out_ndjson}" >&2
+        return 1
+    fi
+
+    echo "${#theorems[@]}"
+    return 0
+}
+
 emit_json() {
     local lean_ver="$1"
     local files_csv="$2"
     local theorem_total="$3"
     local links_checked="$4"
     local compiled="$5"
-    python3 -W error -B - "${lean_ver}" "${files_csv}" "${theorem_total}" "${links_checked}" "${compiled}" <<'PY'
+    local export_status="${6:-skipped}"
+    local exported_theorems="${7:-0}"
+    local exported_csv="${8:-}"
+    python3 -W error -B - "${lean_ver}" "${files_csv}" "${theorem_total}" "${links_checked}" "${compiled}" "${export_status}" "${exported_theorems}" "${exported_csv}" <<'PY'
 import json, sys
-ver, files_csv, thms, links, compiled = sys.argv[1:]
+ver, files_csv, thms, links, compiled, export_status, exported_thms, exported_csv = sys.argv[1:]
 files = [f for f in files_csv.split(",") if f]
+exported = [f for f in exported_csv.split(",") if f]
 payload = {
     "schema": "elysia-lean-check/v1",
     "lean_version": ver,
@@ -226,6 +283,9 @@ payload = {
     "files": sorted(files),
     "theorems_checked": int(thms),
     "links_checked": int(links),
+    "export_status": export_status,
+    "exported_theorems": int(exported_thms),
+    "exported_files": sorted(exported),
     "allowed_axioms": ["Classical.choice", "Quot.sound", "propext"],
     "all_ok": True,
 }
@@ -291,12 +351,36 @@ EOF
         scan_file "${f}"
     done
     check_refinement_links "${REPO_ROOT}/formal/lean/README.md" "${REPO_ROOT}" >/dev/null
+
+    # Graceful unavailable behavior when leanexport is absent (e.g. lean4-4.28.0).
+    local unavail_json
+    unavail_json="$(LEANEXPORT=/nonexistent/leanexport "${BASH_SOURCE[0]}" --export-ndjson "${tmpdir}/ndjson_unavail" --json "${tmpdir}/ok.lean")"
+    if ! grep -q '"export_status": "unavailable"' <<<"${unavail_json}"; then
+        echo "error: self-test failed to report unavailable leanexport status: ${unavail_json}" >&2
+        return 1
+    fi
+
+    # Positive export test when lean + leanexport are installed (lean4 >= 4.35.0).
+    local leanexport_bin
+    leanexport_bin="${LEANEXPORT:-$(command -v leanexport || true)}"
+    if [[ -n "${lean_bin}" ]] && [[ -x "${lean_bin}" ]] && [[ -n "${leanexport_bin}" ]] && [[ -x "${leanexport_bin}" ]]; then
+        cat >"${tmpdir}/ExportSmoke.lean" <<'EOF'
+theorem export_smoke_eq : 1 + 1 = 2 := rfl
+EOF
+        local exp_count
+        exp_count="$(export_ndjson_file "${lean_bin}" "${leanexport_bin}" "${tmpdir}/ExportSmoke.lean" "${tmpdir}/ndjson_ok")"
+        if [[ "${exp_count}" != "1" ]] || [[ ! -s "${tmpdir}/ndjson_ok/ExportSmoke.ndjson" ]]; then
+            echo "error: self-test leanexport smoke produced unexpected output" >&2
+            return 1
+        fi
+    fi
     echo "check-lean self-test: PASSED"
 }
 
 require_lean=0
 check_links=0
 json_out=0
+export_ndjson_dir=""
 files=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -311,6 +395,14 @@ while [[ $# -gt 0 ]]; do
         --check-links)
             check_links=1
             shift
+            ;;
+        --export-ndjson)
+            if [[ $# -lt 2 ]]; then
+                echo "error: --export-ndjson requires an output directory argument" >&2
+                exit 1
+            fi
+            export_ndjson_dir="$2"
+            shift 2
             ;;
         --json)
             json_out=1
@@ -364,7 +456,7 @@ if [[ -z "${LEAN_BIN}" ]] || [[ ! -x "${LEAN_BIN}" ]]; then
         exit 1
     fi
     if [[ "${json_out}" -eq 1 ]]; then
-        emit_json "not-installed" "${files_csv}" "0" "${links_checked}" "0"
+        emit_json "not-installed" "${files_csv}" "0" "${links_checked}" "0" "$([[ -n "${export_ndjson_dir}" ]] && echo unavailable || echo skipped)" "0" ""
     else
         echo "NOTE: lean4 not installed; static zero-sorry/zero-axiom scan PASSED (lean compilation skipped)."
     fi
@@ -400,6 +492,30 @@ for f in "${files[@]}"; do
     fi
 done
 
+export_status="skipped"
+exported_theorems=0
+exported_files=()
+if [[ -n "${export_ndjson_dir}" ]]; then
+    LEANEXPORT_BIN="${LEANEXPORT:-$(command -v leanexport || true)}"
+    if [[ -z "${LEANEXPORT_BIN}" ]] || [[ ! -x "${LEANEXPORT_BIN}" ]]; then
+        export_status="unavailable"
+        if [[ "${json_out}" -eq 0 ]]; then
+            echo "NOTE: leanexport unavailable (requires lean4 >= 4.35.0); skipping NDJSON export."
+        fi
+    else
+        export_status="ok"
+        for f in "${files[@]}"; do
+            ecount="$(export_ndjson_file "${LEAN_BIN}" "${LEANEXPORT_BIN}" "${f}" "${export_ndjson_dir}")"
+            exported_theorems=$((exported_theorems + ecount))
+            exported_files+=("$(basename "${f}" .lean).ndjson")
+            if [[ "${json_out}" -eq 0 ]]; then
+                echo "leanexport NDJSON 3.1.0 OK (${ecount} theorems): ${export_ndjson_dir}/$(basename "${f}" .lean).ndjson"
+            fi
+        done
+    fi
+fi
+
+exported_csv="$(IFS=,; echo "${exported_files[*]}")"
 if [[ "${json_out}" -eq 1 ]]; then
-    emit_json "${lean_ver}" "${files_csv}" "${theorem_total}" "${links_checked}" "1"
+    emit_json "${lean_ver}" "${files_csv}" "${theorem_total}" "${links_checked}" "1" "${export_status}" "${exported_theorems}" "${exported_csv}"
 fi
