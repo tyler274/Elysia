@@ -1,0 +1,22 @@
+[workspace]
+members = ["."]
+resolver = "2"
+
+[package]
+name = "fs-nfs"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-safe no_std NFSv3/v4.x client and server, Kerberos/RPCSEC_GSS verifier, and elysia-zfs export interop"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/tyler274/Elysia"
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+[lints.clippy]
+all = "warn"
