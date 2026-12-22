@@ -320,3 +320,159 @@ fn drm_kms_connector_exclusivity_and_hotplug_detach() {
     }
     assert!(kms.check_invariants());
 }
+
+#[kani::proof]
+fn drm_hdcp_type1_never_enabled_on_hdcp14() {
+    use crate::hdcp::{
+        ContentProtection, HDCP_LC_MAX_RTT_NS, HdcpAuthRequest, HdcpConnectorState,
+        HdcpContentType, HdcpError, HdcpLinkKind, HdcpVersion, ReceiverId, RepeaterTopology,
+        SrmList,
+    };
+
+    let r0: u8 = kani::any();
+    let rtt: u64 = kani::any();
+    let srm: SrmList<1> = SrmList::new();
+    let mut st = HdcpConnectorState::new(0, HdcpLinkKind::HdmiDdc);
+    st.connected = true;
+    st.protection = ContentProtection::Desired;
+    let req = HdcpAuthRequest {
+        version: HdcpVersion::Hdcp14,
+        content_type: HdcpContentType::Type1,
+        receiver_id: ReceiverId([r0, 1, 2, 3, 4]),
+        topology: RepeaterTopology::DIRECT_SINK,
+        lc_rtt_ns: rtt,
+    };
+    assert_eq!(
+        st.validate_auth(&req, &srm),
+        Err(HdcpError::DowngradeForbidden)
+    );
+
+    // Non-vacuity witness: HDCP 2.2 with Type1 and valid RTT succeeds.
+    let ok_req = HdcpAuthRequest {
+        version: HdcpVersion::Hdcp22,
+        content_type: HdcpContentType::Type1,
+        receiver_id: ReceiverId([r0, 1, 2, 3, 4]),
+        topology: RepeaterTopology::DIRECT_SINK,
+        lc_rtt_ns: HDCP_LC_MAX_RTT_NS,
+    };
+    assert_eq!(st.validate_auth(&ok_req, &srm), Ok(()));
+}
+
+#[kani::proof]
+fn drm_hdcp_srm_revocation_fail_closed() {
+    use crate::hdcp::{
+        ContentProtection, HdcpAuthRequest, HdcpConnectorState, HdcpContentType, HdcpError,
+        HdcpLinkKind, HdcpVersion, ReceiverId, RepeaterTopology, SrmList,
+    };
+
+    let b0: u8 = kani::any();
+    let id = ReceiverId([b0, 0xAA, 0xBB, 0xCC, 0xDD]);
+    let mut srm: SrmList<1> = SrmList::new();
+    assert!(srm.revoke(id));
+    let mut st = HdcpConnectorState::new(0, HdcpLinkKind::DpAux);
+    st.connected = true;
+    st.protection = ContentProtection::Desired;
+    let req = HdcpAuthRequest {
+        version: HdcpVersion::Hdcp23,
+        content_type: HdcpContentType::Type1,
+        receiver_id: id,
+        topology: RepeaterTopology::DIRECT_SINK,
+        lc_rtt_ns: 1_000_000,
+    };
+    assert_eq!(
+        st.validate_auth(&req, &srm),
+        Err(HdcpError::ReceiverRevoked)
+    );
+}
+
+#[kani::proof]
+fn drm_hdcp_lc_rtt_and_repeater_bounds() {
+    use crate::hdcp::{
+        ContentProtection, HDCP_LC_MAX_RTT_NS, HDCP_MAX_REPEATER_DEPTH, HDCP_MAX_REPEATER_DEVICES,
+        HdcpAuthRequest, HdcpConnectorState, HdcpContentType, HdcpLinkKind, HdcpVersion,
+        ReceiverId, RepeaterTopology, SrmList,
+    };
+
+    let depth: u8 = kani::any();
+    let devs: u8 = kani::any();
+    let rtt: u64 = kani::any();
+    let srm: SrmList<1> = SrmList::new();
+    let mut st = HdcpConnectorState::new(0, HdcpLinkKind::DpMst { stream_id: 2 });
+    st.connected = true;
+    st.protection = ContentProtection::Desired;
+    let req = HdcpAuthRequest {
+        version: HdcpVersion::Hdcp22,
+        content_type: HdcpContentType::Type1,
+        receiver_id: ReceiverId([1, 2, 3, 4, 5]),
+        topology: RepeaterTopology {
+            depth,
+            device_count: devs,
+            cascade_exceeded: false,
+            max_devs_exceeded: false,
+        },
+        lc_rtt_ns: rtt,
+    };
+    if st.validate_auth(&req, &srm).is_ok() {
+        assert!(depth <= HDCP_MAX_REPEATER_DEPTH);
+        assert!(devs <= HDCP_MAX_REPEATER_DEVICES);
+        assert!(rtt <= HDCP_LC_MAX_RTT_NS);
+    }
+}
+
+#[kani::proof]
+fn drm_hdcp_cp_irq_hotplug_teardown_uevent() {
+    use crate::hdcp::{
+        ContentProtection, HdcpBackend, HdcpConnectorState, HdcpContentType, HdcpError,
+        HdcpLinkKind, HdcpUevent, HdcpVersion, ReceiverId,
+    };
+
+    struct StubBackend {
+        disabled: bool,
+    }
+    impl HdcpBackend for StubBackend {
+        fn auth_hdcp14(&mut self, _: HdcpLinkKind, _: ReceiverId) -> Result<(), HdcpError> {
+            Ok(())
+        }
+        fn auth_hdcp22(
+            &mut self,
+            _: HdcpLinkKind,
+            _: HdcpVersion,
+            _: HdcpContentType,
+            _: ReceiverId,
+        ) -> Result<u64, HdcpError> {
+            Ok(0)
+        }
+        fn disable_hdcp(&mut self, _: HdcpLinkKind) {
+            self.disabled = true;
+        }
+    }
+
+    let connected: bool = kani::any();
+    let mut backend = StubBackend { disabled: false };
+    let mut st = HdcpConnectorState::new(1, HdcpLinkKind::DpAux);
+    st.connected = connected;
+    st.protection = ContentProtection::Enabled;
+    st.active_version = Some(HdcpVersion::Hdcp22);
+    let ev = st.on_cp_irq(&mut backend);
+    assert!(backend.disabled);
+    assert_eq!(st.active_version, None);
+    if connected {
+        assert_eq!(st.protection, ContentProtection::Desired);
+        assert_eq!(
+            ev,
+            HdcpUevent::ContentProtectionChanged {
+                connector_id: 1,
+                state: ContentProtection::Desired,
+            }
+        );
+    } else {
+        assert_eq!(st.protection, ContentProtection::Undesired);
+        assert_eq!(
+            ev,
+            HdcpUevent::ContentProtectionChanged {
+                connector_id: 1,
+                state: ContentProtection::Undesired,
+            }
+        );
+    }
+}
