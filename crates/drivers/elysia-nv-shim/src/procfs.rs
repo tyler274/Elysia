@@ -72,9 +72,9 @@ pub struct ProcGpuInfo<'a> {
 pub fn format_version<W: Write>(out: &mut W) -> fmt::Result {
     writeln!(
         out,
-        "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  {DRIVER_VERSION}  Moss"
+        "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  {DRIVER_VERSION}  Elysia"
     )?;
-    writeln!(out, "Moss shim: elysia-nv-shim (pure-safe, no_std)")
+    writeln!(out, "Elysia shim: elysia-nv-shim (pure-safe, no_std)")
 }
 
 /// Formats `/proc/driver/nvidia/params`.

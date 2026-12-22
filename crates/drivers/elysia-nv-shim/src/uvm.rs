@@ -1,7 +1,7 @@
 //! `/dev/nvidia-uvm` UAPI structs, ioctl constants, and VA range state machine.
 //!
 //! On Linux, `nvidia-uvm` allocates a dynamic character-device major via
-//! `alloc_chrdev_region`. Moss exposes `/dev/nvidia-uvm` on static NVIDIA major
+//! `alloc_chrdev_region`. Elysia exposes `/dev/nvidia-uvm` on static NVIDIA major
 //! `195` minor [`UVM_DEV_MINOR_DEFAULT`] (`253`), alongside `nvidia-modeset`
 //! (`254`) and `nvidiactl` (`255`).
 
@@ -10,9 +10,9 @@ use core::mem::{align_of, size_of};
 /// NVIDIA `NV_OK` status code returned in UVM/RM param structs.
 pub const NV_OK: u32 = 0;
 
-/// Character-device minor number used by Moss for `/dev/nvidia-uvm`.
+/// Character-device minor number used by Elysia for `/dev/nvidia-uvm`.
 pub const UVM_DEV_MINOR_DEFAULT: u64 = 253;
-/// Character-device minor number used by Moss for `/dev/nvidia-uvm-tools`.
+/// Character-device minor number used by Elysia for `/dev/nvidia-uvm-tools`.
 pub const UVM_TOOLS_MINOR_DEFAULT: u64 = 252;
 
 /// `UVM_INITIALIZE` ioctl request number (`open-gpu-kernel-modules` ABI).

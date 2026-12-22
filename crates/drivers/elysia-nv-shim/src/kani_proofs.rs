@@ -151,3 +151,158 @@ fn nv_shim_state_bar_validation_no_overflow() {
         assert!(st.bar1.base().checked_add(st.bar1.size()).is_some());
     }
 }
+
+#[kani::proof]
+fn gb202_gsp_rpc_ring_bounds_and_seq_monotonic() {
+    use crate::gsp_rpc::{GspRpcError, GspRpcOpcode, GspRpcRing};
+
+    let payload: u32 = kani::any();
+    let mut ring: GspRpcRing<2> = GspRpcRing::new(4096);
+    assert!(ring.is_empty());
+    let r1 = ring.submit(GspRpcOpcode::RmAlloc, payload);
+    if let Ok(s1) = r1 {
+        assert_eq!(s1, 1);
+        assert_eq!(ring.len(), 1);
+        assert!(payload <= 4096 - 32);
+        assert_eq!((payload + 32) & 3, 0);
+        let s2 = ring.submit(GspRpcOpcode::RmControl, 64).unwrap();
+        assert_eq!(s2, 2);
+        assert!(ring.is_full());
+        assert_eq!(
+            ring.submit(GspRpcOpcode::RmFree, 16),
+            Err(GspRpcError::RingFull)
+        );
+        assert_eq!(ring.complete(s2, 0), Err(GspRpcError::SequenceMismatch));
+        assert_eq!(ring.complete(s1, 0).unwrap().sequence, s1);
+        assert_eq!(ring.complete(s2, 0).unwrap().sequence, s2);
+        assert!(ring.is_empty());
+    }
+}
+
+#[kani::proof]
+fn gb202_bar_pat_rejects_overlap_and_bad_cache_mode() {
+    use crate::bar_pat::{
+        BarApertureKind, BarMappingDesc, BarPatError, MIN_BAR_ALIGN_BYTES,
+        validate_bar_pair_non_overlapping,
+    };
+    use linuxkpi::mmio::BarCacheMode;
+
+    let b0_phys: u64 = kani::any();
+    let b0_size: u64 = kani::any();
+    let b1_phys: u64 = kani::any();
+    let b1_size: u64 = kani::any();
+    let wc_bar0: bool = kani::any();
+
+    let bar0 = BarMappingDesc {
+        kind: BarApertureKind::Bar0Mmio,
+        phys_base: b0_phys,
+        size_bytes: b0_size,
+        cache_mode: if wc_bar0 {
+            BarCacheMode::WriteCombining
+        } else {
+            BarCacheMode::Uncached
+        },
+        align_bytes: MIN_BAR_ALIGN_BYTES,
+    };
+    let bar1 = BarMappingDesc {
+        kind: BarApertureKind::Bar1Vram,
+        phys_base: b1_phys,
+        size_bytes: b1_size,
+        cache_mode: BarCacheMode::WriteCombining,
+        align_bytes: MIN_BAR_ALIGN_BYTES,
+    };
+
+    if validate_bar_pair_non_overlapping(&bar0, &bar1).is_ok() {
+        assert!(!wc_bar0);
+        let e0 = b0_phys + b0_size;
+        let e1 = b1_phys + b1_size;
+        assert!(e0 <= b1_phys || e1 <= b0_phys);
+    }
+
+    // Concrete non-vacuity witness: WriteCombining on BAR0 is always rejected.
+    let bad = BarMappingDesc {
+        kind: BarApertureKind::Bar0Mmio,
+        phys_base: 0xFC00_0000,
+        size_bytes: 16 << 20,
+        cache_mode: BarCacheMode::WriteCombining,
+        align_bytes: MIN_BAR_ALIGN_BYTES,
+    };
+    assert_eq!(bad.validate(), Err(BarPatError::InvalidCacheMode));
+}
+
+#[kani::proof]
+fn gb202_firmware_wpr2_bounds_and_non_overlap() {
+    use crate::firmware::{
+        ELF_MAGIC, FirmwareError, GspFirmwareKind, WPR2_ALIGN_BYTES, Wpr2Layout,
+        validate_firmware_image,
+    };
+    use crate::gsp_rpc::GpuArch;
+
+    let vram: u64 = 24u64 << 30;
+    let frts_off: u64 = kani::any();
+    let boot_off: u64 = kani::any();
+    let layout = Wpr2Layout {
+        vram_bytes: vram,
+        wpr2_start: 23u64 << 30,
+        wpr2_end: (23u64 << 30) + (256 << 20),
+        frts_offset: frts_off,
+        frts_size: WPR2_ALIGN_BYTES,
+        boot_offset: boot_off,
+        boot_size: WPR2_ALIGN_BYTES,
+        heap_offset: (23u64 << 30) + (128 << 20),
+        heap_size: WPR2_ALIGN_BYTES,
+    };
+    if layout.validate().is_ok() {
+        let fe = frts_off + WPR2_ALIGN_BYTES;
+        let be = boot_off + WPR2_ALIGN_BYTES;
+        assert!(fe <= boot_off || be <= frts_off);
+    }
+
+    // Non-vacuity witness: wrong-architecture firmware is rejected.
+    let mut elf = [0u8; 64];
+    elf[0] = ELF_MAGIC[0];
+    elf[1] = ELF_MAGIC[1];
+    elf[2] = ELF_MAGIC[2];
+    elf[3] = ELF_MAGIC[3];
+    elf[4] = 2;
+    elf[5] = 1;
+    assert_eq!(
+        validate_firmware_image(
+            GpuArch::Blackwell,
+            GspFirmwareKind::Ga10x,
+            &elf,
+            32,
+            8,
+            true
+        ),
+        Err(FirmwareError::ArchMismatch)
+    );
+}
+
+#[kani::proof]
+fn gb202_dmabuf_pool_refcount_leak_free() {
+    use crate::dmabuf_pool::DmaBufPool;
+
+    let mut pool: DmaBufPool<1> = DmaBufPool::new(64 << 20);
+    let meta = NvidiaPrimeMeta {
+        gpu_index: 0,
+        width: 0,
+        height: 0,
+        pitch: 0,
+        fourcc: 0,
+    };
+    let id = pool.alloc_gem(1, 4096, meta).unwrap();
+    assert!(pool.export_fd(id).is_ok());
+    assert!(pool.import_gem(id).is_ok());
+    let close_fd_first: bool = kani::any();
+    if close_fd_first {
+        assert!(pool.close_fd(id).unwrap());
+        assert!(pool.close_gem(id).unwrap());
+        assert!(!pool.close_gem(id).unwrap());
+    } else {
+        assert!(pool.close_gem(id).unwrap());
+        assert!(pool.close_fd(id).unwrap());
+        assert!(!pool.close_gem(id).unwrap());
+    }
+    assert_eq!(pool.live_count(), 0);
+}
