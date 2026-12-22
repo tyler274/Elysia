@@ -1001,4 +1001,142 @@ mod sched_ext_proofs {
             }
         }
     }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn kani_rt_executor_edf_priority_dispatch() {
+        use crate::cbs::CbsParams;
+        use crate::rt_executor::RtAsyncExecutor;
+
+        let mut exec = RtAsyncExecutor::<3, 1>::new();
+        let p0: u8 = kani::any();
+        let p1: u8 = kani::any();
+        let d0: u64 = (kani::any::<u16>() as u64) + 1;
+        let d1: u64 = (kani::any::<u16>() as u64) + 1;
+        let s0 = exec
+            .spawn(
+                p0,
+                CbsParams {
+                    runtime_ns: 1,
+                    period_ns: d0,
+                },
+                0,
+            )
+            .unwrap();
+        let s1 = exec
+            .spawn(
+                p1,
+                CbsParams {
+                    runtime_ns: 1,
+                    period_ns: d1,
+                },
+                0,
+            )
+            .unwrap();
+
+        let chosen = exec.select_next_ready(0).unwrap();
+        let cm = exec.task_meta(chosen).unwrap();
+        for s in [s0, s1] {
+            let m = exec.task_meta(s).unwrap();
+            assert!(
+                cm.effective_priority > m.effective_priority
+                    || (cm.effective_priority == m.effective_priority
+                        && cm.cbs.deadline_ns <= m.cbs.deadline_ns)
+            );
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn kani_rt_executor_pip_boost_and_restore() {
+        use crate::cbs::CbsParams;
+        use crate::rt_executor::{LockOutcome, RtAsyncExecutor};
+
+        let mut exec = RtAsyncExecutor::<3, 1>::new();
+        let low_p: u8 = kani::any::<u8>() & 0x3F;
+        let high_p: u8 = low_p.saturating_add((kani::any::<u8>() & 0x3F) + 1);
+        let params = CbsParams {
+            runtime_ns: 100,
+            period_ns: 1000,
+        };
+        let low = exec.spawn(low_p, params, 0).unwrap();
+        let high = exec.spawn(high_p, params, 0).unwrap();
+
+        assert_eq!(exec.try_lock(0, low), Ok(LockOutcome::Acquired));
+        assert_eq!(
+            exec.try_lock(0, high),
+            Ok(LockOutcome::Blocked { owner: low })
+        );
+        // Holder must strictly inherit waiter priority.
+        assert!(exec.task_meta(low).unwrap().effective_priority >= high_p);
+        // Releasing hands lock to high and restores low exactly to base priority.
+        assert_eq!(exec.unlock(0, low), Ok(Some(high)));
+        assert_eq!(exec.task_meta(low).unwrap().effective_priority, low_p);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn kani_rt_executor_wake_during_poll_no_lost_wakeup() {
+        use crate::cbs::CbsParams;
+        use crate::rt_executor::{PollStep, RtAsyncExecutor, TaskLifecycle};
+
+        let mut exec = RtAsyncExecutor::<2, 1>::new();
+        let params = CbsParams {
+            runtime_ns: 100,
+            period_ns: 1000,
+        };
+        let slot = exec.spawn(20, params, 0).unwrap();
+        exec.begin_poll(slot).unwrap();
+        let woke_mid_poll: bool = kani::any();
+        if woke_mid_poll {
+            let _ = exec.wake_irq_safe(slot);
+        }
+        let step = exec.finish_poll(slot, 10, 10, false).unwrap();
+        assert!(matches!(
+            step,
+            PollStep::Pending {
+                rewoken,
+                ..
+            } if rewoken == woke_mid_poll
+        ));
+        let expected = if woke_mid_poll {
+            TaskLifecycle::Ready
+        } else {
+            TaskLifecycle::Waiting
+        };
+        assert_eq!(exec.task_meta(slot).unwrap().lifecycle, expected);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn kani_rt_executor_cbs_throttle_and_overrun() {
+        use crate::cbs::CbsParams;
+        use crate::rt_executor::{PollStep, RtAsyncExecutor};
+
+        let mut exec = RtAsyncExecutor::<2, 1>::new();
+        let runtime: u64 = (kani::any::<u8>() as u64) + 1;
+        let period: u64 = runtime + (kani::any::<u8>() as u64) + 1;
+        let elapsed: u64 = runtime + (kani::any::<u8>() as u64);
+        let slot = exec
+            .spawn(
+                50,
+                CbsParams {
+                    runtime_ns: runtime,
+                    period_ns: period,
+                },
+                0,
+            )
+            .unwrap();
+        exec.begin_poll(slot).unwrap();
+        let step = exec.finish_poll(slot, elapsed, 1, false).unwrap();
+        assert!(matches!(
+            step,
+            PollStep::Pending {
+                throttled: true,
+                ..
+            }
+        ));
+        // Throttled task cannot be selected before its deadline elapses.
+        assert_eq!(exec.select_next_ready(1), None);
+    }
 }
