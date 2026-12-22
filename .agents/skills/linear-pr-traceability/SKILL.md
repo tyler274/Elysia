@@ -86,3 +86,11 @@ Before issuing **VERIFIED PASS**, the independent `verifier` agent must check:
 ## 5. Swarm Coordinator & Prompt Rule
 
 Every worker assignment posted on the swarm board, subagent prompt, or model-handoff prompt must state the target `DAB-<n>` ticket ID (or instruct the worker/coordinator to create a child subticket under `DAB-<n>` first before branching) and require the canonical 6-section `.github/PULL_REQUEST_TEMPLATE.md` PR description.
+
+## 6. No Orphaned Follow-Ups - Closing Gate
+
+Before marking any `DAB-NNN` ticket **`Done`**:
+
+1. **Every concrete gap needs a distinct open owner**: Every software, formal-proof, documentation, or hardware gap listed under `## Unverified` in merged PRs referencing `DAB-NNN` must be explicitly owned by an **OPEN** Linear ticket `DAB-MMM != DAB-NNN` (for example, `DAB-638` for bare-metal hardware gates, and `DAB-761` through `DAB-766` for active Wave 35-41 follow-up scopes).
+2. **No self-referential closing tags**: A closing PR must never carry a self-referential `[followup-required: DAB-NNN]` tag pointing back to the ticket being closed; either close the gap in the PR or spin out an open `DAB-MMM != DAB-NNN` ticket first and link it in both the PR body and Linear.
+3. **Verifier audit**: Confirm there are zero orphaned gaps before approving `Closes DAB-NNN` or transitioning a parent pillar ticket to **`Done`**.

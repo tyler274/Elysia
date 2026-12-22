@@ -12,6 +12,8 @@
 
 #[cfg(kani)]
 mod kani_proofs;
+#[cfg(loom)]
+mod loom_tests;
 pub mod mmio;
 pub mod msix_bridge;
 pub mod phy_fw;

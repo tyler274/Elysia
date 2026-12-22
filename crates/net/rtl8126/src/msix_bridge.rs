@@ -5,7 +5,10 @@
 //! handler can signal an async executor safely with zero allocations and zero
 //! `unsafe` blocks, and a monotonic `wake_epoch` eliminates lost wakeups.
 
+#[cfg(not(loom))]
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(loom)]
+use loom::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::{MsixVector, Rtl8126Error};
 
@@ -44,6 +47,7 @@ impl<const Q: usize> Default for MsixIrqBridge<Q> {
 
 impl<const Q: usize> MsixIrqBridge<Q> {
     /// Creates a new bridge with all vectors initially masked and zero pending events.
+    #[cfg(not(loom))]
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -55,6 +59,27 @@ impl<const Q: usize> MsixIrqBridge<Q> {
             rx_pending: [const { AtomicBool::new(false) }; Q],
             rx_events: [const { AtomicU64::new(0) }; Q],
             rx_drained: [const { AtomicU64::new(0) }; Q],
+            link_masked: AtomicBool::new(true),
+            link_pending: AtomicBool::new(false),
+            link_events: AtomicU64::new(0),
+            link_drained: AtomicU64::new(0),
+            wake_epoch: AtomicU64::new(0),
+        }
+    }
+
+    /// Creates a new bridge with all vectors initially masked and zero pending events.
+    #[cfg(loom)]
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            tx_masked: core::array::from_fn(|_| AtomicBool::new(true)),
+            tx_pending: core::array::from_fn(|_| AtomicBool::new(false)),
+            tx_events: core::array::from_fn(|_| AtomicU64::new(0)),
+            tx_drained: core::array::from_fn(|_| AtomicU64::new(0)),
+            rx_masked: core::array::from_fn(|_| AtomicBool::new(true)),
+            rx_pending: core::array::from_fn(|_| AtomicBool::new(false)),
+            rx_events: core::array::from_fn(|_| AtomicU64::new(0)),
+            rx_drained: core::array::from_fn(|_| AtomicU64::new(0)),
             link_masked: AtomicBool::new(true),
             link_pending: AtomicBool::new(false),
             link_events: AtomicU64::new(0),
