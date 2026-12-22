@@ -7,6 +7,7 @@
 //! - [`dmabuf_pool`]: bounded zero-allocation DMA-BUF export/import handle pool.
 //! - [`firmware`]: `gsp_tu10x`/`gsp_ga10x`/`gsp_gb20x` ELF64 and WPR2 validator.
 //! - [`gsp_rpc`]: Blackwell `GB202` / Ada `AD102` GSP-RM RPC ring and boot FSM.
+//! - [`hdcp_gsp`]: Typed NVIDIA GSP-RM HDCP 1.4/2.2/2.3 control RPC bridge.
 //! - [`uvm`]: `/dev/nvidia-uvm` UAPI structs, ioctl numbers, and VA range state machine.
 //! - [`prime`]: `nvidia-drm` PRIME `dma-buf` import/export validation and refcount lifecycle.
 //! - [`procfs`]: `/proc/driver/nvidia/*` path parsing and zero-alloc text formatters.
@@ -20,6 +21,7 @@ pub mod bar_pat;
 pub mod dmabuf_pool;
 pub mod firmware;
 pub mod gsp_rpc;
+pub mod hdcp_gsp;
 pub mod nv_state;
 pub mod prime;
 pub mod procfs;

@@ -269,6 +269,10 @@ pub struct ConnectorState {
     pub crtc_id: Option<u8>,
     /// Monotonic counter incremented on every plug/unplug transition.
     pub hotplug_epoch: u64,
+    /// Linux DRM/KMS `Content Protection` connector property.
+    pub content_protection: crate::hdcp::ContentProtection,
+    /// Linux DRM/KMS `HDCP Content Type` connector property.
+    pub hdcp_content_type: crate::hdcp::HdcpContentType,
 }
 
 impl ConnectorState {
@@ -279,6 +283,8 @@ impl ConnectorState {
             preferred_mode: None,
             crtc_id: None,
             hotplug_epoch: 0,
+            content_protection: crate::hdcp::ContentProtection::Undesired,
+            hdcp_content_type: crate::hdcp::HdcpContentType::Type0,
         }
     }
 }
@@ -630,6 +636,7 @@ impl<const NC: usize, const NCONN: usize, const NP: usize, const NFB: usize>
         conn.status = ConnectorStatus::Disconnected;
         conn.preferred_mode = None;
         conn.crtc_id = None;
+        conn.content_protection = crate::hdcp::ContentProtection::Undesired;
         conn.hotplug_epoch = conn.hotplug_epoch.saturating_add(1);
 
         Ok(HotplugReport {
