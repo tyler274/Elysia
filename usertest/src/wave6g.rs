@@ -42,7 +42,7 @@ fn test_xsave_signal_checkpoint_sanitization() {
             HANDLED.store(sig, Ordering::SeqCst);
         }
 
-        const PR_MOSS_SET_FAULT_POLICY: u64 = 0x4d4f_5353;
+        const PR_ELYSIA_SET_FAULT_POLICY: u64 = 0x4d4f_5353;
         unsafe {
             let mut sa: libc::sigaction = core::mem::zeroed();
             sa.sa_sigaction = usr1_handler as *const () as usize;
@@ -64,7 +64,7 @@ fn test_xsave_signal_checkpoint_sanitization() {
                 // survives fault recovery without Ring-0 #GP across sanitized XSAVE header.
                 let rc = libc::syscall(
                     libc::SYS_prctl,
-                    PR_MOSS_SET_FAULT_POLICY,
+                    PR_ELYSIA_SET_FAULT_POLICY,
                     1u64,
                     0u64,
                     0u64,

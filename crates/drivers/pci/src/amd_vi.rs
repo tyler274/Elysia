@@ -552,7 +552,7 @@ pub const DTE_IW: u64 = 1 << 62;
 pub const DTE_IV: u64 = 1 << 0;
 
 /// Domain IDs are limited to 8 bits in emulated IOMMUs that reserve DTE
-/// qword-1 bit 8 (QEMU); Moss allocates domain IDs in `1..=255`.
+/// qword-1 bit 8 (QEMU); Elysia allocates domain IDs in `1..=255`.
 pub const MAX_DOMAIN_ID: u16 = 0xFF;
 
 /// A 256-bit AMD-Vi Device Table Entry.

@@ -2,7 +2,7 @@
 name = "linuxkpi"
 version = "0.1.0"
 edition = "2024"
-description = "Pure-safe no_std LinuxKPI compatibility models for Moss driver shims (errno, GFP, sync, workqueue, DMA scatter-gather, MMIO windows, dev_t, ioctl encoding)"
+description = "Pure-safe no_std LinuxKPI compatibility models for Elysia driver shims (errno, GFP, sync, workqueue, DMA scatter-gather, MMIO windows, dev_t, ioctl encoding)"
 license = "MIT"
 
 [lints]

@@ -183,7 +183,7 @@ pub fn dispatch(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Re
 
 /// Dispatch `args` (including `argv[0]`) into all 8 OpenZFS multicall applets
 /// (`zdb`, `zpool`, `zfs`, `ztest`, `zhack`, `zinject`, `zstream`, `zstreamdump`)
-/// plus Moss utility applets (`redteam-audit`, `zts-suite`, `bench-simd`, `dev-zfs-frame`).
+/// plus Elysia utility applets (`redteam-audit`, `zts-suite`, `bench-simd`, `dev-zfs-frame`).
 pub fn dispatch_with_stdin(
     args: &[String],
     stdin: &[u8],

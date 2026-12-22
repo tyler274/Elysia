@@ -67,7 +67,7 @@ fn build_utsname_for(nodename: &str) -> OldUtsname {
 
     copy_str_to_c_char_arr(&mut uts.release, RELEASE.to_bytes_with_nul());
 
-    let version = CString::from_str(env!("MOSS_VERSION")).unwrap();
+    let version = CString::from_str(env!("ELYSIA_VERSION")).unwrap();
     copy_str_to_c_char_arr(&mut uts.version, version.as_c_str().to_bytes_with_nul());
 
     let machine = CString::new(ArchImpl::name()).unwrap();

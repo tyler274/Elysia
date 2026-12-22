@@ -392,19 +392,19 @@ mod tests {
         assert_eq!(cpu.len(), 64);
         assert!(!cpu.is_empty());
 
-        cpu.fill_from(4, b"MOSS").unwrap();
+        cpu.fill_from(4, b"ELYS").unwrap();
         assert!(cpu.fill_from(62, b"OVER").is_err());
         assert!(cpu.fill_from(usize::MAX, b"X").is_err());
-        assert_eq!(&cpu.as_slice()[4..8], b"MOSS");
+        assert_eq!(&cpu.as_slice()[4..8], b"ELYS");
 
         let dev = cpu.hand_to_device();
         assert_eq!(dev.phys_addr(), 0x2000_0000);
         assert_eq!(dev.len(), 64);
 
         let cpu = dev.reclaim_from_device();
-        assert_eq!(&cpu.as_slice()[4..8], b"MOSS");
+        assert_eq!(&cpu.as_slice()[4..8], b"ELYS");
         let inner = cpu.into_inner();
-        assert_eq!(&inner.data[4..8], b"MOSS");
+        assert_eq!(&inner.data[4..8], b"ELYS");
     }
 
     #[test]

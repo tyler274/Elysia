@@ -2,7 +2,7 @@
 //!
 //! A [`DmaBuffer`] owns a physically contiguous, page-aligned block of frames
 //! and reaches it through an [`AddressTranslator`] (the kernel direct map in
-//! Moss, the identity map in host tests). The frames are returned to the
+//! Elysia, the identity map in host tests). The frames are returned to the
 //! allocator when the buffer is dropped.
 //!
 //! Device-visible memory is accessed through bounds- and alignment-checked

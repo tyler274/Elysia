@@ -7,7 +7,7 @@ if ! command -v mkfs.ext4 &> /dev/null; then
 fi
 
 base="$( cd "$( dirname "${BASH_SOURCE[0]}" )"/.. && pwd )"
-img="${1:-$base/moss-x86_64.img}"
+img="${1:-$base/elysia-x86_64.img}"
 alpine_url="https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/alpine-minirootfs-3.23.3-x86_64.tar.gz"
 alpine_tar="$base/build/alpine-minirootfs-x86_64.tar.gz"
 rootfs_dir="$base/build/rootfs-x86_64"

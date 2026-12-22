@@ -17,9 +17,9 @@ pub const PROC_STATIC_ENTRIES: &[&str] = &[
     "kmsg",
     "kdebug",
     "kallsyms",
-    "moss_trace",
-    "moss_perf",
-    "moss_wire",
+    "elysia_trace",
+    "elysia_perf",
+    "elysia_wire",
     "driver",
 ];
 
@@ -42,12 +42,12 @@ pub enum ProcRootEntry {
     Kdebug,
     /// `/proc/kallsyms`.
     Kallsyms,
-    /// `/proc/moss_trace`.
-    MossTrace,
-    /// `/proc/moss_perf`.
-    MossPerf,
-    /// `/proc/moss_wire`.
-    MossWire,
+    /// `/proc/elysia_trace`.
+    ElysiaTrace,
+    /// `/proc/elysia_perf`.
+    ElysiaPerf,
+    /// `/proc/elysia_wire`.
+    ElysiaWire,
     /// `/proc/driver`.
     Driver,
     /// Numeric PID directory (`/proc/<pid>`).
@@ -73,9 +73,9 @@ pub fn parse_proc_root_entry_bytes(name: &[u8]) -> Option<ProcRootEntry> {
         b"kmsg" => ProcRootEntry::Kmsg,
         b"kdebug" => ProcRootEntry::Kdebug,
         b"kallsyms" => ProcRootEntry::Kallsyms,
-        b"moss_trace" => ProcRootEntry::MossTrace,
-        b"moss_perf" => ProcRootEntry::MossPerf,
-        b"moss_wire" => ProcRootEntry::MossWire,
+        b"elysia_trace" => ProcRootEntry::ElysiaTrace,
+        b"elysia_perf" => ProcRootEntry::ElysiaPerf,
+        b"elysia_wire" => ProcRootEntry::ElysiaWire,
         b"driver" => ProcRootEntry::Driver,
         other => ProcRootEntry::Pid(parse_ascii_pid(other)?),
     })

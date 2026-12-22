@@ -1,5 +1,5 @@
 //! TimeMachine `EventAnalyzer`, Chrome/Perfetto JSON exporter, and folded-stack
-//! exporter for `.mosstrace` streams (`M7.7e` / `RT-M7`).
+//! exporter for `.elysiatrace` streams (`M7.7e` / `RT-M7`).
 
 use crate::replay::{CHECKPOINT_FLAG_MEM_WRITE, CHECKPOINT_FLAG_REG_WRITE, TraceStream};
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,7 +9,7 @@ use ttd::trace::TraceEventKind;
 /// Aggregate timeline telemetry computed by [`EventAnalyzer`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TimelineSummary {
-    /// Total `.mosstrace` records analyzed.
+    /// Total `.elysiatrace` records analyzed.
     pub total_records: usize,
     /// `SchedSwitch` count.
     pub sched_switches: usize,
@@ -91,7 +91,7 @@ pub fn export_perfetto_json(stream: &TraceStream) -> String {
         }
         first = false;
         let pname = if pid == 0 {
-            String::from("moss-kernel")
+            String::from("elysia-kernel")
         } else {
             format!("task-{pid}")
         };

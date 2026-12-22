@@ -124,9 +124,9 @@ pub const ZFS_IOC_UNLOAD_KEY: u32 = ZFS_IOC_BASE + 0x4A;
 pub const ZFS_IOC_CHANGE_KEY: u32 = ZFS_IOC_BASE + 0x4B;
 /// OpenZFS `ZFS_IOC_POOL_TRIM`.
 pub const ZFS_IOC_POOL_TRIM: u32 = ZFS_IOC_BASE + 0x50;
-/// Moss `/dev/zfs` dataset mount command (`ZFS_IOC_BASE + 0xFE`).
+/// Elysia `/dev/zfs` dataset mount command (`ZFS_IOC_BASE + 0xFE`).
 pub const ZFS_IOC_MOUNT: u32 = ZFS_IOC_BASE + 0xFE;
-/// Moss `/dev/zfs` offline vdev labelclear command (`ZFS_IOC_BASE + 0xFF`).
+/// Elysia `/dev/zfs` offline vdev labelclear command (`ZFS_IOC_BASE + 0xFF`).
 pub const ZFS_IOC_POOL_LABELCLEAR: u32 = ZFS_IOC_BASE + 0xFF;
 
 /// Typed `/dev/zfs` ioctl command discriminant.

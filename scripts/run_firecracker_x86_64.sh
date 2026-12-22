@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Runs an x86_64 Moss PVH kernel ELF in Firecracker (via `curie-firecracker` if
+# Runs an x86_64 Elysia PVH kernel ELF in Firecracker (via `curie-firecracker` if
 # available, or directly via `firecracker` on PATH) and asserts clean
 # `CURIE_FC_EXIT=0` completion.
 
 base="$( cd "$( dirname "${BASH_SOURCE[0]}" )"/.. && pwd )"
-kernel="$base/target/x86_64-unknown-none/release/moss"
-rootfs="$base/moss-x86_64.img"
+kernel="$base/target/x86_64-unknown-none/release/elysia"
+rootfs="$base/elysia-x86_64.img"
 use_rootfs=1
 vcpus=4
 mem_mib=512
@@ -48,7 +48,7 @@ if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
     exit 125
 fi
 
-tmpdir="$(mktemp -d -t moss-fc.XXXXXX)"
+tmpdir="$(mktemp -d -t elysia-fc.XXXXXX)"
 cleanup() {
     rm -rf "$tmpdir"
 }
@@ -60,7 +60,7 @@ if [ "$use_rootfs" -eq 1 ]; then
         echo "Rootfs image not found: $rootfs (run ./scripts/create-image-x86_64.sh)" >&2
         exit 1
     fi
-    scratch_img="$tmpdir/moss-x86_64-run.img"
+    scratch_img="$tmpdir/elysia-x86_64-run.img"
     cp "$rootfs" "$scratch_img"
     extra_args="--init=$init_path --rootfs=ext4fs --automount=/dev,devfs --automount=/tmp,tmpfs --automount=/proc,procfs --automount=/sys,sysfs"
     if [ -n "$nix_store_img" ]; then
@@ -152,7 +152,7 @@ set -e
 
 exit_line="$(grep -E 'CURIE_FC_EXIT=[0-9]+' "$serial_log" | tail -n 1 || true)"
 if [ -z "$exit_line" ]; then
-    echo "moss-firecracker: missing CURIE_FC_EXIT sentinel (firecracker rc=$fc_rc)" >&2
+    echo "elysia-firecracker: missing CURIE_FC_EXIT sentinel (firecracker rc=$fc_rc)" >&2
     exit 124
 fi
 

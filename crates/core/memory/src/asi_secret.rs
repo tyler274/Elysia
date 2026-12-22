@@ -6,8 +6,8 @@
 //!
 //! - **Boot-time configuration & per-partition overrides**
 //!   ([`SecurityBootConfig`], [`AsiMode`], [`SpecMitigationMode`],
-//!   [`PartitionSecurityOverride`]): parses `moss.asi=strict|vmm-only|off` and
-//!   `moss.spec_mitigations=strict|balanced|off`, rejecting malformed or
+//!   [`PartitionSecurityOverride`]): parses `elysia.asi=strict|vmm-only|off` and
+//!   `elysia.spec_mitigations=strict|balanced|off`, rejecting malformed or
 //!   duplicate tokens cleanly. Untrusted partitions cannot opt out of
 //!   isolation even if override flags are set directly.
 //! - **ASI page-table view model** ([`AsiAddressSpaceModel`]): tracks
@@ -57,7 +57,7 @@ pub enum AsiMode {
 }
 
 impl AsiMode {
-    /// Parses a canonical lowercase `moss.asi=` token value.
+    /// Parses a canonical lowercase `elysia.asi=` token value.
     pub fn from_str_token(value: &str) -> Result<Self, AsiConfigError> {
         match value {
             "strict" => Ok(Self::Strict),
@@ -93,7 +93,7 @@ pub enum SpecMitigationMode {
 }
 
 impl SpecMitigationMode {
-    /// Parses a canonical lowercase `moss.spec_mitigations=` token value.
+    /// Parses a canonical lowercase `elysia.spec_mitigations=` token value.
     pub fn from_str_token(value: &str) -> Result<Self, AsiConfigError> {
         match value {
             "strict" => Ok(Self::Strict),
@@ -114,35 +114,35 @@ impl SpecMitigationMode {
     }
 }
 
-/// Errors produced when parsing `moss.asi` / `moss.spec_mitigations` tokens.
+/// Errors produced when parsing `elysia.asi` / `elysia.spec_mitigations` tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AsiConfigError {
-    /// Value after `moss.asi=` is not one of `strict`, `vmm-only`, or `off`.
+    /// Value after `elysia.asi=` is not one of `strict`, `vmm-only`, or `off`.
     InvalidAsiValue,
-    /// Value after `moss.spec_mitigations=` is not one of `strict`,
+    /// Value after `elysia.spec_mitigations=` is not one of `strict`,
     /// `balanced`, or `off`.
     InvalidSpecMitigationValue,
-    /// A `moss.asi` or `moss.spec_mitigations` token lacked an `=` separator.
+    /// A `elysia.asi` or `elysia.spec_mitigations` token lacked an `=` separator.
     MalformedToken,
-    /// `moss.asi=` appeared more than once on the command line.
+    /// `elysia.asi=` appeared more than once on the command line.
     DuplicateAsiOption,
-    /// `moss.spec_mitigations=` appeared more than once on the command line.
+    /// `elysia.spec_mitigations=` appeared more than once on the command line.
     DuplicateSpecMitigationOption,
 }
 
 /// Parsed boot-time ASI and speculative-execution mitigation configuration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SecurityBootConfig {
-    /// Selected ASI mode (`moss.asi=`).
+    /// Selected ASI mode (`elysia.asi=`).
     pub asi_mode: AsiMode,
     /// Selected speculative-execution mitigation mode
-    /// (`moss.spec_mitigations=`).
+    /// (`elysia.spec_mitigations=`).
     pub spec_mode: SpecMitigationMode,
 }
 
 impl SecurityBootConfig {
-    /// Parses `moss.asi=strict|vmm-only|off` and
-    /// `moss.spec_mitigations=strict|balanced|off` from a kernel command line.
+    /// Parses `elysia.asi=strict|vmm-only|off` and
+    /// `elysia.spec_mitigations=strict|balanced|off` from a kernel command line.
     ///
     /// Unrelated tokens are ignored. Invalid values, missing `=` separators,
     /// and duplicate occurrences of either key are rejected.
@@ -151,15 +151,15 @@ impl SecurityBootConfig {
         let mut spec_mode: Option<SpecMitigationMode> = None;
 
         for token in cmdline.split_ascii_whitespace() {
-            if token == "moss.asi" || token == "moss.spec_mitigations" {
+            if token == "elysia.asi" || token == "elysia.spec_mitigations" {
                 return Err(AsiConfigError::MalformedToken);
             }
-            if let Some(value) = token.strip_prefix("moss.asi=") {
+            if let Some(value) = token.strip_prefix("elysia.asi=") {
                 if asi_mode.is_some() {
                     return Err(AsiConfigError::DuplicateAsiOption);
                 }
                 asi_mode = Some(AsiMode::from_str_token(value)?);
-            } else if let Some(value) = token.strip_prefix("moss.spec_mitigations=") {
+            } else if let Some(value) = token.strip_prefix("elysia.spec_mitigations=") {
                 if spec_mode.is_some() {
                     return Err(AsiConfigError::DuplicateSpecMitigationOption);
                 }
@@ -1155,7 +1155,7 @@ mod tests {
     #[test]
     fn cmdline_parser_accepts_valid_and_ignores_unrelated() {
         let cfg = SecurityBootConfig::parse_cmdline(
-            "console=ttyS0 moss.asi=vmm-only root=/dev/nvme0n1p1 moss.spec_mitigations=balanced",
+            "console=ttyS0 elysia.asi=vmm-only root=/dev/nvme0n1p1 elysia.spec_mitigations=balanced",
         )
         .unwrap();
         assert_eq!(cfg.asi_mode, AsiMode::VmmOnly);
@@ -1165,8 +1165,8 @@ mod tests {
         assert_eq!(defaults.asi_mode, AsiMode::Strict);
         assert_eq!(defaults.spec_mode, SpecMitigationMode::Strict);
 
-        let off =
-            SecurityBootConfig::parse_cmdline("moss.asi=off moss.spec_mitigations=off").unwrap();
+        let off = SecurityBootConfig::parse_cmdline("elysia.asi=off elysia.spec_mitigations=off")
+            .unwrap();
         assert_eq!(off.asi_mode, AsiMode::Off);
         assert_eq!(off.spec_mode, SpecMitigationMode::Off);
     }
@@ -1174,36 +1174,36 @@ mod tests {
     #[test]
     fn cmdline_parser_rejects_invalid_malformed_and_duplicate() {
         assert_eq!(
-            SecurityBootConfig::parse_cmdline("moss.asi=bogus"),
+            SecurityBootConfig::parse_cmdline("elysia.asi=bogus"),
             Err(AsiConfigError::InvalidAsiValue)
         );
         assert_eq!(
-            SecurityBootConfig::parse_cmdline("moss.asi="),
+            SecurityBootConfig::parse_cmdline("elysia.asi="),
             Err(AsiConfigError::InvalidAsiValue)
         );
         assert_eq!(
-            SecurityBootConfig::parse_cmdline("moss.asi=STRICT"),
+            SecurityBootConfig::parse_cmdline("elysia.asi=STRICT"),
             Err(AsiConfigError::InvalidAsiValue)
         );
         assert_eq!(
-            SecurityBootConfig::parse_cmdline("moss.spec_mitigations=fast"),
+            SecurityBootConfig::parse_cmdline("elysia.spec_mitigations=fast"),
             Err(AsiConfigError::InvalidSpecMitigationValue)
         );
         assert_eq!(
-            SecurityBootConfig::parse_cmdline("moss.asi"),
+            SecurityBootConfig::parse_cmdline("elysia.asi"),
             Err(AsiConfigError::MalformedToken)
         );
         assert_eq!(
-            SecurityBootConfig::parse_cmdline("moss.spec_mitigations"),
+            SecurityBootConfig::parse_cmdline("elysia.spec_mitigations"),
             Err(AsiConfigError::MalformedToken)
         );
         assert_eq!(
-            SecurityBootConfig::parse_cmdline("moss.asi=strict moss.asi=off"),
+            SecurityBootConfig::parse_cmdline("elysia.asi=strict elysia.asi=off"),
             Err(AsiConfigError::DuplicateAsiOption)
         );
         assert_eq!(
             SecurityBootConfig::parse_cmdline(
-                "moss.spec_mitigations=strict moss.spec_mitigations=off"
+                "elysia.spec_mitigations=strict elysia.spec_mitigations=off"
             ),
             Err(AsiConfigError::DuplicateSpecMitigationOption)
         );

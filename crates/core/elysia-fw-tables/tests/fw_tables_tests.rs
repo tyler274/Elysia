@@ -28,10 +28,10 @@ fn build_sdt(sig: &[u8; 4], revision: u8, body: &[u8]) -> Vec<u8> {
     out[0..4].copy_from_slice(sig);
     out[4..8].copy_from_slice(&(total as u32).to_le_bytes());
     out[8] = revision;
-    out[10..16].copy_from_slice(b"MOSS  ");
+    out[10..16].copy_from_slice(b"ELYSIA");
     out[16..24].copy_from_slice(b"FWTABLE ");
     out[24..28].copy_from_slice(&1u32.to_le_bytes());
-    out[28..32].copy_from_slice(b"MOSS");
+    out[28..32].copy_from_slice(b"ELYS");
     out[32..36].copy_from_slice(&1u32.to_le_bytes());
     out[36..].copy_from_slice(body);
     fix_acpi_checksum(&mut out, 9);
@@ -70,7 +70,7 @@ fn acpi_checksum_streaming() {
 fn rsdp_v1_and_v2_and_bad_cases() {
     let mut v1 = [0u8; 20];
     v1[0..8].copy_from_slice(b"RSD PTR ");
-    v1[9..15].copy_from_slice(b"MOSS  ");
+    v1[9..15].copy_from_slice(b"ELYSIA");
     v1[15] = 0;
     v1[16..20].copy_from_slice(&0x1234_5678u32.to_le_bytes());
     fix_acpi_checksum(&mut v1, 8);
@@ -83,7 +83,7 @@ fn rsdp_v1_and_v2_and_bad_cases() {
 
     let mut v2 = [0u8; 36];
     v2[0..8].copy_from_slice(b"RSD PTR ");
-    v2[9..15].copy_from_slice(b"MOSS  ");
+    v2[9..15].copy_from_slice(b"ELYSIA");
     v2[15] = 2;
     v2[16..20].copy_from_slice(&0x1000_0000u32.to_le_bytes());
     v2[20..24].copy_from_slice(&36u32.to_le_bytes());
@@ -413,9 +413,9 @@ fn mp_table_and_pvh_and_fdt_parsing() {
     struct_blk.extend_from_slice(b"\0\0\0\0");
     struct_blk.extend_from_slice(&FDT_NOP.to_be_bytes());
     struct_blk.extend_from_slice(&FDT_PROP.to_be_bytes());
-    struct_blk.extend_from_slice(&5u32.to_be_bytes()); // len = 5 ("moss\0")
+    struct_blk.extend_from_slice(&5u32.to_be_bytes()); // len = 5 ("elysia\0")
     struct_blk.extend_from_slice(&0u32.to_be_bytes()); // nameoff = 0 ("model")
-    struct_blk.extend_from_slice(b"moss\0\0\0\0"); // padded to 8
+    struct_blk.extend_from_slice(b"elys\0\0\0\0"); // padded to 8
     struct_blk.extend_from_slice(&FDT_END_NODE.to_be_bytes());
     struct_blk.extend_from_slice(&FDT_END.to_be_bytes());
 
@@ -460,7 +460,7 @@ fn mp_table_and_pvh_and_fdt_parsing() {
             FdtToken::Nop,
             FdtToken::Prop {
                 name: b"model",
-                value: b"moss\0",
+                value: b"elys\0",
             },
             FdtToken::EndNode,
             FdtToken::End,

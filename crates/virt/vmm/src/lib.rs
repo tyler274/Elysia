@@ -1,4 +1,4 @@
-//! Pure-safe `#![no_std]` hypervisor & AMD SVM primitives for Moss (`M8a` + `M8.5`).
+//! Pure-safe `#![no_std]` hypervisor & AMD SVM primitives for Elysia (`M8a` + `M8.5`).
 //!
 //! Provides exact AMD APM Vol. 2 `VMCB` layout, `VMEXIT` decoding, 4-level
 //! Nested Page Table (`NPT`) guest-physical containment + `W^X` validation,

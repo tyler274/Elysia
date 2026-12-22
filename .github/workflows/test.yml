@@ -90,5 +90,5 @@ jobs:
       - name: Upload image as artifact
         uses: actions/upload-artifact@v6
         with:
-          name: moss.img
-          path: moss.img
+          name: elysia.img
+          path: elysia.img

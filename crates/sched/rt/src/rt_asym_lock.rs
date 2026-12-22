@@ -1,4 +1,4 @@
-//! `Moss-RT` hard-RT determinism lock for asymmetric/firmware-assisted
+//! `Elysia-RT` hard-RT determinism lock for asymmetric/firmware-assisted
 //! schedulers and governors (`M6.10`, `DAB-535`).
 //!
 //! Enforces three strict invariants whenever cores are reserved in

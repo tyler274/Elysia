@@ -679,33 +679,36 @@ fn register_rdma_sysfs(soft: &SoftDevice, major: u64) {
     reg(&["infiniband_verbs", "uverbs0", "abi_version"], abi_str);
     reg(
         &["infiniband_verbs", "uverbs0", "ibdev"],
-        String::from("moss0\n"),
+        String::from("elysia0\n"),
     );
     reg(&["infiniband_verbs", "uverbs0", "dev"], dev_str);
 
-    reg(&["infiniband", "moss0", "fw_ver"], String::from("0.2.2\n"));
     reg(
-        &["infiniband", "moss0", "node_type"],
+        &["infiniband", "elysia0", "fw_ver"],
+        String::from("0.2.2\n"),
+    );
+    reg(
+        &["infiniband", "elysia0", "node_type"],
         String::from("1: CA\n"),
     );
     reg(
-        &["infiniband", "moss0", "node_guid"],
+        &["infiniband", "elysia0", "node_guid"],
         format_guid_colon(soft.device.node_guid),
     );
     reg(
-        &["infiniband", "moss0", "sys_image_guid"],
+        &["infiniband", "elysia0", "sys_image_guid"],
         format_guid_colon(soft.device.sys_image_guid),
     );
     reg(
-        &["infiniband", "moss0", "ports", "1", "state"],
+        &["infiniband", "elysia0", "ports", "1", "state"],
         String::from(format_port_state(soft.port.state)),
     );
     reg(
-        &["infiniband", "moss0", "ports", "1", "phys_state"],
+        &["infiniband", "elysia0", "ports", "1", "phys_state"],
         String::from(format_phys_state(soft.port.phys_state)),
     );
     reg(
-        &["infiniband", "moss0", "ports", "1", "link_layer"],
+        &["infiniband", "elysia0", "ports", "1", "link_layer"],
         String::from(format_link_layer(soft.port.link_layer)),
     );
 }
@@ -723,7 +726,7 @@ impl Default for RdmaNetlinkSocket {
 }
 
 impl RdmaNetlinkSocket {
-    /// Creates a new `NETLINK_RDMA` socket exposing `moss0`.
+    /// Creates a new `NETLINK_RDMA` socket exposing `elysia0`.
     pub const fn new() -> Self {
         Self {
             bound_pid: SpinLock::new(0),
@@ -743,13 +746,13 @@ impl RdmaNetlinkSocket {
         } else {
             *self.bound_pid.lock_save_irq()
         };
-        let soft = SoftDevice::moss(DEVICE_MAX_PD);
+        let soft = SoftDevice::elysia(DEVICE_MAX_PD);
         if rdma_nl_client(msg_type) == RDMA_NL_NLDEV {
             match rdma_nl_op(msg_type) {
                 RDMA_NLDEV_CMD_GET => {
                     let info = NldevInfo {
                         dev_index: 1,
-                        dev_name: "moss0",
+                        dev_name: "elysia0",
                         fw_ver: "0.2.2",
                         port_count: u32::from(soft.device.phys_port_cnt),
                         node_guid: soft.device.node_guid,
@@ -1009,7 +1012,7 @@ pub fn uverbs_chardev_init(_bus: &mut PlatformBus, dm: &mut DriverManager) -> Re
         },
         FilePermissions::from_bits_retain(0o666),
     )?;
-    let soft = SoftDevice::moss(DEVICE_MAX_PD);
+    let soft = SoftDevice::elysia(DEVICE_MAX_PD);
     register_rdma_sysfs(&soft, major);
     let dev = Arc::new(UverbsDevice {
         soft,

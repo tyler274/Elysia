@@ -290,7 +290,7 @@ fn redteam_rootkit_hook_containment_minimal_trace_and_off() {
 
     // Invalid cmdline override must fail closed with InvalidProfileValue.
     assert_eq!(
-        BpfHookProfile::from_cmdline("moss.bpf_hooks=permissive"),
+        BpfHookProfile::from_cmdline("elysia.bpf_hooks=permissive"),
         Err(HookError::InvalidProfileValue)
     );
 }

@@ -11,7 +11,7 @@ use core::ffi::{CStr, c_char};
 pub const UTS_FIELD_LEN: usize = 65;
 
 /// Default OS name (`utsname.sysname`).
-pub const DEFAULT_SYSNAME: &CStr = c"Moss";
+pub const DEFAULT_SYSNAME: &CStr = c"Elysia";
 
 /// Default compatibility release reported to libc/systemd (`utsname.release`).
 pub const DEFAULT_RELEASE: &CStr = c"6.12.0";
@@ -55,7 +55,7 @@ pub fn is_valid_uts_datetime(datetime: &str) -> bool {
         && day.parse::<u8>().is_ok()
 }
 
-/// Validates a `uname -v` version string (`"#1 Moss [SMP] <datetime>"`).
+/// Validates a `uname -v` version string (`"#1 Elysia [SMP] <datetime>"`).
 #[must_use]
 pub fn is_valid_uts_version(version: &str, smp: bool) -> bool {
     let mut parts = if smp {
@@ -69,7 +69,7 @@ pub fn is_valid_uts_version(version: &str, smp: bool) -> bool {
     if !build_num.starts_with('#') {
         return false;
     }
-    if parts.next() != Some("Moss") {
+    if parts.next() != Some("Elysia") {
         return false;
     }
     if smp && parts.next() != Some("SMP") {
@@ -88,7 +88,7 @@ mod tests {
     #[test]
     fn copies_and_truncates_safely() {
         let mut buf = [0 as c_char; 5];
-        copy_bytes_to_c_char_arr(&mut buf, b"Moss\0");
+        copy_bytes_to_c_char_arr(&mut buf, b"Elys\0");
         assert_eq!(buf[0] as u8, b'M');
         assert_eq!(buf[3] as u8, b's');
         assert_eq!(buf[4], 0);
@@ -102,19 +102,19 @@ mod tests {
     #[test]
     fn validates_smp_and_up_versions() {
         assert!(is_valid_uts_version(
-            "#1 Moss SMP Tue Feb 20 12:34:56 UTC 2026",
+            "#1 Elysia SMP Tue Feb 20 12:34:56 UTC 2026",
             true
         ));
         assert!(is_valid_uts_version(
-            "#42 Moss Wed Dec 20 01:02:03 UTC 2026",
+            "#42 Elysia Wed Dec 20 01:02:03 UTC 2026",
             false
         ));
         assert!(!is_valid_uts_version(
-            "#1 Moss Tue Feb 20 12:34:56 UTC 2026",
+            "#1 Elysia Tue Feb 20 12:34:56 UTC 2026",
             true
         ));
         assert!(!is_valid_uts_version(
-            "1 Moss SMP Tue Feb 20 12:34:56 UTC 2026",
+            "1 Elysia SMP Tue Feb 20 12:34:56 UTC 2026",
             true
         ));
     }

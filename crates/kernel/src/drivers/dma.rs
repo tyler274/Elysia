@@ -1,4 +1,4 @@
-//! Coherent DMA and scatter-gather buffers backed by Moss's buddy
+//! Coherent DMA and scatter-gather buffers backed by Elysia's buddy
 //! `FrameAllocator` and the `PAGE_OFFSET` direct linear mapping.
 //!
 //! The audited implementation lives in `elysia_ostd::dma`; this module binds it

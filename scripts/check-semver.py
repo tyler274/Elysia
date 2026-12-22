@@ -2,7 +2,7 @@
 """Validate SemVer 2.0.0 format, monotonicity vs prior git tag, and bump guidance.
 
 Usage:
-  python3 -W error -B scripts/check-semver.py [--manifest crates/elysia/Cargo.toml] [--tag vX.Y.Z]
+  python3 -W error -B scripts/check-semver.py [--manifest crates/kernel/Cargo.toml] [--tag vX.Y.Z]
   python3 -W error -B scripts/check-semver.py --self-test
 
 Checks:
@@ -184,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="Validate SemVer 2.0.0 monotonicity and release tag parity"
     )
-    ap.add_argument("--manifest", default="crates/elysia/Cargo.toml")
+    ap.add_argument("--manifest", default="crates/kernel/Cargo.toml")
     ap.add_argument("--repo", default=".")
     ap.add_argument(
         "--tag",

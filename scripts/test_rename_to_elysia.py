@@ -82,7 +82,7 @@ class RealRepoCoverageTests(unittest.TestCase):
             self.assertIn(parts[1], domain_set)
             self.assertTrue(rel in members or (REPO_ROOT / rel / "Cargo.toml").is_file())
         self.assertTrue((REPO_ROOT / "crates/elysia/Cargo.toml").is_file())
-        self.assertTrue((REPO_ROOT / "crates/zfs/moss-zfs/Cargo.toml").is_file())
+        self.assertTrue((REPO_ROOT / "crates/zfs/elysia-zfs/Cargo.toml").is_file())
         self.assertTrue((REPO_ROOT / "crates/core/elysia-lib/Cargo.toml").is_file())
         self.assertTrue((REPO_ROOT / "elysia-macros/Cargo.toml").is_file())
 
@@ -144,15 +144,15 @@ class ReplacerUnitTests(unittest.TestCase):
         rust_in = (
             "use libkernel::foo;\n"
             "use libkernel_core::bar;\n"
-            "// https://github.com/hexagonal-sun/moss-kernel\n"
-            "// https://github.com/tyler274/moss-kernel.git\n"
+            "// https://github.com/hexagonal-sun/elysia-kernel\n"
+            "// https://github.com/tyler274/elysia-kernel.git\n"
             '// crates/libkernel-core/src/lib.rs\n'
         )
         rust_out, _ = renamer._replace_preserving_urls(rust_in, rust_pat, path_map, rust_map)
         self.assertIn("use elysia_lib::foo;", rust_out)
         self.assertIn("use elysia_core::bar;", rust_out)
-        self.assertIn("https://github.com/hexagonal-sun/moss-kernel", rust_out)
-        self.assertIn("https://github.com/tyler274/moss-kernel.git", rust_out)
+        self.assertIn("https://github.com/hexagonal-sun/elysia-kernel", rust_out)
+        self.assertIn("https://github.com/tyler274/elysia-kernel.git", rust_out)
         self.assertIn("// crates/core/elysia-core/src/lib.rs", rust_out)
 
     def test_cargo_path_rewriting_handles_depth_and_subdirs(self) -> None:
@@ -162,9 +162,9 @@ class ReplacerUnitTests(unittest.TestCase):
             "crates/libkernel-security": "crates/security/security",
             "crates/libkernel-bpf": "crates/security/bpf",
             "crates/libkernel-bpf-jit": "crates/security/bpf-jit",
-            "crates/moss-zfs": "crates/zfs/elysia-zfs",
+            "crates/elysia-zfs": "crates/zfs/elysia-zfs",
             "crates/drm": "crates/drivers/drm",
-            "moss-macros": "elysia-macros",
+            "elysia-macros": "elysia-macros",
         }
         self.assertEqual(
             renamer._rewrite_cargo_path_value("crates/drm", "", "", path_map),
@@ -184,13 +184,13 @@ class ReplacerUnitTests(unittest.TestCase):
         )
         self.assertEqual(
             renamer._rewrite_cargo_path_value(
-                "../../moss-macros", "crates/libkernel-core", "crates/core/elysia-core", path_map
+                "../../elysia-macros", "crates/libkernel-core", "crates/core/elysia-core", path_map
             ),
             "../../../elysia-macros",
         )
         self.assertIsNone(
             renamer._rewrite_cargo_path_value(
-                "..", "crates/moss-zfs/fuzz", "crates/zfs/elysia-zfs/fuzz", path_map
+                "..", "crates/elysia-zfs/fuzz", "crates/zfs/elysia-zfs/fuzz", path_map
             )
         )
         self.assertEqual(
@@ -271,7 +271,7 @@ class TempRepoApplyTests(unittest.TestCase):
                 "Cargo.toml",
                 '[workspace]\nmembers = [\n'
                 '  "libkernel",\n'
-                '  "moss-macros",\n'
+                '  "elysia-macros",\n'
                 '  "uefi-stub",\n'
                 '  "usertest",\n'
                 '  "crates/libkernel-core",\n'
@@ -285,14 +285,14 @@ class TempRepoApplyTests(unittest.TestCase):
             )
             _write(root, "libkernel/Cargo.toml", '[package]\nname = "libkernel"\nversion = "0.1.0"\n')
             _write(root, "libkernel/src/lib.rs", "pub fn k() {}\n")
-            _write(root, "moss-macros/Cargo.toml", '[package]\nname = "moss-macros"\nversion = "0.1.0"\n')
-            _write(root, "uefi-stub/Cargo.toml", '[package]\nname = "moss-uefi"\nversion = "0.1.0"\n')
+            _write(root, "elysia-macros/Cargo.toml", '[package]\nname = "elysia-macros"\nversion = "0.1.0"\n')
+            _write(root, "uefi-stub/Cargo.toml", '[package]\nname = "elysia-uefi"\nversion = "0.1.0"\n')
             _write(root, "usertest/Cargo.toml", '[package]\nname = "usertest"\nversion = "0.1.0"\n')
             _write(
                 root,
                 "crates/libkernel-core/Cargo.toml",
                 '[package]\nname = "libkernel-core"\nversion = "0.1.0"\n'
-                '[dependencies]\nmoss-macros = { path = "../../moss-macros" }\n',
+                '[dependencies]\nelysia-macros = { path = "../../elysia-macros" }\n',
             )
             _write(
                 root,
@@ -306,19 +306,19 @@ class TempRepoApplyTests(unittest.TestCase):
                 '[dependencies]\nlibkernel-security = { path = "../libkernel-security" }\n',
             )
             _write(root, "crates/drm/Cargo.toml", '[package]\nname = "drm"\nversion = "0.1.0"\n')
-            _write(root, "crates/moss-zfs/Cargo.toml", '[package]\nname = "moss-zfs"\nversion = "0.1.0"\n')
+            _write(root, "crates/elysia-zfs/Cargo.toml", '[package]\nname = "elysia-zfs"\nversion = "0.1.0"\n')
             _write(
                 root,
-                "crates/moss-zfs/fuzz/Cargo.toml",
-                '[package]\nname = "moss-zfs-fuzz"\nversion = "0.1.0"\n'
-                '[dependencies]\nmoss-zfs = { path = "..", features = ["std"] }\n',
+                "crates/elysia-zfs/fuzz/Cargo.toml",
+                '[package]\nname = "elysia-zfs-fuzz"\nversion = "0.1.0"\n'
+                '[dependencies]\nelysia-zfs = { path = "..", features = ["std"] }\n',
             )
             _write(
                 root,
                 "src/main.rs",
                 "use libkernel::k;\n"
-                "// https://github.com/hexagonal-sun/moss-kernel\n"
-                "// https://github.com/tyler274/moss-kernel.git\n",
+                "// https://github.com/hexagonal-sun/elysia-kernel\n"
+                "// https://github.com/tyler274/elysia-kernel.git\n",
             )
             _commit_all(root)
 
@@ -330,7 +330,7 @@ class TempRepoApplyTests(unittest.TestCase):
             self.assertTrue((root / "crates/core/fd-table/Cargo.toml").is_file())
             self.assertTrue((root / "crates/security/security/Cargo.toml").is_file())
             self.assertTrue((root / "crates/drivers/drm/Cargo.toml").is_file())
-            self.assertTrue((root / "crates/zfs/moss-zfs/fuzz/Cargo.toml").is_file())
+            self.assertTrue((root / "crates/zfs/elysia-zfs/fuzz/Cargo.toml").is_file())
             self.assertTrue((root / "elysia-macros/Cargo.toml").is_file())
             self.assertTrue((root / "uefi-stub/Cargo.toml").is_file())
             self.assertTrue((root / "usertest/Cargo.toml").is_file())
@@ -344,8 +344,8 @@ class TempRepoApplyTests(unittest.TestCase):
                 (root / "crates/core/fd-table/Cargo.toml").read_text(encoding="utf-8"),
             )
             self.assertIn(
-                'moss-zfs = { path = "..", features = ["std"] }',
-                (root / "crates/zfs/moss-zfs/fuzz/Cargo.toml").read_text(encoding="utf-8"),
+                'elysia-zfs = { path = "..", features = ["std"] }',
+                (root / "crates/zfs/elysia-zfs/fuzz/Cargo.toml").read_text(encoding="utf-8"),
             )
             self.assertIn(
                 'drm = { path = "crates/drivers/drm" }',
@@ -353,8 +353,8 @@ class TempRepoApplyTests(unittest.TestCase):
             )
             main_rs = (root / "src/main.rs").read_text(encoding="utf-8")
             self.assertIn("use elysia_lib::k;", main_rs)
-            self.assertIn("https://github.com/hexagonal-sun/moss-kernel", main_rs)
-            self.assertIn("https://github.com/tyler274/moss-kernel.git", main_rs)
+            self.assertIn("https://github.com/hexagonal-sun/elysia-kernel", main_rs)
+            self.assertIn("https://github.com/tyler274/elysia-kernel.git", main_rs)
 
             # Second run must be a true idempotent no-op (including standalone nested crate).
             self.assertEqual(

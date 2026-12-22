@@ -1,7 +1,7 @@
 //! Core `#![no_std]` identity and boot-contract primitives for the Elysia kernel.
 //!
 //! Elysia (Miss Pink Elf) is a high-assurance, Linux-compatible Rust OS kernel
-//! evolving from Moss. This crate has zero dependencies, forbids `unsafe` code,
+//! with zero unsafe code. This crate has zero dependencies, forbids `unsafe` code,
 //! and exposes shared descriptor types consumed by the kernel, bootloaders, and
 //! host tooling.
 

@@ -1697,8 +1697,8 @@ mod tests {
             Err(DrtmError::NotLaunched)
         );
 
-        let l0 = b"moss-l0-hypervisor-image-v1";
-        let vtl1 = b"moss-vtl1-secure-kernel-v1";
+        let l0 = b"elysia-l0-hypervisor-image-v1";
+        let vtl1 = b"elysia-vtl1-secure-kernel-v1";
 
         let bank_a = a.skinit_launch(l0, vtl1);
         let bank_b = b.skinit_launch(l0, vtl1);

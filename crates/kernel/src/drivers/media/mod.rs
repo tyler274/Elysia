@@ -1,7 +1,7 @@
 //! Cyrene audio and video subsystem wiring (`M6.8e` / `DAB-228`).
 //!
 //! Connects the pure-safe `#![forbid(unsafe_code)]` [`media`] crate
-//! to Moss's `devfs` and `DriverManager` character-device layer:
+//! to Elysia's `devfs` and `DriverManager` character-device layer:
 //! - [`audio`]: PCIe Intel HDA (`10de:22ba`, `1002:1640`, `1022:15e3`) and USB
 //!   Audio Class 1.0/2.0 (Focusrite Scarlett 4i4 Gen 4 `1235:821a`, Realtek
 //!   ALC408x `26ce:0a0b`, EMEET SmartCam C960 mic `328f:00e2`) exposing

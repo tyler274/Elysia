@@ -3,7 +3,7 @@
 Uses the committed OpenZFS 2.4.5 RAIDZ1 fixture in `usertest/fixtures/m5b-raidz1/`
 (decompressed into a temp directory; repo fixture files are never modified).
 When OpenZFS encrypted fixtures (`encraw`/`encpass`) are present via
-`--enc-fixtures` or `MOSS_ZFS_ORACLE_DIR` (default `/tmp/curie-zfs-oracle-fixtures-v2`),
+`--enc-fixtures` or `ELYSIA_ZFS_ORACLE_DIR` (default `/tmp/curie-zfs-oracle-fixtures-v2`),
 also boots live wrong-key `ZFS_IOC_LOAD_KEY` tests verifying AES-256-GCM
 `MacVerificationFailed` returns exact `-EINVAL` (`-22`) / `ReplyStatus::InvalidArg` (`22`).
 
@@ -24,7 +24,7 @@ import time
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[3]
 FIXTURE_DIR = REPO / "usertest/fixtures/m5b-raidz1"
-DEFAULT_KERNEL = REPO / "target/x86_64-unknown-none/release/moss"
+DEFAULT_KERNEL = REPO / "target/x86_64-unknown-none/release/elysia"
 
 VDEV_LABEL_START_SIZE = 4 * 1024 * 1024
 VDEV_LABEL_END_SIZE = 512 * 1024
@@ -298,7 +298,7 @@ def parse_args(argv):
         "--enc-fixtures",
         type=Path,
         default=None,
-        help="Directory with OpenZFS encraw/encpass fixtures (defaults to MOSS_ZFS_ORACLE_DIR or /tmp/curie-zfs-oracle-fixtures-v2 when present)",
+        help="Directory with OpenZFS encraw/encpass fixtures (defaults to ELYSIA_ZFS_ORACLE_DIR or /tmp/curie-zfs-oracle-fixtures-v2 when present)",
     )
     return ap.parse_args(argv)
 
@@ -309,7 +309,7 @@ if __name__ == "__main__":
     args = parse_args(sys.argv[1:])
     require_enc = args.enc_fixtures is not None
     enc_dir = args.enc_fixtures or Path(
-        os.environ.get("MOSS_ZFS_ORACLE_DIR", "/tmp/curie-zfs-oracle-fixtures-v2")
+        os.environ.get("ELYSIA_ZFS_ORACLE_DIR", "/tmp/curie-zfs-oracle-fixtures-v2")
     )
     with tempfile.TemporaryDirectory(prefix="elysia-zfs-eio-") as d:
         run(Path(d), args.kernel, enc_fixtures=enc_dir, require_enc=require_enc)

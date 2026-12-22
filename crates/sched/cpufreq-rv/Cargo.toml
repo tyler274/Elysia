@@ -2,7 +2,7 @@
 name = "cpufreq-rv"
 version = "0.1.0"
 edition = "2024"
-description = "Pure-safe no_std RISC-V RPMI mailbox codec, DT capacity-dmips-mhz normalizer, and Sstc FIE for Moss"
+description = "Pure-safe no_std RISC-V RPMI mailbox codec, DT capacity-dmips-mhz normalizer, and Sstc FIE for Elysia"
 license = "MIT OR Apache-2.0"
 
 [dependencies]

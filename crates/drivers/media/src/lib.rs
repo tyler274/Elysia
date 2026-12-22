@@ -1,4 +1,4 @@
-//! Pure-safe `#![no_std]` Cyrene audio and video stack primitives for Moss.
+//! Pure-safe `#![no_std]` Cyrene audio and video stack primitives for Elysia.
 //!
 //! Covers hardware-neutral, allocation-free protocol parsers, ring state
 //! machines, and Cyrene device quirk profiles:

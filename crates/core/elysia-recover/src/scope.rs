@@ -1,7 +1,7 @@
 //! Opt-in SEGV recovery scope (`catch_segv`), anti-livelock budget, and
 //! monotone quarantine controller.
 
-use crate::abi::{FaultReport, MossFaultPolicy, RecoverError};
+use crate::abi::{ElysiaFaultPolicy, FaultReport, RecoverError};
 use crate::cow::{CowError, CowVmaRegion, RollbackStats};
 
 /// Recovery decision returned by [`RecoverController::on_fault`].
@@ -98,11 +98,11 @@ impl RecoveryBudget {
 
 /// Pure-safe per-scope SEGV recovery controller (`RT-M6`).
 ///
-/// Defaults strictly to [`MossFaultPolicy::FailClosed`] and escalates
+/// Defaults strictly to [`ElysiaFaultPolicy::FailClosed`] and escalates
 /// monotonically to permanent quarantine when the recovery budget is exhausted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoverController {
-    policy: MossFaultPolicy,
+    policy: ElysiaFaultPolicy,
     budget: RecoveryBudget,
     cold_restart: bool,
     quarantined: bool,
@@ -121,7 +121,7 @@ impl RecoverController {
     #[must_use]
     pub const fn fail_closed() -> Self {
         Self {
-            policy: MossFaultPolicy::FailClosed,
+            policy: ElysiaFaultPolicy::FailClosed,
             budget: RecoveryBudget::fail_closed(),
             cold_restart: false,
             quarantined: false,
@@ -132,7 +132,11 @@ impl RecoverController {
 
     /// Creates an opt-in recovery controller with explicit policy and budget.
     #[must_use]
-    pub const fn new(policy: MossFaultPolicy, budget: RecoveryBudget, cold_restart: bool) -> Self {
+    pub const fn new(
+        policy: ElysiaFaultPolicy,
+        budget: RecoveryBudget,
+        cold_restart: bool,
+    ) -> Self {
         Self {
             policy,
             budget,
@@ -143,9 +147,9 @@ impl RecoverController {
         }
     }
 
-    /// Returns the active [`MossFaultPolicy`].
+    /// Returns the active [`ElysiaFaultPolicy`].
     #[must_use]
-    pub const fn policy(&self) -> MossFaultPolicy {
+    pub const fn policy(&self) -> ElysiaFaultPolicy {
         self.policy
     }
 
@@ -188,11 +192,13 @@ impl RecoverController {
         report.attempt = attempt;
         self.last_report = Some(report);
         Ok(match self.policy {
-            MossFaultPolicy::FailClosed => FaultDisposition::EscalateFailClosed,
-            MossFaultPolicy::PosixSigsegv => FaultDisposition::DeliverSigsegv,
-            MossFaultPolicy::Userfaultfd => FaultDisposition::DeliverUserfaultfd,
-            MossFaultPolicy::SafeResumeCheckpoint => FaultDisposition::ResumeCheckpoint { attempt },
-            MossFaultPolicy::RestartPartition => {
+            ElysiaFaultPolicy::FailClosed => FaultDisposition::EscalateFailClosed,
+            ElysiaFaultPolicy::PosixSigsegv => FaultDisposition::DeliverSigsegv,
+            ElysiaFaultPolicy::Userfaultfd => FaultDisposition::DeliverUserfaultfd,
+            ElysiaFaultPolicy::SafeResumeCheckpoint => {
+                FaultDisposition::ResumeCheckpoint { attempt }
+            }
+            ElysiaFaultPolicy::RestartPartition => {
                 if self.cold_restart {
                     FaultDisposition::RestartCold { attempt }
                 } else {

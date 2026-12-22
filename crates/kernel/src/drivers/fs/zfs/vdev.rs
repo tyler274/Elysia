@@ -2,7 +2,7 @@
 //!
 //! A RAIDZ vdev is shared by the read path and the TXG writer, so it sits
 //! behind a mutex. The kernel uses its IRQ-safe spinlock. Host tests compile
-//! this file on its own (`cfg(moss_zfs_host)`) and use `std::sync::Mutex`.
+//! this file on its own (`cfg(elysia_zfs_host)`) and use `std::sync::Mutex`.
 
 extern crate alloc;
 
@@ -20,14 +20,14 @@ pub(super) trait ZfsBlockDeviceMut: BlockDevice {
 }
 use elysia_zfs_ioctl::{ReplyStatus, ScanMode};
 
-#[cfg(moss_zfs_host)]
+#[cfg(elysia_zfs_host)]
 type RaidzLock<D> = std::sync::Mutex<RaidzVdev<D>>;
-#[cfg(not(moss_zfs_host))]
+#[cfg(not(elysia_zfs_host))]
 type RaidzLock<D> = crate::sync::SpinLock<RaidzVdev<D>>;
 
-#[cfg(moss_zfs_host)]
+#[cfg(elysia_zfs_host)]
 type MirrorLock<D> = std::sync::Mutex<MirrorVdev<D>>;
-#[cfg(not(moss_zfs_host))]
+#[cfg(not(elysia_zfs_host))]
 type MirrorLock<D> = crate::sync::SpinLock<MirrorVdev<D>>;
 
 type ScanReply = (ReplyStatus, u64, u64, u64);
@@ -233,56 +233,56 @@ impl<D: ZfsBlockDeviceMut + BlockDeviceMut> BlockDeviceMut for SharedDev<D> {
     }
 }
 
-#[cfg(moss_zfs_host)]
+#[cfg(elysia_zfs_host)]
 fn lock_raidz<D: BlockDevice>(
     v: &std::sync::Mutex<RaidzVdev<D>>,
 ) -> std::sync::MutexGuard<'_, RaidzVdev<D>> {
     v.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-#[cfg(moss_zfs_host)]
+#[cfg(elysia_zfs_host)]
 fn lock_raidz_mut<D: BlockDeviceMut>(
     v: &std::sync::Mutex<RaidzVdev<D>>,
 ) -> std::sync::MutexGuard<'_, RaidzVdev<D>> {
     v.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-#[cfg(not(moss_zfs_host))]
+#[cfg(not(elysia_zfs_host))]
 fn lock_raidz<D: BlockDevice>(
     v: &crate::sync::SpinLock<RaidzVdev<D>>,
 ) -> elysia_lib::sync::spinlock::SpinLockIrqGuard<'_, RaidzVdev<D>, crate::arch::ArchImpl> {
     v.lock_save_irq()
 }
 
-#[cfg(not(moss_zfs_host))]
+#[cfg(not(elysia_zfs_host))]
 fn lock_raidz_mut<D: BlockDeviceMut>(
     v: &crate::sync::SpinLock<RaidzVdev<D>>,
 ) -> elysia_lib::sync::spinlock::SpinLockIrqGuard<'_, RaidzVdev<D>, crate::arch::ArchImpl> {
     v.lock_save_irq()
 }
 
-#[cfg(moss_zfs_host)]
+#[cfg(elysia_zfs_host)]
 fn lock_mirror<D: BlockDevice>(
     v: &std::sync::Mutex<MirrorVdev<D>>,
 ) -> std::sync::MutexGuard<'_, MirrorVdev<D>> {
     v.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-#[cfg(moss_zfs_host)]
+#[cfg(elysia_zfs_host)]
 fn lock_mirror_mut<D: BlockDeviceMut>(
     v: &std::sync::Mutex<MirrorVdev<D>>,
 ) -> std::sync::MutexGuard<'_, MirrorVdev<D>> {
     v.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-#[cfg(not(moss_zfs_host))]
+#[cfg(not(elysia_zfs_host))]
 fn lock_mirror<D: BlockDevice>(
     v: &crate::sync::SpinLock<MirrorVdev<D>>,
 ) -> elysia_lib::sync::spinlock::SpinLockIrqGuard<'_, MirrorVdev<D>, crate::arch::ArchImpl> {
     v.lock_save_irq()
 }
 
-#[cfg(not(moss_zfs_host))]
+#[cfg(not(elysia_zfs_host))]
 fn lock_mirror_mut<D: BlockDeviceMut>(
     v: &crate::sync::SpinLock<MirrorVdev<D>>,
 ) -> elysia_lib::sync::spinlock::SpinLockIrqGuard<'_, MirrorVdev<D>, crate::arch::ArchImpl> {

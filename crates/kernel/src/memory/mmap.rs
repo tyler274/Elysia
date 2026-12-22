@@ -456,7 +456,7 @@ pub async fn sys_mremap(
     }
 
     if old_len == 0 {
-        // Linux only allows this special case for shareable mappings, which moss does not support yet.
+        // Linux only allows this special case for shareable mappings, which elysia does not support yet.
         return Err(KernelError::InvalidValue);
     }
 

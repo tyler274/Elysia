@@ -58,13 +58,13 @@ pub const TABLE_SLOTS: usize = 32;
 pub const FILE_MAX_PD: u32 = TABLE_SLOTS as u32 - 2;
 
 /// Protection domains one uid may hold at once across every file it opened: a quarter of
-/// the Moss device's 1024, so one user can never take the whole device-wide `max_pd`.
+/// the Elysia device's 1024, so one user can never take the whole device-wide `max_pd`.
 pub const USER_MAX_PD: u32 = 256;
 
 /// Default per-partition RDMA pin quota (`RT-M3` `ArenaQuota`): 64 MiB.
 pub const DEFAULT_PARTITION_PIN_BYTES: usize = 64 * 1024 * 1024;
 /// Default per-uid `RLIMIT_MEMLOCK` limit used when constructing a standalone `UverbsFile`:
-/// 64 KiB, matching the Linux and Moss default.
+/// 64 KiB, matching the Linux and Elysia default.
 pub const DEFAULT_MEMLOCK_BYTES: u64 = 64 * 1024;
 
 /// Per-uid protection domain quotas.
@@ -259,9 +259,9 @@ pub struct SoftDevice {
 }
 
 impl SoftDevice {
-    /// The Moss software RoCEv2 loopback device: one active Ethernet port supporting
+    /// The Elysia software RoCEv2 loopback device: one active Ethernet port supporting
     /// PDs, MRs, CQs, QPs, `POST_SEND`, and `POLL_CQ`.
-    pub fn moss(max_pd: u32) -> Self {
+    pub fn elysia(max_pd: u32) -> Self {
         Self {
             device: QueryDeviceResp {
                 node_guid: 0x4d4f_5353_0000_0001,

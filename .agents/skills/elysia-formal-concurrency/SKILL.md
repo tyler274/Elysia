@@ -35,7 +35,7 @@ Add new workspace crates with `loom_tests` to the `tier2-tcb-and-loom` job in `.
 ./scripts/run-verus.sh
 ```
 
-Uses cached Verus under `~/.cache/moss-verus/` (or `VERUS_BIN`). Every `.rs` file in `formal/verus/` is compiled and verified in parallel and must exit with 0 errors.
+Uses cached Verus under `~/.cache/elysia-verus/` (or `VERUS_BIN`). Every `.rs` file in `formal/verus/` is compiled and verified in parallel and must exit with 0 errors.
 
 ### Kani (bounded bit-exact Rust)
 

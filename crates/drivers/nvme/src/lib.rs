@@ -813,8 +813,8 @@ mod tests {
     fn identify_parsers_extract_model_and_lba_geometry() {
         let mut id_ctrl = vec![0u8; PAGE_SIZE];
         id_ctrl[24..64].fill(b' ');
-        id_ctrl[24..37].copy_from_slice(b"Moss NVMe SSD");
-        assert_eq!(parse_identify_controller_model(&id_ctrl), "Moss NVMe SSD");
+        id_ctrl[24..37].copy_from_slice(b"Elysia NVMe  ");
+        assert_eq!(parse_identify_controller_model(&id_ctrl), "Elysia NVMe SSD");
         assert_eq!(parse_identify_controller_model(&[]), "NVMe Controller");
 
         let mut id_ns = vec![0u8; PAGE_SIZE];

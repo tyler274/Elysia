@@ -1,4 +1,4 @@
-//! Linux pidfs statfs contract, exercised inside the AArch64 MOSS guest.
+//! Linux pidfs statfs contract, exercised inside the AArch64 ELYSIA guest.
 use crate::register_test;
 use std::{
     ffi::CString,

@@ -2,7 +2,7 @@
 name = "elysia-ostd"
 version = "0.1.0"
 edition = "2024"
-description = "Audited hardware-unsafe TCB for Moss: safe APIs over DMA memory and other hardware resources"
+description = "Audited hardware-unsafe TCB for Elysia: safe APIs over DMA memory and other hardware resources"
 license = "MIT"
 
 [dependencies]

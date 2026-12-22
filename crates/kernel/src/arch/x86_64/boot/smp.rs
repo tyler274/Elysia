@@ -136,7 +136,7 @@ extern "C" fn ap_rust_entry(cpu_id: usize, apic_id: u64, stack_top: u64) -> ! {
                 1 => run_heap_stress_phase1(cpu_id, online_cpus()),
                 2 => run_heap_stress_phase2(cpu_id),
                 3 => {
-                    // Transition this AP into Moss's EEVDF scheduler and Ring-3 idle/task loop.
+                    // Transition this AP into Elysia's EEVDF scheduler and Ring-3 idle/task loop.
                     X86_64::disable_interrupts();
                     crate::sched::sched_init_secondary();
                     AP_SCHED_READY.fetch_add(1, Ordering::AcqRel);

@@ -1,8 +1,8 @@
 //! Zero-`kani::assume` Kani CBMC harnesses for `elysia-recover`.
 
 use crate::abi::{
-    FaultAccessFlags, FaultKind, FaultReport, MOSS_FAULT_INFO_SIZE, MOSS_FAULT_INFO_VERSION,
-    MossFaultPolicy,
+    ELYSIA_FAULT_INFO_SIZE, ELYSIA_FAULT_INFO_VERSION, ElysiaFaultPolicy, FaultAccessFlags,
+    FaultKind, FaultReport,
 };
 use crate::cow::CowVmaRegion;
 use crate::scope::{FaultDisposition, RecoverController, RecoveryBudget};
@@ -10,16 +10,16 @@ use crate::scope::{FaultDisposition, RecoverController, RecoveryBudget};
 #[kani::proof]
 #[kani::unwind(65)]
 fn kani_fault_report_roundtrip_and_strict_validation() {
-    let raw: [u8; MOSS_FAULT_INFO_SIZE] = kani::any();
+    let raw: [u8; ELYSIA_FAULT_INFO_SIZE] = kani::any();
     if let Ok(report) = FaultReport::decode(&raw) {
-        assert!(report.version == MOSS_FAULT_INFO_VERSION);
-        assert!(report.struct_size == MOSS_FAULT_INFO_SIZE as u32);
+        assert!(report.version == ELYSIA_FAULT_INFO_VERSION);
+        assert!(report.struct_size == ELYSIA_FAULT_INFO_SIZE as u32);
         assert!(FaultKind::from_raw(report.fault_kind).is_some());
-        assert!(MossFaultPolicy::from_raw(report.policy).is_some());
+        assert!(ElysiaFaultPolicy::from_raw(report.policy).is_some());
         assert!(FaultAccessFlags::from_bits(report.access_flags).is_ok());
         assert!(report.reserved == 0);
 
-        let mut encoded = [0u8; MOSS_FAULT_INFO_SIZE];
+        let mut encoded = [0u8; ELYSIA_FAULT_INFO_SIZE];
         assert!(report.encode(&mut encoded).is_ok());
         assert!(encoded == raw);
     }
@@ -32,7 +32,7 @@ fn kani_recover_controller_default_fail_closed_and_monotone_quarantine() {
     let kind = FaultKind::from_raw(kind_raw).unwrap_or(FaultKind::Unknown);
     let report = FaultReport::new(
         kind,
-        MossFaultPolicy::FailClosed,
+        ElysiaFaultPolicy::FailClosed,
         kani::any(),
         kani::any(),
         kani::any(),

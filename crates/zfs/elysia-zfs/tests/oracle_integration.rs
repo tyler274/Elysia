@@ -16,7 +16,7 @@ use elysia_zfs::{
 };
 
 fn oracle_dir() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("MOSS_ZFS_ORACLE_DIR") {
+    if let Ok(p) = std::env::var("ELYSIA_ZFS_ORACLE_DIR") {
         let pb = PathBuf::from(p);
         if pb.is_dir() {
             return Some(pb);
@@ -691,7 +691,7 @@ fn big_endian_synthetic_vdev_cross_endian_probe() {
 }
 
 fn oracle_v2_dir() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("MOSS_ZFS_ORACLE_V2_DIR") {
+    if let Ok(p) = std::env::var("ELYSIA_ZFS_ORACLE_V2_DIR") {
         let pb = PathBuf::from(p);
         if pb.is_dir() {
             return Some(pb);
@@ -1047,7 +1047,7 @@ fn oracle_m4a_cow_txg_writer_and_zil_roundtrip() {
     let created_ino = writer
         .create_file(
             root,
-            "moss_m4a.txt",
+            "elysia_m4a.txt",
             0o644,
             0,
             0,
@@ -1057,7 +1057,7 @@ fn oracle_m4a_cow_txg_writer_and_zil_roundtrip() {
     writer
         .write_file(created_ino, 40, b"Appended atomically in TXG N+1.\n")
         .unwrap();
-    let subdir_ino = writer.create_dir(root, "moss_dir", 0o755, 0, 0).unwrap();
+    let subdir_ino = writer.create_dir(root, "elysia_dir", 0o755, 0, 0).unwrap();
     let nested_payload = vec![0x5au8; 8192];
     let _nested_ino = writer
         .create_file(subdir_ino, "nested.bin", 0o600, 0, 0, &nested_payload)
@@ -1070,7 +1070,7 @@ fn oracle_m4a_cow_txg_writer_and_zil_roundtrip() {
     assert_eq!(s1.committed_txg, orig_txg + 1);
 
     writer
-        .rename(root, "moss_m4a.txt", subdir_ino, "renamed_m4a.txt")
+        .rename(root, "elysia_m4a.txt", subdir_ino, "renamed_m4a.txt")
         .unwrap();
     writer.unlink(root, "ephemeral.tmp").unwrap();
 
@@ -1090,7 +1090,7 @@ fn oracle_m4a_cow_txg_writer_and_zil_roundtrip() {
 
     // Old name and unlinked ephemeral file must be gone
     assert_eq!(
-        fs_new.resolve_path("/moss_m4a.txt", true).err(),
+        fs_new.resolve_path("/elysia_m4a.txt", true).err(),
         Some(ZfsError::PathNotFound)
     );
     assert_eq!(
@@ -1100,7 +1100,7 @@ fn oracle_m4a_cow_txg_writer_and_zil_roundtrip() {
 
     // Renamed file in new subdir must have exact concatenated contents
     let ren_ino = fs_new
-        .resolve_path("/moss_dir/renamed_m4a.txt", true)
+        .resolve_path("/elysia_dir/renamed_m4a.txt", true)
         .unwrap();
     assert_eq!(ren_ino, created_ino);
     assert_eq!(
@@ -1109,7 +1109,7 @@ fn oracle_m4a_cow_txg_writer_and_zil_roundtrip() {
     );
 
     // Nested 8 KiB file must match byte-for-byte
-    let n_ino = fs_new.resolve_path("/moss_dir/nested.bin", true).unwrap();
+    let n_ino = fs_new.resolve_path("/elysia_dir/nested.bin", true).unwrap();
     assert_eq!(fs_new.read_file_all(n_ino).unwrap(), nested_payload);
 
     // Existing OpenZFS files must remain completely intact
@@ -1124,7 +1124,7 @@ fn oracle_m4a_cow_txg_writer_and_zil_roundtrip() {
     let ds_old = pool_old.open_dataset("plain", DatasetKey::None).unwrap();
     let fs_old = ZplFilesystem::open(pool_old.device(), &ds_old).unwrap();
     assert_eq!(
-        fs_old.resolve_path("/moss_dir", true).err(),
+        fs_old.resolve_path("/elysia_dir", true).err(),
         Some(ZfsError::PathNotFound)
     );
 
@@ -1179,9 +1179,9 @@ fn oracle_m4a_cow_txg_writer_and_zil_roundtrip() {
     assert!(next_bp.is_hole());
     assert_eq!(decoded_recs, zil_recs);
 
-    // Optional live export for external `curie-zfs-oracle verify` when MOSS_ZFS_M4A_OUT is set.
-    if let Ok(out_path) = std::env::var("MOSS_ZFS_M4A_OUT") {
-        std::fs::write(&out_path, &modified_bytes).expect("write MOSS_ZFS_M4A_OUT");
+    // Optional live export for external `curie-zfs-oracle verify` when ELYSIA_ZFS_M4A_OUT is set.
+    if let Ok(out_path) = std::env::var("ELYSIA_ZFS_M4A_OUT") {
+        std::fs::write(&out_path, &modified_bytes).expect("write ELYSIA_ZFS_M4A_OUT");
     }
 }
 
@@ -1390,11 +1390,11 @@ fn oracle_m5_snapshots_clones_zil_replay_and_self_healing_scrub() {
     assert_eq!(post_heal.valid_labels, 4);
 
     // Optional live exports for external `curie-zfs-oracle verify` when env vars are set.
-    if let Ok(out_path) = std::env::var("MOSS_ZFS_M5_OUT") {
-        std::fs::write(&out_path, dev.as_slice()).expect("write MOSS_ZFS_M5_OUT");
+    if let Ok(out_path) = std::env::var("ELYSIA_ZFS_M5_OUT") {
+        std::fs::write(&out_path, dev.as_slice()).expect("write ELYSIA_ZFS_M5_OUT");
     }
-    if let Ok(out_path) = std::env::var("MOSS_ZFS_M5_HEALED_OUT") {
-        std::fs::write(&out_path, damaged.as_slice()).expect("write MOSS_ZFS_M5_HEALED_OUT");
+    if let Ok(out_path) = std::env::var("ELYSIA_ZFS_M5_HEALED_OUT") {
+        std::fs::write(&out_path, damaged.as_slice()).expect("write ELYSIA_ZFS_M5_HEALED_OUT");
     }
 }
 
@@ -1407,7 +1407,7 @@ fn oracle_m5b_encrypted_cow_txg_snapshots_clones_and_raidz() {
     };
 
     // Prefer v2 fixtures when present because they include `encraw.img` and `encpass.img`.
-    let dir = if let Ok(p) = std::env::var("MOSS_ZFS_ORACLE_DIR") {
+    let dir = if let Ok(p) = std::env::var("ELYSIA_ZFS_ORACLE_DIR") {
         let pb = PathBuf::from(p);
         if pb.is_dir() { Some(pb) } else { None }
     } else if PathBuf::from("/tmp/curie-zfs-oracle-fixtures-v2").is_dir() {
@@ -1461,7 +1461,7 @@ fn oracle_m5b_encrypted_cow_txg_snapshots_clones_and_raidz() {
         let f_ino = writer
             .create_file(
                 root,
-                "moss_m5b_raw.txt",
+                "elysia_m5b_raw.txt",
                 0o644,
                 0,
                 0,
@@ -1473,7 +1473,7 @@ fn oracle_m5b_encrypted_cow_txg_snapshots_clones_and_raidz() {
             .unwrap();
 
         let dir_ino = writer
-            .create_dir(root, "moss_m5b_dir", 0o755, 0, 0)
+            .create_dir(root, "elysia_m5b_dir", 0o755, 0, 0)
             .unwrap();
         let _nested = writer
             .create_file(dir_ino, "nested.bin", 0o600, 0, 0, &multi_payload)
@@ -1541,8 +1541,8 @@ fn oracle_m5b_encrypted_cow_txg_snapshots_clones_and_raidz() {
         dev = child_writer.into_device();
     }
 
-    if let Ok(out_path) = std::env::var("MOSS_ZFS_M5B_ENCRAW_OUT") {
-        std::fs::write(&out_path, dev.as_slice()).expect("write MOSS_ZFS_M5B_ENCRAW_OUT");
+    if let Ok(out_path) = std::env::var("ELYSIA_ZFS_M5B_ENCRAW_OUT") {
+        std::fs::write(&out_path, dev.as_slice()).expect("write ELYSIA_ZFS_M5B_ENCRAW_OUT");
     }
 
     // Read back everything cleanly, verify space maps, and verify wrong key fails on clone!
@@ -1553,17 +1553,17 @@ fn oracle_m5b_encrypted_cow_txg_snapshots_clones_and_raidz() {
             .unwrap();
         let fs = ZplFilesystem::open(pool.device(), &ds).unwrap();
         assert_eq!(
-            fs.read_file_all(fs.resolve_path("/moss_m5b_raw.txt", true).unwrap())
+            fs.read_file_all(fs.resolve_path("/elysia_m5b_raw.txt", true).unwrap())
                 .unwrap(),
             b"Hello from Elysia-ZFS M5b encrypted TXG! Appended under AES-256-GCM.\n"
         );
         assert_eq!(
-            fs.read_file_all(fs.resolve_path("/moss_m5b_dir/nested.bin", true).unwrap())
+            fs.read_file_all(fs.resolve_path("/elysia_m5b_dir/nested.bin", true).unwrap())
                 .unwrap(),
             multi_payload
         );
         assert_eq!(
-            fs.read_file_all(fs.resolve_path("/moss_m5b_dir/moved.txt", true).unwrap())
+            fs.read_file_all(fs.resolve_path("/elysia_m5b_dir/moved.txt", true).unwrap())
                 .unwrap(),
             b"moved encrypted file"
         );
@@ -1578,7 +1578,7 @@ fn oracle_m5b_encrypted_cow_txg_snapshots_clones_and_raidz() {
             .open_dataset("encraw@m5b_snap", DatasetKey::Raw(&raw_key))
             .unwrap();
         let snap_fs = ZplFilesystem::open(pool.device(), &snap_ds).unwrap();
-        assert!(snap_fs.resolve_path("/moss_m5b_raw.txt", true).is_ok());
+        assert!(snap_fs.resolve_path("/elysia_m5b_raw.txt", true).is_ok());
 
         assert!(
             pool.open_dataset("encraw/clone_m5b", DatasetKey::Raw(&wrong_key))
@@ -1598,7 +1598,7 @@ fn oracle_m5b_encrypted_cow_txg_snapshots_clones_and_raidz() {
             clone_fs
                 .read_file_all(
                     clone_fs
-                        .resolve_path("/moss_m5b_dir/nested.bin", true)
+                        .resolve_path("/elysia_m5b_dir/nested.bin", true)
                         .unwrap()
                 )
                 .unwrap(),
@@ -1692,7 +1692,7 @@ fn oracle_m5b_encrypted_cow_txg_snapshots_clones_and_raidz() {
         let proot = pw.root_ino();
         pw.create_file(
             proot,
-            "moss_m5b_pass.txt",
+            "elysia_m5b_pass.txt",
             0o644,
             0,
             0,
@@ -1727,8 +1727,8 @@ fn oracle_m5b_encrypted_cow_txg_snapshots_clones_and_raidz() {
         pass_dev = cpw.into_device();
     }
 
-    if let Ok(out_path) = std::env::var("MOSS_ZFS_M5B_ENCPASS_OUT") {
-        std::fs::write(&out_path, pass_dev.as_slice()).expect("write MOSS_ZFS_M5B_ENCPASS_OUT");
+    if let Ok(out_path) = std::env::var("ELYSIA_ZFS_M5B_ENCPASS_OUT") {
+        std::fs::write(&out_path, pass_dev.as_slice()).expect("write ELYSIA_ZFS_M5B_ENCPASS_OUT");
     }
 
     {
@@ -1874,7 +1874,7 @@ fn oracle_m5b_encrypted_cow_txg_snapshots_clones_and_raidz() {
 }
 
 fn m5b_raidz_oracle_dir() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("MOSS_ZFS_M5B_ORACLE_DIR") {
+    if let Ok(p) = std::env::var("ELYSIA_ZFS_M5B_ORACLE_DIR") {
         let pb = PathBuf::from(p);
         if pb.join("raidz1-d0.img").is_file() {
             return Some(pb);
@@ -2070,7 +2070,7 @@ fn oracle_m5d_live_raidz1_degraded_reconstruction_and_scrub() {
 
             // Export repaired set for col 2 if requested for live OpenZFS `curie-zfs-oracle verify`.
             if failed_col == 2
-                && let Ok(out_dir) = std::env::var("MOSS_ZFS_M5D_REPAIRED_DIR")
+                && let Ok(out_dir) = std::env::var("ELYSIA_ZFS_M5D_REPAIRED_DIR")
             {
                 let out = std::path::Path::new(&out_dir);
                 std::fs::create_dir_all(out).unwrap();
@@ -2434,7 +2434,7 @@ fn oracle_m5f_raidz1_and_raidz2_rw_cow_txg_and_telemetry() {
     let ino = writer
         .create_file(
             root,
-            "moss_m5f_raidz1.txt",
+            "elysia_m5f_raidz1.txt",
             0o644,
             0,
             0,
@@ -2448,7 +2448,7 @@ fn oracle_m5f_raidz1_and_raidz2_rw_cow_txg_and_telemetry() {
 
     let mut rz = writer.into_device();
     // Optional export for live Linux OpenZFS 2.4.5 `curie-zfs-oracle verify`.
-    if let Ok(out_dir) = std::env::var("MOSS_ZFS_M5F_ORACLE_DIR") {
+    if let Ok(out_dir) = std::env::var("ELYSIA_ZFS_M5F_ORACLE_DIR") {
         let out = std::path::Path::new(&out_dir);
         std::fs::create_dir_all(out).unwrap();
         for idx in 0..3 {
@@ -2484,7 +2484,7 @@ fn oracle_m5f_raidz1_and_raidz2_rw_cow_txg_and_telemetry() {
     let ds = pool.open_dataset("m5b_raidz1", DatasetKey::None).unwrap();
     let fs = ZplFilesystem::open(pool.device(), &ds).unwrap();
     let got = fs
-        .read_file_all(fs.resolve_path("/moss_m5f_raidz1.txt", true).unwrap())
+        .read_file_all(fs.resolve_path("/elysia_m5f_raidz1.txt", true).unwrap())
         .unwrap();
     assert_eq!(
         got,
@@ -2951,8 +2951,8 @@ fn oracle_m5h_encrypted_raidz1_and_raidz2_rw_cow_txg_clones_self_heal() {
         let mut edev = ew.into_device();
 
         if let (Ok(out_img), Ok(out_key)) = (
-            std::env::var("MOSS_ZFS_M5H_ENCRAW_OUT"),
-            std::env::var("MOSS_ZFS_M5H_KEY_OUT"),
+            std::env::var("ELYSIA_ZFS_M5H_ENCRAW_OUT"),
+            std::env::var("ELYSIA_ZFS_M5H_KEY_OUT"),
         ) {
             std::fs::write(&out_img, edev.as_slice()).unwrap();
             std::fs::write(&out_key, rotated_key).unwrap();
@@ -3170,7 +3170,7 @@ fn oracle_m5i_snapshot_rollback_and_openzfs_zdb_oracle() {
             .unwrap();
         pw.commit_txg().unwrap();
         let mut pdev = pw.into_device();
-        if let Ok(out) = std::env::var("MOSS_ZFS_M5I_PLAIN_OUT") {
+        if let Ok(out) = std::env::var("ELYSIA_ZFS_M5I_PLAIN_OUT") {
             std::fs::write(&out, pdev.as_slice()).unwrap();
         }
         assert!(scrub_pool(&mut pdev, false).unwrap().is_clean());
@@ -3200,8 +3200,8 @@ fn oracle_m5i_snapshot_rollback_and_openzfs_zdb_oracle() {
         assert_eq!(rb.destroyed_snapshots, 1);
         let mut edev = ew.into_device();
         if let (Ok(out_img), Ok(out_key)) = (
-            std::env::var("MOSS_ZFS_M5I_ENCRAW_OUT"),
-            std::env::var("MOSS_ZFS_M5I_KEY_OUT"),
+            std::env::var("ELYSIA_ZFS_M5I_ENCRAW_OUT"),
+            std::env::var("ELYSIA_ZFS_M5I_KEY_OUT"),
         ) {
             std::fs::write(&out_img, edev.as_slice()).unwrap();
             std::fs::write(&out_key, rotated).unwrap();
@@ -3280,7 +3280,7 @@ fn encrypted_commit_and_reopen_openzfs_child() {
     use elysia_zfs::{DatasetKey, VecDevice, ZfsDatasetWriter, ZfsPool, ZplFilesystem};
 
     let dir = PathBuf::from(
-        std::env::var("MOSS_ZFS_ORACLE_DIR")
+        std::env::var("ELYSIA_ZFS_ORACLE_DIR")
             .unwrap_or_else(|_| String::from("/tmp/curie-zfs-oracle-fixtures-v2")),
     );
     let Ok(image) = std::fs::read(dir.join("encraw.img")) else {
@@ -3297,16 +3297,16 @@ fn encrypted_commit_and_reopen_openzfs_child() {
     let root = w.root_ino();
     w.create_file(
         root,
-        "moss-enc-child",
+        "elysia-enc-child",
         0o600,
         0,
         0,
-        b"moss writable encrypted child\n",
+        b"elysia writable encrypted child\n",
     )
     .unwrap();
     w.commit_and_reopen().unwrap();
     let dev = w.into_device();
-    if let Ok(out) = std::env::var("MOSS_ZFS_ENC_CHILD_OUT") {
+    if let Ok(out) = std::env::var("ELYSIA_ZFS_ENC_CHILD_OUT") {
         std::fs::write(out, dev.as_slice()).unwrap();
     }
     let pool = ZfsPool::open(&dev).unwrap();
@@ -3314,9 +3314,9 @@ fn encrypted_commit_and_reopen_openzfs_child() {
         .open_dataset("encraw/child", DatasetKey::Raw(&key))
         .unwrap();
     let fs = ZplFilesystem::open(&dev, &ds).unwrap();
-    let ino = fs.resolve_path("/moss-enc-child", true).unwrap();
+    let ino = fs.resolve_path("/elysia-enc-child", true).unwrap();
     assert_eq!(
         fs.read_file_all(ino).unwrap(),
-        b"moss writable encrypted child\n"
+        b"elysia writable encrypted child\n"
     );
 }

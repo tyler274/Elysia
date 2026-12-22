@@ -14,8 +14,8 @@ use crate::maps::{
     RcuEpoch, RcuRetiredList,
 };
 use crate::stream::{
-    BPF_STREAM_MAX_CAP, BpfStream, BpfStreamId, BpfStreamSet, MOSSTRACE_KIND_BPF_STREAM,
-    MOSSTRACE_RECORD_LEN, StreamTraceRecord, StreamTraceSink,
+    BPF_STREAM_MAX_CAP, BpfStream, BpfStreamId, BpfStreamSet, ELYSIATRACE_KIND_BPF_STREAM,
+    ELYSIATRACE_RECORD_LEN, StreamTraceRecord, StreamTraceSink,
 };
 use crate::uapi::{
     BPF_ANY, BPF_COMMON_ATTR_SIZE_V1, BPF_EXIST, BPF_F_NO_PREALLOC, BPF_F_NO_USER_CONV,
@@ -489,9 +489,9 @@ struct CountingSink {
 
 impl StreamTraceSink for CountingSink {
     fn on_record(&self, record: StreamTraceRecord) {
-        let mut encoded = [0u8; MOSSTRACE_RECORD_LEN];
-        record.encode_mosstrace_le(&mut encoded);
-        assert_eq!(encoded[18], MOSSTRACE_KIND_BPF_STREAM);
+        let mut encoded = [0u8; ELYSIATRACE_RECORD_LEN];
+        record.encode_elysiatrace_le(&mut encoded);
+        assert_eq!(encoded[18], ELYSIATRACE_KIND_BPF_STREAM);
         self.count.fetch_add(1, Ordering::Relaxed);
         self.last_written.store(record.arg0, Ordering::Relaxed);
         self.last_dropped.store(record.arg1, Ordering::Relaxed);

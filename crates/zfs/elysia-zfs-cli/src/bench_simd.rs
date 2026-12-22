@@ -292,13 +292,13 @@ fn bench_raidz1_pq(payload: &[u8]) -> Result<(u128, u128, bool), String> {
     }
     let sc_ns = t0.elapsed().as_nanos().max(1);
 
-    let mut moss_p = vec![0u8; len];
+    let mut elysia_p = vec![0u8; len];
     let t1 = Instant::now();
-    raidz_generate_parity(RaidzParity::Raidz1, &[d0, d1], &mut moss_p, None)
+    raidz_generate_parity(RaidzParity::Raidz1, &[d0, d1], &mut elysia_p, None)
         .map_err(|e| format!("raidz1 parity: {e}"))?;
     let mut rec_d0 = vec![0u8; len];
     let mut rec_d1 = d1.to_vec();
-    let mut rec_p = moss_p.clone();
+    let mut rec_p = elysia_p.clone();
     raidz_reconstruct_slices(
         RaidzParity::Raidz1,
         &mut [&mut rec_p, &mut rec_d0, &mut rec_d1],
@@ -307,7 +307,7 @@ fn bench_raidz1_pq(payload: &[u8]) -> Result<(u128, u128, bool), String> {
     .map_err(|e| format!("raidz1 reconstruct: {e}"))?;
     let sm_ns = t1.elapsed().as_nanos().max(1);
 
-    let matched = ref_p == moss_p && rec_d0 == d0;
+    let matched = ref_p == elysia_p && rec_d0 == d0;
     Ok((sc_ns, sm_ns, matched))
 }
 
@@ -327,20 +327,20 @@ fn bench_raidz2_pq(payload: &[u8]) -> Result<(u128, u128, bool), String> {
     }
     let sc_ns = t0.elapsed().as_nanos().max(1);
 
-    let mut moss_p = vec![0u8; len];
-    let mut moss_q = vec![0u8; len];
+    let mut elysia_p = vec![0u8; len];
+    let mut elysia_q = vec![0u8; len];
     let t1 = Instant::now();
     raidz_generate_parity(
         RaidzParity::Raidz2,
         &[d0, d1],
-        &mut moss_p,
-        Some(&mut moss_q),
+        &mut elysia_p,
+        Some(&mut elysia_q),
     )
     .map_err(|e| format!("raidz2 parity: {e}"))?;
     let mut rec_d0 = vec![0u8; len];
     let mut rec_d1 = vec![0u8; len];
-    let mut rec_p = moss_p.clone();
-    let mut rec_q = moss_q.clone();
+    let mut rec_p = elysia_p.clone();
+    let mut rec_q = elysia_q.clone();
     raidz_reconstruct_slices(
         RaidzParity::Raidz2,
         &mut [&mut rec_p, &mut rec_q, &mut rec_d0, &mut rec_d1],
@@ -349,7 +349,7 @@ fn bench_raidz2_pq(payload: &[u8]) -> Result<(u128, u128, bool), String> {
     .map_err(|e| format!("raidz2 reconstruct: {e}"))?;
     let sm_ns = t1.elapsed().as_nanos().max(1);
 
-    let matched = ref_p == moss_p && ref_q == moss_q && rec_d0 == d0 && rec_d1 == d1;
+    let matched = ref_p == elysia_p && ref_q == elysia_q && rec_d0 == d0 && rec_d1 == d1;
     Ok((sc_ns, sm_ns, matched))
 }
 

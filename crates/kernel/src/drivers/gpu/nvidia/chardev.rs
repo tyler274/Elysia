@@ -139,7 +139,7 @@ unsafe impl UserCopyable for NvUvmInitIoctl {}
 pub const NVIDIA_CTL_MINOR: u64 = 255;
 /// Linux NVIDIA character-device minor for `/dev/nvidia-modeset`.
 pub const NVIDIA_MODESET_MINOR: u64 = 254;
-/// Moss character-device minor for `/dev/nvidia-uvm` (on major `195`).
+/// Elysia character-device minor for `/dev/nvidia-uvm` (on major `195`).
 pub const NVIDIA_UVM_MINOR: u64 = UVM_DEV_MINOR_DEFAULT;
 /// Linux NVIDIA character-device minor for `/dev/nvidia0`.
 pub const NVIDIA_GPU0_MINOR: u64 = 0;

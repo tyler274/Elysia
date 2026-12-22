@@ -4,7 +4,7 @@ Core `#![no_std]`, `#![forbid(unsafe_code)]`, zero-dependency kernel identity
 and contract primitives for the **Elysia** kernel (Miss Pink Elf♪), the
 high-assurance, Linux-compatible async Rust OS kernel in the
 [Elysian Realm OS Stack](https://github.com/tyler274/elysian-realm)
-(derived upstream from [`hexagonal-sun/moss-kernel`](https://github.com/hexagonal-sun/moss-kernel)).
+(derived upstream from [`hexagonal-sun/elysia-kernel`](https://github.com/hexagonal-sun/elysia-kernel)).
 
 ## Scope
 

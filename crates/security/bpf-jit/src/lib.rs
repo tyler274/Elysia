@@ -1,4 +1,4 @@
-//! Pure-safe `#![no_std]` eBPF JIT compiler for Moss (`M7.12b`).
+//! Pure-safe `#![no_std]` eBPF JIT compiler for Elysia (`M7.12b`).
 //!
 //! Decoupled from `elysia-ostd` following the NetBSD `bpfjit` model:
 //! - [`policy`]: OpenBSD-style [`BpfJitPolicy`] (`Strict`, `Fast`, `InterpreterOnly`, `Off`),

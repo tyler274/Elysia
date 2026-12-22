@@ -1,9 +1,9 @@
 //! Pure-safe `#![no_std]` Time-Travel Debugging (`M7.7a` / `M7.7e`) primitives
-//! for Moss:
-//! - [`wire`]: `moss-wire` multiplexed `COBS` + `CRC32` serial framing (`Ch0..Ch3`).
+//! for Elysia:
+//! - [`wire`]: `elysia-wire` multiplexed `COBS` + `CRC32` serial framing (`Ch0..Ch3`).
 //! - [`gdb_rsp`]: GDB Remote Serial Protocol parser/encoder with UndoDB/TimeMachine
 //!   reverse extensions (`bc`, `bs`, `Z2`/`Z3`/`Z4`).
-//! - [`trace`]: `.mosstrace` binary event records and `WriteIndex` binary-search
+//! - [`trace`]: `.elysiatrace` binary event records and `WriteIndex` binary-search
 //!   reverse-watchpoint queries.
 
 #![cfg_attr(not(test), no_std)]
@@ -89,7 +89,7 @@ mod tests {
             assert_eq!(&dec[..dec_len], input.as_slice());
         }
 
-        // moss-wire frame with >= 254 non-zero payload bytes.
+        // elysia-wire frame with >= 254 non-zero payload bytes.
         let big_payload = alloc::vec![0x5Au8; 260];
         let pkt = encode_frame_alloc(WireChannel::Telemetry, 0, 99, &big_payload).unwrap();
         let frame = decode_frame(&pkt, &mut scratch).unwrap();

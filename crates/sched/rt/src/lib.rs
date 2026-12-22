@@ -1,5 +1,5 @@
 //! Pure-safe `#![no_std]` INTEGRITY Separation Kernel real-time primitives
-//! for Moss (`RT-M2`–`RT-M5` / `M9`):
+//! for Elysia (`RT-M2`–`RT-M5` / `M9`):
 //! - [`partition`]: major-frame time-partition schedule validation & IPC ACL matrix.
 //! - [`cbs`]: overflow-safe integer EDF/CBS admission control & budget enforcement.
 //! - [`fault_policy`]: `RT-M6.4` bounded fault-recovery & quarantine state machine.

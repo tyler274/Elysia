@@ -15,7 +15,7 @@ use crate::NtsyncError;
 use crate::object::{Acquired, ObjState, acquire_all};
 use crate::uapi::{NTSYNC_MAX_WAIT_COUNT, NtsyncEventArgs, NtsyncMutexArgs, NtsyncSemArgs};
 
-/// Caller-chosen identifier of an object (the moss driver uses the object
+/// Caller-chosen identifier of an object (the elysia driver uses the object
 /// file's id).
 pub type ObjId = u64;
 

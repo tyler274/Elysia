@@ -2,7 +2,7 @@
 name = "vbs"
 version = "0.1.0"
 edition = "2024"
-description = "Pure-safe no_std VBS & VSM (VTL0 vs VTL1) thin-hypervisor isolation policy crate for Moss"
+description = "Pure-safe no_std VBS & VSM (VTL0 vs VTL1) thin-hypervisor isolation policy crate for Elysia"
 license = "MIT"
 
 [dependencies]

@@ -248,7 +248,7 @@ pub unsafe fn setup_memory_and_paging(pvh: &PvhBootInfo) -> Result<MemorySetupSu
                 &mut ctx,
             )?;
             serial::write_fmt(format_args!(
-                "[moss-x86_64] mapped {label:<10} VA=0x{va_start:016x}..0x{va_end:016x} PA=0x{:08x} ({size} bytes)\n",
+                "[elysia-x86_64] mapped {label:<10} VA=0x{va_start:016x}..0x{va_end:016x} PA=0x{:08x} ({size} bytes)\n",
                 kernel_va_to_pa(va_start).value()
             ));
         }

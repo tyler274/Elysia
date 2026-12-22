@@ -21,7 +21,7 @@ pub const SCHED_FLAG_UTIL_CLAMP_MAX: u64 = 0x40;
 pub const SCHED_FLAG_KEEP_ALL: u64 = SCHED_FLAG_KEEP_POLICY | SCHED_FLAG_KEEP_PARAMS;
 /// Update utilization clamp flags (`SCHED_FLAG_UTIL_CLAMP`).
 pub const SCHED_FLAG_UTIL_CLAMP: u64 = SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX;
-/// All `sched_flags` bits accepted by Moss `sched_setattr(2)`.
+/// All `sched_flags` bits accepted by Elysia `sched_setattr(2)`.
 pub const SCHED_FLAG_ALL_SUPPORTED: u64 =
     SCHED_FLAG_RESET_ON_FORK | SCHED_FLAG_KEEP_ALL | SCHED_FLAG_UTIL_CLAMP;
 /// Reset sentinel (`-1`) for `sched_util_min` / `sched_util_max`.

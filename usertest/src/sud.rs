@@ -271,7 +271,7 @@ extern "C" fn sigsys_keep_blocked(_: libc::c_int, _: *mut libc::siginfo_t, _: *m
 }
 
 /// Kernel `struct sigaction` without `SA_RESTORER`, so the handler returns
-/// through the Moss signal trampoline rather than musl's restorer.
+/// through the Elysia signal trampoline rather than musl's restorer.
 #[repr(C)]
 struct KernelSigaction {
     handler: usize,

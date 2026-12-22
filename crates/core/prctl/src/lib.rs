@@ -1,4 +1,4 @@
-//! Pure-safe Linux `prctl(2)` and `PR_MOSS_*` option constants, operation
+//! Pure-safe Linux `prctl(2)` and `PR_ELYSIA_*` option constants, operation
 //! decoding, and scalar argument validation.
 
 #![no_std]
@@ -50,32 +50,32 @@ pub const PR_SET_SHADOW_STACK_STATUS: i32 = 75;
 /// Irreversibly lock CET shadow-stack status bits (Linux v7.4).
 pub const PR_LOCK_SHADOW_STACK_STATUS: i32 = 76;
 
-/// Moss: configure fault recovery policy.
-pub const PR_MOSS_SET_FAULT_POLICY: i32 = 0x4d4f_5353;
-/// Moss: query fault recovery policy.
-pub const PR_MOSS_GET_FAULT_POLICY: i32 = 0x4d4f_5354;
-/// Moss: arm task recovery checkpoint.
-pub const PR_MOSS_SET_CHECKPOINT: i32 = 0x4d4f_5355;
-/// Moss: configure partition QoS CLOS/RMID/CBM/MBA.
-pub const PR_MOSS_SET_PARTITION_QOS: i32 = 0x4d4f_5356;
-/// Moss: partition ACL operation.
-pub const PR_MOSS_PARTITION_ACL: i32 = 0x4d4f_5357;
-/// Moss: configure partition CBS budget.
-pub const PR_MOSS_SET_CBS_BUDGET: i32 = 0x4d4f_5358;
-/// Moss: toggle cache-exclusive partition mode.
-pub const PR_MOSS_SET_CACHE_EXCLUSIVE: i32 = 0x4d4f_5359;
-/// Moss: enter Capsicum capability mode.
-pub const PR_MOSS_CAP_ENTER: i32 = 0x4d4f_5360;
-/// Moss: query Capsicum capability mode.
-pub const PR_MOSS_CAP_GETMODE: i32 = 0x4d4f_5361;
-/// Moss: restrict capability rights on an fd.
-pub const PR_MOSS_CAP_RIGHTS_LIMIT: i32 = 0x4d4f_5362;
-/// Moss: restrict allowed ioctl commands on an fd.
-pub const PR_MOSS_CAP_IOCTLS_LIMIT: i32 = 0x4d4f_5363;
-/// Moss: query capability rights on an fd.
-pub const PR_MOSS_CAP_RIGHTS_GET: i32 = 0x4d4f_5364;
-/// Moss: configure per-core MemGuard bandwidth cap.
-pub const PR_MOSS_SET_MEMGUARD: i32 = 0x4d4f_5365;
+/// Elysia: configure fault recovery policy.
+pub const PR_ELYSIA_SET_FAULT_POLICY: i32 = 0x4d4f_5353;
+/// Elysia: query fault recovery policy.
+pub const PR_ELYSIA_GET_FAULT_POLICY: i32 = 0x4d4f_5354;
+/// Elysia: arm task recovery checkpoint.
+pub const PR_ELYSIA_SET_CHECKPOINT: i32 = 0x4d4f_5355;
+/// Elysia: configure partition QoS CLOS/RMID/CBM/MBA.
+pub const PR_ELYSIA_SET_PARTITION_QOS: i32 = 0x4d4f_5356;
+/// Elysia: partition ACL operation.
+pub const PR_ELYSIA_PARTITION_ACL: i32 = 0x4d4f_5357;
+/// Elysia: configure partition CBS budget.
+pub const PR_ELYSIA_SET_CBS_BUDGET: i32 = 0x4d4f_5358;
+/// Elysia: toggle cache-exclusive partition mode.
+pub const PR_ELYSIA_SET_CACHE_EXCLUSIVE: i32 = 0x4d4f_5359;
+/// Elysia: enter Capsicum capability mode.
+pub const PR_ELYSIA_CAP_ENTER: i32 = 0x4d4f_5360;
+/// Elysia: query Capsicum capability mode.
+pub const PR_ELYSIA_CAP_GETMODE: i32 = 0x4d4f_5361;
+/// Elysia: restrict capability rights on an fd.
+pub const PR_ELYSIA_CAP_RIGHTS_LIMIT: i32 = 0x4d4f_5362;
+/// Elysia: restrict allowed ioctl commands on an fd.
+pub const PR_ELYSIA_CAP_IOCTLS_LIMIT: i32 = 0x4d4f_5363;
+/// Elysia: query capability rights on an fd.
+pub const PR_ELYSIA_CAP_RIGHTS_GET: i32 = 0x4d4f_5364;
+/// Elysia: configure per-core MemGuard bandwidth cap.
+pub const PR_ELYSIA_SET_MEMGUARD: i32 = 0x4d4f_5365;
 /// Elysia: rootless OCI sandbox subid/peer-auth/3-tier containment lifecycle op.
 pub const PR_ELYSIA_OCI_SANDBOX_OP: i32 = 0x454c_5901;
 /// Elysia: delegated ZFS `DatasetLease` acquire/query/destroy/reap op.
@@ -158,7 +158,7 @@ pub const fn validate_no_new_privs(arg1: u64, arg2: u64) -> Result<(), PrctlErro
     Ok(())
 }
 
-/// Validates `PR_MOSS_SET_CACHE_EXCLUSIVE` arguments and returns the boolean mode.
+/// Validates `PR_ELYSIA_SET_CACHE_EXCLUSIVE` arguments and returns the boolean mode.
 pub const fn validate_cache_exclusive(
     arg1: u64,
     arg2: u64,

@@ -3,13 +3,13 @@
 //! The policy lives in [`security::capsicum`]; this module maps it
 //! onto processes and descriptors and exposes it through `prctl`:
 //!
-//! - `PR_MOSS_CAP_ENTER`: enter capability mode. One-way, inherited by
+//! - `PR_ELYSIA_CAP_ENTER`: enter capability mode. One-way, inherited by
 //!   children.
-//! - `PR_MOSS_CAP_GETMODE`: 1 if the caller is in capability mode, else 0.
-//! - `PR_MOSS_CAP_RIGHTS_LIMIT(fd, rights)`: narrow the rights of `fd`.
-//! - `PR_MOSS_CAP_IOCTLS_LIMIT(fd, cmds, ncmds)`: narrow the `ioctl`
+//! - `PR_ELYSIA_CAP_GETMODE`: 1 if the caller is in capability mode, else 0.
+//! - `PR_ELYSIA_CAP_RIGHTS_LIMIT(fd, rights)`: narrow the rights of `fd`.
+//! - `PR_ELYSIA_CAP_IOCTLS_LIMIT(fd, cmds, ncmds)`: narrow the `ioctl`
 //!   allow-list of `fd`.
-//! - `PR_MOSS_CAP_RIGHTS_GET(fd)`: the rights of `fd` as a bitmask.
+//! - `PR_ELYSIA_CAP_RIGHTS_GET(fd)`: the rights of `fd` as a bitmask.
 
 use core::sync::atomic::Ordering;
 

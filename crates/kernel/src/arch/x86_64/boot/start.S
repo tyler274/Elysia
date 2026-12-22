@@ -15,13 +15,13 @@
     .p2align 2
     .long _start32
 
-/* MOSS_ELFNOTE_ENTRY64 = 1: higher-half 64-bit entry VMA for UEFI EFI-stub handoff. */
-.section .note.Moss, "a", @note
+/* ELYSIA_ELFNOTE_ENTRY64 = 1: higher-half 64-bit entry VMA for UEFI EFI-stub handoff. */
+.section .note.Elysia, "a", @note
     .p2align 2
-    .long 5                 /* n_namesz = sizeof("Moss\0") */
+    .long 5                 /* n_namesz = sizeof("Elysia\0") */
     .long 8                 /* n_descsz = sizeof(u64) */
-    .long 1                 /* n_type   = MOSS_ELFNOTE_ENTRY64 */
-    .asciz "Moss"
+    .long 1                 /* n_type   = ELYSIA_ELFNOTE_ENTRY64 */
+    .asciz "Elysia"
     .p2align 2
     .quad _start64
 

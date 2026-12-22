@@ -50,7 +50,7 @@
       "crates/drivers/platform",
       "crates/drivers/tty",
       "crates/drivers/usb",
-      "crates/elysia",
+      "crates/kernel",
       "crates/fs/copy-range",
       "crates/fs/dm-crypt",
       "crates/fs/flock",

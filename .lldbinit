@@ -1,2 +1,2 @@
-target create --arch aarch64 target/aarch64-unknown-none-softfloat/debug/moss
+target create --arch aarch64 target/aarch64-unknown-none-softfloat/debug/elysia
 gdb-remote 1234

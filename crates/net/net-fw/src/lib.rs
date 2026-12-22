@@ -1,4 +1,4 @@
-//! Pure-safe `#![no_std]` stateful firewall core for Moss (`M6.8b.1`).
+//! Pure-safe `#![no_std]` stateful firewall core for Elysia (`M6.8b.1`).
 //!
 //! Zero-dependency, allocation-free implementation of:
 //! - [`packet`]: Malformed-safe IPv4/IPv6 + TCP/UDP/ICMP(v6) parser, CIDR matching,

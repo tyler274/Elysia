@@ -61,7 +61,7 @@ pub const EV_KEY: u16 = 0x01;
 pub const SYN_REPORT: u16 = 0x00;
 
 /// Default device name used when a uinput name buffer is empty or non-UTF8.
-pub const DEFAULT_DEVICE_NAME: &str = "moss-uinput";
+pub const DEFAULT_DEVICE_NAME: &str = "elysia-uinput";
 
 /// Error returned by input helper validation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -104,12 +104,12 @@ jobs:
       - name: Build and verify x86_64 bare-metal ELF and UEFI PE32+ UKI
         run: |
           cargo build --target x86_64-unknown-none
-          readelf -h -l -n target/x86_64-unknown-none/debug/moss
-          readelf -n target/x86_64-unknown-none/debug/moss | grep -q "Xen"
-          readelf -n target/x86_64-unknown-none/debug/moss | grep -q "Moss"
-          readelf -l target/x86_64-unknown-none/debug/moss | grep -q "0xffffffff80"
-          ./scripts/build-uefi-x86_64.sh --debug --kernel-elf target/x86_64-unknown-none/debug/moss --out build/moss-x86_64-debug.efi
-          head -c 2 build/moss-x86_64-debug.efi | grep -q "MZ"
+          readelf -h -l -n target/x86_64-unknown-none/debug/elysia
+          readelf -n target/x86_64-unknown-none/debug/elysia | grep -q "Xen"
+          readelf -n target/x86_64-unknown-none/debug/elysia | grep -q "Elysia"
+          readelf -l target/x86_64-unknown-none/debug/elysia | grep -q "0xffffffff80"
+          ./scripts/build-uefi-x86_64.sh --debug --kernel-elf target/x86_64-unknown-none/debug/elysia --out build/elysia-x86_64-debug.efi
+          head -c 2 build/elysia-x86_64-debug.efi | grep -q "MZ"
 
   libkernel-crates:
     name: Subcrate isolation — no_std checks, feature slices, and standalone crate tests
@@ -483,7 +483,7 @@ jobs:
         run: ./scripts/tcb-unsafe-audit.sh
 
       - name: Check residual legacy identifier refs (monotonic ratchet)
-        run: bash scripts/check-no-moss-refs.sh --max-hits 865
+        run: bash scripts/check-no-moss-refs.sh
 
       - name: Report forbid(unsafe_code) coverage and TCB size
         run: |
@@ -672,7 +672,7 @@ jobs:
       - name: Cache Verus binary & archive
         uses: actions/cache@v5
         with:
-          path: ~/.cache/moss-verus
+          path: ~/.cache/elysia-verus
           key: verus-0.2026.12.13.c2ee748-x86-linux
 
       - name: Verify all Verus formal proof modules

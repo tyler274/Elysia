@@ -190,7 +190,7 @@ fn mos_grows_past_96_objects_seeds_7_datasets_and_passes_zstreamdump() {
 #[test]
 fn real_openzfs_pool_grows_past_96_objects_bookmarks_and_passes_zdb() {
     let fixture = PathBuf::from(
-        std::env::var("MOSS_ZFS_ORACLE_DIR")
+        std::env::var("ELYSIA_ZFS_ORACLE_DIR")
             .unwrap_or_else(|_| String::from("/tmp/curie-zfs-oracle-fixtures")),
     )
     .join("plain.img");
@@ -236,7 +236,7 @@ fn real_openzfs_pool_grows_past_96_objects_bookmarks_and_passes_zdb() {
         mos.meta_dnode.dn_nlevels, mos.meta_dnode.dn_maxblkid
     );
 
-    let tmp_dir = std::env::temp_dir().join(format!("moss-w18-real-zdb-{}", std::process::id()));
+    let tmp_dir = std::env::temp_dir().join(format!("elysia-w18-real-zdb-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let img_path = tmp_dir.join("plain");

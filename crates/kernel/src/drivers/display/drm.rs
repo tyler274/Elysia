@@ -671,11 +671,14 @@ impl FileOps for DrmFileOps {
                 } else if let Some((vname, vdesc)) = vendor_id {
                     (vname.as_bytes(), vdesc.as_bytes())
                 } else if system_display().is_some() {
-                    (b"virtio_gpu".as_slice(), b"Moss VirtIO-GPU DRM".as_slice())
+                    (
+                        b"virtio_gpu".as_slice(),
+                        b"Elysia VirtIO-GPU DRM".as_slice(),
+                    )
                 } else {
                     (
-                        b"moss_drm".as_slice(),
-                        b"Moss DRM Display Driver".as_slice(),
+                        b"elysia_drm".as_slice(),
+                        b"Elysia DRM Display Driver".as_slice(),
                     )
                 };
                 copy_drm_string(ver.name, &mut ver.name_len, driver_name).await?;

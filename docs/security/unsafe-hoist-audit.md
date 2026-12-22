@@ -70,7 +70,7 @@ Measured by scanning non-comment `unsafe` lines and their immediate 6-line windo
 - **`crates/core/elysia-ostd/src/mmio.rs`** (`MmioRegion::zero_bytes`): bounds-checked volatile zeroization with `SeqCst` compiler fence.
 - **Kernel migration (`crates/kernel/src/arch/x86_64/boot/pvh.rs`)**: replaced `PVH_INFO`/`PVH_INFO_READY`, `BOOT_KEY_HANDOFF`/`BOOT_KEY_PRESENT`, and `PHILIA_HANDOFF_RAW`/`PHILIA_HANDOFF_PRESENT` with `EarlyInitCell`/`TakeOnceCell`, and routed all 7 physical-memory reads and the key-handoff wipe through a single `MmioRegion`. Eliminated **19 of 20** `unsafe {}` blocks in `pvh.rs` (`20 -> 1`, **-95%**).
 - **Cumulative Batch 1 + 2 kernel reduction**: **25 `unsafe {}` blocks eliminated** (`acpi.rs`: `8 -> 2`; `pvh.rs`: `20 -> 1`).
-- **Verification**: Verus (`formal/verus/ostd_hoist_b2_invariants.rs`), Kani (`kani_mmio_zero_bytes_bounds_checked`, `kani_take_once_cell_single_consume`), Loom (`loom_take_once_single_consumer`), Miri Tree Borrows leak-ON, dual-arch `moss --features smp` check, `tcb-unsafe-audit.sh`, and `proof-ratchet.sh`.
+- **Verification**: Verus (`formal/verus/ostd_hoist_b2_invariants.rs`), Kani (`kani_mmio_zero_bytes_bounds_checked`, `kani_take_once_cell_single_consume`), Loom (`loom_take_once_single_consumer`), Miri Tree Borrows leak-ON, dual-arch `elysia --features smp` check, `tcb-unsafe-audit.sh`, and `proof-ratchet.sh`.
 
 ## 5. Prioritized Roadmap Toward 88% Pure-Safe LOC
 

@@ -2,7 +2,7 @@
 name = "bpf"
 version = "0.1.0"
 edition = "2024"
-description = "Pure-safe no_std eBPF RFC 9669 ISA, BTF index, tnum/interval verifier, and bounded reference interpreter for Moss"
+description = "Pure-safe no_std eBPF RFC 9669 ISA, BTF index, tnum/interval verifier, and bounded reference interpreter for Elysia"
 license = "MIT"
 
 [dependencies]

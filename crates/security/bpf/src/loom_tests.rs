@@ -36,7 +36,7 @@ fn loom_bpf_stream_spsc_ordered_bytes() {
         let s = Arc::new(BpfStream::with_capacity(BpfStreamId::Stdout, 8).unwrap());
         let prod = Arc::clone(&s);
         let t = thread::spawn(move || {
-            assert_eq!(prod.write(b"moss").unwrap(), 4);
+            assert_eq!(prod.write(b"elysia").unwrap(), 4);
         });
         let mut out = [0u8; 4];
         let mut got = 0;
@@ -56,7 +56,7 @@ fn loom_bpf_stream_spsc_ordered_bytes() {
                 break;
             }
         }
-        assert_eq!(&out[..got], b"moss");
+        assert_eq!(&out[..got], b"elysia");
     });
 }
 

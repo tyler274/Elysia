@@ -192,7 +192,7 @@ fn verify_oracle_args(
 }
 
 #[test]
-#[ignore = "requires Firecracker and a built x86_64 Moss kernel"]
+#[ignore = "requires Firecracker and a built x86_64 Elysia kernel"]
 fn guest_sync_survives_restart() {
     // Creating an inode can cause an implicit getattr/commit. Start each run
     // from the same committed empty file so only the write needs flushing.
@@ -218,12 +218,12 @@ fn guest_sync_survives_restart() {
 /// then checks the image with OpenZFS `zdb -e -bbcc` and `zdb -e -d` and reads
 /// the file back through OpenZFS (`zdb -K -r` and `curie-zfs-oracle verify
 /// --child-key`). Requires gcc, OpenZFS `zdb`, `curie-zfs-oracle` (or
-/// `CURIE_ZFS_ORACLE`) and `MOSS_ZFS_ORACLE_DIR` (default
+/// `CURIE_ZFS_ORACLE`) and `ELYSIA_ZFS_ORACLE_DIR` (default
 /// `/tmp/curie-zfs-oracle-fixtures-v2`).
 #[test]
-#[ignore = "requires Firecracker, OpenZFS fixtures and a built x86_64 Moss kernel"]
+#[ignore = "requires Firecracker, OpenZFS fixtures and a built x86_64 Elysia kernel"]
 fn guest_encrypted_child_survives_restart() {
-    let fixtures = std::env::var("MOSS_ZFS_ORACLE_DIR")
+    let fixtures = std::env::var("ELYSIA_ZFS_ORACLE_DIR")
         .unwrap_or_else(|_| String::from("/tmp/curie-zfs-oracle-fixtures-v2"));
     let fixtures = Path::new(&fixtures);
     for (pool, format, key_name) in [
@@ -300,8 +300,8 @@ fn guest_encrypted_child_survives_restart() {
     }
 }
 
-/// What `enc_init.c` writes to `/pool/moss-sentinel` on the encrypted child.
-const SENTINEL: &[u8] = b"moss-encrypted-zfs-restart";
+/// What `enc_init.c` writes to `/pool/elysia-sentinel` on the encrypted child.
+const SENTINEL: &[u8] = b"elysia-encrypted-zfs-restart";
 
 fn report_contains_secret(report: &str, format: &str, secret_bytes: &[u8]) -> bool {
     if format == "raw" {
@@ -401,7 +401,7 @@ fn openzfs_reads_sentinel(
         .arg(out)
         .arg("-K")
         .arg(key_arg_for(child_key))
-        .args(["-r", &child_dataset, "moss-sentinel"])
+        .args(["-r", &child_dataset, "elysia-sentinel"])
         .arg(&copy)
         .output()
         .unwrap();
@@ -416,7 +416,7 @@ fn openzfs_reads_sentinel(
     assert_zdb_rejects_old_key(
         out,
         &child_dataset,
-        "moss-sentinel",
+        "elysia-sentinel",
         key_arg_for(root_key),
         &copy_old,
     );
@@ -451,8 +451,8 @@ fn openzfs_reads_sentinel(
         .collect();
     let entry = report
         .split("\"path\": ")
-        .find(|e| e.starts_with("\"child/moss-sentinel\""))
-        .unwrap_or_else(|| panic!("{pool}: OpenZFS mount lacks child/moss-sentinel"));
+        .find(|e| e.starts_with("\"child/elysia-sentinel\""))
+        .unwrap_or_else(|| panic!("{pool}: OpenZFS mount lacks child/elysia-sentinel"));
     assert!(
         entry.contains(&format!("\"sha256\": \"{digest}\"")),
         "{pool}: OpenZFS read different sentinel bytes:\n{entry}"
@@ -604,7 +604,7 @@ fn verify_command_args_never_embed_child_key() {
 #[test]
 #[ignore = "requires OpenZFS fixtures and host zdb"]
 fn rekey_child_image_passes_openzfs_zdb() {
-    let fixtures = std::env::var("MOSS_ZFS_ORACLE_DIR")
+    let fixtures = std::env::var("ELYSIA_ZFS_ORACLE_DIR")
         .unwrap_or_else(|_| String::from("/tmp/curie-zfs-oracle-fixtures-v2"));
     let fixtures = Path::new(&fixtures);
     for (pool, format, key_name) in [

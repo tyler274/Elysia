@@ -1,4 +1,4 @@
-//! Bounded-buffer live `moss-wire` multiplexed receiver bridge (`M7.7e`).
+//! Bounded-buffer live `elysia-wire` multiplexed receiver bridge (`M7.7e`).
 
 use crate::replay::TtdError;
 use std::fs::File;
@@ -36,21 +36,21 @@ impl Default for BridgeConfig {
 pub struct BridgeStats {
     /// Total raw serial bytes read from the input stream.
     pub bytes_read: usize,
-    /// Total CRC-verified `moss-wire` frames decoded.
+    /// Total CRC-verified `elysia-wire` frames decoded.
     pub frames_decoded: usize,
     /// Total malformed/CRC-failed frames skipped.
     pub bad_frames: usize,
     /// `Ch0` console bytes written.
     pub console_bytes: usize,
-    /// `Ch1` `.mosstrace` records incrementally validated and written.
+    /// `Ch1` `.elysiatrace` records incrementally validated and written.
     pub trace_records_written: usize,
     /// `Ch2` GDB RSP / telemetry bytes written.
     pub gdb_bytes: usize,
-    /// `Ch3` `moss-dev-mcp` RPC bytes written.
+    /// `Ch3` `elysia-dev-mcp` RPC bytes written.
     pub mcp_bytes: usize,
 }
 
-/// Incremental `.mosstrace` (`MOSSTRC1`) writer validating incoming `Ch1` frames.
+/// Incremental `.elysiatrace` (`ELYSTRC1`) writer validating incoming `Ch1` frames.
 pub struct IncrementalTraceWriter<W: Write> {
     writer: W,
     header_written: bool,
@@ -60,7 +60,7 @@ pub struct IncrementalTraceWriter<W: Write> {
 }
 
 impl<W: Write> IncrementalTraceWriter<W> {
-    /// Wraps `writer` to emit a valid `MOSSTRC1` header and complete 40-byte records.
+    /// Wraps `writer` to emit a valid `ELYSTRC1` header and complete 40-byte records.
     pub fn new(writer: W) -> Self {
         Self {
             writer,
@@ -76,7 +76,7 @@ impl<W: Write> IncrementalTraceWriter<W> {
         self.records_written
     }
 
-    /// Feeds `Ch1` bytes, stripping an optional leading `MOSSTRC1` magic and
+    /// Feeds `Ch1` bytes, stripping an optional leading `ELYSTRC1` magic and
     /// validating every 40-byte [`TraceRecord`] before flushing it to `writer`.
     pub fn push_bytes(&mut self, data: &[u8]) -> Result<(), TtdError> {
         self.pending.extend_from_slice(data);
@@ -119,7 +119,7 @@ impl<W: Write> IncrementalTraceWriter<W> {
         }
         if !self.pending.is_empty() {
             return Err(TtdError::InvalidTraceFormat(
-                "truncated trailing bytes in Ch1 .mosstrace stream",
+                "truncated trailing bytes in Ch1 .elysiatrace stream",
             ));
         }
         self.writer.flush()?;
@@ -127,7 +127,7 @@ impl<W: Write> IncrementalTraceWriter<W> {
     }
 }
 
-/// Live bounded-buffer `moss-wire` multiplex receiver routing `Ch0..Ch3`.
+/// Live bounded-buffer `elysia-wire` multiplex receiver routing `Ch0..Ch3`.
 pub struct WireMuxBridge<C: Write, T: Write, G: Write, M: Write> {
     console_out: C,
     trace_out: IncrementalTraceWriter<T>,
@@ -152,7 +152,7 @@ impl<C: Write, T: Write, G: Write, M: Write> WireMuxBridge<C, T, G, M> {
         }
     }
 
-    /// Pumps `moss-wire` frames from `reader` until EOF, `max_frames`, or `max_bytes`.
+    /// Pumps `elysia-wire` frames from `reader` until EOF, `max_frames`, or `max_bytes`.
     pub fn pump<R: Read>(&mut self, mut reader: R) -> Result<BridgeStats, TtdError> {
         let mut decoder = WireStreamDecoder::new();
         let mut scratch = [0u8; MAX_RAW_FRAME_LEN];
@@ -219,7 +219,7 @@ impl<C: Write, T: Write, G: Write, M: Write> WireMuxBridge<C, T, G, M> {
     }
 }
 
-/// Captures a live `moss-wire` stream from `reader` into `out_trace` (and optional `console_log`).
+/// Captures a live `elysia-wire` stream from `reader` into `out_trace` (and optional `console_log`).
 pub fn capture_stream_once<R: Read>(
     reader: R,
     out_trace: &Path,
@@ -247,7 +247,7 @@ pub fn capture_stream_once<R: Read>(
     bridge.pump(reader)
 }
 
-/// Binds a TCP listener on `listen_addr`, accepts one `moss-wire` connection,
+/// Binds a TCP listener on `listen_addr`, accepts one `elysia-wire` connection,
 /// and captures it into `out_trace` (and optional `console_log`).
 pub fn capture_tcp_once(
     listen_addr: &str,

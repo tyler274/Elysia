@@ -8,8 +8,8 @@ create-image-x86_64:
 
 run:
     #!/usr/bin/env sh
-    # Create moss.img if it doesn't exist
-    if [ ! -f moss.img ]; then
+    # Create elysia.img if it doesn't exist
+    if [ ! -f elysia.img ]; then
     just create-image
     fi
     cargo run --release -- --init /bin/ash
@@ -31,12 +31,12 @@ build-x86_64-elyld elyld="${ELYLD:-elyld}":
 build-x86_64-release-elyld elyld="${ELYLD:-elyld}":
     RUSTFLAGS='-Zunstable-options --jobs-frontend=8 -C relocation-model=static -C code-model=kernel -C force-frame-pointers=yes -C linker-flavor=ld -C linker={{elyld}} -C link-arg=-z -C link-arg=max-page-size=0x1000 --cfg chacha20_backend="soft"' cargo build --release --target x86_64-unknown-none
 
-# Build the self-contained Moss x86_64 UEFI PE32+ UKI (`build/moss-x86_64.efi`)
+# Build the self-contained Elysia x86_64 UEFI PE32+ UKI (`build/elysia-x86_64.efi`)
 build-uefi-x86_64:
     ./scripts/build-uefi-x86_64.sh --release
 
 build-uefi-x86_64-elyld elyld="${ELYLD:-elyld}":
-    ./scripts/build-uefi-x86_64.sh --release --uefi-linker {{elyld}} --out build/moss-x86_64-elyld.efi
+    ./scripts/build-uefi-x86_64.sh --release --uefi-linker {{elyld}} --out build/elysia-x86_64-elyld.efi
 
 # Fast edit-check loop using nightly parallel frontend (`--jobs-frontend=8`)
 check-fast:
@@ -107,7 +107,7 @@ ci-tier0:
         -p elysia-lib --all-features --target "$host_target"
     cargo test --package elysia-uefi --target "$host_target"
     cargo build --target x86_64-unknown-none
-    ./scripts/build-uefi-x86_64.sh --debug --kernel-elf target/x86_64-unknown-none/debug/moss --out build/moss-x86_64-debug.efi
+    ./scripts/build-uefi-x86_64.sh --debug --kernel-elf target/x86_64-unknown-none/debug/elysia --out build/elysia-x86_64-debug.efi
 
 test-kunit:
     cargo test --release
@@ -125,7 +125,7 @@ test-smoke-x86_64:
 test-userspace-x86_64 filter="":
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ ! -f moss-x86_64.img ]; then
+    if [ ! -f elysia-x86_64.img ]; then
         ./scripts/create-image-x86_64.sh
     fi
     cargo build --release --target x86_64-unknown-none

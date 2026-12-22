@@ -497,9 +497,9 @@ fn run_encrypted_lifecycle(work_dir: &Path, stages: &mut Vec<StageResult>) -> Re
     let wrong_raw_bytes = [0x99u8; 32];
     let raw_key = DatasetKey::Raw(&raw_key_bytes);
     let wrong_raw = DatasetKey::Raw(&wrong_raw_bytes);
-    let pass_key = DatasetKey::Passphrase(b"moss-zts-pass-1");
+    let pass_key = DatasetKey::Passphrase(b"elysia-zts-pass-1");
     let wrong_pass = DatasetKey::Passphrase(b"wrong-pass");
-    let rotated_pass = DatasetKey::Passphrase(b"moss-zts-pass-rotated");
+    let rotated_pass = DatasetKey::Passphrase(b"elysia-zts-pass-rotated");
 
     let enc_raw_img = create_sparse_image(&work_dir.join("zts_enc_raw.img"), 128 * 1024 * 1024)?;
     let enc_pass_img = create_sparse_image(&work_dir.join("zts_enc_pass.img"), 128 * 1024 * 1024)?;

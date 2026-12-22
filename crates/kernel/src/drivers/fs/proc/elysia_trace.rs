@@ -12,12 +12,12 @@ use elysia_lib::{
 
 use crate::{kernel::perf, sync::SpinLock};
 
-pub struct ProcMossTraceInode {
+pub struct ProcElysiaTraceInode {
     id: InodeId,
     attr: FileAttr,
 }
 
-impl ProcMossTraceInode {
+impl ProcElysiaTraceInode {
     pub fn new(id: InodeId) -> Self {
         Self {
             id,
@@ -31,7 +31,7 @@ impl ProcMossTraceInode {
 }
 
 #[async_trait]
-impl SimpleFile for ProcMossTraceInode {
+impl SimpleFile for ProcElysiaTraceInode {
     fn id(&self) -> InodeId {
         self.id
     }
@@ -41,16 +41,16 @@ impl SimpleFile for ProcMossTraceInode {
     }
 
     async fn read(&self) -> elysia_lib::error::Result<Vec<u8>> {
-        Ok(perf::export_moss_trace_bytes())
+        Ok(perf::export_elysia_trace_bytes())
     }
 }
 
-pub struct ProcMossPerfInode {
+pub struct ProcElysiaPerfInode {
     id: InodeId,
     attr: FileAttr,
 }
 
-impl ProcMossPerfInode {
+impl ProcElysiaPerfInode {
     pub fn new(id: InodeId) -> Self {
         Self {
             id,
@@ -64,7 +64,7 @@ impl ProcMossPerfInode {
 }
 
 #[async_trait]
-impl SimpleFile for ProcMossPerfInode {
+impl SimpleFile for ProcElysiaPerfInode {
     fn id(&self) -> InodeId {
         self.id
     }
@@ -74,17 +74,17 @@ impl SimpleFile for ProcMossPerfInode {
     }
 
     async fn read(&self) -> elysia_lib::error::Result<Vec<u8>> {
-        Ok(perf::export_moss_perf_text().into_bytes())
+        Ok(perf::export_elysia_perf_text().into_bytes())
     }
 }
 
-pub struct ProcMossWireInode {
+pub struct ProcElysiaWireInode {
     id: InodeId,
     attr: FileAttr,
     snapshot: SpinLock<Option<Vec<u8>>>,
 }
 
-impl ProcMossWireInode {
+impl ProcElysiaWireInode {
     pub fn new(id: InodeId) -> Self {
         Self {
             id,
@@ -99,7 +99,7 @@ impl ProcMossWireInode {
 }
 
 #[async_trait]
-impl Inode for ProcMossWireInode {
+impl Inode for ProcElysiaWireInode {
     fn id(&self) -> InodeId {
         self.id
     }
@@ -107,7 +107,7 @@ impl Inode for ProcMossWireInode {
     async fn read_at(&self, offset: u64, buf: &mut [u8]) -> elysia_lib::error::Result<usize> {
         let mut guard = self.snapshot.lock_save_irq();
         if offset == 0 || guard.is_none() {
-            *guard = Some(perf::export_moss_wire_bytes());
+            *guard = Some(perf::export_elysia_wire_bytes());
         }
         let bytes = guard.as_deref().unwrap_or(&[]);
         let off = offset as usize;

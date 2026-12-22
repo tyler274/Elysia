@@ -7,23 +7,23 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 use elysia_fw_tables::pvh::{
-    HVM_MEMMAP_ENTRY_LEN, HVM_MODLIST_ENTRY_LEN, HVM_START_INFO_LEN, MOSS_BOOT_KEY_HANDOFF_LEN,
+    ELYSIA_BOOT_KEY_HANDOFF_LEN, HVM_MEMMAP_ENTRY_LEN, HVM_MODLIST_ENTRY_LEN, HVM_START_INFO_LEN,
     parse_boot_key_handoff, parse_hvm_start_info, parse_memmap_entry, parse_modlist_entry,
 };
-pub use elysia_fw_tables::pvh::{HVM_MEMMAP_TYPE_RAM, HvmMemmapEntry, MossBootKeyHandoff};
+pub use elysia_fw_tables::pvh::{ElysiaBootKeyHandoff, HVM_MEMMAP_TYPE_RAM, HvmMemmapEntry};
 use elysia_lib::error::{KernelError, Result};
 use elysia_lib::sync::early_init::{EarlyInitCell, TakeOnceCell};
 use elysia_ostd::mmio::MmioRegion;
 
-/// Optional `HvmStartInfo::flags` bit set when handed off from Moss's UEFI EFI-stub (`elysia-uefi`).
-pub const MOSS_BOOT_FLAG_UEFI: u32 = 1 << 0;
+/// Optional `HvmStartInfo::flags` bit set when handed off from Elysia's UEFI EFI-stub (`elysia-uefi`).
+pub const ELYSIA_BOOT_FLAG_UEFI: u32 = 1 << 0;
 
-/// Optional `HvmStartInfo::flags` bit indicating `modlist[0]` carries a `MossBootKeyHandoff`.
-pub const MOSS_BOOT_FLAG_BOOT_KEY: u32 = 1 << 1;
+/// Optional `HvmStartInfo::flags` bit indicating `modlist[0]` carries a `ElysiaBootKeyHandoff`.
+pub const ELYSIA_BOOT_FLAG_BOOT_KEY: u32 = 1 << 1;
 
 /// Optional `HvmStartInfo::flags` bit indicating a 64-byte PhiLia093 v1 handoff
 /// record (`PL093HND`) is carried in the PVH modlist.
-pub const MOSS_BOOT_FLAG_PHILIA_HANDOFF: u32 = 1 << 2;
+pub const ELYSIA_BOOT_FLAG_PHILIA_HANDOFF: u32 = 1 << 2;
 
 /// Exact byte length of the serialized PhiLia093 v1 EFI Configuration Table.
 pub const PHILIA_HANDOFF_LEN: usize = 64;
@@ -41,7 +41,7 @@ const _: () = {
     assert!(HVM_START_INFO_LEN == 56);
     assert!(HVM_MEMMAP_ENTRY_LEN == 24);
     assert!(HVM_MODLIST_ENTRY_LEN == 32);
-    assert!(MOSS_BOOT_KEY_HANDOFF_LEN == 64);
+    assert!(ELYSIA_BOOT_KEY_HANDOFF_LEN == 64);
 };
 
 /// Parsed, higher-half-resident snapshot of PVH boot metadata.
@@ -96,12 +96,12 @@ impl PvhBootInfo {
     }
 
     pub fn is_uefi_boot(&self) -> bool {
-        (self.flags & MOSS_BOOT_FLAG_UEFI) != 0
+        (self.flags & ELYSIA_BOOT_FLAG_UEFI) != 0
     }
 }
 
 static PVH_INFO: EarlyInitCell<PvhBootInfo> = EarlyInitCell::new();
-static BOOT_KEY_HANDOFF: TakeOnceCell<MossBootKeyHandoff> = TakeOnceCell::new();
+static BOOT_KEY_HANDOFF: TakeOnceCell<ElysiaBootKeyHandoff> = TakeOnceCell::new();
 static PHILIA_HANDOFF_RAW: TakeOnceCell<[u8; PHILIA_HANDOFF_LEN]> = TakeOnceCell::new();
 
 #[inline]
@@ -198,7 +198,7 @@ pub unsafe fn parse_and_store(pvh_start_info_pa: usize) -> Result<&'static PvhBo
     }
 
     // Copy and immediately wipe any early-boot TPM2 key handoff before dropping identity map.
-    if (raw_info.flags & MOSS_BOOT_FLAG_BOOT_KEY) != 0
+    if (raw_info.flags & ELYSIA_BOOT_FLAG_BOOT_KEY) != 0
         && raw_info.nr_modules >= 1
         && raw_info.modlist_paddr != 0
         && let Ok(modlist_pa) = usize::try_from(raw_info.modlist_paddr)
@@ -207,21 +207,21 @@ pub unsafe fn parse_and_store(pvh_start_info_pa: usize) -> Result<&'static PvhBo
         if read_phys_bytes(&mem, modlist_pa, &mut mod_buf)
             && let Ok(mod_entry) = parse_modlist_entry(&mod_buf)
             && mod_entry.paddr != 0
-            && mod_entry.size >= MOSS_BOOT_KEY_HANDOFF_LEN as u64
+            && mod_entry.size >= ELYSIA_BOOT_KEY_HANDOFF_LEN as u64
             && let Ok(key_pa) = usize::try_from(mod_entry.paddr)
         {
-            let mut key_buf = [0u8; MOSS_BOOT_KEY_HANDOFF_LEN];
+            let mut key_buf = [0u8; ELYSIA_BOOT_KEY_HANDOFF_LEN];
             if read_phys_bytes(&mem, key_pa, &mut key_buf)
                 && let Ok(handoff) = parse_boot_key_handoff(&key_buf)
             {
-                let _ = mem.zero_bytes(key_pa, MOSS_BOOT_KEY_HANDOFF_LEN);
+                let _ = mem.zero_bytes(key_pa, ELYSIA_BOOT_KEY_HANDOFF_LEN);
                 let _ = BOOT_KEY_HANDOFF.try_init(handoff);
             }
         }
     }
 
     // Copy any 64-byte PhiLia093 v1 EFI Configuration Table handoff (`PL093HND`).
-    if (raw_info.flags & MOSS_BOOT_FLAG_PHILIA_HANDOFF) != 0
+    if (raw_info.flags & ELYSIA_BOOT_FLAG_PHILIA_HANDOFF) != 0
         && raw_info.nr_modules >= 1
         && raw_info.modlist_paddr != 0
         && let Ok(modlist_pa) = usize::try_from(raw_info.modlist_paddr)
@@ -277,6 +277,6 @@ pub fn take_philia_handoff() -> Option<[u8; PHILIA_HANDOFF_LEN]> {
 }
 
 /// Consumes and zeroizes the single-use early-boot TPM2 key handoff record, if present.
-pub fn take_boot_key() -> Option<MossBootKeyHandoff> {
+pub fn take_boot_key() -> Option<ElysiaBootKeyHandoff> {
     BOOT_KEY_HANDOFF.take_zeroed()
 }

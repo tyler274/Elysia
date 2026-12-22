@@ -160,8 +160,8 @@ impl<R: Read, W: Write> RspServer<R, W> {
             GdbCommand::Other(body) if body == b"qsThreadInfo" => {
                 (encode_packet_alloc(b"l"), false)
             }
-            GdbCommand::Other(body) if body.starts_with(b"qMossLastWriter:") => {
-                if let Ok(addr) = parse_hex_u64(&body[b"qMossLastWriter:".len()..]) {
+            GdbCommand::Other(body) if body.starts_with(b"qElysiaLastWriter:") => {
+                if let Ok(addr) = parse_hex_u64(&body[b"qElysiaLastWriter:".len()..]) {
                     if let Some(entry) = cursor
                         .stream()
                         .last_writer_before(addr, cursor.current_seq())

@@ -1,34 +1,34 @@
 #![forbid(unsafe_code)]
 
 use elysia_recover::{
-    CowError, CowVmaRegion, FaultAccessFlags, FaultDisposition, FaultKind, FaultReport,
-    MOSS_FAULT_INFO_SIZE, MOSS_FAULT_INFO_VERSION, MOSS_RECOVER_ARMED, MOSS_RECOVER_CHECKPOINT,
-    MOSS_RECOVER_RESTART_COLD, MOSS_RECOVER_RESTART_WARM, MossFaultPolicy,
-    PR_ELYSIA_CHECKPOINT_COW, PR_MOSS_CHECKPOINT_COW, PR_MOSS_GET_FAULT_POLICY,
-    PR_MOSS_SET_CHECKPOINT, PR_MOSS_SET_FAULT_POLICY, RecoverController, RecoverError,
-    RecoverOutcome, RecoveryBudget, VMA_CHECKPOINT_ACTIVE, VMA_CHECKPOINT_COMMITTED,
-    VMA_CHECKPOINT_COW, catch_segv, catch_segv_with_cow,
+    CowError, CowVmaRegion, ELYSIA_FAULT_INFO_SIZE, ELYSIA_FAULT_INFO_VERSION,
+    ELYSIA_RECOVER_ARMED, ELYSIA_RECOVER_CHECKPOINT, ELYSIA_RECOVER_RESTART_COLD,
+    ELYSIA_RECOVER_RESTART_WARM, ElysiaFaultPolicy, FaultAccessFlags, FaultDisposition, FaultKind,
+    FaultReport, PR_ELYSIA_CHECKPOINT_COW, PR_ELYSIA_GET_FAULT_POLICY, PR_ELYSIA_SET_CHECKPOINT,
+    PR_ELYSIA_SET_FAULT_POLICY, RecoverController, RecoverError, RecoverOutcome, RecoveryBudget,
+    VMA_CHECKPOINT_ACTIVE, VMA_CHECKPOINT_COMMITTED, VMA_CHECKPOINT_COW, catch_segv,
+    catch_segv_with_cow,
 };
 
 #[test]
 fn fault_report_abi_roundtrip_and_strict_rejection() {
-    assert_eq!(PR_MOSS_SET_FAULT_POLICY, 0x4D4F_5353);
-    assert_eq!(PR_MOSS_GET_FAULT_POLICY, 0x4D4F_5354);
-    assert_eq!(PR_MOSS_SET_CHECKPOINT, 0x4D4F_5355);
-    assert_eq!(PR_MOSS_CHECKPOINT_COW, 0x4D4F_5366);
-    assert_eq!(PR_ELYSIA_CHECKPOINT_COW, PR_MOSS_CHECKPOINT_COW);
-    assert_eq!(MOSS_RECOVER_ARMED, 0);
-    assert_eq!(MOSS_RECOVER_CHECKPOINT, 1);
-    assert_eq!(MOSS_RECOVER_RESTART_WARM, 2);
-    assert_eq!(MOSS_RECOVER_RESTART_COLD, 3);
-    assert_eq!(MOSS_FAULT_INFO_SIZE, 64);
-    assert_eq!(MOSS_FAULT_INFO_VERSION, 1);
+    assert_eq!(PR_ELYSIA_SET_FAULT_POLICY, 0x4D4F_5353);
+    assert_eq!(PR_ELYSIA_GET_FAULT_POLICY, 0x4D4F_5354);
+    assert_eq!(PR_ELYSIA_SET_CHECKPOINT, 0x4D4F_5355);
+    assert_eq!(PR_ELYSIA_CHECKPOINT_COW, 0x4D4F_5366);
+    assert_eq!(PR_ELYSIA_CHECKPOINT_COW, PR_ELYSIA_CHECKPOINT_COW);
+    assert_eq!(ELYSIA_RECOVER_ARMED, 0);
+    assert_eq!(ELYSIA_RECOVER_CHECKPOINT, 1);
+    assert_eq!(ELYSIA_RECOVER_RESTART_WARM, 2);
+    assert_eq!(ELYSIA_RECOVER_RESTART_COLD, 3);
+    assert_eq!(ELYSIA_FAULT_INFO_SIZE, 64);
+    assert_eq!(ELYSIA_FAULT_INFO_VERSION, 1);
 
     let flags = FaultAccessFlags::from_bits(FaultAccessFlags::WRITE | FaultAccessFlags::USER)
         .expect("valid flags");
     let report = FaultReport::new(
         FaultKind::SegvAccErr,
-        MossFaultPolicy::SafeResumeCheckpoint,
+        ElysiaFaultPolicy::SafeResumeCheckpoint,
         0xDEAD_BEEF_1000,
         0x0040_1234,
         0x7FFF_0000_0F00,
@@ -36,7 +36,7 @@ fn fault_report_abi_roundtrip_and_strict_rejection() {
         1,
         123_456_789,
     );
-    let mut buf = [0u8; MOSS_FAULT_INFO_SIZE];
+    let mut buf = [0u8; ELYSIA_FAULT_INFO_SIZE];
     report.encode(&mut buf).expect("encode");
     let decoded = FaultReport::decode(&buf).expect("decode");
     assert_eq!(decoded, report);
@@ -94,7 +94,7 @@ fn recover_controller_fail_closed_budget_and_quarantine() {
     let sample = |ts| {
         FaultReport::new(
             FaultKind::NullDeref,
-            MossFaultPolicy::SafeResumeCheckpoint,
+            ElysiaFaultPolicy::SafeResumeCheckpoint,
             0,
             0x4000,
             0x8000,
@@ -106,7 +106,7 @@ fn recover_controller_fail_closed_budget_and_quarantine() {
 
     // Default controller is strictly FailClosed.
     let mut fc = RecoverController::default();
-    assert_eq!(fc.policy(), MossFaultPolicy::FailClosed);
+    assert_eq!(fc.policy(), ElysiaFaultPolicy::FailClosed);
     let out: RecoverOutcome<()> = catch_segv(&mut fc, || Err(sample(10))).unwrap();
     assert!(matches!(
         out,
@@ -124,7 +124,7 @@ fn recover_controller_fail_closed_budget_and_quarantine() {
 
     // SafeResumeCheckpoint recovers twice within window, escalates on 3rd.
     let mut ctrl = RecoverController::new(
-        MossFaultPolicy::SafeResumeCheckpoint,
+        ElysiaFaultPolicy::SafeResumeCheckpoint,
         RecoveryBudget::new(2, 1_000),
         false,
     );
@@ -158,7 +158,7 @@ fn recover_controller_fail_closed_budget_and_quarantine() {
 
     // Window rollover allows recovery after window expires.
     let mut rollover = RecoverController::new(
-        MossFaultPolicy::RestartPartition,
+        ElysiaFaultPolicy::RestartPartition,
         RecoveryBudget::new(1, 500),
         true,
     );
@@ -192,13 +192,13 @@ fn cow_vma_region_rollback_commit_and_quota_enforcement() {
 
     // Scoped fault triggers full byte-for-byte rollback of dirtied pages.
     let mut ctrl = RecoverController::new(
-        MossFaultPolicy::SafeResumeCheckpoint,
+        ElysiaFaultPolicy::SafeResumeCheckpoint,
         RecoveryBudget::new(2, 10_000),
         false,
     );
     let report = FaultReport::new(
         FaultKind::SegvMapErr,
-        MossFaultPolicy::SafeResumeCheckpoint,
+        ElysiaFaultPolicy::SafeResumeCheckpoint,
         0xCAFE_0000,
         0x4010,
         0x9000,
@@ -241,7 +241,7 @@ fn cow_vma_region_rollback_commit_and_quota_enforcement() {
 
     // Clean completion commits writes permanently.
     let ok = catch_segv_with_cow(&mut ctrl, &mut region, 2, 1, |r| {
-        r.write_slice(10, b"MOSS").unwrap();
+        r.write_slice(10, b"ELYS").unwrap();
         Ok("committed")
     })
     .unwrap();
@@ -249,7 +249,7 @@ fn cow_vma_region_rollback_commit_and_quota_enforcement() {
     assert_ne!(region.flags() & VMA_CHECKPOINT_COMMITTED, 0);
     let mut check = [0u8; 4];
     region.read_slice(10, &mut check).unwrap();
-    assert_eq!(&check, b"MOSS");
+    assert_eq!(&check, b"ELYS");
     assert_eq!(region.commit(), Err(CowError::NotActive));
     assert_eq!(region.rollback(), Err(CowError::NotActive));
 }

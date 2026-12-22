@@ -1,4 +1,4 @@
-//! Supplemental disk-format tests of the MOSS driver (not host syscall tests).
+//! Supplemental disk-format tests of the ELYSIA driver (not host syscall tests).
 use super::*;
 use elysia_core::test::MockCpuOps;
 use std::{fs, os::unix::fs::FileExt, process::Command};
@@ -101,7 +101,7 @@ async fn adapter_disk_formats() {
         .join(format!("{}-{stamp}", std::process::id()));
     fs::create_dir_all(&base).unwrap();
     // Populate an htree through the standard offline checker, then exercise
-    // the MOSS driver's directory move on both indexed and linear directories.
+    // the ELYSIA driver's directory move on both indexed and linear directories.
     let seed = base.join("rootfs");
     fs::create_dir_all(seed.join("indexed")).unwrap();
     for index in 0..200 {

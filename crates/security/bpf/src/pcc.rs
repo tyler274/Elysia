@@ -29,8 +29,8 @@ use crate::verifier::{
     DEFAULT_ARENA_SIZE, DEFAULT_CTX_SIZE, DEFAULT_MAX_MAY_GOTO_DEPTH, DEFAULT_MAX_STACK_SIZE,
 };
 
-/// 8-byte wire magic identifying a serialized Moss PCC certificate.
-pub const PCC_MAGIC: [u8; 8] = *b"MOSSPCC1";
+/// 8-byte wire magic identifying a serialized Elysia PCC certificate.
+pub const PCC_MAGIC: [u8; 8] = *b"ELYSPCC1";
 /// Supported PCC certificate format version.
 pub const PCC_VERSION: u32 = 1;
 /// Hard ceiling on instruction slots accepted by the PCC checker.

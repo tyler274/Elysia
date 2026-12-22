@@ -115,7 +115,7 @@ pub fn emergency_write_fmt(args: fmt::Arguments<'_>) {
     let _ = uart.write_fmt(args);
 }
 
-/// Moss `Console` implementation backed by `COM1`.
+/// Elysia `Console` implementation backed by `COM1`.
 pub struct Com1Console;
 
 impl Console for Com1Console {

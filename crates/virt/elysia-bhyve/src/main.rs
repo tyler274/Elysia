@@ -25,9 +25,9 @@ use vmm::kvm_abi::{
     KVM_SET_USER_MEMORY_REGION, KvmRegs, KvmRun, KvmUserspaceMemoryRegion, exit_reason,
 };
 
-const PR_MOSS_CAP_ENTER: i32 = 0x4d4f_5360;
-const PR_MOSS_CAP_RIGHTS_LIMIT: i32 = 0x4d4f_5362;
-const PR_MOSS_CAP_IOCTLS_LIMIT: i32 = 0x4d4f_5363;
+const PR_ELYSIA_CAP_ENTER: i32 = 0x4d4f_5360;
+const PR_ELYSIA_CAP_RIGHTS_LIMIT: i32 = 0x4d4f_5362;
+const PR_ELYSIA_CAP_IOCTLS_LIMIT: i32 = 0x4d4f_5363;
 const KVM_GET_VCPU_MMAP_SIZE: u32 = 0xAE04;
 /// Exit status for "skipped": no usable `/dev/kvm`.
 const SKIP_EXIT: u8 = 77;
@@ -99,7 +99,7 @@ fn check(what: &str, ret: i64) -> Result<i64, String> {
 }
 
 fn prctl(op: i32, a: u64, b: u64, c: u64) -> i64 {
-    // SAFETY: the Moss capability `prctl`s read at most `c` `u32`s from `b`,
+    // SAFETY: the Elysia capability `prctl`s read at most `c` `u32`s from `b`,
     // and callers pass a live slice for that case.
     unsafe { libc::syscall(libc::SYS_prctl, op, a, b, c, 0u64) }
 }
@@ -254,15 +254,15 @@ fn setup() -> Result<Option<Vm>, String> {
 fn sandbox(vm: &Vm) -> Result<(), String> {
     let limit = |fd: i32, rights: Rights| {
         check(
-            "PR_MOSS_CAP_RIGHTS_LIMIT",
-            prctl(PR_MOSS_CAP_RIGHTS_LIMIT, fd as u64, rights.bits(), 0),
+            "PR_ELYSIA_CAP_RIGHTS_LIMIT",
+            prctl(PR_ELYSIA_CAP_RIGHTS_LIMIT, fd as u64, rights.bits(), 0),
         )
     };
     limit(vm.vcpu, VCPU_RIGHTS)?;
     check(
-        "PR_MOSS_CAP_IOCTLS_LIMIT",
+        "PR_ELYSIA_CAP_IOCTLS_LIMIT",
         prctl(
-            PR_MOSS_CAP_IOCTLS_LIMIT,
+            PR_ELYSIA_CAP_IOCTLS_LIMIT,
             vm.vcpu as u64,
             VCPU_IOCTLS.as_ptr() as u64,
             VCPU_IOCTLS.len() as u64,
@@ -271,7 +271,7 @@ fn sandbox(vm: &Vm) -> Result<(), String> {
     limit(libc::STDIN_FILENO, STDIN_RIGHTS)?;
     limit(libc::STDOUT_FILENO, OUTPUT_RIGHTS)?;
     limit(libc::STDERR_FILENO, OUTPUT_RIGHTS)?;
-    check("PR_MOSS_CAP_ENTER", prctl(PR_MOSS_CAP_ENTER, 0, 0, 0))?;
+    check("PR_ELYSIA_CAP_ENTER", prctl(PR_ELYSIA_CAP_ENTER, 0, 0, 0))?;
     Ok(())
 }
 

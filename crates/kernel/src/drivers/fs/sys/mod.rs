@@ -137,7 +137,7 @@ impl SysfsClassProvider for KernelBusRegistry {
 }
 
 /// Registers a `/sys/class/<path...>` attribute handler (e.g.
-/// `["infiniband", "moss0", "ports", "1", "state"]`).
+/// `["infiniband", "elysia0", "ports", "1", "state"]`).
 ///
 /// Safe to invoke either before or after [`sysfs`] is first initialized.
 pub fn register_class_attr(path: &[&str], ops: Arc<dyn SysfsAttrOps>) -> Result<()> {

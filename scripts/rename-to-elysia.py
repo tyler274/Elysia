@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Idempotent M10 workspace rename planner/applier: Moss/libkernel-* -> Elysia.
+"""Idempotent M10 workspace rename planner/applier: Elysia/libkernel-* -> Elysia.
 
 Generates and optionally applies the 1-to-1 crate rename plan described in
 `docs/M10_ELYSIA_RENAME_PLAN.md`, with optional domain-grouped target layout
 (`crates/{core,sched,fs,zfs,net,drivers,security,virt}/`). Preserves git
-attribution URLs (`github.com/tyler274/moss-kernel`,
-`github.com/hexagonal-sun/moss-kernel`) and historical `CHANGELOG.md` files.
+attribution URLs (`github.com/tyler274/elysia-kernel`,
+`github.com/hexagonal-sun/elysia-kernel`) and historical `CHANGELOG.md` files.
 
 Usage:
   scripts/rename-to-elysia.py --dry-run
@@ -37,7 +37,7 @@ ALLOWLIST_PATH_SUBSTRINGS: tuple[str, ...] = (
     "target/",
 )
 
-REMOTE_URL_RE = re.compile(r"github\.com[:/](?:tyler274|hexagonal-sun)/moss-kernel(?:\.git)?")
+REMOTE_URL_RE = re.compile(r"github\.com[:/](?:tyler274|hexagonal-sun)/elysia-kernel(?:\.git)?")
 SCAN_SUFFIXES: tuple[str, ...] = (
     ".rs",
     ".toml",
@@ -66,9 +66,9 @@ DOMAIN_GROUPS: tuple[str, ...] = (
 PRESERVED_PATHS: tuple[str, ...] = ("crates/elysia",)
 
 # Package names kept verbatim for downstream git dependencies (e.g. `PhiLia093`
-# depends on `moss-zfs` by package name). Directories may still move into their
+# depends on `elysia-zfs` by package name). Directories may still move into their
 # domain group under `--domain-grouped`.
-PRESERVED_PKGS: tuple[str, ...] = ("moss-zfs",)
+PRESERVED_PKGS: tuple[str, ...] = ("elysia-zfs",)
 
 # Canonical mapping from post-rename package name (`new_pkg`) to one of the
 # 8 domain groups under `crates/<domain>/<new_pkg>`. Keying on `new_pkg` keeps
@@ -154,7 +154,7 @@ CRATE_DOMAIN_MAP: dict[str, str] = {
     "elysia-zfs-cli": "zfs",
     "elysia-zfs-ioctl": "zfs",
     "elysia-zfs-simd": "zfs",
-    "moss-zfs": "zfs",
+    "elysia-zfs": "zfs",
     "zcp": "zfs",
     "zfs-container-lease": "zfs",
     # net (9)
@@ -229,12 +229,12 @@ def map_crate_name(old_pkg: str) -> str:
         return "elysia-core"
     if old_pkg == "libkernel":
         return "elysia-lib"
-    if old_pkg == "moss-macros":
+    if old_pkg == "elysia-macros":
         return "elysia-macros"
     if old_pkg.startswith("libkernel-"):
         return old_pkg[len("libkernel-") :]
-    if old_pkg.startswith("moss-"):
-        return "elysia-" + old_pkg[len("moss-") :]
+    if old_pkg.startswith("elysia-"):
+        return "elysia-" + old_pkg[len("elysia-") :]
     return old_pkg
 
 
@@ -252,7 +252,7 @@ def map_crate_path(old_path: str, new_pkg: str, *, domain_grouped: bool = False)
             domain = CRATE_DOMAIN_MAP["elysia-lib"]
             return f"crates/{domain}/elysia-lib"
         return "crates/elysia-lib"
-    if old_path == "moss-macros":
+    if old_path == "elysia-macros":
         return "elysia-macros"
     if old_path.startswith("crates/"):
         if domain_grouped:
@@ -497,7 +497,7 @@ def _manifest_dirs(rel: str, path_map: dict[str, str], reverse_path_map: dict[st
         return reverse_path_map[cur_dir], cur_dir
     if cur_dir in path_map:
         return cur_dir, path_map[cur_dir]
-    # Subdirectory inside a moved crate (e.g. `crates/moss-zfs/fuzz/Cargo.toml`).
+    # Subdirectory inside a moved crate (e.g. `crates/elysia-zfs/fuzz/Cargo.toml`).
     for new_root in sorted(reverse_path_map.keys(), key=lambda s: (-len(s), s)):
         if cur_dir.startswith(new_root + "/"):
             return reverse_path_map[new_root] + cur_dir[len(new_root) :], cur_dir

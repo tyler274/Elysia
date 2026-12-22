@@ -2,8 +2,8 @@ use crate::register_test;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::fs;
 
-const PR_MOSS_SET_FAULT_POLICY: u64 = 0x4d4f_5353;
-const PR_MOSS_GET_FAULT_POLICY: u64 = 0x4d4f_5354;
+const PR_ELYSIA_SET_FAULT_POLICY: u64 = 0x4d4f_5353;
+const PR_ELYSIA_GET_FAULT_POLICY: u64 = 0x4d4f_5354;
 
 const FAULT_POLICY_FAIL_CLOSED: u64 = 0;
 const FAULT_POLICY_SAFE_RESUME_CHECKPOINT: u64 = 3;
@@ -86,7 +86,7 @@ fn test_fault_policy_checkpoint_and_restart() {
     if pid == 0 {
         let rc = unsafe {
             raw_prctl(
-                PR_MOSS_SET_FAULT_POLICY,
+                PR_ELYSIA_SET_FAULT_POLICY,
                 FAULT_POLICY_SAFE_RESUME_CHECKPOINT,
                 0,
                 0,
@@ -96,7 +96,7 @@ fn test_fault_policy_checkpoint_and_restart() {
         if rc < 0 {
             unsafe { libc::_exit(91) };
         }
-        let got = unsafe { raw_prctl(PR_MOSS_GET_FAULT_POLICY, 0, 0, 0, 0) };
+        let got = unsafe { raw_prctl(PR_ELYSIA_GET_FAULT_POLICY, 0, 0, 0, 0) };
         if got != 3 {
             unsafe { libc::_exit(92) };
         }
@@ -127,7 +127,7 @@ fn test_fault_policy_checkpoint_and_restart() {
         let stack_top = (landing_stack.as_mut_ptr() as u64 + 8192) & !0xFu64;
         let rc = unsafe {
             raw_prctl(
-                PR_MOSS_SET_FAULT_POLICY,
+                PR_ELYSIA_SET_FAULT_POLICY,
                 FAULT_POLICY_SAFE_RESUME_CHECKPOINT,
                 explicit_recovery_landing as *const () as usize as u64,
                 stack_top,
@@ -155,7 +155,7 @@ fn test_fault_policy_checkpoint_and_restart() {
         if pid == 0 {
             let rc = unsafe {
                 raw_prctl(
-                    PR_MOSS_SET_FAULT_POLICY,
+                    PR_ELYSIA_SET_FAULT_POLICY,
                     FAULT_POLICY_RESTART_PARTITION,
                     cold_flag,
                     0,
@@ -187,7 +187,15 @@ fn test_fault_policy_checkpoint_and_restart() {
     let pid = unsafe { libc::fork() };
     assert!(pid >= 0);
     if pid == 0 {
-        let rc = unsafe { raw_prctl(PR_MOSS_SET_FAULT_POLICY, FAULT_POLICY_FAIL_CLOSED, 0, 0, 0) };
+        let rc = unsafe {
+            raw_prctl(
+                PR_ELYSIA_SET_FAULT_POLICY,
+                FAULT_POLICY_FAIL_CLOSED,
+                0,
+                0,
+                0,
+            )
+        };
         if rc != 0 {
             unsafe { libc::_exit(99) };
         }

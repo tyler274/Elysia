@@ -57,10 +57,10 @@ pub const CMD_QUERY_SRQ: u32 = 33;
 pub const CMD_DESTROY_SRQ: u32 = 34;
 /// `IB_USER_VERBS_CMD_POST_SRQ_RECV`.
 pub const CMD_POST_SRQ_RECV: u32 = 35;
-/// Moss extended write-ABI command for `ibv_reg_dmabuf_mr` (`DAB-375` / `M6.6`).
+/// Elysia extended write-ABI command for `ibv_reg_dmabuf_mr` (`DAB-375` / `M6.6`).
 ///
 /// Upstream Linux exposes `reg_dmabuf_mr` over the ioctl ABI rather than
-/// `ib_user_verbs.h` legacy `EX_CMD` numbers (which stop at `0x40`). Moss assigns
+/// `ib_user_verbs.h` legacy `EX_CMD` numbers (which stop at `0x40`). Elysia assigns
 /// `CMD_FLAG_EXTENDED | 0x45` on the extended write ABI using `ExCmdHdr`.
 pub const CMD_EX_REG_DMABUF_MR: u32 = CMD_FLAG_EXTENDED | 0x45;
 

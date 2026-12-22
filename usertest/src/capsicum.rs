@@ -1,11 +1,11 @@
 use crate::register_test;
 use std::{fs, io, os::fd::AsRawFd};
 
-const PR_MOSS_CAP_ENTER: i32 = 0x4d4f_5360;
-const PR_MOSS_CAP_GETMODE: i32 = 0x4d4f_5361;
-const PR_MOSS_CAP_RIGHTS_LIMIT: i32 = 0x4d4f_5362;
-const PR_MOSS_CAP_IOCTLS_LIMIT: i32 = 0x4d4f_5363;
-const PR_MOSS_CAP_RIGHTS_GET: i32 = 0x4d4f_5364;
+const PR_ELYSIA_CAP_ENTER: i32 = 0x4d4f_5360;
+const PR_ELYSIA_CAP_GETMODE: i32 = 0x4d4f_5361;
+const PR_ELYSIA_CAP_RIGHTS_LIMIT: i32 = 0x4d4f_5362;
+const PR_ELYSIA_CAP_IOCTLS_LIMIT: i32 = 0x4d4f_5363;
+const PR_ELYSIA_CAP_RIGHTS_GET: i32 = 0x4d4f_5364;
 
 const ECAPMODE: i32 = 134;
 const ENOTCAPABLE: i32 = 135;
@@ -55,11 +55,16 @@ fn test_capsicum_rights_limit() {
     // SAFETY: `buf` outlives every call that writes to it.
     unsafe {
         assert_eq!(
-            prctl(PR_MOSS_CAP_RIGHTS_LIMIT, fd as u64, CAP_READ | CAP_FSTAT, 0),
+            prctl(
+                PR_ELYSIA_CAP_RIGHTS_LIMIT,
+                fd as u64,
+                CAP_READ | CAP_FSTAT,
+                0
+            ),
             0
         );
         assert_eq!(
-            prctl(PR_MOSS_CAP_RIGHTS_GET, fd as u64, 0, 0) as u64,
+            prctl(PR_ELYSIA_CAP_RIGHTS_GET, fd as u64, 0, 0) as u64,
             CAP_READ | CAP_FSTAT
         );
         assert_eq!(libc::read(fd, buf.as_mut_ptr().cast(), 5), 5);
@@ -72,7 +77,12 @@ fn test_capsicum_rights_limit() {
         assert_eq!(libc::fstat(fd, &mut st), 0);
         // Rights never grow back.
         assert_eq!(
-            prctl(PR_MOSS_CAP_RIGHTS_LIMIT, fd as u64, CAP_READ | CAP_WRITE, 0),
+            prctl(
+                PR_ELYSIA_CAP_RIGHTS_LIMIT,
+                fd as u64,
+                CAP_READ | CAP_WRITE,
+                0
+            ),
             -1
         );
         assert_eq!(errno(), ENOTCAPABLE);
@@ -100,7 +110,7 @@ fn test_capsicum_ioctl_allow_list() {
     unsafe {
         assert_eq!(
             prctl(
-                PR_MOSS_CAP_IOCTLS_LIMIT,
+                PR_ELYSIA_CAP_IOCTLS_LIMIT,
                 fd as u64,
                 allowed.as_ptr() as u64,
                 1
@@ -114,7 +124,7 @@ fn test_capsicum_ioctl_allow_list() {
         let wider: [u32; 2] = [libc::FIONREAD as u32, libc::TIOCGPGRP as u32];
         assert_eq!(
             prctl(
-                PR_MOSS_CAP_IOCTLS_LIMIT,
+                PR_ELYSIA_CAP_IOCTLS_LIMIT,
                 fd as u64,
                 wider.as_ptr() as u64,
                 2
@@ -123,7 +133,7 @@ fn test_capsicum_ioctl_allow_list() {
         );
         assert_eq!(errno(), ENOTCAPABLE);
         // Dropping IOCTL refuses even listed commands.
-        assert_eq!(prctl(PR_MOSS_CAP_RIGHTS_LIMIT, fd as u64, CAP_READ, 0), 0);
+        assert_eq!(prctl(PR_ELYSIA_CAP_RIGHTS_LIMIT, fd as u64, CAP_READ, 0), 0);
         assert_eq!(libc::ioctl(fd, libc::FIONREAD, &mut n), -1);
         assert_eq!(errno(), ENOTCAPABLE);
     }
@@ -142,10 +152,10 @@ fn test_capsicum_cap_enter() {
 
     in_child(|| unsafe {
         let steps: [&dyn Fn() -> bool; 23] = [
-            &|| prctl(PR_MOSS_CAP_GETMODE, 0, 0, 0) == 0,
-            &|| prctl(PR_MOSS_CAP_RIGHTS_LIMIT, rofd as u64, CAP_READ, 0) == 0,
-            &|| prctl(PR_MOSS_CAP_ENTER, 0, 0, 0) == 0,
-            &|| prctl(PR_MOSS_CAP_GETMODE, 0, 0, 0) == 1,
+            &|| prctl(PR_ELYSIA_CAP_GETMODE, 0, 0, 0) == 0,
+            &|| prctl(PR_ELYSIA_CAP_RIGHTS_LIMIT, rofd as u64, CAP_READ, 0) == 0,
+            &|| prctl(PR_ELYSIA_CAP_ENTER, 0, 0, 0) == 0,
+            &|| prctl(PR_ELYSIA_CAP_GETMODE, 0, 0, 0) == 1,
             // Global namespaces are gone.
             &|| {
                 libc::open(c"/tmp/cap-outside".as_ptr(), libc::O_RDONLY) == -1
@@ -215,7 +225,7 @@ fn test_capsicum_cap_enter() {
             // A directory fd without LOOKUP can't be used for lookups.
             &|| {
                 prctl(
-                    PR_MOSS_CAP_RIGHTS_LIMIT,
+                    PR_ELYSIA_CAP_RIGHTS_LIMIT,
                     dirfd as u64,
                     CAP_READ | CAP_SEEK,
                     0,
@@ -229,7 +239,7 @@ fn test_capsicum_cap_enter() {
             &|| {
                 let child = libc::fork();
                 if child == 0 {
-                    let inherited = prctl(PR_MOSS_CAP_GETMODE, 0, 0, 0) == 1
+                    let inherited = prctl(PR_ELYSIA_CAP_GETMODE, 0, 0, 0) == 1
                         && libc::open(c"/tmp/cap-outside".as_ptr(), libc::O_RDONLY) == -1
                         && errno() == ECAPMODE;
                     libc::_exit(i32::from(!inherited));
@@ -246,7 +256,7 @@ fn test_capsicum_cap_enter() {
 
     // The parent was never in capability mode.
     // SAFETY: plain syscall with no pointers.
-    assert_eq!(unsafe { prctl(PR_MOSS_CAP_GETMODE, 0, 0, 0) }, 0);
+    assert_eq!(unsafe { prctl(PR_ELYSIA_CAP_GETMODE, 0, 0, 0) }, 0);
     drop((dir, ro));
     fs::remove_file("/tmp/cap-dir/sub/f").unwrap();
     fs::remove_dir("/tmp/cap-dir/sub").unwrap();
@@ -267,7 +277,7 @@ fn test_capsicum_scm_rights_keeps_rights() {
     // SAFETY: every buffer passed to the kernel outlives the call, and the
     // control buffer is sized with `CMSG_SPACE` for one descriptor.
     unsafe {
-        assert_eq!(prctl(PR_MOSS_CAP_RIGHTS_LIMIT, fd as u64, CAP_READ, 0), 0);
+        assert_eq!(prctl(PR_ELYSIA_CAP_RIGHTS_LIMIT, fd as u64, CAP_READ, 0), 0);
         let mut sv = [0i32; 2];
         assert_eq!(
             libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()),
@@ -311,7 +321,7 @@ fn test_capsicum_scm_rights_keeps_rights() {
         assert!(got >= 0 && got != fd);
 
         assert_eq!(
-            prctl(PR_MOSS_CAP_RIGHTS_GET, got as u64, 0, 0) as u64,
+            prctl(PR_ELYSIA_CAP_RIGHTS_GET, got as u64, 0, 0) as u64,
             CAP_READ
         );
         assert_eq!(libc::write(got, c"w".as_ptr().cast(), 1), -1);

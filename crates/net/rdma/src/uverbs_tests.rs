@@ -25,7 +25,7 @@ const RESP: u64 = 0x7000_0000;
 const DEVICE_MAX_PD: u32 = 48;
 
 fn dev() -> SoftDevice {
-    SoftDevice::moss(DEVICE_MAX_PD)
+    SoftDevice::elysia(DEVICE_MAX_PD)
 }
 
 fn user(max: u32) -> Arc<ArenaQuota> {

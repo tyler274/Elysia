@@ -14,7 +14,6 @@ members = [
     "crates/drivers/drm-amd",
     "crates/drivers/drm-intel",
     "crates/drivers/drm-msm",
-    "crates/elysia",
     "crates/security/eac-lockdown",
     "crates/sched/asym-sched",
     "crates/sched/atg",
@@ -210,7 +209,7 @@ elysia-nv-shim = { path = "crates/drivers/elysia-nv-shim" }
 elysia-ostd = { path = "crates/core/elysia-ostd" }
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)', 'cfg(moss_zfs_host)', 'cfg(verus_keep_ghost)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)', 'cfg(elysia_zfs_host)', 'cfg(verus_keep_ghost)'] }
 
 [workspace.lints.clippy]
 semicolon_if_nothing_returned = "warn"

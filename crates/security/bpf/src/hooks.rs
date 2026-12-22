@@ -19,7 +19,7 @@ pub const MAX_XATTR_NAME_LEN: usize = 255;
 /// Maximum stored or copied xattr value length in bytes for bounded RCU/spinlock reads.
 pub const MAX_XATTR_VALUE_LEN: usize = 1024;
 /// Kernel command-line key selecting the [`BpfHookProfile`].
-pub const BPF_HOOKS_CMDLINE_KEY: &str = "moss.bpf_hooks";
+pub const BPF_HOOKS_CMDLINE_KEY: &str = "elysia.bpf_hooks";
 
 /// Example `systemd --user` socket xattr controlling Varlink connect allowance.
 pub const SYSTEMD_VARLINK_ALLOW_KEY: &str = "user.systemd.varlink_allow";
@@ -46,11 +46,11 @@ pub enum HookError {
     BufferTooSmall,
     /// Requested xattr key is not present on the socket (`-ENODATA`).
     XattrNotFound,
-    /// Hook kind is unconditionally blocked by `moss.bpf_hooks=minimal-trace` (`-EPERM`).
+    /// Hook kind is unconditionally blocked by `elysia.bpf_hooks=minimal-trace` (`-EPERM`).
     DisallowedByMinimalTrace,
-    /// All BPF hooks are disabled (`moss.bpf_hooks=off`) (`-EPERM`).
+    /// All BPF hooks are disabled (`elysia.bpf_hooks=off`) (`-EPERM`).
     HooksDisabled,
-    /// Unrecognized `moss.bpf_hooks=` value (`-EINVAL`).
+    /// Unrecognized `elysia.bpf_hooks=` value (`-EINVAL`).
     InvalidProfileValue,
     /// `AF_XDP` descriptor falls outside its UMEM region or frame bounds (`-EFAULT`).
     UmemOutOfBounds,
@@ -105,10 +105,10 @@ impl fmt::Display for HookError {
             Self::BufferTooSmall => f.write_str("xattr output buffer too small"),
             Self::XattrNotFound => f.write_str("socket xattr not found"),
             Self::DisallowedByMinimalTrace => {
-                f.write_str("hook disallowed by moss.bpf_hooks=minimal-trace")
+                f.write_str("hook disallowed by elysia.bpf_hooks=minimal-trace")
             }
-            Self::HooksDisabled => f.write_str("BPF hooks disabled (moss.bpf_hooks=off)"),
-            Self::InvalidProfileValue => f.write_str("invalid moss.bpf_hooks profile value"),
+            Self::HooksDisabled => f.write_str("BPF hooks disabled (elysia.bpf_hooks=off)"),
+            Self::InvalidProfileValue => f.write_str("invalid elysia.bpf_hooks profile value"),
             Self::UmemOutOfBounds => f.write_str("AF_XDP descriptor outside UMEM/frame bounds"),
             Self::Overflow => f.write_str("arithmetic overflow in hook bounds check"),
             Self::QueueFull => f.write_str("sch_bpf queue is full"),
@@ -483,7 +483,7 @@ impl TraceHookKind {
     }
 }
 
-/// Boot-time BPF hook profile configured via `moss.bpf_hooks=full|minimal-trace|off`.
+/// Boot-time BPF hook profile configured via `elysia.bpf_hooks=full|minimal-trace|off`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BpfHookProfile {
     /// All supported hook kinds permitted (subject to verifier and capability checks).
@@ -495,7 +495,7 @@ pub enum BpfHookProfile {
 }
 
 impl BpfHookProfile {
-    /// Parses the value component of `moss.bpf_hooks=<value>`.
+    /// Parses the value component of `elysia.bpf_hooks=<value>`.
     pub fn parse_cmdline_value(value: &str) -> Result<Self, HookError> {
         match value {
             "full" => Ok(Self::Full),
@@ -505,7 +505,7 @@ impl BpfHookProfile {
         }
     }
 
-    /// Extracts `moss.bpf_hooks=<value>` from a whitespace-separated kernel command line.
+    /// Extracts `elysia.bpf_hooks=<value>` from a whitespace-separated kernel command line.
     ///
     /// Defaults to [`Self::Off`] (fail-closed) when absent. If specified multiple times,
     /// the last occurrence wins; any unrecognized value returns [`HookError::InvalidProfileValue`].
@@ -1095,11 +1095,11 @@ mod tests {
             Ok(BpfHookProfile::Off)
         );
         assert_eq!(
-            BpfHookProfile::from_cmdline("console=ttyS0 moss.bpf_hooks=minimal-trace"),
+            BpfHookProfile::from_cmdline("console=ttyS0 elysia.bpf_hooks=minimal-trace"),
             Ok(BpfHookProfile::MinimalTrace)
         );
         assert_eq!(
-            BpfHookProfile::from_cmdline("moss.bpf_hooks=full moss.bpf_hooks=off"),
+            BpfHookProfile::from_cmdline("elysia.bpf_hooks=full elysia.bpf_hooks=off"),
             Ok(BpfHookProfile::Off)
         );
         assert_eq!(

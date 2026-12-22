@@ -14,7 +14,7 @@ use crate::crypto::{WRAPPING_KEY_LEN, WrappingKey, zeroize_bytes};
 use crate::error::ZfsError;
 use crate::pool::{DatasetKey, ZfsPool};
 
-/// Magic tag identifying a valid `MossBootKeyHandoff` record (`"MOSSTPMK"`).
+/// Magic tag identifying a valid `ElysiaBootKeyHandoff` record (`"ELYSIATPMK"`).
 pub const BOOT_KEY_MAGIC: u64 = 0x4D4F_5353_5450_4D4B;
 
 /// Handoff format version understood by this kernel.
@@ -42,7 +42,7 @@ const FORBIDDEN_CMDLINE_PREFIXES: &[&str] = &[
     "zfs.key=",
     "zfs.raw_key=",
     "zfs.passphrase=",
-    "moss.zfs.key=",
+    "elysia.zfs.key=",
     "--zfs-key=",
     "--zfs-raw-key=",
     "--zfs-passphrase=",

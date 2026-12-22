@@ -20,7 +20,7 @@ pub enum PaSize {
     Bits32 = 0,
     /// 36-bit physical addresses.
     Bits36 = 1,
-    /// 40-bit physical addresses (Moss bootstrap).
+    /// 40-bit physical addresses (Elysia bootstrap).
     Bits40 = 2,
     /// 42-bit physical addresses.
     Bits42 = 3,
@@ -60,7 +60,7 @@ pub struct Walk {
 }
 
 impl MmuConfig {
-    /// Encode `TCR_EL1`. Moss enables top-byte ignore on TTBR1. MTE also
+    /// Encode `TCR_EL1`. Elysia enables top-byte ignore on TTBR1. MTE also
     /// needs it on TTBR0; with PAC, restrict TBI to data addresses.
     pub const fn tcr_el1(self) -> u64 {
         let mut tcr = TCR_BASE | ((self.pa as u64) << 32) | TBI1;

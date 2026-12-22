@@ -1,4 +1,4 @@
-//! x86_64 implementation of Moss's `CpuOps`, `VirtualMemory`, and `Arch` traits.
+//! x86_64 implementation of Elysia's `CpuOps`, `VirtualMemory`, and `Arch` traits.
 
 use alloc::{string::String, sync::Arc};
 use core::arch::asm;

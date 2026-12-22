@@ -110,7 +110,7 @@ fn test_uinput_evdev_roundtrip() {
     }
 
     let mut udev = UinputUserDev::default();
-    let label = b"moss-usertest-gamepad";
+    let label = b"elysia-usertest-gamepad";
     udev.name[..label.len()].copy_from_slice(label);
     udev.id = InputId {
         bustype: 3,
@@ -129,7 +129,7 @@ fn test_uinput_evdev_roundtrip() {
     assert_eq!(unsafe { libc::ioctl(ufd, UI_DEV_CREATE as _) }, 0);
 
     let (efd, ev_path) =
-        find_event_dev("moss-usertest-gamepad").expect("created uinput evdev missing");
+        find_event_dev("elysia-usertest-gamepad").expect("created uinput evdev missing");
 
     let evs = [
         InputEvent {

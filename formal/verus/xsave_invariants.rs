@@ -16,7 +16,7 @@ pub spec const XCR0_AVX512_COMPONENTS: u64 = XCR0_OPMASK | XCR0_ZMM_HI256 | XCR0
 pub spec const XCR0_AVX512_MASK: u64 = XCR0_AVX_MASK | XCR0_AVX512_COMPONENTS;
 
 pub spec const XSAVE_HEADER_END: nat = 576;
-pub spec const MOSS_MAX_XSAVE_BYTES: nat = 3072;
+pub spec const ELYSIA_MAX_XSAVE_BYTES: nat = 3072;
 pub spec const NS_PER_SEC: nat = 1_000_000_000;
 
 pub open spec fn spec_valid_xcr0(req: u64, hw_xcr0: u64, hw_xss: u64) -> bool {
@@ -130,7 +130,7 @@ pub proof fn lemma_zen5_compacted_size_bounded(
 )
     ensures
         spec_zen5_compacted_size(has_avx, has_avx512, has_pku) >= XSAVE_HEADER_END,
-        spec_zen5_compacted_size(has_avx, has_avx512, has_pku) <= MOSS_MAX_XSAVE_BYTES,
+        spec_zen5_compacted_size(has_avx, has_avx512, has_pku) <= ELYSIA_MAX_XSAVE_BYTES,
 {
     assert(XSAVE_HEADER_END + 256 + 64 + 512 + 1024 + 8 == 2440);
 }

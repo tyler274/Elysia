@@ -49,10 +49,10 @@ fn plan_msrs(plan: MemGuardCounterPlan) -> rt::memguard::PmuCounterMsrs {
     }
 }
 
-/// `prctl(PR_MOSS_SET_MEMGUARD, core, budget, period_ns, flags)` flag:
+/// `prctl(PR_ELYSIA_SET_MEMGUARD, core, budget, period_ns, flags)` flag:
 /// enforce throttling on overflow (clear = monitor-only mode).
 pub const MEMGUARD_FLAG_REGULATED: u64 = 1 << 0;
-/// `prctl(PR_MOSS_SET_MEMGUARD, core, 0, 0, MEMGUARD_FLAG_DISARM)` flag:
+/// `prctl(PR_ELYSIA_SET_MEMGUARD, core, 0, 0, MEMGUARD_FLAG_DISARM)` flag:
 /// stop and disarm MemGuard on `core`.
 pub const MEMGUARD_FLAG_DISARM: u64 = 1 << 1;
 

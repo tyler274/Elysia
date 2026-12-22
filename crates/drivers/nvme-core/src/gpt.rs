@@ -1117,7 +1117,7 @@ mod tests {
         disk[(total_lbas - 1) * 512..].copy_from_slice(&backup);
 
         // Write sentinel bytes inside partition 0 at relative offset 512.
-        let sentinel = b"MOSS-ESP";
+        let sentinel = b"ELYSIA-ESP";
         disk[35 * 512..35 * 512 + sentinel.len()].copy_from_slice(sentinel);
 
         // Corrupt primary signature to force backup recovery.

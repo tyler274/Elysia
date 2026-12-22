@@ -315,13 +315,13 @@ fn zfs_cli_parity_subcommands_against_real_pool_image() {
     // share / unshare
     let (ok, _, err) = run_zfs(&["share", "-a", "nfs"]);
     assert!(!ok);
-    assert!(err.contains("not supported on Moss"));
+    assert!(err.contains("not supported on Elysia"));
     let (ok, _, err) = run_zfs(&["share", "-a", "bogus"]);
     assert!(!ok);
     assert!(err.contains("invalid share protocol"));
     let (ok, _, err) = run_zfs(&["unshare", "-a", "smb"]);
     assert!(!ok);
-    assert!(err.contains("not supported on Moss"));
+    assert!(err.contains("not supported on Elysia"));
 
     // jail / unjail / zone (honest platform errors)
     let (ok, _, err) = run_zfs(&["jail", "j1", "tank/data"]);

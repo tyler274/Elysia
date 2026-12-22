@@ -12,7 +12,7 @@ use elysia_zfs as zfs_root;
 mod common;
 
 fn oracle_dir() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("MOSS_ZFS_ORACLE_DIR") {
+    if let Ok(p) = std::env::var("ELYSIA_ZFS_ORACLE_DIR") {
         let pb = PathBuf::from(p);
         if pb.is_dir() {
             return Some(pb);
@@ -117,7 +117,7 @@ fn raw_read_spec_validation_and_bounds() {
 
 #[test]
 fn zdb_flags_matrix_on_synthetic_pool() {
-    let img = std::env::temp_dir().join(format!("moss-zdb-parity-{}.img", std::process::id()));
+    let img = std::env::temp_dir().join(format!("elysia-zdb-parity-{}.img", std::process::id()));
     std::fs::write(&img, common::build_minimal_synthetic_pool()).unwrap();
     let p = img.to_str().unwrap();
 

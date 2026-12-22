@@ -1,7 +1,7 @@
 //! Pure-safe Xen/Firecracker PVH `hvm_start_info` and related boot parsers.
 //!
 //! Field layouts match Xen `include/public/arch-x86/hvm/start_info.h`,
-//! Firecracker's PVH direct boot contract, and Moss's `elysia-uefi` handoff.
+//! Firecracker's PVH direct boot contract, and Elysia's `elysia-uefi` handoff.
 
 use core::fmt;
 
@@ -17,8 +17,8 @@ pub const HVM_START_INFO_LEN: usize = 56;
 pub const HVM_MEMMAP_ENTRY_LEN: usize = 24;
 /// Serialized byte size of [`HvmModlistEntry`].
 pub const HVM_MODLIST_ENTRY_LEN: usize = 32;
-/// Serialized byte size of [`MossBootKeyHandoff`].
-pub const MOSS_BOOT_KEY_HANDOFF_LEN: usize = 64;
+/// Serialized byte size of [`ElysiaBootKeyHandoff`].
+pub const ELYSIA_BOOT_KEY_HANDOFF_LEN: usize = 64;
 
 /// Parsed PVH `hvm_start_info` descriptor (56 bytes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +73,7 @@ pub struct HvmModlistEntry {
 
 /// Parsed early-boot TPM2-unsealed root-key handoff record (64 bytes).
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct MossBootKeyHandoff {
+pub struct ElysiaBootKeyHandoff {
     /// Handoff magic value.
     pub magic: u64,
     /// Format version.
@@ -92,9 +92,9 @@ pub struct MossBootKeyHandoff {
     pub key: [u8; 32],
 }
 
-impl fmt::Debug for MossBootKeyHandoff {
+impl fmt::Debug for ElysiaBootKeyHandoff {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MossBootKeyHandoff")
+        f.debug_struct("ElysiaBootKeyHandoff")
             .field("magic", &self.magic)
             .field("version", &self.version)
             .field("flags", &self.flags)
@@ -167,8 +167,8 @@ pub fn parse_modlist_entry(bytes: &[u8]) -> Result<HvmModlistEntry, TableError> 
     })
 }
 
-/// Parses one 64-byte `MossBootKeyHandoff` record.
-pub fn parse_boot_key_handoff(bytes: &[u8]) -> Result<MossBootKeyHandoff, TableError> {
+/// Parses one 64-byte `ElysiaBootKeyHandoff` record.
+pub fn parse_boot_key_handoff(bytes: &[u8]) -> Result<ElysiaBootKeyHandoff, TableError> {
     let mut c = TableCursor::new(bytes);
     let magic = c.read_u64_le()?;
     let version = c.read_u32_le()?;
@@ -178,7 +178,7 @@ pub fn parse_boot_key_handoff(bytes: &[u8]) -> Result<MossBootKeyHandoff, TableE
     let tpm_rc = c.read_u32_le()?;
     let reserved = c.read_u32_le()?;
     let key = c.read_array::<32>()?;
-    Ok(MossBootKeyHandoff {
+    Ok(ElysiaBootKeyHandoff {
         magic,
         version,
         flags,

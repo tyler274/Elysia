@@ -12,7 +12,7 @@ use elysia_lib::proc::caps::CapabilitiesFlags;
 static HOSTNAME: OnceLock<SpinLock<String>> = OnceLock::new();
 
 pub fn hostname() -> &'static SpinLock<String> {
-    HOSTNAME.get_or_init(|| SpinLock::new(String::from("moss-machine")))
+    HOSTNAME.get_or_init(|| SpinLock::new(String::from("elysia-machine")))
 }
 
 const HOST_NAME_MAX: usize = 64;

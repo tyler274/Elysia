@@ -1,14 +1,14 @@
-//! `.mosstrace` binary event records and `WriteIndex` reverse-watchpoint
+//! `.elysiatrace` binary event records and `WriteIndex` reverse-watchpoint
 //! query index (`M7.7a` / `M7.7e`).
 
 use alloc::vec::Vec;
 
-/// `.mosstrace` file/stream header magic (`b"MOSSTRC1"`).
-pub const TRACE_MAGIC: [u8; 8] = *b"MOSSTRC1";
+/// `.elysiatrace` file/stream header magic (`b"ELYSTRC1"`).
+pub const TRACE_MAGIC: [u8; 8] = *b"ELYSTRC1";
 /// Fixed little-endian byte size of one serialized [`TraceRecord`].
 pub const TRACE_RECORD_LEN: usize = 40;
 
-/// Kind of kernel execution or subsystem event recorded in `.mosstrace`.
+/// Kind of kernel execution or subsystem event recorded in `.elysiatrace`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum TraceEventKind {
@@ -45,7 +45,7 @@ impl TraceEventKind {
     }
 }
 
-/// Errors produced by `.mosstrace` decoding or [`WriteIndex`] operations.
+/// Errors produced by `.elysiatrace` decoding or [`WriteIndex`] operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TraceError {
     /// Input slice was shorter than [`TRACE_RECORD_LEN`].
@@ -58,7 +58,7 @@ pub enum TraceError {
     DuplicateSeq,
 }
 
-/// Fixed 40-byte `.mosstrace` binary event record.
+/// Fixed 40-byte `.elysiatrace` binary event record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TraceRecord {
     /// Monotonic global trace sequence number.
@@ -92,7 +92,7 @@ impl TraceRecord {
         dst[32..40].copy_from_slice(&self.arg1.to_le_bytes());
     }
 
-    /// Decodes a 40-byte little-endian `.mosstrace` record.
+    /// Decodes a 40-byte little-endian `.elysiatrace` record.
     pub fn decode_le(src: &[u8]) -> Result<Self, TraceError> {
         if src.len() < TRACE_RECORD_LEN {
             return Err(TraceError::Truncated);

@@ -1,7 +1,7 @@
 //! OpenZFS (`Elysia-ZFS`) VFS filesystem driver (`ZFS-M3b` / `ZFS-M3c`).
 //!
 //! Bridges `elysia-zfs`'s `#![no_std]` + `#![forbid(unsafe_code)]` pool/DMU/ZPL
-//! stack to Moss's `elysia_lib::fs::{Filesystem, Inode, BlockDevice}` VFS
+//! stack to Elysia's `elysia_lib::fs::{Filesystem, Inode, BlockDevice}` VFS
 //! traits, enabling live read-write kernel mounting of OpenZFS pools
 //! (`--rootfs=zfs`, `mount -t zfs`, `--automount=/zfs,zfs`, and secondary ZFS
 //! disk auto-mount) with Copy-on-Write TXG commits.
@@ -1387,13 +1387,13 @@ impl BlockCache {
     }
 }
 
-struct MossZfsBlockAdapter {
+struct ElysiaZfsBlockAdapter {
     buf: BlockBuffer,
     size_bytes: u64,
     cache: SpinLock<BlockCache>,
 }
 
-impl MossZfsBlockAdapter {
+impl ElysiaZfsBlockAdapter {
     fn new(dev: Box<dyn VfsBlockDevice>) -> Result<Self> {
         let size_bytes = dev.size_bytes().ok_or(KernelError::NotSupported)?;
         Ok(Self {
@@ -1456,9 +1456,9 @@ impl MossZfsBlockAdapter {
     }
 }
 
-type SharedZfsDev = vdev::SharedDev<MossZfsBlockAdapter>;
+type SharedZfsDev = vdev::SharedDev<ElysiaZfsBlockAdapter>;
 
-impl ZfsBlockDevice for MossZfsBlockAdapter {
+impl ZfsBlockDevice for ElysiaZfsBlockAdapter {
     fn size(&self) -> u64 {
         self.size_bytes
     }
@@ -1468,7 +1468,7 @@ impl ZfsBlockDevice for MossZfsBlockAdapter {
     }
 }
 
-impl ZfsBlockDeviceMut for MossZfsBlockAdapter {
+impl ZfsBlockDeviceMut for ElysiaZfsBlockAdapter {
     fn write_at(&mut self, offset: u64, data: &[u8]) -> core::result::Result<(), ZfsError> {
         vdev::ZfsBlockDeviceMut::write_at_inner(self, offset, data)
     }
@@ -1478,7 +1478,7 @@ impl ZfsBlockDeviceMut for MossZfsBlockAdapter {
     }
 }
 
-impl vdev::ZfsBlockDeviceMut for MossZfsBlockAdapter {
+impl vdev::ZfsBlockDeviceMut for ElysiaZfsBlockAdapter {
     fn write_at_inner(&self, offset: u64, data: &[u8]) -> core::result::Result<(), ZfsError> {
         let end = offset
             .checked_add(data.len() as u64)
@@ -1574,12 +1574,12 @@ impl ZfsMountState {
 }
 
 /// Live mounted OpenZFS filesystem (`ZFS-M3b` / `ZFS-M3c`).
-pub struct MossZfsFilesystem {
+pub struct ElysiaZfsFilesystem {
     state: Arc<ZfsMountState>,
     root_ino: u64,
 }
 
-impl MossZfsFilesystem {
+impl ElysiaZfsFilesystem {
     /// Mount an explicitly selected encrypted root dataset read-write using a
     /// TPM2-unsealed [`elysia_zfs::SealedRootKey`].
     ///
@@ -1591,7 +1591,7 @@ impl MossZfsFilesystem {
         fs_id: u64,
         sealed_key: &elysia_zfs::SealedRootKey,
     ) -> Result<Arc<Self>> {
-        let adapter = SharedZfsDev::Leaf(Arc::new(MossZfsBlockAdapter::new(dev)?));
+        let adapter = SharedZfsDev::Leaf(Arc::new(ElysiaZfsBlockAdapter::new(dev)?));
         Self::mount_encrypted_root_vdev(adapter, fs_id, sealed_key)
     }
 
@@ -1606,8 +1606,9 @@ impl MossZfsFilesystem {
         sealed_key: &elysia_zfs::SealedRootKey,
     ) -> Result<(Arc<Self>, Vec<String>)> {
         let dataset_name = sealed_key.dataset();
-        let mut mirror_groups: BTreeMap<u64, Vec<(String, MossZfsBlockAdapter)>> = BTreeMap::new();
-        let mut single_candidates: Vec<(String, MossZfsBlockAdapter)> = Vec::new();
+        let mut mirror_groups: BTreeMap<u64, Vec<(String, ElysiaZfsBlockAdapter)>> =
+            BTreeMap::new();
+        let mut single_candidates: Vec<(String, ElysiaZfsBlockAdapter)> = Vec::new();
 
         for nvme_name in crate::drivers::nvme::nvme_partition_names()
             .into_iter()
@@ -1616,7 +1617,7 @@ impl MossZfsFilesystem {
             let Some(blk_dev) = crate::drivers::nvme::nvme_block_device_by_name(&nvme_name) else {
                 continue;
             };
-            let Ok(adapter) = MossZfsBlockAdapter::new(blk_dev) else {
+            let Ok(adapter) = ElysiaZfsBlockAdapter::new(blk_dev) else {
                 continue;
             };
             let Ok(probe) = elysia_zfs::probe_vdev(&adapter) else {
@@ -1742,7 +1743,7 @@ impl MossZfsFilesystem {
         fs_id: u64,
         dataset: Option<&str>,
     ) -> Result<Arc<Self>> {
-        let adapter = SharedZfsDev::Leaf(Arc::new(MossZfsBlockAdapter::new(dev)?));
+        let adapter = SharedZfsDev::Leaf(Arc::new(ElysiaZfsBlockAdapter::new(dev)?));
         Self::mount_vdev(adapter, fs_id, dataset, false)
     }
 
@@ -1861,7 +1862,7 @@ impl MossZfsFilesystem {
     }
 }
 
-impl Drop for MossZfsFilesystem {
+impl Drop for ElysiaZfsFilesystem {
     fn drop(&mut self) {
         if let Err(err) = self.state.flush_if_dirty() {
             warn!("zfs: failed to flush dirty TXG on drop: {err}");
@@ -1870,9 +1871,9 @@ impl Drop for MossZfsFilesystem {
 }
 
 #[async_trait]
-impl Filesystem for MossZfsFilesystem {
+impl Filesystem for ElysiaZfsFilesystem {
     async fn root_inode(&self) -> Result<Arc<dyn Inode>> {
-        Ok(Arc::new(MossZfsInode::new(
+        Ok(Arc::new(ElysiaZfsInode::new(
             Arc::clone(&self.state),
             self.root_ino,
             None,
@@ -1953,13 +1954,13 @@ fn zfs_time(ts: [u64; 2]) -> Duration {
 }
 
 /// VFS `Inode` adapter backed by an OpenZFS ZPL object ID.
-pub struct MossZfsInode {
+pub struct ElysiaZfsInode {
     state: Arc<ZfsMountState>,
     ino: AtomicU64,
     parent_and_name: SpinLock<Option<(u64, String)>>,
 }
 
-impl MossZfsInode {
+impl ElysiaZfsInode {
     fn new(state: Arc<ZfsMountState>, ino: u64, parent_and_name: Option<(u64, String)>) -> Self {
         Self {
             state,
@@ -1974,7 +1975,7 @@ impl MossZfsInode {
 }
 
 #[async_trait]
-impl Inode for MossZfsInode {
+impl Inode for ElysiaZfsInode {
     fn id(&self) -> InodeId {
         InodeId::from_fsid_and_inodeid(self.state.fs_id, self.ino())
     }
@@ -2143,7 +2144,7 @@ impl Inode for MossZfsInode {
             let entry = zpl.lookup(parent_ino, name).map_err(zfs_err_to_kernel)?;
             Ok(entry.ino)
         })?;
-        Ok(Arc::new(MossZfsInode::new(
+        Ok(Arc::new(ElysiaZfsInode::new(
             Arc::clone(&self.state),
             child_ino,
             Some((parent_ino, String::from(name))),
@@ -2168,7 +2169,7 @@ impl Inode for MossZfsInode {
                 .map_err(zfs_err_to_kernel),
             _ => Err(KernelError::NotSupported),
         })?;
-        Ok(Arc::new(MossZfsInode::new(
+        Ok(Arc::new(ElysiaZfsInode::new(
             Arc::clone(&self.state),
             child_ino,
             Some((parent_ino, String::from(name))),
@@ -2192,7 +2193,7 @@ impl Inode for MossZfsInode {
     ) -> Result<()> {
         let old_zfs = old_parent
             .as_any()
-            .downcast_ref::<MossZfsInode>()
+            .downcast_ref::<ElysiaZfsInode>()
             .ok_or(KernelError::Fs(FsError::InvalidInput))?;
         if self.state.fs_id != old_zfs.state.fs_id {
             return Err(FsError::InvalidInput.into());
@@ -2310,8 +2311,8 @@ impl FilesystemDriver for ZfsDriver {
         let opts = parse_zfs_mount_options(options.unwrap_or(""))?;
         let Some(source) = opts.source else {
             let dev = device.ok_or(KernelError::InvalidValue)?;
-            let adapter = SharedZfsDev::Leaf(Arc::new(MossZfsBlockAdapter::new(dev)?));
-            return Ok(MossZfsFilesystem::mount_vdev(
+            let adapter = SharedZfsDev::Leaf(Arc::new(ElysiaZfsBlockAdapter::new(dev)?));
+            return Ok(ElysiaZfsFilesystem::mount_vdev(
                 adapter,
                 fs_id,
                 opts.dataset,
@@ -2327,7 +2328,7 @@ impl FilesystemDriver for ZfsDriver {
         device: Option<Box<dyn VfsBlockDevice>>,
     ) -> Result<Arc<dyn Filesystem>> {
         match device {
-            Some(dev) => Ok(MossZfsFilesystem::mount(dev, fs_id, None)?),
+            Some(dev) => Ok(ElysiaZfsFilesystem::mount(dev, fs_id, None)?),
             None => {
                 warn!("Could not mount zfs with no block device");
                 Err(KernelError::InvalidValue)
@@ -2388,10 +2389,10 @@ impl ZfsDriver {
                 "nvme0n1" => crate::drivers::nvme::primary_nvme_block_device(),
                 _ => crate::drivers::virtio::block_device_by_name(name),
             }?;
-            MossZfsBlockAdapter::new(dev).ok()
+            ElysiaZfsBlockAdapter::new(dev).ok()
         })
         .map_err(zfs_err_to_kernel)?;
-        Ok(MossZfsFilesystem::mount_vdev(
+        Ok(ElysiaZfsFilesystem::mount_vdev(
             adapter, fs_id, dataset, read_only,
         )?)
     }

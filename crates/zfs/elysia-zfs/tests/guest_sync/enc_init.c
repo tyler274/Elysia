@@ -38,7 +38,7 @@ enum { ZFS_IOC_LOAD_KEY = 0x5A49, MS_RDONLY = 1, ST_RDONLY = 1 };
 enum { EACCES = -13, EROFS = -30 };
 enum { EXT4_MAGIC = 0xEF53, ZFS_MAGIC = 0x2FC12FC1 };
 
-static const char payload[] = "moss-encrypted-zfs-restart";
+static const char payload[] = "elysia-encrypted-zfs-restart";
 #define PAYLOAD_LEN (sizeof(payload) - 1)
 
 static u64 len(const char *s) {
@@ -339,7 +339,7 @@ __attribute__((noreturn)) void cstart(long *sp) {
 
     if (starts(arg, "verify")) {
         static char buf[64];
-        long fd = sys(SYS_OPEN, (long)"/pool/moss-sentinel", 0, 0, 0, 0);
+        long fd = sys(SYS_OPEN, (long)"/pool/elysia-sentinel", 0, 0, 0, 0);
         if (fd < 0)
             report(0);
         long n = sys(SYS_READ, fd, (long)buf, sizeof(buf), 0, 0);
@@ -352,7 +352,7 @@ __attribute__((noreturn)) void cstart(long *sp) {
     }
 
     // O_WRONLY | O_CREAT
-    long fd = sys(SYS_OPEN, (long)"/pool/moss-sentinel", 1 | 0100, 0600, 0, 0);
+    long fd = sys(SYS_OPEN, (long)"/pool/elysia-sentinel", 1 | 0100, 0600, 0, 0);
     if (fd < 0)
         report(0);
     if (sys(SYS_WRITE, fd, (long)payload, PAYLOAD_LEN, 0, 0) != (long)PAYLOAD_LEN)

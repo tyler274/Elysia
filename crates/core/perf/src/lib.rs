@@ -1,4 +1,4 @@
-//! Pure-safe `#![no_std]` performance profiling primitives for Moss:
+//! Pure-safe `#![no_std]` performance profiling primitives for Elysia:
 //! - AMD Zen 5 `PerfMonV2`/`LBRv2`/`IBS`/`PQM` capability and MSR codecs (`pmu`),
 //! - Linux `perf_event_open(2)` `#[repr(C)]` ABI descriptors (`abi`),
 //! - Lock-free Loom-verified SPSC sample ring buffer and zero-alloc folded-stack /

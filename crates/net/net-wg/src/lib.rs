@@ -1,4 +1,4 @@
-//! Pure-safe `#![no_std]` WireGuard protocol core for Moss:
+//! Pure-safe `#![no_std]` WireGuard protocol core for Elysia:
 //! - `Noise_IKpsk2` handshake state machine, key-slot rotation, and rekey /
 //!   keepalive timers (`noise`),
 //! - Stateless cookie `MAC1` / `MAC2` DoS mitigation and token-bucket rate

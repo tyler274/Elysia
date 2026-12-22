@@ -1,14 +1,14 @@
 # M10 Elysia Kernel Rename Plan (`DAB-640` / `DAB-669`)
 
-Complete 1-to-1 migration plan renaming `Moss` and `libkernel-*` to **Elysia**
+Complete 1-to-1 migration plan renaming `Elysia` and `libkernel-*` to **Elysia**
 in standalone repository [`tyler274/Elysia`](https://github.com/tyler274/Elysia)
 (`https://github.com/tyler274/Elysia.git`), with an explicit domain-grouped
 target layout (`crates/{core,sched,fs,zfs,net,drivers,security,virt}/`).
 
 > **Upstream Attribution:** `Elysia` is derived from
-> [`hexagonal-sun/moss-kernel`](https://github.com/hexagonal-sun/moss-kernel)
+> [`hexagonal-sun/elysia-kernel`](https://github.com/hexagonal-sun/elysia-kernel)
 > (MIT / Apache-2.0 copyright notices preserved; previous fork archived read-only
-> at [`tyler274/moss-kernel`](https://github.com/tyler274/moss-kernel)).
+> at [`tyler274/elysia-kernel`](https://github.com/tyler274/elysia-kernel)).
 > Historical `CHANGELOG.md` entries and both upstream attribution URLs are
 > allowlisted and preserved by `scripts/rename-to-elysia.py` and
 > `scripts/check-no-moss-refs.sh`.
@@ -23,13 +23,13 @@ mode, 119 changed in `--domain-grouped` mode, 9 in the `fs-*` pilot).
 
 1. `crates/libkernel-core` -> `elysia-core` (`elysia_core`).
 2. `libkernel` -> `elysia-lib` (`elysia_lib`, moved into `crates/elysia-lib` in flat mode or `crates/core/elysia-lib` in `--domain-grouped` mode).
-3. `moss-macros` -> `elysia-macros` (`elysia_macros`, remains at repository root).
+3. `elysia-macros` -> `elysia-macros` (`elysia_macros`, remains at repository root).
 4. `uefi-stub` -> package `elysia-uefi` (directory remains `uefi-stub`).
 5. `crates/libkernel-fs-*` -> `fs-*` (pilot phase `--pilot-fs-only`; `crates/fs/fs-*` with `--domain-grouped`).
 6. `crates/libkernel-*` -> drop `libkernel-` prefix.
-7. `crates/moss-*` -> `elysia-*`.
-8. All new Wave 21+ crates omit `libkernel-` and `moss-` from day one; in `--domain-grouped` mode they move into their domain group with unchanged package names.
-9. Attribution URLs (`github.com/hexagonal-sun/moss-kernel`, `github.com/tyler274/moss-kernel`) and historical `CHANGELOG.md` files are allowlisted and untouched.
+7. `crates/elysia-*` -> `elysia-*`.
+8. All new Wave 21+ crates omit `libkernel-` and `elysia-` from day one; in `--domain-grouped` mode they move into their domain group with unchanged package names.
+9. Attribution URLs (`github.com/hexagonal-sun/elysia-kernel`, `github.com/tyler274/elysia-kernel`) and historical `CHANGELOG.md` files are allowlisted and untouched.
 
 ## Domain Groups (`--domain-grouped`)
 
@@ -154,37 +154,37 @@ flat and domain-grouped modes. Top-level `elysia-macros`, `uefi-stub`, and
 | `crates/libkernel-xattr` | `libkernel-xattr` | `xattr` | `crates/xattr` | `crates/fs/xattr` | `fs` | Workspace | M10c-bulk (drop `libkernel-`) |
 | `crates/libkernel-zcp` | `libkernel-zcp` | `zcp` | `crates/zcp` | `crates/zfs/zcp` | `zfs` | Workspace | M10c-bulk (drop `libkernel-`) |
 | `crates/libkernel-zswap` | `libkernel-zswap` | `zswap` | `crates/zswap` | `crates/core/zswap` | `core` | Workspace | M10c-bulk (drop `libkernel-`) |
-| `crates/moss-atg-cyrene-sim` | `moss-atg-cyrene-sim` | `elysia-atg-cyrene-sim` | `crates/elysia-atg-cyrene-sim` | `crates/sched/elysia-atg-cyrene-sim` | `sched` | Standalone | M10c-brand (`elysia-*`) |
-| `crates/moss-bhyve` | `moss-bhyve` | `elysia-bhyve` | `crates/elysia-bhyve` | `crates/virt/elysia-bhyve` | `virt` | Workspace | M10c-brand (`elysia-*`) |
-| `crates/moss-fw-tables` | `moss-fw-tables` | `elysia-fw-tables` | `crates/elysia-fw-tables` | `crates/core/elysia-fw-tables` | `core` | Workspace | M10c-brand (`elysia-*`) |
-| `crates/moss-nv-shim` | `moss-nv-shim` | `elysia-nv-shim` | `crates/elysia-nv-shim` | `crates/drivers/elysia-nv-shim` | `drivers` | Workspace | M10c-brand (`elysia-*`) |
-| `crates/moss-ostd` | `moss-ostd` | `elysia-ostd` | `crates/elysia-ostd` | `crates/core/elysia-ostd` | `core` | Workspace | M10c-brand (`elysia-*`) |
-| `crates/moss-recover` | `moss-recover` | `elysia-recover` | `crates/elysia-recover` | `crates/core/elysia-recover` | `core` | Workspace | M10c-brand (`elysia-*`) |
-| `crates/moss-riscv64-virt` | `moss-riscv64-virt` | `elysia-riscv64-virt` | `crates/elysia-riscv64-virt` | `crates/virt/elysia-riscv64-virt` | `virt` | Standalone | M10c-brand (`elysia-*`) |
-| `crates/moss-ttd` | `moss-ttd` | `elysia-ttd` | `crates/elysia-ttd` | `crates/core/elysia-ttd` | `core` | Workspace | M10c-brand (`elysia-*`) |
-| `crates/moss-zfs` | `moss-zfs` | `elysia-zfs` | `crates/elysia-zfs` | `crates/zfs/elysia-zfs` | `zfs` | Standalone | M10c-brand (`elysia-*`) |
-| `crates/moss-zfs-cli` | `moss-zfs-cli` | `elysia-zfs-cli` | `crates/elysia-zfs-cli` | `crates/zfs/elysia-zfs-cli` | `zfs` | Standalone | M10c-brand (`elysia-*`) |
-| `crates/moss-zfs-ioctl` | `moss-zfs-ioctl` | `elysia-zfs-ioctl` | `crates/elysia-zfs-ioctl` | `crates/zfs/elysia-zfs-ioctl` | `zfs` | Standalone | M10c-brand (`elysia-*`) |
-| `crates/moss-zfs-simd` | `moss-zfs-simd` | `elysia-zfs-simd` | `crates/elysia-zfs-simd` | `crates/zfs/elysia-zfs-simd` | `zfs` | Standalone | M10c-brand (`elysia-*`) |
+| `crates/elysia-atg-cyrene-sim` | `elysia-atg-cyrene-sim` | `elysia-atg-cyrene-sim` | `crates/elysia-atg-cyrene-sim` | `crates/sched/elysia-atg-cyrene-sim` | `sched` | Standalone | M10c-brand (`elysia-*`) |
+| `crates/elysia-bhyve` | `elysia-bhyve` | `elysia-bhyve` | `crates/elysia-bhyve` | `crates/virt/elysia-bhyve` | `virt` | Workspace | M10c-brand (`elysia-*`) |
+| `crates/elysia-fw-tables` | `elysia-fw-tables` | `elysia-fw-tables` | `crates/elysia-fw-tables` | `crates/core/elysia-fw-tables` | `core` | Workspace | M10c-brand (`elysia-*`) |
+| `crates/elysia-nv-shim` | `elysia-nv-shim` | `elysia-nv-shim` | `crates/elysia-nv-shim` | `crates/drivers/elysia-nv-shim` | `drivers` | Workspace | M10c-brand (`elysia-*`) |
+| `crates/elysia-ostd` | `elysia-ostd` | `elysia-ostd` | `crates/elysia-ostd` | `crates/core/elysia-ostd` | `core` | Workspace | M10c-brand (`elysia-*`) |
+| `crates/elysia-recover` | `elysia-recover` | `elysia-recover` | `crates/elysia-recover` | `crates/core/elysia-recover` | `core` | Workspace | M10c-brand (`elysia-*`) |
+| `crates/elysia-riscv64-virt` | `elysia-riscv64-virt` | `elysia-riscv64-virt` | `crates/elysia-riscv64-virt` | `crates/virt/elysia-riscv64-virt` | `virt` | Standalone | M10c-brand (`elysia-*`) |
+| `crates/elysia-ttd` | `elysia-ttd` | `elysia-ttd` | `crates/elysia-ttd` | `crates/core/elysia-ttd` | `core` | Workspace | M10c-brand (`elysia-*`) |
+| `crates/elysia-zfs` | `elysia-zfs` | `elysia-zfs` | `crates/elysia-zfs` | `crates/zfs/elysia-zfs` | `zfs` | Standalone | M10c-brand (`elysia-*`) |
+| `crates/elysia-zfs-cli` | `elysia-zfs-cli` | `elysia-zfs-cli` | `crates/elysia-zfs-cli` | `crates/zfs/elysia-zfs-cli` | `zfs` | Standalone | M10c-brand (`elysia-*`) |
+| `crates/elysia-zfs-ioctl` | `elysia-zfs-ioctl` | `elysia-zfs-ioctl` | `crates/elysia-zfs-ioctl` | `crates/zfs/elysia-zfs-ioctl` | `zfs` | Standalone | M10c-brand (`elysia-*`) |
+| `crates/elysia-zfs-simd` | `elysia-zfs-simd` | `elysia-zfs-simd` | `crates/elysia-zfs-simd` | `crates/zfs/elysia-zfs-simd` | `zfs` | Standalone | M10c-brand (`elysia-*`) |
 | `crates/oci-sandbox` | `oci-sandbox` | `oci-sandbox` | `crates/oci-sandbox` | `crates/security/oci-sandbox` | `security` | Workspace | M10c-group (move only) |
 | `crates/storage-proto` | `storage-proto` | `storage-proto` | `crates/storage-proto` | `crates/fs/storage-proto` | `fs` | Standalone | M10c-group (move only) |
 | `crates/vmm-nested-multi` | `vmm-nested-multi` | `vmm-nested-multi` | `crates/vmm-nested-multi` | `crates/virt/vmm-nested-multi` | `virt` | Workspace | M10c-group (move only) |
 | `crates/zfs-container-lease` | `zfs-container-lease` | `zfs-container-lease` | `crates/zfs-container-lease` | `crates/zfs/zfs-container-lease` | `zfs` | Workspace | M10c-group (move only) |
 | `libkernel` | `libkernel` | `elysia-lib` | `crates/elysia-lib` | `crates/core/elysia-lib` | `core` | Workspace | M10c-core (`elysia-lib`) |
-| `moss-macros` | `moss-macros` | `elysia-macros` | `elysia-macros` | `elysia-macros` | — | Workspace | M10c-brand (`elysia-*`) |
-| `uefi-stub` | `moss-uefi` | `elysia-uefi` | `uefi-stub` | `uefi-stub` | — | Workspace | M10c-brand (`elysia-*`) |
+| `elysia-macros` | `elysia-macros` | `elysia-macros` | `elysia-macros` | `elysia-macros` | — | Workspace | M10c-brand (`elysia-*`) |
+| `uefi-stub` | `elysia-uefi` | `elysia-uefi` | `uefi-stub` | `uefi-stub` | — | Workspace | M10c-brand (`elysia-*`) |
 | `usertest` | `usertest` | `usertest` | `usertest` | `usertest` | — | Workspace | Unchanged |
 
 ## Non-Crate Surface Sweep (`M10d`)
 
 | Area | Old Identifier / Path | Target | Notes |
 | --- | --- | --- | --- |
-| Kernel binary | `moss` (`Cargo.toml` `[[bin]]`) | `elysia` | Coordinate with `PhiLia093`, `nixos`, and CI scripts. |
-| Procfs | `/proc/moss*` | `/proc/elysia*` | Keep read-only compat symlinks tagged `legacy-moss-alias` for one release cycle. |
-| Cmdline | `moss.*` kernel parameters | `elysia.*` | Accept `moss.*` with deprecation warning tagged `legacy-moss-alias`. |
+| Kernel binary | `elysia` (`Cargo.toml` `[[bin]]`) | `elysia` | Coordinate with `PhiLia093`, `nixos`, and CI scripts. |
+| Procfs | `/proc/elysia*` | `/proc/elysia*` | Keep read-only compat symlinks tagged `legacy-elysia-alias` for one release cycle. |
+| Cmdline | `elysia.*` kernel parameters | `elysia.*` | Accept `elysia.*` with deprecation warning tagged `legacy-elysia-alias`. |
 | Formal proofs | `formal/verus/`, `formal/proof-ratchet.json`, `formal/tcb-ratchet.json` | Update crate names & paths atomically | Run `scripts/proof-ratchet.sh --update` only at end of each rename PR. |
 | CI & scripts | `.github/workflows/ci.yml`, `scripts/tcb-unsafe-audit.sh`, `scripts/run-verus.sh` | Match new paths & crate names | Update together with `git mv` in the same PR. |
-| Docs & PRs | `docs/`, `README.md`, `CONTRIBUTING.md` | `Elysia` branding (`tyler274/Elysia`) | Preserve upstream MIT attribution URLs (`hexagonal-sun/moss-kernel` and archived `tyler274/moss-kernel`). |
+| Docs & PRs | `docs/`, `README.md`, `CONTRIBUTING.md` | `Elysia` branding (`tyler274/Elysia`) | Preserve upstream MIT attribution URLs (`hexagonal-sun/elysia-kernel` and archived `tyler274/elysia-kernel`). |
 
 ## Execution Order
 
@@ -193,8 +193,8 @@ flat and domain-grouped modes. Top-level `elysia-macros`, `uefi-stub`, and
 3. **`24C-1` (`Elysia#24`, merged)**: Wire all Wave 21/22 crates in `.github/workflows/ci.yml` and lock `formal/{proof,tcb}-ratchet.json`.
 4. **`24C-2a` (`Elysia#25`, merged)**: Refresh this plan to 116 crates under `crates/` (120 total) and standalone `tyler274/Elysia` URLs; add `--domain-grouped` mode and depth-aware `Cargo.toml` `path =` rewriting to `scripts/rename-to-elysia.py`. Zero crate moves.
 5. **`24C-2b` pilot (`Elysia#26`, merged)**: Moved the 9 `libkernel-fs-*` crates into `crates/fs/fs-*` and updated 1-level `crates/*` scanner scripts (`tcb-unsafe-audit.sh`, `proof-ratchet.sh`, `tcb-coverage-report.sh`).
-6. **`24C-2c` batch 1 (`Elysia#27`, merged)**: Moved 47 crates across `fs,zfs,sched,security,virt` (incl. 8 standalone workspaces); added `PRESERVED_PATHS = ("crates/elysia",)` (crates.io Trusted Publishing `#47364`), `PRESERVED_PKGS = ("moss-zfs",)` (`PhiLia093` git dep), and `--domains`.
-7. **`24C-2d` final (this PR)**: Moved the remaining 62 crates across `net,drivers,core` (incl. `libkernel` -> `crates/core/elysia-lib`, `moss-macros` -> `elysia-macros`, `uefi-stub` pkg `elysia-uefi`); all 8 domain groups are now live (`0` crates remaining in `--dry-run --domain-grouped`).
+6. **`24C-2c` batch 1 (`Elysia#27`, merged)**: Moved 47 crates across `fs,zfs,sched,security,virt` (incl. 8 standalone workspaces); added `PRESERVED_PATHS = ("crates/elysia",)` (crates.io Trusted Publishing `#47364`), `PRESERVED_PKGS = ("elysia-zfs",)` (`PhiLia093` git dep), and `--domains`.
+7. **`24C-2d` final (this PR)**: Moved the remaining 62 crates across `net,drivers,core` (incl. `libkernel` -> `crates/core/elysia-lib`, `elysia-macros` -> `elysia-macros`, `uefi-stub` pkg `elysia-uefi`); all 8 domain groups are now live (`0` crates remaining in `--dry-run --domain-grouped`).
 8. **`M10d` sweep**: Rename remaining `src/`/`docs/`/procfs/cmdline strings, then enforce `scripts/check-no-moss-refs.sh` (strict mode, exit 0) in CI.
 
 ## Tooling

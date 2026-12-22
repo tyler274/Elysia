@@ -1,12 +1,12 @@
 use crate::drivers::fs::proc::cmdline::ProcCmdlineInode;
+use crate::drivers::fs::proc::elysia_trace::{
+    ProcElysiaPerfInode, ProcElysiaTraceInode, ProcElysiaWireInode,
+};
 use crate::drivers::fs::proc::get_inode_id;
 use crate::drivers::fs::proc::kallsyms::ProcKallsymsInode;
 use crate::drivers::fs::proc::kdebug::ProcKdebugInode;
 use crate::drivers::fs::proc::kmsg::ProcKmsgInode;
 use crate::drivers::fs::proc::meminfo::ProcMeminfoInode;
-use crate::drivers::fs::proc::moss_trace::{
-    ProcMossPerfInode, ProcMossTraceInode, ProcMossWireInode,
-};
 use crate::drivers::fs::proc::nvidia::ProcDriverDirInode;
 use crate::drivers::fs::proc::stat::ProcStatInode;
 use crate::drivers::fs::proc::task::ProcTaskInode;
@@ -87,19 +87,22 @@ impl Inode for ProcRootInode {
                     InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&["kallsyms"])),
                 )));
             }
-            ProcRootEntry::MossTrace => {
-                return Ok(Arc::new(ProcMossTraceInode::new(
-                    InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&["moss_trace"])),
+            ProcRootEntry::ElysiaTrace => {
+                return Ok(Arc::new(ProcElysiaTraceInode::new(
+                    InodeId::from_fsid_and_inodeid(
+                        self.id.fs_id(),
+                        get_inode_id(&["elysia_trace"]),
+                    ),
                 )));
             }
-            ProcRootEntry::MossPerf => {
-                return Ok(Arc::new(ProcMossPerfInode::new(
-                    InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&["moss_perf"])),
+            ProcRootEntry::ElysiaPerf => {
+                return Ok(Arc::new(ProcElysiaPerfInode::new(
+                    InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&["elysia_perf"])),
                 )));
             }
-            ProcRootEntry::MossWire => {
-                return Ok(Arc::new(ProcMossWireInode::new(
-                    InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&["moss_wire"])),
+            ProcRootEntry::ElysiaWire => {
+                return Ok(Arc::new(ProcElysiaWireInode::new(
+                    InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&["elysia_wire"])),
                 )));
             }
             ProcRootEntry::Driver => {
@@ -202,20 +205,20 @@ impl Inode for ProcRootInode {
             (entries.len() + 1) as u64,
         ));
         entries.push(Dirent::new(
-            "moss_trace".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["moss_trace"])),
+            "elysia_trace".to_string(),
+            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["elysia_trace"])),
             FileType::File,
             (entries.len() + 1) as u64,
         ));
         entries.push(Dirent::new(
-            "moss_perf".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["moss_perf"])),
+            "elysia_perf".to_string(),
+            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["elysia_perf"])),
             FileType::File,
             (entries.len() + 1) as u64,
         ));
         entries.push(Dirent::new(
-            "moss_wire".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["moss_wire"])),
+            "elysia_wire".to_string(),
+            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["elysia_wire"])),
             FileType::File,
             (entries.len() + 1) as u64,
         ));

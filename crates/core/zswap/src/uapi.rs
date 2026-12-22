@@ -28,7 +28,7 @@ use crate::{PAGE_SIZE, ZswapError};
 /// that must never be compressed or swapped.
 pub const ZRAM_PAGE_FLAG_MLOCKED: u8 = 0x01;
 
-/// Canonical VMA name for `memfd_secret(2)` mappings in Moss.
+/// Canonical VMA name for `memfd_secret(2)` mappings in Elysia.
 pub const MEMFD_SECRET_VMA_NAME: &str = "[anon:secret]";
 
 /// Classification metadata for an anonymous page entering swap-out.

@@ -143,7 +143,7 @@ pub fn verify_certificate(cert: &AtgCyreneCertificate) -> Result<(), CertError> 
 }
 
 /// Exports `cert` as deterministic, canonical JSON mirroring Lean 4
-/// `Moss.AtgCyrene.PlacementCert` field names.
+/// `Elysia.AtgCyrene.PlacementCert` field names.
 #[must_use]
 pub fn export_certificate_json(cert: &AtgCyreneCertificate) -> String {
     let mut s = String::with_capacity(1024);

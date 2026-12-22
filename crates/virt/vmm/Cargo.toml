@@ -2,7 +2,7 @@
 name = "vmm"
 version = "0.2.2"
 edition = "2024"
-description = "Pure-safe AMD SVM (VMCB, VMEXIT, NPT) and KVM ABI primitives for Moss"
+description = "Pure-safe AMD SVM (VMCB, VMEXIT, NPT) and KVM ABI primitives for Elysia"
 license = "MIT"
 
 [dependencies]

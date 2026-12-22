@@ -108,7 +108,7 @@ fn test_dm_crypt_control_lifecycle() {
         assert!(read_u32_le(&hdr, 4) >= 48);
 
         // 2. DM_DEV_CREATE allocates a non-zero minor device number.
-        let dev_name = "moss-crypt-test";
+        let dev_name = "elysia-crypt-test";
         init_dm_header(&mut hdr, dev_name, DM_IOCTL_SIZE);
         assert_eq!(libc::ioctl(fd, DM_DEV_CREATE as _, hdr.as_mut_ptr()), 0);
         assert!(read_u64_le(&hdr, DEV_OFF) > 0);
