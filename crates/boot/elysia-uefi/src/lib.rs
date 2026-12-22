@@ -398,7 +398,7 @@ pub fn parse_elysia_entry64_note(note_bytes: &[u8]) -> Option<u64> {
         }
 
         let name = note_bytes.get(name_off..name_off + namesz)?;
-        if n_type == ELYSIA_ELFNOTE_ENTRY64 && name == b"Elys\0" && descsz == 8 {
+        if n_type == ELYSIA_ELFNOTE_ENTRY64 && name == b"Elysia\0" && descsz == 8 {
             return read_u64_le(note_bytes, desc_off).ok();
         }
 
@@ -840,10 +840,10 @@ mod tests {
         elf[note_off + 16..note_off + 20].copy_from_slice(&0x0010_0000u32.to_le_bytes());
         // Elysia note
         let elysia_off = note_off + 20;
-        elf[elysia_off..elysia_off + 4].copy_from_slice(&5u32.to_le_bytes());
+        elf[elysia_off..elysia_off + 4].copy_from_slice(&7u32.to_le_bytes());
         elf[elysia_off + 4..elysia_off + 8].copy_from_slice(&8u32.to_le_bytes());
         elf[elysia_off + 8..elysia_off + 12].copy_from_slice(&ELYSIA_ELFNOTE_ENTRY64.to_le_bytes());
-        elf[elysia_off + 12..elysia_off + 17].copy_from_slice(b"Elys\0");
+        elf[elysia_off + 12..elysia_off + 19].copy_from_slice(b"Elysia\0");
         elf[elysia_off + 20..elysia_off + 28].copy_from_slice(&entry64.to_le_bytes());
 
         // PHDR 0: PT_LOAD higher-half text+bss
