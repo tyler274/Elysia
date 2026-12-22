@@ -1099,7 +1099,7 @@ fn test_rdma_core_sysfs_ioctl_netlink_and_rdma_cm() {
     let mut rx = [0u8; 256];
     let n = unsafe { libc::recv(nl, rx.as_mut_ptr().cast(), rx.len(), 0) };
     assert!(n > 16);
-    assert!(rx[..n as usize].windows(5).any(|w| w == b"elysia0"));
+    assert!(rx[..n as usize].windows(7).any(|w| w == b"elysia0"));
     unsafe { libc::close(nl) };
 
     // 4. /dev/infiniband/rdma_cm CREATE_ID / DESTROY_ID.
