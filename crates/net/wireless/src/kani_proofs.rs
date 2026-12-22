@@ -312,7 +312,7 @@ fn verify_nl80211_rfkill_and_connect_bounds() {
 fn verify_rfkill_broadcast_ring_cursors_and_bounds() {
     let mut ring = RfkillBroadcastRing::<4>::new();
     let mut c1 = ring.subscribe();
-    let mut c2 = ring.subscribe();
+    let c2 = ring.subscribe();
 
     let pushes = usize::from(kani::any::<u8>() % 7);
     for i in 0..6 {
