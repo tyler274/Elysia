@@ -1,5 +1,5 @@
 //! Pure-safe `#![no_std]` `nl80211`/`cfg80211` scan and connect control-plane
-//! state machine layered over [`StationStateMachine`] and [`RfkillController`].
+//! state machine layered over [`StationStateMachine`] and [`crate::RfkillController`].
 //!
 //! Enforces strict SSID/BSSID validation, bounded scan result storage, MLO link
 //! validation, and fail-closed `rfkill` gating across every scan, auth, assoc,

@@ -1,4 +1,4 @@
-//! Pure-safe `#![no_std]` USB / xHCI core primitives for Moss (`M6.8c`).
+//! Pure-safe `#![no_std]` USB / xHCI core primitives for Elysia (`M6.8c`).
 //!
 //! Provides hardware-neutral, allocation-free building blocks ready for the live
 //! PCIe xHCI MMIO driver and `/dev/uinput` / `usbfs` layers:
@@ -19,6 +19,7 @@ pub mod gamepad;
 pub mod hid;
 pub mod hidraw;
 pub mod quirks;
+pub mod usb4_uac2;
 pub mod xhci;
 
 #[cfg(kani)]
@@ -63,6 +64,12 @@ pub use quirks::{
     ControllerQuirkEntry, PciId, XhciQuirks, expected_total_xhci_instances, is_usb4_host_router,
     lookup_quirks, requires_iommu_dma_guard,
 };
+pub use usb4_uac2::{
+    ALC4080_USB_PID, ALC4082_USB_PID, FOCUSRITE_USB_VENDOR, ISO_FRAME_MOD, REALTEK_USB_VENDOR,
+    SCARLETT_4I4_GEN3_PID, SCARLETT_4I4_GEN4_PID, UAC2_MAX_CHANNELS, USB4_GEN3_X2_CAPACITY_MBPS,
+    Uac2ClockDomain, Uac2DeviceKind, Uac2IsoRing, Usb4AudioError, Usb4TunnelBandwidth,
+    lookup_cyrene_uac2,
+};
 pub use xhci::{
     CompletionCode, ContextSize, EndpointContext, EndpointType, EventRing, InputControlContext,
     ProducerRing, RawTrb, SlotContext, TRB_BYTES, TransferType, Trb, TrbType, UsbSpeed,
@@ -74,3 +81,55 @@ pub use xhci::{
     is_xhci_pci_class, parse_hccparams1_context_size, parse_hcsparams1_max_intrs,
     parse_hcsparams1_max_ports, parse_hcsparams1_max_slots, parse_portsc_speed,
 };
+
+#[cfg(test)]
+mod usb4_uac2_tests {
+    use super::*;
+
+    #[test]
+    fn usb4_bandwidth_and_uac2_clock_iso_ring() {
+        assert_eq!(
+            lookup_cyrene_uac2(FOCUSRITE_USB_VENDOR, SCARLETT_4I4_GEN4_PID),
+            Some(Uac2DeviceKind::Scarlett4i4)
+        );
+        assert_eq!(
+            lookup_cyrene_uac2(REALTEK_USB_VENDOR, ALC4080_USB_PID),
+            Some(Uac2DeviceKind::RealtekAlc408x)
+        );
+        assert_eq!(lookup_cyrene_uac2(0x1234, 0x5678), None);
+
+        let mut bw = Usb4TunnelBandwidth::new(USB4_GEN3_X2_CAPACITY_MBPS);
+        assert!(bw.alloc_dp(20_000).is_ok());
+        assert!(bw.alloc_pcie(15_000).is_ok());
+        assert_eq!(
+            bw.alloc_usb3(6_000),
+            Err(Usb4AudioError::InsufficientBandwidth)
+        );
+        assert!(bw.alloc_usb3(5_000).is_ok());
+        assert_eq!(bw.available_mbps(), 0);
+        assert!(bw.conservation_holds());
+        assert!(bw.release_dp(20_000).is_ok());
+        assert_eq!(
+            bw.release_dp(1),
+            Err(Usb4AudioError::InvalidBandwidthRelease)
+        );
+        assert!(bw.conservation_holds());
+
+        let clk = Uac2ClockDomain::new(96_000, 24, 4).unwrap();
+        assert_eq!(clk.bytes_per_frame(), 12);
+        assert_eq!(clk.max_bytes_per_microframe(), 144);
+        assert!(Uac2ClockDomain::new(12_345, 24, 2).is_err());
+
+        let mut iso: Uac2IsoRing<4> = Uac2IsoRing::new().unwrap();
+        assert!(!iso.drain_one());
+        assert_eq!(iso.underruns(), 1);
+        for f in 0..4u16 {
+            assert_eq!(iso.enqueue(), Ok(f));
+        }
+        assert_eq!(iso.enqueue(), Err(Usb4AudioError::RingFull));
+        assert_eq!(iso.overruns(), 1);
+        assert!(iso.drain_one());
+        assert_eq!(iso.enqueue(), Ok(4));
+        assert!(iso.conservation_holds());
+    }
+}

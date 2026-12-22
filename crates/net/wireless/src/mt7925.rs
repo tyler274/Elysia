@@ -8,6 +8,13 @@
 pub const MT7925_PCI_VENDOR: u16 = 0x14c3;
 /// MediaTek MT7925 Wi-Fi 7 PCI device ID (`0717`).
 pub const MT7925_PCI_DEVICE: u16 = 0x0717;
+/// Alternate MediaTek MT7925 Wi-Fi 7 PCI device ID (`7925`).
+pub const MT7925_PCI_DEVICE_ALT: u16 = 0x7925;
+/// Returns `true` when `(vendor, device)` matches an MT7925 Wi-Fi 7 PCI function.
+#[must_use]
+pub const fn is_mt7925_pci_id(vendor: u16, device: u16) -> bool {
+    vendor == MT7925_PCI_VENDOR && (device == MT7925_PCI_DEVICE || device == MT7925_PCI_DEVICE_ALT)
+}
 /// PCI class code for Network controller / Other network controller (`0x0280`).
 pub const MT7925_PCI_CLASS_CODE: u16 = 0x0280;
 

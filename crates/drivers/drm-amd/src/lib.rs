@@ -13,6 +13,8 @@ use drm::gem::{GemError, GemObject, GemTable};
 use drm::gpuvm::{GpuVaMapping, GpuVm, GpuVmError, GpuVmFlags};
 use drm::sched::{GpuScheduler, SchedError, SchedPriority};
 
+pub mod rings;
+
 /// `DRM_AMDGPU_GEM_CREATE` command ordinal.
 pub const DRM_AMDGPU_GEM_CREATE: u32 = 0x00;
 /// `DRM_AMDGPU_GEM_MMAP` command ordinal.
@@ -395,5 +397,54 @@ mod tests {
             dev.vcn.open_session(dev.profile, AMDGPU_HW_IP_VCN_DEC),
             Err(AmdError::UnsupportedIp)
         );
+    }
+
+    #[test]
+    fn gfx103_ring_sdma52_and_dcn315_bounds() {
+        use rings::{
+            AmdRingBuffer, Dcn315PlaneConfig, DcnPixelFormat, Gfx103Pm4Header, SDMA_MAX_COPY_BYTES,
+            Sdma52CopyPacket,
+        };
+
+        let hdr = Gfx103Pm4Header {
+            opcode: 0x3C,
+            count_dw: 4,
+            predicated: false,
+            compute: true,
+        };
+        let raw = hdr.encode().unwrap();
+        assert_eq!(Gfx103Pm4Header::decode(raw), Ok(hdr));
+        assert!(Gfx103Pm4Header::decode(0).is_err());
+
+        let mut ring: AmdRingBuffer<8> = AmdRingBuffer::new().unwrap();
+        assert_eq!(ring.push_dwords(5), Ok(0));
+        assert_eq!(ring.pending(), 5);
+        assert!(ring.push_dwords(3).is_err());
+        assert_eq!(ring.retire_dwords(4), Ok(4));
+        assert_eq!(ring.push_dwords(5), Ok(5));
+        assert!(ring.conservation_holds());
+        assert_eq!(ring.doorbell_epoch(), 2);
+
+        let pkt = Sdma52CopyPacket::new(0x10_0000, 0x20_0000, 4096).unwrap();
+        assert_eq!(pkt.encode_dwords()[1], 4095);
+        assert!(Sdma52CopyPacket::new(0x10_0000, 0x20_0000, 0).is_err());
+        assert!(Sdma52CopyPacket::new(0x10_0000, 0x20_0000, SDMA_MAX_COPY_BYTES + 1).is_err());
+
+        let plane = Dcn315PlaneConfig {
+            src_w: 1920,
+            src_h: 1080,
+            pitch_bytes: 1920 * 4,
+            format: DcnPixelFormat::Xrgb8888,
+            fb_bytes: 1920 * 1080 * 4,
+        };
+        assert_eq!(plane.validate(), Ok(1920 * 1080 * 4));
+        let bad_nv12 = Dcn315PlaneConfig {
+            src_w: 1921,
+            src_h: 1080,
+            pitch_bytes: 1922,
+            format: DcnPixelFormat::Nv12,
+            fb_bytes: 4 * 1024 * 1024,
+        };
+        assert_eq!(bad_nv12.validate(), Err(AmdError::InvalidScanout));
     }
 }

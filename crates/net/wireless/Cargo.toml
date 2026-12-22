@@ -2,8 +2,10 @@
 name = "wireless"
 version = "0.1.0"
 edition = "2024"
-description = "Pure-safe no_std MediaTek MT7925 Wi-Fi 7, btmtk USB Bluetooth, and rfkill lattice primitives for Moss"
+description = "Pure-safe no_std MediaTek MT7925 Wi-Fi 7, btmtk USB Bluetooth, and rfkill lattice primitives for Elysia"
 license = "MIT"
+readme = "README.md"
+repository = "https://github.com/tyler274/Elysia"
 
 [dependencies]
 
