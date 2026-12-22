@@ -1,7 +1,12 @@
 //! Pure-safe `#![no_std]` NVIDIA open-gpu-kernel-modules shim ABI and state models.
 //!
 //! Keeps `nvidia-uvm`, `nvidia-drm` PRIME `dma-buf`, `/proc/driver/nvidia/*`,
+//! GSP-RM RPC/boot sequencing, BAR/PAT verification, firmware/WPR2 validation,
 //! and `nv_state_t` LinuxKPI contracts isolated from the core unsafe TCB:
+//! - [`bar_pat`]: `BAR0`/`BAR1`/`BAR2` aperture and PAT `UC`/`WC` verifier.
+//! - [`dmabuf_pool`]: bounded zero-allocation DMA-BUF export/import handle pool.
+//! - [`firmware`]: `gsp_tu10x`/`gsp_ga10x`/`gsp_gb20x` ELF64 and WPR2 validator.
+//! - [`gsp_rpc`]: Blackwell `GB202` / Ada `AD102` GSP-RM RPC ring and boot FSM.
 //! - [`uvm`]: `/dev/nvidia-uvm` UAPI structs, ioctl numbers, and VA range state machine.
 //! - [`prime`]: `nvidia-drm` PRIME `dma-buf` import/export validation and refcount lifecycle.
 //! - [`procfs`]: `/proc/driver/nvidia/*` path parsing and zero-alloc text formatters.
@@ -11,6 +16,10 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod bar_pat;
+pub mod dmabuf_pool;
+pub mod firmware;
+pub mod gsp_rpc;
 pub mod nv_state;
 pub mod prime;
 pub mod procfs;
