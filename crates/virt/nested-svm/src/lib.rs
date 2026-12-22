@@ -4,6 +4,16 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod shadow_asid;
+
+#[cfg(kani)]
+mod kani_proofs;
+
+pub use shadow_asid::{
+    AsidSlot, NestedAsidPool, ShadowError, compose_2d_npt_perm, verify_vmcb02_isolation,
+    walk_2d_npt,
+};
+
 use vmm::{
     nested::NestedSvmState,
     npt::{

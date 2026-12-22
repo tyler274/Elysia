@@ -630,7 +630,7 @@ impl<const MAX_HASHES: usize, const MAX_SERIALS: usize, const MAX_BUILDS: usize>
 
     /// Monotonically raises the minimum SBAT version epoch floor.
     ///
-    /// Returns [`Err(HvciError::InvalidStateTransition)`] if `new_min < self.min_version_epoch`.
+    /// Returns `Err(`[`HvciError::InvalidStateTransition`]`)` if `new_min < self.min_version_epoch`.
     pub fn raise_min_epoch(&mut self, new_min: u32) -> Result<(), HvciError> {
         if new_min < self.min_version_epoch {
             return Err(HvciError::InvalidStateTransition);

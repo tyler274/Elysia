@@ -2272,3 +2272,86 @@ fn kani_key_guard_bridge_driver_wx_invariant() {
         bridge.verify_driver_load(&sbat, &meta, PageOwner::Vtl0Ram, perm, AccessKind::Execute);
     assert_eq!(res.is_ok(), perm.is_wx_safe() && !perm.write);
 }
+
+#[kani::proof]
+fn kani_hyperv_gpadl_rejects_overlap_and_overflow() {
+    use crate::hyperv::{GpadlRange, HV_PAGE_SIZE, HypervError};
+    use crate::npt::ranges_overlap;
+
+    let gpadl = GpadlRange {
+        pfn_start: kani::any(),
+        page_count: kani::any(),
+    };
+    let guest_ram_end: u64 = 0x100_0000;
+    let p_start: u64 = 0x20_0000;
+    let p_len: u64 = 0x4000;
+    let protected = [(p_start, p_len, PageOwner::Vtl1Private)];
+
+    let res = gpadl.validate(guest_ram_end, &protected);
+    if res.is_ok() {
+        assert!(gpadl.page_count > 0);
+        let start = gpadl.pfn_start.checked_mul(HV_PAGE_SIZE).unwrap();
+        let len = gpadl.page_count.checked_mul(HV_PAGE_SIZE).unwrap();
+        let end = start.checked_add(len).unwrap();
+        assert!(end <= guest_ram_end);
+        assert_eq!(ranges_overlap(start, len, p_start, p_len), Ok(false));
+    } else {
+        assert_eq!(res, Err(HypervError::InvalidGpadl));
+    }
+}
+
+#[kani::proof]
+fn kani_hyperv_vmbus_ring_conservation_invariant() {
+    use crate::hyperv::VmbusRing;
+
+    let mut ring = VmbusRing::new(4096).unwrap();
+    let push1: u32 = kani::any();
+    let pop1: u32 = kani::any();
+    let push2: u32 = kani::any();
+
+    let mut expected_used: u32 = 0;
+    if ring.push_bytes(push1).is_ok() {
+        expected_used += push1;
+    }
+    assert_eq!(ring.bytes_used(), Ok(expected_used));
+    assert!(ring.invariants_hold());
+
+    if ring.pop_bytes(pop1).is_ok() {
+        expected_used -= pop1;
+    }
+    assert_eq!(ring.bytes_used(), Ok(expected_used));
+    assert!(ring.invariants_hold());
+
+    if ring.push_bytes(push2).is_ok() {
+        expected_used += push2;
+    }
+    assert_eq!(ring.bytes_used(), Ok(expected_used));
+    assert_eq!(ring.bytes_free(), Ok(4095 - expected_used));
+    assert!(ring.invariants_hold());
+}
+
+#[kani::proof]
+fn kani_hyperv_ref_tsc_monotonic_and_invalid_seq() {
+    use crate::hyperv::{HypervError, MonotonicRefTsc, RefTscPage};
+
+    let page = RefTscPage {
+        tsc_sequence: kani::any(),
+        tsc_scale: 1u64 << 32,
+        tsc_offset: kani::any(),
+    };
+    let t1_raw: u64 = kani::any();
+    let t2_raw: u64 = kani::any();
+
+    let mut tracker = MonotonicRefTsc::new();
+    let r1 = tracker.sample(page, t1_raw);
+    if page.tsc_sequence == 0 {
+        assert_eq!(r1, Err(HypervError::TscPageInvalid));
+        return;
+    }
+    if let Ok(t1) = r1 {
+        let r2 = tracker.sample(page, t2_raw);
+        if let Ok(t2) = r2 {
+            assert!(t2 >= t1);
+        }
+    }
+}
