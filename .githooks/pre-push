@@ -7,10 +7,10 @@ cd "${REPO_ROOT}"
 # Full formatting check across root workspace and all standalone crates.
 cargo fmt --all -- --check
 for manifest in \
-    crates/moss-zfs/Cargo.toml \
-    crates/moss-zfs-cli/Cargo.toml \
-    crates/moss-zfs-ioctl/Cargo.toml \
-    crates/moss-zfs-simd/Cargo.toml
+    crates/zfs/elysia-zfs/Cargo.toml \
+    crates/zfs/elysia-zfs-cli/Cargo.toml \
+    crates/zfs/elysia-zfs-ioctl/Cargo.toml \
+    crates/zfs/elysia-zfs-simd/Cargo.toml
 do
     if [[ -f "${manifest}" ]]; then
         cargo fmt --manifest-path "${manifest}" -- --check
@@ -18,9 +18,9 @@ do
 done
 
 # Clippy across standalone ZFS host crates.
-for crate in moss-zfs moss-zfs-cli moss-zfs-ioctl; do
+for crate in elysia-zfs elysia-zfs-cli elysia-zfs-ioctl; do
     cargo clippy \
-        --manifest-path "crates/${crate}/Cargo.toml" \
+        --manifest-path "crates/zfs/${crate}/Cargo.toml" \
         --target x86_64-unknown-linux-gnu \
         --all-targets -- -D warnings
 done

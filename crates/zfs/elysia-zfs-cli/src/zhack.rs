@@ -1,14 +1,14 @@
 //! `zhack` applet: OpenZFS `2.4.5` pool feature, vdev label repair, and import inspection CLI
-//! backed by `moss-zfs` (`DAB-489`).
+//! backed by `elysia-zfs` (`DAB-489`).
 //!
 //! Standalone module ready for multicall registration in `lib.rs` / `main.rs` (Track `18M`).
 //!
 //! Mutation note:
 //! - `label repair` performs real on-disk vdev label checksum/config repair via
-//!   `moss_zfs::scrub_pool` and `moss_zfs::format_vdev_phys`.
+//!   `elysia_zfs::scrub_pool` and `elysia_zfs::format_vdev_phys`.
 //! - `feature enable` and `feature ref` validate exact OpenZFS `2.4.5` CLI syntax, feature GUID
 //!   format, duplicate/missing states, and refcount underflow preconditions, then fail closed
-//!   explicitly because `moss-zfs::txg` does not yet expose a raw MOS feature ZAP commit API.
+//!   explicitly because `elysia-zfs::txg` does not yet expose a raw MOS feature ZAP commit API.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
-use moss_zfs::label::{VDEV_PHYS_OFFSET, aligned_vdev_size, format_vdev_phys};
-use moss_zfs::{
+use elysia_zfs::label::{VDEV_PHYS_OFFSET, aligned_vdev_size, format_vdev_phys};
+use elysia_zfs::{
     BlockDevice, BlockDeviceMut, Endianness, FileDevice, FileDeviceMut, VDEV_LABELS, ZfsError,
     ZfsPool, read_dnode, read_vdev_label, read_zap_entries, scrub_pool, vdev_label_offset,
     zap_lookup,
@@ -290,12 +290,12 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         ZhackCommand::Mmp {
             op: MmpSubcmd::Reclaim { pool },
         } => Err(format!(
-            "mmp reclaim for pool `{pool}` is not supported in userspace moss-zfs"
+            "mmp reclaim for pool `{pool}` is not supported in userspace elysia-zfs"
         )),
         ZhackCommand::Metaslab {
             op: MetaslabSubcmd::Leak { pool },
         } => Err(format!(
-            "metaslab leak for pool `{pool}` is not supported in userspace moss-zfs"
+            "metaslab leak for pool `{pool}` is not supported in userspace elysia-zfs"
         )),
     };
 
@@ -527,7 +527,7 @@ fn run_feature_enable(
         args.feature, args.readonly_compat, args.pool
     ));
     Err(format!(
-        "cannot enable feature '{}' on '{}': MOS feature ZAP writeback is not yet exposed by moss-zfs::txg",
+        "cannot enable feature '{}' on '{}': MOS feature ZAP writeback is not yet exposed by elysia-zfs::txg",
         args.feature, args.pool
     ))
 }
@@ -562,7 +562,7 @@ fn run_feature_ref(
         args.feature, args.decrease, args.label_add, args.pool
     ));
     Err(format!(
-        "cannot adjust refcount for feature '{}' on '{}': MOS feature ZAP writeback is not yet exposed by moss-zfs::txg",
+        "cannot adjust refcount for feature '{}' on '{}': MOS feature ZAP writeback is not yet exposed by elysia-zfs::txg",
         args.feature, args.pool
     ))
 }

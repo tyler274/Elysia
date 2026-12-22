@@ -14,7 +14,7 @@ use crate::cyrene::{
     validate_metric_tree,
 };
 use crate::raidz_cut_rank::{CutRankReport, build_raidz_generator, verify_generator_cut_rank};
-use moss_zfs::raidz::RaidzParity;
+use elysia_zfs::raidz::RaidzParity;
 
 /// Canonical JSON schema version emitted by [`export_certificate_json`].
 pub const CERT_JSON_SCHEMA: &str = "elysia.atg_cyrene_cert.v1";

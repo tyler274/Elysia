@@ -316,7 +316,7 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
         let Some(mut handoff) = boot_key_handoff else {
             panic!("Encrypted ZFS root \"{target_dataset}\" requires TPM2 boot key handoff");
         };
-        let raw_handoff = moss_zfs::RawBootKeyHandoff {
+        let raw_handoff = elysia_zfs::RawBootKeyHandoff {
             magic: handoff.magic,
             version: handoff.version,
             flags: handoff.flags,
@@ -327,11 +327,14 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
         };
         handoff.key.fill(0);
         core::hint::black_box(&handoff.key);
-        let sealed_key =
-            moss_zfs::consume_and_zeroize_handoff(raw_handoff, target_dataset, opts.zfs_tpm_handle)
-                .unwrap_or_else(|e| {
-                    panic!("Refusing boot: encrypted ZFS root key validation failed ({e})")
-                });
+        let sealed_key = elysia_zfs::consume_and_zeroize_handoff(
+            raw_handoff,
+            target_dataset,
+            opts.zfs_tpm_handle,
+        )
+        .unwrap_or_else(|e| {
+            panic!("Refusing boot: encrypted ZFS root key validation failed ({e})")
+        });
 
         while let Some(blk_dev) = drivers::virtio::block_device(idx) {
             let fs_id = VFS.alloc_fs_id();
@@ -830,14 +833,14 @@ fn parse_args(args: &str) -> KOptions {
                 }
                 Opt::Long("zfs-root-dataset") => {
                     let val = opts.value().unwrap();
-                    if let Err(err) = moss_zfs::validate_root_dataset_name(val) {
+                    if let Err(err) = elysia_zfs::validate_root_dataset_name(val) {
                         panic!("Refusing boot: {err}");
                     }
                     kopts.zfs_root_dataset = Some(val.to_string());
                 }
                 Opt::Long("zfs-tpm-handle") => {
                     let val = opts.value().unwrap();
-                    let handle = moss_zfs::parse_tpm_handle(val)
+                    let handle = elysia_zfs::parse_tpm_handle(val)
                         .unwrap_or_else(|err| panic!("Refusing boot: {err}"));
                     kopts.zfs_tpm_handle = Some(handle);
                 }
@@ -858,7 +861,7 @@ fn parse_args(args: &str) -> KOptions {
 pub fn kmain(args: String, ctx_frame: *mut UserCtx) {
     #[cfg(target_arch = "x86_64")]
     {
-        if let Err(err) = moss_zfs::reject_cmdline_key_material(&args) {
+        if let Err(err) = elysia_zfs::reject_cmdline_key_material(&args) {
             panic!("Refusing boot: {err}");
         }
         register_fs_drivers();

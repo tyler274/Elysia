@@ -11,7 +11,7 @@
 
 #[cfg(kani)]
 mod kani_proofs {
-    use moss_zfs::fletcher4_native;
+    use elysia_zfs::fletcher4_native;
 
     use crate::aes_gcm::plan_vaes_quad_blocks;
     use crate::blake3::plan_blake3_16way_batches;
@@ -127,12 +127,12 @@ mod host_twins {
     extern crate alloc;
     use alloc::vec;
 
-    use moss_zfs::checksum::{
+    use elysia_zfs::checksum::{
         blake3_hash, blake3_keyed_hash, fletcher4_byteswap, fletcher4_native, sha256_digest,
         zio_checksum_blake3_byteswap, zio_checksum_blake3_native, zio_checksum_sha256,
     };
-    use moss_zfs::crypto::{aes_gcm_decrypt, aes_gcm_encrypt};
-    use moss_zfs::error::ZfsError;
+    use elysia_zfs::crypto::{aes_gcm_decrypt, aes_gcm_encrypt};
+    use elysia_zfs::error::ZfsError;
 
     use crate::{
         CpuSimdCaps, XCR0_AVX_MASK, XCR0_AVX512_MASK, aes_gcm_decrypt_simd, aes_gcm_encrypt_simd,
@@ -298,7 +298,7 @@ mod host_twins {
         let caps = CpuSimdCaps::detect();
         let key = [0x42u8; 32];
         let iv = [0x11u8; 12];
-        let aad = b"moss-zfs-simd-aad-test-19bytes";
+        let aad = b"elysia-zfs-simd-aad-test-19bytes";
 
         // Exercise scalar, AES-NI-only, and full VAES+PCLMULQDQ paths across edge sizes!
         let mut aesni_only = caps;
@@ -344,9 +344,9 @@ mod host_twins {
 
     #[test]
     fn twin_guarded_simd_accel_trait_parity_and_fail_closed() {
-        use moss_zfs::ZfsAccel;
+        use elysia_zfs::ZfsAccel;
 
-        let data = b"moss-zfs-simd-guarded-accel-test-payload-64-bytes-0123456789abcd";
+        let data = b"elysia-zfs-simd-guarded-accel-test-payload-64-bytes-0123456789ab";
         let salt = [0x3cu8; 32];
         let key = [0x42u8; 32];
         let iv = [0x11u8; 12];

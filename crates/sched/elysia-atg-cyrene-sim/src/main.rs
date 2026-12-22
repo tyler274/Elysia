@@ -11,9 +11,9 @@ use elysia_atg_cyrene_sim::cyrene::{
     place_pairwise_greedy, render_comparison_text, solve_cat0_barycenter,
 };
 use elysia_atg_cyrene_sim::raidz_cut_rank::{
-    build_raidz_generator, verify_generator_cut_rank, verify_moss_zfs_raidz_matches_cut_rank,
+    build_raidz_generator, verify_generator_cut_rank, verify_elysia_zfs_raidz_matches_cut_rank,
 };
-use moss_zfs::raidz::RaidzParity;
+use elysia_zfs::raidz::RaidzParity;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -121,17 +121,17 @@ fn main() {
     let r1 = verify_generator_cut_rank(&g1, 3);
     let g2 = build_raidz_generator(2, RaidzParity::Raidz2);
     let r2 = verify_generator_cut_rank(&g2, 2);
-    let x1 = verify_moss_zfs_raidz_matches_cut_rank(RaidzParity::Raidz1, [0x41, 0x54, 0x47])
+    let x1 = verify_elysia_zfs_raidz_matches_cut_rank(RaidzParity::Raidz1, [0x41, 0x54, 0x47])
         .expect("RAIDZ1 cross-check");
-    let x2 = verify_moss_zfs_raidz_matches_cut_rank(RaidzParity::Raidz2, [0xC9, 0xE7])
+    let x2 = verify_elysia_zfs_raidz_matches_cut_rank(RaidzParity::Raidz2, [0xC9, 0xE7])
         .expect("RAIDZ2 cross-check");
 
     println!(
-        "RAIDZ1(k=3,p=1): subsets={} mds={} submod={} moss_zfs_checked={}",
+        "RAIDZ1(k=3,p=1): subsets={} mds={} submod={} elysia_zfs_checked={}",
         r1.subsets_checked, r1.mds_holds, r1.submodular_holds, x1
     );
     println!(
-        "RAIDZ2(k=2,p=2): subsets={} mds={} submod={} moss_zfs_checked={}",
+        "RAIDZ2(k=2,p=2): subsets={} mds={} submod={} elysia_zfs_checked={}",
         r2.subsets_checked, r2.mds_holds, r2.submodular_holds, x2
     );
     println!(

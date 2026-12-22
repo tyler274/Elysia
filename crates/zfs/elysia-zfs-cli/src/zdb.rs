@@ -6,7 +6,7 @@
 use std::io::Write;
 
 use clap::{ArgAction, Parser};
-use moss_zfs::{
+use elysia_zfs::{
     BlockDevice, DatasetKey, DslDatasetPhys, FileDevice, MetaslabAllocator, MetaslabState,
     RaidzVdev, ScrubReport, VdevProbe, ZIL_HEADER_SIZE, ZfsError, ZfsPool, ZilHeader,
     ZplFilesystem, probe_vdev, read_block, read_dnode, read_mos_directory_info, read_zap_entries,

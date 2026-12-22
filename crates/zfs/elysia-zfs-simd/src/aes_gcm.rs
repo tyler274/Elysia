@@ -4,8 +4,8 @@
 //! constant-time tag comparison and fail-closed `plaintext_out` zeroing on
 //! `ZfsError::MacVerificationFailed`.
 
-use moss_zfs::crypto::{aes_gcm_decrypt, aes_gcm_encrypt};
-use moss_zfs::error::ZfsError;
+use elysia_zfs::crypto::{aes_gcm_decrypt, aes_gcm_encrypt};
+use elysia_zfs::error::ZfsError;
 
 use crate::cpuid::CpuSimdCaps;
 
@@ -97,7 +97,7 @@ mod hw {
         _mm_srli_si128, _mm_storeu_si128, _mm_xor_si128,
     };
 
-    use moss_zfs::crypto::ct_eq_16;
+    use elysia_zfs::crypto::ct_eq_16;
 
     #[target_feature(enable = "aes,sse4.1,ssse3")]
     pub(super) unsafe fn expand_aes256_keys(key: &[u8; 32]) -> [__m128i; 15] {

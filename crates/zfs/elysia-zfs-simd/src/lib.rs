@@ -1,7 +1,7 @@
 //! `elysia-zfs-simd` — Runtime-dispatched x86_64 Zen 5 hardware SIMD & crypto
-//! acceleration for `moss-zfs`.
+//! acceleration for `elysia-zfs`.
 //!
-//! Keeps `moss-zfs` 100% `#![forbid(unsafe_code)]` while isolating x86_64 SIMD
+//! Keeps `elysia-zfs` 100% `#![forbid(unsafe_code)]` while isolating x86_64 SIMD
 //! intrinsics behind runtime `CPUID` + `XGETBV` (`OSXSAVE`) gating with exact
 //! bit-for-bit scalar fallbacks:
 //! - **`AVX-512F`** 8-lane OpenZFS Fletcher-4 (native & byteswapped)
@@ -37,7 +37,7 @@ pub use fpu_guard::with_host_fpu;
 pub use fpu_guard::{FpuGuardToken, GuardedSimdAccel, with_active_kernel_fpu};
 pub use sha256::{sha256_digest_simd, zio_checksum_sha256_simd};
 
-/// Hardware-accelerated [`moss_zfs::ZfsAccel`] backend backed by runtime-probed
+/// Hardware-accelerated [`elysia_zfs::ZfsAccel`] backend backed by runtime-probed
 /// `CPUID` + `XGETBV` capabilities ([`CpuSimdCaps`]).
 ///
 /// Soft-float kernel callers MUST bind execution to an active
@@ -94,12 +94,15 @@ impl SimdAccel {
     }
 }
 
-impl moss_zfs::ZfsAccel for SimdAccel {
-    fn fletcher4_native(&self, data: &[u8]) -> Result<moss_zfs::ZioCksum, moss_zfs::ZfsError> {
+impl elysia_zfs::ZfsAccel for SimdAccel {
+    fn fletcher4_native(&self, data: &[u8]) -> Result<elysia_zfs::ZioCksum, elysia_zfs::ZfsError> {
         fletcher4_native_simd(data, self.caps)
     }
 
-    fn fletcher4_byteswap(&self, data: &[u8]) -> Result<moss_zfs::ZioCksum, moss_zfs::ZfsError> {
+    fn fletcher4_byteswap(
+        &self,
+        data: &[u8],
+    ) -> Result<elysia_zfs::ZioCksum, elysia_zfs::ZfsError> {
         fletcher4_byteswap_simd(data, self.caps)
     }
 
@@ -107,7 +110,7 @@ impl moss_zfs::ZfsAccel for SimdAccel {
         sha256_digest_simd(data, self.caps)
     }
 
-    fn zio_checksum_sha256(&self, data: &[u8]) -> moss_zfs::ZioCksum {
+    fn zio_checksum_sha256(&self, data: &[u8]) -> elysia_zfs::ZioCksum {
         zio_checksum_sha256_simd(data, self.caps)
     }
 
@@ -119,11 +122,11 @@ impl moss_zfs::ZfsAccel for SimdAccel {
         blake3_keyed_hash_simd(key, data, self.caps)
     }
 
-    fn zio_checksum_blake3_native(&self, salt: &[u8; 32], data: &[u8]) -> moss_zfs::ZioCksum {
+    fn zio_checksum_blake3_native(&self, salt: &[u8; 32], data: &[u8]) -> elysia_zfs::ZioCksum {
         zio_checksum_blake3_native_simd(salt, data, self.caps)
     }
 
-    fn zio_checksum_blake3_byteswap(&self, salt: &[u8; 32], data: &[u8]) -> moss_zfs::ZioCksum {
+    fn zio_checksum_blake3_byteswap(&self, salt: &[u8; 32], data: &[u8]) -> elysia_zfs::ZioCksum {
         zio_checksum_blake3_byteswap_simd(salt, data, self.caps)
     }
 
@@ -134,7 +137,7 @@ impl moss_zfs::ZfsAccel for SimdAccel {
         aad: &[u8],
         plaintext: &[u8],
         ciphertext_out: &mut [u8],
-    ) -> Result<[u8; 16], moss_zfs::ZfsError> {
+    ) -> Result<[u8; 16], elysia_zfs::ZfsError> {
         aes_gcm_encrypt_simd(key, iv, aad, plaintext, ciphertext_out, self.caps)
     }
 
@@ -146,7 +149,7 @@ impl moss_zfs::ZfsAccel for SimdAccel {
         ciphertext: &[u8],
         tag: &[u8; 16],
         plaintext_out: &mut [u8],
-    ) -> Result<(), moss_zfs::ZfsError> {
+    ) -> Result<(), elysia_zfs::ZfsError> {
         aes_gcm_decrypt_simd(key, iv, aad, ciphertext, tag, plaintext_out, self.caps)
     }
 }

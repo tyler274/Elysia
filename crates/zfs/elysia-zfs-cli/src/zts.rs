@@ -6,12 +6,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use elysia_zfs_ioctl::drr::{DrrError, DrrStreamEncoder, validate_drr_stream};
-use moss_zfs::{
+use elysia_zfs::{
     BlockDevice, BlockDeviceMut, DatasetKey, FileDevice, FileDeviceMut, RaidzVdev,
     ZfsDatasetWriter, ZfsPool, ZplFilesystem, scrub_pool, scrub_pool_with_keys, scrub_raidz_pool,
     vdev_label_offset,
 };
+use elysia_zfs_ioctl::drr::{DrrError, DrrStreamEncoder, validate_drr_stream};
 
 use crate::ReadOnlyScrubDevice;
 
@@ -22,7 +22,7 @@ struct StageResult {
     detail: String,
 }
 
-/// Execute `moss-zfs zts-suite [--keep-dir <dir>] [--json]`.
+/// Execute `elysia-zfs zts-suite [--keep-dir <dir>] [--json]`.
 pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let mut json = false;
     let mut keep_dir: Option<PathBuf> = None;
@@ -55,7 +55,7 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos());
-            std::env::temp_dir().join(format!("moss-zfs-zts-{}-{nanos}", std::process::id()))
+            std::env::temp_dir().join(format!("elysia-zfs-zts-{}-{nanos}", std::process::id()))
         }
     };
     fs::create_dir_all(&work_dir).map_err(|e| format!("create `{}`: {e}", work_dir.display()))?;
@@ -180,7 +180,7 @@ fn run_single_disk_lifecycle(work_dir: &Path, stages: &mut Vec<StageResult>) -> 
         Ok(format!("guid={guid} disks={disks}"))
     })?;
 
-    let alpha = b"moss-zfs single-disk alpha payload\n".repeat(4);
+    let alpha = b"elysia-zfs single-disk alpha payload\n".repeat(4);
     let beta: Vec<u8> = (0u8..=255).cycle().take(4096).collect();
     let gamma = b"incremental delta payload after @s1\n".repeat(16);
 
@@ -339,7 +339,7 @@ fn run_raidz1_lifecycle(work_dir: &Path, stages: &mut Vec<StageResult>) -> Resul
         Ok(format!("guid={guid} disks={count} nparity=1"))
     })?;
 
-    let rz_alpha = b"moss-zfs raidz1 alpha payload\n".repeat(4);
+    let rz_alpha = b"elysia-zfs raidz1 alpha payload\n".repeat(4);
     let rz_beta: Vec<u8> = (0u8..=255).rev().cycle().take(4096).collect();
     let rz_gamma = b"raidz1 incremental delta payload\n".repeat(12);
 
@@ -504,9 +504,9 @@ fn run_encrypted_lifecycle(work_dir: &Path, stages: &mut Vec<StageResult>) -> Re
     let enc_raw_img = create_sparse_image(&work_dir.join("zts_enc_raw.img"), 128 * 1024 * 1024)?;
     let enc_pass_img = create_sparse_image(&work_dir.join("zts_enc_pass.img"), 128 * 1024 * 1024)?;
 
-    let secret_a = b"moss-zfs encrypted raw secret payload\n".repeat(4);
+    let secret_a = b"elysia-zfs encrypted raw secret payload\n".repeat(4);
     let secret_b: Vec<u8> = (0u8..=255).cycle().take(4096).collect();
-    let pass_a = b"moss-zfs encrypted passphrase payload\n".repeat(4);
+    let pass_a = b"elysia-zfs encrypted passphrase payload\n".repeat(4);
 
     record_stage(
         stages,

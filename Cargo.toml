@@ -1,7 +1,7 @@
 [workspace]
 exclude = [
     "crates/drivers/dmabuf-nvme",
-    "crates/zfs/moss-zfs",
+    "crates/zfs/elysia-zfs",
     "crates/zfs/elysia-zfs-ioctl",
     "crates/zfs/elysia-zfs-simd",
     "crates/virt/elysia-riscv64-virt",
@@ -291,7 +291,7 @@ userfaultfd = { workspace = true }
 wireless = { path = "crates/net/wireless" }
 zswap = { workspace = true }
 elysia-macros = { path = "elysia-macros" }
-moss-zfs = { path = "crates/zfs/moss-zfs" }
+elysia-zfs = { path = "crates/zfs/elysia-zfs" }
 elysia-zfs-ioctl = { path = "crates/zfs/elysia-zfs-ioctl" }
 elymalloc-core = { git = "https://github.com/tyler274/ElyMalloc.git", branch = "main3", default-features = false, features = ["kernel"] }
 

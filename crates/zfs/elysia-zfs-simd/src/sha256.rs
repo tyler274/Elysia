@@ -2,9 +2,9 @@
 //!
 //! Uses Intel/AMD SHA Extensions (`_mm_sha256rnds2_epu32`, `_mm_sha256msg1_epu32`,
 //! `_mm_sha256msg2_epu32`) when `caps.sha_ni` is set, falling back to scalar
-//! `moss_zfs::checksum::sha256_digest` otherwise.
+//! `elysia_zfs::checksum::sha256_digest` otherwise.
 
-use moss_zfs::checksum::{ZioCksum, sha256_digest, zio_checksum_sha256};
+use elysia_zfs::checksum::{ZioCksum, sha256_digest, zio_checksum_sha256};
 
 use crate::cpuid::CpuSimdCaps;
 

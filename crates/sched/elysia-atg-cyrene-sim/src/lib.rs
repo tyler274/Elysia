@@ -7,7 +7,7 @@
 //! impact**. It does not encode unrefereed preprints as trusted axioms: every
 //! geometric and coding-theoretic property checked here is finite-dimensional,
 //! deterministic integer arithmetic (`i64`/`i128` and `GF(2^8)`), cross-checked
-//! directly against `moss_zfs::raidz` and mirrored in the starter Lean 4
+//! directly against `elysia_zfs::raidz` and mirrored in the starter Lean 4
 //! certificate template at `formal/lean/AtgCyreneCertificate.lean`.
 
 #![forbid(unsafe_code)]

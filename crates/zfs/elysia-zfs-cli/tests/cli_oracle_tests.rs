@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use elysia_zfs_cli::key::SecretKeyMaterial;
 use elysia_zfs_cli::{dispatch, format_bytes};
 
-use moss_zfs as zfs_root;
-#[path = "../../moss-zfs/tests/common/mod.rs"]
+use elysia_zfs as zfs_root;
+#[path = "../../elysia-zfs/tests/common/mod.rs"]
 mod common;
 
 #[test]
@@ -73,19 +73,19 @@ fn secret_key_material_parses_passphrase_and_hex_and_zeroizes_on_drop() {
     let pw = SecretKeyMaterial::from_passphrase("test-passphrase");
     assert!(matches!(
         pw.as_dataset_key(),
-        moss_zfs::DatasetKey::Passphrase(b"test-passphrase")
+        elysia_zfs::DatasetKey::Passphrase(b"test-passphrase")
     ));
     drop(pw);
 
     let mut tmp = std::env::temp_dir();
-    tmp.push(format!("moss-zfs-cli-hex-key-{}.txt", std::process::id()));
+    tmp.push(format!("elysia-zfs-cli-hex-key-{}.txt", std::process::id()));
     let hex_key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n";
     std::fs::write(&tmp, hex_key).unwrap();
     let mat = SecretKeyMaterial::from_raw_key_file(&tmp).unwrap();
     let _ = std::fs::remove_file(&tmp);
     assert!(matches!(
         mat.as_dataset_key(),
-        moss_zfs::DatasetKey::Raw(b) if b.len() == 32
+        elysia_zfs::DatasetKey::Raw(b) if b.len() == 32
     ));
     assert!(SecretKeyMaterial::from_flags(Some("a"), Some("b")).is_err());
 }
@@ -97,7 +97,8 @@ fn readonly_pool_inspection_works_on_0444_image() {
         eprintln!("skipping 0444 read-only test: no oracle fixtures directory");
         return;
     };
-    let ro_path = std::env::temp_dir().join(format!("moss-zfs-cli-ro-{}.img", std::process::id()));
+    let ro_path =
+        std::env::temp_dir().join(format!("elysia-zfs-cli-ro-{}.img", std::process::id()));
     std::fs::copy(dir.join("plain.img"), &ro_path).unwrap();
     let mut perms = std::fs::metadata(&ro_path).unwrap().permissions();
     perms.set_mode(0o444);
@@ -127,7 +128,7 @@ fn readonly_pool_inspection_works_on_0444_image() {
 
 #[test]
 fn multicall_dispatch_and_ztest_seed_pass() {
-    let out_sub = run_cli(&["moss-zfs", "ztest", "--seed", "0x1234", "--ops", "8"]).unwrap();
+    let out_sub = run_cli(&["elysia-zfs", "ztest", "--seed", "0x1234", "--ops", "8"]).unwrap();
     assert!(out_sub.contains("ztest PASS: seed=0x1234 ops=8"));
 
     let out_argv0 = run_cli(&["ztest", "--seed", "42", "--ops", "6"]).unwrap();
@@ -288,9 +289,9 @@ fn differential_openzfs_oracle_plain_and_encrypted_pools() {
 
     // 8. zfs snapshot + zfs send --dry-run / -o + zfs recv --dry-run
     let tmp_img =
-        std::env::temp_dir().join(format!("moss-zfs-m6b-send-{}.img", std::process::id()));
+        std::env::temp_dir().join(format!("elysia-zfs-m6b-send-{}.img", std::process::id()));
     let tmp_stream =
-        std::env::temp_dir().join(format!("moss-zfs-m6b-send-{}.zfs", std::process::id()));
+        std::env::temp_dir().join(format!("elysia-zfs-m6b-send-{}.zfs", std::process::id()));
     std::fs::copy(&plain_img, &tmp_img).unwrap();
     let tmp_img_str = tmp_img.to_str().unwrap();
     let tmp_stream_str = tmp_stream.to_str().unwrap();
@@ -359,8 +360,8 @@ fn differential_openzfs_oracle_plain_and_encrypted_pools() {
 
     // Mutate a subdirectory file after plain@m6b and verify recursive zfs diff detects `+` and `M`.
     {
-        let rw_dev = moss_zfs::FileDeviceMut::open(tmp_img_str).unwrap();
-        let mut writer = moss_zfs::ZfsDatasetWriter::open(rw_dev, "plain").unwrap();
+        let rw_dev = elysia_zfs::FileDeviceMut::open(tmp_img_str).unwrap();
+        let mut writer = elysia_zfs::ZfsDatasetWriter::open(rw_dev, "plain").unwrap();
         let root_ino = writer.root_ino();
         let dir_ino = writer.create_dir(root_ino, "m6d_sub", 0o755, 0, 0).unwrap();
         let _file_ino = writer
@@ -482,7 +483,7 @@ fn differential_openzfs_oracle_plain_and_encrypted_pools() {
     assert!(inc_dry.contains("incremental\tplain@m6b\tplain@m6g\t"));
 
     let tmp_inc = std::env::temp_dir().join(format!(
-        "moss-zfs-m6g-inc-{}-{:?}.zfs",
+        "elysia-zfs-m6g-inc-{}-{:?}.zfs",
         std::process::id(),
         std::thread::current().id()
     ));
@@ -616,7 +617,7 @@ fn differential_openzfs_oracle_plain_and_encrypted_pools() {
 
     // 15. ZFS-M6i: zpool create (single-disk + raidz1), zpool status -D, and live OpenZFS 2.4.5 zdb -bbcc
     let m6i_dir = std::env::temp_dir().join(format!(
-        "moss-zfs-m6i-{}-{:?}",
+        "elysia-zfs-m6i-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
     ));
@@ -780,13 +781,13 @@ fn raidz_zdb_bbcc_json_and_ztest_raidz_oracle() {
 
     // Zero disk 0 on a temp copy of m5b_raidz1 and verify zdb -bbcc --json detects RAIDZ,
     // reports unrecoverable_errors=0 (parity-reconstructed) and status=errors with null leaked_blocks.
-    let tmp_d0 = std::env::temp_dir().join(format!("moss-zfs-m6d-d0-{}.img", std::process::id()));
+    let tmp_d0 = std::env::temp_dir().join(format!("elysia-zfs-m6d-d0-{}.img", std::process::id()));
     let d0_len = std::fs::metadata(&d0).unwrap().len();
     std::fs::write(&tmp_d0, vec![0u8; d0_len as usize]).unwrap();
     let mut deg_buf = Vec::new();
     let mut deg_err = Vec::new();
     let deg_args: Vec<String> = [
-        "moss-zfs",
+        "elysia-zfs",
         "zdb",
         "-bbcc",
         "--json",
@@ -817,7 +818,7 @@ fn send_recv_drr_stream_roundtrip_and_fail_closed() {
     enc.push_free(7, 131_072, 4096);
     let stream = enc.finish();
 
-    let path = std::env::temp_dir().join(format!("moss-zfs-cli-drr-{}.zfs", std::process::id()));
+    let path = std::env::temp_dir().join(format!("elysia-zfs-cli-drr-{}.zfs", std::process::id()));
     let path_str = path.to_str().unwrap();
     std::fs::write(&path, &stream).unwrap();
 
@@ -836,7 +837,7 @@ fn send_recv_drr_stream_roundtrip_and_fail_closed() {
 
 #[test]
 fn zts_suite_and_bench_simd_and_openzfs_zdb_oracle() {
-    let zts_dir = std::env::temp_dir().join(format!("moss-zfs-m6j-zts-{}", std::process::id()));
+    let zts_dir = std::env::temp_dir().join(format!("elysia-zfs-m6j-zts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&zts_dir);
     let zts_dir_str = zts_dir.to_str().unwrap();
 
@@ -909,7 +910,7 @@ fn dev_zfs_frame_and_zfs_diff_f_coverage() {
     assert!(run_cli(&["dev-zfs-frame", "--roundtrip", "deadbeef"]).is_err());
 
     let diff_img =
-        std::env::temp_dir().join(format!("moss-zfs-m6k-diff-{}.img", std::process::id()));
+        std::env::temp_dir().join(format!("elysia-zfs-m6k-diff-{}.img", std::process::id()));
     let diff_img_str = diff_img.to_str().unwrap();
     {
         let f = std::fs::OpenOptions::new()
@@ -923,17 +924,17 @@ fn dev_zfs_frame_and_zfs_diff_f_coverage() {
     }
     run_cli(&["zpool", "create", "-f", "m6kdiff", diff_img_str]).unwrap();
     let root_ino = {
-        let dev = moss_zfs::FileDevice::open(&diff_img).unwrap();
-        let pool = moss_zfs::ZfsPool::open(&dev).unwrap();
+        let dev = elysia_zfs::FileDevice::open(&diff_img).unwrap();
+        let pool = elysia_zfs::ZfsPool::open(&dev).unwrap();
         let ds = pool
-            .open_dataset("m6kdiff", moss_zfs::DatasetKey::None)
+            .open_dataset("m6kdiff", elysia_zfs::DatasetKey::None)
             .unwrap();
-        let zpl = moss_zfs::ZplFilesystem::open(&dev, &ds).unwrap();
+        let zpl = elysia_zfs::ZplFilesystem::open(&dev, &ds).unwrap();
         zpl.root_ino()
     };
     {
-        let rw = moss_zfs::FileDeviceMut::open(&diff_img).unwrap();
-        let mut writer = moss_zfs::ZfsDatasetWriter::open(rw, "m6kdiff").unwrap();
+        let rw = elysia_zfs::FileDeviceMut::open(&diff_img).unwrap();
+        let mut writer = elysia_zfs::ZfsDatasetWriter::open(rw, "m6kdiff").unwrap();
         writer
             .create_file(root_ino, "base.txt", 0o644, 0, 0, b"v1")
             .unwrap();
@@ -986,7 +987,7 @@ fn defensive_checks_and_invalid_flags() {
 
 #[test]
 fn import_directory_selects_root_pool_by_name_or_guid() {
-    let dir = std::env::temp_dir().join(format!("moss-zfs-select-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("elysia-zfs-select-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let create = |name, file: &str| {
         run_cli(&["zpool", "create", name, dir.join(file).to_str().unwrap()]).unwrap();
@@ -1031,7 +1032,7 @@ fn import_directory_selects_root_pool_by_name_or_guid() {
 
 #[test]
 fn locked_encryptionroot_follows_directory_not_head() {
-    use moss_zfs::{DatasetKey, FileDeviceMut, ZfsDatasetWriter};
+    use elysia_zfs::{DatasetKey, FileDeviceMut, ZfsDatasetWriter};
     let img = std::env::temp_dir().join(format!("moss-root-{}.img", std::process::id()));
     std::fs::File::create_new(&img)
         .unwrap()
@@ -1065,12 +1066,12 @@ fn locked_encryptionroot_follows_directory_not_head() {
     assert_eq!(get("tank").unwrap(), "tank\n");
     assert_eq!(get("tank/ROOT/curie").unwrap(), "tank\n");
     {
-        let pool = moss_zfs::ZfsPool::open(moss_zfs::FileDevice::open(&img).unwrap()).unwrap();
+        let pool = elysia_zfs::ZfsPool::open(elysia_zfs::FileDevice::open(&img).unwrap()).unwrap();
         let datasets = pool.list_datasets().unwrap();
         // An unresolved directory must not silently select the child as its own root.
         assert!(matches!(
             pool.encryption_root(&datasets[2], &datasets[1..]),
-            Err(moss_zfs::ZfsError::DatasetNotFound)
+            Err(elysia_zfs::ZfsError::DatasetNotFound)
         ));
     }
     {
@@ -1084,7 +1085,7 @@ fn locked_encryptionroot_follows_directory_not_head() {
 
 #[test]
 fn encrypted_mount_requires_exact_head_and_inherited_key() {
-    use moss_zfs::{
+    use elysia_zfs::{
         DatasetKey, FileDevice, FileDeviceMut, ZfsDatasetWriter, ZfsError, ZfsPool, ZplFilesystem,
     };
     let img = std::env::temp_dir().join(format!("moss-mount-{}.img", std::process::id()));
@@ -1129,7 +1130,7 @@ fn encrypted_mount_requires_exact_head_and_inherited_key() {
         open(child, DatasetKey::Raw(&[0x43; 32])),
         Err(ZfsError::MacVerificationFailed)
     ));
-    let wrapping = moss_zfs::WrappingKey::from_raw_slice(&[0x42; 32]).unwrap();
+    let wrapping = elysia_zfs::WrappingKey::from_raw_slice(&[0x42; 32]).unwrap();
     let ds = open(child, DatasetKey::Wrapping(&wrapping)).unwrap();
     let root = open("tank", key()).unwrap();
     assert_ne!(ds.dataset_obj, root.dataset_obj);
@@ -1156,7 +1157,7 @@ fn encrypted_mount_requires_exact_head_and_inherited_key() {
 
 #[test]
 fn scrub_wait_and_recursive_descending_sort() {
-    let img = std::env::temp_dir().join(format!("moss-zfs-m6m-{}.img", std::process::id()));
+    let img = std::env::temp_dir().join(format!("elysia-zfs-m6m-{}.img", std::process::id()));
     std::fs::File::create_new(&img)
         .unwrap()
         .set_len(128 * 1024 * 1024)
@@ -1164,8 +1165,8 @@ fn scrub_wait_and_recursive_descending_sort() {
     let path = img.to_str().unwrap();
     run_cli(&["zpool", "create", "-f", "m6m", path]).unwrap();
     {
-        let rw = moss_zfs::FileDeviceMut::open(&img).unwrap();
-        let mut writer = moss_zfs::ZfsDatasetWriter::open(rw, "m6m").unwrap();
+        let rw = elysia_zfs::FileDeviceMut::open(&img).unwrap();
+        let mut writer = elysia_zfs::ZfsDatasetWriter::open(rw, "m6m").unwrap();
         writer.create_snapshot("z").unwrap();
         writer.create_snapshot("a").unwrap();
         writer.create_clone("a", "child").unwrap();
@@ -1199,7 +1200,7 @@ fn scrub_wait_and_recursive_descending_sort() {
 
 #[test]
 fn send_r_zdb_l_and_scrub_pause_stop_oracle() {
-    let dir = std::env::temp_dir().join(format!("moss-zfs-m6l-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("elysia-zfs-m6l-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -1218,17 +1219,17 @@ fn send_r_zdb_l_and_scrub_pause_stop_oracle() {
     run_cli(&["zpool", "create", "-f", "m6lsend", img_str]).unwrap();
 
     let root_ino = {
-        let dev = moss_zfs::FileDevice::open(&img).unwrap();
-        let pool = moss_zfs::ZfsPool::open(&dev).unwrap();
+        let dev = elysia_zfs::FileDevice::open(&img).unwrap();
+        let pool = elysia_zfs::ZfsPool::open(&dev).unwrap();
         let ds = pool
-            .open_dataset("m6lsend", moss_zfs::DatasetKey::None)
+            .open_dataset("m6lsend", elysia_zfs::DatasetKey::None)
             .unwrap();
-        let zpl = moss_zfs::ZplFilesystem::open(&dev, &ds).unwrap();
+        let zpl = elysia_zfs::ZplFilesystem::open(&dev, &ds).unwrap();
         zpl.root_ino()
     };
     {
-        let rw = moss_zfs::FileDeviceMut::open(&img).unwrap();
-        let mut writer = moss_zfs::ZfsDatasetWriter::open(rw, "m6lsend").unwrap();
+        let rw = elysia_zfs::FileDeviceMut::open(&img).unwrap();
+        let mut writer = elysia_zfs::ZfsDatasetWriter::open(rw, "m6lsend").unwrap();
         writer
             .create_file(root_ino, "parent.txt", 0o644, 0, 0, b"parent-payload")
             .unwrap();
@@ -1237,16 +1238,16 @@ fn send_r_zdb_l_and_scrub_pause_stop_oracle() {
     }
     {
         let c_root = {
-            let dev = moss_zfs::FileDevice::open(&img).unwrap();
-            let pool = moss_zfs::ZfsPool::open(&dev).unwrap();
+            let dev = elysia_zfs::FileDevice::open(&img).unwrap();
+            let pool = elysia_zfs::ZfsPool::open(&dev).unwrap();
             let ds = pool
-                .open_dataset("m6lsend/clone1", moss_zfs::DatasetKey::None)
+                .open_dataset("m6lsend/clone1", elysia_zfs::DatasetKey::None)
                 .unwrap();
-            let zpl = moss_zfs::ZplFilesystem::open(&dev, &ds).unwrap();
+            let zpl = elysia_zfs::ZplFilesystem::open(&dev, &ds).unwrap();
             zpl.root_ino()
         };
-        let rw = moss_zfs::FileDeviceMut::open(&img).unwrap();
-        let mut c_writer = moss_zfs::ZfsDatasetWriter::open(rw, "m6lsend/clone1").unwrap();
+        let rw = elysia_zfs::FileDeviceMut::open(&img).unwrap();
+        let mut c_writer = elysia_zfs::ZfsDatasetWriter::open(rw, "m6lsend/clone1").unwrap();
         c_writer
             .create_file(c_root, "child.txt", 0o644, 0, 0, b"child-payload")
             .unwrap();
@@ -1349,7 +1350,7 @@ fn dataset_prop_set_inherit_roundtrip_oracle() {
     if !plain_src.is_file() {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("moss-zfs-props-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("elysia-zfs-props-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let img = dir.join("plain.img");
@@ -1777,7 +1778,7 @@ fn zts_phase10_props_8191_snapshot_get_zdb_and_list_parity() {
 #[test]
 fn zfs_create_destroy_roundtrip_and_openzfs_zdb_oracle() {
     let dir = std::env::temp_dir().join(format!(
-        "moss_zfs_create_destroy_oracle_{}",
+        "elysia_zfs_create_destroy_oracle_{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
@@ -1847,8 +1848,8 @@ fn zfs_create_destroy_roundtrip_and_openzfs_zdb_oracle() {
     // Write file into tank/child, take s2, remove file, then destroy s1 and s2 to verify
     // zero leaked blocks across snapshot chain relinking.
     {
-        let dev = moss_zfs::FileDeviceMut::open(img_str).unwrap();
-        let mut w = moss_zfs::ZfsDatasetWriter::open(dev, "tank/child").unwrap();
+        let dev = elysia_zfs::FileDeviceMut::open(img_str).unwrap();
+        let mut w = elysia_zfs::ZfsDatasetWriter::open(dev, "tank/child").unwrap();
         let root_ino = w.root_ino();
         let _ = w
             .create_file(root_ino, "alpha.txt", 0o644, 0, 0, b"first version")
@@ -1857,8 +1858,8 @@ fn zfs_create_destroy_roundtrip_and_openzfs_zdb_oracle() {
     }
     run_cli(&["zfs", "snapshot", img_str, "tank/child@s2"]).unwrap();
     {
-        let dev = moss_zfs::FileDeviceMut::open(img_str).unwrap();
-        let mut w = moss_zfs::ZfsDatasetWriter::open(dev, "tank/child").unwrap();
+        let dev = elysia_zfs::FileDeviceMut::open(img_str).unwrap();
+        let mut w = elysia_zfs::ZfsDatasetWriter::open(dev, "tank/child").unwrap();
         let root_ino = w.root_ino();
         let _ = w.unlink(root_ino, "alpha.txt").unwrap();
         w.commit_txg().unwrap();
@@ -1888,7 +1889,7 @@ fn zfs_create_destroy_roundtrip_and_openzfs_zdb_oracle() {
 #[test]
 fn zfs_rename_and_altroot_openzfs_zdb_oracle() {
     let dir = std::env::temp_dir().join(format!(
-        "moss_zfs_rename_altroot_oracle_{}",
+        "elysia_zfs_rename_altroot_oracle_{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
@@ -1954,8 +1955,8 @@ fn zfs_rename_and_altroot_openzfs_zdb_oracle() {
     run_cli(&["zfs", "create", img_str, "tank/a/nested"]).unwrap();
     run_cli(&["zfs", "create", img_str, "tank/other"]).unwrap();
     {
-        let dev = moss_zfs::FileDeviceMut::open(img_str).unwrap();
-        let mut w = moss_zfs::ZfsDatasetWriter::open(dev, "tank/a").unwrap();
+        let dev = elysia_zfs::FileDeviceMut::open(img_str).unwrap();
+        let mut w = elysia_zfs::ZfsDatasetWriter::open(dev, "tank/a").unwrap();
         let root_ino = w.root_ino();
         let _ = w
             .create_file(root_ino, "payload.txt", 0o644, 0, 0, b"survives rename")
@@ -1999,12 +2000,12 @@ fn zfs_rename_and_altroot_openzfs_zdb_oracle() {
         vec!["tank", "tank/b", "tank/b/nested", "tank/b@s1", "tank/other"]
     );
     {
-        let dev = moss_zfs::FileDevice::open(img_str).unwrap();
-        let pool = moss_zfs::ZfsPool::open(&dev).unwrap();
+        let dev = elysia_zfs::FileDevice::open(img_str).unwrap();
+        let pool = elysia_zfs::ZfsPool::open(&dev).unwrap();
         let ds = pool
-            .open_dataset("tank/b", moss_zfs::DatasetKey::None)
+            .open_dataset("tank/b", elysia_zfs::DatasetKey::None)
             .unwrap();
-        let zpl = moss_zfs::ZplFilesystem::open(&dev, &ds).unwrap();
+        let zpl = elysia_zfs::ZplFilesystem::open(&dev, &ds).unwrap();
         let ent = zpl.lookup(zpl.root_ino(), "payload.txt").unwrap();
         assert_eq!(zpl.read_file_all(ent.ino).unwrap(), b"survives rename");
     }
@@ -2025,7 +2026,7 @@ fn zfs_rename_and_altroot_openzfs_zdb_oracle() {
 #[test]
 fn zfs_snapshot_clone_promote_openzfs_zdb_oracle() {
     let dir = std::env::temp_dir().join(format!(
-        "moss_zfs_snap_clone_promote_oracle_{}",
+        "elysia_zfs_snap_clone_promote_oracle_{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
@@ -2062,8 +2063,8 @@ fn zfs_snapshot_clone_promote_openzfs_zdb_oracle() {
     run_cli(&["zpool", "create", "tank", img_str]).unwrap();
     run_cli(&["zfs", "create", img_str, "tank/origin"]).unwrap();
     {
-        let dev = moss_zfs::FileDeviceMut::open(img_str).unwrap();
-        let mut w = moss_zfs::ZfsDatasetWriter::open(dev, "tank/origin").unwrap();
+        let dev = elysia_zfs::FileDeviceMut::open(img_str).unwrap();
+        let mut w = elysia_zfs::ZfsDatasetWriter::open(dev, "tank/origin").unwrap();
         let root_ino = w.root_ino();
         let _ = w
             .create_file(root_ino, "hello.txt", 0o644, 0, 0, b"before snapshot")
@@ -2082,8 +2083,8 @@ fn zfs_snapshot_clone_promote_openzfs_zdb_oracle() {
     // Clone using full `<dataset>/<leaf>` syntax (matches OpenZFS CLI).
     run_cli(&["zfs", "clone", img_str, "tank/origin@s1", "tank/origin/cl"]).unwrap();
     {
-        let dev = moss_zfs::FileDeviceMut::open(img_str).unwrap();
-        let mut w = moss_zfs::ZfsDatasetWriter::open(dev, "tank/origin/cl").unwrap();
+        let dev = elysia_zfs::FileDeviceMut::open(img_str).unwrap();
+        let mut w = elysia_zfs::ZfsDatasetWriter::open(dev, "tank/origin/cl").unwrap();
         let root_ino = w.root_ino();
         let _ = w
             .create_file(root_ino, "clone.txt", 0o644, 0, 0, b"after clone")
@@ -2121,21 +2122,21 @@ fn zfs_snapshot_clone_promote_openzfs_zdb_oracle() {
     assert_eq!(snaps_after, "tank/origin/cl@s1\n");
     assert!(run_cli(&["zfs", "destroy", img_str, "tank/origin/cl@s1"]).is_err());
     {
-        let dev = moss_zfs::FileDevice::open(img_str).unwrap();
-        let pool = moss_zfs::ZfsPool::open(&dev).unwrap();
+        let dev = elysia_zfs::FileDevice::open(img_str).unwrap();
+        let pool = elysia_zfs::ZfsPool::open(&dev).unwrap();
         let cl_ds = pool
-            .open_dataset("tank/origin/cl", moss_zfs::DatasetKey::None)
+            .open_dataset("tank/origin/cl", elysia_zfs::DatasetKey::None)
             .unwrap();
-        let cl_zpl = moss_zfs::ZplFilesystem::open(&dev, &cl_ds).unwrap();
+        let cl_zpl = elysia_zfs::ZplFilesystem::open(&dev, &cl_ds).unwrap();
         let h = cl_zpl.lookup(cl_zpl.root_ino(), "hello.txt").unwrap();
         assert_eq!(cl_zpl.read_file_all(h.ino).unwrap(), b"before snapshot");
         let c = cl_zpl.lookup(cl_zpl.root_ino(), "clone.txt").unwrap();
         assert_eq!(cl_zpl.read_file_all(c.ino).unwrap(), b"after clone");
 
         let orig_ds = pool
-            .open_dataset("tank/origin", moss_zfs::DatasetKey::None)
+            .open_dataset("tank/origin", elysia_zfs::DatasetKey::None)
             .unwrap();
-        let orig_zpl = moss_zfs::ZplFilesystem::open(&dev, &orig_ds).unwrap();
+        let orig_zpl = elysia_zfs::ZplFilesystem::open(&dev, &orig_ds).unwrap();
         let oh = orig_zpl.lookup(orig_zpl.root_ino(), "hello.txt").unwrap();
         assert_eq!(orig_zpl.read_file_all(oh.ino).unwrap(), b"before snapshot");
     }
@@ -2146,8 +2147,10 @@ fn zfs_snapshot_clone_promote_openzfs_zdb_oracle() {
 
 #[test]
 fn zfs_holds_and_zdb_flags_openzfs_zdb_oracle() {
-    let dir =
-        std::env::temp_dir().join(format!("moss_zfs_holds_zdb_oracle_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "elysia_zfs_holds_zdb_oracle_{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let img = dir.join("disk.img");

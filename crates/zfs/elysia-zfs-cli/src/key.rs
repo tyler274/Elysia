@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use moss_zfs::DatasetKey;
+use elysia_zfs::DatasetKey;
 
 /// Key/passphrase bytes zeroized deterministically on [`Drop`].
 pub struct SecretKeyMaterial {
@@ -67,7 +67,7 @@ impl SecretKeyMaterial {
         }
     }
 
-    /// Borrow as a [`moss_zfs::DatasetKey`].
+    /// Borrow as a [`elysia_zfs::DatasetKey`].
     #[must_use]
     pub fn as_dataset_key(&self) -> DatasetKey<'_> {
         if let Some(ref raw) = self.raw_bytes {

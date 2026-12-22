@@ -1,7 +1,7 @@
 //! Audited non-`Send`, `!Sync` FPU-guard token boundary for `elysia-zfs-simd`.
 //!
 //! `elysia-zfs-simd` is a standalone `#![no_std]` crate (used both by the
-//! soft-float kernel and by the host `moss-zfs` CLI) that cannot depend
+//! soft-float kernel and by the host `elysia-zfs` CLI) that cannot depend
 //! directly on the root-workspace `elysia-ostd` crate. [`FpuGuardToken`] and
 //! [`GuardedSimdAccel`] enforce the kernel FPU-guard contract in the type
 //! system without adding workspace dependencies:
@@ -86,7 +86,7 @@ pub fn with_host_fpu<R>(f: impl FnOnce(&FpuGuardToken<'_>) -> R) -> R {
     f(&token)
 }
 
-/// Lifetime-guarded, non-`Send`, `!Sync` [`moss_zfs::ZfsAccel`] backend.
+/// Lifetime-guarded, non-`Send`, `!Sync` [`elysia_zfs::ZfsAccel`] backend.
 ///
 /// Ties SIMD capability flags to an active [`FpuGuardToken`] borrow so the
 /// backend cannot outlive the FPU-guard scope or cross CPU/thread boundaries.
@@ -158,12 +158,15 @@ impl<'a> GuardedSimdAccel<'a> {
     }
 }
 
-impl moss_zfs::ZfsAccel for GuardedSimdAccel<'_> {
-    fn fletcher4_native(&self, data: &[u8]) -> Result<moss_zfs::ZioCksum, moss_zfs::ZfsError> {
+impl elysia_zfs::ZfsAccel for GuardedSimdAccel<'_> {
+    fn fletcher4_native(&self, data: &[u8]) -> Result<elysia_zfs::ZioCksum, elysia_zfs::ZfsError> {
         fletcher4_native_simd(data, self.caps)
     }
 
-    fn fletcher4_byteswap(&self, data: &[u8]) -> Result<moss_zfs::ZioCksum, moss_zfs::ZfsError> {
+    fn fletcher4_byteswap(
+        &self,
+        data: &[u8],
+    ) -> Result<elysia_zfs::ZioCksum, elysia_zfs::ZfsError> {
         fletcher4_byteswap_simd(data, self.caps)
     }
 
@@ -171,7 +174,7 @@ impl moss_zfs::ZfsAccel for GuardedSimdAccel<'_> {
         sha256_digest_simd(data, self.caps)
     }
 
-    fn zio_checksum_sha256(&self, data: &[u8]) -> moss_zfs::ZioCksum {
+    fn zio_checksum_sha256(&self, data: &[u8]) -> elysia_zfs::ZioCksum {
         zio_checksum_sha256_simd(data, self.caps)
     }
 
@@ -183,11 +186,11 @@ impl moss_zfs::ZfsAccel for GuardedSimdAccel<'_> {
         blake3_keyed_hash_simd(key, data, self.caps)
     }
 
-    fn zio_checksum_blake3_native(&self, salt: &[u8; 32], data: &[u8]) -> moss_zfs::ZioCksum {
+    fn zio_checksum_blake3_native(&self, salt: &[u8; 32], data: &[u8]) -> elysia_zfs::ZioCksum {
         zio_checksum_blake3_native_simd(salt, data, self.caps)
     }
 
-    fn zio_checksum_blake3_byteswap(&self, salt: &[u8; 32], data: &[u8]) -> moss_zfs::ZioCksum {
+    fn zio_checksum_blake3_byteswap(&self, salt: &[u8; 32], data: &[u8]) -> elysia_zfs::ZioCksum {
         zio_checksum_blake3_byteswap_simd(salt, data, self.caps)
     }
 
@@ -198,7 +201,7 @@ impl moss_zfs::ZfsAccel for GuardedSimdAccel<'_> {
         aad: &[u8],
         plaintext: &[u8],
         ciphertext_out: &mut [u8],
-    ) -> Result<[u8; 16], moss_zfs::ZfsError> {
+    ) -> Result<[u8; 16], elysia_zfs::ZfsError> {
         aes_gcm_encrypt_simd(key, iv, aad, plaintext, ciphertext_out, self.caps)
     }
 
@@ -210,7 +213,7 @@ impl moss_zfs::ZfsAccel for GuardedSimdAccel<'_> {
         ciphertext: &[u8],
         tag: &[u8; 16],
         plaintext_out: &mut [u8],
-    ) -> Result<(), moss_zfs::ZfsError> {
+    ) -> Result<(), elysia_zfs::ZfsError> {
         aes_gcm_decrypt_simd(key, iv, aad, ciphertext, tag, plaintext_out, self.caps)
     }
 }

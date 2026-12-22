@@ -1,5 +1,5 @@
 //! Live `/dev/zvol` character/block facade backed by the pure-safe
-//! `#![forbid(unsafe_code)]` [`moss_zfs::zvol`] state machine.
+//! `#![forbid(unsafe_code)]` [`elysia_zfs::zvol`] state machine.
 //!
 //! Tracks canonical OpenZFS paths (`/dev/zvol/<pool>/<vol>` and read-only
 //! `/dev/zvol/<pool>/<vol>@<snap>`) inside a bounded minor registry (`0..256`),
@@ -21,7 +21,7 @@
 //! All temporary staging buffers are scrubbed on drop. This module contains
 //! zero `unsafe` blocks.
 //!
-//! Wiring note: Track 18M adds `pub mod zvol;` to `crates/zfs/moss-zfs/src/lib.rs`
+//! Wiring note: Track 18M adds `pub mod zvol;` to `crates/zfs/elysia-zfs/src/lib.rs`
 //! and `src/drivers/chrdev/mod.rs`.
 
 #![allow(dead_code)] // Removed once Track 18M wires /dev/zfs callers.
@@ -36,10 +36,10 @@ use elysia_lib::{
     memory::address::UA,
     proc::caps::CapabilitiesFlags,
 };
-use log::info;
-use moss_zfs::zvol::{
+use elysia_zfs::zvol::{
     SECTOR_SIZE, ZvolCreateSpec, ZvolDevice, ZvolError, ZvolMode, ZvolSnapshotView, ZvolStats,
 };
+use log::info;
 
 use crate::{
     drivers::{CharDriver, DriverManager, OpenableDevice, fs::dev::devfs, init::PlatformBus},
@@ -532,7 +532,7 @@ mod tests {
         },
     };
     use elysia_macros::ktest;
-    use moss_zfs::zvol::ZvolError;
+    use elysia_zfs::zvol::ZvolError;
 
     #[ktest]
     fn zvol_error_maps_to_expected_errnos() {

@@ -1,5 +1,5 @@
 //! `/dev/zfs` kernel character device bridging `elysia-zfs-ioctl`
-//! (`DevZfsTransportCodec` / OpenZFS `ZFS_IOC_*`) envelopes to active `Moss-ZFS` mounts.
+//! (`DevZfsTransportCodec` / OpenZFS `ZFS_IOC_*`) envelopes to active `Elysia-ZFS` mounts.
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use async_trait::async_trait;

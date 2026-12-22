@@ -1,6 +1,6 @@
-//! Formal Verus SMT invariants for VFS and Moss-ZFS casefold normalization and lookup.
+//! Formal Verus SMT invariants for VFS and Elysia-ZFS casefold normalization and lookup.
 //!
-//! Mirrors `vfs::casefold` and `moss_zfs::casefold` with zero `assume`,
+//! Mirrors `vfs::casefold` and `elysia_zfs::casefold` with zero `assume`,
 //! zero `admit`, and zero `external_body` escapes.
 use vstd::prelude::*;
 

@@ -120,7 +120,7 @@ pub const fn bounded_writeback_budget(directive_wb_pages: u64, shrinker_max_page
     }
 }
 
-/// Combined outcome of one cooperative `Moss-ZFS` ARC + MGLRU + cgroup zswap
+/// Combined outcome of one cooperative `Elysia-ZFS` ARC + MGLRU + cgroup zswap
 /// pressure-coordination pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PressureCoordinationReport {
@@ -643,7 +643,7 @@ pub struct ZramWatermarkResult {
     pub level: PressureLevel,
     /// Remaining damping cooldown ticks.
     pub cooldown_remaining: u32,
-    /// Clean `Moss-ZFS` ARC pages requested to evict.
+    /// Clean `Elysia-ZFS` ARC pages requested to evict.
     pub arc_shrink_pages: u64,
     /// Cold anonymous pages requested to compress into `zswap`.
     pub zswap_compress_pages: u64,
@@ -1384,7 +1384,7 @@ impl ZramController {
         self.dev.algorithm_name()
     }
 
-    /// Runs one cooperative `Moss-ZFS` ARC + MGLRU 4-generation + cgroup zswap
+    /// Runs one cooperative `Elysia-ZFS` ARC + MGLRU 4-generation + cgroup zswap
     /// pressure-coordination pass.
     pub fn coordinate_pressure(
         &mut self,

@@ -5,7 +5,7 @@ description: Generalized multi-repo swarm orchestration playbook for Curie proje
 
 # Curie Multi-Repo Swarm Driver
 
-Generalized playbook for coordinating parallel engineering agents across the sovereign **Cyrene NixOS** boot-to-kernel stack (`tyler274/Elysia`, `tyler274/nixos`, `tyler274/PhiLia093`, plus `ElyMalloc` and `ElyLD`), tracked in Linear team **Curie** across projects **`P-TYL-15`** (Kernel/Sandbox/Sprout), **`P-TYL-16`** (Moss-ZFS), and **`P-TYL-17`** (Moss-RT & Safety).
+Generalized playbook for coordinating parallel engineering agents across the sovereign **Cyrene NixOS** boot-to-kernel stack (`tyler274/Elysia`, `tyler274/nixos`, `tyler274/PhiLia093`, plus `ElyMalloc` and `ElyLD`), tracked in Linear team **Curie** across projects **`P-TYL-15`** (Kernel/Sandbox/Sprout), **`P-TYL-16`** (Elysia-ZFS), and **`P-TYL-17`** (Moss-RT & Safety).
 
 Because this skill discovers live state dynamically on Turn 0, it never goes stale across commits, PR numbers, or agent handoffs. Always pair it with the `linear-pr-traceability` skill.
 
@@ -27,7 +27,7 @@ Because this skill discovers live state dynamically on Turn 0, it never goes sta
    - `/home/luluco/code/mimalloc`, `/home/luluco/code/wild`, `/var/lib/sbctl`, and `cyrene.boot.useSprout = false`.
    - Unrelated user NixOS worktrees (never remove or modify dirty or non-Curie worktrees).
 5. **Git transport**: If SSH `git@github.com` fails, fetch and push over HTTPS (`https://github.com/tyler274/<repo>.git`) using the `gh` credential helper.
-6. **Secrets & Capstone**: Never commit keys, certs, tokens, or dirty logs. Hold **`M10` Capstone** (`moss-kernel` -> `elysia-kernel` rename + branding) until `M6`–`M9`, `Moss-ZFS`, and `Moss-RT` are complete.
+6. **Secrets & Capstone**: Never commit keys, certs, tokens, or dirty logs. Hold **`M10` Capstone** (`moss-kernel` -> `elysia-kernel` rename + branding) until `M6`–`M9`, `Elysia-ZFS`, and `Moss-RT` are complete.
 
 ---
 
@@ -86,7 +86,7 @@ Keep parallel workers strictly non-overlapping on file ownership:
 | --- | --- | --- |
 | **`moss-core`** | `src/` (core, VFS, syscalls, GPU, PCIe, IOMMU, `elysia-bhyve`), `usertest/` | Zen 5 `M6.5b/d`, NVIDIA GSP-RM (`M6.4b`), `M7.10b` Wine/Proton/DXVK (`ntsync`, `SUD`, `futex_waitv`, `DRM syncobj`), `M7.11` closed-source NVIDIA / `elysia-nv-shim` / `moss-linuxkpi`, `M8`/`M8.5` VMM & Nested SVM |
 | **`moss-rdma`** | `crates/net/rdma`, `src/drivers/rdma/` | `M6.6a`–`M6.6e` (`uverbs`/`rdma_cm`, SoftRoCE `rxe`, **UEC `UET`**, `MOVDIR64B`, GPUDirect `dma-buf` + AMD-Vi, safe `io_uring` rings) |
-| **`moss-zfs`** | `crates/zfs/moss-zfs/`, `crates/zfs/elysia-zfs-cli/`, `crates/zfs/elysia-zfs-ioctl/`, `src/drivers/fs/zfs*` | `P-TYL-16` (`ZFS-M4`–`M6`, `ZFS-FV`): writable encrypted `RAIDZ1`/`RAIDZ2` kernel VFS mounts, guest key delivery, live Cyrene `rpool` boot, OpenZFS `2.4.5` `zdb` exit-`0` oracle |
+| **`elysia-zfs`** | `crates/zfs/elysia-zfs/`, `crates/zfs/elysia-zfs-cli/`, `crates/zfs/elysia-zfs-ioctl/`, `src/drivers/fs/zfs*` | `P-TYL-16` (`ZFS-M4`–`M6`, `ZFS-FV`): writable encrypted `RAIDZ1`/`RAIDZ2` kernel VFS mounts, guest key delivery, live Cyrene `rpool` boot, OpenZFS `2.4.5` `zdb` exit-`0` oracle |
 | **`moss-rt-verus`** | `crates/sched/rt`, `crates/core/ftmr`, `crates/security/security`, `formal/verus/` | `P-TYL-17` (`RT-M3`–`RT-M8`: `ArenaQuota`, `Connection` IPC, `userfaultfd`/`MPK`/`RestartPartition`, **`AMC 20-193`** MemGuard/CAT, **`2oo3`/TMR/`COM-MON`/`BFT OM(1)`** voting, TSN/Bus Guardian), `M7.9` exploit mitigations (`mseal`, `pinsyscalls`, `XOM`, `KCFI`, `CET SHSTK`, `Rand-KVA`, `ASI`, ON/OFF profiles) |
 | **`moss-arch-ostd`** | `crates/core/elysia-ostd`, `crates/core/arch`, `crates/core/riscv64`, `tyler274/PhiLia093` | `M9.2`–`M9.4` Framekernel TCB push (`>=88%` `#![forbid(unsafe_code)]`), `M11` `AArch64` & `RISC-V64` boot/MMU/SMP, `M7.9b` `ElyLD` KARL/`Sprout` FG-KASLR, `M7.10c`/`d` Mach-O & bidirectional `x86_64 <-> ARM64` translation |
 | **`nixos-ci-oracles`** | Fresh worktrees under `/home/luluco/code/nixos-worktrees/` + `.github/workflows/` | `M9.5` 4-tier CI, automated `TYL-NNN` & proof-hygiene ratchets, `.#curie-assurance-gate`, `.#curie-rdma-oracle` (`M6.6f`), `.#curie-tmr-chaos` (`RT-M8.6`), `.#curie-compat-matrix` (`M7.10e`), `.#curie-perf-bench --mitigation-matrix` (`M7.9f.1`), `.#curie-nvidia-compat` (`M7.11e`), `.#curie-redteam` (`M7.8`) |

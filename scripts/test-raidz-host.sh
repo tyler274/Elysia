@@ -26,7 +26,7 @@ artifacts() {
 }
 
 externs=()
-for crate in moss-zfs elysia-zfs-ioctl; do
+for crate in elysia-zfs elysia-zfs-ioctl; do
     files=$(artifacts "$crate")
     [ -n "$files" ] || { echo "no artifacts for $crate" >&2; exit 1; }
     for f in $files; do

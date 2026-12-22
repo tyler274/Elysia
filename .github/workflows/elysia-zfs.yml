@@ -1,0 +1,309 @@
+name: Elysia-ZFS
+
+on:
+  push:
+    branches: [ master ]
+    paths:
+      - 'crates/zfs/elysia-zfs/**'
+      - 'crates/zfs/elysia-zfs-cli/**'
+      - 'crates/zfs/elysia-zfs-ioctl/**'
+      - 'src/drivers/fs/zfs.rs'
+      - 'src/drivers/fs/zfs/**'
+      - 'usertest/raidz_host.rs'
+      - 'usertest/fixtures/m5b-raidz1/**'
+      - 'scripts/test-raidz-host.sh'
+      - '.github/workflows/elysia-zfs.yml'
+  pull_request:
+    branches: [ master ]
+    paths:
+      - 'crates/zfs/elysia-zfs/**'
+      - 'crates/zfs/elysia-zfs-cli/**'
+      - 'crates/zfs/elysia-zfs-ioctl/**'
+      - 'src/drivers/fs/zfs.rs'
+      - 'src/drivers/fs/zfs/**'
+      - 'usertest/raidz_host.rs'
+      - 'usertest/fixtures/m5b-raidz1/**'
+      - 'scripts/test-raidz-host.sh'
+      - '.github/workflows/elysia-zfs.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: elysia-zfs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  elysia-zfs-lint-and-test:
+    name: Elysia-ZFS - fmt, clippy (host + x86_64 + aarch64), unit & integration tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+
+      - name: Check formatting
+        working-directory: crates/zfs/elysia-zfs
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (host, all features & targets)
+        working-directory: crates/zfs/elysia-zfs
+        run: cargo clippy --target x86_64-unknown-linux-gnu --all-features --all-targets -- -D warnings
+
+      - name: Clippy (x86_64-unknown-none, no_std)
+        working-directory: crates/zfs/elysia-zfs
+        run: cargo clippy --target x86_64-unknown-none -- -D warnings
+
+      - name: Clippy (aarch64-unknown-none-softfloat, no_std)
+        working-directory: crates/zfs/elysia-zfs
+        run: cargo clippy --target aarch64-unknown-none-softfloat -- -D warnings
+
+      - name: Unit & integration tests (no_std default + std feature + proptest + crash chaos)
+        working-directory: crates/zfs/elysia-zfs
+        env:
+          PROPTEST_CASES: "256"
+        run: |
+          cargo test --target x86_64-unknown-linux-gnu
+          cargo test --target x86_64-unknown-linux-gnu --all-features
+
+      - name: Standalone ZFS parser fuzz replay & clippy
+        working-directory: crates/zfs/elysia-zfs/fuzz
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
+          cargo test --target x86_64-unknown-linux-gnu --test replay
+
+  elysia-zfs-raidz-vfs:
+    name: Elysia-ZFS - RAIDZ VFS device host tests + OpenZFS 2.4.5 zdb
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+
+      # zdb comes from the nixpkgs pin the curie-zfs-oracle uses (zfs-user 2.4.5).
+      - name: raidz_host (scrub-repair, writes, degraded reads, zdb -e -bbcc)
+        run: |
+          nix shell \
+            github:NixOS/nixpkgs/a349d4b3ce421fa2a68b233bf13609665ebf0884#zfs_2_4 \
+            github:NixOS/nixpkgs/a349d4b3ce421fa2a68b233bf13609665ebf0884#zstd \
+            --command ./scripts/test-raidz-host.sh
+
+  elysia-zfs-kani:
+    name: Elysia-ZFS - Kani Formal Verification
+    needs: elysia-zfs-lint-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+
+      - name: Cache Kani verifier and Cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani
+            ~/.kani
+            ~/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-kani-0.68.0-${{ hashFiles('rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-kani-0.68.0-
+
+      - name: Install Kani verifier (if not cached)
+        run: |
+          if ! command -v cargo-kani >/dev/null 2>&1 || ! cargo kani --version 2>/dev/null | grep -q "0.68.0"; then
+            cargo install --locked --version 0.68.0 --target x86_64-unknown-linux-gnu kani-verifier
+          fi
+          if [ ! -x "${HOME}/.kani/kani-0.68.0/toolchain/bin/cargo" ] || [ ! -x "${HOME}/.kani/kani-0.68.0/toolchain/bin/rustc" ]; then
+            cargo kani setup
+          fi
+          cargo kani --version
+
+      - name: Run bounded Kani proofs for elysia-zfs
+        working-directory: crates/zfs/elysia-zfs
+        env:
+          CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+        run: cargo kani -j --output-format terse
+
+  elysia-zfs-loom:
+    name: Elysia-ZFS - Loom Exhaustive DPOR Concurrency Verification
+    needs: elysia-zfs-lint-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust (nightly for 2024 edition / Loom test parity)
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: nightly
+          rustflags: "--cfg loom"
+
+      - name: Cache Cargo registry & Loom release artifacts
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/zfs/elysia-zfs/target
+          key: ${{ runner.os }}-elysia-zfs-loom-${{ hashFiles('crates/zfs/elysia-zfs/Cargo.toml', 'crates/zfs/elysia-zfs/src/**') }}
+          restore-keys: |
+            ${{ runner.os }}-elysia-zfs-loom-
+
+      - name: Run Loom DPOR concurrency proofs (release mode)
+        working-directory: crates/zfs/elysia-zfs
+        env:
+          RUSTFLAGS: "--cfg loom"
+          LOOM_MAX_PREEMPTIONS: "2"
+        run: cargo test --target x86_64-unknown-linux-gnu --release --lib loom_tests
+
+  elysia-zfs-miri:
+    name: Elysia-ZFS - Miri Tree Borrows UB Check
+    needs: elysia-zfs-lint-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust nightly + Miri
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: nightly
+          components: miri, rust-src
+          rustflags: ""
+
+      - name: Cache Cargo registry & Miri build artifacts
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/zfs/elysia-zfs/target/miri
+          key: ${{ runner.os }}-elysia-zfs-miri-${{ hashFiles('crates/zfs/elysia-zfs/Cargo.toml', 'crates/zfs/elysia-zfs/src/**') }}
+          restore-keys: |
+            ${{ runner.os }}-elysia-zfs-miri-
+
+      - name: Run Miri Tree Borrows tests on elysia-zfs
+        working-directory: crates/zfs/elysia-zfs
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows"
+        # Skip the 5+ MiB synthetic vdev SHA-256 sweep in debug Miri; all other 19
+        # unit/twin/concurrency suites + zero-leak checks complete in ~50s.
+        run: cargo +nightly miri test --target x86_64-unknown-linux-gnu --lib -- --skip twin_uberblock_election_and_synthetic_vdev_probe
+
+  elysia-zfs-cli-lint-and-test:
+    name: Elysia-ZFS CLI - fmt, clippy, unit & differential tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+
+      - name: Check formatting
+        working-directory: crates/zfs/elysia-zfs-cli
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (host, all targets)
+        working-directory: crates/zfs/elysia-zfs-cli
+        run: cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
+
+      - name: Unit, differential, and ztest stress tests
+        working-directory: crates/zfs/elysia-zfs-cli
+        run: |
+          cargo test --target x86_64-unknown-linux-gnu --all-targets
+          cargo run --target x86_64-unknown-linux-gnu -- ztest --seed 0x5eed --ops 16
+
+  elysia-zfs-ioctl-lint-and-test:
+    name: Elysia-ZFS Ioctl - fmt, tri-target clippy, proptest, Miri & Kani
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+
+      - name: Check formatting
+        working-directory: crates/zfs/elysia-zfs-ioctl
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (host + x86_64-unknown-none + aarch64-unknown-none-softfloat)
+        working-directory: crates/zfs/elysia-zfs-ioctl
+        run: |
+          cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
+          cargo clippy --target x86_64-unknown-none -- -D warnings
+          cargo clippy --target aarch64-unknown-none-softfloat -- -D warnings
+
+      - name: Unit & proptest checks
+        working-directory: crates/zfs/elysia-zfs-ioctl
+        run: cargo test --target x86_64-unknown-linux-gnu --all-targets
+
+      - name: Miri Tree Borrows UB check
+        working-directory: crates/zfs/elysia-zfs-ioctl
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-ignore-leaks"
+        run: |
+          rustup component add miri
+          cargo +nightly miri test --target x86_64-unknown-linux-gnu --lib -- --skip ioctl_request_roundtrip --skip ioctl_reply_roundtrip --skip drr_stream_roundtrip
+
+      - name: Cache Kani verifier and Cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani
+            ~/.kani
+            ~/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-kani-0.68.0-${{ hashFiles('rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-kani-0.68.0-
+
+      - name: Install Kani & run bounded proofs
+        working-directory: crates/zfs/elysia-zfs-ioctl
+        env:
+          CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+        run: |
+          if ! command -v cargo-kani >/dev/null 2>&1 || ! cargo kani --version 2>/dev/null | grep -q "0.68.0"; then
+            cargo install --locked --version 0.68.0 --target x86_64-unknown-linux-gnu kani-verifier
+          fi
+          if [ ! -x "${HOME}/.kani/kani-0.68.0/toolchain/bin/cargo" ] || [ ! -x "${HOME}/.kani/kani-0.68.0/toolchain/bin/rustc" ]; then
+            cargo kani setup
+          fi
+          cargo kani --version
+          cargo kani -j --output-format terse

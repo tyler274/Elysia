@@ -7,6 +7,11 @@
 
 use std::io::Write;
 
+use elysia_zfs::{
+    Blkptr, BlockDevice, CompressionAlgo, DnodePhys, Endianness, RaidzParity, RaidzVdev, ZfsError,
+    ZfsPool, aes_gcm_decrypt, aes_gcm_encrypt, decode_xdr_nvlist, decompress, parse_fat_zap_leaf,
+    parse_micro_zap, raidz_reconstruct_slices,
+};
 use elysia_zfs_ioctl::drr::{
     DRR_RECORD_SIZE, DrrError, DrrStreamEncoder, DrrType, MAX_DRR_PAYLOAD_LEN, validate_drr_stream,
 };
@@ -14,11 +19,6 @@ use elysia_zfs_ioctl::{
     DevZfsTransportCodec, IoctlError, KeyFormat, LoadKeyReq, PoolCreateReq, PoolScanReq,
     PoolTrimReq, ReplyStatus, ScanMode, TrimCmd, ZFS_IOCTL_ABI_VERSION, ZFS_IOCTL_HEADER_SIZE,
     ZFS_IOCTL_MAGIC, ZFS_IOCTL_MAX_PAYLOAD, ZfsIoctlCmd, ZfsIoctlReply, ZfsIoctlRequest,
-};
-use moss_zfs::{
-    Blkptr, BlockDevice, CompressionAlgo, DnodePhys, Endianness, RaidzParity, RaidzVdev, ZfsError,
-    ZfsPool, aes_gcm_decrypt, aes_gcm_encrypt, decode_xdr_nvlist, decompress, parse_fat_zap_leaf,
-    parse_micro_zap, raidz_reconstruct_slices,
 };
 
 struct MemBuf(Vec<u8>);
@@ -255,7 +255,7 @@ fn check_lz4_zstd_overflow() -> Result<(), String> {
 fn check_tampered_crypto() -> Result<(), String> {
     let key = [0x42u8; 32];
     let iv = [0x13u8; 12];
-    let aad = b"moss-zfs-redteam-aad";
+    let aad = b"elysia-zfs-redteam-aad";
     let plaintext = b"confidential-zfs-block-payload-0123456789";
     let mut ciphertext = vec![0u8; plaintext.len()];
     let tag = aes_gcm_encrypt(&key, &iv, aad, plaintext, &mut ciphertext)

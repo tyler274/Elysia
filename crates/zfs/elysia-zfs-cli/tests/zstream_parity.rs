@@ -6,8 +6,8 @@ mod zstream;
 
 use std::process::{Command, ExitCode, Stdio};
 
-use moss_zfs::compress::{zfs_lz4_decompress, zfs_zle_decompress};
-use moss_zfs::{CompressionAlgo, NvList, NvPair, NvValue, ZioCksum};
+use elysia_zfs::compress::{zfs_lz4_decompress, zfs_zle_decompress};
+use elysia_zfs::{CompressionAlgo, NvList, NvPair, NvValue, ZioCksum};
 use zstream::{
     DMU_BACKUP_FEATURE_RAW, DMU_BACKUP_MAGIC, DRR_CHECKSUM_DEDUP, DRR_OBJECT_SPILL,
     DRR_RAW_BYTESWAP, DrrBegin, DrrBody, DrrEnd, DrrFree, DrrFreeObjects, DrrObject,
@@ -234,7 +234,7 @@ fn drr_all_record_types_roundtrip_and_checksum_rejects_flip() {
 }
 
 #[test]
-fn zle_and_lz4_compress_roundtrip_with_moss_zfs_decompressors() {
+fn zle_and_lz4_compress_roundtrip_with_elysia_zfs_decompressors() {
     let mut sample = vec![0u8; 4096];
     for (i, b) in sample[128..512].iter_mut().enumerate() {
         *b = (i as u8).wrapping_mul(7).wrapping_add(13);

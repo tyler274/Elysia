@@ -1,5 +1,5 @@
 //! `ztest` applet: deterministic seeded differential stress & power-loss/bit-flip chaos runner
-//! exercising `moss-zfs` CoW TXG writes, snapshots/clones, RAIDZ1/2 reconstruction, and scrub
+//! exercising `elysia-zfs` CoW TXG writes, snapshots/clones, RAIDZ1/2 reconstruction, and scrub
 //! self-healing.
 
 use std::collections::BTreeMap;
@@ -7,13 +7,13 @@ use std::fs;
 use std::io::Write;
 
 use clap::Parser;
-use elysia_zfs_ioctl::drr::{DrrError, DrrStreamEncoder, validate_drr_stream};
-use moss_zfs::{
+use elysia_zfs::{
     BlockDevice, BlockDeviceMut, ChecksumAlgorithm, Endianness, MetaslabTxgGuard, RaidzParity,
     RaidzVdev, TxgCoordinator, ZfsArc, ZfsDatasetWriter, ZfsError, ZfsPool, ZplFilesystem,
     compute_block_checksum, compute_block_checksum_with_accel, raidz_generate_parity,
     raidz_reconstruct_slices, scrub_pool, scrub_raidz_pool, vdev_label_offset,
 };
+use elysia_zfs_ioctl::drr::{DrrError, DrrStreamEncoder, validate_drr_stream};
 
 struct MemDevice {
     data: Vec<u8>,
@@ -112,7 +112,7 @@ impl Xorshift64 {
 #[derive(Debug, Parser)]
 #[command(
     name = "ztest",
-    about = "Deterministic moss-zfs stress and chaos runner"
+    about = "Deterministic elysia-zfs stress and chaos runner"
 )]
 struct ZtestArgs {
     #[arg(long, default_value = "0x5eedcafe12345678")]
@@ -479,7 +479,7 @@ fn run_pool_cow_and_chaos(
         let pool = ZfsPool::open(&mem).map_err(|e| format!("open `{pool_path}`: {e}"))?;
         let name = pool.probe().best_label().config.name.clone();
         let ds = pool
-            .open_dataset(&name, moss_zfs::DatasetKey::None)
+            .open_dataset(&name, elysia_zfs::DatasetKey::None)
             .map_err(|e| format!("open dataset `{name}`: {e}"))?;
         let zpl = ZplFilesystem::open(&mem, &ds).map_err(|e| format!("open ZPL: {e}"))?;
         (name, pool.probe().aligned_psize, zpl.root_ino())
@@ -553,7 +553,7 @@ fn run_pool_cow_and_chaos(
 
     for target_ds in [pool_name.clone(), format!("{pool_name}/ztest_clone")] {
         let ds = pool
-            .open_dataset(&target_ds, moss_zfs::DatasetKey::None)
+            .open_dataset(&target_ds, elysia_zfs::DatasetKey::None)
             .map_err(|e| format!("reopen dataset `{target_ds}`: {e}"))?;
         let zpl =
             ZplFilesystem::open(&mem, &ds).map_err(|e| format!("open ZPL `{target_ds}`: {e}"))?;
@@ -579,7 +579,7 @@ fn verify_accel_parity(rng: &mut Xorshift64, ops: usize) -> Result<(), String> {
     #[cfg(target_arch = "x86_64")]
     let accel = elysia_zfs_simd::SimdAccel::detect();
     #[cfg(not(target_arch = "x86_64"))]
-    let accel = moss_zfs::ScalarAccel;
+    let accel = elysia_zfs::ScalarAccel;
 
     let salt = [0x42u8; 32];
     for iter in 0..ops.min(16) {

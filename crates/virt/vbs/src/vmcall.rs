@@ -89,7 +89,7 @@ pub enum VmcallId {
     SealPolicy = 0x0011,
     /// Request a `VTL1`-protected attestation quote.
     ReadTpmQuote = 0x0020,
-    /// Invoke a `VTL1` Moss-ZFS key-vault RPC (`M8.6c.1`).
+    /// Invoke a `VTL1` Elysia-ZFS key-vault RPC (`M8.6c.1`).
     ZfsVaultRpc = 0x0030,
 }
 

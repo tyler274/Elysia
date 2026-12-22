@@ -70,7 +70,7 @@ pub const ENCLAVE_REVOKED_WIRE_LEN: usize = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum SecretClass {
-    /// Moss-ZFS dataset wrapping / master key.
+    /// Elysia-ZFS dataset wrapping / master key.
     ZfsWrapKey = 1,
     /// TPM2 HMAC / session binding key.
     Tpm2HmacKey = 2,

@@ -4,8 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use elysia_zfs_ioctl::{DevZfsTransportCodec, PoolCreateReq, ZfsIoctlRequest};
-use moss_zfs::{
+use elysia_zfs::{
     Blkptr, ChecksumAlgorithm, CompressionAlgo, DatasetKey, DnodePhys, Dva, Endianness,
     FatZapValue, NvList, NvValue, RaidzParity, S_IFDIR, SA_MAGIC, SPA_VERSION_FEATURES, SpaceMapOp,
     UBERBLOCK_MAGIC, Uberblock, VDEV_LABEL_START_SIZE, VDEV_LABELS, WrappingKey, ZEC_MAGIC,
@@ -13,6 +12,7 @@ use moss_zfs::{
     encode_sm1, encode_xdr_nvlist, raidz_generate_parity, uberblock_size_for_ashift,
     vdev_label_offset, vdev_raidz_map_alloc,
 };
+use elysia_zfs_ioctl::{DevZfsTransportCodec, PoolCreateReq, ZfsIoctlRequest};
 
 const DEFAULT_DISK_SIZE: u64 = 64 * 1024 * 1024;
 const BLK_SZ: usize = 4096;
