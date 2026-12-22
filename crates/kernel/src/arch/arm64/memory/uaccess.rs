@@ -1,3 +1,8 @@
+//! ARM64 async fault-catching `uaccess` (`copy_from_user`, `copy_to_user`,
+//! `copy_strn_from_user`, `try_copy_from_user`) backed by exception fixups.
+
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use alloc::boxed::Box;
 use core::{
     arch::{asm, global_asm},
@@ -16,8 +21,13 @@ global_asm!(include_str!("uaccess.s"));
 
 type Fut = dyn Future<Output = Result<()>> + Send;
 
+// SAFETY: Only the raw kernel buffer pointers prevent auto-`Send`; each future
+// holds `deferred_fault: Option<Pin<Box<dyn Future + Send>>>` and is polled
+// exclusively by its owning task across executor migrations.
 unsafe impl Send for Arm64CopyFromUser {}
+// SAFETY: See `Arm64CopyFromUser`.
 unsafe impl Send for Arm64CopyToUser {}
+// SAFETY: See `Arm64CopyFromUser`.
 unsafe impl Send for Arm64CopyStrnFromUser {}
 
 #[derive(Debug)]
@@ -39,6 +49,21 @@ impl From<u64> for UAccessResult {
             }
         }
     }
+}
+
+/// Reconstructs a boxed deferred page-fault future returned by the ARM64 fault
+/// fixup in `(work_ptr, work_vtable)`.
+///
+/// # Safety
+/// `(work_ptr, work_vtable)` must be a live, uniquely owned `Box<Fut>` fat pointer
+/// produced by the assembly fault fixup returning `UAccessResult::AbortDeferred`.
+#[inline]
+unsafe fn reclaim_deferred_fault(work_ptr: usize, work_vtable: usize) -> Pin<Box<Fut>> {
+    // SAFETY: Caller guarantees `(work_ptr, work_vtable)` encodes a valid
+    // `Box<Fut>` fat pointer allocated by the fault handler.
+    let ptr: *mut Fut = unsafe { transmute((work_ptr as *mut (), work_vtable as *const ())) };
+    // SAFETY: Unique ownership is transferred back from the fault fixup once.
+    unsafe { Box::into_pin(Box::from_raw(ptr)) }
 }
 
 /// A helper function to handle the common polling logic for uaccess operations.
@@ -73,9 +98,8 @@ where
             UAccessResult::AbortDenied => return Poll::Ready(Err(KernelError::Fault)),
             UAccessResult::AbortDeferred => {
                 *bytes_coped = new_bytes_copied;
-                let ptr: *mut Fut =
-                    unsafe { transmute((work_ptr as *mut (), work_vtable as *const ())) };
-                *deferred_fault = Some(unsafe { Box::into_pin(Box::from_raw(ptr)) });
+                // SAFETY: `AbortDeferred` guarantees the fixup returned a live `Box<Fut>`.
+                *deferred_fault = Some(unsafe { reclaim_deferred_fault(work_ptr, work_vtable) });
             }
         }
     }
@@ -91,6 +115,8 @@ fn do_copy_from_user(
     let mut work_ptr: usize;
     let mut work_vtable: usize;
 
+    // SAFETY: Caller supplies a valid destination kernel buffer of `len` bytes;
+    // `__do_copy_from_user` handles user-space faults via the exception table.
     unsafe {
         asm!(
             "bl __do_copy_from_user",
@@ -193,6 +219,8 @@ impl Future for Arm64CopyStrnFromUser {
                 let mut work_ptr: usize;
                 let mut work_vtable: usize;
 
+                // SAFETY: Caller supplies a valid destination buffer of `this.len`
+                // bytes; `__do_copy_from_user_halt_nul` catches user faults.
                 unsafe {
                     asm!(
                         "bl __do_copy_from_user_halt_nul",
@@ -254,6 +282,8 @@ impl Future for Arm64CopyToUser {
                 let mut work_ptr: usize;
                 let mut work_vtable: usize;
 
+                // SAFETY: Caller supplies a valid kernel source buffer of `this.len`
+                // bytes; `__do_copy_to_user` catches user faults.
                 unsafe {
                     asm!(
                         "bl __do_copy_to_user",

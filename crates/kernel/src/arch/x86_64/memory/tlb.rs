@@ -1,6 +1,8 @@
 //! x86_64 TLB invalidation (`invlpg`, `CR3` reload) and lock-free SMP TLB
 //! shootdown IPIs implementing `elysia_lib::memory::paging::TLBInvalidator`.
 
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use core::{
     arch::asm,
     sync::atomic::{Ordering, fence},
@@ -48,6 +50,8 @@ impl TLBInvalidator for LocalTlbInvalidator {
 /// Invalidates the local TLB entry for the canonical virtual address `va`.
 #[inline]
 pub fn invlpg(va: usize) {
+    // SAFETY: Ring-0 kernel context; `invlpg` safely invalidates the TLB entry
+    // for `va` without dereferencing memory or altering architectural state.
     unsafe {
         asm!("invlpg [{}]", in(reg) va, options(nostack, preserves_flags));
     }
@@ -60,6 +64,8 @@ pub fn flush_all_local() {
     if cpu_ops::invpcid_single_context(0) {
         return;
     }
+    // SAFETY: Reloading `CR3` with its current value preserves the active page
+    // tables while flushing all non-global TLB entries in Ring 0.
     unsafe {
         asm!(
             "mov {tmp}, cr3",
@@ -74,6 +80,7 @@ pub fn flush_all_local() {
 #[inline]
 pub fn read_cr3() -> usize {
     let cr3: usize;
+    // SAFETY: Reading `CR3` in Ring 0 has no side effects on memory, stack, or flags.
     unsafe {
         asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
     }
@@ -81,8 +88,14 @@ pub fn read_cr3() -> usize {
 }
 
 /// Loads `cr3_pa` as the active PML4 root on the current CPU.
+///
+/// # Safety
+/// `cr3_pa` must be a valid 4 KiB-aligned physical address of a PML4 table
+/// containing the active higher-half kernel mappings.
 #[inline]
 pub unsafe fn write_cr3(cr3_pa: usize) {
+    // SAFETY: Caller guarantees `cr3_pa` points to a valid PML4 table with
+    // active kernel mappings.
     unsafe {
         asm!("mov cr3, {}", in(reg) cr3_pa, options(nostack, preserves_flags));
     }
@@ -98,6 +111,7 @@ pub unsafe fn write_cr3(cr3_pa: usize) {
 #[inline]
 pub unsafe fn switch_cr3(cr3_pa: usize, is_user: bool) {
     if !percpu::is_initialized() {
+        // SAFETY: Forwarded precondition from `switch_cr3`.
         unsafe { write_cr3(cr3_pa) };
         return;
     }
@@ -108,6 +122,7 @@ pub unsafe fn switch_cr3(cr3_pa: usize, is_user: bool) {
     // shootdown targeting `cr3_pa` from this point onward notifies us.
     local.active_pml4.store(target_pml4, Ordering::SeqCst);
     let req = local.tlb_req.load(Ordering::Acquire);
+    // SAFETY: Forwarded precondition from `switch_cr3`.
     unsafe { write_cr3(cr3_pa) };
     // Reloading `CR3` flushed all non-global TLB entries as of `req`.
     local.tlb_ack.store(req, Ordering::Release);
