@@ -4,6 +4,10 @@ use crate::dma_buf::{DMA_BUF_SYNC_VALID_FLAGS_MASK, DmaBufObject, validate_sync_
 use crate::exec::{DrmExecCtx, WwLockOutcome, WwMutex};
 use crate::gem::{DRM_PAGE_SIZE, GemTable};
 use crate::gpuvm::{GpuVaMapping, GpuVm, GpuVmFlags};
+use crate::kms::{
+    AtomicCommitRequest, ConnectorStatus, CrtcUpdate, DisplayMode, DpmsState, KmsTable,
+    PlaneUpdate, Rect, logical_extent_for_scale,
+};
 use crate::sched::{GpuScheduler, SchedPriority};
 use crate::syncobj::{
     DRM_SYNCOBJ_QUERY_FLAGS_LAST_SUBMITTED, EventfdWaiter, SyncobjError, TimelineSyncobj,
@@ -175,4 +179,144 @@ fn drm_syncobj_wait_timeout_cancel() {
     } else {
         assert_eq!(st, Ok(WaitStatus::Pending));
     }
+}
+
+#[kani::proof]
+fn drm_kms_scale_and_rect_bounds_overflow_safe() {
+    let px: u32 = kani::any();
+    let scale: u16 = kani::any();
+    let res = logical_extent_for_scale(px, scale);
+    if px == 0 || scale < 500 || scale > 4_000 {
+        assert!(res.is_none());
+    } else if let Some(out) = res {
+        assert!(out > 0);
+    }
+}
+
+#[kani::proof]
+fn drm_kms_atomic_rollback_and_test_only_preserve_state() {
+    let mut kms: KmsTable<2, 2, 2, 2> = KmsTable::new();
+    let mode = DisplayMode {
+        width: 1280,
+        height: 800,
+        refresh_mhz: 60_000,
+    };
+    assert!(kms.register_fb(1, 1280, 800, 5120).is_ok());
+    assert!(kms.hotplug_connect(0, mode).is_ok());
+    let before = kms;
+
+    let test_only: bool = kani::any();
+    let allow_modeset: bool = kani::any();
+    let conn_id: u8 = kani::any::<u8>() % 2;
+    let dst_x: u32 = kani::any::<u32>() % 4;
+    let mut req: AtomicCommitRequest<2, 2> = AtomicCommitRequest::empty(test_only, allow_modeset);
+    req.crtcs[0] = Some(CrtcUpdate {
+        enabled: true,
+        mode: Some(mode),
+        dpms: DpmsState::On,
+        scale_permille: 1_000,
+        connector_id: Some(conn_id),
+        layout_x: 0,
+        layout_y: 0,
+    });
+    req.planes[0] = Some(PlaneUpdate {
+        crtc_id: Some(0),
+        fb_id: Some(1),
+        src_rect: Rect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 800,
+        },
+        dst_rect: Rect {
+            x: dst_x,
+            y: 0,
+            width: 1280,
+            height: 800,
+        },
+        zpos: 0,
+    });
+
+    match kms.commit(&req) {
+        Ok(summary) => {
+            assert!(allow_modeset);
+            assert_eq!(conn_id, 0);
+            assert_eq!(dst_x, 0);
+            if test_only {
+                assert_eq!(kms, before);
+                assert!(summary.test_only);
+            } else {
+                assert_eq!(kms.commit_seq(), 1);
+                assert_eq!(kms.framebuffer(1).unwrap().refcount, 1);
+            }
+        }
+        Err(_) => {
+            assert_eq!(kms, before);
+        }
+    }
+    assert!(kms.check_invariants());
+}
+
+#[kani::proof]
+fn drm_kms_connector_exclusivity_and_hotplug_detach() {
+    let mut kms: KmsTable<2, 2, 2, 2> = KmsTable::new();
+    let mode = DisplayMode {
+        width: 640,
+        height: 480,
+        refresh_mhz: 60_000,
+    };
+    assert!(kms.register_fb(1, 640, 480, 2560).is_ok());
+    assert!(kms.hotplug_connect(0, mode).is_ok());
+    assert!(kms.hotplug_connect(1, mode).is_ok());
+
+    let c1_conn: u8 = kani::any::<u8>() % 2;
+    let mut req: AtomicCommitRequest<2, 2> = AtomicCommitRequest::empty(false, true);
+    req.crtcs[0] = Some(CrtcUpdate {
+        enabled: true,
+        mode: Some(mode),
+        dpms: DpmsState::On,
+        scale_permille: 1_000,
+        connector_id: Some(0),
+        layout_x: 0,
+        layout_y: 0,
+    });
+    req.crtcs[1] = Some(CrtcUpdate {
+        enabled: true,
+        mode: Some(mode),
+        dpms: DpmsState::On,
+        scale_permille: 1_000,
+        connector_id: Some(c1_conn),
+        layout_x: 640,
+        layout_y: 0,
+    });
+    req.planes[0] = Some(PlaneUpdate {
+        crtc_id: Some(0),
+        fb_id: Some(1),
+        src_rect: Rect {
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 480,
+        },
+        dst_rect: Rect {
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 480,
+        },
+        zpos: 0,
+    });
+    if c1_conn == 0 {
+        assert!(kms.commit(&req).is_err());
+    } else {
+        assert!(kms.commit(&req).is_ok());
+        let rep = kms.hotplug_disconnect(0).unwrap();
+        assert_eq!(rep.status, ConnectorStatus::Disconnected);
+        assert_eq!(rep.detached_crtc, Some(0));
+        assert_eq!(rep.detached_planes, 1);
+        assert_eq!(rep.refs_released, 1);
+        assert_eq!(kms.framebuffer(1).unwrap().refcount, 0);
+        assert!(kms.crtc(1).unwrap().enabled);
+    }
+    assert!(kms.check_invariants());
 }

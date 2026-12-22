@@ -9,6 +9,7 @@
 //! - [`exec`]: `drm_exec` wound-wait (`WW-mutex`) deadlock-free lock acquisition context.
 //! - [`sched`]: Multi-priority GPU job scheduler with fence dependencies and monotonic TDR.
 //! - [`syncobj`]: Binary and timeline `drm_syncobj` UAPI structs, `TRANSFER`, `EVENTFD`, and waits.
+//! - [`kms`]: Multi-CRTC Atomic KMS state machine with hotplug, mixed scaling, and `TEST_ONLY`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -18,6 +19,7 @@ pub mod dma_buf;
 pub mod exec;
 pub mod gem;
 pub mod gpuvm;
+pub mod kms;
 pub mod sched;
 pub mod syncobj;
 
