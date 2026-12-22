@@ -1,6 +1,8 @@
 //! x86_64 async fault-catching `uaccess` (`copy_from_user`, `copy_to_user`,
 //! `copy_strn_from_user`, `try_copy_from_user`) backed by `.exception_fixups`.
 
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 use alloc::boxed::Box;
 use core::{
     arch::{asm, global_asm},
@@ -53,6 +55,21 @@ impl From<u64> for UAccessResult {
     }
 }
 
+/// Reconstructs a boxed deferred page-fault future returned by the `.exception_fixups`
+/// handler in `(work_ptr, work_vtable)`.
+///
+/// # Safety
+/// `(work_ptr, work_vtable)` must be a live, uniquely owned `Box<Fut>` fat pointer
+/// produced by the assembly fault fixup returning `UAccessResult::AbortDeferred`.
+#[inline]
+unsafe fn reclaim_deferred_fault(work_ptr: usize, work_vtable: usize) -> Pin<Box<Fut>> {
+    // SAFETY: Caller guarantees `(work_ptr, work_vtable)` encodes a valid
+    // `Box<Fut>` fat pointer allocated by the fault handler.
+    let ptr: *mut Fut = unsafe { transmute((work_ptr as *mut (), work_vtable as *const ())) };
+    // SAFETY: Unique ownership is transferred back from the fault fixup once.
+    unsafe { Box::into_pin(Box::from_raw(ptr)) }
+}
+
 fn poll_uaccess<F>(
     deferred_fault: &mut Option<Pin<Box<Fut>>>,
     bytes_copied: &mut usize,
@@ -80,9 +97,8 @@ where
             UAccessResult::AbortDenied => return Poll::Ready(Err(KernelError::Fault)),
             UAccessResult::AbortDeferred => {
                 *bytes_copied = new_bytes_copied;
-                let ptr: *mut Fut =
-                    unsafe { transmute((work_ptr as *mut (), work_vtable as *const ())) };
-                *deferred_fault = Some(unsafe { Box::into_pin(Box::from_raw(ptr)) });
+                // SAFETY: `AbortDeferred` guarantees the fixup returned a live `Box<Fut>`.
+                *deferred_fault = Some(unsafe { reclaim_deferred_fault(work_ptr, work_vtable) });
             }
         }
     }
@@ -104,6 +120,8 @@ fn do_copy_from_user(
     let work_ptr: usize;
     let work_vtable: usize;
 
+    // SAFETY: `src` was validated as a canonical user range of `len` bytes and
+    // `__x86_64_copy_from_user` catches user faults via `.exception_fixups`.
     unsafe {
         asm!(
             "call __x86_64_copy_from_user",
@@ -135,9 +153,7 @@ pub fn try_copy_from_user(src: UA, dst: *mut (), len: usize) -> Result<()> {
             // SAFETY: When the page-fault fixup returns `AbortDeferred`, it boxed a
             // deferred fault `Fut` and returned its raw pointer + vtable in
             // `(work_ptr, work_vtable)`. Reconstruct and drop it so it never leaks.
-            let ptr: *mut Fut =
-                unsafe { transmute((work_ptr as *mut (), work_vtable as *const ())) };
-            drop(unsafe { Box::from_raw(ptr) });
+            drop(unsafe { reclaim_deferred_fault(work_ptr, work_vtable) });
             Err(KernelError::Fault)
         }
     }
@@ -151,6 +167,9 @@ pub struct X86_64CopyFromUser {
     deferred_fault: Option<Pin<Box<Fut>>>,
 }
 
+// SAFETY: Only the raw destination pointer prevents auto-`Send`; the future
+// owns no non-`Send` state (`deferred_fault` is `Pin<Box<dyn Future + Send>>`)
+// and is polled exclusively by the owning task across executor migrations.
 unsafe impl Send for X86_64CopyFromUser {}
 
 impl X86_64CopyFromUser {
@@ -188,6 +207,9 @@ pub struct X86_64CopyStrnFromUser {
     deferred_fault: Option<Pin<Box<Fut>>>,
 }
 
+// SAFETY: Only the raw destination pointer prevents auto-`Send`; the future
+// owns no non-`Send` state (`deferred_fault` is `Pin<Box<dyn Future + Send>>`)
+// and is polled exclusively by the owning task across executor migrations.
 unsafe impl Send for X86_64CopyStrnFromUser {}
 
 impl X86_64CopyStrnFromUser {
@@ -222,6 +244,8 @@ impl Future for X86_64CopyStrnFromUser {
                 let work_ptr: usize;
                 let work_vtable: usize;
 
+                // SAFETY: `this.src` was clamped inside lower-half user space and
+                // `__x86_64_copy_from_user_halt_nul` handles faults via `.exception_fixups`.
                 unsafe {
                     asm!(
                         "call __x86_64_copy_from_user_halt_nul",
@@ -255,6 +279,9 @@ pub struct X86_64CopyToUser {
     deferred_fault: Option<Pin<Box<Fut>>>,
 }
 
+// SAFETY: Only the raw source pointer prevents auto-`Send`; the future owns
+// no non-`Send` state (`deferred_fault` is `Pin<Box<dyn Future + Send>>`) and
+// is polled exclusively by the owning task across executor migrations.
 unsafe impl Send for X86_64CopyToUser {}
 
 impl X86_64CopyToUser {
@@ -289,6 +316,8 @@ impl Future for X86_64CopyToUser {
                 let work_ptr: usize;
                 let work_vtable: usize;
 
+                // SAFETY: `this.dst` was validated as a canonical user range of
+                // `this.len` bytes and `__x86_64_copy_to_user` catches faults.
                 unsafe {
                     asm!(
                         "call __x86_64_copy_to_user",
