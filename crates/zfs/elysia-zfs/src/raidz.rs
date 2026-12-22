@@ -287,7 +287,7 @@ const GF256_EXP_LUT: [u8; 255] = {
     table
 };
 
-/// Compute `2^exp` in `GF(2^8)` modulo `0x11d` in `O(1)` via [`GF256_EXP_LUT`].
+/// Compute `2^exp` in `GF(2^8)` modulo `0x11d` in `O(1)` via `GF256_EXP_LUT`.
 #[must_use]
 pub const fn gf256_pow2(exp: usize) -> u8 {
     GF256_EXP_LUT[exp % 255]

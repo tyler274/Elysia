@@ -1260,7 +1260,8 @@ mod tests {
         // 2. Restoring the original single-disk label `vdev_tree` on each replica
         //    independently lets `zdb -e -bbcc` verify every CoW block, space map,
         //    MOS update, and uberblock written through `MirrorVdev` on BOTH disks.
-        let tmp_dir = std::env::temp_dir().join(format!("moss-mirror-zdb-{}", std::process::id()));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("elysia-mirror-zdb-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
         let p0 = tmp_dir.join("encraw-d0.img");

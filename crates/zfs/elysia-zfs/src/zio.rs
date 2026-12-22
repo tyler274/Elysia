@@ -472,7 +472,7 @@ pub const fn blkptr_cache_key(bp: &Blkptr) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Outcome of a cached ZIO block read through [`ZfsArcCache`] or [`ConcurrentZfsArcCache`].
+/// Outcome of a cached ZIO block read through [`ZfsArcCache`] or `ConcurrentZfsArcCache`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArcCachedRead {
     /// Decoded logical block data.
