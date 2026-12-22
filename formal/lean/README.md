@@ -38,8 +38,25 @@ below against real files and symbols in `crates/` and `formal/verus/`.
 ./scripts/check-lean.sh                                # static scan + lean if installed
 ./scripts/check-lean.sh --require-lean --check-links   # full CI gate (fails if lean absent)
 ./scripts/check-lean.sh --require-lean --check-links --json
-./scripts/check-lean.sh --self-test                    # positive & negative scanner/axiom tests
+./scripts/check-lean.sh --require-lean --export-ndjson /tmp/lean-ndjson --json
+./scripts/check-lean.sh --self-test                    # positive & negative scanner/axiom/export tests
 ```
+
+## NDJSON 3.1.0 Proof Referee Integration (`DAB-752`)
+
+`scripts/check-lean.sh --export-ndjson DIR` compiles each certificate to a
+temporary `.olean` and invokes targeted `leanexport <Module> -- <theorems...>`
+(bundled with `lean4 >= 4.35.0`) to emit `lean4export` format `3.1.0` NDJSON
+files ready for `elysian-realm`'s independent proof referee
+(`crates/elysian-proof-referee`, Wave `41K.1`):
+
+- Do not pass `--version` to `leanexport`; `leanexport` ignores the flag and
+  attempts to export the empty environment / stdin.
+- The pinned `Elysia` `flake.lock` currently resolves `lean4` to `4.28.0`,
+  where `leanexport` is absent (and `lake` SIGFPEs on Cyrene). When
+  `leanexport` is absent, `--export-ndjson` reports `"export_status": "unavailable"`
+  without failing closed on older lockfiles. Bump `flake.lock` to
+  `lean4 >= 4.35.0` to enable `leanexport` in default `nix develop` shells.
 
 With Nix:
 
