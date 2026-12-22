@@ -64,10 +64,15 @@ uts = { workspace = true }
 wait = { workspace = true }
 xattr = { workspace = true }
 fs-anon = { workspace = true }
+fs-ceph = { workspace = true }
 fs-cgroup = { workspace = true }
 fs-dev = { workspace = true }
+fs-exfat = { workspace = true }
+fs-nfs = { workspace = true }
+fs-ntfs = { workspace = true }
 fs-overlay = { workspace = true }
 fs-sys = { workspace = true }
+fs-xfs = { workspace = true }
 inotify = { workspace = true }
 media = { path = "../drivers/media" }
 net-fw = { path = "../net/net-fw" }

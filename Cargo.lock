@@ -568,10 +568,15 @@ dependencies = [
  "fdt-parser",
  "flock",
  "fs-anon",
+ "fs-ceph",
  "fs-cgroup",
  "fs-dev",
+ "fs-exfat",
+ "fs-nfs",
+ "fs-ntfs",
  "fs-overlay",
  "fs-sys",
+ "fs-xfs",
  "futex",
  "futures",
  "getargs",
@@ -854,6 +859,13 @@ name = "fs-anon"
 version = "0.1.0"
 
 [[package]]
+name = "fs-ceph"
+version = "0.1.0"
+dependencies = [
+ "loom",
+]
+
+[[package]]
 name = "fs-cgroup"
 version = "0.1.0"
 dependencies = [
@@ -875,6 +887,10 @@ dependencies = [
  "tokio",
  "vfs",
 ]
+
+[[package]]
+name = "fs-exfat"
+version = "0.1.0"
 
 [[package]]
 name = "fs-ext4"
@@ -902,6 +918,14 @@ dependencies = [
  "tokio",
  "vfs",
 ]
+
+[[package]]
+name = "fs-nfs"
+version = "0.1.0"
+
+[[package]]
+name = "fs-ntfs"
+version = "0.1.0"
 
 [[package]]
 name = "fs-overlay"
@@ -950,6 +974,10 @@ dependencies = [
  "tokio",
  "vfs",
 ]
+
+[[package]]
+name = "fs-xfs"
+version = "0.1.0"
 
 [[package]]
 name = "ftmr"
