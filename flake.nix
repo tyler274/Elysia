@@ -94,7 +94,7 @@
           installPhase = ''
             runHook preInstall
             install -d "$out/share/elysia"
-            bin_name="$(awk '/^\[\[bin\]\]/{f=1;next} f && /^name =/{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)"
+            bin_name="$(awk '/^\[\[bin\]\]/{f=1;next} f && /^name =/{gsub(/"/,"",$3); print $3; exit}' crates/kernel/Cargo.toml)"
             install -m 0644 "target/x86_64-unknown-none/release/''${bin_name}" "$out/share/elysia/elysia-x86_64.elf"
             runHook postInstall
           '';

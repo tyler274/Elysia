@@ -4,8 +4,8 @@
 #
 # Usage: scripts/proof-ratchet.sh [--update] [--json] [ROOT]
 #
-# Every tracked-style `*.rs` file in the tree (crates/, crates/core/elysia-lib/, src/,
-# formal/, fuzz/, usertest/ and the rest, but not target/) goes through
+# Every tracked-style `*.rs` file in the tree (crates/, formal/, fuzz/, usertest/ and the rest,
+# but not target/) goes through
 # scripts/proof-ratchet-scan.awk, which reads whole statements and
 # attributes with comments and literals removed, and evaluates `cfg`
 # predicates for a Miri test build and a Kani build. It recomputes:
@@ -34,7 +34,7 @@
 # trusted computing base two ways, with the rule of
 # scripts/tcb-coverage-report.sh: crates under crates/ and crates/core/elysia-lib/ whose
 # lib.rs forbids unsafe code, and the lines of those crates over all lines in
-# crates/*/src, crates/core/elysia-lib/src and src (skipping fuzz/, tests/ and benches/).
+# crates/*/src and crates/*/*/src (skipping fuzz/, tests/ and benches/).
 # Both are reported against the 88% target.
 #
 # The check fails when a count drops, a crate loses `forbid(unsafe_code)`,
@@ -183,7 +183,7 @@ jq -n \
     | ($scan | map(select(.t == "forbid") | .file | sub("/src/lib\\.rs$"; ""))) as $forbid_set
     | ($crates | map(.crate) | map(select(. as $c | $forbid_set | index($c)))) as $forbid
     | ($scan | map(select(.t == "loc")
-        | select((crate_of(.file) as $c | $c != null and (.file | startswith($c + "/src/"))) or (.file | startswith("src/")))
+        | select((crate_of(.file) as $c | $c != null and (.file | startswith($c + "/src/"))) or (.file | startswith("crates/kernel/src/")))
         | select(.file | test("/(fuzz|tests|benches|target)/") | not))) as $loc
     | ($loc | map(.lines) | add // 0) as $total_loc
     | ($loc | map(select(crate_of(.file) as $c | $c != null and ($forbid | index($c)))) | map(.lines) | add // 0) as $forbid_loc

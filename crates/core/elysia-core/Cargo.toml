@@ -11,7 +11,7 @@ alloc = []
 test-utils = []
 
 [dependencies]
-elysia-macros = { path = "../../../elysia-macros" }
+elysia-macros = { path = "../../macros" }
 thiserror = { workspace = true }
 
 [lints]

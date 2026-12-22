@@ -1,0 +1,129 @@
+[package]
+name = "moss"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "moss"
+test = true
+bench = false
+
+[dependencies]
+elysia-lib = { path = "../core/elysia-lib", features = ["all"] }
+asym-sched = { path = "../sched/asym-sched" }
+bpf = { path = "../security/bpf" }
+bpf-jit = { path = "../security/bpf-jit" }
+caps = { workspace = true }
+clone = { workspace = true }
+copy-range = { workspace = true }
+dm-crypt = { path = "../fs/dm-crypt" }
+drm = { path = "../drivers/drm" }
+drm-amd = { path = "../drivers/drm-amd" }
+drm-intel = { path = "../drivers/drm-intel" }
+drm-msm = { path = "../drivers/drm-msm" }
+epoll = { workspace = true }
+exit-state = { workspace = true }
+fd-table = { workspace = true }
+flock = { workspace = true }
+futex = { workspace = true }
+input = { workspace = true }
+iov = { workspace = true }
+irq-core = { workspace = true }
+itimer = { workspace = true }
+linuxkpi = { workspace = true }
+mount = { workspace = true }
+net-msg = { workspace = true }
+net-sockopt = { workspace = true }
+net-wg = { path = "../net/net-wg" }
+open-flags = { workspace = true }
+pipe = { workspace = true }
+prctl = { workspace = true }
+proc-dir = { workspace = true }
+sched-policy = { workspace = true }
+sched-state = { workspace = true }
+seek = { workspace = true }
+socket-desc = { workspace = true }
+stat = { workspace = true }
+stat-abi = { workspace = true }
+statfs-abi = { workspace = true }
+tty = { workspace = true }
+security-wire = { path = "../security/security-wire" }
+uts = { workspace = true }
+wait = { workspace = true }
+xattr = { workspace = true }
+fs-anon = { workspace = true }
+fs-cgroup = { workspace = true }
+fs-dev = { workspace = true }
+fs-overlay = { workspace = true }
+fs-sys = { workspace = true }
+inotify = { workspace = true }
+media = { path = "../drivers/media" }
+net-fw = { path = "../net/net-fw" }
+net-unix = { workspace = true }
+partition = { workspace = true }
+proc-fmt = { workspace = true }
+ptrace = { workspace = true }
+perf = { path = "../core/perf" }
+platform = { path = "../drivers/platform" }
+ntsync = { path = "../core/ntsync" }
+rdma = { path = "../net/rdma" }
+rtl8126 = { workspace = true }
+rt = { path = "../sched/rt" }
+security = { path = "../security/security" }
+timerfd = { workspace = true }
+ttd = { path = "../core/ttd" }
+userfaultfd = { workspace = true }
+wireless = { path = "../net/wireless" }
+zswap = { workspace = true }
+elysia-macros = { path = "../macros" }
+elysia-zfs = { path = "../zfs/elysia-zfs" }
+elysia-zfs-ioctl = { path = "../zfs/elysia-zfs-ioctl" }
+elymalloc-core = { git = "https://github.com/tyler274/ElyMalloc.git", branch = "main3", default-features = false, features = ["kernel"] }
+
+async-trait = { workspace = true }
+bitflags = { workspace = true }
+blake2 = { version = "0.10.6", default-features = false }
+chacha20 = { version = "0.10.0", default-features = false, features = ["rng"] }
+fdt-parser = "0.4.16"
+futures = { version = "0.3.31", default-features = false, features = ["alloc", "async-await"] }
+getargs = { version = "0.5.0", default-features = false }
+log = { workspace = true }
+object = { version = "0.39.0", default-features = false, features = ["core", "elf", "read_core"] }
+paste = { workspace = true }
+ringbuf = { version = "0.4.8", default-features = false, features = ["alloc"] }
+rand = { workspace = true }
+rustc-hash = { version = "2.1", default-features = false }
+smoltcp = { version = "0.13.0", default-features = false, features = ["alloc", "medium-ethernet", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-udp"] }
+tock-registers = "0.10.1"
+virtio-drivers = "0.13.0"
+atomic_enum = "0.3.0"
+elysia-fw-tables = { workspace = true }
+elysia-nv-shim = { workspace = true }
+elysia-ostd = { workspace = true }
+
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+aarch64-cpu = "11.1.0"
+arm-pl011-uart = { version = "0.5.0", default-features = false }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+cpufreq-amd = { path = "../sched/cpufreq-amd" }
+cpufreq-intel = { path = "../sched/cpufreq-intel" }
+dmabuf-nvme = { path = "../drivers/dmabuf-nvme" }
+iommu = { workspace = true }
+nested-svm = { workspace = true }
+nvme = { workspace = true }
+nvme-core = { workspace = true }
+pvclock = { workspace = true }
+usb = { workspace = true }
+vmm = { workspace = true }
+zerocopy = { version = "0.8.48", default-features = false }
+
+[build-dependencies]
+time = { version = "0.3.47", features = ["formatting", "macros"] } # For build timestamping via build.rs
+
+[features]
+default = ["smp"]
+# Support for Symmetric Multiprocessing
+smp = []
+[lints]
+workspace = true

@@ -10,12 +10,12 @@ use elysia_lib::pci::{gsp_r620::boot_seq, nvidia::Wpr2Bounds};
 
 #[cfg(not(target_os = "none"))]
 #[allow(dead_code)]
-#[path = "../../../../crates/drivers/pci/src/nvidia.rs"]
+#[path = "../../../../../drivers/pci/src/nvidia.rs"]
 mod nvidia;
 
 #[cfg(not(target_os = "none"))]
 #[allow(dead_code)]
-#[path = "../../../../crates/drivers/pci/src/gsp_r620/boot_seq.rs"]
+#[path = "../../../../../drivers/pci/src/gsp_r620/boot_seq.rs"]
 mod boot_seq;
 
 #[cfg(not(target_os = "none"))]

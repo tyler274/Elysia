@@ -6,7 +6,7 @@
 //! `usertest/fixtures/m5b-raidz1`.
 #![cfg(moss_zfs_host)]
 
-#[path = "../src/drivers/fs/zfs/vdev.rs"]
+#[path = "../crates/kernel/src/drivers/fs/zfs/vdev.rs"]
 mod vdev;
 
 use elysia_zfs::{DatasetKey, ZplFilesystem, checksum::sha256_digest};

@@ -1,0 +1,157 @@
+name: Multi-Forge Git Mirror
+
+on:
+  push:
+    branches: [ master ]
+    tags: [ '*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Mirror default branch and tags
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Push configured HTTPS and SSH mirrors
+        env:
+          DEFAULT_BRANCH: "master"
+          MIRROR_GITLAB_URL: ${{ vars.MIRROR_GITLAB_URL }}
+          MIRROR_GITLAB_TOKEN: ${{ secrets.MIRROR_GITLAB_TOKEN }}
+          MIRROR_CODEBERG_URL: ${{ vars.MIRROR_CODEBERG_URL }}
+          MIRROR_CODEBERG_TOKEN: ${{ secrets.MIRROR_CODEBERG_TOKEN }}
+          MIRROR_GITEA_URL: ${{ vars.MIRROR_GITEA_URL }}
+          MIRROR_GITEA_TOKEN: ${{ secrets.MIRROR_GITEA_TOKEN }}
+          MIRROR_GITCODE_URL: ${{ vars.MIRROR_GITCODE_URL }}
+          MIRROR_GITCODE_TOKEN: ${{ secrets.MIRROR_GITCODE_TOKEN }}
+          MIRROR_SSH_KEY: ${{ secrets.MIRROR_SSH_KEY }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+
+          WORKDIR="$(mktemp -d)"
+          ASKPASS="${WORKDIR}/askpass.sh"
+          KNOWN_HOSTS_FILE="${WORKDIR}/known_hosts"
+          SSH_KEY_FILE="${WORKDIR}/id_mirror"
+
+          cleanup() {
+            rm -rf "${WORKDIR}"
+          }
+          trap cleanup EXIT
+
+          cat > "${ASKPASS}" <<'EOF'
+          #!/usr/bin/env bash
+          case "${1:-}" in
+            *Username*|*username*) printf '%s\n' "oauth2" ;;
+            *) printf '%s\n' "${ACTIVE_MIRROR_TOKEN:-}" ;;
+          esac
+          EOF
+          chmod 0700 "${ASKPASS}"
+
+          cat > "${KNOWN_HOSTS_FILE}" <<'EOF'
+          gitlab.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAfuCHKVTjquxvt6CM6tdG4SLp1Btn/nOeHHE5UOzRdf
+          codeberg.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIVIC02vnjFyL+I4RHfvIGNtOgJMe769VTF1VR4EB3ZB
+          gitea.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDHENMBc3mpZqI9+X6BM0ADeXLHDYV5s/FJMs4rXoyXgaSmBdk01UWyuUzpcs692oNM4kzFai0i2JZT/Cz0wKi5X+C/o7gF3u+wEwFax/5UYGbVjWmCW2yCwhzMoqV2C9i9k0tY/cLLe22GHjzxZYzsF9apJe2ANSBgH1Lq2A8lHuvN6N7MQwkGhxXmtRaupZUrz0yiJdcTEICfFE94SCLcbBu2bnqGEPE0m6OafgUF/7aJlz1/EFg7SE9UBExzGcYLFK6RPf3X0WZx691Sq0VR9N9LHBquMtZsrsXbicHh0RgCdgS0zJBZrF7KCIWuAYVNTluyA8S5RjPXwQc+zhgP
+          EOF
+          chmod 0600 "${KNOWN_HOSTS_FILE}"
+
+          if [ -n "${MIRROR_SSH_KEY:-}" ]; then
+            printf '%s\n' "${MIRROR_SSH_KEY}" > "${SSH_KEY_FILE}"
+            chmod 0600 "${SSH_KEY_FILE}"
+          fi
+
+          https_to_ssh_url() {
+            local url="$1"
+            case "${url}" in
+              *$'\n'*|*$'\r'*|*' '*|*$'\t'*|*'?'*|*'#'*|*'/..'*|*'../'*|*'//'*'//'*) return 1 ;;
+            esac
+            local rest=""
+            case "${url}" in
+              https://*) rest="${url#https://}" ;;
+              *) return 1 ;;
+            esac
+            local host="${rest%%/*}"
+            local path="${rest#*/}"
+            if [ "${host}" = "${rest}" ] || [ -z "${path}" ]; then
+              return 1
+            fi
+            case "${host}" in
+              *@*|*:*) return 1 ;;
+              gitlab.com|codeberg.org|gitea.com) ;;
+              *) return 1 ;;
+            esac
+            case "${path}" in
+              */|*..*|*//*) return 1 ;;
+            esac
+            printf 'git@%s:%s\n' "${host}" "${path}"
+          }
+
+          push_target() {
+            local name="$1"
+            local url="$2"
+            local token="$3"
+
+            if [ -z "${url}" ]; then
+              echo "Skipping ${name}: MIRROR_${name}_URL unset."
+              return 0
+            fi
+
+            case "${url}" in
+              *$'\n'*|*$'\r'*)
+                echo "Error: MIRROR_${name}_URL contains newline." >&2
+                exit 1
+                ;;
+            esac
+
+            case "${url}" in
+              https://*)
+                if [ -n "${token}" ]; then
+                  echo "Mirroring ${DEFAULT_BRANCH} and tags to ${name} (HTTPS)..."
+                  ACTIVE_MIRROR_TOKEN="${token}" \
+                    GIT_ASKPASS="${ASKPASS}" \
+                    GIT_TERMINAL_PROMPT=0 \
+                    git push --prune "${url}" \
+                    "refs/heads/${DEFAULT_BRANCH}:refs/heads/${DEFAULT_BRANCH}" \
+                    "refs/tags/*:refs/tags/*"
+                  return 0
+                fi
+                if [ -n "${MIRROR_SSH_KEY:-}" ]; then
+                  local ssh_url=""
+                  if ! ssh_url="$(https_to_ssh_url "${url}")"; then
+                    echo "Skipping ${name}: URL not eligible for SSH fallback."
+                    return 0
+                  fi
+                  echo "Mirroring ${DEFAULT_BRANCH} and tags to ${name} (SSH fallback)..."
+                  GIT_SSH_COMMAND="ssh -F /dev/null -o IdentityAgent=none -i '${SSH_KEY_FILE}' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='${KNOWN_HOSTS_FILE}'" \
+                    git push --prune "${ssh_url}" \
+                    "refs/heads/${DEFAULT_BRANCH}:refs/heads/${DEFAULT_BRANCH}" \
+                    "refs/tags/*:refs/tags/*"
+                  return 0
+                fi
+                echo "Skipping ${name}: neither MIRROR_${name}_TOKEN nor MIRROR_SSH_KEY is set."
+                ;;
+              *)
+                echo "Error: MIRROR_${name}_URL must use https:// scheme." >&2
+                exit 1
+                ;;
+            esac
+          }
+
+          push_target "GITLAB" "${MIRROR_GITLAB_URL:-}" "${MIRROR_GITLAB_TOKEN:-}"
+          push_target "CODEBERG" "${MIRROR_CODEBERG_URL:-}" "${MIRROR_CODEBERG_TOKEN:-}"
+          push_target "GITEA" "${MIRROR_GITEA_URL:-}" "${MIRROR_GITEA_TOKEN:-}"
+          push_target "GITCODE" "${MIRROR_GITCODE_URL:-}" "${MIRROR_GITCODE_TOKEN:-}"
