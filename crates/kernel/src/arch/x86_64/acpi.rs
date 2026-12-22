@@ -6,11 +6,8 @@
 //! delegated to the pure-safe `#![forbid(unsafe_code)]` [`elysia_fw_tables`]
 //! crate. Volatile physical-memory reads are isolated behind [`EarlyPhysMem`].
 
-use core::{
-    cell::SyncUnsafeCell,
-    ptr,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use elysia_lib::sync::early_init::EarlyInitCell;
+use elysia_ostd::mmio::MmioRegion;
 
 use super::{cpu_ops, percpu::MAX_CPUS};
 use elysia_fw_tables::{
@@ -117,33 +114,33 @@ impl AcpiTables {
     }
 }
 
-static ACPI_TABLES: SyncUnsafeCell<AcpiTables> = SyncUnsafeCell::new(AcpiTables::empty());
 const MAX_IVRS_BYTES: usize = 8192;
-static IVRS_DATA: SyncUnsafeCell<[u8; MAX_IVRS_BYTES]> = SyncUnsafeCell::new([0; MAX_IVRS_BYTES]);
-static IVRS_LEN: SyncUnsafeCell<usize> = SyncUnsafeCell::new(0);
+
+struct IvrsSnapshot {
+    data: [u8; MAX_IVRS_BYTES],
+    len: usize,
+}
+
+static DEFAULT_ACPI_TABLES: AcpiTables = AcpiTables::empty();
+static ACPI_TABLES: EarlyInitCell<AcpiTables> = EarlyInitCell::new();
+static IVRS_SNAPSHOT: EarlyInitCell<IvrsSnapshot> = EarlyInitCell::new();
 
 /// Returns the ACPI platform tables (`MCFG`, `FADT`, `IVRS`, `DMAR`) discovered
 /// during early boot.
 #[inline]
 pub fn tables() -> &'static AcpiTables {
-    // SAFETY: `ACPI_TABLES` is written once during single-core early boot before APs start.
-    unsafe { &*ACPI_TABLES.get() }
+    ACPI_TABLES.get_or(&DEFAULT_ACPI_TABLES)
 }
 
 /// Returns the raw `IVRS` ACPI table bytes copied during early boot, if
 /// present and within `MAX_IVRS_BYTES`.
 #[inline]
 pub fn ivrs_bytes() -> Option<&'static [u8]> {
-    if !TOPOLOGY_READY.load(Ordering::Acquire) {
+    let snap = IVRS_SNAPSHOT.get()?;
+    if snap.len == 0 || snap.len > MAX_IVRS_BYTES {
         return None;
     }
-    // SAFETY: `IVRS_DATA` and `IVRS_LEN` are written once on BSP before `TOPOLOGY_READY`.
-    let len = unsafe { *IVRS_LEN.get() };
-    if len == 0 || len > MAX_IVRS_BYTES {
-        return None;
-    }
-    // SAFETY: `len <= MAX_IVRS_BYTES` and `IVRS_DATA` is immutable after `TOPOLOGY_READY`.
-    Some(unsafe { &(&*IVRS_DATA.get())[..len] })
+    Some(&snap.data[..snap.len])
 }
 
 /// Upper bound of the early bootstrap 4 GiB identity mapping.
@@ -203,24 +200,19 @@ impl SmpTopology {
     }
 }
 
-static TOPOLOGY: SyncUnsafeCell<SmpTopology> = SyncUnsafeCell::new(SmpTopology::default_bsp());
-static TOPOLOGY_READY: AtomicBool = AtomicBool::new(false);
+static DEFAULT_TOPOLOGY: SmpTopology = SmpTopology::default_bsp();
+static TOPOLOGY: EarlyInitCell<SmpTopology> = EarlyInitCell::new();
 
 /// Returns the discovered SMP topology (or a 1-CPU BSP default prior to early discovery).
 #[inline]
 pub fn topology() -> &'static SmpTopology {
-    // SAFETY: `TOPOLOGY` is written once during single-core early boot before APs start.
-    unsafe { &*TOPOLOGY.get() }
+    TOPOLOGY.get_or(&DEFAULT_TOPOLOGY)
 }
 
 /// Returns the number of discovered online-capable CPUs (`>= 1`).
 #[inline]
 pub fn cpu_count() -> usize {
-    if TOPOLOGY_READY.load(Ordering::Acquire) {
-        topology().cpu_count
-    } else {
-        1
-    }
+    topology().cpu_count
 }
 
 #[inline]
@@ -234,7 +226,7 @@ fn range_in_early_identity(pa: usize, len: usize) -> bool {
 
 /// Scoped capability token for volatile reads from the early bootstrap
 /// identity-mapped physical window (`(0, EARLY_IDENTITY_LIMIT]`).
-struct EarlyPhysMem;
+struct EarlyPhysMem(MmioRegion);
 
 impl EarlyPhysMem {
     /// Creates a token authorizing reads from early identity-mapped firmware memory.
@@ -243,7 +235,16 @@ impl EarlyPhysMem {
     /// Must only be constructed during single-core BSP early boot while
     /// `[0, EARLY_IDENTITY_LIMIT)` is identity-mapped.
     unsafe fn early_identity() -> Self {
-        Self
+        // SAFETY: Caller guarantees `[0, EARLY_IDENTITY_LIMIT)` is identity-mapped
+        // during single-core BSP early boot; `read_phys_bytes` rejects `pa == 0`
+        // and delegates bounds-checked volatile loads to `MmioRegion::read_bytes`.
+        let region = unsafe {
+            MmioRegion::from_ptr(
+                core::ptr::with_exposed_provenance_mut(0),
+                EARLY_IDENTITY_LIMIT,
+            )
+        };
+        Self(region)
     }
 
     /// Copies `dst.len()` volatile bytes from physical address `pa` into `dst`.
@@ -253,14 +254,7 @@ impl EarlyPhysMem {
         if !range_in_early_identity(pa, dst.len()) {
             return false;
         }
-        let src = ptr::with_exposed_provenance::<u8>(pa);
-        for (i, slot) in dst.iter_mut().enumerate() {
-            // SAFETY: `EarlyPhysMem` guarantees `[0, EARLY_IDENTITY_LIMIT)` is
-            // identity-mapped during early boot, and `range_in_early_identity`
-            // bounds `pa + i < EARLY_IDENTITY_LIMIT` without overflow.
-            *slot = unsafe { src.add(i).read_volatile() };
-        }
-        true
+        self.0.read_bytes(pa, dst).is_ok()
     }
 
     fn matches_sig(&self, pa: usize, sig: &[u8]) -> bool {
@@ -473,10 +467,14 @@ fn discover_platform_tables(mem: &EarlyPhysMem, rsdp_hint: usize) -> (AcpiTables
             length: ivrs_len as u32,
         });
         if ivrs_len <= MAX_IVRS_BYTES {
-            // SAFETY: Single-core BSP early boot before `TOPOLOGY_READY` is published.
-            let dst = unsafe { &mut *IVRS_DATA.get() };
-            if mem.read_phys_bytes(ivrs_pa, &mut dst[..ivrs_len]) {
+            let mut snap = IvrsSnapshot {
+                data: [0; MAX_IVRS_BYTES],
+                len: 0,
+            };
+            if mem.read_phys_bytes(ivrs_pa, &mut snap.data[..ivrs_len]) {
+                snap.len = ivrs_len;
                 ivrs_copied_len = ivrs_len;
+                let _ = IVRS_SNAPSHOT.try_init(snap);
             }
         } else {
             out.ivrs_truncated = true;
@@ -771,14 +769,9 @@ pub unsafe fn discover_early(rsdp_hint: usize) -> &'static SmpTopology {
             fallback
         });
 
-    let (platform, ivrs_len) = discover_platform_tables(&mem, rsdp_hint);
+    let (platform, _ivrs_len) = discover_platform_tables(&mem, rsdp_hint);
 
-    // SAFETY: Single-core BSP early boot before APs are started or `TOPOLOGY_READY` is set.
-    unsafe {
-        *IVRS_LEN.get() = ivrs_len;
-        *TOPOLOGY.get() = discovered;
-        *ACPI_TABLES.get() = platform;
-    }
-    TOPOLOGY_READY.store(true, Ordering::Release);
+    let _ = TOPOLOGY.try_init(discovered);
+    let _ = ACPI_TABLES.try_init(platform);
     topology()
 }

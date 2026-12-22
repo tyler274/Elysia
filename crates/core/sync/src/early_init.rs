@@ -1,0 +1,228 @@
+//! Lock-free, write-once publication cell (`EarlyInitCell<T>`).
+//!
+//! Designed to replace `SyncUnsafeCell<T>` + ad-hoc `AtomicBool` pairs across
+//! early-boot platform tables (`ACPI`, `SMP`, `IVRS`, etc.) where readers run
+//! lock-free after a single writer publishes the initialized value.
+//!
+//! State machine: `UNINIT (0) -> INITIALIZING (1) -> READY (2)`.
+//! Transitions are strictly monotonic via `compare_exchange` and
+//! `Acquire`/`Release` ordering.
+
+use core::mem::MaybeUninit;
+
+use crate::sync_prim::{AtomicU8, Ordering, UnsafeCell};
+
+const STATE_UNINIT: u8 = 0;
+const STATE_INITIALIZING: u8 = 1;
+const STATE_READY: u8 = 2;
+
+/// A lock-free cell initialized at most once and readable without locking.
+pub struct EarlyInitCell<T> {
+    state: AtomicU8,
+    value: UnsafeCell<MaybeUninit<T>>,
+}
+
+// SAFETY: `try_init` / `try_init_with` serialize exclusive initialization via
+// `compare_exchange(UNINIT, INITIALIZING, AcqRel, Acquire)` and publish `READY`
+// with `Release`. Readers only dereference `value` after observing `READY` with
+// `Acquire`, so `T: Send + Sync` makes concurrent access sound.
+unsafe impl<T: Send + Sync> Sync for EarlyInitCell<T> {}
+// SAFETY: Dropping or moving an `EarlyInitCell<T>` transfers ownership of the
+// contained `T` (if initialized), which is sound whenever `T: Send`.
+unsafe impl<T: Send> Send for EarlyInitCell<T> {}
+
+impl<T> EarlyInitCell<T> {
+    /// Creates an empty `EarlyInitCell`.
+    #[cfg(not(loom))]
+    pub const fn new() -> Self {
+        Self {
+            state: AtomicU8::new(STATE_UNINIT),
+            value: UnsafeCell::new(MaybeUninit::uninit()),
+        }
+    }
+
+    /// Creates an empty `EarlyInitCell` (non-`const` under `cfg(loom)`).
+    #[cfg(loom)]
+    pub fn new() -> Self {
+        Self {
+            state: AtomicU8::new(STATE_UNINIT),
+            value: UnsafeCell::new(MaybeUninit::uninit()),
+        }
+    }
+
+    /// Returns `true` once a value has been published (`STATE_READY`).
+    #[inline]
+    pub fn is_ready(&self) -> bool {
+        self.state.load(Ordering::Acquire) == STATE_READY
+    }
+
+    /// Attempts to initialize the cell with `val`.
+    ///
+    /// Returns `Ok(())` if this call published `val`, or `Err(val)` if another
+    /// initializer already claimed or completed the cell.
+    pub fn try_init(&self, val: T) -> Result<(), T> {
+        if self
+            .state
+            .compare_exchange(
+                STATE_UNINIT,
+                STATE_INITIALIZING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return Err(val);
+        }
+        self.value.with_mut(|ptr| {
+            // SAFETY: The `compare_exchange` above grants unique write access
+            // while `state == STATE_INITIALIZING`; no reader observes `READY`
+            // until the `Release` store below.
+            unsafe { (*ptr).write(val) };
+        });
+        self.state.store(STATE_READY, Ordering::Release);
+        Ok(())
+    }
+
+    /// Attempts to initialize the cell using a closure invoked at most once.
+    ///
+    /// Returns `true` if this call initialized and published the cell.
+    pub fn try_init_with<F: FnOnce() -> T>(&self, f: F) -> bool {
+        if self
+            .state
+            .compare_exchange(
+                STATE_UNINIT,
+                STATE_INITIALIZING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        let val = f();
+        self.value.with_mut(|ptr| {
+            // SAFETY: Unique ownership during `STATE_INITIALIZING`; published
+            // with `Release` below before any reader can dereference `value`.
+            unsafe { (*ptr).write(val) };
+        });
+        self.state.store(STATE_READY, Ordering::Release);
+        true
+    }
+
+    /// Returns a shared reference to the initialized value, or `None` if not
+    /// yet published.
+    #[inline]
+    pub fn get(&self) -> Option<&T> {
+        if self.state.load(Ordering::Acquire) != STATE_READY {
+            return None;
+        }
+        Some(self.value.with(|ptr| {
+            // SAFETY: Observing `STATE_READY` with `Acquire` synchronizes with
+            // the writer's `Release` store after initializing `value`. The cell
+            // is never reset or mutated again while `&self` exists.
+            unsafe { (*ptr).assume_init_ref() }
+        }))
+    }
+
+    /// Returns the initialized value, or `fallback` if not yet published.
+    #[inline]
+    pub fn get_or<'a>(&'a self, fallback: &'a T) -> &'a T {
+        self.get().unwrap_or(fallback)
+    }
+}
+
+impl<T> Default for EarlyInitCell<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> Drop for EarlyInitCell<T> {
+    fn drop(&mut self) {
+        if self.state.load(Ordering::Acquire) == STATE_READY {
+            self.value.with_mut(|ptr| {
+                // SAFETY: `&mut self` guarantees exclusive access and
+                // `state == STATE_READY` proves `value` was initialized once.
+                unsafe { (*ptr).assume_init_drop() };
+            });
+        }
+    }
+}
+
+#[cfg(all(test, not(loom)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_once_lifecycle_and_fallback() {
+        let cell: EarlyInitCell<u32> = EarlyInitCell::new();
+        let fallback = 7u32;
+        assert!(!cell.is_ready());
+        assert_eq!(cell.get(), None);
+        assert_eq!(*cell.get_or(&fallback), 7);
+
+        assert_eq!(cell.try_init(42), Ok(()));
+        assert!(cell.is_ready());
+        assert_eq!(cell.get(), Some(&42));
+        assert_eq!(*cell.get_or(&fallback), 42);
+        assert_eq!(cell.try_init(99), Err(99));
+        assert_eq!(cell.get(), Some(&42));
+    }
+
+    #[test]
+    fn drop_runs_exactly_once() {
+        use core::sync::atomic::{AtomicUsize, Ordering as StdOrd};
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        struct CountDrop;
+        impl Drop for CountDrop {
+            fn drop(&mut self) {
+                DROPS.fetch_add(1, StdOrd::SeqCst);
+            }
+        }
+
+        DROPS.store(0, StdOrd::SeqCst);
+        {
+            let empty: EarlyInitCell<CountDrop> = EarlyInitCell::new();
+            let _ = empty;
+        }
+        assert_eq!(DROPS.load(StdOrd::SeqCst), 0);
+        {
+            let cell: EarlyInitCell<CountDrop> = EarlyInitCell::new();
+            assert!(cell.try_init(CountDrop).is_ok());
+            assert!(cell.try_init(CountDrop).is_err());
+            assert_eq!(DROPS.load(StdOrd::SeqCst), 1);
+        }
+        assert_eq!(DROPS.load(StdOrd::SeqCst), 2);
+    }
+}
+
+#[cfg(all(test, loom))]
+mod loom_tests {
+    use super::*;
+    use loom::sync::Arc;
+    use loom::thread;
+
+    #[test]
+    fn loom_early_init_single_winner_and_consistent_reads() {
+        loom::model(|| {
+            let cell = Arc::new(EarlyInitCell::<u32>::new());
+            let c1 = cell.clone();
+            let c2 = cell.clone();
+
+            let t1 = thread::spawn(move || c1.try_init(11).is_ok());
+            let t2 = thread::spawn(move || c2.try_init(22).is_ok());
+            let seen = cell.get().copied();
+
+            let w1 = t1.join().unwrap();
+            let w2 = t2.join().unwrap();
+            assert_eq!(usize::from(w1) + usize::from(w2), 1);
+
+            let expected = if w1 { 11 } else { 22 };
+            if let Some(v) = seen {
+                assert_eq!(v, expected);
+            }
+            assert_eq!(cell.get().copied(), Some(expected));
+        });
+    }
+}

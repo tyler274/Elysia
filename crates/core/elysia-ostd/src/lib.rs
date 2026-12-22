@@ -46,3 +46,6 @@ pub mod mmio;
 pub mod typed_frame;
 pub mod typed_io;
 pub mod uaccess;
+
+#[cfg(kani)]
+mod kani_proofs;
