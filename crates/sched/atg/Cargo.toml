@@ -3,6 +3,7 @@ name = "atg"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std finite-dimensional ATG geometry primitives (mean-width pricing, CAT(0) barycenter, two-error bounds, subadditive cut-rank algebra)"
+readme = "README.md"
 license = "MIT"
 
 [lints]
