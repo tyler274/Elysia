@@ -41,6 +41,7 @@ PURE_SAFE_CRATES=(
     "crates/fs/fs-squashfs"
     "crates/fs/fs-sys"
     "crates/fs/fs-tmpfs"
+    "crates/fs/fs-xfs"
     "crates/core/futex"
     "crates/fs/inotify"
     "crates/drivers/input"
