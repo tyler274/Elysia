@@ -19,6 +19,7 @@ mod proptest_tests;
 mod kani_proofs;
 
 pub mod condvar;
+pub mod early_init;
 pub mod mpsc;
 pub mod mutex;
 pub mod once_lock;

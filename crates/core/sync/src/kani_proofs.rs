@@ -138,3 +138,23 @@ fn kani_spinlock_irq_guard_map_and_into_inner() {
 
     assert_eq!(lock.into_inner(), (c, a));
 }
+
+#[kani::proof]
+fn kani_early_init_cell_write_once() {
+    use crate::early_init::EarlyInitCell;
+
+    let v1: u32 = kani::any();
+    let v2: u32 = kani::any();
+    let fallback: u32 = kani::any();
+    let cell: EarlyInitCell<u32> = EarlyInitCell::new();
+
+    assert!(!cell.is_ready());
+    assert!(cell.get().is_none());
+    assert!(*cell.get_or(&fallback) == fallback);
+
+    assert!(cell.try_init(v1).is_ok());
+    assert!(cell.is_ready());
+    assert!(*cell.get().unwrap() == v1);
+    assert!(cell.try_init(v2).is_err());
+    assert!(*cell.get().unwrap() == v1);
+}

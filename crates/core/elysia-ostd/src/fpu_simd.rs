@@ -17,7 +17,7 @@
 //! - Entering from IRQ context (`in_irq() == true` or `irq_depth > 0`) fails
 //!   closed with [`KernelError::NotPermitted`].
 //!
-//! [`simd_dispatch!`] defines a runtime-dispatched function that always names
+//! [`crate::simd_dispatch!`] defines a runtime-dispatched function that always names
 //! a mandatory `scalar:` reference twin alongside its `simd:` candidate arms.
 
 #![forbid(unsafe_code)]

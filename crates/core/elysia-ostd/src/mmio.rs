@@ -157,6 +157,126 @@ impl MmioRegion {
         unsafe { ptr.write_volatile(val) };
         Ok(())
     }
+
+    /// Performs a bounds-checked volatile byte-by-byte copy from `offset` into `dst`.
+    ///
+    /// Fails with [`KernelError::InvalidValue`] without touching memory if
+    /// `offset..offset + dst.len()` overflows or lies outside the window.
+    pub fn read_bytes(&self, offset: usize, dst: &mut [u8]) -> Result<()> {
+        let end = offset
+            .checked_add(dst.len())
+            .ok_or(KernelError::InvalidValue)?;
+        if end > self.len {
+            return Err(KernelError::InvalidValue);
+        }
+        for (i, slot) in dst.iter_mut().enumerate() {
+            // SAFETY: `end <= self.len` guarantees `offset + i < self.len`,
+            // staying inside the window covered by `self.base`'s provenance.
+            *slot = unsafe { self.base.byte_add(offset + i).cast_const().read_volatile() };
+        }
+        Ok(())
+    }
+
+    /// Performs a bounds-checked volatile byte-by-byte copy from `src` into `offset`.
+    ///
+    /// Fails with [`KernelError::InvalidValue`] without touching memory if
+    /// `offset..offset + src.len()` overflows or lies outside the window.
+    pub fn write_bytes(&self, offset: usize, src: &[u8]) -> Result<()> {
+        let end = offset
+            .checked_add(src.len())
+            .ok_or(KernelError::InvalidValue)?;
+        if end > self.len {
+            return Err(KernelError::InvalidValue);
+        }
+        for (i, &byte) in src.iter().enumerate() {
+            // SAFETY: `end <= self.len` guarantees `offset + i < self.len`,
+            // staying inside the writable window covered by `self.base`.
+            unsafe { self.base.byte_add(offset + i).write_volatile(byte) };
+        }
+        Ok(())
+    }
+}
+
+/// Bounds-, stride-, and alignment-checked array of `V`-wide registers inside
+/// an [`MmioRegion`].
+#[derive(Clone, Debug)]
+pub struct MmioArray<V: MmioValue> {
+    region: MmioRegion,
+    base_offset: usize,
+    count: usize,
+    stride: usize,
+    _marker: core::marker::PhantomData<V>,
+}
+
+impl<V: MmioValue> MmioArray<V> {
+    /// Creates a checked view of `count` registers spaced `stride` bytes apart
+    /// starting at `base_offset`.
+    pub fn new(
+        region: MmioRegion,
+        base_offset: usize,
+        count: usize,
+        stride: usize,
+    ) -> Result<Self> {
+        if count > 0 {
+            if stride < size_of::<V>() || !stride.is_multiple_of(align_of::<V>()) {
+                return Err(KernelError::InvalidValue);
+            }
+            let span = (count - 1)
+                .checked_mul(stride)
+                .and_then(|s| s.checked_add(size_of::<V>()))
+                .ok_or(KernelError::InvalidValue)?;
+            let end = base_offset
+                .checked_add(span)
+                .ok_or(KernelError::InvalidValue)?;
+            let addr = region.base.addr().wrapping_add(base_offset);
+            if end > region.len || !addr.is_multiple_of(align_of::<V>()) {
+                return Err(KernelError::InvalidValue);
+            }
+        }
+        Ok(Self {
+            region,
+            base_offset,
+            count,
+            stride,
+            _marker: core::marker::PhantomData,
+        })
+    }
+
+    /// Number of register elements in the array.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    /// Returns `true` when the array has zero elements.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    fn offset_of(&self, index: usize) -> Result<usize> {
+        if index >= self.count {
+            return Err(KernelError::InvalidValue);
+        }
+        index
+            .checked_mul(self.stride)
+            .and_then(|d| self.base_offset.checked_add(d))
+            .ok_or(KernelError::InvalidValue)
+    }
+
+    /// Volatile load of element `index`.
+    #[inline]
+    pub fn read(&self, index: usize) -> Result<V> {
+        let off = self.offset_of(index)?;
+        self.region.read::<V>(off)
+    }
+
+    /// Volatile store of `val` into element `index`.
+    #[inline]
+    pub fn write(&self, index: usize, val: V) -> Result<()> {
+        let off = self.offset_of(index)?;
+        self.region.write::<V>(off, val)
+    }
 }
 
 #[cfg(test)]
@@ -213,5 +333,32 @@ mod tests {
         assert!(r.subregion(16, 17).is_err());
         assert!(r.subregion(usize::MAX, 2).is_err());
         assert!(r.subregion(32, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn read_write_bytes_and_mmio_array() {
+        let mut backing = [0u64; 4];
+        let r = region(&mut backing);
+        let payload = [0x11u8, 0x22, 0x33, 0x44, 0x55];
+        r.write_bytes(3, &payload).unwrap();
+        let mut out = [0u8; 5];
+        r.read_bytes(3, &mut out).unwrap();
+        assert_eq!(out, payload);
+        assert!(r.read_bytes(30, &mut out).is_err());
+        assert!(r.write_bytes(usize::MAX - 1, &payload).is_err());
+
+        let arr = MmioArray::<u32>::new(r.clone(), 8, 4, 4).unwrap();
+        assert_eq!(arr.len(), 4);
+        assert!(!arr.is_empty());
+        for i in 0..4u32 {
+            arr.write(i as usize, 0xA000 + i).unwrap();
+        }
+        for i in 0..4u32 {
+            assert_eq!(arr.read(i as usize).unwrap(), 0xA000 + i);
+        }
+        assert!(arr.read(4).is_err());
+        assert!(MmioArray::<u32>::new(r.clone(), 0, 2, 2).is_err());
+        assert!(MmioArray::<u32>::new(r.clone(), 2, 2, 4).is_err());
+        assert!(MmioArray::<u32>::new(r, 24, 3, 4).is_err());
     }
 }

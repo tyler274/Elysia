@@ -3,12 +3,12 @@
 //! A fault-tolerant load registers its single faulting instruction in the
 //! read-only `.__moss_ex_table` section as an `(insn_rip, fixup_rip)` pair.
 //! When a Ring-0 `#PF` or `#GP` lands on a registered `insn_rip`, the
-//! exception handler calls [`fixup`] and resumes at the landing pad, which
+//! exception handler calls `fixup` and resumes at the landing pad, which
 //! reports the fault to the caller as `None` instead of panicking.
 //!
 //! The section bounds come from the kernel linker script
-//! (`__start_moss_ex_table` / `__stop_moss_ex_table`), so [`entries`] and
-//! [`fixup`] are only available on bare-metal targets. The probes themselves
+//! (`__start_moss_ex_table` / `__stop_moss_ex_table`), so `entries` and
+//! `fixup` are only available on bare-metal targets. The probes themselves
 //! also build for the host, where only non-faulting reads are exercised.
 
 use core::arch::asm;
