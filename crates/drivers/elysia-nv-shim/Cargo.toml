@@ -9,5 +9,8 @@ readme = "README.md"
 [dependencies]
 linuxkpi = { workspace = true }
 
+[target.'cfg(loom)'.dependencies]
+loom = { workspace = true }
+
 [lints]
 workspace = true

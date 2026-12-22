@@ -29,3 +29,6 @@ pub mod uvm;
 
 #[cfg(kani)]
 mod kani_proofs;
+
+#[cfg(loom)]
+mod loom_tests;
