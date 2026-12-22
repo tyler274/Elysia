@@ -587,6 +587,7 @@ name = "elysia-nv-shim"
 version = "0.1.0"
 dependencies = [
  "linuxkpi",
+ "loom",
 ]
 
 [[package]]
