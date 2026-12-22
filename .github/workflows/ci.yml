@@ -518,7 +518,7 @@ jobs:
           RUSTFLAGS: "--cfg loom"
           LOOM_MAX_PREEMPTIONS: "2"
         run: |
-          cargo test --target x86_64-unknown-linux-gnu --release -p sync -p cpu -p memory --all-features -p proc-vm -p arch -p vmm -p perf -p rdma -p rt -p ftmr -p ntsync -p cpufreq-intel -p drm -p zfs-container-lease --lib loom_tests
+          cargo test --target x86_64-unknown-linux-gnu --release -p sync -p cpu -p memory --all-features -p proc-vm -p arch -p vmm -p perf -p rdma -p rt -p ftmr -p ntsync -p cpufreq-intel -p drm -p rtl8126 -p zfs-container-lease --lib loom_tests
           cargo test --target x86_64-unknown-linux-gnu --release -p cve-proofs --test loom_cve_races
 
       - name: Run Loom exhaustive concurrency models (standalone dmabuf-nvme)

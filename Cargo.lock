@@ -1749,6 +1749,9 @@ dependencies = [
 [[package]]
 name = "rtl8126"
 version = "0.1.0"
+dependencies = [
+ "loom",
+]
 
 [[package]]
 name = "rustc-hash"
