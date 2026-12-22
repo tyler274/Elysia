@@ -4,9 +4,10 @@
     flake-utils.url = "github:numtide/flake-utils";
     fenix.url = "github:nix-community/fenix";
     fenix.inputs.nixpkgs.follows = "nixpkgs";
+    elyos-formal.url = "github:tyler274/elysian-realm?dir=nix/formal-toolchain";
   };
 
-  outputs = { self, nixpkgs, fenix, flake-utils }:
+  outputs = { self, nixpkgs, fenix, flake-utils, elyos-formal }:
     flake-utils.lib.eachDefaultSystem(system:
       let
         pkgs = import nixpkgs { inherit system; };
@@ -24,13 +25,12 @@
           sha256 = "sha256-qHMEwlvlWvp7eM8rZ1W3xIBgqG/EGUdh/nGIB2h6BYk=";
         };
         shell = pkgs.mkShell ({
-          buildInputs = with pkgs; [
+          buildInputs = (with pkgs; [
             binutils
             dosfstools
             e2fsprogs
             just
             jq
-            lean4
             lld
             mtools
             parted
@@ -46,7 +46,7 @@
             toolchain
             minicom
             wget
-          ];
+          ]) ++ [ elyos-formal.packages.${system}.lean4 ];
         }
         # scripts/verify_uefi_secureboot.sh boots x86_64 q35 with this Secure Boot firmware.
         // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
