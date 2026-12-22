@@ -23,6 +23,14 @@ below against real files and symbols in `crates/` and `formal/verus/`.
 | `formal/lean/AtgSchedulerCertificate.lean` | `cutRank_budget_monotone` | `formal/verus/atg_geometry_invariants.rs` | `lemma_cut_rank_budget_monotone` |
 | `formal/lean/AtgSchedulerCertificate.lean` | `ceilDiv_round_up_bounds` | `formal/verus/zfs_raidz_invariants.rs` | `lemma_div_mod_round_up` |
 | `formal/lean/AtgSchedulerCertificate.lean` | `erasure_threshold_monotone` | `formal/verus/zfs_raidz_invariants.rs` | `lemma_erasure_threshold_monotonic` |
+| `formal/lean/KernelInvariantsNonVacuous.lean` | `twoErrSeq_dominates_par` | `crates/sched/atg/src/error_bound.rs` | `TwoErrorBound` |
+| `formal/lean/KernelInvariantsNonVacuous.lean` | `witness_twoErrPar_strictly_tighter` | `crates/sched/atg/src/error_bound.rs` | `TwoErrorBound` |
+| `formal/lean/KernelInvariantsNonVacuous.lean` | `cbs_debit_preserves_and_flags` | `formal/verus/cbs_admission.rs` | `CbsTask` |
+| `formal/lean/KernelInvariantsNonVacuous.lean` | `buddy_split_conserves_pages` | `formal/verus/buddy_slab_invariants.rs` | `lemma_split_step_conserves_pages` |
+| `formal/lean/KernelInvariantsNonVacuous.lean` | `buddy_coalesce_conserves_pages` | `formal/verus/buddy_slab_invariants.rs` | `lemma_coalesce_step_conserves_pages` |
+| `formal/lean/KernelInvariantsNonVacuous.lean` | `rt_domains_strictly_disjoint` | `formal/verus/asym_sched_rt_invariants.rs` | `lemma_gp_and_rt_domains_strictly_disjoint` |
+| `formal/lean/KernelInvariantsNonVacuous.lean` | `spsc_push_preserves_inv` | `formal/verus/media_iso_ring_invariants.rs` | `inv_frame_conservation` |
+| `formal/lean/KernelInvariantsNonVacuous.lean` | `witness_spsc_push_then_pop_drains` | `formal/verus/media_iso_ring_invariants.rs` | `lemma_empty_reset_reclaims_all` |
 
 ## Checking Locally
 

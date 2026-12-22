@@ -141,3 +141,90 @@ fn kani_cut_weight_and_gf2_2node_symmetric_submodular() {
     assert!(validate_gf2_adjacency(&[0b01u64], 1).is_err());
     assert!(validate_gf2_adjacency(&[0b10u64, 0], 2).is_err());
 }
+
+// --- Non-vacuous inhabitation witnesses & falsification proofs (DAB-734) ---
+
+#[kani::proof]
+fn kani_witness_parallel_strictly_tighter_than_sequential() {
+    let a = TwoErrorBound::<16>::new(10, 3).unwrap();
+    let b = TwoErrorBound::<16>::new(7, 5).unwrap();
+    let seq = a.add(b).unwrap();
+    let par = a.compose_parallel(b).unwrap();
+    assert!(seq.dominates(par));
+    assert!(par.eps_stat() < seq.eps_stat());
+    assert_eq!(par.eps_approx(), seq.eps_approx());
+    // Falsification: parallel bound must NOT claim to dominate sequential bound here.
+    assert!(!par.dominates(seq));
+}
+
+#[kani::proof]
+fn kani_witness_cn_inequality_accepts_and_rejects() {
+    let a = Point2D { x: 0, y: 100 };
+    let b = Point2D { x: -50, y: 0 };
+    let c = Point2D { x: 50, y: 0 };
+    let m = Point2D { x: 0, y: 0 };
+    assert!(check_cn_inequality(
+        a.dist_sq(b),
+        a.dist_sq(c),
+        b.dist_sq(c),
+        a.dist_sq(m),
+    ));
+    // Non-vacuity: predicate is not tautologically true.
+    assert!(!check_cn_inequality(100, 100, 400, 100));
+    // Falsification: dropping subadditivity allows invalid cut-rank budget bound.
+    assert!(!verify_subadditivity(1, 1, 3));
+    assert!(verify_subadditivity(1, 1, 2));
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn kani_witness_cut_rank_gf2_distinguishes_graphs_and_rejects_bad() {
+    // K4 has rank 1 on non-trivial cut {0, 2}; P4 has rank 2.
+    let k4 = [0b1110u64, 0b1101, 0b1011, 0b0111];
+    let p4 = [0b0010u64, 0b0101, 0b1010, 0b0100];
+    let rk_k4 = cut_rank_gf2(&k4, 4, 0b0101).unwrap();
+    let rk_p4 = cut_rank_gf2(&p4, 4, 0b0101).unwrap();
+    assert_eq!(rk_k4, 1);
+    assert_eq!(rk_p4, 2);
+    assert!(verify_cut_rank_bound(&k4, 4, 0b0101, 1).is_ok());
+    assert!(verify_cut_rank_bound(&p4, 4, 0b0101, 1).is_err());
+}
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn kani_witness_convex_hull_and_mean_width_bracket_sound() {
+    use crate::convex_hull::{Hull2D, convex_hull, verify_convex_hull};
+
+    let pts = [
+        Point2D { x: 0, y: 0 },
+        Point2D { x: 3, y: 0 },
+        Point2D { x: 0, y: 4 },
+    ];
+    let hull: Hull2D<4> = convex_hull(&pts).unwrap();
+    assert_eq!(hull.len(), 3);
+    assert!(verify_convex_hull(&hull, &pts).is_ok());
+
+    // Symbolic orient antisymmetry witness (zero insertion-sort loop blowup in CBMC).
+    let x: i64 = i64::from(kani::any::<u8>()) + 1;
+    let y: i64 = i64::from(kani::any::<u8>()) + 1;
+    let o = Point2D { x: 0, y: 0 };
+    let a = Point2D { x, y: 0 };
+    let b = Point2D { x: 0, y };
+    assert!(orient(o, a, b) > 0);
+    assert!(orient(o, b, a) < 0);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn kani_witness_tree_metric_distance_and_barycenter_nonvacuous() {
+    use crate::cat0::TreeMetric;
+
+    let tree = TreeMetric::<4>::from_parents(&[(None, 0), (Some(0), 10), (Some(0), 10)]).unwrap();
+    assert_eq!(tree.distance(1, 2), Ok(20));
+    assert_eq!(tree.distance(1, 0), Ok(10));
+    let (center, obj) = tree.barycenter(&[0, 1, 1]).unwrap();
+    assert_eq!(center, 0);
+    assert_eq!(obj, 200);
+    // Falsification: forward parent link violates acyclicity invariant and fails closed.
+    assert!(TreeMetric::<4>::from_parents(&[(None, 0), (Some(2), 1), (Some(1), 1)]).is_err());
+}
