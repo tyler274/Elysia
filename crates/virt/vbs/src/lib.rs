@@ -33,6 +33,7 @@ pub mod dma_drtm;
 pub mod enclave;
 pub mod gmet_npt;
 pub mod hvci;
+pub mod hvci_gmet;
 pub mod hyperv;
 pub mod key_guard_bridge;
 pub mod lsa_guard;

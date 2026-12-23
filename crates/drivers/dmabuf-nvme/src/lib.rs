@@ -16,6 +16,8 @@ pub mod container_scope;
 pub mod dispatch;
 pub mod p2p_fsm;
 pub mod uapi;
+#[allow(missing_docs)]
+pub mod uring74;
 pub mod zfs_bridge;
 
 #[cfg(all(test, loom))]

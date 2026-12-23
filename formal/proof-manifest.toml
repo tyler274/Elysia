@@ -522,3 +522,62 @@ proof = "formal/verus/zswap_slab_invariants.rs"
 targets = ["crates/core/zswap/src/lib.rs"]
 symbols = ["MAX_FOLIO_ORDER", "PAGE_SIZE"]
 binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/cyrene_av_stack_invariants.rs"
+targets = [
+  "crates/drivers/media/src/cyrene_av/hda.rs",
+  "crates/drivers/media/src/cyrene_av/uac2.rs",
+  "crates/drivers/media/src/cyrene_av/uvc.rs",
+  "crates/drivers/media/src/cyrene_av/v4l2loopback.rs",
+]
+symbols = ["is_cyrene_hda_pci_id", "Uac2DeviceProfile", "parse_uvc_packet", "LoopbackFrameQueue"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/ebpf74_verifier_invariants.rs"
+targets = [
+  "crates/security/bpf/src/ebpf74/scev.rs",
+  "crates/security/bpf/src/ebpf74/callx.rs",
+  "crates/security/bpf/src/ebpf74/unwind.rs",
+  "crates/security/bpf/src/ebpf74/mldsa.rs",
+]
+symbols = ["verify_scev_bound", "validate_callx_target", "validate_unwind_goto", "MlDsaLevel"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/hvci_gmet_npt_invariants.rs"
+targets = [
+  "crates/virt/vbs/src/hvci_gmet/gmet_2m.rs",
+  "crates/virt/vbs/src/hvci_gmet/npt_disjoint.rs",
+]
+symbols = ["ExecPriv", "GmetSubpagePerm", "VtlId", "FrameOwner"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/uring74_dmabuf_invariants.rs"
+targets = [
+  "crates/drivers/dmabuf-nvme/src/uring74/dmabuf_nvme.rs",
+  "crates/drivers/dmabuf-nvme/src/uring74/ring_close.rs",
+  "crates/drivers/dmabuf-nvme/src/uring74/vsock_hint.rs",
+]
+symbols = ["IommuAperture", "P2pSegment", "SyncCloseRing", "VsockRxHintController"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/zswap_mglru_oracle_invariants.rs"
+targets = [
+  "crates/core/zswap/src/oracle/pool.rs",
+  "crates/core/zswap/src/oracle/reclaim_slot.rs",
+]
+symbols = ["MglruEntry", "FolioTemp", "ReclaimTable"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/zswap_vaes_slab_invariants.rs"
+targets = [
+  "crates/core/zswap/src/crypto_proofs/slab_slot.rs",
+  "crates/core/zswap/src/crypto_proofs/swap_crypto.rs",
+]
+symbols = ["SlabSlot", "SwapGateFlags", "check_swappable", "EphemeralNonceGen"]
+binding = "model-bound"

@@ -15,7 +15,9 @@ extern crate alloc;
 
 pub mod cgroup;
 pub mod codecs;
+pub mod crypto_proofs;
 pub mod mglru;
+pub mod oracle;
 pub mod pool;
 pub mod shrinker;
 pub mod swap_slot;

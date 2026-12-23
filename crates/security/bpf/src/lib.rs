@@ -26,6 +26,7 @@ pub mod arena;
 pub mod bpffs;
 pub mod btf;
 pub mod complexity;
+pub mod ebpf74;
 pub mod hooks;
 pub mod interp;
 pub mod isa;
