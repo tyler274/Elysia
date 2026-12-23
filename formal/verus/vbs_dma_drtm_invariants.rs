@@ -6,7 +6,7 @@ verus! {
 #[derive(PartialEq, Eq)]
 pub enum SpecIommuLockState {
     Unlocked,
-    SproutPreBootLocked,
+    Philia093PreBootLocked,
     RuntimeAmdViLocked,
 }
 
@@ -31,16 +31,16 @@ pub enum SpecProtectedFrameKind {
 /// Valid forward lock transition matching `IommuDmaGuard`.
 pub open spec fn spec_iommu_next_lock(
     state: SpecIommuLockState,
-    action_sprout_lock: bool,
+    action_philia093_lock: bool,
     action_amd_vi: bool,
     action_unlock: bool,
 ) -> SpecIommuLockState {
     if action_unlock {
         // Locked states can never be unlocked.
         state
-    } else if action_sprout_lock && state == SpecIommuLockState::Unlocked {
-        SpecIommuLockState::SproutPreBootLocked
-    } else if action_amd_vi && state == SpecIommuLockState::SproutPreBootLocked {
+    } else if action_philia093_lock && state == SpecIommuLockState::Unlocked {
+        SpecIommuLockState::Philia093PreBootLocked
+    } else if action_amd_vi && state == SpecIommuLockState::Philia093PreBootLocked {
         SpecIommuLockState::RuntimeAmdViLocked
     } else {
         state
@@ -54,7 +54,7 @@ pub open spec fn spec_iommu_is_locked(state: SpecIommuLockState) -> bool {
 pub open spec fn spec_dma_rank(state: SpecIommuLockState) -> nat {
     match state {
         SpecIommuLockState::Unlocked => 0,
-        SpecIommuLockState::SproutPreBootLocked => 1,
+        SpecIommuLockState::Philia093PreBootLocked => 1,
         SpecIommuLockState::RuntimeAmdViLocked => 2,
     }
 }
@@ -87,23 +87,23 @@ pub open spec fn spec_dma_allowed(
     }
 }
 
-/// Proof 1: IOMMU pre-boot lock transitions are strictly monotonic (`Unlocked -> Sprout -> AMD-Vi`)
+/// Proof 1: IOMMU pre-boot lock transitions are strictly monotonic (`Unlocked -> PhiLia093 -> AMD-Vi`)
 /// and can never unlock or downgrade.
 pub proof fn lemma_iommu_lock_monotonic_no_unlock(
     state: SpecIommuLockState,
-    action_sprout_lock: bool,
+    action_philia093_lock: bool,
     action_amd_vi: bool,
     action_unlock: bool,
 )
     ensures
-        spec_dma_rank(spec_iommu_next_lock(state, action_sprout_lock, action_amd_vi, action_unlock))
+        spec_dma_rank(spec_iommu_next_lock(state, action_philia093_lock, action_amd_vi, action_unlock))
             >= spec_dma_rank(state),
         spec_iommu_is_locked(state)
             ==> spec_iommu_is_locked(
-                spec_iommu_next_lock(state, action_sprout_lock, action_amd_vi, action_unlock)
+                spec_iommu_next_lock(state, action_philia093_lock, action_amd_vi, action_unlock)
             ),
         state == SpecIommuLockState::RuntimeAmdViLocked
-            ==> spec_iommu_next_lock(state, action_sprout_lock, action_amd_vi, action_unlock)
+            ==> spec_iommu_next_lock(state, action_philia093_lock, action_amd_vi, action_unlock)
                 == SpecIommuLockState::RuntimeAmdViLocked,
 {
 }

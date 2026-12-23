@@ -1,9 +1,9 @@
-//! Pure-safe Kernel DMA Protection (`Sprout` + `AMD-Vi`), SBAT-style Vulnerable Driver
+//! Pure-safe Kernel DMA Protection (`PhiLia093` + `AMD-Vi`), SBAT-style Vulnerable Driver
 //! Blocklist integration, Kernel CET / shadow-stack protection, and `AMD SKINIT` DRTM
 //! PCR 17–19 model (`M8.6d`).
 //!
 //! All components are hardware-neutral `#![no_std]` policy state machines ready to bind to:
-//! - [`IommuDmaGuard`]: `Sprout` UEFI pre-boot IOMMU lockdown transitioning monotonically to
+//! - [`IommuDmaGuard`]: `PhiLia093` UEFI pre-boot IOMMU lockdown transitioning monotonically to
 //!   runtime `AMD-Vi` enforcement, blocking DMA from `Pcie`, `Thunderbolt`, `Usb4`, and
 //!   quarantined `ProprietaryGpu` (`M7.11d`) devices into `L0Hypervisor`, `Vtl1Private`,
 //!   kernel `.text`, and kernel shadow-stack frames, with a bounded [`DmaFaultEvent`] audit ring.
@@ -59,7 +59,7 @@ pub const DEFAULT_MAX_REVOKED_BUILDS: usize = 16;
 pub const DEFAULT_MAX_SHADOW_STACKS: usize = 16;
 
 // ---------------------------------------------------------------------------
-// 1. IommuDmaGuard (Sprout pre-boot IOMMU lock -> runtime AMD-Vi)
+// 1. IommuDmaGuard (PhiLia093 pre-boot IOMMU lock -> runtime AMD-Vi)
 // ---------------------------------------------------------------------------
 
 /// External or quarantined DMA-capable device class subject to IOMMU enforcement.
@@ -105,20 +105,20 @@ pub enum ProtectedFrameKind {
 /// Monotonic lockdown lifecycle of [`IommuDmaGuard`].
 ///
 /// Valid forward transitions are strictly:
-/// `Unlocked` -> `SproutPreBootLocked` -> `RuntimeAmdViLocked`.
+/// `Unlocked` -> `Philia093PreBootLocked` -> `RuntimeAmdViLocked`.
 /// No reverse transition (unlock or downgrade) is ever permitted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IommuLockState {
-    /// Initial state before `Sprout` pre-boot lockdown; DMA fails closed.
+    /// Initial state before `PhiLia093` pre-boot lockdown; DMA fails closed.
     Unlocked,
-    /// Locked pre-boot by `Sprout` UEFI prior to `ExitBootServices`.
-    SproutPreBootLocked,
+    /// Locked pre-boot by `PhiLia093` UEFI prior to `ExitBootServices`.
+    Philia093PreBootLocked,
     /// Monotonically handed off to runtime `AMD-Vi` IOMMU enforcement.
     RuntimeAmdViLocked,
 }
 
 impl IommuLockState {
-    /// Returns `true` once locked by `Sprout` or running under `AMD-Vi`.
+    /// Returns `true` once locked by `PhiLia093` or running under `AMD-Vi`.
     #[inline]
     pub const fn is_locked(self) -> bool {
         !matches!(self, Self::Unlocked)
@@ -132,7 +132,7 @@ pub enum DmaFaultReason {
     ProtectedRegion(ProtectedFrameKind),
     /// Target overlapped a private frame (`L0Private`, `Vtl1Private`, or `Wiping`) in [`VsmMemoryMap`].
     VsmPrivateFrame,
-    /// DMA attempted before `Sprout` pre-boot IOMMU lock was established.
+    /// DMA attempted before `PhiLia093` pre-boot IOMMU lock was established.
     NotLockedFailClosed,
     /// Checked byte range `target_hpa + len` overflowed `u64`.
     AddressOverflow,
@@ -197,7 +197,7 @@ struct ProtectedDmaRange {
     kind: ProtectedFrameKind,
 }
 
-/// Fixed-capacity IOMMU DMA isolation guard modeling `Sprout` pre-boot lockdown
+/// Fixed-capacity IOMMU DMA isolation guard modeling `PhiLia093` pre-boot lockdown
 /// transitioning monotonically to runtime `AMD-Vi` enforcement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IommuDmaGuard<
@@ -243,7 +243,7 @@ impl<const MAX_PROTECTED: usize, const AUDIT_CAP: usize> IommuDmaGuard<MAX_PROTE
         self.lock_state
     }
 
-    /// Returns `true` once locked by `Sprout` or transitioned to runtime `AMD-Vi`.
+    /// Returns `true` once locked by `PhiLia093` or transitioned to runtime `AMD-Vi`.
     #[inline]
     pub const fn is_locked(&self) -> bool {
         self.lock_state.is_locked()
@@ -273,26 +273,26 @@ impl<const MAX_PROTECTED: usize, const AUDIT_CAP: usize> IommuDmaGuard<MAX_PROTE
         self.next_seq
     }
 
-    /// Establishes the `Sprout` UEFI pre-boot IOMMU lock.
+    /// Establishes the `PhiLia093` UEFI pre-boot IOMMU lock.
     ///
     /// Succeeds only from [`IommuLockState::Unlocked`]. Attempting to invoke this after
     /// runtime `AMD-Vi` handoff returns [`DmaGuardError::UnlockForbidden`].
-    pub fn lock_sprout_preboot(&mut self) -> Result<(), DmaGuardError> {
+    pub fn lock_philia093_preboot(&mut self) -> Result<(), DmaGuardError> {
         match self.lock_state {
             IommuLockState::Unlocked => {
-                self.lock_state = IommuLockState::SproutPreBootLocked;
+                self.lock_state = IommuLockState::Philia093PreBootLocked;
                 Ok(())
             }
-            IommuLockState::SproutPreBootLocked => Err(DmaGuardError::InvalidTransition),
+            IommuLockState::Philia093PreBootLocked => Err(DmaGuardError::InvalidTransition),
             IommuLockState::RuntimeAmdViLocked => Err(DmaGuardError::UnlockForbidden),
         }
     }
 
-    /// Transitions monotonically from [`IommuLockState::SproutPreBootLocked`] to
+    /// Transitions monotonically from [`IommuLockState::Philia093PreBootLocked`] to
     /// [`IommuLockState::RuntimeAmdViLocked`].
     pub fn transition_to_amd_vi(&mut self) -> Result<(), DmaGuardError> {
         match self.lock_state {
-            IommuLockState::SproutPreBootLocked => {
+            IommuLockState::Philia093PreBootLocked => {
                 self.lock_state = IommuLockState::RuntimeAmdViLocked;
                 Ok(())
             }
@@ -1235,10 +1235,10 @@ impl SkinitPcrBank {
         H::extend(&d18, &self.pcr19)
     }
 
-    /// Constructs a [`PcrBinding`] combining `sprout_tpm2_digest` with this bank's PCR 17–19 digest.
-    pub fn to_pcr_binding<H: DrtmHash>(&self, sprout_tpm2_digest: [u8; 32]) -> PcrBinding {
+    /// Constructs a [`PcrBinding`] combining `philia093_tpm2_digest` with this bank's PCR 17–19 digest.
+    pub fn to_pcr_binding<H: DrtmHash>(&self, philia093_tpm2_digest: [u8; 32]) -> PcrBinding {
         PcrBinding {
-            sprout_tpm2_digest,
+            philia093_tpm2_digest,
             skinit_pcr17_19_digest: Some(self.combined_digest::<H>()),
         }
     }
@@ -1401,7 +1401,7 @@ mod tests {
             .protect_range(shstk_hpa, PAGE_SIZE, ProtectedFrameKind::KernelShadowStack)
             .unwrap();
 
-        // Runtime AMD-Vi transition cannot skip Sprout pre-boot lock.
+        // Runtime AMD-Vi transition cannot skip PhiLia093 pre-boot lock.
         assert_eq!(
             guard.transition_to_amd_vi(),
             Err(DmaGuardError::InvalidTransition)
@@ -1412,15 +1412,15 @@ mod tests {
             .unwrap_err();
         assert_eq!(unlocked_fault.reason, DmaFaultReason::NotLockedFailClosed);
 
-        // Engage Sprout pre-boot lock, then hand off monotonically to AMD-Vi.
-        guard.lock_sprout_preboot().unwrap();
-        assert_eq!(guard.lock_state(), IommuLockState::SproutPreBootLocked);
+        // Engage PhiLia093 pre-boot lock, then hand off monotonically to AMD-Vi.
+        guard.lock_philia093_preboot().unwrap();
+        assert_eq!(guard.lock_state(), IommuLockState::Philia093PreBootLocked);
         assert_eq!(guard.unlock(), Err(DmaGuardError::UnlockForbidden));
         guard.transition_to_amd_vi().unwrap();
         assert_eq!(guard.lock_state(), IommuLockState::RuntimeAmdViLocked);
         assert_eq!(guard.unlock(), Err(DmaGuardError::UnlockForbidden));
         assert_eq!(
-            guard.lock_sprout_preboot(),
+            guard.lock_philia093_preboot(),
             Err(DmaGuardError::UnlockForbidden)
         );
 
@@ -1477,7 +1477,7 @@ mod tests {
             .unwrap();
 
         let mut guard = IommuDmaGuard::<4, 4>::new();
-        guard.lock_sprout_preboot().unwrap();
+        guard.lock_philia093_preboot().unwrap();
         guard.transition_to_amd_vi().unwrap();
 
         let ev = guard

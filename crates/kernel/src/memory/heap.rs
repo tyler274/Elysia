@@ -283,7 +283,7 @@ fn heap_corruption_abort() -> ! {
             crate::arch::x86_64::debug::current_rip(),
         );
         crate::arch::x86_64::debug::dump_heap_health_emergency();
-        crate::arch::x86_64::serial::emergency_write_fmt(format_args!("CURIE_FC_EXIT=1\n"));
+        crate::arch::x86_64::serial::emergency_write_fmt(format_args!("ELYSIA_EXIT=1\n"));
     }
     ArchImpl::power_off()
 }

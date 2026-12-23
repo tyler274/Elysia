@@ -3,7 +3,7 @@
 //! Handles ELF64 segment & `.note.Elysia` (`_start64`) parsing, UTF-16LE UEFI
 //! `LoadOptions` decoding, UEFI-to-PVH/E820 memory-map coalescing, and
 //! `HvmStartInfo` construction so Elysia's higher-half `_start64` boots seamlessly
-//! under OVMF + Sprout enforcing Secure Boot.
+//! under OVMF + PhiLia093 enforcing Secure Boot.
 
 #![no_std]
 

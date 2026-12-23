@@ -39,7 +39,7 @@ if [[ ${status} -ne 0 ]]; then
     exit 1
 fi
 for marker in "ELYSIA_NVME_GPU_SMOKE_PASS" "amd-vi: enabled IOMMU" "pcie: mapped MCFG ECAM" \
-    "irq_mode=MsiX" "CURIE_FC_EXIT=0" "__elysia_ex_table self-test PASSED" \
+    "irq_mode=MsiX" "ELYSIA_EXIT=0" "__elysia_ex_table self-test PASSED" \
     "domain bind self-test passed"; do
     grep -aqF "${marker}" "${work}/serial.log" || {
         echo "ERROR: missing serial marker: ${marker}" >&2

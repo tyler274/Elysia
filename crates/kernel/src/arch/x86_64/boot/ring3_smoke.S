@@ -12,7 +12,7 @@
  *   4. `mmap` anonymous RW + `fork()` (migrated across SMP CPUs) + CoW `#PF` + `wait4()`
  *   5. Bad-pointer `EFAULT` on both unmapped lower-half VA and kernel higher-half VA
  *   6. `rt_sigaction(SIGUSR1)` + `kill(1, SIGUSR1)` + Ring-3 handler + `rt_sigreturn`
- *   7. `exit_group(0)` -> `CURIE_FC_EXIT=0`
+ *   7. `exit_group(0)` -> `ELYSIA_EXIT=0`
  */
 
 .set DATA_TLS_SLOT,   0x402100

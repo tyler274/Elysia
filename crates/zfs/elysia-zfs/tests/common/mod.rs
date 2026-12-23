@@ -466,7 +466,7 @@ fn build_pool_disks(
     let boot_blocks = bootfs.map(|obj| {
         directory.push(("pool_props", 6));
         let props = encode_micro_zap(&[("bootfs", obj)], 0x5a46_5319, 512, e).unwrap();
-        let children = encode_micro_zap(&[("curie", 17)], 0x5a46_531a, 512, e).unwrap();
+        let children = encode_micro_zap(&[("elysia", 17)], 0x5a46_531a, 512, e).unwrap();
         (
             b.alloc_and_write(&props, 32, 0, 1),
             b.alloc_and_write(&children, DMU_OT_DSL_DIR_CHILD_MAP, 0, 1),
@@ -953,7 +953,7 @@ pub fn build_snapshot_stress_pool() -> Vec<u8> {
 }
 
 /// Locked MOS traversal fixture: the child heads reuse the encrypted root objset.
-/// Root head is 3; testpool/ROOT/curie has directory 17 and head 18.
+/// Root head is 3; testpool/ROOT/elysia has directory 17 and head 18.
 pub fn build_boot_pool(bootfs: u64) -> Vec<u8> {
     build_pool_disks(
         None,

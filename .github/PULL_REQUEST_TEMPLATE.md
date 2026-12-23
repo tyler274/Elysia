@@ -13,7 +13,7 @@ State **only** commands actually executed on the exact PR `HEAD` and observed ou
 
 - [ ] **Tier 0 — Static / Lint / Unit**: `fmt`, `clippy -D warnings` (all targets), `nix-instantiate`, host unit tests, `traceability`
 - [ ] **Tier 1 — Fast VM / Boot Smoke**: Firecracker `x86_64` / QEMU (`arm64`, `riscv64`, `q35`) / OVMF + `swtpm`
-- [ ] **Tier 2 — Oracles & Formal Verification**: Verus SMT (zero `assume`/`admit`), Kani CBMC, Loom DPOR, Miri Tree Borrows, `proptest`, domain oracles (`.#curie-abi-oracle`, `.#curie-zfs-oracle`, `.#curie-browser-oracle`, `.#curie-cyrene-hw-oracle`, `.#curie-assurance-gate`)
+- [ ] **Tier 2 — Oracles & Formal Verification**: Verus SMT (zero `assume`/`admit`), Kani CBMC, Loom DPOR, Miri Tree Borrows, `proptest`, domain oracles (`.#elysia-abi-oracle`, `.#elysia-zfs-oracle`, `.#elysia-browser-oracle`, `.#elysia-cyrene-hw-oracle`, `.#elysia-assurance-gate`)
 - [ ] **Tier 3 — Bare Metal / Soak / Chaos**: Cyrene hardware / fuzz / red-team / ON-vs-OFF mitigation matrix
 
 ```text

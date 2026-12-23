@@ -113,19 +113,19 @@ impl fmt::Display for VaultError {
 
 /// PCR measurement binding for a Elysia-ZFS key slot.
 ///
-/// Always binds the `Sprout` TPM2 PCR policy digest, and optionally binds
+/// Always binds the `PhiLia093` TPM2 PCR policy digest, and optionally binds
 /// `AMD SKINIT` DRTM PCRs 17–19.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PcrBinding {
-    /// `Sprout` TPM2 PCR policy digest.
-    pub sprout_tpm2_digest: [u8; 32],
+    /// `PhiLia093` TPM2 PCR policy digest.
+    pub philia093_tpm2_digest: [u8; 32],
     /// Optional `AMD SKINIT` PCR 17–19 digest.
     pub skinit_pcr17_19_digest: Option<[u8; 32]>,
 }
 
 impl PcrBinding {
     /// Computes a deterministic domain-separated 32-byte digest binding both
-    /// `sprout_tpm2_digest` and the presence/value of `skinit_pcr17_19_digest`.
+    /// `philia093_tpm2_digest` and the presence/value of `skinit_pcr17_19_digest`.
     pub fn policy_digest(&self) -> [u8; 32] {
         let mut state0 = 0x5350_5254_5043_5231u64; // "SPRTPCR1"
         let mut state1 = 0x534b_494e_4954_3139u64; // "SKINIT19"
@@ -140,7 +140,7 @@ impl PcrBinding {
             &mut state1,
             &mut state2,
             &mut state3,
-            &self.sprout_tpm2_digest,
+            &self.philia093_tpm2_digest,
         );
         if let Some(skinit) = &self.skinit_pcr17_19_digest {
             state3 = mix64(state3 ^ 0x1718_1917_1819_0001);
@@ -232,7 +232,7 @@ impl KeyHandle {
 pub struct SealParams {
     /// Digest identifying the owning Elysia-ZFS dataset.
     pub dataset_hash: [u8; 32],
-    /// Required `Sprout` TPM2 and optional `AMD SKINIT` PCR policy binding.
+    /// Required `PhiLia093` TPM2 and optional `AMD SKINIT` PCR policy binding.
     pub pcr_binding: PcrBinding,
     /// Maximum number of operations permitted under the issued handle.
     pub max_uses: u32,
@@ -479,7 +479,7 @@ pub enum VaultRpc<const MAX_BLOCK: usize = DEFAULT_MAX_BLOCK_LEN> {
     SealAndRegister {
         /// Digest identifying the owning Elysia-ZFS dataset.
         dataset_hash: [u8; 32],
-        /// Required `Sprout` TPM2 and optional `AMD SKINIT` PCR binding.
+        /// Required `PhiLia093` TPM2 and optional `AMD SKINIT` PCR binding.
         pcr_binding: PcrBinding,
         /// Maximum number of operations permitted under the issued handle.
         max_uses: u32,
@@ -1309,7 +1309,7 @@ mod tests {
 
     fn test_pcr() -> PcrBinding {
         PcrBinding {
-            sprout_tpm2_digest: [0x11; 32],
+            philia093_tpm2_digest: [0x11; 32],
             skinit_pcr17_19_digest: Some([0x22; 32]),
         }
     }
@@ -1531,15 +1531,15 @@ mod tests {
         let other_dataset = [0x5A; 32];
         let pcr = test_pcr();
         let wrong_tpm = PcrBinding {
-            sprout_tpm2_digest: [0x99; 32],
+            philia093_tpm2_digest: [0x99; 32],
             skinit_pcr17_19_digest: pcr.skinit_pcr17_19_digest,
         };
         let wrong_skinit = PcrBinding {
-            sprout_tpm2_digest: pcr.sprout_tpm2_digest,
+            philia093_tpm2_digest: pcr.philia093_tpm2_digest,
             skinit_pcr17_19_digest: Some([0x77; 32]),
         };
         let missing_skinit = PcrBinding {
-            sprout_tpm2_digest: pcr.sprout_tpm2_digest,
+            philia093_tpm2_digest: pcr.philia093_tpm2_digest,
             skinit_pcr17_19_digest: None,
         };
 
@@ -1591,7 +1591,7 @@ mod tests {
             Err(VaultError::DatasetMismatch)
         );
 
-        // PCR mismatches (Sprout TPM2, AMD SKINIT value, and missing SKINIT) rejected.
+        // PCR mismatches (PhiLia093 TPM2, AMD SKINIT value, and missing SKINIT) rejected.
         assert_eq!(
             vault.encrypt_block(
                 handle,
@@ -1821,11 +1821,11 @@ mod tests {
     #[test]
     fn skinit_none_vs_some_zeros_produce_distinct_digests() {
         let none_binding = PcrBinding {
-            sprout_tpm2_digest: [0x11; 32],
+            philia093_tpm2_digest: [0x11; 32],
             skinit_pcr17_19_digest: None,
         };
         let zero_binding = PcrBinding {
-            sprout_tpm2_digest: [0x11; 32],
+            philia093_tpm2_digest: [0x11; 32],
             skinit_pcr17_19_digest: Some([0x00; 32]),
         };
         assert_ne!(none_binding.policy_digest(), zero_binding.policy_digest());
@@ -1846,7 +1846,7 @@ mod tests {
         let other_dataset = [0x4D; 32];
         let pcr = test_pcr();
         let other_pcr = PcrBinding {
-            sprout_tpm2_digest: [0xFE; 32],
+            philia093_tpm2_digest: [0xFE; 32],
             skinit_pcr17_19_digest: pcr.skinit_pcr17_19_digest,
         };
 

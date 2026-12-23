@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Runs an x86_64 Elysia PVH kernel ELF in Firecracker (via `curie-firecracker` if
+# Runs an x86_64 Elysia PVH kernel ELF in Firecracker (via `elysia-firecracker` if
 # available, or directly via `firecracker` on PATH) and asserts clean
-# `CURIE_FC_EXIT=0` completion.
+# `ELYSIA_EXIT=0` completion.
 
 base="$( cd "$( dirname "${BASH_SOURCE[0]}" )"/.. && pwd )"
 kernel="$base/target/x86_64-unknown-none/release/elysia"
@@ -75,9 +75,9 @@ if [ "$use_rootfs" -eq 1 ]; then
     fi
 fi
 
-# Prefer `curie-firecracker` when available (or configured via $CURIE_FIRECRACKER).
-if [ -n "${CURIE_FIRECRACKER:-}" ] || command -v curie-firecracker &> /dev/null; then
-    runner="${CURIE_FIRECRACKER:-curie-firecracker}"
+# Prefer `elysia-firecracker` when available (or configured via $ELYSIA_FIRECRACKER).
+if [ -n "${ELYSIA_FIRECRACKER:-}" ] || command -v elysia-firecracker &> /dev/null; then
+    runner="${ELYSIA_FIRECRACKER:-elysia-firecracker}"
     if [ "$use_rootfs" -eq 1 ]; then
         if [ -n "$nix_store_img" ]; then
             exec $runner \
@@ -114,7 +114,7 @@ fi
 # Fallback: invoke upstream `firecracker --no-api --config-file ...` directly.
 fc_bin="${FIRECRACKER_BIN:-firecracker}"
 if ! command -v "$fc_bin" &> /dev/null; then
-    echo "error: neither curie-firecracker nor firecracker found on PATH" >&2
+    echo "error: neither elysia-firecracker nor firecracker found on PATH" >&2
     exit 125
 fi
 
@@ -150,12 +150,12 @@ timeout --foreground "${timeout_secs}s" "$fc_bin" --no-api --config-file "$tmpdi
 fc_rc=$?
 set -e
 
-exit_line="$(grep -E 'CURIE_FC_EXIT=[0-9]+' "$serial_log" | tail -n 1 || true)"
+exit_line="$(grep -E 'ELYSIA_EXIT=[0-9]+' "$serial_log" | tail -n 1 || true)"
 if [ -z "$exit_line" ]; then
-    echo "elysia-firecracker: missing CURIE_FC_EXIT sentinel (firecracker rc=$fc_rc)" >&2
+    echo "elysia-firecracker: missing ELYSIA_EXIT sentinel (firecracker rc=$fc_rc)" >&2
     exit 124
 fi
 
-guest_rc="${exit_line##*CURIE_FC_EXIT=}"
+guest_rc="${exit_line##*ELYSIA_EXIT=}"
 guest_rc="${guest_rc//[$'\r\n ']/}"
 exit "$guest_rc"

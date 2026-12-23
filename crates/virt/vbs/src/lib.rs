@@ -21,7 +21,7 @@
 //! - [`lsa_guard`]: [`LsaDaemonGuard`] pure-safe policy guard for LSA-style protected auth/key
 //!   daemons enforcing signed loads, introspection denial, and monotonic `mseal(2)` (`M8.6c`).
 //! - [`dma_drtm`]: [`IommuDmaGuard`], [`SbatDriverBlocklist`], [`KernelCetGuard`], and
-//!   [`AmdSkinitDrtm`] covering `Sprout` + `AMD-Vi` DMA isolation, SBAT revocation, CET/shadow-stack
+//!   [`AmdSkinitDrtm`] covering `PhiLia093` + `AMD-Vi` DMA isolation, SBAT revocation, CET/shadow-stack
 //!   pinning, and `AMD SKINIT` TPM2 PCR 17–19 DRTM (`M8.6d`).
 
 #![no_std]

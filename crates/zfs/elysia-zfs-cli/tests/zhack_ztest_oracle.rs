@@ -18,7 +18,7 @@ fn oracle_dir() -> Option<PathBuf> {
             return Some(pb);
         }
     }
-    let default = PathBuf::from("/tmp/curie-zfs-oracle-fixtures");
+    let default = PathBuf::from("/tmp/elysia-zfs-oracle-fixtures");
     if default.is_dir() {
         Some(default)
     } else {

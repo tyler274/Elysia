@@ -22,7 +22,7 @@ fn oracle_dir() -> Option<PathBuf> {
             return Some(pb);
         }
     }
-    let default = PathBuf::from("/tmp/curie-zfs-oracle-fixtures");
+    let default = PathBuf::from("/tmp/elysia-zfs-oracle-fixtures");
     if default.is_dir() {
         Some(default)
     } else {
@@ -697,7 +697,7 @@ fn oracle_v2_dir() -> Option<PathBuf> {
             return Some(pb);
         }
     }
-    let default = PathBuf::from("/tmp/curie-zfs-oracle-fixtures-v2");
+    let default = PathBuf::from("/tmp/elysia-zfs-oracle-fixtures-v2");
     if default.is_dir() {
         Some(default)
     } else {
@@ -789,11 +789,11 @@ fn oracle_m3a_full_pool_datasets_snapshots_and_zpl_posix() {
         // Short + 320-byte spill SA xattrs on hello.txt AND directory SA xattr on dir/
         let hello_ino = fs.resolve_path("/hello.txt", true).unwrap();
         assert_eq!(
-            fs.get_xattr(hello_ino, "user.curie_oracle").unwrap(),
+            fs.get_xattr(hello_ino, "user.elysia_oracle").unwrap(),
             Some(b"openzfs-sa-xattr".to_vec())
         );
         assert_eq!(
-            fs.get_xattr(hello_ino, "user.curie_long").unwrap(),
+            fs.get_xattr(hello_ino, "user.elysia_long").unwrap(),
             Some(vec![b'X'; 320])
         );
         let dir_ino = fs.resolve_path("/dir", true).unwrap();
@@ -1179,7 +1179,7 @@ fn oracle_m4a_cow_txg_writer_and_zil_roundtrip() {
     assert!(next_bp.is_hole());
     assert_eq!(decoded_recs, zil_recs);
 
-    // Optional live export for external `curie-zfs-oracle verify` when ELYSIA_ZFS_M4A_OUT is set.
+    // Optional live export for external `elysia-zfs-oracle verify` when ELYSIA_ZFS_M4A_OUT is set.
     if let Ok(out_path) = std::env::var("ELYSIA_ZFS_M4A_OUT") {
         std::fs::write(&out_path, &modified_bytes).expect("write ELYSIA_ZFS_M4A_OUT");
     }
@@ -1389,7 +1389,7 @@ fn oracle_m5_snapshots_clones_zil_replay_and_self_healing_scrub() {
     assert_eq!(post_heal.checksum_errors, 0);
     assert_eq!(post_heal.valid_labels, 4);
 
-    // Optional live exports for external `curie-zfs-oracle verify` when env vars are set.
+    // Optional live exports for external `elysia-zfs-oracle verify` when env vars are set.
     if let Ok(out_path) = std::env::var("ELYSIA_ZFS_M5_OUT") {
         std::fs::write(&out_path, dev.as_slice()).expect("write ELYSIA_ZFS_M5_OUT");
     }
@@ -1410,8 +1410,8 @@ fn oracle_m5b_encrypted_cow_txg_snapshots_clones_and_raidz() {
     let dir = if let Ok(p) = std::env::var("ELYSIA_ZFS_ORACLE_DIR") {
         let pb = PathBuf::from(p);
         if pb.is_dir() { Some(pb) } else { None }
-    } else if PathBuf::from("/tmp/curie-zfs-oracle-fixtures-v2").is_dir() {
-        Some(PathBuf::from("/tmp/curie-zfs-oracle-fixtures-v2"))
+    } else if PathBuf::from("/tmp/elysia-zfs-oracle-fixtures-v2").is_dir() {
+        Some(PathBuf::from("/tmp/elysia-zfs-oracle-fixtures-v2"))
     } else {
         oracle_dir()
     };
@@ -1881,9 +1881,9 @@ fn m5b_raidz_oracle_dir() -> Option<PathBuf> {
         }
     }
     for candidate in [
-        "/tmp/curie-zfs-oracle-m5b",
-        "/tmp/curie-zfs-oracle-fixtures-v2",
-        "/tmp/curie-zfs-oracle-fixtures",
+        "/tmp/elysia-zfs-oracle-m5b",
+        "/tmp/elysia-zfs-oracle-fixtures-v2",
+        "/tmp/elysia-zfs-oracle-fixtures",
     ] {
         let pb = PathBuf::from(candidate);
         if pb.join("raidz1-d0.img").is_file() {
@@ -2068,7 +2068,7 @@ fn oracle_m5d_live_raidz1_degraded_reconstruction_and_scrub() {
                 .unwrap();
             assert_eq!(hex_lower(&sha256_digest(&pattern)), expected_pattern_sha);
 
-            // Export repaired set for col 2 if requested for live OpenZFS `curie-zfs-oracle verify`.
+            // Export repaired set for col 2 if requested for live OpenZFS `elysia-zfs-oracle verify`.
             if failed_col == 2
                 && let Ok(out_dir) = std::env::var("ELYSIA_ZFS_M5D_REPAIRED_DIR")
             {
@@ -2417,7 +2417,7 @@ fn oracle_m5f_raidz1_and_raidz2_rw_cow_txg_and_telemetry() {
     }
 
     // 2. Live 3-disk OpenZFS 2.4.5 `m5b_raidz1` RW CoW TXG + Optional Oracle Export
-    let m5b_dir = std::path::PathBuf::from("/tmp/curie-zfs-oracle-m5b");
+    let m5b_dir = std::path::PathBuf::from("/tmp/elysia-zfs-oracle-m5b");
     if !m5b_dir.join("raidz1-d0.img").is_file() {
         return;
     }
@@ -2447,7 +2447,7 @@ fn oracle_m5f_raidz1_and_raidz2_rw_cow_txg_and_telemetry() {
     assert_eq!(writer.telemetry().snapshot().txg_syncs, 2);
 
     let mut rz = writer.into_device();
-    // Optional export for live Linux OpenZFS 2.4.5 `curie-zfs-oracle verify`.
+    // Optional export for live Linux OpenZFS 2.4.5 `elysia-zfs-oracle verify`.
     if let Ok(out_dir) = std::env::var("ELYSIA_ZFS_M5F_ORACLE_DIR") {
         let out = std::path::Path::new(&out_dir);
         std::fs::create_dir_all(out).unwrap();
@@ -2925,7 +2925,7 @@ fn oracle_m5h_encrypted_raidz1_and_raidz2_rw_cow_txg_clones_self_heal() {
     // -------------------------------------------------------------------------
     // Part 3: Live OpenZFS 2.4.5 `encraw.img` key rotation (`change_key`) + scrub
     // -------------------------------------------------------------------------
-    let v2_dir = PathBuf::from("/tmp/curie-zfs-oracle-fixtures-v2");
+    let v2_dir = PathBuf::from("/tmp/elysia-zfs-oracle-fixtures-v2");
     if v2_dir.join("encraw.img").is_file() {
         let orig_raw_key = std::fs::read(v2_dir.join("encrypted-raw.key")).unwrap();
         let encraw_bytes = std::fs::read(v2_dir.join("encraw.img")).unwrap();
@@ -3146,8 +3146,8 @@ fn oracle_m5i_snapshot_rollback_and_openzfs_zdb_oracle() {
     }
 
     // 4. Live OpenZFS 2.4.5 images (`plain.img` + `encraw.img`) rollback + optional export for
-    //    live OpenZFS `zdb -e -bbcc` / `zdb -e -d` / `curie-zfs-oracle verify`.
-    let v2_dir = PathBuf::from("/tmp/curie-zfs-oracle-fixtures-v2");
+    //    live OpenZFS `zdb -e -bbcc` / `zdb -e -d` / `elysia-zfs-oracle verify`.
+    let v2_dir = PathBuf::from("/tmp/elysia-zfs-oracle-fixtures-v2");
     if v2_dir.join("plain.img").is_file() {
         let plain_bytes = std::fs::read(v2_dir.join("plain.img")).unwrap();
         let mut pw = ZfsDatasetWriter::open(VecDevice::new(plain_bytes), "plain").unwrap();
@@ -3239,7 +3239,7 @@ fn encrypted_commit_and_reopen_nested_child() {
     let image = common::build_encrypted_boot_pool(18, DatasetKey::Raw(&key));
     let mut w = ZfsDatasetWriter::open_with_key(
         VecDevice::new(image),
-        "testpool/ROOT/curie",
+        "testpool/ROOT/elysia",
         DatasetKey::Raw(&key),
     )
     .unwrap();
@@ -3256,17 +3256,17 @@ fn encrypted_commit_and_reopen_nested_child() {
     let dev = w.into_device();
     let pool = ZfsPool::open(&dev).unwrap();
     assert!(
-        pool.open_dataset("testpool/ROOT/curie", DatasetKey::None)
+        pool.open_dataset("testpool/ROOT/elysia", DatasetKey::None)
             .is_err()
     );
     let mut wrong = key;
     wrong[0] ^= 1;
     assert!(
-        pool.open_dataset("testpool/ROOT/curie", DatasetKey::Raw(&wrong))
+        pool.open_dataset("testpool/ROOT/elysia", DatasetKey::Raw(&wrong))
             .is_err()
     );
     let ds = pool
-        .open_dataset("testpool/ROOT/curie", DatasetKey::Raw(&key))
+        .open_dataset("testpool/ROOT/elysia", DatasetKey::Raw(&key))
         .unwrap();
     let fs = ZplFilesystem::open(&dev, &ds).unwrap();
     let ino = fs.resolve_path("/sentinel", true).unwrap();
@@ -3281,7 +3281,7 @@ fn encrypted_commit_and_reopen_openzfs_child() {
 
     let dir = PathBuf::from(
         std::env::var("ELYSIA_ZFS_ORACLE_DIR")
-            .unwrap_or_else(|_| String::from("/tmp/curie-zfs-oracle-fixtures-v2")),
+            .unwrap_or_else(|_| String::from("/tmp/elysia-zfs-oracle-fixtures-v2")),
     );
     let Ok(image) = std::fs::read(dir.join("encraw.img")) else {
         eprintln!("skipping: no encraw.img in {}", dir.display());

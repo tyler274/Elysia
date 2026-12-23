@@ -70,7 +70,7 @@ pub enum SpecSigStatus {
 /// Keyring provenance matching `vbs::hvci::KeyringOrigin`.
 #[derive(PartialEq, Eq)]
 pub enum SpecKeyringOrigin {
-    SproutSbctl,
+    PhiLia093Sbctl,
     Unknown,
 }
 
@@ -128,7 +128,7 @@ pub open spec fn spec_can_seal_dynamic(
         && from_state == SpecCodePageState::DynamicStagingRwNx
         && !blocklisted
         && sig_status == SpecSigStatus::Valid
-        && keyring == SpecKeyringOrigin::SproutSbctl
+        && keyring == SpecKeyringOrigin::PhiLia093Sbctl
         && signer_matches_pki
         && hash_matches_image
 }
@@ -148,7 +148,7 @@ pub open spec fn spec_seal_step(
     } else if blocklisted {
         SpecCodePageState::Quarantined
     } else if sig_status == SpecSigStatus::Valid
-        && keyring == SpecKeyringOrigin::SproutSbctl
+        && keyring == SpecKeyringOrigin::PhiLia093Sbctl
         && signer_matches_pki
         && hash_matches_image
     {
@@ -186,7 +186,7 @@ pub proof fn lemma_data_nx_no_exec_any_cr3(
 }
 
 /// Proof 4: Dynamic code can transition to `DynamicSealedRx` only from `DynamicStagingRwNx`
-/// under `VTL1` authority with a valid `Sprout`/`sbctl` signature and unblocked SHA-256 hash.
+/// under `VTL1` authority with a valid `PhiLia093`/`sbctl` signature and unblocked SHA-256 hash.
 pub proof fn lemma_dynamic_seal_requires_vtl1_valid_sig_and_unblocked(
     caller_is_vtl1: bool,
     from_state: SpecCodePageState,
@@ -212,7 +212,7 @@ pub proof fn lemma_dynamic_seal_requires_vtl1_valid_sig_and_unblocked(
         from_state == SpecCodePageState::DynamicStagingRwNx,
         !blocklisted,
         sig_status == SpecSigStatus::Valid,
-        keyring == SpecKeyringOrigin::SproutSbctl,
+        keyring == SpecKeyringOrigin::PhiLia093Sbctl,
         signer_matches_pki,
         hash_matches_image,
         spec_wx_safe(spec_state_perm(SpecCodePageState::DynamicSealedRx)),
@@ -232,7 +232,7 @@ pub proof fn lemma_unsigned_or_blocklisted_quarantined(
     requires
         blocklisted
             || sig_status != SpecSigStatus::Valid
-            || keyring != SpecKeyringOrigin::SproutSbctl
+            || keyring != SpecKeyringOrigin::PhiLia093Sbctl
             || !signer_matches_pki
             || !hash_matches_image,
     ensures

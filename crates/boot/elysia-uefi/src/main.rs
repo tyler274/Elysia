@@ -2,7 +2,7 @@
 //!
 //! Boot flow:
 //! 1. Log startup banner to UEFI `ConOut` and COM1 (`0x3F8`).
-//! 2. Read UTF-16LE `LoadOptions` from `EFI_LOADED_IMAGE_PROTOCOL` (passed by Sprout).
+//! 2. Read UTF-16LE `LoadOptions` from `EFI_LOADED_IMAGE_PROTOCOL` (passed by PhiLia093).
 //! 3. Discover ACPI 2.0/1.0 RSDP from `EFI_SYSTEM_TABLE::ConfigurationTable` and
 //!    optionally log UEFI GOP framebuffer geometry.
 //! 4. Validate the embedded Elysia `x86_64` ELF64 (`PT_LOAD` + `.note.Elysia` `_start64`).
@@ -685,7 +685,7 @@ mod efi_entry {
         };
         let handoff = unsafe { &mut *handoff_ptr };
 
-        // Decode kernel command line from UEFI LoadedImage::LoadOptions (passed by Sprout).
+        // Decode kernel command line from UEFI LoadedImage::LoadOptions (passed by PhiLia093).
         let mut loaded_image_ptr: *mut c_void = ptr::null_mut();
         let mut cmdline_len = 0usize;
         let li_guid = LOADED_IMAGE_PROTOCOL_GUID;

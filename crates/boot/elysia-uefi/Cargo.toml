@@ -2,7 +2,7 @@
 name = "elysia-uefi"
 version = "0.1.0"
 edition = "2024"
-description = "UEFI PE32+ EFI-stub / UKI loader for Elysia x86_64 (Sprout Secure Boot compatible)"
+description = "UEFI PE32+ EFI-stub / UKI loader for Elysia x86_64 (PhiLia093 Secure Boot compatible)"
 
 [lib]
 name = "elysia_uefi"

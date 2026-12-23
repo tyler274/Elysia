@@ -425,7 +425,7 @@ fn kani_vault_cross_dataset_replay_always_rejected() {
     let owner_dataset = [owner_tag; 32];
     let caller_dataset = [caller_tag; 32];
     let pcr = PcrBinding {
-        sprout_tpm2_digest: [0x11; 32],
+        philia093_tpm2_digest: [0x11; 32],
         skinit_pcr17_19_digest: Some([0x22; 32]),
     };
 
@@ -482,7 +482,7 @@ fn kani_vault_expired_exhausted_or_revoked_always_rejected() {
 
     let dataset = [0x33; 32];
     let pcr = PcrBinding {
-        sprout_tpm2_digest: [0x12; 32],
+        philia093_tpm2_digest: [0x12; 32],
         skinit_pcr17_19_digest: None,
     };
     let expires_at: u64 = kani::any::<u8>() as u64;
@@ -587,7 +587,7 @@ fn kani_vault_seal_scrubs_bounce_and_returns_only_handle() {
     let raw_key = [raw_key_byte; VAULT_KEY_LEN];
     let dataset = [0x01; 32];
     let pcr = PcrBinding {
-        sprout_tpm2_digest: [0x02; 32],
+        philia093_tpm2_digest: [0x02; 32],
         skinit_pcr17_19_digest: Some([0x03; 32]),
     };
 
@@ -676,7 +676,7 @@ fn kani_vault_unwrap_handle_only_and_never_leaks_key() {
     let data_key = [data_byte; VAULT_KEY_LEN];
     let dataset = [0x42; 32];
     let pcr = PcrBinding {
-        sprout_tpm2_digest: [0x11; 32],
+        philia093_tpm2_digest: [0x11; 32],
         skinit_pcr17_19_digest: Some([0x22; 32]),
     };
 
@@ -770,7 +770,7 @@ fn kani_vault_unwrap_rejects_tamper_dataset_pcr_expiry_and_keeps_slots() {
 
     let dataset = [0x33; 32];
     let pcr = PcrBinding {
-        sprout_tpm2_digest: [0x12; 32],
+        philia093_tpm2_digest: [0x12; 32],
         skinit_pcr17_19_digest: Some([0x34; 32]),
     };
     let master_key = [0x55; VAULT_KEY_LEN];
@@ -870,7 +870,7 @@ fn kani_hvci_split_seal_quarantine_wx_and_gmet_invariants() {
     let v = KaniStubVerifier {
         verdict: SigVerification {
             status: SigStatus::Valid,
-            keyring: KeyringOrigin::SproutSbctl,
+            keyring: KeyringOrigin::PhiLia093Sbctl,
             signer_digest: pki,
             image_sha256: img,
         },
@@ -1013,7 +1013,7 @@ fn any_sig_status() -> SigStatus {
 
 fn any_keyring() -> KeyringOrigin {
     if kani::any() {
-        KeyringOrigin::SproutSbctl
+        KeyringOrigin::PhiLia093Sbctl
     } else {
         KeyringOrigin::Unknown
     }
@@ -1050,7 +1050,7 @@ fn kani_hvci_immutable_text_never_writable() {
     let v = KaniStubVerifier {
         verdict: SigVerification {
             status: SigStatus::Valid,
-            keyring: KeyringOrigin::SproutSbctl,
+            keyring: KeyringOrigin::PhiLia093Sbctl,
             signer_digest: pki,
             image_sha256: [0x22; 32],
         },
@@ -1102,7 +1102,7 @@ fn kani_hvci_data_nx_never_executable() {
     let v = KaniStubVerifier {
         verdict: SigVerification {
             status: SigStatus::Valid,
-            keyring: KeyringOrigin::SproutSbctl,
+            keyring: KeyringOrigin::PhiLia093Sbctl,
             signer_digest: pki,
             image_sha256: [0x44; 32],
         },
@@ -1216,7 +1216,7 @@ fn kani_hvci_unsigned_or_blocklisted_never_seals() {
             Err(TrapReason::Npf)
         );
     } else if status != SigStatus::Valid
-        || keyring != KeyringOrigin::SproutSbctl
+        || keyring != KeyringOrigin::PhiLia093Sbctl
         || signer_byte != pki_byte
         || verdict_hash_byte != img_byte
     {
@@ -1697,7 +1697,7 @@ fn kani_lsa_guard_denies_introspection_and_unsigned_loads() {
         assert_eq!(res, Err(LsaGuardError::LdPreloadDenied));
     } else if !has_sig || status != SigStatus::Valid || verdict_hash_byte != hash_byte {
         assert!(res.is_err());
-    } else if keyring != KeyringOrigin::SproutSbctl || signer_byte != pki_byte {
+    } else if keyring != KeyringOrigin::PhiLia093Sbctl || signer_byte != pki_byte {
         assert_eq!(res, Err(LsaGuardError::UntrustedSigner));
     } else {
         assert_eq!(res, Ok(()));
@@ -1844,20 +1844,20 @@ fn kani_dma_guard_monotonic_lock_and_blocks_protected() {
     let prot_hpa: u64 = 0x2000_0000;
     assert!(guard.protect_range(prot_hpa, PAGE_SIZE, kind).is_ok());
 
-    // Cannot skip Sprout pre-boot lock.
+    // Cannot skip PhiLia093 pre-boot lock.
     assert_eq!(
         guard.transition_to_amd_vi(),
         Err(DmaGuardError::InvalidTransition)
     );
-    assert!(guard.lock_sprout_preboot().is_ok());
-    assert_eq!(guard.lock_state(), IommuLockState::SproutPreBootLocked);
+    assert!(guard.lock_philia093_preboot().is_ok());
+    assert_eq!(guard.lock_state(), IommuLockState::Philia093PreBootLocked);
     assert_eq!(guard.unlock(), Err(DmaGuardError::UnlockForbidden));
 
     assert!(guard.transition_to_amd_vi().is_ok());
     assert_eq!(guard.lock_state(), IommuLockState::RuntimeAmdViLocked);
     assert_eq!(guard.unlock(), Err(DmaGuardError::UnlockForbidden));
     assert_eq!(
-        guard.lock_sprout_preboot(),
+        guard.lock_philia093_preboot(),
         Err(DmaGuardError::UnlockForbidden)
     );
 

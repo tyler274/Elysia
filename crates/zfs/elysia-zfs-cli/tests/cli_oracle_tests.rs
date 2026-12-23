@@ -28,7 +28,7 @@ fn zpool_get_bootfs_resolves_nested_head_or_fails_closed() {
     };
     assert_eq!(
         get(common::build_boot_pool(18)).unwrap(),
-        "testpool/ROOT/curie\n"
+        "testpool/ROOT/elysia\n"
     );
     assert_eq!(get(common::build_boot_pool(3)).unwrap(), "testpool\n");
     assert_eq!(get(common::build_minimal_synthetic_pool()).unwrap(), "-\n");
@@ -43,7 +43,7 @@ fn oracle_dir() -> Option<PathBuf> {
             return Some(pb);
         }
     }
-    let default = PathBuf::from("/tmp/curie-zfs-oracle-fixtures");
+    let default = PathBuf::from("/tmp/elysia-zfs-oracle-fixtures");
     if default.is_dir() {
         Some(default)
     } else {
@@ -543,7 +543,7 @@ fn differential_openzfs_oracle_plain_and_encrypted_pools() {
     assert!(!import_all_json.contains("corrupt-label0.img"));
     assert!(import_all_json.contains("\"nomount\":true"));
 
-    let m5b_dir = std::path::PathBuf::from("/tmp/curie-zfs-oracle-m5b");
+    let m5b_dir = std::path::PathBuf::from("/tmp/elysia-zfs-oracle-m5b");
     if m5b_dir.is_dir() {
         let import_raidz = run_cli(&[
             "zpool",
@@ -741,12 +741,12 @@ fn differential_openzfs_oracle_plain_and_encrypted_pools() {
 
 #[test]
 fn raidz_zdb_bbcc_json_and_ztest_raidz_oracle() {
-    let m5b_dir = std::path::PathBuf::from("/tmp/curie-zfs-oracle-m5b");
+    let m5b_dir = std::path::PathBuf::from("/tmp/elysia-zfs-oracle-m5b");
     let d0 = m5b_dir.join("raidz1-d0.img");
     let d1 = m5b_dir.join("raidz1-d1.img");
     let d2 = m5b_dir.join("raidz1-d2.img");
     if !d0.is_file() || !d1.is_file() || !d2.is_file() {
-        eprintln!("skipping raidz m5b oracle test: /tmp/curie-zfs-oracle-m5b missing");
+        eprintln!("skipping raidz m5b oracle test: /tmp/elysia-zfs-oracle-m5b missing");
         return;
     }
     let s0 = d0.to_str().unwrap();
@@ -1056,7 +1056,7 @@ fn locked_encryptionroot_follows_directory_not_head() {
     let key = DatasetKey::Raw(&[0x42; 32]);
     elysia_zfs_cli::format::format_encrypted_pool("tank", 12, 0, &[path.into()], true, &key)
         .unwrap();
-    for (parent, child) in [("tank", "ROOT"), ("tank/ROOT", "curie")] {
+    for (parent, child) in [("tank", "ROOT"), ("tank/ROOT", "elysia")] {
         let dev = FileDeviceMut::open(&img).unwrap();
         let mut writer =
             ZfsDatasetWriter::open_with_key(dev, parent, DatasetKey::Raw(&[0x42; 32])).unwrap();
@@ -1064,7 +1064,7 @@ fn locked_encryptionroot_follows_directory_not_head() {
         writer.create_clone("base", child).unwrap();
     }
     assert_eq!(get("tank").unwrap(), "tank\n");
-    assert_eq!(get("tank/ROOT/curie").unwrap(), "tank\n");
+    assert_eq!(get("tank/ROOT/elysia").unwrap(), "tank\n");
     {
         let pool = elysia_zfs::ZfsPool::open(elysia_zfs::FileDevice::open(&img).unwrap()).unwrap();
         let datasets = pool.list_datasets().unwrap();
@@ -1076,10 +1076,10 @@ fn locked_encryptionroot_follows_directory_not_head() {
     }
     {
         let dev = FileDeviceMut::open(&img).unwrap();
-        let mut writer = ZfsDatasetWriter::open_with_key(dev, "tank/ROOT/curie", key).unwrap();
+        let mut writer = ZfsDatasetWriter::open_with_key(dev, "tank/ROOT/elysia", key).unwrap();
         writer.change_key(DatasetKey::Raw(&[0x43; 32])).unwrap();
     }
-    assert_eq!(get("tank/ROOT/curie").unwrap(), "tank/ROOT/curie\n");
+    assert_eq!(get("tank/ROOT/elysia").unwrap(), "tank/ROOT/elysia\n");
     std::fs::remove_file(img).unwrap();
 }
 
@@ -1104,8 +1104,8 @@ fn encrypted_mount_requires_exact_head_and_inherited_key() {
         ));
     }
     elysia_zfs_cli::format::format_encrypted_pool("tank", 12, 0, &paths, true, &key()).unwrap();
-    let child = "tank/ROOT/curie";
-    for (parent, name) in [("tank", "ROOT"), ("tank/ROOT", "curie")] {
+    let child = "tank/ROOT/elysia";
+    for (parent, name) in [("tank", "ROOT"), ("tank/ROOT", "elysia")] {
         let mut w =
             ZfsDatasetWriter::open_with_key(FileDeviceMut::open(&img).unwrap(), parent, key())
                 .unwrap();
@@ -1141,9 +1141,9 @@ fn encrypted_mount_requires_exact_head_and_inherited_key() {
     assert_eq!(zpl.read_file_all(file.ino).unwrap(), b"child only");
     for name in [
         "",
-        "ROOT/curie",
-        "tank//ROOT/curie",
-        "tank/ROOT/curie/",
+        "ROOT/elysia",
+        "tank//ROOT/elysia",
+        "tank/ROOT/elysia/",
         "tank/ROOT@base",
         "tank/ROOT/missing",
     ] {
@@ -1378,12 +1378,12 @@ fn dataset_prop_set_inherit_roundtrip_oracle() {
 
     // MicroZAP -> FatZAP upgrade with string + user property
     run_cli(&["zfs", "set", "mountpoint=/mnt/data", img_str, "plain"]).unwrap();
-    run_cli(&["zfs", "set", "org.curie:role=primary", img_str, "plain"]).unwrap();
+    run_cli(&["zfs", "set", "org.elysia:role=primary", img_str, "plain"]).unwrap();
     let out = run_cli(&[
         "zfs",
         "get",
         "-H",
-        "compression,mountpoint,org.curie:role",
+        "compression,mountpoint,org.elysia:role",
         img_str,
         "plain",
     ])
@@ -1391,26 +1391,26 @@ fn dataset_prop_set_inherit_roundtrip_oracle() {
     assert!(out.contains("plain\tcompression\tlz4\tlocal"), "{out}");
     assert!(out.contains("plain\tmountpoint\t/mnt/data\tlocal"), "{out}");
     assert!(
-        out.contains("plain\torg.curie:role\tprimary\tlocal"),
+        out.contains("plain\torg.elysia:role\tprimary\tlocal"),
         "{out}"
     );
 
     // Inherit clears local properties
     run_cli(&["zfs", "inherit", "compression", img_str, "plain"]).unwrap();
     run_cli(&["zfs", "inherit", "mountpoint", img_str, "plain"]).unwrap();
-    run_cli(&["zfs", "inherit", "org.curie:role", img_str, "plain"]).unwrap();
+    run_cli(&["zfs", "inherit", "org.elysia:role", img_str, "plain"]).unwrap();
     let out = run_cli(&[
         "zfs",
         "get",
         "-H",
-        "compression,mountpoint,org.curie:role",
+        "compression,mountpoint,org.elysia:role",
         img_str,
         "plain",
     ])
     .unwrap();
     assert!(out.contains("plain\tcompression\ton\tdefault"), "{out}");
     assert!(out.contains("plain\tmountpoint\t/plain\tdefault"), "{out}");
-    assert!(out.contains("plain\torg.curie:role\t-\t-"), "{out}");
+    assert!(out.contains("plain\torg.elysia:role\t-\t-"), "{out}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1455,12 +1455,12 @@ fn zpool_prop_set_get_roundtrip_oracle() {
 
     // MicroZAP -> FatZAP upgrade with comment + user property
     run_cli(&["zpool", "set", "comment=cyrene pool", img_str]).unwrap();
-    run_cli(&["zpool", "set", "org.curie:pool=primary", img_str]).unwrap();
+    run_cli(&["zpool", "set", "org.elysia:pool=primary", img_str]).unwrap();
     let out = run_cli(&[
         "zpool",
         "get",
         "-H",
-        "autoreplace,failmode,comment,org.curie:pool",
+        "autoreplace,failmode,comment,org.elysia:pool",
         img_str,
     ])
     .unwrap();
@@ -1468,16 +1468,16 @@ fn zpool_prop_set_get_roundtrip_oracle() {
     assert!(out.contains("plain\tfailmode\tcontinue\tlocal"), "{out}");
     assert!(out.contains("plain\tcomment\tcyrene pool\tlocal"), "{out}");
     assert!(
-        out.contains("plain\torg.curie:pool\tprimary\tlocal"),
+        out.contains("plain\torg.elysia:pool\tprimary\tlocal"),
         "{out}"
     );
 
     // Clear comment + user prop with empty value
     run_cli(&["zpool", "set", "comment=", img_str]).unwrap();
-    run_cli(&["zpool", "set", "org.curie:pool=", img_str]).unwrap();
-    let out = run_cli(&["zpool", "get", "-H", "comment,org.curie:pool", img_str]).unwrap();
+    run_cli(&["zpool", "set", "org.elysia:pool=", img_str]).unwrap();
+    let out = run_cli(&["zpool", "get", "-H", "comment,org.elysia:pool", img_str]).unwrap();
     assert!(out.contains("plain\tcomment\t-\tdefault"), "{out}");
-    assert!(out.contains("plain\torg.curie:pool\t-\tdefault"), "{out}");
+    assert!(out.contains("plain\torg.elysia:pool\t-\tdefault"), "{out}");
 
     // Invalid/unsupported fail closed
     assert!(run_cli(&["zpool", "set", "failmode=reboot", img_str]).is_err());
@@ -1644,7 +1644,7 @@ fn zts_phase10_props_8191_snapshot_get_zdb_and_list_parity() {
     );
 
     // 3. Snapshot zfs get inherits user property from parent dataset
-    run_cli(&["zfs", "set", "com.curie:s=parent", img_str, "tank"]).unwrap();
+    run_cli(&["zfs", "set", "com.elysia:s=parent", img_str, "tank"]).unwrap();
     run_cli(&["zfs", "snapshot", img_str, "tank@s1"]).unwrap();
     assert_eq!(
         run_cli(&[
@@ -1653,7 +1653,7 @@ fn zts_phase10_props_8191_snapshot_get_zdb_and_list_parity() {
             "-H",
             "-o",
             "value,source",
-            "com.curie:s",
+            "com.elysia:s",
             img_str,
             "tank@s1",
         ])

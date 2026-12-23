@@ -191,7 +191,7 @@ fn mos_grows_past_96_objects_seeds_7_datasets_and_passes_zstreamdump() {
 fn real_openzfs_pool_grows_past_96_objects_bookmarks_and_passes_zdb() {
     let fixture = PathBuf::from(
         std::env::var("ELYSIA_ZFS_ORACLE_DIR")
-            .unwrap_or_else(|_| String::from("/tmp/curie-zfs-oracle-fixtures")),
+            .unwrap_or_else(|_| String::from("/tmp/elysia-zfs-oracle-fixtures")),
     )
     .join("plain.img");
     if !fixture.is_file() {

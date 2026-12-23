@@ -338,7 +338,7 @@ static __attribute__((noreturn)) void run_p0_ioctls(int rw, const char *dev, con
     check_rc("RW_INHERIT_PROP_PERSIST_MICRO", rc, st, 0, REPLY_OK);
     rc = do_set_prop(zfd, pool, "mountpoint", "/mnt/p", 16, &st);
     check_rc("RW_SET_PROP_PERSIST_FAT_MP", rc, st, 0, REPLY_OK);
-    rc = do_set_prop(zfd, pool, "org.curie:role", "primary", 17, &st);
+    rc = do_set_prop(zfd, pool, "org.elysia:role", "primary", 17, &st);
     check_rc("RW_SET_PROP_PERSIST_FAT_USER", rc, st, 0, REPLY_OK);
     puts1("ZFS_P0_RW_PROP_PERSIST=OK\n");
 
