@@ -62,3 +62,4 @@ cargo kani -p <crate> --solver cadical -j --output-format terse
 2. `verus_proof_fns` and `loom_tests` in `formal/proof-ratchet.json` must grow monotonically alongside `kani_harnesses` and `miri_tests`.
 3. Never commit `kani::assume`, Verus `assume`/`admit`, or Lean `sorry`/`admit`/custom `axiom` to make a check pass.
 4. Keep Miri runs on `-Zmiri-tree-borrows -Zmiri-strict-provenance` with leak detection **enabled** (do not pass `-Zmiri-ignore-leaks`).
+5. **Co-Location & Drift Gate (`DAB-769`)**: All kernel, bootloader, linker, and allocator specs and proofs MUST live in the owning repository alongside the code and be registered in `formal/proof-manifest.toml` (`python3 scripts/check-proof-drift.py`); never add kernel-domain proof crates to `elysian-realm`.

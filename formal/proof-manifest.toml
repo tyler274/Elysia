@@ -1,0 +1,524 @@
+# Proof-to-code manifest for Elysia (DAB-769).
+# Verified by scripts/check-proof-drift.py in CI (proof-ratchet.yml).
+# binding values: "direct" | "extracted" | "model-bound"
+
+[ratchet]
+max_unbound_proofs = 0
+max_orphan_crates = 5
+
+[[entry]]
+proof = "formal/lean/AtgCyreneCertificate.lean"
+targets = ["crates/sched/elysia-atg-cyrene-sim/src/cert.rs", "crates/sched/elysia-atg-cyrene-sim/src/raidz_cut_rank.rs"]
+symbols = ["check_vram_budget"]
+binding = "extracted"
+
+[[entry]]
+proof = "formal/lean/AtgSchedulerCertificate.lean"
+targets = ["crates/sched/atg/src/error_bound.rs"]
+symbols = ["TwoErrorBound", "ceil_div_pow2"]
+binding = "extracted"
+
+[[entry]]
+proof = "formal/lean/HdcpStateMachine.lean"
+targets = ["crates/drivers/drm/src/hdcp.rs"]
+symbols = ["ContentProtection", "HdcpVersion", "authenticate"]
+binding = "extracted"
+
+[[entry]]
+proof = "formal/lean/KernelInvariantsNonVacuous.lean"
+targets = ["crates/sched/atg/src/error_bound.rs"]
+symbols = ["TwoErrorBound", "ceil_div_pow2"]
+binding = "extracted"
+
+[[entry]]
+proof = "formal/lean/RtExecutorBounds.lean"
+targets = ["crates/sched/rt/src/rt_executor.rs"]
+symbols = ["LOCKS", "LockOutcome"]
+binding = "extracted"
+
+[[entry]]
+proof = "formal/lean/SwapDeadlockFreedom.lean"
+targets = ["crates/zfs/elysia-zfs/src/swap_bypass.rs"]
+symbols = ["AdminOp"]
+binding = "extracted"
+
+[[entry]]
+proof = "formal/lean/ZfsNvmeP2p.lean"
+targets = ["crates/zfs/elysia-zfs/src/nvme_p2p.rs"]
+symbols = ["BounceReason", "ChecksumMode"]
+binding = "extracted"
+
+[[entry]]
+proof = "formal/verus/aarch64_mmu_invariants.rs"
+targets = ["crates/core/arch/src/arm64/mmu.rs"]
+symbols = ["ADDRESS", "Access"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/asi_memfd_secret_invariants.rs"
+targets = ["crates/core/memory/src/asi_secret.rs", "crates/kernel/src/memory/memfd_secret.rs"]
+symbols = ["AsiFrameEntry", "AsiMode", "BarrierPlan", "CpuSpecCaps", "FrameClass"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/asym_sched_rt_invariants.rs"
+targets = ["crates/sched/rt/src/rt_asym_lock.rs"]
+symbols = ["RtAsymLockError", "RtDeterminismLock"]
+binding = "direct"
+
+[[entry]]
+proof = "formal/verus/atg_geometry_invariants.rs"
+targets = ["crates/sched/atg/src/lib.rs"]
+symbols = ["AtgError", "convex_hull"]
+binding = "direct"
+
+[[entry]]
+proof = "formal/verus/bpf_cap_invariants.rs"
+targets = ["crates/security/security/src/bpf_cap.rs"]
+symbols = ["BPF_SIG_DIGEST_LEN", "BPF_SIG_FLAG_SBCTL_PKI"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/bpf_hooks_invariants.rs"
+targets = ["crates/security/bpf/src/hooks.rs"]
+symbols = ["BPF_HOOKS_CMDLINE_KEY", "BpfHookProfile"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/bpf_jit_invariants.rs"
+targets = ["crates/security/bpf-jit/src/aarch64.rs", "crates/security/bpf-jit/src/backend.rs"]
+symbols = ["Aarch64JitBackend", "BTI_C_INSN"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/bpf_maps_stream_invariants.rs"
+targets = ["crates/security/bpf/src/maps.rs", "crates/security/bpf/src/stream.rs"]
+symbols = ["BPF_RINGBUF_BUSY_BIT", "BPF_RINGBUF_DISCARD_BIT"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/bpf_pcc_invariants.rs"
+targets = ["crates/security/bpf/src/pcc.rs"]
+symbols = ["PccRegFact", "PccRegKind"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/bpf_verifier_invariants.rs"
+targets = ["crates/security/bpf/src/verifier.rs"]
+symbols = ["AbstractState", "DEFAULT_ARENA_SIZE"]
+constants = { DEFAULT_ARENA_SIZE = 65536 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/buddy_slab_invariants.rs"
+targets = ["crates/core/fd-table/src/lib.rs", "crates/core/zswap/src/zsmalloc.rs"]
+symbols = ["is_free", "slot_gen"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/cbs_admission.rs"
+targets = ["crates/sched/rt/src/cbs.rs"]
+symbols = ["CBS_BANDWIDTH_SCALE", "CbsParams"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/crate_refinement_invariants.rs"
+targets = ["crates/core/exit-state/src/lib.rs", "crates/core/iov/src/lib.rs", "crates/fs/statfs-abi/src/lib.rs"]
+symbols = ["iov_array_byte_len", "split_fsid_i32", "validate_iov_count"]
+binding = "direct"
+
+[[entry]]
+proof = "formal/verus/cve_proofs_invariants.rs"
+targets = ["crates/security/cve-proofs/src/ebpf_net_uring.rs", "crates/security/cve-proofs/src/kani_proofs.rs"]
+symbols = ["MAX_NF_JUMP_DEPTH", "MAX_URING_ENTRIES"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/cyrene_peripherals_invariants.rs"
+targets = ["crates/drivers/drm-amd/src/rings.rs", "crates/drivers/usb/src/usb4_uac2.rs", "crates/net/wireless/src/ring_bounds.rs"]
+symbols = ["AmdRingBuffer", "Dcn315PlaneConfig"]
+constants = { ISO_FRAME_MOD = 2048, PM4_MAX_COUNT_DW = 16384, SDMA_MAX_COPY_BYTES = 4194304, UAC2_MAX_CHANNELS = 32, USB4_GEN3_X2_CAPACITY_MBPS = 40000 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/dmabuf_nvme_invariants.rs"
+targets = ["crates/drivers/dmabuf-nvme/src/p2p_fsm.rs", "crates/drivers/dmabuf-nvme/src/acs_iommu.rs"]
+symbols = ["DmaBufIoCtx", "DmaBufIoState"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/drm_invariants.rs"
+targets = ["crates/drivers/drm/src/gpuvm.rs"]
+symbols = ["GpuVaMapping"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/ftmr_voting_invariants.rs"
+targets = ["crates/core/ftmr/src/consensus.rs", "crates/core/ftmr/src/exact.rs", "crates/core/ftmr/src/inexact.rs"]
+symbols = ["OM1_NODES", "SM1_NODES"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/hdcp_kms_invariants.rs"
+targets = ["crates/drivers/drm/src/hdcp.rs"]
+symbols = ["HdcpConnectorState"]
+constants = { HDCP_LC_MAX_RTT_NS = 20000000, HDCP_MAX_REPEATER_DEPTH = 4, HDCP_MAX_REPEATER_DEVICES = 31 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/kva_rand_invariants.rs"
+targets = ["crates/core/arch/src/paging_arch.rs", "crates/core/elysia-recover/src/cow.rs"]
+symbols = ["page_size"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/landlock_invariants.rs"
+targets = ["crates/security/security/src/landlock.rs"]
+symbols = ["CAP_LAST_CAP", "CAP_VALID_MASK"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/media_iso_ring_invariants.rs"
+targets = ["crates/drivers/media/src/iso_ring.rs", "crates/drivers/media/src/loopback.rs"]
+symbols = ["IsoRingIndex", "V4l2LoopbackQueue"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/nested_npt_invariants.rs"
+targets = ["crates/virt/vmm/src/shadow_npt.rs", "crates/virt/vmm/src/npt.rs"]
+symbols = ["ShadowNptMapping", "ShadowNptTable"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/nested_svm_hyperv_invariants.rs"
+targets = ["crates/virt/nested-svm/src/shadow_asid.rs", "crates/virt/vbs/src/hyperv.rs"]
+symbols = ["compose_2d_npt_perm"]
+constants = { HV_PAGE_SIZE = 4096 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/nfs_kerberos_invariants.rs"
+targets = ["crates/fs/fs-nfs/src/zfs_interop.rs", "crates/fs/fs-nfs/src/kerberos.rs"]
+symbols = ["ct_eq_mic", "nfs4_ace_to_zfs", "zfs_ace_to_nfs4"]
+constants = { MIC_TAG_LEN = 16, RPCSEC_GSS_MAXSEQ = 2147483648 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/nv_shim_gsp_invariants.rs"
+targets = ["crates/drivers/elysia-nv-shim/src/bar_pat.rs", "crates/drivers/elysia-nv-shim/src/dmabuf_pool.rs"]
+symbols = ["BarApertureKind", "DmaBufPool"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/nvme_hmb_gpt_invariants.rs"
+targets = ["crates/drivers/nvme-core/src/gpt.rs", "crates/drivers/nvme-core/src/hmb.rs"]
+symbols = ["CRC32_TABLE", "GPT_ENTRY_MIN_SIZE"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/ostd_hoist_b2_invariants.rs"
+targets = ["crates/core/sync/src/early_init.rs"]
+symbols = ["TakeOnceCell"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/ostd_hoist_invariants.rs"
+targets = ["crates/core/sync/src/early_init.rs"]
+symbols = ["EarlyInitCell"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/page_table_wx_invariants.rs"
+targets = ["crates/core/memory/src/paging/permissions.rs"]
+symbols = ["PtePermissions", "from_cow"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/partition_registry_protocol.rs"
+targets = ["crates/sched/rt/src/lib.rs"]
+symbols = ["RtError", "cache_partition"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/pcie_switch_invariants.rs"
+targets = ["crates/drivers/pci/src/switch.rs", "crates/drivers/linuxkpi/src/mmio.rs"]
+symbols = ["BusRange", "MmioWindow", "contains", "contains_addr", "contains_bus"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/perf_ring_invariants.rs"
+targets = ["crates/core/perf/src/ring.rs"]
+symbols = ["PerfRingBuf", "PerfettoPhase"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/pi_and_edf_invariants.rs"
+targets = ["crates/sched/rt/src/scx_cpuperf.rs"]
+symbols = ["effective_prio"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/pi_mutex_invariants.rs"
+targets = ["crates/sched/rt/src/lib.rs"]
+symbols = ["RtError", "cache_partition"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/pinsyscalls_map_stack_invariants.rs"
+targets = ["crates/security/security/src/pinsyscalls.rs", "crates/security/bpf/src/bpffs.rs"]
+symbols = ["PinEntry", "RipRange", "StackVma"]
+constants = { PAGE_SIZE = 4096, SIGABRT = 6, SIGSEGV = 11 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/rdma_dma_pin_invariants.rs"
+targets = ["crates/net/rdma/src/pin.rs", "crates/net/rdma/src/access.rs"]
+symbols = ["DmaGate"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/riscv_mmu_invariants.rs"
+targets = ["crates/core/riscv64/src/sv_mmu.rs"]
+symbols = ["PTE_A", "PTE_D"]
+constants = { PTE_R = 2, PTE_V = 1, PTE_W = 4, PTE_X = 8 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/rt_executor_invariants.rs"
+targets = ["crates/sched/rt/src/rt_executor.rs"]
+symbols = ["LOCKS", "LockOutcome"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/rt_multicore_isolation.rs"
+targets = ["crates/sched/rt/src/memguard.rs"]
+symbols = ["AMD_PERFMON_V2_CTL_BASE", "AMD_PERFMON_V2_CTR_BASE"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/rt_partition_invariants.rs"
+targets = ["crates/sched/rt/src/lib.rs"]
+symbols = ["RtError", "cache_partition"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/rtl8126_msix_invariants.rs"
+targets = ["crates/net/rtl8126/src/phy_fw.rs", "crates/net/rtl8126/src/msix_bridge.rs"]
+symbols = ["PhyFirmwareLoader", "PhyFwPhase"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/rtl8126_ring_invariants.rs"
+targets = ["crates/net/rtl8126/src/lib.rs", "crates/net/rtl8126/src/mmio.rs"]
+symbols = ["ADV_100M", "ADV_1G"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/sched_ext_rt_isolation.rs"
+targets = ["crates/sched/rt/src/sched_ext.rs"]
+symbols = ["select_next_class"]
+constants = { SCX_MAX_QUOTA_PPM = 1000000 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/sched_state_machine.rs"
+targets = ["crates/sched/sched-state/src/lib.rs", "crates/core/sync/src/smp_cores.rs"]
+symbols = ["TaskState"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/seccomp_invariants.rs"
+targets = ["crates/security/security/src/seccomp.rs"]
+symbols = ["AUDIT_ARCH_AARCH64", "AUDIT_ARCH_X86_64"]
+constants = { AUDIT_ARCH_AARCH64 = 3221225655, AUDIT_ARCH_X86_64 = 3221225534, BPF_MAXINSNS = 4096, SECCOMP_DATA_LEN = 64, SECCOMP_RET_ACTION_FULL = 4294901760, SECCOMP_RET_ALLOW = 2147418112, SECCOMP_RET_ERRNO = 327680, SECCOMP_RET_KILL_PROCESS = 2147483648, SECCOMP_RET_KILL_THREAD = 0, SECCOMP_RET_LOG = 2147221504, SECCOMP_RET_TRACE = 2146435072, SECCOMP_RET_TRAP = 196608, SECCOMP_RET_USER_NOTIF = 2143289344, X32_SYSCALL_BIT = 1073741824 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/security_invariants.rs"
+targets = ["crates/security/security/src/uaccess.rs", "crates/security/security/src/lib.rs"]
+symbols = ["CANONICAL_USER_END", "MAX_IOV_COUNT"]
+constants = { CANONICAL_USER_END = 140737488355328, USER_VA_MAX = 140737488351232 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/svm_npt_invariants.rs"
+targets = ["crates/virt/vbs/src/npt.rs"]
+symbols = ["NptEntry"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/swap_zfs_bypass_invariants.rs"
+targets = ["crates/zfs/elysia-zfs/src/swap_bypass.rs"]
+symbols = ["AdminOp", "MAX_SWAP_EXTENTS"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/vbs_dma_drtm_invariants.rs"
+targets = ["crates/virt/vbs/src/dma_drtm.rs", "crates/core/memory/src/address_space.rs"]
+symbols = ["AccessKind", "DmaDeviceClass", "IommuLockState", "ProtectedFrameKind"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/vbs_enclave_invariants.rs"
+targets = ["crates/virt/vbs/src/enclave.rs", "crates/virt/vbs/src/lsa_guard.rs"]
+symbols = ["MsealRegion", "SecretClass"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/vbs_gmet_npt_invariants.rs"
+targets = ["crates/virt/vbs/src/gmet_npt.rs", "crates/virt/vbs/src/npt.rs"]
+symbols = ["AccessPerm", "PageOwner", "check_gmet_execute_trap", "normalize_gmet_exit_info1"]
+constants = { NPT_2M_PHYS_ADDR_MASK = 4503599625273344, NPT_NX = 9223372036854775808, NPT_PAGES_PER_2M = 512, NPT_PAGE_SIZE = 128, NPT_PHYS_ADDR_MASK = 4503599627366400, NPT_PRESENT = 1, NPT_USER = 4, NPT_WRITABLE = 2, PFERR_FETCH = 16, PFERR_USER = 4, SVM_MISC_ENABLE_GMET = 8 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/vbs_hvci_invariants.rs"
+targets = ["crates/virt/vbs/src/hvci.rs"]
+symbols = ["CodePageState", "KeyringOrigin", "SigStatus", "Stage2ExecModel"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/vbs_vsm_invariants.rs"
+targets = ["crates/virt/vbs/src/npt.rs"]
+symbols = ["AccessKind", "AccessPerm"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/vbs_zfs_vault_invariants.rs"
+targets = ["crates/virt/vbs/src/npt.rs", "crates/virt/vbs/src/zfs_vault.rs"]
+symbols = ["PageOwner"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/vfs_casefold_invariants.rs"
+targets = ["crates/fs/fs-ntfs/src/lib.rs", "crates/fs/vfs/src/lib.rs"]
+symbols = ["casefold", "lookup"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/vfs_fs_invariants.rs"
+targets = ["crates/fs/fs-tmpfs/src/vfs_policy.rs", "crates/fs/fs-ext4/src/extent.rs"]
+symbols = ["fits", "protect", "should_remove_suid"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/vma_cow_invariants.rs"
+targets = ["crates/core/proc-vm/src/lib.rs"]
+symbols = ["BRK_PERMISSIONS", "ProcessVM"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/vma_tree_invariants.rs"
+targets = ["crates/core/proc-vm/src/lib.rs"]
+symbols = ["BRK_PERMISSIONS", "ProcessVM"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/wait_until_protocol.rs"
+targets = ["crates/core/wait/src/lib.rs"]
+symbols = ["CLD_CONTINUED", "CLD_DUMPED"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/wave38_fs_invariants.rs"
+targets = ["crates/fs/fs-ceph/src/osd.rs", "crates/fs/fs-ntfs/src/runlist.rs"]
+symbols = ["DataRun", "OsdReplica"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/xhci_ring_invariants.rs"
+targets = ["crates/drivers/usb/src/xhci.rs"]
+symbols = ["CMD_BSR_OR_DC_BIT", "CompletionCode"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/xsave_invariants.rs"
+targets = ["crates/core/arch/src/x86_64/xsave.rs"]
+symbols = ["Cpuid0dSubleaf0", "Cpuid0dSubleaf1"]
+constants = { ELYSIA_MAX_XSAVE_BYTES = 3072, XCR0_AVX = 4, XCR0_HI16_ZMM = 128, XCR0_OPMASK = 32, XCR0_PKRU = 512, XCR0_SSE = 2, XCR0_X87 = 1, XCR0_ZMM_HI256 = 64 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/zfs_arc_txg_invariants.rs"
+targets = ["crates/zfs/elysia-zfs/src/arc_pressure.rs", "crates/zfs/elysia-zfs/src/txg.rs"]
+symbols = ["ArcPressureAdapter", "ArcPressureSnapshot"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/zfs_container_lease_invariants.rs"
+targets = ["crates/zfs/zfs-container-lease/src/lease_fsm.rs"]
+symbols = ["LeaseError", "LeaseMode"]
+binding = "direct"
+
+[[entry]]
+proof = "formal/verus/zfs_cow_extent_invariants.rs"
+targets = ["crates/fs/fs-xfs/src/extent.rs", "crates/zfs/elysia-zfs/src/spacemap.rs"]
+symbols = ["Extent"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/zfs_crypto_iv_invariants.rs"
+targets = ["crates/zfs/elysia-zfs/src/crypto/aes_gcm.rs", "crates/zfs/elysia-zfs/src/crypto/mod.rs"]
+symbols = ["AesCipher", "GHASH_R"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/zfs_crypto_txg_invariants.rs"
+targets = ["crates/zfs/elysia-zfs/src/crypto/aes_gcm.rs", "crates/zfs/elysia-zfs/src/crypto/mod.rs"]
+symbols = ["AesCipher", "GHASH_R"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/zfs_dmu_cow_tree.rs"
+targets = ["crates/zfs/elysia-zfs/src/dmu.rs"]
+symbols = ["CHAIN_END", "DMU_POOL_DIRECTORY_OBJECT"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/zfs_nvme_p2p_invariants.rs"
+targets = ["crates/zfs/elysia-zfs/src/nvme_p2p.rs", "crates/drivers/dmabuf-nvme/src/zfs_bridge.rs"]
+symbols = ["P2pPlanOutcome", "ZfsBridgeRoute"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/zfs_raidz_invariants.rs"
+targets = ["crates/zfs/elysia-zfs/src/raidz.rs", "crates/zfs/elysia-zfs/src/spacemap.rs"]
+symbols = ["GF256_EXP_LUT", "MAX_RAIDZ_DATA_COLS"]
+constants = { MAX_RAIDZ_DATA_COLS = 254 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/zfs_txg_protocol.rs"
+targets = ["crates/zfs/elysia-zfs/src/txg.rs"]
+symbols = ["AtomicTxgCrashModel", "BookmarkPreflight"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/zram_non_swappable.rs"
+targets = ["crates/core/zswap/src/zram.rs", "crates/core/memory/src/asi_secret.rs"]
+symbols = ["BackingDeviceKind", "PageSensitivity", "allows_swap_backing", "is_swappable"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/zswap_arc_watermark.rs"
+targets = ["crates/core/zswap/src/watermark.rs"]
+symbols = ["PressureLevel"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/zswap_cgroup_codec_invariants.rs"
+targets = ["crates/core/zswap/src/cgroup.rs", "crates/core/zswap/src/codecs.rs"]
+symbols = ["CgroupId", "CgroupNode"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/zswap_mglru_invariants.rs"
+targets = ["crates/core/zswap/src/mglru.rs"]
+symbols = ["can_advance_max_seq", "gen_ring_index"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/zswap_slab_invariants.rs"
+targets = ["crates/core/zswap/src/lib.rs"]
+symbols = ["MAX_FOLIO_ORDER", "PAGE_SIZE"]
+binding = "model-bound"

@@ -27,6 +27,11 @@ jobs:
           set -o pipefail
           ./scripts/proof-ratchet.sh 2>&1 | tee proof-ratchet.log
 
+      - name: Check proof-to-code manifest and drift
+        run: |
+          set -o pipefail
+          python3 scripts/test_check_proof_drift.py && python3 scripts/check-proof-drift.py | tee -a proof-ratchet.log
+
       - name: Summarise
         if: always()
         run: |
