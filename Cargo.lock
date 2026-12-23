@@ -1282,6 +1282,9 @@ dependencies = [
 [[package]]
 name = "macho"
 version = "0.1.0"
+dependencies = [
+ "loom",
+]
 
 [[package]]
 name = "managed"

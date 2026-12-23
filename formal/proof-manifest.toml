@@ -669,3 +669,12 @@ targets = [
 ]
 symbols = ["assurance", "kani_proofs"]
 binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/darwin_metal_invariants.rs"
+targets = [
+  "crates/core/macho/src/darwin_abi.rs",
+  "crates/core/macho/src/metal_bridge.rs",
+]
+symbols = ["DARWIN_CLASS_BSD", "DARWIN_CLASS_MACH", "MetalCommandBuffer"]
+binding = "model-bound"

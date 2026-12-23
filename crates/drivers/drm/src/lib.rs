@@ -22,6 +22,7 @@ pub mod gem;
 pub mod gpuvm;
 pub mod hdcp;
 pub mod kms;
+pub mod media_drm;
 pub mod sched;
 pub mod syncobj;
 

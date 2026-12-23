@@ -12,12 +12,20 @@
 extern crate alloc;
 
 pub mod codesig;
+pub mod darwin_abi;
 pub mod header;
 pub mod load_cmd;
+pub mod metal_bridge;
 pub mod validate;
 
 #[cfg(kani)]
 mod kani_proofs;
+
+#[cfg(kani)]
+mod darwin_metal_kani;
+
+#[cfg(all(test, loom))]
+mod darwin_metal_loom;
 
 pub use codesig::{
     CS_CODEDIRECTORY_MIN_SIZE, CS_HASH_TYPE_SHA256, CS_HASH_TYPE_SHA384, CSMAGIC_BLOBWRAPPER,
