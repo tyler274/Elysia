@@ -25,6 +25,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod cyrene_av;
 pub mod hda;
 pub mod iso_ring;
 pub mod loopback;
