@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Headless QEMU q35 + OVMF Enforcing Secure Boot + swtpm TPM 2.0 + Sprout
+# Headless QEMU q35 + OVMF Enforcing Secure Boot + swtpm TPM 2.0 + PhiLia093
 # verification harness for booting Elysia from an encrypted read-write ZFS root
 # (`rpool/root`) with a TPM2-sealed key (DAB-169 / ZFS-M5).
 #
 # All PK/KEK/db Secure Boot keys, swtpm state, and synthetic 32-byte raw ZFS
 # keys are generated ephemerally inside a temporary directory and zeroized on
-# exit. Key bytes are NEVER placed in the kernel command line, sprout.toml, or
+# exit. Key bytes are NEVER placed in the kernel command line, philia093.toml, or
 # logs.
 #
 # Cases executed:
 #   1. Positive RW boot: sealed key at TPM2 persistent handle -> elysia-uefi
 #      unseals via EFI_TCG2_PROTOCOL -> Elysia mounts encrypted root RW as / ->
-#      /init writes + fsyncs /boot_rw_test.txt -> CURIE_FC_EXIT=0.
+#      /init writes + fsyncs /boot_rw_test.txt -> ELYSIA_EXIT=0.
 #   2. Positive reboot readback: fresh QEMU/OVMF/swtpm boot against mutated
-#      image -> /init reads back exact file contents -> CURIE_FC_EXIT=0.
+#      image -> /init reads back exact file contents -> ELYSIA_EXIT=0.
 #   3. Negative missing TPM key: empty swtpm (handle absent) -> fails closed
 #      without falling back to unencrypted root (image unchanged).
 #   4. Negative wrong TPM key: swtpm sealing a different 32-byte key -> fails
@@ -28,7 +28,7 @@
 # Usage:
 #   ./scripts/verify_ovmf_swtpm_encrypted_rpool.sh \
 #       --elysia-efi <elysia.efi> \
-#       --sprout-efi <sprout.efi> \
+#       --philia093-efi <philia093.efi> \
 #       [--pool-img <path> [--pool-img-2 <path>] --key-file <path> --dataset <rpool/root>] \
 #       [--unenc-img <path> --unenc-dataset <pool/ds>] \
 #       [--tpm-handle <0x81000001>] \
@@ -37,7 +37,7 @@
 set -euo pipefail
 
 ELYSIA_EFI=""
-SPROUT_EFI=""
+PHILIA093_EFI=""
 POOL_IMG=""
 POOL_IMG_2=""
 KEY_FILE=""
@@ -55,7 +55,7 @@ QEMU_ACCEL="${QEMU_ACCEL:-auto}"
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --elysia-efi) ELYSIA_EFI="$2"; shift 2 ;;
-        --sprout-efi) SPROUT_EFI="$2"; shift 2 ;;
+        --philia093-efi) PHILIA093_EFI="$2"; shift 2 ;;
         --pool-img) POOL_IMG="$2"; shift 2 ;;
         --pool-img-2) POOL_IMG_2="$2"; shift 2 ;;
         --key-file) KEY_FILE="$2"; shift 2 ;;
@@ -82,7 +82,7 @@ if [ -n "${POOL_IMG_2}" ]; then
 fi
 
 [ -n "${ELYSIA_EFI}" ] && [ -f "${ELYSIA_EFI}" ] || { echo "ERROR: --elysia-efi not found: ${ELYSIA_EFI}" >&2; exit 2; }
-[ -n "${SPROUT_EFI}" ] && [ -f "${SPROUT_EFI}" ] || { echo "ERROR: --sprout-efi not found: ${SPROUT_EFI}" >&2; exit 2; }
+[ -n "${PHILIA093_EFI}" ] && [ -f "${PHILIA093_EFI}" ] || { echo "ERROR: --philia093-efi not found: ${PHILIA093_EFI}" >&2; exit 2; }
 
 QEMU_BIN="${QEMU_BIN:-qemu-system-x86_64}"
 SWTPM_BIN="${SWTPM_BIN:-swtpm}"
@@ -288,10 +288,10 @@ ENROLLED_VARS="${WORK_DIR}/OVMF_VARS.enrolled.fd"
     --add-db "${OWNER_GUID}" "${WORK_DIR}/keys/db/db.pem" \
     --sb >/dev/null
 
-SPROUT_SIGNED="${WORK_DIR}/sprout.signed.efi"
+PHILIA093_SIGNED="${WORK_DIR}/philia093.signed.efi"
 ELYSIA_SIGNED="${WORK_DIR}/elysia.signed.efi"
 "${SBSIGN_BIN}" --key "${WORK_DIR}/keys/db/db.key" --cert "${WORK_DIR}/keys/db/db.pem" \
-    --output "${SPROUT_SIGNED}" "${SPROUT_EFI}" >/dev/null 2>&1
+    --output "${PHILIA093_SIGNED}" "${PHILIA093_EFI}" >/dev/null 2>&1
 "${SBSIGN_BIN}" --key "${WORK_DIR}/keys/db/db.key" --cert "${WORK_DIR}/keys/db/db.pem" \
     --output "${ELYSIA_SIGNED}" "${ELYSIA_EFI}" >/dev/null 2>&1
 
@@ -339,7 +339,7 @@ provision_swtpm_state() {
 
 build_esp_image() {
     local img="$1"
-    local sprout_toml="$2"
+    local philia093_toml="$2"
     local part="${img}.part"
     rm -f "${img}" "${part}"
     truncate -s 40M "${img}"
@@ -349,14 +349,14 @@ build_esp_image() {
     truncate -s 38M "${part}"
     "${MKFS_VFAT_BIN}" -F 32 -n EFI "${part}" >/dev/null
     "${MMD_BIN}" -i "${part}" ::/EFI ::/EFI/BOOT ::/EFI/elysia ::/loader
-    "${MCOPY_BIN}" -i "${part}" "${SPROUT_SIGNED}" ::/EFI/BOOT/BOOTX64.EFI
+    "${MCOPY_BIN}" -i "${part}" "${PHILIA093_SIGNED}" ::/EFI/BOOT/BOOTX64.EFI
     "${MCOPY_BIN}" -i "${part}" "${ELYSIA_SIGNED}" ::/EFI/elysia/elysia.efi
-    "${MCOPY_BIN}" -i "${part}" "${sprout_toml}" ::/sprout.toml
+    "${MCOPY_BIN}" -i "${part}" "${philia093_toml}" ::/philia093.toml
     dd if="${part}" of="${img}" bs=1M seek=1 conv=notrunc status=none
     rm -f "${part}"
 }
 
-write_sprout_toml() {
+write_philia093_toml() {
     local out="$1"
     local ds="$2"
     local init_arg="$3"
@@ -376,7 +376,7 @@ title = "Elysia Encrypted ZFS Root"
 actions = ["boot-elysia"]
 EOF
     if grep -iq -- "${KEY_HEX}" "${out}"; then
-        echo "FAIL: ephemeral key leaked into sprout.toml" >&2
+        echo "FAIL: ephemeral key leaked into philia093.toml" >&2
         exit 1
     fi
 }
@@ -503,8 +503,8 @@ provision_swtpm_state "${WORK_DIR}/tpm-good" "${WORK_DIR}/good.key"
 provision_swtpm_state "${WORK_DIR}/tpm-wrong" "${WORK_DIR}/wrong.key"
 provision_swtpm_state "${WORK_DIR}/tpm-missing"
 
-write_sprout_toml "${WORK_DIR}/write.toml" "${DATASET}" "write"
-write_sprout_toml "${WORK_DIR}/verify.toml" "${DATASET}" "verify"
+write_philia093_toml "${WORK_DIR}/write.toml" "${DATASET}" "write"
+write_philia093_toml "${WORK_DIR}/verify.toml" "${DATASET}" "verify"
 build_esp_image "${WORK_DIR}/esp-write.img" "${WORK_DIR}/write.toml"
 build_esp_image "${WORK_DIR}/esp-verify.img" "${WORK_DIR}/verify.toml"
 
@@ -555,7 +555,7 @@ if [ "${MIRROR_MODE}" -eq 1 ]; then
 fi
 
 echo "[case 1] positive encrypted rpool/root RW boot + write + fsync (mirror=${MIRROR_MODE})"
-run_vm_case "pos-write" "${WORK_DIR}/esp-write.img" "${WORK_DIR}/tpm-good" "${WORK_DIR}/rpool.img" "CURIE_FC_EXIT=" "${DISK2_ARG}"
+run_vm_case "pos-write" "${WORK_DIR}/esp-write.img" "${WORK_DIR}/tpm-good" "${WORK_DIR}/rpool.img" "ELYSIA_EXIT=" "${DISK2_ARG}"
 assert_grep '\[elysia-uefi\] TPM2 unseal OK' "${SERIAL_LOG}" "elysia-uefi TPM2 unseal"
 assert_grep "zfs: mounted encrypted root dataset \"${DATASET}\".*mode=rw, encryption=aes-gcm" "${SERIAL_LOG}" "encrypted RW root mount"
 if [ "${MIRROR_MODE}" -eq 1 ]; then
@@ -567,7 +567,7 @@ elif [ "${GPT_MODE}" -eq 1 ] && [ "${POOL_BUS}" = "nvme" ]; then
     assert_grep "from NVMe device nvme0n1p2" "${SERIAL_LOG}" "mounted from GPT partition nvme0n1p2"
 fi
 assert_grep "RPOOL_WRITE_OK" "${SERIAL_LOG}" "write+fsync to encrypted root"
-assert_grep "CURIE_FC_EXIT=0" "${SERIAL_LOG}" "clean exit after write"
+assert_grep "ELYSIA_EXIT=0" "${SERIAL_LOG}" "clean exit after write"
 sha_after="$(sha256sum "${WORK_DIR}/rpool.img" | awk '{print $1}')"
 [ "${sha_before}" != "${sha_after}" ] || { echo "FAIL: encrypted rpool image 1 did not change after write+fsync" >&2; exit 1; }
 sha2_after=""
@@ -578,20 +578,20 @@ fi
 echo "  PASS"
 
 echo "[case 2] positive reboot readback from encrypted rpool/root"
-run_vm_case "pos-verify" "${WORK_DIR}/esp-verify.img" "${WORK_DIR}/tpm-good" "${WORK_DIR}/rpool.img" "CURIE_FC_EXIT=" "${DISK2_ARG}"
+run_vm_case "pos-verify" "${WORK_DIR}/esp-verify.img" "${WORK_DIR}/tpm-good" "${WORK_DIR}/rpool.img" "ELYSIA_EXIT=" "${DISK2_ARG}"
 assert_grep '\[elysia-uefi\] TPM2 unseal OK' "${SERIAL_LOG}" "elysia-uefi TPM2 unseal on reboot"
 assert_grep "RPOOL_READBACK_OK" "${SERIAL_LOG}" "reboot readback matches written file"
-assert_grep "CURIE_FC_EXIT=0" "${SERIAL_LOG}" "clean exit after readback"
+assert_grep "ELYSIA_EXIT=0" "${SERIAL_LOG}" "clean exit after readback"
 echo "  PASS"
 
 if [ "${MIRROR_MODE}" -eq 1 ]; then
     echo "[case 2b] positive degraded single-disk mirror readback (disk 1 only)"
     cp "${WORK_DIR}/rpool2.img" "${WORK_DIR}/degraded-d1.img"
-    run_vm_case "pos-degraded" "${WORK_DIR}/esp-verify.img" "${WORK_DIR}/tpm-good" "${WORK_DIR}/degraded-d1.img" "CURIE_FC_EXIT="
+    run_vm_case "pos-degraded" "${WORK_DIR}/esp-verify.img" "${WORK_DIR}/tpm-good" "${WORK_DIR}/degraded-d1.img" "ELYSIA_EXIT="
     assert_grep '\[elysia-uefi\] TPM2 unseal OK' "${SERIAL_LOG}" "elysia-uefi TPM2 unseal degraded"
     assert_grep "zfs: mirror children=2 healthy=1 degraded_mask=0x[12]" "${SERIAL_LOG}" "degraded single-disk mirror mount"
     assert_grep "RPOOL_READBACK_OK" "${SERIAL_LOG}" "degraded mirror readback matches written file"
-    assert_grep "CURIE_FC_EXIT=0" "${SERIAL_LOG}" "clean exit after degraded readback"
+    assert_grep "ELYSIA_EXIT=0" "${SERIAL_LOG}" "clean exit after degraded readback"
     echo "  PASS"
 fi
 
@@ -602,10 +602,10 @@ if [ "${MIRROR_MODE}" -eq 1 ]; then
     NEG2_MISSING="${WORK_DIR}/neg-missing2.img"
 fi
 echo "[case 3] negative missing TPM key fails boot closed"
-run_vm_case "neg-missing" "${WORK_DIR}/esp-verify.img" "${WORK_DIR}/tpm-missing" "${WORK_DIR}/neg-missing.img" "CURIE_FC_EXIT=" "${NEG2_MISSING}"
+run_vm_case "neg-missing" "${WORK_DIR}/esp-verify.img" "${WORK_DIR}/tpm-missing" "${WORK_DIR}/neg-missing.img" "ELYSIA_EXIT=" "${NEG2_MISSING}"
 assert_grep '\[elysia-uefi\] TPM2 unseal FAILED' "${SERIAL_LOG}" "elysia-uefi reports missing TPM key"
 assert_grep "Refusing boot:" "${SERIAL_LOG}" "kernel fails closed on missing TPM key"
-assert_grep "CURIE_FC_EXIT=1" "${SERIAL_LOG}" "non-zero fail-closed exit"
+assert_grep "ELYSIA_EXIT=1" "${SERIAL_LOG}" "non-zero fail-closed exit"
 [ "$(sha256sum "${WORK_DIR}/neg-missing.img" | awk '{print $1}')" = "${sha_after}" ] || {
     echo "FAIL: missing-key boot modified rpool image 1" >&2
     exit 1
@@ -625,10 +625,10 @@ if [ "${MIRROR_MODE}" -eq 1 ]; then
     NEG2_WRONG="${WORK_DIR}/neg-wrong2.img"
 fi
 echo "[case 4] negative wrong TPM key fails boot closed"
-run_vm_case "neg-wrong" "${WORK_DIR}/esp-verify.img" "${WORK_DIR}/tpm-wrong" "${WORK_DIR}/neg-wrong.img" "CURIE_FC_EXIT=" "${NEG2_WRONG}"
+run_vm_case "neg-wrong" "${WORK_DIR}/esp-verify.img" "${WORK_DIR}/tpm-wrong" "${WORK_DIR}/neg-wrong.img" "ELYSIA_EXIT=" "${NEG2_WRONG}"
 assert_grep '\[elysia-uefi\] TPM2 unseal OK' "${SERIAL_LOG}" "elysia-uefi unseals wrong handle value"
 assert_grep "Refusing boot:" "${SERIAL_LOG}" "kernel fails closed on wrong TPM key"
-assert_grep "CURIE_FC_EXIT=1" "${SERIAL_LOG}" "non-zero fail-closed exit"
+assert_grep "ELYSIA_EXIT=1" "${SERIAL_LOG}" "non-zero fail-closed exit"
 [ "$(sha256sum "${WORK_DIR}/neg-wrong.img" | awk '{print $1}')" = "${sha_after}" ] || {
     echo "FAIL: wrong-key boot modified rpool image 1" >&2
     exit 1
@@ -643,12 +643,12 @@ echo "  PASS"
 
 if [ -n "${UNENC_IMG}" ] && [ -n "${UNENC_DATASET}" ]; then
     cp "${UNENC_IMG}" "${WORK_DIR}/neg-unenc.img"
-    write_sprout_toml "${WORK_DIR}/unenc.toml" "${UNENC_DATASET}" "verify"
+    write_philia093_toml "${WORK_DIR}/unenc.toml" "${UNENC_DATASET}" "verify"
     build_esp_image "${WORK_DIR}/esp-unenc.img" "${WORK_DIR}/unenc.toml"
     echo "[case 5] negative unencrypted dataset fails boot closed"
-    run_vm_case "neg-unenc" "${WORK_DIR}/esp-unenc.img" "${WORK_DIR}/tpm-good" "${WORK_DIR}/neg-unenc.img" "CURIE_FC_EXIT="
+    run_vm_case "neg-unenc" "${WORK_DIR}/esp-unenc.img" "${WORK_DIR}/tpm-good" "${WORK_DIR}/neg-unenc.img" "ELYSIA_EXIT="
     assert_grep "Refusing boot:" "${SERIAL_LOG}" "kernel refuses unencrypted dataset fallback"
-    assert_grep "CURIE_FC_EXIT=1" "${SERIAL_LOG}" "non-zero fail-closed exit"
+    assert_grep "ELYSIA_EXIT=1" "${SERIAL_LOG}" "non-zero fail-closed exit"
     echo "  PASS"
 fi
 

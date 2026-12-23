@@ -359,7 +359,7 @@ fn crash_prefix_sweep_recovers_prior_committed_txg() {
 
 #[test]
 fn crash_chaos_on_real_openzfs_plain_if_present() {
-    let candidate = std::path::Path::new("/tmp/curie-zfs-oracle-fixtures/plain.img");
+    let candidate = std::path::Path::new("/tmp/elysia-zfs-oracle-fixtures/plain.img");
     if !candidate.exists() {
         return;
     }

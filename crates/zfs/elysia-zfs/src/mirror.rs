@@ -1206,8 +1206,8 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn mirror_encrypted_cow_write_and_degraded_read_on_oracle_fixture() {
-        let fixture_path = std::path::Path::new("/tmp/curie-zfs-oracle-fixtures-v2/encraw.img");
-        let key_path = std::path::Path::new("/tmp/curie-zfs-oracle-fixtures-v2/encrypted-raw.key");
+        let fixture_path = std::path::Path::new("/tmp/elysia-zfs-oracle-fixtures-v2/encraw.img");
+        let key_path = std::path::Path::new("/tmp/elysia-zfs-oracle-fixtures-v2/encrypted-raw.key");
         if !fixture_path.exists() || !key_path.exists() {
             return;
         }

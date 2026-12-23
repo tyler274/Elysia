@@ -1,0 +1,7 @@
+# Allowlist for scripts/check-no-stale-brand-refs.sh
+# Format: <path>[:<line-regex>] # <reason>
+# Permitted reasons ONLY: upstream attribution, deprecated compat alias,
+# historical CHANGELOG entry, historical rename-plan doc.
+.github/workflows/upstream-sync.yml # upstream attribution
+docs/M10_ELYSIA_RENAME_PLAN.md # historical rename-plan doc
+scripts/rename-to-elysia.py # historical rename-plan doc

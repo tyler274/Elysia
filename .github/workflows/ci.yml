@@ -486,7 +486,7 @@ jobs:
         run: ./scripts/tcb-unsafe-audit.sh
 
       - name: Check residual legacy identifier refs (monotonic ratchet)
-        run: bash scripts/check-no-moss-refs.sh
+        run: bash scripts/check-no-stale-brand-refs.sh --self-test && bash scripts/check-no-stale-brand-refs.sh
 
       - name: Report forbid(unsafe_code) coverage and TCB size
         run: |

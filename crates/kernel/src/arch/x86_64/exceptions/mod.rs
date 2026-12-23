@@ -566,6 +566,6 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
     debug::dump_backtrace(frame.rbp, frame.rip);
     debug::dump_heap_health_emergency();
 
-    serial::emergency_write_fmt(format_args!("CURIE_FC_EXIT=1\n"));
+    serial::emergency_write_fmt(format_args!("ELYSIA_EXIT=1\n"));
     X86_64::power_off();
 }

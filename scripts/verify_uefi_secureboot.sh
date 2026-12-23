@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# Headless QEMU q35 + OVMF Enforcing Secure Boot + swtpm TPM 2.0 + Sprout
+# Headless QEMU q35 + OVMF Enforcing Secure Boot + swtpm TPM 2.0 + PhiLia093
 # verification harness for Elysia x86_64 UEFI UKI (`elysia.efi`).
 #
 # Strictly ephemeral PK/KEK/db keys are generated inside a temporary directory
 # (never touching any host keystore). Runs:
-#   1. Negative tamper-rejection: signed Sprout -> unsigned elysia.efi refused by OVMF
-#   2. Positive signed boot: signed Sprout (enforcing Secure Boot + TPM2) -> signed elysia.efi
-#      with Sprout LoadOptions handoff -> 2/2 SMP ACPI MADT -> Ring-3 smoke -> CURIE_FC_EXIT=0
+#   1. Negative tamper-rejection: signed PhiLia093 -> unsigned elysia.efi refused by OVMF
+#   2. Positive signed boot: signed PhiLia093 (enforcing Secure Boot + TPM2) -> signed elysia.efi
+#      with PhiLia093 LoadOptions handoff -> 2/2 SMP ACPI MADT -> Ring-3 smoke -> ELYSIA_EXIT=0
 #   3. Optional NixOS userspace test (when --nixos-rootfs and --nixos-squashfs are provided):
-#      signed Sprout -> signed elysia.efi -> NixOS ext4 + SquashFS /nix/store -> ELYSIA_NIXOS_SMOKE_PASS
+#      signed PhiLia093 -> signed elysia.efi -> NixOS ext4 + SquashFS /nix/store -> ELYSIA_NIXOS_SMOKE_PASS
 #
 # Usage:
-#   ./scripts/verify_uefi_secureboot.sh --elysia-efi <elysia.efi> --sprout-efi <sprout.efi> \
+#   ./scripts/verify_uefi_secureboot.sh --elysia-efi <elysia.efi> --philia093-efi <philia093.efi> \
 #       [--nixos-rootfs <ext4>] [--nixos-squashfs <squashfs>] [--timeout <sec>]
 set -euo pipefail
 
 ELYSIA_EFI=""
-SPROUT_EFI=""
+PHILIA093_EFI=""
 NIXOS_ROOTFS=""
 NIXOS_SQUASHFS=""
 QEMU_TIMEOUT="${QEMU_TIMEOUT:-45}"
@@ -25,7 +25,7 @@ QEMU_ACCEL="${QEMU_ACCEL:-auto}"
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --elysia-efi) ELYSIA_EFI="$2"; shift 2 ;;
-        --sprout-efi) SPROUT_EFI="$2"; shift 2 ;;
+        --philia093-efi) PHILIA093_EFI="$2"; shift 2 ;;
         --nixos-rootfs) NIXOS_ROOTFS="$2"; shift 2 ;;
         --nixos-squashfs) NIXOS_SQUASHFS="$2"; shift 2 ;;
         --timeout) QEMU_TIMEOUT="$2"; shift 2 ;;
@@ -35,7 +35,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -n "${ELYSIA_EFI}" ] && [ -f "${ELYSIA_EFI}" ] || { echo "ERROR: --elysia-efi not found: ${ELYSIA_EFI}" >&2; exit 2; }
-[ -n "${SPROUT_EFI}" ] && [ -f "${SPROUT_EFI}" ] || { echo "ERROR: --sprout-efi not found: ${SPROUT_EFI}" >&2; exit 2; }
+[ -n "${PHILIA093_EFI}" ] && [ -f "${PHILIA093_EFI}" ] || { echo "ERROR: --philia093-efi not found: ${PHILIA093_EFI}" >&2; exit 2; }
 
 QEMU_BIN="${QEMU_BIN:-qemu-system-x86_64}"
 SWTPM_BIN="${SWTPM_BIN:-swtpm}"
@@ -135,17 +135,17 @@ echo "[ovmf] enrolling ephemeral PK/KEK/db (owner=${OWNER_GUID}) into ${ENROLLED
     --add-db "${OWNER_GUID}" "${DB_PEM}" \
     --sb >/dev/null
 
-# 3. Sign Sprout and Elysia UKI with the ephemeral db key.
-SPROUT_SIGNED="${WORK_DIR}/sprout.signed.efi"
+# 3. Sign PhiLia093 and Elysia UKI with the ephemeral db key.
+PHILIA093_SIGNED="${WORK_DIR}/philia093.signed.efi"
 ELYSIA_SIGNED="${WORK_DIR}/elysia.signed.efi"
-"${SBSIGN_BIN}" --key "${DB_KEY}" --cert "${DB_PEM}" --output "${SPROUT_SIGNED}" "${SPROUT_EFI}" >/dev/null 2>&1
+"${SBSIGN_BIN}" --key "${DB_KEY}" --cert "${DB_PEM}" --output "${PHILIA093_SIGNED}" "${PHILIA093_EFI}" >/dev/null 2>&1
 "${SBSIGN_BIN}" --key "${DB_KEY}" --cert "${DB_PEM}" --output "${ELYSIA_SIGNED}" "${ELYSIA_EFI}" >/dev/null 2>&1
 
 build_esp_image() {
     local img="$1"
     local boot_efi="$2"
     local elysia_efi="$3"
-    local sprout_toml="$4"
+    local philia093_toml="$4"
     local part="${img}.part"
 
     rm -f "${img}" "${part}"
@@ -159,7 +159,7 @@ build_esp_image() {
     "${MMD_BIN}" -i "${part}" ::/EFI ::/EFI/BOOT ::/EFI/elysia ::/loader
     "${MCOPY_BIN}" -i "${part}" "${boot_efi}" ::/EFI/BOOT/BOOTX64.EFI
     "${MCOPY_BIN}" -i "${part}" "${elysia_efi}" ::/EFI/elysia/elysia.efi
-    "${MCOPY_BIN}" -i "${part}" "${sprout_toml}" ::/sprout.toml
+    "${MCOPY_BIN}" -i "${part}" "${philia093_toml}" ::/philia093.toml
 
     dd if="${part}" of="${img}" bs=1M seek=1 conv=notrunc status=none
     rm -f "${part}"
@@ -281,10 +281,10 @@ assert_not_grep() {
 }
 
 # ---------------------------------------------------------------------------
-# Case 1: Negative tamper-rejection — signed Sprout -> UNSIGNED elysia.efi
+# Case 1: Negative tamper-rejection — signed PhiLia093 -> UNSIGNED elysia.efi
 # ---------------------------------------------------------------------------
-echo "[case 1] negative tamper-rejection: signed Sprout -> unsigned elysia.efi"
-cat >"${WORK_DIR}/case1.sprout.toml" <<'EOF'
+echo "[case 1] negative tamper-rejection: signed PhiLia093 -> unsigned elysia.efi"
+cat >"${WORK_DIR}/case1.philia093.toml" <<'EOF'
 version = 1
 
 [options]
@@ -300,17 +300,17 @@ title = "Elysia Unsigned (Negative Test)"
 actions = ["boot-elysia"]
 EOF
 
-build_esp_image "${WORK_DIR}/case1.img" "${SPROUT_SIGNED}" "${ELYSIA_EFI}" "${WORK_DIR}/case1.sprout.toml"
+build_esp_image "${WORK_DIR}/case1.img" "${PHILIA093_SIGNED}" "${ELYSIA_EFI}" "${WORK_DIR}/case1.philia093.toml"
 run_vm_case "negative-unsigned" "${WORK_DIR}/case1.img" "SECURITY_VIOLATION|ACCESS_DENIED|unable to load image"
-assert_grep "security posture: secure_boot=user \(enforcing\), shim=absent, tpm2_pcr_banks=0x0000000[1-9a-f]" "${SERIAL_LOG}" "Sprout enforcing Secure Boot + TPM2 posture"
+assert_grep "security posture: secure_boot=user \(enforcing\), shim=absent, tpm2_pcr_banks=0x0000000[1-9a-f]" "${SERIAL_LOG}" "PhiLia093 enforcing Secure Boot + TPM2 posture"
 assert_not_grep "\[elysia-uefi\]" "${SERIAL_LOG}" "unsigned elysia.efi must never execute under enforcing Secure Boot"
 echo "  PASS: unsigned elysia.efi rejected by OVMF enforcing Secure Boot"
 
 # ---------------------------------------------------------------------------
-# Case 2: Positive signed Sprout -> SIGNED elysia.efi (SMP + Ring-3 smoke)
+# Case 2: Positive signed PhiLia093 -> SIGNED elysia.efi (SMP + Ring-3 smoke)
 # ---------------------------------------------------------------------------
-echo "[case 2] positive signed boot: Sprout (enforcing Secure Boot + swtpm) -> signed elysia.efi"
-cat >"${WORK_DIR}/case2.sprout.toml" <<'EOF'
+echo "[case 2] positive signed boot: PhiLia093 (enforcing Secure Boot + swtpm) -> signed elysia.efi"
+cat >"${WORK_DIR}/case2.philia093.toml" <<'EOF'
 version = 1
 
 [options]
@@ -319,29 +319,29 @@ default-entry = "elysia"
 
 [actions.boot-elysia.chainload]
 path = "\\EFI\\elysia\\elysia.efi"
-options = ["elysia.uefi=sprout-sb"]
+options = ["elysia.uefi=philia093-sb"]
 
 [entries.elysia]
 title = "Elysia x86_64 Signed UKI"
 actions = ["boot-elysia"]
 EOF
 
-build_esp_image "${WORK_DIR}/case2.img" "${SPROUT_SIGNED}" "${ELYSIA_SIGNED}" "${WORK_DIR}/case2.sprout.toml"
-run_vm_case "positive-signed" "${WORK_DIR}/case2.img" "CURIE_FC_EXIT="
-assert_grep "security posture: secure_boot=user \(enforcing\), shim=absent, tpm2_pcr_banks=0x0000000[1-9a-f]" "${SERIAL_LOG}" "Sprout enforcing Secure Boot + TPM2 posture"
-assert_grep '\[elysia-uefi\] cmdline="elysia\.uefi=sprout-sb"' "${SERIAL_LOG}" "Sprout LoadOptions UTF-16LE handoff"
-assert_grep '\[elysia-x86_64\] UEFI->PVH v1:.*cmdline="elysia\.uefi=sprout-sb"' "${SERIAL_LOG}" "Elysia UEFI->PVH handoff"
+build_esp_image "${WORK_DIR}/case2.img" "${PHILIA093_SIGNED}" "${ELYSIA_SIGNED}" "${WORK_DIR}/case2.philia093.toml"
+run_vm_case "positive-signed" "${WORK_DIR}/case2.img" "ELYSIA_EXIT="
+assert_grep "security posture: secure_boot=user \(enforcing\), shim=absent, tpm2_pcr_banks=0x0000000[1-9a-f]" "${SERIAL_LOG}" "PhiLia093 enforcing Secure Boot + TPM2 posture"
+assert_grep '\[elysia-uefi\] cmdline="elysia\.uefi=philia093-sb"' "${SERIAL_LOG}" "PhiLia093 LoadOptions UTF-16LE handoff"
+assert_grep '\[elysia-x86_64\] UEFI->PVH v1:.*cmdline="elysia\.uefi=philia093-sb"' "${SERIAL_LOG}" "Elysia UEFI->PVH handoff"
 assert_grep "SMP topology \(AcpiMadt\): 2 CPU\(s\)" "${SERIAL_LOG}" "UEFI ACPI 2.0 MADT 2-CPU discovery"
 assert_grep "x86_64 SMP \+ APIC verification PASSED: 2/2 CPUs online" "${SERIAL_LOG}" "2/2 SMP bring-up under OVMF"
-assert_grep "CURIE_FC_EXIT=0" "${SERIAL_LOG}" "Elysia Ring-3 smoke clean exit"
-echo "  PASS: signed elysia.efi booted under Sprout enforcing Secure Boot + TPM2 -> CURIE_FC_EXIT=0"
+assert_grep "ELYSIA_EXIT=0" "${SERIAL_LOG}" "Elysia Ring-3 smoke clean exit"
+echo "  PASS: signed elysia.efi booted under PhiLia093 enforcing Secure Boot + TPM2 -> ELYSIA_EXIT=0"
 
 # ---------------------------------------------------------------------------
-# Case 3 (optional): Signed Sprout -> SIGNED elysia.efi -> NixOS glibc SquashFS
+# Case 3 (optional): Signed PhiLia093 -> SIGNED elysia.efi -> NixOS glibc SquashFS
 # ---------------------------------------------------------------------------
 if [ -n "${NIXOS_ROOTFS}" ] && [ -n "${NIXOS_SQUASHFS}" ]; then
-    echo "[case 3] full-stack Secure Boot: Sprout -> signed elysia.efi -> NixOS glibc SquashFS userspace"
-    cat >"${WORK_DIR}/case3.sprout.toml" <<'EOF'
+    echo "[case 3] full-stack Secure Boot: PhiLia093 -> signed elysia.efi -> NixOS glibc SquashFS userspace"
+    cat >"${WORK_DIR}/case3.philia093.toml" <<'EOF'
 version = 1
 
 [options]
@@ -356,13 +356,13 @@ options = ["--init", "/sbin/init"]
 title = "Elysia x86_64 NixOS Signed UKI"
 actions = ["boot-elysia-nixos"]
 EOF
-    build_esp_image "${WORK_DIR}/case3.img" "${SPROUT_SIGNED}" "${ELYSIA_SIGNED}" "${WORK_DIR}/case3.sprout.toml"
-    run_vm_case "positive-nixos" "${WORK_DIR}/case3.img" "CURIE_FC_EXIT=" "${NIXOS_ROOTFS}" "${NIXOS_SQUASHFS}"
-    assert_grep "security posture: secure_boot=user \(enforcing\), shim=absent, tpm2_pcr_banks=0x0000000[1-9a-f]" "${SERIAL_LOG}" "Sprout enforcing Secure Boot + TPM2 posture"
+    build_esp_image "${WORK_DIR}/case3.img" "${PHILIA093_SIGNED}" "${ELYSIA_SIGNED}" "${WORK_DIR}/case3.philia093.toml"
+    run_vm_case "positive-nixos" "${WORK_DIR}/case3.img" "ELYSIA_EXIT=" "${NIXOS_ROOTFS}" "${NIXOS_SQUASHFS}"
+    assert_grep "security posture: secure_boot=user \(enforcing\), shim=absent, tpm2_pcr_banks=0x0000000[1-9a-f]" "${SERIAL_LOG}" "PhiLia093 enforcing Secure Boot + TPM2 posture"
     assert_grep "Auto-mounted SquashFS /nix/store" "${SERIAL_LOG}" "SquashFS /nix/store auto-mount"
     assert_grep "ELYSIA_NIXOS_SMOKE_PASS" "${SERIAL_LOG}" "NixOS glibc + ElyLD + ElyMalloc userspace smoke"
-    assert_grep "CURIE_FC_EXIT=0" "${SERIAL_LOG}" "NixOS clean exit"
-    echo "  PASS: full Sprout Secure Boot -> signed elysia.efi -> NixOS glibc SquashFS -> ELYSIA_NIXOS_SMOKE_PASS + CURIE_FC_EXIT=0"
+    assert_grep "ELYSIA_EXIT=0" "${SERIAL_LOG}" "NixOS clean exit"
+    echo "  PASS: full PhiLia093 Secure Boot -> signed elysia.efi -> NixOS glibc SquashFS -> ELYSIA_NIXOS_SMOKE_PASS + ELYSIA_EXIT=0"
 fi
 
 echo "ALL ELYSIA UEFI SECURE BOOT CHECKS PASSED"

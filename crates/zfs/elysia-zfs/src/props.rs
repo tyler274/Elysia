@@ -597,7 +597,7 @@ mod tests {
             Ok(DatasetPropValue::Str(String::from("/data")))
         );
         assert_eq!(
-            encode_dataset_prop("org.curie:role", "primary"),
+            encode_dataset_prop("org.elysia:role", "primary"),
             Ok(DatasetPropValue::Str(String::from("primary")))
         );
         assert!(encode_dataset_prop("compression", "bogus").is_err());
@@ -625,7 +625,7 @@ mod tests {
         assert!(encode_dataset_prop("copies", "0").is_err());
         assert!(encode_dataset_prop("unsupported_prop", "1").is_err());
         assert!(!is_supported_dataset_prop("unsupported_prop"));
-        assert!(is_supported_dataset_prop("org.curie:role"));
+        assert!(is_supported_dataset_prop("org.elysia:role"));
 
         let mz = encode_micro_zap(
             &[("compression", 15), ("atime", 0)],
@@ -644,7 +644,7 @@ mod tests {
             &[
                 ("compression", FatZapValue::U64(15)),
                 ("mountpoint", FatZapValue::Bytes(mp)),
-                ("org.curie:role", FatZapValue::Bytes(up)),
+                ("org.elysia:role", FatZapValue::Bytes(up)),
             ],
             0x5678,
             16384,
@@ -660,7 +660,7 @@ mod tests {
         assert_eq!(map.get("compression").map(String::as_str), Some("lz4"));
         assert_eq!(map.get("mountpoint").map(String::as_str), Some("/data"));
         assert_eq!(
-            map.get("org.curie:role").map(String::as_str),
+            map.get("org.elysia:role").map(String::as_str),
             Some("primary")
         );
     }
@@ -700,13 +700,13 @@ mod tests {
             Ok(Some(DatasetPropValue::Str(String::from("cyrene root"))))
         );
         assert_eq!(encode_pool_prop("comment", ""), Ok(None));
-        assert_eq!(encode_pool_prop("org.curie:pool", ""), Ok(None));
+        assert_eq!(encode_pool_prop("org.elysia:pool", ""), Ok(None));
         assert!(encode_pool_prop("comment", &"a".repeat(33)).is_err());
         assert!(encode_pool_prop("comment", "bad\nline").is_err());
         assert!(encode_pool_prop("failmode", "reboot").is_err());
         assert!(encode_pool_prop("autotrim", "maybe").is_err());
         assert!(!is_supported_pool_prop("bootfs"));
-        assert!(is_supported_pool_prop("org.curie:pool"));
+        assert!(is_supported_pool_prop("org.elysia:pool"));
 
         let mz = encode_micro_zap(
             &[("ashift", 12), ("autoreplace", 1), ("failmode", 1)],
@@ -736,7 +736,7 @@ mod tests {
         );
         assert_eq!(feature_guid_for_short_name("nonexistent_feature"), None);
         assert_eq!(ZFS_FEATURE_GUIDS.len(), 47);
-        assert!(is_user_prop("org.curie:pool"));
+        assert!(is_user_prop("org.elysia:pool"));
         assert!(!is_user_prop("usage:"));
         assert!(!is_user_prop(":foo"));
         assert!(!is_user_prop("foo@bar:baz"));

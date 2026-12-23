@@ -4,7 +4,7 @@
 
 This document records:
 1. The **3-Tier `ZFS-FV` Specification-First Verification Architecture**.
-2. Concrete **OpenZFS 2.4.5 C divergences, undocumented on-disk layouts, and parser/writer subtleties** uncovered via differential oracle testing (`curie-zfs-oracle` + `zdb`).
+2. Concrete **OpenZFS 2.4.5 C divergences, undocumented on-disk layouts, and parser/writer subtleties** uncovered via differential oracle testing (`elysia-zfs-oracle` + `zdb`).
 
 ---
 

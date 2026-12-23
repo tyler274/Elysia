@@ -88,7 +88,7 @@ fn on_panic(info: &PanicInfo) -> ! {
             ));
         }
         arch::x86_64::debug::dump_panic_diagnostics();
-        arch::x86_64::serial::emergency_write_fmt(format_args!("CURIE_FC_EXIT=1\n"));
+        arch::x86_64::serial::emergency_write_fmt(format_args!("ELYSIA_EXIT=1\n"));
     }
 
     if let Some(location) = info.location() {
@@ -723,7 +723,7 @@ async fn run_x86_64_nvme_gpu_smoke() {
         nvme.irq_count(),
     ));
     arch::x86_64::serial::write_fmt(format_args!("ELYSIA_NVME_GPU_SMOKE_PASS\n"));
-    arch::x86_64::serial::write_fmt(format_args!("CURIE_FC_EXIT=0\n"));
+    arch::x86_64::serial::write_fmt(format_args!("ELYSIA_EXIT=0\n"));
     ArchImpl::power_off();
 }
 

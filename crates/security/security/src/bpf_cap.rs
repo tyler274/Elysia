@@ -4,7 +4,7 @@
 //! This module is pure-safe `#![no_std]` policy code with zero heap
 //! allocation:
 //! - [`BpfSigEnforcement`] / [`BpfSigEnvelope`] / [`BpfTrustStore`] govern
-//!   signed BPF bytecode verification with explicit `Sprout` `/var/lib/sbctl`
+//!   signed BPF bytecode verification with explicit `PhiLia093` `/var/lib/sbctl`
 //!   PKI and `M8.6b` `VTL1` attestation flags. No signature is ever accepted
 //!   without confirmation from a configured verifier callback.
 //! - [`BpfTokenPolicy`] models `BPF_TOKEN` mount delegation using strict
@@ -32,13 +32,13 @@ pub const BPF_SIG_MAX_SIG_LEN: usize = 512;
 
 /// Envelope flag indicating `M8.6b` `VTL1` enforcement attestation.
 pub const BPF_SIG_FLAG_VTL1_ATTESTED: u32 = 1 << 0;
-/// Envelope flag indicating key origin in the `Sprout` `/var/lib/sbctl` PKI keyring.
+/// Envelope flag indicating key origin in the `PhiLia093` `/var/lib/sbctl` PKI keyring.
 pub const BPF_SIG_FLAG_SBCTL_PKI: u32 = 1 << 1;
 /// Mask of all defined [`BpfSigEnvelope`] header flag bits.
 pub const BPF_SIG_KNOWN_FLAGS: u32 = BPF_SIG_FLAG_VTL1_ATTESTED | BPF_SIG_FLAG_SBCTL_PKI;
 
-/// Keyring origin label for `Sprout` `/var/lib/sbctl` PKI anchors.
-pub const SPROUT_SBCTL_KEYRING_LABEL: &str = "sprout:/var/lib/sbctl";
+/// Keyring origin label for `PhiLia093` `/var/lib/sbctl` PKI anchors.
+pub const PHILIA093_SBCTL_KEYRING_LABEL: &str = "philia093:/var/lib/sbctl";
 
 /// Maximum number of anchored keys stored in [`StaticBpfTrustStore`].
 pub const MAX_STATIC_BPF_KEYS: usize = 16;
@@ -131,8 +131,8 @@ impl BpfSigAlg {
 /// Provenance keyring for a trusted BPF signing key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BpfKeyOrigin {
-    /// Key imported from `Sprout` `/var/lib/sbctl` Secure Boot PKI.
-    SproutSbctl,
+    /// Key imported from `PhiLia093` `/var/lib/sbctl` Secure Boot PKI.
+    PhiLia093Sbctl,
     /// Key attested directly by the `M8.6b` `VTL1` isolated enforcement plane.
     Vtl1Attested,
     /// Key anchored in the platform kernel keyring.
@@ -378,7 +378,7 @@ impl<'a> BpfSigEnvelope<'a> {
         (self.flags & BPF_SIG_FLAG_VTL1_ATTESTED) != 0
     }
 
-    /// Returns whether the envelope marks its signing key as `Sprout` `/var/lib/sbctl` PKI.
+    /// Returns whether the envelope marks its signing key as `PhiLia093` `/var/lib/sbctl` PKI.
     pub const fn is_sbctl_pki(&self) -> bool {
         (self.flags & BPF_SIG_FLAG_SBCTL_PKI) != 0
     }
@@ -461,13 +461,13 @@ impl BpfKeyEntry {
         })
     }
 
-    /// Anchors a key from the `Sprout` `/var/lib/sbctl` PKI keyring.
-    pub fn sprout_sbctl(key_id: &[u8], alg: BpfSigAlg, vtl1_attested: bool) -> Option<Self> {
+    /// Anchors a key from the `PhiLia093` `/var/lib/sbctl` PKI keyring.
+    pub fn philia093_sbctl(key_id: &[u8], alg: BpfSigAlg, vtl1_attested: bool) -> Option<Self> {
         Self::new(
             key_id,
             BpfKeyMetadata {
                 alg,
-                origin: BpfKeyOrigin::SproutSbctl,
+                origin: BpfKeyOrigin::PhiLia093Sbctl,
                 vtl1_attested,
                 revoked: false,
             },
@@ -493,7 +493,7 @@ impl BpfKeyEntry {
     }
 }
 
-/// Fixed-size, `#![no_std]` trust store backed by anchored `Sprout`/`VTL1` keys
+/// Fixed-size, `#![no_std]` trust store backed by anchored `PhiLia093`/`VTL1` keys
 /// and an optional cryptographic verifier callback.
 #[derive(Clone, Copy)]
 pub struct StaticBpfTrustStore {
@@ -1056,7 +1056,7 @@ mod tests {
 
     #[test]
     fn envelope_parser_accepts_valid_and_rejects_malformed() {
-        let key_id = b"sprout-sbctl-2026";
+        let key_id = b"philia093-sbctl-2026";
         let digest = [0x11u8; BPF_SIG_DIGEST_LEN];
         let sig = [0x22u8; 64];
         let raw = build_envelope(
@@ -1175,7 +1175,7 @@ mod tests {
         let mut no_verifier_store = StaticBpfTrustStore::empty();
         assert!(
             no_verifier_store
-                .insert(BpfKeyEntry::sprout_sbctl(key_id, BpfSigAlg::Ed25519, true).unwrap())
+                .insert(BpfKeyEntry::philia093_sbctl(key_id, BpfSigAlg::Ed25519, true).unwrap())
         );
         let res_no_cb = verify_program_signature(
             bytecode,
@@ -1192,7 +1192,9 @@ mod tests {
         let mut store = StaticBpfTrustStore::empty()
             .with_require_vtl1(true)
             .with_verifier(Some(test_verifier));
-        assert!(store.insert(BpfKeyEntry::sprout_sbctl(key_id, BpfSigAlg::Ed25519, true).unwrap()));
+        assert!(
+            store.insert(BpfKeyEntry::philia093_sbctl(key_id, BpfSigAlg::Ed25519, true).unwrap())
+        );
 
         let ok = verify_program_signature(bytecode, Some(&env), &store, BpfSigEnforcement::Enforce);
         assert!(ok.allowed);
@@ -1201,7 +1203,7 @@ mod tests {
             ok.status,
             BpfSigStatus::Valid {
                 alg: BpfSigAlg::Ed25519,
-                origin: BpfKeyOrigin::SproutSbctl,
+                origin: BpfKeyOrigin::PhiLia093Sbctl,
                 vtl1_attested: true,
             }
         );
@@ -1312,7 +1314,7 @@ mod tests {
             required_rights: BpfCapRights::CAP_BPF_MAP_READ,
             sig_status: BpfSigStatus::Valid {
                 alg: BpfSigAlg::Ed25519,
-                origin: BpfKeyOrigin::SproutSbctl,
+                origin: BpfKeyOrigin::PhiLia093Sbctl,
                 vtl1_attested: true,
             },
             sig_enforcement: BpfSigEnforcement::Enforce,

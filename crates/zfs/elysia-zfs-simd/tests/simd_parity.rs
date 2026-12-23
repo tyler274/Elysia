@@ -14,11 +14,11 @@ use elysia_zfs_simd::{
 };
 
 fn oracle_dir() -> Option<PathBuf> {
-    let v2 = PathBuf::from("/tmp/curie-zfs-oracle-fixtures-v2");
+    let v2 = PathBuf::from("/tmp/elysia-zfs-oracle-fixtures-v2");
     if v2.is_dir() {
         return Some(v2);
     }
-    let v1 = PathBuf::from("/tmp/curie-zfs-oracle-fixtures");
+    let v1 = PathBuf::from("/tmp/elysia-zfs-oracle-fixtures");
     if v1.is_dir() { Some(v1) } else { None }
 }
 

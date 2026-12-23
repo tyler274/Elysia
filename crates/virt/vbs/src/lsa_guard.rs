@@ -3,7 +3,7 @@
 //! Pure-safe `#![no_std]` policy model enforcing hardening controls for sensitive `VTL0`
 //! authentication daemons (e.g. credential brokers, SSH/FIDO2 agents, TPM2 helpers):
 //! - Signed-only executable, shared library, and dynamic `dlopen` loading bound to a
-//!   trusted `Sprout` / local `sbctl` PKI digest, plus unconditional denial of
+//!   trusted `PhiLia093` / local `sbctl` PKI digest, plus unconditional denial of
 //!   `LD_PRELOAD`-class injection loads.
 //! - Hard denial of cross-process memory introspection and injection (`ptrace`,
 //!   `process_vm_readv`, `process_vm_writev`, `/proc/<pid>/mem`) targeting a protected PID.
@@ -313,7 +313,7 @@ impl<const MAX_DAEMONS: usize, const MAX_REGIONS: usize> LsaDaemonGuard<MAX_DAEM
     /// Verifies an executable, shared library, `dlopen`, or `LD_PRELOAD` load targeting `pid`.
     ///
     /// Unprotected PIDs are unaffected. Protected PIDs unconditionally deny `LD_PRELOAD`
-    /// injection and require a valid `SproutSbctl`-anchored signature matching both
+    /// injection and require a valid `PhiLia093Sbctl`-anchored signature matching both
     /// `image_sha256` and the daemon's `trusted_pki_digest`.
     pub fn check_load<V: SignatureVerifier>(
         &self,
@@ -351,7 +351,7 @@ impl<const MAX_DAEMONS: usize, const MAX_REGIONS: usize> LsaDaemonGuard<MAX_DAEM
                 LoadKind::LdPreload => LsaGuardError::LdPreloadDenied,
             });
         }
-        if verdict.keyring != KeyringOrigin::SproutSbctl
+        if verdict.keyring != KeyringOrigin::PhiLia093Sbctl
             || !digests_equal(&verdict.signer_digest, trusted)
         {
             return Err(LsaGuardError::UntrustedSigner);
@@ -556,7 +556,7 @@ mod tests {
         StubVerifier {
             verdict: SigVerification {
                 status: SigStatus::Valid,
-                keyring: KeyringOrigin::SproutSbctl,
+                keyring: KeyringOrigin::PhiLia093Sbctl,
                 signer_digest: pki,
                 image_sha256: hash,
             },
@@ -611,7 +611,7 @@ mod tests {
         let bad_sig = StubVerifier {
             verdict: SigVerification {
                 status: SigStatus::Invalid,
-                keyring: KeyringOrigin::SproutSbctl,
+                keyring: KeyringOrigin::PhiLia093Sbctl,
                 signer_digest: pki,
                 image_sha256: hash,
             },

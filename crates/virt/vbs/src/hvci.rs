@@ -12,7 +12,7 @@
 //! [`CodePageState::DynamicStagingRwNx`] and transition atomically to
 //! [`CodePageState::DynamicSealedRx`] only when invoked by `VTL1` after passing both the
 //! [`DriverBlocklist`] SHA-256 check and a cryptographic signature check bound to the
-//! configured `Sprout` / local `sbctl` PKI digest.
+//! configured `PhiLia093` / local `sbctl` PKI digest.
 
 #![forbid(unsafe_code)]
 
@@ -306,8 +306,8 @@ pub enum SigStatus {
 /// Trusted keyring origin for dynamic code signing keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyringOrigin {
-    /// Key anchored in the `Sprout` / local `sbctl` Secure Boot PKI digest.
-    SproutSbctl,
+    /// Key anchored in the `PhiLia093` / local `sbctl` Secure Boot PKI digest.
+    PhiLia093Sbctl,
     /// Unrecognized or untrusted keyring source.
     Unknown,
 }
@@ -328,7 +328,7 @@ pub struct SigVerification {
 /// Hook decoupling HVCI policy enforcement from concrete signature cryptography.
 ///
 /// The L0/`VTL1` runtime wires an Ed25519 / RSA / ML-DSA verifier bound to the
-/// `Sprout` / local `sbctl` PKI anchor through this trait.
+/// `PhiLia093` / local `sbctl` PKI anchor through this trait.
 pub trait SignatureVerifier {
     /// Verifies `signature` over `image_sha256` against `trusted_pki_digest`.
     fn verify_image(
@@ -519,7 +519,7 @@ pub struct HvciPolicyEngine<
 impl<const MAX_REGIONS: usize, const MAX_BLOCKLIST: usize>
     HvciPolicyEngine<MAX_REGIONS, MAX_BLOCKLIST>
 {
-    /// Constructs a new HVCI policy engine for `arch` using `caps` and the `Sprout`/local
+    /// Constructs a new HVCI policy engine for `arch` using `caps` and the `PhiLia093`/local
     /// `sbctl` trusted PKI digest.
     pub const fn new(
         arch: VsmArch,
@@ -542,7 +542,7 @@ impl<const MAX_REGIONS: usize, const MAX_BLOCKLIST: usize>
         self.exec_model
     }
 
-    /// Returns the configured `Sprout` / local `sbctl` PKI digest.
+    /// Returns the configured `PhiLia093` / local `sbctl` PKI digest.
     #[inline]
     pub const fn trusted_pki_digest(&self) -> &[u8; 32] {
         &self.trusted_pki_digest
@@ -833,7 +833,7 @@ impl<const MAX_REGIONS: usize, const MAX_BLOCKLIST: usize>
     ///    [`HvciError::InvalidStateTransition`]).
     /// 3. SHA-256 digest checked against [`DriverBlocklist`]; blocklisted images are
     ///    quarantined immediately with [`HvciError::DriverBlocklisted`].
-    /// 4. Cryptographic signature verified via `verifier` against the configured `Sprout` /
+    /// 4. Cryptographic signature verified via `verifier` against the configured `PhiLia093` /
     ///    local `sbctl` PKI digest; missing, invalid, tampered, wrong-keyring, or mismatched
     ///    digest results quarantine the page with [`HvciError::SignatureInvalid`].
     /// 5. Only when every check passes does the page transition atomically to
@@ -877,7 +877,7 @@ impl<const MAX_REGIONS: usize, const MAX_BLOCKLIST: usize>
 
         let verdict = verifier.verify_image(&image_sha256, signature, &self.trusted_pki_digest);
         let sig_ok = verdict.status == SigStatus::Valid
-            && verdict.keyring == KeyringOrigin::SproutSbctl
+            && verdict.keyring == KeyringOrigin::PhiLia093Sbctl
             && digests_equal(&verdict.signer_digest, &self.trusted_pki_digest)
             && digests_equal(&verdict.image_sha256, &image_sha256);
 
@@ -1007,7 +1007,7 @@ mod tests {
         StubVerifier {
             verdict: SigVerification {
                 status: SigStatus::Valid,
-                keyring: KeyringOrigin::SproutSbctl,
+                keyring: KeyringOrigin::PhiLia093Sbctl,
                 signer_digest: pki,
                 image_sha256: hash,
             },
@@ -1235,7 +1235,7 @@ mod tests {
         let unsigned_v = StubVerifier {
             verdict: SigVerification {
                 status: SigStatus::Missing,
-                keyring: KeyringOrigin::SproutSbctl,
+                keyring: KeyringOrigin::PhiLia093Sbctl,
                 signer_digest: pki,
                 image_sha256: [0x01; 32],
             },
@@ -1248,7 +1248,7 @@ mod tests {
         let tampered_v = StubVerifier {
             verdict: SigVerification {
                 status: SigStatus::Invalid,
-                keyring: KeyringOrigin::SproutSbctl,
+                keyring: KeyringOrigin::PhiLia093Sbctl,
                 signer_digest: pki,
                 image_sha256: [0x02; 32],
             },
@@ -1276,7 +1276,7 @@ mod tests {
             Err(HvciError::SignatureInvalid)
         );
 
-        // Even with a VALID signature from Sprout/sbctl, a blocklisted driver is refused.
+        // Even with a VALID signature from PhiLia093/sbctl, a blocklisted driver is refused.
         let valid_bad_v = valid_verifier(pki, bad_driver);
         assert_eq!(
             engine.seal_dynamic_code(

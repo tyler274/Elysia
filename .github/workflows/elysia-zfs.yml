@@ -93,7 +93,7 @@ jobs:
       - name: Install Nix
         uses: cachix/install-nix-action@v31
 
-      # zdb comes from the nixpkgs pin the curie-zfs-oracle uses (zfs-user 2.4.5).
+      # zdb comes from the nixpkgs pin the elysia-zfs-oracle uses (zfs-user 2.4.5).
       - name: raidz_host (scrub-repair, writes, degraded reads, zdb -e -bbcc)
         run: |
           nix shell \

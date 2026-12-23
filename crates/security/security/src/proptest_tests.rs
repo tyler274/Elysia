@@ -255,7 +255,7 @@ proptest! {
         let sig_status = if sig_valid {
             BpfSigStatus::Valid {
                 alg: BpfSigAlg::Ed25519,
-                origin: BpfKeyOrigin::SproutSbctl,
+                origin: BpfKeyOrigin::PhiLia093Sbctl,
                 vtl1_attested: true,
             }
         } else {

@@ -243,8 +243,8 @@ impl fmt::Display for SecurityProfile {
 /// Firmware-to-kernel handoff protocol used to boot Elysia.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BootProtocol {
-    /// UEFI boot via the Sprout bootloader with optional Secure Boot / TPM2 attestation.
-    UefiSprout,
+    /// UEFI boot via the PhiLia093 bootloader with optional Secure Boot / TPM2 attestation.
+    UefiPhilia093,
     /// Direct Xen/Firecracker PVH boot protocol (`x86_64`).
     Pvh,
     /// Flattened Device Tree boot protocol (`aarch64`, `riscv64`).
@@ -256,7 +256,7 @@ impl BootProtocol {
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
-            Self::UefiSprout => "uefi-sprout",
+            Self::UefiPhilia093 => "uefi-philia093",
             Self::Pvh => "pvh",
             Self::Fdt => "fdt",
         }
@@ -267,8 +267,10 @@ impl BootProtocol {
     pub const fn supports_arch(&self, arch: TargetArch) -> bool {
         matches!(
             (self, arch),
-            (Self::UefiSprout, TargetArch::X86_64 | TargetArch::Aarch64)
-                | (Self::Pvh, TargetArch::X86_64)
+            (
+                Self::UefiPhilia093,
+                TargetArch::X86_64 | TargetArch::Aarch64
+            ) | (Self::Pvh, TargetArch::X86_64)
                 | (Self::Fdt, TargetArch::Aarch64 | TargetArch::Riscv64)
         )
     }
@@ -455,9 +457,9 @@ mod tests {
 
     #[test]
     fn boot_protocol_arch_matrix() {
-        assert!(BootProtocol::UefiSprout.supports_arch(TargetArch::X86_64));
-        assert!(BootProtocol::UefiSprout.supports_arch(TargetArch::Aarch64));
-        assert!(!BootProtocol::UefiSprout.supports_arch(TargetArch::Riscv64));
+        assert!(BootProtocol::UefiPhilia093.supports_arch(TargetArch::X86_64));
+        assert!(BootProtocol::UefiPhilia093.supports_arch(TargetArch::Aarch64));
+        assert!(!BootProtocol::UefiPhilia093.supports_arch(TargetArch::Riscv64));
 
         assert!(BootProtocol::Pvh.supports_arch(TargetArch::X86_64));
         assert!(!BootProtocol::Pvh.supports_arch(TargetArch::Aarch64));
@@ -473,7 +475,7 @@ mod tests {
         let id = KernelIdentity::new(
             TargetArch::X86_64,
             SecurityProfile::Strict,
-            BootProtocol::UefiSprout,
+            BootProtocol::UefiPhilia093,
         )
         .expect("valid x86_64 UEFI identity");
         assert_eq!(id.name, ELYSIA_KERNEL_NAME);

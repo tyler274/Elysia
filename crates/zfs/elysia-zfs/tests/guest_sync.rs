@@ -216,15 +216,15 @@ fn guest_sync_survives_restart() {
 /// key over `/dev/zfs`, writes and fsyncs a file on the encrypted child, kills
 /// the VM, verifies after a fresh boot (and verifies the old fixture key fails),
 /// then checks the image with OpenZFS `zdb -e -bbcc` and `zdb -e -d` and reads
-/// the file back through OpenZFS (`zdb -K -r` and `curie-zfs-oracle verify
-/// --child-key`). Requires gcc, OpenZFS `zdb`, `curie-zfs-oracle` (or
-/// `CURIE_ZFS_ORACLE`) and `ELYSIA_ZFS_ORACLE_DIR` (default
-/// `/tmp/curie-zfs-oracle-fixtures-v2`).
+/// the file back through OpenZFS (`zdb -K -r` and `elysia-zfs-oracle verify
+/// --child-key`). Requires gcc, OpenZFS `zdb`, `elysia-zfs-oracle` (or
+/// `ELYSIA_ZFS_ORACLE`) and `ELYSIA_ZFS_ORACLE_DIR` (default
+/// `/tmp/elysia-zfs-oracle-fixtures-v2`).
 #[test]
 #[ignore = "requires Firecracker, OpenZFS fixtures and a built x86_64 Elysia kernel"]
 fn guest_encrypted_child_survives_restart() {
     let fixtures = std::env::var("ELYSIA_ZFS_ORACLE_DIR")
-        .unwrap_or_else(|_| String::from("/tmp/curie-zfs-oracle-fixtures-v2"));
+        .unwrap_or_else(|_| String::from("/tmp/elysia-zfs-oracle-fixtures-v2"));
     let fixtures = Path::new(&fixtures);
     for (pool, format, key_name) in [
         ("encraw", "raw", "encrypted-raw.key"),
@@ -377,7 +377,7 @@ fn assert_zdb_rejects_old_key(
 /// Reads the guest-written sentinel back through OpenZFS on the host, once with
 /// `zdb -K ... -r` (also asserting the old fixture key is rejected) and once
 /// with `zfs load-key` (root + `--child-key`) and `zfs mount -a` inside the
-/// unprivileged `curie-zfs-oracle` VM, which also scrubs the pool.
+/// unprivileged `elysia-zfs-oracle` VM, which also scrubs the pool.
 fn openzfs_reads_sentinel(
     out: &Path,
     pool: &str,
@@ -421,7 +421,7 @@ fn openzfs_reads_sentinel(
         &copy_old,
     );
 
-    let oracle = std::env::var("CURIE_ZFS_ORACLE").unwrap_or_else(|_| "curie-zfs-oracle".into());
+    let oracle = std::env::var("ELYSIA_ZFS_ORACLE").unwrap_or_else(|_| "elysia-zfs-oracle".into());
     let report_path = out.join("verify-report.json");
     let status = Command::new(oracle)
         .args(verify_oracle_args(
@@ -443,7 +443,7 @@ fn openzfs_reads_sentinel(
     );
     assert!(
         status.success(),
-        "{pool}: curie-zfs-oracle verify failed:\n{report}"
+        "{pool}: elysia-zfs-oracle verify failed:\n{report}"
     );
     let digest: String = elysia_zfs::checksum::sha256_digest(SENTINEL)
         .iter()
@@ -605,7 +605,7 @@ fn verify_command_args_never_embed_child_key() {
 #[ignore = "requires OpenZFS fixtures and host zdb"]
 fn rekey_child_image_passes_openzfs_zdb() {
     let fixtures = std::env::var("ELYSIA_ZFS_ORACLE_DIR")
-        .unwrap_or_else(|_| String::from("/tmp/curie-zfs-oracle-fixtures-v2"));
+        .unwrap_or_else(|_| String::from("/tmp/elysia-zfs-oracle-fixtures-v2"));
     let fixtures = Path::new(&fixtures);
     for (pool, format, key_name) in [
         ("encraw", "raw", "encrypted-raw.key"),

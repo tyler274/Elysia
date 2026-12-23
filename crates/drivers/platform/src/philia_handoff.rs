@@ -2,7 +2,7 @@
 //! Table handoff record (`PHILIA_HANDOFF_GUID`).
 //!
 //! Decodes and validates the exact 64-byte little-endian `RawBootHandoffV1`
-//! record emitted by Sprout / PhiLia093 with IEEE 802.3 CRC-32 verification,
+//! record emitted by PhiLia093 with IEEE 802.3 CRC-32 verification,
 //! strict reserved-bit/word checking, AMD SKINIT SLB bounds validation, and
 //! fail-closed policy invariants.
 

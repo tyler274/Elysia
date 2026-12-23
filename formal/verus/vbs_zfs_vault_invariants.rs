@@ -122,7 +122,7 @@ pub proof fn lemma_cross_dataset_replay_rejected(
 {
 }
 
-/// Proof 3: Sprout TPM2 or AMD SKINIT PCR digest mismatch is always rejected.
+/// Proof 3: PhiLia093 TPM2 or AMD SKINIT PCR digest mismatch is always rejected.
 pub proof fn lemma_pcr_mismatch_rejected(
     slot: SpecKeySlot,
     handle: SpecKeyHandle,

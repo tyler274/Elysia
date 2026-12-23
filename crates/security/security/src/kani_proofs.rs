@@ -407,7 +407,7 @@ fn kani_bpf_sig_enforce_rejects_unsigned_and_tampered() {
     let status = match kind % 9 {
         0 => BpfSigStatus::Valid {
             alg: BpfSigAlg::Ed25519,
-            origin: BpfKeyOrigin::SproutSbctl,
+            origin: BpfKeyOrigin::PhiLia093Sbctl,
             vtl1_attested: kani::any(),
         },
         1 => BpfSigStatus::Unsigned,
