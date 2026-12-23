@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+pub mod cow_oracle;
 pub mod kvm_abi;
 pub mod nested;
 pub mod npt;

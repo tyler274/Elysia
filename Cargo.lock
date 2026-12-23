@@ -66,6 +66,9 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 [[package]]
 name = "asym-sched"
 version = "0.1.0"
+dependencies = [
+ "loom",
+]
 
 [[package]]
 name = "async-lock"
@@ -361,6 +364,9 @@ dependencies = [
 [[package]]
 name = "cpufreq"
 version = "0.1.0"
+dependencies = [
+ "loom",
+]
 
 [[package]]
 name = "cpufreq-amd"
@@ -1378,6 +1384,7 @@ name = "net-sockopt"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.11.1",
+ "loom",
 ]
 
 [[package]]
