@@ -29,6 +29,7 @@
 #![warn(missing_docs)]
 
 pub mod backend;
+pub mod compat_profile;
 pub mod dma_drtm;
 pub mod enclave;
 pub mod gmet_npt;

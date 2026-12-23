@@ -6,11 +6,12 @@
 //! [`arbitrate_candidates`]), Linux `v7.4` misfit migration and `asym_packing`
 //! helpers, and integer Energy-Aware Scheduling (EAS) `delta-E` evaluation.
 
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, loom)), no_std)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod arbitration;
+pub mod assurance_oracle;
 pub mod descriptor;
 pub mod eas;
 pub mod migration;

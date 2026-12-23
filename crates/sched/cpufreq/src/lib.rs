@@ -1,4 +1,4 @@
-//! Pure-safe `#![no_std]` cpufreq governor, `PELT`, `FIE`, `uclamp`, `EPP`, and
+//! Pure-safe `#![cfg_attr(not(any(test, loom)), no_std)]` cpufreq governor, `PELT`, `FIE`, `uclamp`, `EPP`, and
 //! Linux `v7.4` `steal_governor` policy models for Elysia.
 //!
 //! Zero heap allocation, zero floats, zero `unsafe`. Every Linux `v7.4` fix is backed
@@ -10,6 +10,7 @@
 
 pub mod governors;
 pub mod pelt;
+pub mod power_cat;
 pub mod uclamp;
 
 #[cfg(kani)]

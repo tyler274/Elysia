@@ -609,3 +609,63 @@ targets = [
 ]
 symbols = ["ContainmentError", "DatasetPool", "DatasetState", "IdRange"]
 binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/vmm_cow_svm_invariants.rs"
+targets = [
+  "crates/virt/vmm/src/cow_oracle/mod.rs",
+  "crates/virt/vmm/src/cow_oracle/cow_checkpoint.rs",
+  "crates/virt/vmm/src/cow_oracle/svm_oracle.rs",
+]
+symbols = ["CowEpochTable", "VcpuStateSnapshot", "GuestMemfdFolio", "IommuPerfOptConfig"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/vbs_compat_profile_invariants.rs"
+targets = [
+  "crates/virt/vbs/src/compat_profile/mod.rs",
+  "crates/virt/vbs/src/compat_profile/vbs_profile.rs",
+  "crates/virt/vbs/src/compat_profile/binary_compat.rs",
+]
+symbols = ["VbsProfile", "NptMapping", "validate_npt_mapping", "evaluate_compat"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/rdma_nvirt_oracle_invariants.rs"
+targets = [
+  "crates/net/rdma/src/rdma_nvirt_oracle/mod.rs",
+  "crates/net/rdma/src/rdma_nvirt_oracle/rdma_oracle.rs",
+  "crates/net/rdma/src/rdma_nvirt_oracle/nvirt_oracle.rs",
+]
+symbols = ["kani_proofs", "loom_tests"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/net74_oracle_invariants.rs"
+targets = [
+  "crates/net/net-sockopt/src/net74_oracle/mod.rs",
+  "crates/net/net-sockopt/src/net74_oracle/coredump.rs",
+  "crates/net/net-sockopt/src/net74_oracle/pidfd_thread.rs",
+  "crates/net/net-sockopt/src/net74_oracle/tcp_roccet.rs",
+  "crates/net/net-sockopt/src/net74_oracle/nf_memcg.rs",
+]
+symbols = ["CORE_PAGE_SIZE", "CoreError"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/power_cat_invariants.rs"
+targets = ["crates/sched/cpufreq/src/power_cat/mod.rs"]
+symbols = ["AmuFieSample", "CatAllocator"]
+constants = { MAX_MBA_DELAY_PCT = 90, PERMILLE_SCALE = 1000 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/asym_assurance_invariants.rs"
+targets = [
+  "crates/sched/asym-sched/src/assurance_oracle/mod.rs",
+  "crates/sched/asym-sched/src/assurance_oracle/assurance.rs",
+  "crates/sched/asym-sched/src/assurance_oracle/topology.rs",
+  "crates/sched/asym-sched/src/assurance_oracle/migration.rs",
+]
+symbols = ["assurance", "kani_proofs"]
+binding = "model-bound"

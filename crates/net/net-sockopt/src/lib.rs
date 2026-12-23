@@ -1,9 +1,11 @@
 //! Pure-safe Linux socket option (`setsockopt`/`getsockopt`) constants,
 //! `SendFlags` / `RecvFlags`, buffer clamping, and `struct ucred` encoding.
 
-#![no_std]
+#![cfg_attr(not(any(test, loom)), no_std)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+
+pub mod net74_oracle;
 
 use bitflags::bitflags;
 use core::mem::size_of;
