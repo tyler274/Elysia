@@ -16,6 +16,7 @@
 #![warn(missing_docs)]
 
 pub mod containment;
+pub mod oci_containment;
 pub mod pod_sock;
 pub mod subid;
 
