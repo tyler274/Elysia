@@ -581,3 +581,31 @@ targets = [
 ]
 symbols = ["SlabSlot", "SwapGateFlags", "check_swappable", "EphemeralNonceGen"]
 binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/cve_e2e_closure_invariants.rs"
+targets = [
+  "crates/security/cve-proofs/src/e2e_harness/cve_ledger.rs",
+  "crates/security/cve-proofs/src/e2e_harness/hid_planner.rs",
+]
+symbols = ["CveRecord", "CveStatus", "HidBootKeyboardReport", "HidMouseReport"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/mitigation_wcet_invariants.rs"
+targets = [
+  "crates/sched/rt/src/redteam_wcet/mod.rs",
+]
+symbols = ["Mitigation", "SecurityProfile", "ExploitProbeKind", "MitigationWcetMatrix"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/oci_zfs_containment_invariants.rs"
+targets = [
+  "crates/security/oci-sandbox/src/oci_containment/mod.rs",
+  "crates/security/oci-sandbox/src/oci_containment/dataset.rs",
+  "crates/security/oci-sandbox/src/oci_containment/caps.rs",
+  "crates/security/oci-sandbox/src/oci_containment/subid.rs",
+]
+symbols = ["ContainmentError", "DatasetPool", "DatasetState", "IdRange"]
+binding = "model-bound"

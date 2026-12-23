@@ -1446,6 +1446,9 @@ dependencies = [
 [[package]]
 name = "oci-sandbox"
 version = "0.1.0"
+dependencies = [
+ "loom",
+]
 
 [[package]]
 name = "once_cell"
