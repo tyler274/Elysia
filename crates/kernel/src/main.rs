@@ -401,7 +401,15 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
             match mount_res {
                 Ok(()) => {
                     root_disk = Some(RootDiskSource::Virtio(idx));
-                    if idx > 0 {
+                    if let Some(ds) = opts
+                        .zfs_root_dataset
+                        .as_deref()
+                        .filter(|_| root_fs == "zfs")
+                    {
+                        log::info!(
+                            "Mounted x86_64 root FS (zfs, dataset={ds}) from virtio-blk disk #{idx}"
+                        );
+                    } else if idx > 0 {
                         log::info!(
                             "Mounted x86_64 root FS ({root_fs}) from virtio-blk disk #{idx}"
                         );
@@ -801,11 +809,16 @@ fn parse_args(args: &str) -> KOptions {
             }
         } else if let Some(val) = tok.strip_prefix("init=") {
             kopts.init = Some(PathBuf::from(val));
-        } else if let Some(val) = tok.strip_prefix("root=")
-            && val.starts_with("/dev/vd")
-            && kopts.root_fs.is_none()
-        {
-            kopts.root_fs = Some("ext4fs".to_string());
+        } else if let Some(val) = tok.strip_prefix("root=") {
+            if let Some(dataset) = val.strip_prefix("zfs:") {
+                if let Err(err) = elysia_zfs::validate_root_dataset_name(dataset) {
+                    panic!("Refusing boot: {err}");
+                }
+                kopts.root_fs = Some("zfs".to_string());
+                kopts.zfs_root_dataset = Some(dataset.to_string());
+            } else if val.starts_with("/dev/vd") && kopts.root_fs.is_none() {
+                kopts.root_fs = Some("ext4fs".to_string());
+            }
         }
     }
 
