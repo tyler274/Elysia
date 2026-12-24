@@ -219,6 +219,17 @@ jobs:
           ./scripts/test_x86_64_pcie_smoke.sh | tee x86_64-pcie-smoke.log
           echo '**x86_64 QEMU q35 smoke passed:** ECAM config space, MSI-X, AMD-Vi enable, IOAPIC and NVMe PRP read-back through `MmioRegion`.' >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run QEMU q35 ZFS root boot smoke (root=zfs:rpool)
+        shell: bash
+        run: |
+          cargo run --manifest-path crates/zfs/elysia-zfs-cli/Cargo.toml --target x86_64-unknown-linux-gnu --example make_root_smoke_pool -- "$RUNNER_TEMP/zfs-root-smoke.img" rpool
+          ./scripts/test_x86_64_zfs_root_smoke.sh \
+            --pool-image "$RUNNER_TEMP/zfs-root-smoke.img" \
+            --dataset rpool \
+            --init /sbin/init \
+            --expect ELYSIA_ZFS_ROOT_SMOKE_PASS | tee x86_64-zfs-root-smoke.log
+          echo '**x86_64 QEMU q35 ZFS root smoke passed:** `root=zfs:rpool` mounted via `elysia-zfs`, executed static `/sbin/init`, exited `ELYSIA_EXIT=0`.' >> "$GITHUB_STEP_SUMMARY"
+
   tier1-arm64-qemu-el2:
     name: Tier 1 — arm64 QEMU virt EL2→EL1 boot, 4-CPU SMP, PID 1 userspace
     needs: tier0-lint-and-unit
