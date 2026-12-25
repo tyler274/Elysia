@@ -253,7 +253,7 @@ jobs:
   tier1-x86_64-firecracker:
     name: Tier 1 — x86_64 kernel and usertest image (live boot requires KVM + Firecracker)
     needs: tier0-lint-and-unit
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
 
     steps:
       - name: Checkout repository
@@ -272,7 +272,10 @@ jobs:
 
       - name: Build x86_64 release kernel and ext4 usertest rootfs image
         run: |
-          command -v mkfs.ext4 >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y e2fsprogs)
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ] && ! command -v mkfs.ext4 >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y e2fsprogs
+          fi
+          command -v mkfs.ext4 >/dev/null 2>&1
           cargo build --release --target x86_64-unknown-none
           ./scripts/create-image-x86_64.sh
 
@@ -299,6 +302,7 @@ jobs:
           echo '**Live Firecracker passed:** 4-vCPU smoke and rootfs usertests.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install QEMU (x86_64)
+        if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install -y qemu-system-x86
 
       - name: Run QEMU q35 PCIe, NVMe and AMD-Vi smoke
@@ -321,7 +325,7 @@ jobs:
   tier1-arm64-qemu-el2:
     name: Tier 1 — arm64 QEMU virt EL2→EL1 boot, 4-CPU SMP, PID 1 userspace
     needs: tier0-lint-and-unit
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
 
     steps:
       - name: Checkout repository
@@ -339,6 +343,7 @@ jobs:
           cache-on-failure: false
 
       - name: Install QEMU and e2fsprogs
+        if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install -y qemu-system-arm e2fsprogs
 
       - name: Build arm64 release kernel
@@ -363,7 +368,7 @@ jobs:
   tier1-riscv64-qemu-virt:
     name: Tier 1 — riscv64gc QEMU virt (OpenSBI, Sv39 W^X, HSM SMP, U-mode PID 1)
     needs: tier0-lint-and-unit
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
 
     steps:
       - name: Checkout repository
@@ -381,6 +386,7 @@ jobs:
           cache-on-failure: false
 
       - name: Install QEMU (riscv64 with bundled OpenSBI)
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           # qemu-system-riscv64 moved out of qemu-system-misc into its own package.
@@ -409,7 +415,7 @@ jobs:
   tier2-kani-verification:
     name: Tier 2 — Kani (${{ matrix.shard }})
     needs: affected-crates
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -544,7 +550,7 @@ jobs:
   tier2-tcb-and-loom:
     name: Tier 2 — Loom exhaustive concurrency models
     needs: affected-crates
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 25
 
     steps:
@@ -602,7 +608,7 @@ jobs:
   tier2-miri-core:
     name: Tier 2 — Miri Tree Borrows (core, vmm, arch, ostd, memory)
     needs: affected-crates
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 25
 
     steps:
@@ -659,7 +665,7 @@ jobs:
   tier2-miri-crates-a:
     name: Tier 2 — Miri Tree Borrows (crates shard A)
     needs: affected-crates
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 25
 
     steps:
@@ -708,7 +714,7 @@ jobs:
   tier2-miri-crates-b:
     name: Tier 2 — Miri Tree Borrows (crates shard B)
     needs: affected-crates
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 25
 
     steps:
@@ -795,7 +801,7 @@ jobs:
 
   tier2-verus-verification:
     name: Tier 2 — Verus unbounded formal proofs (kernel + Elysia-ZFS)
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 25
 
     steps:
