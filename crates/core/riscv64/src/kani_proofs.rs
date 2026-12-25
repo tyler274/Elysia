@@ -150,3 +150,64 @@ fn kani_sud_state_configure_and_bypass_sound() {
         assert!(v == SelectorVerdict::Kill);
     }
 }
+
+#[kani::proof]
+#[kani::unwind(129)]
+fn kani_sigsys_wire_roundtrip_and_zero_tail() {
+    use crate::sud::{
+        AUDIT_ARCH_RISCV64, RiscvSigsysInfo, SI_MAX_SIZE, SIGSYS, SIGSYS_INFO_PREFIX_BYTES,
+        SYSCALL_DISPATCH_FILTER_ALLOW, SYSCALL_DISPATCH_FILTER_BLOCK, SudState, SudTrapDecision,
+    };
+
+    let call_addr: u64 = kani::any();
+    let nr: i32 = kani::any();
+    let is_seccomp: bool = kani::any();
+    let info = if is_seccomp {
+        RiscvSigsysInfo::for_seccomp(call_addr, nr)
+    } else {
+        RiscvSigsysInfo::for_sud(call_addr, nr)
+    };
+    let raw = info.to_siginfo_bytes();
+    assert_eq!(raw.len(), SI_MAX_SIZE);
+    assert_eq!(RiscvSigsysInfo::from_siginfo_bytes(&raw), Some(info));
+    assert_eq!(info.si_signo, SIGSYS);
+    assert_eq!(info.si_arch, AUDIT_ARCH_RISCV64);
+
+    // Ensure no uninitialized padding or tail bytes leak.
+    let mut i = 4usize;
+    while i < 8 {
+        assert_eq!(raw[i], 0);
+        i += 1;
+    }
+    i = 12;
+    while i < 16 {
+        assert_eq!(raw[i], 0);
+        i += 1;
+    }
+    i = SIGSYS_INFO_PREFIX_BYTES;
+    while i < SI_MAX_SIZE {
+        assert_eq!(raw[i], 0);
+        i += 1;
+    }
+
+    let mut sud = SudState::new();
+    let sepc: u64 = kani::any();
+    let faulted: bool = kani::any();
+    let sel_byte: u8 = kani::any();
+    let sel = if faulted { Err(()) } else { Ok(sel_byte) };
+    if sud.configure(1, 0x1000, 0x1000, 0x2000).is_ok() {
+        let decision = sud.evaluate_syscall_trap(sepc, nr, sel);
+        if sepc >= 0x1000 && sepc < 0x2000 {
+            assert_eq!(decision, SudTrapDecision::Allow);
+        } else if faulted
+            || (sel_byte != SYSCALL_DISPATCH_FILTER_ALLOW
+                && sel_byte != SYSCALL_DISPATCH_FILTER_BLOCK)
+        {
+            assert!(matches!(decision, SudTrapDecision::ForceKillSigsys(_)));
+        } else if sel_byte == SYSCALL_DISPATCH_FILTER_BLOCK {
+            assert!(matches!(decision, SudTrapDecision::TrapSigsys(_)));
+        } else {
+            assert_eq!(decision, SudTrapDecision::Allow);
+        }
+    }
+}

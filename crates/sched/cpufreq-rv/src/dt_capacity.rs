@@ -28,6 +28,29 @@ pub fn fallback_uniform(out: &mut [u64]) {
     }
 }
 
+/// Combine a normalized DT capacity with an `Sstc` FIE scale factor.
+///
+/// Both inputs are clamped to `SCHED_CAPACITY_SCALE` (`1024`). Returns `0` when
+/// either input is `0`, otherwise preserves `1 <= eff <= norm_cap`.
+#[must_use]
+pub const fn effective_capacity(norm_cap: u64, fie_scale: u64) -> u64 {
+    let cap = if norm_cap > SCHED_CAPACITY_SCALE {
+        SCHED_CAPACITY_SCALE
+    } else {
+        norm_cap
+    };
+    let scale = if fie_scale > SCHED_CAPACITY_SCALE {
+        SCHED_CAPACITY_SCALE
+    } else {
+        fie_scale
+    };
+    if cap == 0 || scale == 0 {
+        return 0;
+    }
+    let scaled = ((cap as u128) * (scale as u128)) >> SCHED_CAPACITY_SHIFT;
+    if scaled == 0 { 1 } else { scaled as u64 }
+}
+
 /// Normalize `raw` capacities into `out` (`out.len() >= raw.len()`).
 ///
 /// Mirrors `drivers/base/arch_topology.c`:

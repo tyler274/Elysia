@@ -7,5 +7,8 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 
+[target.'cfg(loom)'.dependencies]
+loom = { workspace = true }
+
 [lints]
 workspace = true

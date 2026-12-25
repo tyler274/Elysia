@@ -17,6 +17,9 @@ pub mod sv_mmu;
 #[cfg(kani)]
 mod kani_proofs;
 
+#[cfg(all(test, loom))]
+mod loom_tests;
+
 #[cfg(all(test, not(miri)))]
 mod proptest_tests;
 
