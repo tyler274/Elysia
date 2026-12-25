@@ -728,15 +728,10 @@ impl<AS: UserAddressSpace> MemoryMap<AS> {
         if let Some(next_vma) = self.vmas.get(&vma.region.end_address())
             && vma.can_merge_with(next_vma)
         {
-            // The properties are compatible. We take the region from the
-            // next VMA, remove it from the map, and expand our new VMA
-            // to cover the combined area.
-            let next_vma_region = self
-                .vmas
-                .remove(&next_vma.region.start_address())
-                .unwrap() // Should not fail, as we just got this VMA.
-                .region;
-            vma.region.expand_by(next_vma_region.size());
+            // The properties are compatible. Remove the next VMA and absorb
+            // both its virtual range and any contiguous file-backed length.
+            let next_vma = self.vmas.remove(&next_vma.region.start_address()).unwrap(); // Should not fail, as we just got this VMA.
+            vma.absorb_right(&next_vma);
         }
 
         // Try to merge with the previous VMA.
@@ -748,9 +743,8 @@ impl<AS: UserAddressSpace> MemoryMap<AS> {
             && prev_vma.region.end_address() == vma.region.start_address()
             && prev_vma.can_merge_with(&vma)
         {
-            // The VMAs are mergeable. Expand the previous VMA to absorb the
-            // new one's region.
-            prev_vma.region.expand_by(vma.region.size());
+            // The VMAs are mergeable. Absorb the new VMA into the previous one.
+            prev_vma.absorb_right(&vma);
             return;
         }
 
@@ -857,13 +851,13 @@ impl<AS: UserAddressSpace> MemoryMap<AS> {
                 // Create left part.
                 let left_region =
                     VirtMemoryRegion::new(vma_start, unmap_start.value() - vma_start.value());
-                let left_vma = vma.clone_with_new_region(left_region);
+                let left_vma = vma.shrink_to(left_region);
                 self.vmas.insert(left_vma.region.start_address(), left_vma);
 
                 // Create right part.
                 let right_region =
                     VirtMemoryRegion::new(unmap_end, vma_end.value() - unmap_end.value());
-                let right_vma = vma.clone_with_new_region(right_region);
+                let right_vma = vma.shrink_to(right_region);
                 self.vmas
                     .insert(right_vma.region.start_address(), right_vma);
 
@@ -874,7 +868,7 @@ impl<AS: UserAddressSpace> MemoryMap<AS> {
             if vma_start < unmap_start {
                 let new_size = unmap_start.value() - vma_start.value();
                 let new_region = VirtMemoryRegion::new(vma_start, new_size);
-                let new_vma = vma.clone_with_new_region(new_region);
+                let new_vma = vma.shrink_to(new_region);
                 self.vmas.insert(new_vma.region.start_address(), new_vma);
             }
 
@@ -883,14 +877,7 @@ impl<AS: UserAddressSpace> MemoryMap<AS> {
                 let new_start = unmap_end;
                 let new_size = vma_end.value() - new_start.value();
                 let new_region = VirtMemoryRegion::new(new_start, new_size);
-                let mut new_vma = vma.clone_with_new_region(new_region);
-
-                // Adjust file mapping offset if it's a file-backed VMA.
-                if let VMAreaKind::File(mapping) = &mut new_vma.kind {
-                    let offset_change = new_start.value() - vma_start.value();
-                    mapping.offset += offset_change as u64;
-                }
-
+                let new_vma = vma.shrink_to(new_region);
                 self.vmas.insert(new_vma.region.start_address(), new_vma);
             }
         }

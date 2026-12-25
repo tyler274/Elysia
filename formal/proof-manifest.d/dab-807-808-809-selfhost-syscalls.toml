@@ -1,0 +1,17 @@
+[[entry]]
+proof = "formal/verus/selfhost_syscalls_invariants.rs"
+targets = [
+    "crates/fs/copy-range/src/lib.rs",
+    "crates/core/prctl/src/lib.rs",
+    "crates/core/proc-vm/src/vmarea.rs",
+    "crates/kernel/src/fs/pipe.rs",
+]
+symbols = [
+    "validate_splice_flags",
+    "validate_splice_endpoints",
+    "validate_pr_set_mm_addr",
+    "PrSetMmOp",
+    "VMArea",
+]
+constants = { SPLICE_F_MOVE = 0x01, SPLICE_F_NONBLOCK = 0x02, SPLICE_F_MORE = 0x04, SPLICE_F_GIFT = 0x08, PR_SET_MM = 35, PR_SET_MM_MAP_SIZE_BYTES = 104 }
+binding = "model-bound"

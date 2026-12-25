@@ -21,9 +21,10 @@ use prctl::{
     PR_GET_NO_NEW_PRIVS, PR_GET_PDEATHSIG, PR_GET_SECCOMP, PR_GET_SECUREBITS,
     PR_GET_SHADOW_STACK_STATUS, PR_GET_TAGGED_ADDR_CTRL, PR_LOCK_SHADOW_STACK_STATUS,
     PR_PAC_GET_ENABLED_KEYS, PR_PAC_RESET_KEYS, PR_PAC_SET_ENABLED_KEYS, PR_SET_DUMPABLE,
-    PR_SET_NAME, PR_SET_NO_NEW_PRIVS, PR_SET_PDEATHSIG, PR_SET_SECCOMP, PR_SET_SHADOW_STACK_STATUS,
-    PR_SET_TAGGED_ADDR_CTRL, capability_bit_mask, validate_cache_exclusive, validate_dumpable,
-    validate_no_new_privs, validate_pdeathsig,
+    PR_SET_MM, PR_SET_MM_MAP_SIZE_BYTES, PR_SET_NAME, PR_SET_NO_NEW_PRIVS, PR_SET_PDEATHSIG,
+    PR_SET_SECCOMP, PR_SET_SHADOW_STACK_STATUS, PR_SET_TAGGED_ADDR_CTRL, PrSetMmOp,
+    capability_bit_mask, validate_cache_exclusive, validate_dumpable, validate_no_new_privs,
+    validate_pdeathsig, validate_pr_set_mm_addr,
 };
 
 fn cap_flag(what: u64) -> Result<CapabilitiesFlags> {
@@ -344,6 +345,37 @@ pub async fn sys_prctl(
         PR_ELYSIA_SECURITY_SELFTEST => {
             let op = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
             crate::kernel::security_wire::security_selftest(op)
+        }
+        PR_SET_MM => {
+            let subop = PrSetMmOp::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
+            match subop {
+                PrSetMmOp::MapSize => {
+                    copy_to_user_slice(
+                        &PR_SET_MM_MAP_SIZE_BYTES.to_ne_bytes(),
+                        TUA::<u32>::from_value(arg2 as usize).to_untyped(),
+                    )
+                    .await?;
+                    Ok(0)
+                }
+                _ => {
+                    let is_cap_sys_resource = ctx
+                        .shared()
+                        .creds
+                        .lock_save_irq()
+                        .caps
+                        .effective()
+                        .contains(CapabilitiesFlags::CAP_SYS_RESOURCE);
+                    if !is_cap_sys_resource {
+                        return Err(KernelError::NotPermitted);
+                    }
+                    if subop != PrSetMmOp::ExeFile {
+                        validate_pr_set_mm_addr(arg2, 0x0000_8000_0000_0000)
+                            .map_err(|_| KernelError::InvalidValue)?;
+                    }
+                    // Mutating mm_struct bounds beyond validation is not yet tracked.
+                    Err(KernelError::InvalidValue)
+                }
+            }
         }
         // riscv64 has no dispatch hook yet, so it still reports the option as
         // unsupported.

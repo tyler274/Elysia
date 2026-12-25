@@ -28,7 +28,7 @@ use crate::{
     },
     clock::{
         syscalls::{
-            gettime::{sys_clock_getres, sys_clock_gettime},
+            gettime::{sys_clock_getres, sys_clock_gettime, sys_time},
             itimer::{sys_alarm, sys_getitimer, sys_setitimer},
             settime::sys_clock_settime,
             timeofday::{sys_gettimeofday, sys_settimeofday},
@@ -72,7 +72,7 @@ use crate::{
             rw::{sys_pread64, sys_pwrite64, sys_read, sys_write},
             seek::sys_lseek,
             setxattr::{sys_fsetxattr, sys_lsetxattr, sys_setxattr},
-            splice::sys_sendfile,
+            splice::{sys_sendfile, sys_splice},
             stat::sys_fstat,
             statfs::{sys_fstatfs, sys_statfs},
             sync::{sys_fdatasync, sys_fsync, sys_sync, sys_syncfs},
@@ -954,6 +954,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         199 => sys_fremovexattr(&ctx, arg1.into(), TUA::from_value(arg2 as _)).await,
         // --- Signals, futex, scheduling, clocks ---
         200 => sys_tkill(&ctx, arg1 as _, arg2.into()),
+        201 => sys_time(TUA::from_value(arg1 as _)).await,
         202 => {
             sys_futex(
                 &ctx,
@@ -1146,6 +1147,18 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
                 arg1 as _,
                 TUA::from_value(arg2 as _),
                 TUA::from_value(arg3 as _),
+            )
+            .await
+        }
+        275 => {
+            sys_splice(
+                &ctx,
+                arg1.into(),
+                TUA::from_value(arg2 as _),
+                arg3.into(),
+                TUA::from_value(arg4 as _),
+                arg5 as _,
+                arg6 as _,
             )
             .await
         }

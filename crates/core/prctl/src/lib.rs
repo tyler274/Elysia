@@ -27,6 +27,8 @@ pub const PR_CAPBSET_READ: i32 = 23;
 pub const PR_CAPBSET_DROP: i32 = 24;
 /// Get securebits flags.
 pub const PR_GET_SECUREBITS: i32 = 27;
+/// Modify kernel memory-map descriptor fields (`PR_SET_MM`, op 35).
+pub const PR_SET_MM: i32 = 35;
 /// Set `no_new_privs` attribute.
 pub const PR_SET_NO_NEW_PRIVS: i32 = 38;
 /// Get `no_new_privs` attribute.
@@ -158,6 +160,79 @@ pub const fn validate_no_new_privs(arg1: u64, arg2: u64) -> Result<(), PrctlErro
     Ok(())
 }
 
+/// Size in bytes of Linux's 64-bit `struct prctl_mm_map` (13 `u64` fields).
+pub const PR_SET_MM_MAP_SIZE_BYTES: u32 = 104;
+
+/// Sub-operation for `PR_SET_MM` (op 35).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+pub enum PrSetMmOp {
+    /// `PR_SET_MM_START_CODE` (1).
+    StartCode = 1,
+    /// `PR_SET_MM_END_CODE` (2).
+    EndCode = 2,
+    /// `PR_SET_MM_START_DATA` (3).
+    StartData = 3,
+    /// `PR_SET_MM_END_DATA` (4).
+    EndData = 4,
+    /// `PR_SET_MM_START_STACK` (5).
+    StartStack = 5,
+    /// `PR_SET_MM_START_BRK` (6).
+    StartBrk = 6,
+    /// `PR_SET_MM_BRK` (7).
+    Brk = 7,
+    /// `PR_SET_MM_ARG_START` (8).
+    ArgStart = 8,
+    /// `PR_SET_MM_ARG_END` (9).
+    ArgEnd = 9,
+    /// `PR_SET_MM_ENV_START` (10).
+    EnvStart = 10,
+    /// `PR_SET_MM_ENV_END` (11).
+    EnvEnd = 11,
+    /// `PR_SET_MM_AUXV` (12).
+    Auxv = 12,
+    /// `PR_SET_MM_EXE_FILE` (13).
+    ExeFile = 13,
+    /// `PR_SET_MM_MAP` (14).
+    Map = 14,
+    /// `PR_SET_MM_MAP_SIZE` (15).
+    MapSize = 15,
+}
+
+impl TryFrom<u64> for PrSetMmOp {
+    type Error = PrctlError;
+
+    fn try_from(value: u64) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Self::StartCode),
+            2 => Ok(Self::EndCode),
+            3 => Ok(Self::StartData),
+            4 => Ok(Self::EndData),
+            5 => Ok(Self::StartStack),
+            6 => Ok(Self::StartBrk),
+            7 => Ok(Self::Brk),
+            8 => Ok(Self::ArgStart),
+            9 => Ok(Self::ArgEnd),
+            10 => Ok(Self::EnvStart),
+            11 => Ok(Self::EnvEnd),
+            12 => Ok(Self::Auxv),
+            13 => Ok(Self::ExeFile),
+            14 => Ok(Self::Map),
+            15 => Ok(Self::MapSize),
+            _ => Err(PrctlError::InvalidValue),
+        }
+    }
+}
+
+/// Validates a user-space address supplied to `PR_SET_MM` (must be strictly
+/// below `user_limit` so kernel-space pointers are always rejected).
+pub const fn validate_pr_set_mm_addr(addr: u64, user_limit: u64) -> Result<(), PrctlError> {
+    if addr >= user_limit {
+        return Err(PrctlError::InvalidValue);
+    }
+    Ok(())
+}
+
 /// Validates `PR_ELYSIA_SET_CACHE_EXCLUSIVE` arguments and returns the boolean mode.
 pub const fn validate_cache_exclusive(
     arg1: u64,
@@ -217,5 +292,33 @@ mod tests {
             validate_cache_exclusive(1, 1, 0, 0),
             Err(PrctlError::InvalidValue)
         );
+
+        assert_eq!(PrSetMmOp::try_from(1), Ok(PrSetMmOp::StartCode));
+        assert_eq!(PrSetMmOp::try_from(15), Ok(PrSetMmOp::MapSize));
+        assert_eq!(PrSetMmOp::try_from(0), Err(PrctlError::InvalidValue));
+        assert_eq!(PrSetMmOp::try_from(16), Err(PrctlError::InvalidValue));
+        assert_eq!(
+            validate_pr_set_mm_addr(0x1000, 0x0000_8000_0000_0000),
+            Ok(())
+        );
+        assert_eq!(
+            validate_pr_set_mm_addr(0xffff_8000_0000_0000, 0x0000_8000_0000_0000),
+            Err(PrctlError::InvalidValue)
+        );
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_pr_set_mm_op_and_addr_bounds() {
+        let raw: u64 = kani::any();
+        assert_eq!(PrSetMmOp::try_from(raw).is_ok(), (1..=15).contains(&raw));
+
+        let addr: u64 = kani::any();
+        let limit: u64 = kani::any();
+        assert_eq!(validate_pr_set_mm_addr(addr, limit).is_ok(), addr < limit);
     }
 }
