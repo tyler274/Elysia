@@ -1,0 +1,18 @@
+[[entry]]
+proof = "formal/verus/w75a_nvme_flash_ashift_invariants.rs"
+targets = [
+  "crates/zfs/elysia-zfs/src/flash_geometry.rs",
+  "crates/zfs/elysia-zfs/src/nvme_p2p.rs",
+]
+symbols = [
+  "NvmeNamespaceGeometry",
+  "AshiftDecision",
+  "AshiftSource",
+  "select_pool_ashift",
+  "resolve_ashift",
+  "physical_lba_ranges_overlap",
+  "plan_extent_io_with_geometry",
+  "plan_cow_write_txg_with_geometry",
+]
+constants = { FLASH_ASHIFT_MIN = 9, FLASH_ASHIFT_FLOOR = 12, FLASH_ASHIFT_MAX = 16, DEFAULT_FLASH_ASHIFT = 12, NVME_LEGACY_LBADS = 9, NVME_NATIVE_4K_LBADS = 12 }
+binding = "model-bound"

@@ -40,6 +40,7 @@ pub mod crypto_keys;
 pub mod delegation_vdev;
 pub mod dmu;
 pub mod error;
+pub mod flash_geometry;
 pub mod inject;
 pub mod label;
 #[cfg(all(test, loom))]
@@ -118,6 +119,13 @@ pub use dmu::{
     zap_lookup,
 };
 pub use error::ZfsError;
+pub use flash_geometry::{
+    AshiftDecision, AshiftSource, DEFAULT_FLASH_ASHIFT, FLASH_ASHIFT_FLOOR, FLASH_ASHIFT_MAX,
+    FLASH_ASHIFT_MIN, FlashGeometryError, NVME_LEGACY_LBADS, NVME_NATIVE_4K_LBADS,
+    NvmeNamespaceGeometry, ashift_for_bytes_floored, bytes_to_lbas_ceil, bytes_to_lbas_exact,
+    ceil_log2_u64, exact_pow2_exp, lbas_to_bytes, physical_lba_ranges_overlap, resolve_ashift,
+    select_pool_ashift, validate_lba_transfer,
+};
 pub use label::{
     ParsedVdevLabel, UberblockScanStats, VDEV_LABEL_END_SIZE, VDEV_LABEL_SIZE,
     VDEV_LABEL_START_SIZE, VDEV_LABELS, VdevProbe, aligned_vdev_size, probe_vdev,

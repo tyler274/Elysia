@@ -4,9 +4,10 @@ use std::io::Write;
 
 use clap::{ArgAction, ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
 use elysia_zfs::{
-    BlockDevice, BlockDeviceMut, DatasetInfo, DatasetKey, FileDevice, FileDeviceMut, RaidzVdev,
-    ScrubReport, ZfsDatasetWriter, ZfsError, ZfsPool, probe_vdev, scrub_pool, scrub_pool_with_keys,
-    vdev_label_offset,
+    AshiftDecision, AshiftSource, BlockDevice, BlockDeviceMut, DatasetInfo, DatasetKey,
+    FLASH_ASHIFT_FLOOR, FLASH_ASHIFT_MAX, FLASH_ASHIFT_MIN, FileDevice, FileDeviceMut,
+    NvmeNamespaceGeometry, RaidzVdev, ScrubReport, ZfsDatasetWriter, ZfsError, ZfsPool, probe_vdev,
+    resolve_ashift, scrub_pool, scrub_pool_with_keys, vdev_label_offset,
 };
 use elysia_zfs_ioctl::{
     DevZfsTransportCodec, PoolDestroyReq, PoolExportReq, PoolImportReq, PoolScanFunc, PoolScanReq,
@@ -846,20 +847,95 @@ fn cmd_status(parsed: StatusArgs, out: &mut dyn Write) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_create_ashift_opt(pool_opts: &[String]) -> Result<Option<u8>, String> {
+    let mut explicit = None;
+    for opt in pool_opts {
+        if let Some(val) = opt.strip_prefix("ashift=") {
+            if val.eq_ignore_ascii_case("auto") || val == "0" {
+                explicit = None;
+                continue;
+            }
+            let parsed = val
+                .parse::<u8>()
+                .map_err(|_| format!("invalid ashift `{val}`"))?;
+            if !(FLASH_ASHIFT_MIN..=FLASH_ASHIFT_MAX).contains(&parsed) {
+                return Err(format!(
+                    "invalid ashift `{parsed}` (expected {FLASH_ASHIFT_MIN}..={FLASH_ASHIFT_MAX}, 0, or auto)"
+                ));
+            }
+            explicit = Some(parsed);
+        }
+    }
+    Ok(explicit)
+}
+
+fn read_sysfs_u64(path: &std::path::Path) -> Option<u64> {
+    std::fs::read_to_string(path)
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+}
+
+fn base_block_name(dev_name: &str) -> &str {
+    if dev_name.starts_with("nvme") {
+        if let Some((prefix, part)) = dev_name.rsplit_once('p')
+            && !prefix.is_empty()
+            && !part.is_empty()
+            && part.bytes().all(|b| b.is_ascii_digit())
+        {
+            return prefix;
+        }
+        return dev_name;
+    }
+    dev_name.trim_end_matches(|c: char| c.is_ascii_digit())
+}
+
+fn probe_disk_geometry(disk: &str) -> Option<NvmeNamespaceGeometry> {
+    if !disk.starts_with("/dev/")
+        || disk.bytes().any(|b| matches!(b, b'\n' | b'\r' | 0))
+        || disk.split('/').any(|seg| seg == "..")
+    {
+        return None;
+    }
+    let resolved = std::fs::canonicalize(disk).unwrap_or_else(|_| std::path::PathBuf::from(disk));
+    let dev_name = resolved.file_name()?.to_str()?;
+    let direct_queue = std::path::PathBuf::from("/sys/block")
+        .join(dev_name)
+        .join("queue");
+    let queue_dir = if direct_queue.is_dir() {
+        direct_queue
+    } else {
+        let base = base_block_name(dev_name);
+        if base.is_empty() {
+            return None;
+        }
+        let fallback = std::path::PathBuf::from("/sys/block")
+            .join(base)
+            .join("queue");
+        if !fallback.is_dir() {
+            return None;
+        }
+        fallback
+    };
+    let logical_bs = read_sysfs_u64(&queue_dir.join("logical_block_size"))?;
+    let physical_bs = read_sysfs_u64(&queue_dir.join("physical_block_size")).unwrap_or(logical_bs);
+    let min_io = read_sysfs_u64(&queue_dir.join("minimum_io_size")).unwrap_or(0);
+    NvmeNamespaceGeometry::from_sysfs_sizes(logical_bs, physical_bs, min_io).ok()
+}
+
+fn resolve_create_ashift(pool_opts: &[String], disks: &[String]) -> Result<AshiftDecision, String> {
+    let explicit = parse_create_ashift_opt(pool_opts)?;
+    let geoms: Vec<NvmeNamespaceGeometry> = disks
+        .iter()
+        .filter_map(|d| probe_disk_geometry(d))
+        .collect();
+    resolve_ashift(explicit, &geoms).map_err(|e| e.to_string())
+}
+
 fn cmd_create(parsed: CreateArgs, out: &mut dyn Write) -> Result<(), String> {
     let force = parsed.force;
     let dry_run = parsed.dry_run;
-    let mut ashift = 12u8;
-    for opt in &parsed.pool_opts {
-        if let Some(val) = opt.strip_prefix("ashift=") {
-            ashift = val
-                .parse::<u8>()
-                .map_err(|_| format!("invalid ashift `{val}`"))?;
-            if !(9..=16).contains(&ashift) {
-                return Err(format!("invalid ashift `{ashift}` (expected 9..=16)"));
-            }
-        }
-    }
     let pos = parsed.pos;
 
     if pos.len() < 2 {
@@ -877,8 +953,30 @@ fn cmd_create(parsed: CreateArgs, out: &mut dyn Write) -> Result<(), String> {
     if disks.is_empty() {
         return Err(String::from("at least one disk image path is required"));
     }
+    let decision = resolve_create_ashift(&parsed.pool_opts, disks)?;
+    let ashift = decision.ashift;
+    let ashift_src = match decision.source {
+        AshiftSource::DefaultFloor => "default-floor",
+        AshiftSource::AutoDetected => "auto-detected",
+        AshiftSource::ExplicitOverride => "explicit",
+    };
+    if decision.below_flash_floor {
+        let _ = writeln!(
+            out,
+            "warning: explicit ashift={ashift} is below flash-aware floor {FLASH_ASHIFT_FLOOR}"
+        );
+    } else if decision.below_device_optimal {
+        let _ = writeln!(
+            out,
+            "warning: explicit ashift={ashift} is below detected optimal ashift={}",
+            decision.detected_ashift
+        );
+    }
     if dry_run {
-        let _ = writeln!(out, "would create '{pool_name}' with the following config:");
+        let _ = writeln!(
+            out,
+            "would create '{pool_name}' (ashift={ashift}, source={ashift_src}) with the following config:"
+        );
         let _ = writeln!(out, "\t{pool_name}");
         if topo != "stripe" {
             let _ = writeln!(out, "\t  {topo}-0");
@@ -900,7 +998,7 @@ fn cmd_create(parsed: CreateArgs, out: &mut dyn Write) -> Result<(), String> {
     let (guid, count) = crate::format::format_pool(pool_name, ashift, nparity, disks, force)?;
     let _ = writeln!(
         out,
-        "created pool `{pool_name}` (guid={guid}, nparity={nparity}, ashift={ashift}, disks={count})"
+        "created pool `{pool_name}` (guid={guid}, nparity={nparity}, ashift={ashift}, source={ashift_src}, disks={count})"
     );
     Ok(())
 }
@@ -2315,5 +2413,24 @@ mod tests {
                 "expected read-only for {ro}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn zpool_create_parses_auto_and_explicit_ashift() {
+        assert_eq!(parse_create_ashift_opt(&[]), Ok(None));
+        assert_eq!(parse_create_ashift_opt(&["ashift=auto".into()]), Ok(None));
+        assert_eq!(parse_create_ashift_opt(&["ashift=0".into()]), Ok(None));
+        assert_eq!(parse_create_ashift_opt(&["ashift=12".into()]), Ok(Some(12)));
+        assert_eq!(parse_create_ashift_opt(&["ashift=14".into()]), Ok(Some(14)));
+        assert!(parse_create_ashift_opt(&["ashift=8".into()]).is_err());
+        assert!(parse_create_ashift_opt(&["ashift=17".into()]).is_err());
+        assert!(parse_create_ashift_opt(&["ashift=bogus".into()]).is_err());
+        assert_eq!(base_block_name("nvme0n1p2"), "nvme0n1");
+        assert_eq!(base_block_name("nvme0n1"), "nvme0n1");
+        assert_eq!(base_block_name("sda3"), "sda");
+
+        let decision = resolve_create_ashift(&[], &["/tmp/fake.img".into()]).unwrap();
+        assert_eq!(decision.ashift, FLASH_ASHIFT_FLOOR);
+        assert_eq!(decision.source, AshiftSource::DefaultFloor);
     }
 }
