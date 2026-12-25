@@ -12,11 +12,16 @@ use async_trait::async_trait;
 use bpf::{
     arena::{ARENA_PAGE_SIZE, ArenaMap, ArenaStats},
     bpffs::{BPFFS_MAX_PATH_LEN, BpffsObject, BpffsTable},
+    complexity::{ComplexityConfig, precheck_complexity},
     hooks::{BpfHookProfile, TraceHookKind},
     interp::{ExecContext, ExecResult, NoopDispatcher, execute},
     isa::{BpfInsn, decode_program},
     maps::{BpfMap, DEFAULT_MAX_CPUS, QuotaAccount},
     stream::BpfStreamSet,
+    token_cap::{
+        BpfAuthTokenGate, DenyAllMlDsaVerifier, SignedBpfLoadReq,
+        authorize_signed_bpf_load_verified,
+    },
     uapi::{
         BPF_OBJ_NAME_LEN, BPF_PROG_TYPE_LSM, BPF_PROG_TYPE_STRUCT_OPS, BpfCmd, BpfCommonAttr,
         BpfError, BpfJitGateMode, BpfLinkCreateAttr, BpfMapCreateAttr, BpfMapElemAttr, BpfMapType,
@@ -194,9 +199,43 @@ struct BpfProgEntry {
     verified: VerifiedProgram,
 }
 
+/// Maximum number of active `BPF_TOKEN` slots tracked in [`KERNEL_BPF_TOKEN_GATE`].
+pub const MAX_KERNEL_BPF_TOKEN_SLOTS: usize = 64;
+
+/// Lock-free kernel `BPF_TOKEN` lifecycle gate with absorbing revocation.
+static KERNEL_BPF_TOKEN_GATE: BpfAuthTokenGate<MAX_KERNEL_BPF_TOKEN_SLOTS> =
+    BpfAuthTokenGate::new();
+
+/// Permanently revoke a kernel `BPF_TOKEN` gate slot (`TOKEN_ACTIVE -> TOKEN_REVOKED`).
+#[allow(dead_code)]
+#[must_use]
+pub fn revoke_bpf_token_slot(slot: usize) -> bool {
+    KERNEL_BPF_TOKEN_GATE.revoke(slot)
+}
+
+/// Fail-closed signed `BPF_PROG_LOAD` authorization hook backed by
+/// [`KERNEL_BPF_TOKEN_GATE`] and [`DenyAllMlDsaVerifier`] (until a FIPS 204
+/// ML-DSA-65 cryptographic backend is enrolled).
+#[allow(dead_code)]
+pub fn authorize_kernel_signed_bpf_load(
+    req: &SignedBpfLoadReq,
+    envelope_bytes: &[u8],
+) -> Result<usize> {
+    let eff = authorize_signed_bpf_load_verified(
+        &KERNEL_BPF_TOKEN_GATE,
+        req,
+        envelope_bytes,
+        &DenyAllMlDsaVerifier,
+    )
+    .map_err(bpf_err_to_kernel)?;
+    Ok(eff as usize)
+}
+
 /// Delegated `BPF_TOKEN` record held in [`BpfState`].
 struct BpfTokenEntry {
     policy: BpfTokenPolicy,
+    #[allow(dead_code)]
+    gate_slot: Option<usize>,
 }
 
 /// Active `BPF_LINK_CREATE` record held in [`BpfState`].
@@ -886,6 +925,12 @@ async fn handle_prog_load(ctx: &ProcessCtx, raw: &[u8], common: BpfCommonAttr) -
         }
     };
 
+    if let Err(err) = precheck_complexity(&insns, &ComplexityConfig::default()) {
+        let msg = format!("bpf complexity precheck rejected: {err:?}");
+        write_log_buf(log_buf, log_size, &msg).await;
+        return Err(KernelError::InvalidValue);
+    }
+
     let verified = match verify(&insns, &VerifierConfig::default()) {
         Ok(prog) => prog,
         Err(err) => {
@@ -1224,10 +1269,14 @@ fn handle_token_create(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
     };
 
     let id = NEXT_BPF_ID.fetch_add(1, Ordering::Relaxed);
+    let slot_candidate = (id as usize) % MAX_KERNEL_BPF_TOKEN_SLOTS;
+    let gate_slot = KERNEL_BPF_TOKEN_GATE
+        .activate(slot_candidate)
+        .then_some(slot_candidate);
     BPF_STATE
         .lock_save_irq()
         .tokens
-        .insert(id, BpfTokenEntry { policy });
+        .insert(id, BpfTokenEntry { policy, gate_slot });
     install_bpf_fd(ctx, BpfObjectRef::Token(id))
 }
 

@@ -8,8 +8,18 @@ use core::sync::atomic::{AtomicU8, Ordering};
 #[cfg(loom)]
 use loom::sync::atomic::{AtomicU8, Ordering};
 
-use crate::ebpf74::mldsa::{PqBpfEnvelopeHeader, validate_pq_envelope};
+use crate::ebpf74::mldsa::{
+    MlDsaLevel, PQ_BPF_HEADER_LEN, PqBpfEnvelopeHeader, validate_pq_envelope,
+};
+use crate::pcc::sha256_bytes;
 use crate::uapi::{BpfCmd, BpfError};
+
+/// Domain-separation prefix bound into every ML-DSA-65 eBPF signing digest.
+pub const PQ_BPF_SIG_DOMAIN: &[u8] = b"EBPF74PQ-SIG-V1\0";
+
+/// Total length of the canonical ML-DSA signing message buffer
+/// (`domain[16] + level[1] + reserved[3] + epoch[4] + prog_len[8] + digest[32]`).
+pub const PQ_BPF_SIG_MSG_LEN: usize = 64;
 
 /// Capability bit: load a verified BPF program (`BPF_PROG_LOAD`).
 pub const BPF_CAP_LOAD: u64 = 1 << 0;
@@ -255,6 +265,159 @@ pub fn authorize_signed_bpf_load<const N: usize>(
     Ok(eff)
 }
 
+/// Constant-time 32-byte digest comparison (avoids early-exit timing leaks).
+#[must_use]
+pub const fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    let mut i = 0;
+    while i < 32 {
+        diff |= a[i] ^ b[i];
+        i += 1;
+    }
+    diff == 0
+}
+
+/// Pluggable cryptographic FIPS 204 ML-DSA signature verifier backend.
+///
+/// The zero-dependency `bpf` crate delegates lattice signature verification
+/// to a host/kernel cryptographic provider implementing this trait.
+pub trait MlDsaVerifier {
+    /// Verify `signature` over `message` under `pubkey` for parameter set `level`.
+    fn verify(&self, level: MlDsaLevel, pubkey: &[u8], message: &[u8], signature: &[u8]) -> bool;
+}
+
+/// Fail-closed default [`MlDsaVerifier`] used when no cryptographic backend is enrolled.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DenyAllMlDsaVerifier;
+
+impl MlDsaVerifier for DenyAllMlDsaVerifier {
+    #[inline]
+    fn verify(
+        &self,
+        _level: MlDsaLevel,
+        _pubkey: &[u8],
+        _message: &[u8],
+        _signature: &[u8],
+    ) -> bool {
+        false
+    }
+}
+
+/// Zero-copy parsed view of a signed `EBPF74PQ` loader envelope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PqBpfEnvelope<'a> {
+    /// Validated fixed-size envelope header.
+    pub header: PqBpfEnvelopeHeader,
+    /// Raw RFC 9669 eBPF bytecode payload.
+    pub prog_bytes: &'a [u8],
+    /// Raw FIPS 204 ML-DSA public key bytes.
+    pub pubkey: &'a [u8],
+    /// Raw detached FIPS 204 ML-DSA signature bytes.
+    pub signature: &'a [u8],
+}
+
+/// Encode `MlDsaLevel` into its canonical wire discriminant.
+#[must_use]
+pub const fn mldsa_level_code(level: MlDsaLevel) -> u8 {
+    match level {
+        MlDsaLevel::MlDsa44 => 1,
+        MlDsaLevel::MlDsa65 => 2,
+        MlDsaLevel::MlDsa87 => 3,
+    }
+}
+
+/// Decode canonical wire bytes (`header[52] || prog || pubkey || sig`) into a
+/// zero-copy [`PqBpfEnvelope`], rejecting truncation, trailing bytes, unknown
+/// ML-DSA parameter sets, non-zero reserved bytes, zero digests, or misaligned programs.
+pub fn decode_pq_envelope(bytes: &[u8]) -> Result<PqBpfEnvelope<'_>, BpfError> {
+    if bytes.len() < PQ_BPF_HEADER_LEN {
+        return Err(BpfError::InvalidArg);
+    }
+    let mut magic = [0u8; 8];
+    magic.copy_from_slice(&bytes[0..8]);
+    let level = match bytes[8] {
+        1 => MlDsaLevel::MlDsa44,
+        2 => MlDsaLevel::MlDsa65,
+        3 => MlDsaLevel::MlDsa87,
+        _ => return Err(BpfError::InvalidArg),
+    };
+    if bytes[9] != 0 || bytes[10] != 0 || bytes[11] != 0 {
+        return Err(BpfError::InvalidArg);
+    }
+    let security_epoch = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+    let prog_len = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]) as usize;
+    let mut prog_sha256 = [0u8; 32];
+    prog_sha256.copy_from_slice(&bytes[20..52]);
+
+    let header = PqBpfEnvelopeHeader {
+        magic,
+        level,
+        security_epoch,
+        prog_len,
+        prog_sha256,
+    };
+    let _ = validate_pq_envelope(header, bytes.len(), 0).map_err(|_| BpfError::InvalidArg)?;
+
+    let prog_end = PQ_BPF_HEADER_LEN + prog_len;
+    let pk_end = prog_end + level.pubkey_len();
+    let sig_end = pk_end + level.sig_len();
+    Ok(PqBpfEnvelope {
+        header,
+        prog_bytes: &bytes[PQ_BPF_HEADER_LEN..prog_end],
+        pubkey: &bytes[prog_end..pk_end],
+        signature: &bytes[pk_end..sig_end],
+    })
+}
+
+/// Build the domain-separated SHA-256 signing digest verified by ML-DSA.
+#[must_use]
+pub fn build_pq_signing_digest(header: &PqBpfEnvelopeHeader) -> [u8; 32] {
+    let mut msg = [0u8; PQ_BPF_SIG_MSG_LEN];
+    msg[0..16].copy_from_slice(PQ_BPF_SIG_DOMAIN);
+    msg[16] = mldsa_level_code(header.level);
+    msg[20..24].copy_from_slice(&header.security_epoch.to_le_bytes());
+    msg[24..32].copy_from_slice(&(header.prog_len as u64).to_le_bytes());
+    msg[32..64].copy_from_slice(&header.prog_sha256);
+    sha256_bytes(&msg)
+}
+
+/// Parse, validate, SHA-256 check `prog_bytes`, and cryptographically verify the
+/// detached ML-DSA signature of `envelope_bytes` using `verifier`.
+pub fn verify_pq_envelope_signature<'a, V: MlDsaVerifier>(
+    envelope_bytes: &'a [u8],
+    min_security_epoch: u32,
+    verifier: &V,
+) -> Result<PqBpfEnvelope<'a>, BpfError> {
+    let env = decode_pq_envelope(envelope_bytes)?;
+    let _ = validate_pq_envelope(env.header, envelope_bytes.len(), min_security_epoch)
+        .map_err(|_| BpfError::Perm)?;
+    let actual_digest = sha256_bytes(env.prog_bytes);
+    if !ct_eq_32(&actual_digest, &env.header.prog_sha256) {
+        return Err(BpfError::Perm);
+    }
+    let signing_digest = build_pq_signing_digest(&env.header);
+    if !verifier.verify(env.header.level, env.pubkey, &signing_digest, env.signature) {
+        return Err(BpfError::Perm);
+    }
+    Ok(env)
+}
+
+/// Full fail-closed authorization gate binding raw ML-DSA-65 envelope bytes,
+/// real SHA-256 payload verification, pluggable cryptographic signature check,
+/// `PhiLia093`/`VTL1` trust anchors, active `BpfAuthTokenGate`, and Capsicum rights.
+pub fn authorize_signed_bpf_load_verified<const N: usize, V: MlDsaVerifier>(
+    gate: &BpfAuthTokenGate<N>,
+    req: &SignedBpfLoadReq,
+    envelope_bytes: &[u8],
+    verifier: &V,
+) -> Result<u64, BpfError> {
+    let env = verify_pq_envelope_signature(envelope_bytes, req.min_security_epoch, verifier)?;
+    if envelope_bytes.len() != req.total_envelope_bytes || env.header != req.envelope {
+        return Err(BpfError::InvalidArg);
+    }
+    authorize_signed_bpf_load(gate, req)
+}
+
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
@@ -341,6 +504,100 @@ mod tests {
         assert!(!gate.activate(0));
         assert_eq!(authorize_signed_bpf_load(&gate, &req), Err(BpfError::Perm));
     }
+
+    struct MockPrefixVerifier {
+        expected_sig_first: u8,
+    }
+
+    impl MlDsaVerifier for MockPrefixVerifier {
+        fn verify(
+            &self,
+            level: MlDsaLevel,
+            pubkey: &[u8],
+            message: &[u8],
+            signature: &[u8],
+        ) -> bool {
+            level == MlDsaLevel::MlDsa65
+                && pubkey.len() == MLDSA65_PK_LEN
+                && message.len() == 32
+                && signature.len() == MLDSA65_SIG_LEN
+                && signature[0] == self.expected_sig_first
+        }
+    }
+
+    fn build_mldsa65_envelope(prog: &[u8], epoch: u32, sig_first: u8) -> alloc::vec::Vec<u8> {
+        let digest = sha256_bytes(prog);
+        let mut out = alloc::vec::Vec::with_capacity(
+            PQ_BPF_HEADER_LEN + prog.len() + MLDSA65_PK_LEN + MLDSA65_SIG_LEN,
+        );
+        out.extend_from_slice(&PQ_BPF_MAGIC);
+        out.push(mldsa_level_code(MlDsaLevel::MlDsa65));
+        out.extend_from_slice(&[0, 0, 0]);
+        out.extend_from_slice(&epoch.to_le_bytes());
+        out.extend_from_slice(&(prog.len() as u32).to_le_bytes());
+        out.extend_from_slice(&digest);
+        out.extend_from_slice(prog);
+        out.resize(out.len() + MLDSA65_PK_LEN, 0x33);
+        let sig_start = out.len();
+        out.resize(sig_start + MLDSA65_SIG_LEN, 0x44);
+        out[sig_start] = sig_first;
+        out
+    }
+
+    #[test]
+    fn mldsa65_envelope_verification_and_fail_closed_defaults() {
+        let prog = [0x95u8; 8];
+        let env_bytes = build_mldsa65_envelope(&prog, 7, 0x7E);
+        let env = decode_pq_envelope(&env_bytes).unwrap();
+        assert_eq!(env.prog_bytes, &prog);
+        assert_eq!(env.pubkey.len(), MLDSA65_PK_LEN);
+        assert_eq!(env.signature.len(), MLDSA65_SIG_LEN);
+
+        // Fail-closed default verifier rejects even a structurally valid envelope.
+        assert_eq!(
+            verify_pq_envelope_signature(&env_bytes, 7, &DenyAllMlDsaVerifier),
+            Err(BpfError::Perm)
+        );
+
+        let gate: BpfAuthTokenGate<2> = BpfAuthTokenGate::new();
+        assert!(gate.activate(0));
+        let mut req = sample_req();
+        req.envelope = env.header;
+        req.total_envelope_bytes = env_bytes.len();
+        req.min_security_epoch = 7;
+
+        let ok_verifier = MockPrefixVerifier {
+            expected_sig_first: 0x7E,
+        };
+        assert!(authorize_signed_bpf_load_verified(&gate, &req, &env_bytes, &ok_verifier).is_ok());
+
+        // Bad signature rejected.
+        let bad_verifier = MockPrefixVerifier {
+            expected_sig_first: 0x99,
+        };
+        assert_eq!(
+            authorize_signed_bpf_load_verified(&gate, &req, &env_bytes, &bad_verifier),
+            Err(BpfError::Perm)
+        );
+
+        // Tampered bytecode byte fails real SHA-256 check even with accepting verifier.
+        let mut tampered = env_bytes.clone();
+        tampered[PQ_BPF_HEADER_LEN] ^= 0x01;
+        assert_eq!(
+            authorize_signed_bpf_load_verified(&gate, &req, &tampered, &ok_verifier),
+            Err(BpfError::Perm)
+        );
+
+        // Trailing byte rejected by decode_pq_envelope.
+        let mut trailing = env_bytes.clone();
+        trailing.push(0);
+        assert_eq!(decode_pq_envelope(&trailing), Err(BpfError::InvalidArg));
+
+        // Non-zero reserved byte rejected.
+        let mut bad_res = env_bytes;
+        bad_res[9] = 1;
+        assert_eq!(decode_pq_envelope(&bad_res), Err(BpfError::InvalidArg));
+    }
 }
 
 #[cfg(all(test, loom))]
@@ -403,5 +660,17 @@ mod token_cap_kani_proofs {
         assert_eq!(eff & !fd_r, 0);
         assert_eq!(eff & !tok_r, 0);
         assert_eq!(eff & !BPF_CAP_ALL_MASK, 0);
+    }
+
+    #[kani::proof]
+    fn kani_ct_eq_32_exact_match() {
+        let mut a = [0u8; 32];
+        let mut b = [0u8; 32];
+        let idx: usize = kani::any::<usize>() % 32;
+        let va: u8 = kani::any();
+        let vb: u8 = kani::any();
+        a[idx] = va;
+        b[idx] = vb;
+        assert_eq!(ct_eq_32(&a, &b), va == vb);
     }
 }

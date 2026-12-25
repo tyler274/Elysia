@@ -32,6 +32,7 @@ pub mod interp;
 pub mod isa;
 pub mod maps;
 pub mod pcc;
+pub mod pcc_geo_gate;
 pub mod stream;
 pub mod tnum;
 pub mod token_cap;
@@ -88,6 +89,10 @@ pub use pcc::{
     PccLoopWitness, PccRegFact, PccRegKind, PccSummary, check_pcc_certificate,
     check_pcc_certificate_with_config, emit_pcc_certificate_for_linear_prog, sha256_bytes,
     sha256_program,
+};
+pub use pcc_geo_gate::{
+    PccGeoError, PccGeoVerification, PrecheckVerifyError, cross_cert_binding_ok,
+    precheck_and_verify, verify_pcc_with_geo_cost,
 };
 pub use stream::{
     BPF_STREAM_DEFAULT_CAP, BPF_STREAM_MAX_CAP, BpfStream, BpfStreamId, BpfStreamSet,
