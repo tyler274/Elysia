@@ -290,3 +290,23 @@ fn loom_kms_multi_crtc_commit_and_vblank_flip_serialization() {
         assert_eq!(inflight.load(Ordering::Acquire), 0);
     });
 }
+
+#[test]
+fn loom_dma_resv_export_import_monotonic_write_fence() {
+    loom::model(|| {
+        let excl_write = Arc::new(AtomicU64::new(2));
+        let w1 = Arc::clone(&excl_write);
+        let w2 = Arc::clone(&excl_write);
+
+        let t1 = thread::spawn(move || w1.fetch_max(5, Ordering::AcqRel));
+        let t2 = thread::spawn(move || w2.fetch_max(1, Ordering::AcqRel));
+
+        let mid = excl_write.load(Ordering::Acquire);
+        assert!(mid == 2 || mid == 5);
+        t1.join().unwrap();
+        t2.join().unwrap();
+        let end = excl_write.load(Ordering::Acquire);
+        assert!(end >= mid);
+        assert_eq!(end, 5);
+    });
+}
