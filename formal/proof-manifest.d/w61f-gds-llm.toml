@@ -1,0 +1,16 @@
+[[entry]]
+proof = "formal/verus/gds_llm_invariants.rs"
+targets = [
+  "crates/drivers/dmabuf-nvme/src/gds_llm.rs",
+]
+symbols = [
+  "StorageBusKind",
+  "TransportClass",
+  "classify_transport",
+  "CuFileStreamHandle",
+  "StreamAdmissionPolicy",
+  "AtomicGdsPinFence",
+  "compare_transport_samples",
+]
+constants = { MAX_GDS_PINS = 1024, MAX_STREAM_SLOTS = 32 }
+binding = "model-bound"
