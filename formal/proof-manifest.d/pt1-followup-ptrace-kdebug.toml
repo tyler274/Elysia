@@ -1,0 +1,11 @@
+# Drop-in proof manifest entry for PT-1 follow-up (DAB-1164, DAB-1159).
+
+[[entry]]
+proof = "formal/verus/pt1_followup_ptrace_kdebug_invariants.rs"
+targets = [
+  "crates/security/security/src/ptrace.rs",
+  "crates/kernel/src/drivers/fs/proc/kdebug.rs",
+]
+symbols = ["can_ptrace_or_vm_access", "evaluate_kdebug_access", "KdebugAccess", "ProcKdebugInode"]
+constants = {}
+binding = "model-bound"

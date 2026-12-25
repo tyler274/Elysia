@@ -90,12 +90,30 @@ fn kani_ptrace_fail_closed_on_non_dumpable_and_cross_partition() {
     };
 
     let res = can_ptrace_or_vm_access(&caller, &target, dumpable, PtraceMode::Attach);
-    if !caller.cap_sys_ptrace {
-        if caller.partition_id != target.partition_id || dumpable != DumpableState::User {
+    if caller.partition_id != target.partition_id {
+        assert!(res.is_err());
+    } else if !caller.cap_sys_ptrace {
+        if dumpable != DumpableState::User {
             assert!(res.is_err());
         }
     } else {
         assert!(res.is_ok());
+    }
+}
+
+#[kani::proof]
+fn kani_kdebug_access_fail_closed() {
+    use crate::ptrace::{KdebugAccess, evaluate_kdebug_access};
+    let part: u32 = kani::any();
+    let syslog: bool = kani::any();
+    let admin: bool = kani::any();
+    let out = evaluate_kdebug_access(part, syslog, admin);
+    if !(syslog || admin) {
+        assert_eq!(out, KdebugAccess::Deny);
+    } else if part == 0 {
+        assert_eq!(out, KdebugAccess::Full);
+    } else {
+        assert_eq!(out, KdebugAccess::SelfPartitionOnly);
     }
 }
 

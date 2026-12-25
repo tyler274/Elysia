@@ -175,6 +175,7 @@ mod tests {
             cap_sys_ptrace: true,
             ..caller
         };
+        // Partition-first isolation (CWE-863): CAP_SYS_PTRACE never crosses partitions.
         assert_eq!(
             can_ptrace_or_vm_access(
                 &privileged,
@@ -182,7 +183,43 @@ mod tests {
                 DumpableState::NotDumpable,
                 PtraceMode::Attach
             ),
+            Err(SecurityError::Eperm)
+        );
+        assert_eq!(
+            can_ptrace_or_vm_access(
+                &privileged,
+                &other_part,
+                DumpableState::User,
+                PtraceMode::Read
+            ),
+            Err(SecurityError::Eperm)
+        );
+        // Within the same partition, CAP_SYS_PTRACE remains permitted.
+        assert_eq!(
+            can_ptrace_or_vm_access(
+                &privileged,
+                &target,
+                DumpableState::NotDumpable,
+                PtraceMode::Attach
+            ),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn kdebug_access_fails_closed_and_scopes_partitions() {
+        use crate::ptrace::{KdebugAccess, evaluate_kdebug_access};
+        assert_eq!(evaluate_kdebug_access(0, false, false), KdebugAccess::Deny);
+        assert_eq!(evaluate_kdebug_access(2, false, false), KdebugAccess::Deny);
+        assert_eq!(evaluate_kdebug_access(0, true, false), KdebugAccess::Full);
+        assert_eq!(evaluate_kdebug_access(0, false, true), KdebugAccess::Full);
+        assert_eq!(
+            evaluate_kdebug_access(3, true, true),
+            KdebugAccess::SelfPartitionOnly
+        );
+        assert_eq!(
+            evaluate_kdebug_access(3, true, false),
+            KdebugAccess::SelfPartitionOnly
         );
     }
 
