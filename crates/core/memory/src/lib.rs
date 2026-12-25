@@ -31,6 +31,7 @@ pub mod claimed_page;
 pub mod kbuf;
 #[cfg(feature = "alloc")]
 pub mod kva_arena;
+pub mod mseal_xom;
 pub mod page;
 #[cfg(feature = "paging")]
 pub mod paging;
