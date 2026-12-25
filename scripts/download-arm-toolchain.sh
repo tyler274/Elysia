@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # First and only argument: where to download the toolchain file
 
 if [ $# -ne 1 ]; then
