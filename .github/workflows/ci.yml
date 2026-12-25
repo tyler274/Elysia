@@ -629,8 +629,19 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-miri-core-
 
-      - name: Run Miri Tree Borrows checks (core, vmm, arch, ostd, memory)
-        if: needs.affected-crates.outputs.miri_core_packages != ''
+      - name: Run full Miri Tree Borrows checks (core, vmm, arch, ostd, memory)
+        if: needs.affected-crates.outputs.full == 'true'
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
+        run: |
+          cargo miri test --target x86_64-unknown-linux-gnu -p elysia-core --all-features
+          cargo miri test --target x86_64-unknown-linux-gnu -p vmm -- --skip proptest_tests
+          cargo miri test --target x86_64-unknown-linux-gnu -p arch
+          cargo miri test --target x86_64-unknown-linux-gnu -p elysia-ostd
+          cargo miri test --target x86_64-unknown-linux-gnu -p memory --all-features -- --skip allocators::phys::tests --skip allocators::slab::
+
+      - name: Run affected Miri Tree Borrows checks (core, vmm, arch, ostd, memory)
+        if: needs.affected-crates.outputs.full != 'true' && needs.affected-crates.outputs.miri_core_packages != ''
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
           MIRI_PKGS: ${{ needs.affected-crates.outputs.miri_core_packages }}
@@ -675,8 +686,15 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-miri-crates-a-
 
-      - name: Run Miri Tree Borrows checks (crates shard A)
-        if: needs.affected-crates.outputs.miri_a_packages != ''
+      - name: Run full Miri Tree Borrows checks (crates shard A)
+        if: needs.affected-crates.outputs.full == 'true'
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
+        run: |
+          cargo miri test --target x86_64-unknown-linux-gnu -p bpf -p bpf-jit -p sync -p cpu -p dm-crypt -p proc-vm -p pci -p riscv64 -p rt -p ftmr -p elysia-recover -p security -p ttd -p iommu -p media -p net-fw -p net-wg -p usb -p vbs -p elysia-ttd -p vfs -p fs-tmpfs -p fs-squashfs -p fs-fat32 -p fs-ext4 -p fs-anon -p fs-cgroup -p fs-dev -p fs-overlay -p fs-sys -p nvme -p epoll -p fd-table -p inotify -p net-unix -p partition -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv
+
+      - name: Run affected Miri Tree Borrows checks (crates shard A)
+        if: needs.affected-crates.outputs.full != 'true' && needs.affected-crates.outputs.miri_a_packages != ''
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
           MIRI_PKGS: ${{ needs.affected-crates.outputs.miri_a_packages }}
@@ -717,8 +735,16 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-miri-crates-b-
 
-      - name: Run Miri Tree Borrows checks (crates shard B)
-        if: needs.affected-crates.outputs.miri_b_packages != ''
+      - name: Run full Miri Tree Borrows checks (crates shard B)
+        if: needs.affected-crates.outputs.full == 'true'
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
+        run: |
+          cargo miri test --target x86_64-unknown-linux-gnu -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p perf -p platform -p rdma -p zcp -p zswap -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p macho -p linuxkpi -p elysia-nv-shim -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p wireless -p elysia-bhyve -p elysia-fw-tables
+          cargo miri test --target x86_64-unknown-linux-gnu -p ntsync -- --skip model_tests
+
+      - name: Run affected Miri Tree Borrows checks (crates shard B)
+        if: needs.affected-crates.outputs.full != 'true' && needs.affected-crates.outputs.miri_b_packages != ''
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
           MIRI_PKGS: ${{ needs.affected-crates.outputs.miri_b_packages }}
