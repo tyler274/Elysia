@@ -232,3 +232,50 @@ fn loom_concurrent_pip_boost_and_restore() {
         assert_eq!(g.task_meta(low).unwrap().effective_priority, 10);
     });
 }
+
+#[test]
+fn loom_arinc653_mif_barrier_releases_exactly_once() {
+    use crate::arinc653::Arinc653Dispatcher;
+    use crate::multicore::{BarrierArrival, CoreBinding, CoreMask, CoreWindow, MultiCoreSchedule};
+    use crate::partition::PartitionId;
+
+    loom::model(|| {
+        let sched = MultiCoreSchedule::new(
+            1000,
+            2,
+            &[0, 500],
+            &[
+                CoreWindow {
+                    partition: PartitionId(1),
+                    binding: CoreBinding::Amp,
+                    cores: CoreMask::single(0).unwrap(),
+                    start_ns: 0,
+                    end_ns: 400,
+                },
+                CoreWindow {
+                    partition: PartitionId(2),
+                    binding: CoreBinding::Amp,
+                    cores: CoreMask::single(1).unwrap(),
+                    start_ns: 500,
+                    end_ns: 900,
+                },
+            ],
+        )
+        .unwrap();
+        let disp = Arc::new(Arinc653Dispatcher::new(sched).unwrap());
+        let d0 = Arc::clone(&disp);
+        let d1 = Arc::clone(&disp);
+
+        let t0 = thread::spawn(move || d0.arrive_mif_barrier(0, 0));
+        let t1 = thread::spawn(move || d1.arrive_mif_barrier(1, 0));
+
+        let r0 = t0.join().unwrap();
+        let r1 = t1.join().unwrap();
+        let released = [r0, r1]
+            .iter()
+            .filter(|r| **r == BarrierArrival::Released)
+            .count();
+        assert_eq!(released, 1);
+        assert_eq!(disp.barrier_generation(), 1);
+    });
+}
