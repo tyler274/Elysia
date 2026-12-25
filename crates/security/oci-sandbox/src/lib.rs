@@ -16,6 +16,7 @@
 #![warn(missing_docs)]
 
 pub mod containment;
+pub mod nested_containment;
 pub mod oci_containment;
 pub mod pod_sock;
 pub mod subid;
@@ -26,6 +27,15 @@ mod kani_proofs;
 pub use containment::{
     CAP_SYS_ADMIN_BIT, CAP_SYS_MODULE_BIT, CAP_SYS_RAWIO_BIT, ContainmentTier, HardwareFeatures,
     SandboxInstance, SandboxState, TierPolicy,
+};
+pub use nested_containment::{
+    GuestQuota, MAX_GUEST_MEM_MIB, MAX_GUEST_VCPUS, MAX_NESTED_DEPTH, MIN_GUEST_VSOCK_CID,
+    NESTED_STATE_ACTIVE_L1, NESTED_STATE_ACTIVE_L2, NESTED_STATE_IDLE, NESTED_STATE_TEARING_DOWN,
+    NESTED_STATE_TORN_DOWN, NPT_FRAME_SIZE, NestedContainmentGuard, NestedLifecycleState,
+    NestedSandboxConfig, NestedSandboxError, NptFrameRange, VMADDR_CID_ANY, VMADDR_CID_HOST,
+    VMADDR_CID_HYPERVISOR, VMADDR_CID_LOCAL, VsockCidBinding, authorize_vsock_route,
+    is_valid_guest_vsock_cid, upgrade_nested_tier, validate_l1_l2_npt_disjoint,
+    validate_nested_depth,
 };
 pub use pod_sock::{
     AuthenticatedPeer, PIDFD_NONBLOCK, PIDFD_THREAD, POD_SOCK_HEADER_LEN, POD_SOCK_MAGIC,

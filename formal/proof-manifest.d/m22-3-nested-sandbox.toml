@@ -1,0 +1,34 @@
+[[entry]]
+proof = "formal/verus/m22_nested_sandbox_invariants.rs"
+targets = [
+    "crates/security/oci-sandbox/src/nested_containment.rs",
+    "crates/virt/nested-svm/src/shadow_asid.rs",
+    "crates/virt/vmm-nested-multi/src/hyperv.rs",
+]
+symbols = [
+    "MAX_NESTED_DEPTH",
+    "MAX_GUEST_VCPUS",
+    "MAX_GUEST_MEM_MIB",
+    "NPT_FRAME_SIZE",
+    "VMADDR_CID_HYPERVISOR",
+    "VMADDR_CID_LOCAL",
+    "VMADDR_CID_HOST",
+    "VMADDR_CID_ANY",
+    "MIN_GUEST_VSOCK_CID",
+    "NESTED_STATE_IDLE",
+    "NESTED_STATE_ACTIVE_L1",
+    "NESTED_STATE_ACTIVE_L2",
+    "NESTED_STATE_TEARING_DOWN",
+    "NESTED_STATE_TORN_DOWN",
+    "GuestQuota",
+    "NptFrameRange",
+    "VsockCidBinding",
+    "NestedContainmentGuard",
+    "authorize_vsock_route",
+    "upgrade_nested_tier",
+    "validate_nested_depth",
+    "validate_npt_frame_disjointness",
+    "validate_hvsock_cid_isolation",
+]
+constants = { MAX_NESTED_DEPTH = 2, MAX_GUEST_VCPUS = 64, MAX_GUEST_MEM_MIB = 65536, NPT_FRAME_SIZE = 4096, VMADDR_CID_HYPERVISOR = 0, VMADDR_CID_LOCAL = 1, VMADDR_CID_HOST = 2, MIN_GUEST_VSOCK_CID = 3 }
+binding = "model-bound"

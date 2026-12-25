@@ -3,7 +3,8 @@
 use vmm::{npt::NptPerm, vmcb::Vmcb};
 
 use crate::shadow_asid::{
-    NestedAsidPool, ShadowError, compose_2d_npt_perm, verify_vmcb02_isolation,
+    MAX_NESTED_DEPTH, NestedAsidPool, ShadowError, compose_2d_npt_perm, validate_nested_depth,
+    validate_npt_frame_disjointness, verify_vmcb02_isolation,
 };
 
 fn any_perm() -> NptPerm {
@@ -67,4 +68,26 @@ fn kani_asid_pool_disjoint_and_flushes_on_reuse() {
     assert_ne!(c.asid, survivor);
     assert_eq!(c.flush_epoch, e1);
     assert!(pool.invariants_hold());
+}
+
+#[kani::proof]
+fn kani_nested_svm_depth_and_npt_disjointness() {
+    let depth: u8 = kani::any();
+    assert_eq!(
+        validate_nested_depth(depth).is_ok(),
+        depth <= MAX_NESTED_DEPTH
+    );
+
+    let l1_base: u64 = kani::any();
+    let l1_pages: u64 = kani::any();
+    let l2_base: u64 = kani::any();
+    let l2_pages: u64 = kani::any();
+    if validate_npt_frame_disjointness(l1_base, l1_pages, l2_base, l2_pages).is_ok() {
+        let l1_end = l1_base + l1_pages * 4096;
+        let l2_end = l2_base + l2_pages * 4096;
+        assert!(l1_pages > 0 && l2_pages > 0);
+        assert_eq!(l1_base & 0xfff, 0);
+        assert_eq!(l2_base & 0xfff, 0);
+        assert!(l1_end <= l2_base || l2_end <= l1_base);
+    }
 }
