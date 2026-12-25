@@ -71,6 +71,7 @@ pub async fn sys_clock_getres(clockid: i32, res: TUA<TimeSpec>) -> Result<usize>
 
 /// Linux `time(2)` (`SYS_time`, x86_64 nr=201): returns realtime epoch seconds
 /// and optionally stores the `i64` `time_t` at `tloc`.
+#[cfg(target_arch = "x86_64")]
 pub async fn sys_time(tloc: TUA<i64>) -> Result<usize> {
     let secs = i64::try_from(date().as_secs()).map_err(|_| KernelError::Overflow)?;
     if !tloc.is_null() {

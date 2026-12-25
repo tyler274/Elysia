@@ -1,10 +1,8 @@
-use crate::{
-    kernel::kpipe::KPipe,
-    memory::uaccess::{copy_from_user, copy_to_user},
-    process::fd_table::Fd,
-    sched::syscall_ctx::ProcessCtx,
-};
+#[cfg(target_arch = "x86_64")]
+use crate::memory::uaccess::{copy_from_user, copy_to_user};
+use crate::{kernel::kpipe::KPipe, process::fd_table::Fd, sched::syscall_ctx::ProcessCtx};
 use alloc::sync::Arc;
+#[cfg(target_arch = "x86_64")]
 use copy_range::{
     CopyRangeError, advance_offset, chunk_size_for_pipe, reject_same_file, resolve_transfer_error,
     validate_signed_offset, validate_splice_endpoints, validate_splice_flags,
@@ -14,6 +12,7 @@ use elysia_lib::{
     memory::address::TUA,
 };
 
+#[cfg(target_arch = "x86_64")]
 fn map_copy_range_err(err: CopyRangeError) -> KernelError {
     match err {
         CopyRangeError::InvalidValue => KernelError::InvalidValue,
@@ -72,6 +71,7 @@ pub async fn sys_sendfile(
 
 /// Linux `splice(2)` (`SYS_splice`, x86_64 nr=275): move data between two file
 /// descriptors where at least one endpoint is a pipe.
+#[cfg(target_arch = "x86_64")]
 pub async fn sys_splice(
     ctx: &ProcessCtx,
     fd_in: Fd,
