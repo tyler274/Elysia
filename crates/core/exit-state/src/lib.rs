@@ -65,6 +65,48 @@ pub const fn decide_thread_exit(live_tasks: usize) -> ThreadExitDecision {
     }
 }
 
+/// Monotonic process lifecycle state governing group exit and zombie reaping.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ProcessLifecycleState {
+    /// Process is executing normally.
+    Running = 0,
+    /// `exit_group` teardown has begun.
+    GroupExiting = 1,
+    /// All threads exited; awaiting parent `wait4`/`waitid` reap.
+    Zombie = 2,
+    /// Absorbing terminal state after parent reap (cannot re-enter or double-reap).
+    Reaped = 3,
+}
+
+/// Returns `true` iff transitioning `from -> to` preserves monotonic lifecycle order.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[must_use]
+pub const fn can_transition_lifecycle(
+    from: ProcessLifecycleState,
+    to: ProcessLifecycleState,
+) -> bool {
+    matches!(
+        (from, to),
+        (
+            ProcessLifecycleState::Running,
+            ProcessLifecycleState::GroupExiting
+        ) | (
+            ProcessLifecycleState::GroupExiting,
+            ProcessLifecycleState::Zombie
+        ) | (ProcessLifecycleState::Zombie, ProcessLifecycleState::Reaped)
+    )
+}
+
+/// Returns `true` iff a process in `state` may be reaped (transitioned to `Reaped`)
+/// under the given `WNOWAIT` flag.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[must_use]
+pub const fn can_reap_zombie(state: ProcessLifecycleState, nowait: bool) -> bool {
+    !nowait && matches!(state, ProcessLifecycleState::Zombie)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +150,33 @@ mod tests {
     fn thread_exit_boundary_at_two() {
         assert_ne!(decide_thread_exit(1), decide_thread_exit(2));
     }
+
+    #[test]
+    fn lifecycle_fsm_is_monotonic_and_prevents_double_reap() {
+        assert!(can_transition_lifecycle(
+            ProcessLifecycleState::Running,
+            ProcessLifecycleState::GroupExiting
+        ));
+        assert!(can_transition_lifecycle(
+            ProcessLifecycleState::GroupExiting,
+            ProcessLifecycleState::Zombie
+        ));
+        assert!(can_transition_lifecycle(
+            ProcessLifecycleState::Zombie,
+            ProcessLifecycleState::Reaped
+        ));
+        assert!(!can_transition_lifecycle(
+            ProcessLifecycleState::Reaped,
+            ProcessLifecycleState::Reaped
+        ));
+        assert!(!can_transition_lifecycle(
+            ProcessLifecycleState::Zombie,
+            ProcessLifecycleState::Running
+        ));
+        assert!(can_reap_zombie(ProcessLifecycleState::Zombie, false));
+        assert!(!can_reap_zombie(ProcessLifecycleState::Zombie, true));
+        assert!(!can_reap_zombie(ProcessLifecycleState::Reaped, false));
+    }
 }
 
 #[cfg(kani)]
@@ -126,5 +195,25 @@ mod kani_proofs {
             decide_thread_exit(live) == ThreadExitDecision::EscalateToGroupExit,
             live <= 1
         );
+    }
+
+    #[kani::proof]
+    fn kani_lifecycle_reap_strict_and_absorbing() {
+        let decode = |v: u8| match v & 3 {
+            0 => ProcessLifecycleState::Running,
+            1 => ProcessLifecycleState::GroupExiting,
+            2 => ProcessLifecycleState::Zombie,
+            _ => ProcessLifecycleState::Reaped,
+        };
+        let from = decode(kani::any());
+        let to = decode(kani::any());
+        let nowait: bool = kani::any();
+        if can_transition_lifecycle(from, to) {
+            assert!((to as u8) == (from as u8) + 1);
+        }
+        assert!(!can_transition_lifecycle(ProcessLifecycleState::Reaped, to));
+        if can_reap_zombie(from, nowait) {
+            assert!(from == ProcessLifecycleState::Zombie && !nowait);
+        }
     }
 }

@@ -48,6 +48,48 @@ pub struct MemoryRegion<T: MemKind> {
 }
 
 impl<T: MemKind> MemoryRegion<T> {
+    /// Create a new memory region from a start address and a size in bytes,
+    /// returning `None` if `address + size` overflows `usize`.
+    #[must_use]
+    pub const fn checked_new(address: Address<T, ()>, size: usize) -> Option<Self> {
+        if address.value().checked_add(size).is_some() {
+            Some(Self { address, size })
+        } else {
+            None
+        }
+    }
+
+    /// Returns `true` iff `self.address + self.size` does not overflow `usize`.
+    #[must_use]
+    pub const fn is_valid(self) -> bool {
+        self.address.value().checked_add(self.size).is_some()
+    }
+
+    /// Return the checked exclusive end address, or `None` on `usize` overflow.
+    #[must_use]
+    pub const fn checked_end_address(self) -> Option<Address<T, ()>> {
+        match self.address.value().checked_add(self.size) {
+            Some(end) => Some(Address::from_value(end)),
+            None => None,
+        }
+    }
+
+    /// Checks whether `self` and `other` overlap without risking `usize` overflow.
+    ///
+    /// Returns `None` if either region overflows `usize`.
+    #[must_use]
+    pub const fn checked_overlaps(self, other: Self) -> Option<bool> {
+        let Some(end1) = self.address.value().checked_add(self.size) else {
+            return None;
+        };
+        let Some(end2) = other.address.value().checked_add(other.size) else {
+            return None;
+        };
+        let start1 = self.address.value();
+        let start2 = other.address.value();
+        Some(!(end1 <= start2 || end2 <= start1))
+    }
+
     /// Create a new memory region from a start address and a size in bytes.
     pub const fn new(address: Address<T, ()>, size: usize) -> Self {
         Self { address, size }
@@ -1073,5 +1115,46 @@ mod tests {
         let main = region(0x5000, 0x1000);
         let hole = region(0x1000, 0x1000);
         assert_eq!(main.punch_hole(hole), (None, Some(main)));
+    }
+
+    #[test]
+    fn checked_region_constructors_and_overlap_reject_overflow() {
+        let near_max = PA::from_value(usize::MAX - 0x0FFF);
+        assert!(PhysMemoryRegion::checked_new(near_max, 0x2000).is_none());
+        let overflow_raw = PhysMemoryRegion::new(near_max, 0x2000);
+        assert!(!overflow_raw.is_valid());
+        assert_eq!(overflow_raw.checked_end_address(), None);
+        assert_eq!(overflow_raw.checked_overlaps(region(0x1000, 0x1000)), None);
+
+        let a = PhysMemoryRegion::checked_new(PA::from_value(0x1000), 0x2000).unwrap();
+        let b = PhysMemoryRegion::checked_new(PA::from_value(0x2000), 0x1000).unwrap();
+        let c = PhysMemoryRegion::checked_new(PA::from_value(0x3000), 0x1000).unwrap();
+        assert_eq!(a.checked_end_address(), Some(PA::from_value(0x3000)));
+        assert_eq!(a.checked_overlaps(b), Some(true));
+        assert_eq!(a.checked_overlaps(c), Some(false));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+    use crate::address::PA;
+
+    #[kani::proof]
+    fn kani_checked_region_no_overflow_and_symmetric_overlap() {
+        let a_start: usize = kani::any();
+        let a_size: usize = kani::any();
+        let b_start: usize = kani::any();
+        let b_size: usize = kani::any();
+
+        let a = PhysMemoryRegion::new(PA::from_value(a_start), a_size);
+        let b = PhysMemoryRegion::new(PA::from_value(b_start), b_size);
+        let ab = a.checked_overlaps(b);
+        let ba = b.checked_overlaps(a);
+        assert_eq!(ab, ba);
+        if ab.is_some() {
+            assert!(a.checked_end_address().is_some());
+            assert!(b.checked_end_address().is_some());
+        }
     }
 }

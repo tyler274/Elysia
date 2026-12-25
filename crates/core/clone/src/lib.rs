@@ -178,6 +178,78 @@ impl ClonePlan {
     }
 }
 
+/// Minimum accepted `clone3(2)` argument struct size in bytes.
+pub const CLONE3_MIN_ARGS_SIZE: usize = 64;
+
+/// Maximum accepted `clone3(2)` argument struct size in bytes.
+pub const CLONE3_MAX_ARGS_SIZE: usize = 4096;
+
+/// Required alignment for a non-zero `clone3(2)` child stack base (bytes).
+pub const CLONE3_STACK_ALIGN: u64 = 16;
+
+/// Maximum supported `set_tid` array depth (matching Linux `MAX_PID_NS_LEVEL`).
+pub const CLONE3_MAX_SET_TID_DEPTH: u64 = 32;
+
+/// Maximum valid Linux signal number allowed for `clone3::exit_signal`.
+pub const CLONE3_MAX_EXIT_SIGNAL: u64 = 64;
+
+/// All-ones poisoned pointer sentinel rejected for stack and TLS (`DAB-1213`).
+pub const POISON_PTR_64: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+
+/// Subset of Linux `struct clone_args` validated by [`validate_clone3_args`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clone3Args {
+    /// Raw 64-bit `clone3` creation flags.
+    pub flags: u64,
+    /// Exit signal delivered to parent (`0..=64`; must be `0` for threads/CLONE_PARENT).
+    pub exit_signal: u64,
+    /// Lowest byte address of child stack (`0` = inherit caller stack).
+    pub stack: u64,
+    /// Size of child stack in bytes (`0` iff `stack == 0`).
+    pub stack_size: u64,
+    /// Thread-local storage pointer (checked when `CLONE_SETTLS` is set).
+    pub tls: u64,
+    /// Number of entries in `set_tid` array (`0..=CLONE3_MAX_SET_TID_DEPTH`).
+    pub set_tid_size: u64,
+}
+
+/// Validates `clone3(2)` arguments fail-closed (unknown flag bits, exit signal,
+/// stack alignment/overflow, poison pointers, `set_tid` depth, and `ClonePlan` rules).
+pub fn validate_clone3_args(args: Clone3Args, args_size: usize) -> Result<ClonePlan, CloneError> {
+    if !(CLONE3_MIN_ARGS_SIZE..=CLONE3_MAX_ARGS_SIZE).contains(&args_size) {
+        return Err(CloneError::InvalidValue);
+    }
+    if (args.flags >> 32) != 0 {
+        return Err(CloneError::InvalidValue);
+    }
+    let low_flags = args.flags as u32;
+    if (low_flags & !CloneFlags::all().bits()) != 0 {
+        return Err(CloneError::InvalidValue);
+    }
+    if args.exit_signal > CLONE3_MAX_EXIT_SIGNAL {
+        return Err(CloneError::InvalidValue);
+    }
+    if (args.stack == 0) != (args.stack_size == 0) {
+        return Err(CloneError::InvalidValue);
+    }
+    if args.stack != 0
+        && (args.stack == POISON_PTR_64
+            || (args.stack & (CLONE3_STACK_ALIGN - 1)) != 0
+            || args.stack.checked_add(args.stack_size).is_none())
+    {
+        return Err(CloneError::InvalidValue);
+    }
+    if args.set_tid_size > CLONE3_MAX_SET_TID_DEPTH {
+        return Err(CloneError::InvalidValue);
+    }
+    let tls_valid = args.tls != 0 && args.tls != POISON_PTR_64;
+    let plan = ClonePlan::validate(low_flags, tls_valid)?;
+    if args.exit_signal != 0 && (plan.share_thread_group() || plan.inherit_parent()) {
+        return Err(CloneError::InvalidValue);
+    }
+    Ok(plan)
+}
+
 /// Validates `unshare(2)` flags against [`SUPPORTED_UNSHARE_FLAGS`].
 pub fn validate_unshare_flags(raw_flags: u32) -> Result<CloneFlags, CloneError> {
     if (raw_flags & !SUPPORTED_UNSHARE_FLAGS) != 0 {
@@ -245,5 +317,106 @@ mod tests {
             validate_unshare_flags(CloneFlags::CLONE_VM.bits()),
             Err(CloneError::InvalidValue)
         );
+    }
+
+    #[test]
+    fn clone3_validation_rejects_bad_stack_flags_and_poison() {
+        let base = Clone3Args {
+            flags: (CloneFlags::CLONE_VM | CloneFlags::CLONE_SIGHAND | CloneFlags::CLONE_THREAD)
+                .bits() as u64,
+            exit_signal: 0,
+            stack: 0x0000_7FFF_0000_1000,
+            stack_size: 0x0000_0000_0001_0000,
+            tls: 0,
+            set_tid_size: 0,
+        };
+        assert!(validate_clone3_args(base, 88).is_ok());
+        assert_eq!(
+            validate_clone3_args(base, 32),
+            Err(CloneError::InvalidValue)
+        );
+        assert_eq!(
+            validate_clone3_args(
+                Clone3Args {
+                    exit_signal: 17,
+                    ..base
+                },
+                88
+            ),
+            Err(CloneError::InvalidValue)
+        );
+        assert_eq!(
+            validate_clone3_args(
+                Clone3Args {
+                    stack_size: 0,
+                    ..base
+                },
+                88
+            ),
+            Err(CloneError::InvalidValue)
+        );
+        assert_eq!(
+            validate_clone3_args(
+                Clone3Args {
+                    stack: 0xFFFF_FFFF_FFFF_FFF0,
+                    stack_size: 0x20,
+                    ..base
+                },
+                88
+            ),
+            Err(CloneError::InvalidValue)
+        );
+        assert_eq!(
+            validate_clone3_args(
+                Clone3Args {
+                    flags: base.flags | (1u64 << 40),
+                    ..base
+                },
+                88
+            ),
+            Err(CloneError::InvalidValue)
+        );
+        assert_eq!(
+            validate_clone3_args(
+                Clone3Args {
+                    flags: base.flags | CloneFlags::CLONE_SETTLS.bits() as u64,
+                    tls: POISON_PTR_64,
+                    ..base
+                },
+                88
+            ),
+            Err(CloneError::InvalidValue)
+        );
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_clone3_validates_stack_and_flags_fail_closed() {
+        let args = Clone3Args {
+            flags: kani::any(),
+            exit_signal: kani::any(),
+            stack: kani::any(),
+            stack_size: kani::any(),
+            tls: kani::any(),
+            set_tid_size: kani::any(),
+        };
+        let size: usize = kani::any();
+        if validate_clone3_args(args, size).is_ok() {
+            assert!((CLONE3_MIN_ARGS_SIZE..=CLONE3_MAX_ARGS_SIZE).contains(&size));
+            assert_eq!(args.flags >> 32, 0);
+            assert!(args.exit_signal <= CLONE3_MAX_EXIT_SIGNAL);
+            assert!(args.set_tid_size <= CLONE3_MAX_SET_TID_DEPTH);
+            if args.stack != 0 {
+                assert!(args.stack != POISON_PTR_64);
+                assert_eq!(args.stack & (CLONE3_STACK_ALIGN - 1), 0);
+                assert!(args.stack.checked_add(args.stack_size).is_some());
+            } else {
+                assert_eq!(args.stack_size, 0);
+            }
+        }
     }
 }
