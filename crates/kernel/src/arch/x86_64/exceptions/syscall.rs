@@ -28,7 +28,7 @@ use crate::{
     },
     clock::{
         syscalls::{
-            gettime::{sys_clock_getres, sys_clock_gettime, sys_time},
+            gettime::{sys_clock_getres, sys_clock_gettime, sys_getrusage, sys_time},
             itimer::{sys_alarm, sys_getitimer, sys_setitimer},
             settime::sys_clock_settime,
             timeofday::{sys_gettimeofday, sys_settimeofday},
@@ -778,6 +778,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         }
         95 => sys_umask(&ctx, arg1 as _).map_err(|e| match e {}),
         96 => sys_gettimeofday(TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
+        98 => sys_getrusage(&ctx, arg1.cast_signed() as _, TUA::from_value(arg2 as _)).await,
         99 => sys_sysinfo(TUA::from_value(arg1 as _)).await,
         101 => {
             sys_ptrace(

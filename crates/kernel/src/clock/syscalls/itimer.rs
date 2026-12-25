@@ -22,7 +22,7 @@ pub struct TimeVal {
 }
 
 impl TimeVal {
-    fn from_duration(d: Duration) -> Self {
+    pub fn from_duration(d: Duration) -> Self {
         let (tv_sec, tv_usec) = duration_to_timeval(d);
         Self { tv_sec, tv_usec }
     }

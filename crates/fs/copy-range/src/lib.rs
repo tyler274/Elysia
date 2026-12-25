@@ -106,6 +106,62 @@ pub fn resolve_transfer_error<E>(total_written: usize, err: E) -> Result<usize, 
     }
 }
 
+/// Tracks committed `splice(2)` transfer progress and endpoint offsets so
+/// neither `*off_in` nor `*off_out` ever advances ahead of bytes actually
+/// written to the destination descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpliceProgress {
+    has_off_in: bool,
+    has_off_out: bool,
+    in_off: u64,
+    out_off: u64,
+    total_written: usize,
+}
+
+impl SpliceProgress {
+    /// Initializes progress tracking with starting offsets for both endpoints.
+    #[must_use]
+    pub const fn new(has_off_in: bool, has_off_out: bool, in_off: u64, out_off: u64) -> Self {
+        Self {
+            has_off_in,
+            has_off_out,
+            in_off,
+            out_off,
+            total_written: 0,
+        }
+    }
+
+    /// Returns the committed input offset (never exceeds `initial_in_off + total_written`).
+    #[must_use]
+    pub const fn in_off(self) -> u64 {
+        self.in_off
+    }
+
+    /// Returns the committed output offset (never exceeds `initial_out_off + total_written`).
+    #[must_use]
+    pub const fn out_off(self) -> u64 {
+        self.out_off
+    }
+
+    /// Returns total bytes committed to the destination descriptor.
+    #[must_use]
+    pub const fn total_written(self) -> usize {
+        self.total_written
+    }
+
+    /// Commits `written` bytes actually written to the destination, advancing
+    /// explicit offsets and `total_written` together.
+    pub const fn record_write(&mut self, written: usize) {
+        if self.has_off_in {
+            self.in_off = advance_offset(self.in_off, written);
+        }
+        if self.has_off_out {
+            self.out_off = advance_offset(self.out_off, written);
+        }
+        self.total_written = self.total_written.saturating_add(written);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,6 +213,26 @@ mod tests {
         assert_eq!(validate_splice_endpoints(false, true, true, false), Ok(()));
         assert_eq!(validate_splice_endpoints(true, true, false, false), Ok(()));
     }
+
+    #[test]
+    fn splice_progress_never_overshoots_on_short_write_or_error() {
+        let mut p = SpliceProgress::new(true, false, 100, 0);
+        // Simulate reading 4096 bytes, then writing only 1024 before error/EOF.
+        p.record_write(1024);
+        assert_eq!(p.total_written(), 1024);
+        assert_eq!(p.in_off(), 1124);
+        assert_eq!(p.out_off(), 0);
+        // Zero-byte short write leaves offsets untouched.
+        p.record_write(0);
+        assert_eq!(p.total_written(), 1024);
+        assert_eq!(p.in_off(), 1124);
+
+        let mut both = SpliceProgress::new(true, true, u64::MAX - 2, 50);
+        both.record_write(10);
+        assert_eq!(both.in_off(), u64::MAX);
+        assert_eq!(both.out_off(), 60);
+        assert_eq!(both.total_written(), 10);
+    }
 }
 
 #[cfg(kani)]
@@ -193,6 +269,37 @@ mod kani_proofs {
             Ok(()) => assert!((ip || op) && !(ip && hoi) && !(op && hoo)),
             Err(CopyRangeError::InvalidValue) => assert!(!ip && !op),
             Err(CopyRangeError::SeekPipe) => assert!((ip || op) && ((ip && hoi) || (op && hoo))),
+        }
+    }
+
+    #[kani::proof]
+    fn kani_splice_progress_invariants() {
+        let has_in: bool = kani::any();
+        let has_out: bool = kani::any();
+        let init_in: u64 = kani::any();
+        let init_out: u64 = kani::any();
+        let w1: usize = kani::any();
+        let w2: usize = kani::any();
+        let mut p = SpliceProgress::new(has_in, has_out, init_in, init_out);
+        p.record_write(w1);
+        p.record_write(w2);
+        let expected_total = w1.saturating_add(w2);
+        assert_eq!(p.total_written(), expected_total);
+        if has_in {
+            assert_eq!(
+                p.in_off(),
+                init_in.saturating_add(w1 as u64).saturating_add(w2 as u64)
+            );
+        } else {
+            assert_eq!(p.in_off(), init_in);
+        }
+        if has_out {
+            assert_eq!(
+                p.out_off(),
+                init_out.saturating_add(w1 as u64).saturating_add(w2 as u64)
+            );
+        } else {
+            assert_eq!(p.out_off(), init_out);
         }
     }
 }

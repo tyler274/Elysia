@@ -9,6 +9,58 @@ use core::time::Duration;
 
 /// Microseconds per second.
 pub const USECS_PER_SEC: i64 = 1_000_000;
+/// Linux `RUSAGE_SELF` selector for `getrusage(2)`.
+pub const RUSAGE_SELF: i32 = 0;
+/// Linux `RUSAGE_CHILDREN` selector for `getrusage(2)`.
+pub const RUSAGE_CHILDREN: i32 = -1;
+/// Linux `RUSAGE_THREAD` selector for `getrusage(2)`.
+pub const RUSAGE_THREAD: i32 = 1;
+/// Linux `getrusage(2)` `x86_64` syscall number.
+pub const SYS_GETRUSAGE_X86_64: u32 = 98;
+/// Linux `getrusage(2)` `aarch64` syscall number.
+pub const SYS_GETRUSAGE_AARCH64: u32 = 0xa5;
+
+/// Validated `who` selector passed to `getrusage(2)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RUsageWho {
+    /// Calling process (`RUSAGE_SELF = 0`).
+    SelfProcess,
+    /// Terminated/waited-for children (`RUSAGE_CHILDREN = -1`).
+    Children,
+    /// Calling thread (`RUSAGE_THREAD = 1`).
+    Thread,
+}
+
+impl TryFrom<i32> for RUsageWho {
+    type Error = ITimerError;
+
+    fn try_from(value: i32) -> Result<Self, Self::Error> {
+        match value {
+            RUSAGE_SELF => Ok(Self::SelfProcess),
+            RUSAGE_CHILDREN => Ok(Self::Children),
+            RUSAGE_THREAD => Ok(Self::Thread),
+            _ => Err(ITimerError::InvalidValue),
+        }
+    }
+}
+
+/// Converts a tick counter at frequency `hz` into a normalized POSIX `(tv_sec, tv_usec)`
+/// pair with `0 <= tv_usec < USECS_PER_SEC`. Returns `(0, 0)` when `hz == 0`.
+#[must_use]
+pub const fn ticks_to_timeval(ticks: u64, hz: u64) -> (i64, i64) {
+    if hz == 0 {
+        return (0, 0);
+    }
+    let secs = ticks / hz;
+    let rem_ticks = (ticks % hz) as u128;
+    let usec = ((rem_ticks * (USECS_PER_SEC as u128)) / (hz as u128)) as i64;
+    let clamped_secs = if secs > i64::MAX as u64 {
+        i64::MAX
+    } else {
+        secs as i64
+    };
+    (clamped_secs, usec)
+}
 
 /// Error returned by interval timer validation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,5 +189,56 @@ mod tests {
         assert_eq!(next_periodic_nanos(100, 200, 50), 250);
         assert_eq!(next_periodic_nanos(u64::MAX - 5, 10, 20), u64::MAX);
         assert_eq!(next_periodic_nanos(10, u64::MAX - 5, 20), u64::MAX);
+    }
+
+    #[test]
+    fn rusage_who_and_ticks_conversion() {
+        assert_eq!(RUsageWho::try_from(RUSAGE_SELF), Ok(RUsageWho::SelfProcess));
+        assert_eq!(
+            RUsageWho::try_from(RUSAGE_CHILDREN),
+            Ok(RUsageWho::Children)
+        );
+        assert_eq!(RUsageWho::try_from(RUSAGE_THREAD), Ok(RUsageWho::Thread));
+        assert_eq!(RUsageWho::try_from(2), Err(ITimerError::InvalidValue));
+        assert_eq!(RUsageWho::try_from(-2), Err(ITimerError::InvalidValue));
+
+        assert_eq!(ticks_to_timeval(100, 0), (0, 0));
+        assert_eq!(ticks_to_timeval(250, 100), (2, 500_000));
+        assert_eq!(ticks_to_timeval(1, 100), (0, 10_000));
+        assert_eq!(ticks_to_timeval(u64::MAX, 1), (i64::MAX, 0));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_rusage_who_and_ticks_to_timeval() {
+        let who: i32 = kani::any();
+        match RUsageWho::try_from(who) {
+            Ok(RUsageWho::SelfProcess) => assert_eq!(who, 0),
+            Ok(RUsageWho::Children) => assert_eq!(who, -1),
+            Ok(RUsageWho::Thread) => assert_eq!(who, 1),
+            Err(ITimerError::InvalidValue) => assert!(who < -1 || who > 1),
+        }
+
+        let ticks: u64 = kani::any();
+        let hz_sel: u8 = kani::any();
+        let hz: u64 = match hz_sel % 7 {
+            0 => 0,
+            1 => 1,
+            2 => 100,
+            3 => 1_000,
+            4 => 1_000_000,
+            5 => 1_000_000_000,
+            _ => u64::MAX,
+        };
+        let (sec, usec) = ticks_to_timeval(ticks, hz);
+        assert!(sec >= 0);
+        assert!(usec >= 0 && usec < USECS_PER_SEC);
+        if hz == 0 {
+            assert_eq!((sec, usec), (0, 0));
+        }
     }
 }

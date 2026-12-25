@@ -6,7 +6,7 @@ use super::{
 use crate::memory::uaccess::copy_to_user;
 use crate::sched::syscall_ctx::ProcessCtx;
 use crate::sync::CondVar;
-use crate::{clock::timespec::TimeSpec, process::Tid};
+use crate::{clock::syscalls::itimer::TimeVal, process::Tid};
 use alloc::collections::btree_map::BTreeMap;
 use elysia_lib::sync::condvar::WakeupType;
 use elysia_lib::{
@@ -23,25 +23,29 @@ use wait::{
 #[derive(Debug, Clone, Copy, Default, elysia_lib::pod::Pod)]
 #[pod(crate = elysia_lib)]
 pub struct RUsage {
-    pub ru_utime: TimeSpec, // user time used
-    pub ru_stime: TimeSpec, // system time used
-    pub ru_maxrss: i64,     // maximum resident set size
-    pub ru_ixrss: i64,      // integral shared memory size
-    pub ru_idrss: i64,      // integral unshared data size
-    pub ru_isrss: i64,      // integral unshared stack size
-    pub ru_minflt: i64,     // page reclaims
-    pub ru_majflt: i64,     // page faults
-    pub ru_nswap: i64,      // swaps
-    pub ru_inblock: i64,    // block input operations
-    pub ru_oublock: i64,    // block output operations
-    pub ru_msgsnd: i64,     // messages sent
-    pub ru_msgrcv: i64,     // messages received
-    pub ru_nsignals: i64,   // signals received
-    pub ru_nvcsw: i64,      // voluntary context switches
-    pub ru_nivcsw: i64,     // involuntary context switches
+    pub ru_utime: TimeVal, // user time used
+    pub ru_stime: TimeVal, // system time used
+    pub ru_maxrss: i64,    // maximum resident set size
+    pub ru_ixrss: i64,     // integral shared memory size
+    pub ru_idrss: i64,     // integral unshared data size
+    pub ru_isrss: i64,     // integral unshared stack size
+    pub ru_minflt: i64,    // page reclaims
+    pub ru_majflt: i64,    // page faults
+    pub ru_nswap: i64,     // swaps
+    pub ru_inblock: i64,   // block input operations
+    pub ru_oublock: i64,   // block output operations
+    pub ru_msgsnd: i64,    // messages sent
+    pub ru_msgrcv: i64,    // messages received
+    pub ru_nsignals: i64,  // signals received
+    pub ru_nvcsw: i64,     // voluntary context switches
+    pub ru_nivcsw: i64,    // involuntary context switches
 }
 
 crate::impl_user_copyable_pod!(RUsage);
+
+const _: () = {
+    assert!(core::mem::size_of::<RUsage>() == 144);
+};
 
 /// Linux 64-bit `siginfo_t` layout (128 bytes) for `waitid(2)` / `SIGCHLD`.
 #[repr(C)]

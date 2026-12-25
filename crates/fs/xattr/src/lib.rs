@@ -78,6 +78,26 @@ pub const fn validate_setxattr_request(
     Ok(decoded)
 }
 
+/// Base directory inode selected when resolving an xattr path syscall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XattrResolveBase {
+    /// Absolute path: resolve from the task's root inode (`task.root`).
+    Root,
+    /// Relative path: resolve from the task's current working directory (`task.cwd`).
+    Cwd,
+}
+
+/// Selects the lookup starting inode for `getxattr`/`setxattr`/`listxattr`/`removexattr`
+/// and their `l*` variants.
+#[must_use]
+pub const fn resolve_base_for_path(is_absolute: bool) -> XattrResolveBase {
+    if is_absolute {
+        XattrResolveBase::Root
+    } else {
+        XattrResolveBase::Cwd
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +147,12 @@ mod tests {
             Ok(SetXattrFlags::REPLACE)
         );
     }
+
+    #[test]
+    fn resolves_path_base_from_absoluteness() {
+        assert_eq!(resolve_base_for_path(true), XattrResolveBase::Root);
+        assert_eq!(resolve_base_for_path(false), XattrResolveBase::Cwd);
+    }
 }
 
 #[cfg(kani)]
@@ -154,6 +180,15 @@ mod kani_proofs {
             assert!(name_len >= 1 && name_len <= MAX_XATTR_NAME_LEN);
             assert!(val_size <= MAX_XATTR_VALUE_SIZE);
             assert!((0..=2).contains(&flags));
+        }
+    }
+
+    #[kani::proof]
+    fn kani_resolve_base_for_path_exact() {
+        let is_abs: bool = kani::any();
+        match resolve_base_for_path(is_abs) {
+            XattrResolveBase::Root => assert!(is_abs),
+            XattrResolveBase::Cwd => assert!(!is_abs),
         }
     }
 }

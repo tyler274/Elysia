@@ -11,7 +11,7 @@ use elysia_lib::fs::Inode;
 use elysia_lib::fs::path::Path;
 use elysia_lib::memory::address::{TUA, UA};
 pub use xattr::SetXattrFlags;
-use xattr::{XattrError, validate_setxattr_request};
+use xattr::{XattrError, XattrResolveBase, resolve_base_for_path, validate_setxattr_request};
 
 async fn setxattr(
     node: Arc<dyn Inode>,
@@ -60,7 +60,11 @@ pub async fn sys_setxattr(
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
     let task = ctx.shared().clone();
 
-    let node = VFS.resolve_path(path, VFS.root_inode(), &task).await?;
+    let base = match resolve_base_for_path(path.is_absolute()) {
+        XattrResolveBase::Root => task.root.lock_save_irq().0.clone(),
+        XattrResolveBase::Cwd => task.cwd.lock_save_irq().0.clone(),
+    };
+    let node = VFS.resolve_path(path, base, &task).await?;
     let mut buf = [0; 1024];
     setxattr(
         node,
@@ -86,9 +90,11 @@ pub async fn sys_lsetxattr(
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
     let task = ctx.shared().clone();
 
-    let node = VFS
-        .resolve_path_nofollow(path, VFS.root_inode(), &task)
-        .await?;
+    let base = match resolve_base_for_path(path.is_absolute()) {
+        XattrResolveBase::Root => task.root.lock_save_irq().0.clone(),
+        XattrResolveBase::Cwd => task.cwd.lock_save_irq().0.clone(),
+    };
+    let node = VFS.resolve_path_nofollow(path, base, &task).await?;
     let mut buf = [0; 1024];
     setxattr(
         node,
