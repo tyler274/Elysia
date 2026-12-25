@@ -82,6 +82,9 @@ impl<const N: usize> OwnedLoopbackQueue<N> {
 
     /// Publish a written slot using its exact producer token (`Writing, g -> Ready, g`).
     pub fn commit_write(&self, tok: LoopbackSlotToken) -> bool {
+        if tok.generation == 0 || tok.generation > SLOT_MAX_GEN {
+            return false;
+        }
         let Some(cell) = self.slots.get(tok.idx) else {
             return false;
         };
@@ -118,6 +121,9 @@ impl<const N: usize> OwnedLoopbackQueue<N> {
 
     /// Release a read slot using its exact generation token (`Reading, g -> Free, g`).
     pub fn release_read(&self, tok: LoopbackSlotToken) -> bool {
+        if tok.generation == 0 || tok.generation > SLOT_MAX_GEN {
+            return false;
+        }
         let Some(cell) = self.slots.get(tok.idx) else {
             return false;
         };
@@ -250,9 +256,26 @@ mod tests {
         let oq = OwnedLoopbackQueue::<1>::new();
         let t1 = oq.acquire_write().unwrap();
         assert_eq!(t1.generation, 1);
+        // Forged zero or masked high-bit epoch tokens must never alias generation 1.
+        assert!(!oq.commit_write(LoopbackSlotToken {
+            idx: t1.idx,
+            generation: 0,
+        }));
+        assert!(!oq.commit_write(LoopbackSlotToken {
+            idx: t1.idx,
+            generation: t1.generation | (1u64 << 62),
+        }));
         assert!(oq.commit_write(t1));
         let r1 = oq.acquire_read().unwrap();
         assert_eq!(r1, t1);
+        assert!(!oq.release_read(LoopbackSlotToken {
+            idx: r1.idx,
+            generation: 0,
+        }));
+        assert!(!oq.release_read(LoopbackSlotToken {
+            idx: r1.idx,
+            generation: r1.generation | (1u64 << 62),
+        }));
         assert!(oq.release_read(r1));
         let t2 = oq.acquire_write().unwrap();
         assert_eq!(t2.generation, 2);
