@@ -1227,7 +1227,7 @@ mod tests {
         // Deliver CNP back to sender: rate drops, second CNP inside cooldown is suppressed.
         assert!(tx.receive(&cnp, 1000).unwrap().is_none());
         let rate_after_1 = tx.dcqcn.cur_rate_mbps();
-        assert!(rate_after_1 < 80_000 && rate_after_1 >= 1_000);
+        assert!((1_000..80_000).contains(&rate_after_1));
         assert!(tx.receive(&cnp, 1050).unwrap().is_none());
         assert_eq!(tx.dcqcn.cnp_suppressed, 1);
         assert_eq!(tx.dcqcn.cur_rate_mbps(), rate_after_1);
