@@ -61,29 +61,112 @@ pub fn parse_proc_root_entry(name: &str) -> Option<ProcRootEntry> {
     parse_proc_root_entry_bytes(name.as_bytes())
 }
 
+/// Maximum byte length of a formatted non-negative `i32` decimal PID (`"2147483647"`).
+pub const MAX_PID_DECIMAL_LEN: usize = 10;
+
 /// Byte-slice variant of [`parse_proc_root_entry`].
+///
+/// Dispatches ASCII-digit PIDs immediately before checking static names and
+/// groups static entries by length to minimize comparisons on hot lookups.
 #[must_use]
 pub fn parse_proc_root_entry_bytes(name: &[u8]) -> Option<ProcRootEntry> {
-    Some(match name {
-        b"self" => ProcRootEntry::Self_,
-        b"thread-self" => ProcRootEntry::ThreadSelf,
-        b"stat" => ProcRootEntry::Stat,
-        b"meminfo" => ProcRootEntry::Meminfo,
-        b"cmdline" => ProcRootEntry::Cmdline,
-        b"kmsg" => ProcRootEntry::Kmsg,
-        b"kdebug" => ProcRootEntry::Kdebug,
-        b"kallsyms" => ProcRootEntry::Kallsyms,
-        b"elysia_trace" => ProcRootEntry::ElysiaTrace,
-        b"elysia_perf" => ProcRootEntry::ElysiaPerf,
-        b"elysia_wire" => ProcRootEntry::ElysiaWire,
-        b"driver" => ProcRootEntry::Driver,
-        other => ProcRootEntry::Pid(parse_ascii_pid(other)?),
+    let first = *name.first()?;
+    if first.is_ascii_digit() {
+        return Some(ProcRootEntry::Pid(parse_ascii_pid(name)?));
+    }
+    Some(match name.len() {
+        4 => {
+            if name == b"self" {
+                ProcRootEntry::Self_
+            } else if name == b"stat" {
+                ProcRootEntry::Stat
+            } else if name == b"kmsg" {
+                ProcRootEntry::Kmsg
+            } else {
+                return None;
+            }
+        }
+        6 => {
+            if name == b"kdebug" {
+                ProcRootEntry::Kdebug
+            } else if name == b"driver" {
+                ProcRootEntry::Driver
+            } else {
+                return None;
+            }
+        }
+        7 => {
+            if name == b"meminfo" {
+                ProcRootEntry::Meminfo
+            } else if name == b"cmdline" {
+                ProcRootEntry::Cmdline
+            } else {
+                return None;
+            }
+        }
+        8 if name == b"kallsyms" => ProcRootEntry::Kallsyms,
+        11 => {
+            if name == b"thread-self" {
+                ProcRootEntry::ThreadSelf
+            } else if name == b"elysia_perf" {
+                ProcRootEntry::ElysiaPerf
+            } else if name == b"elysia_wire" {
+                ProcRootEntry::ElysiaWire
+            } else {
+                return None;
+            }
+        }
+        12 if name == b"elysia_trace" => ProcRootEntry::ElysiaTrace,
+        _ => return None,
     })
 }
 
-fn parse_ascii_pid(bytes: &[u8]) -> Option<i32> {
-    if bytes.is_empty() {
+/// Formats a non-negative `i32` PID in canonical ASCII decimal into `buf` with
+/// zero heap allocation, returning the populated slice. Returns `None` if `pid < 0`.
+#[must_use]
+pub fn format_pid_decimal(pid: i32, buf: &mut [u8; 11]) -> Option<&[u8]> {
+    if pid < 0 {
         return None;
+    }
+    let mut n = pid as u32;
+    if n == 0 {
+        buf[10] = b'0';
+        return Some(&buf[10..11]);
+    }
+    let mut pos = buf.len();
+    while n != 0 {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    Some(&buf[pos..])
+}
+
+/// Formats `/proc/<pid>` into `buf` with zero heap allocation, returning `None` if `pid < 0`.
+#[must_use]
+pub fn format_proc_pid_path(pid: i32, buf: &mut [u8; 17]) -> Option<&[u8]> {
+    let mut tmp = [0u8; 11];
+    let digits = format_pid_decimal(pid, &mut tmp)?;
+    let prefix = b"/proc/";
+    let total = prefix.len() + digits.len();
+    buf[..prefix.len()].copy_from_slice(prefix);
+    buf[prefix.len()..total].copy_from_slice(digits);
+    Some(&buf[..total])
+}
+
+fn parse_ascii_pid(bytes: &[u8]) -> Option<i32> {
+    if bytes.is_empty() || bytes.len() > MAX_PID_DECIMAL_LEN {
+        return None;
+    }
+    if bytes.len() <= 9 {
+        let mut acc: u32 = 0;
+        for &b in bytes {
+            if !b.is_ascii_digit() {
+                return None;
+            }
+            acc = acc * 10 + u32::from(b - b'0');
+        }
+        return Some(acc as i32);
     }
     let mut acc: i32 = 0;
     for &b in bytes {
@@ -126,6 +209,79 @@ mod tests {
     fn root_mode_is_read_execute() {
         assert_eq!(PROC_ROOT_MODE, 0o555);
     }
+
+    #[test]
+    fn format_and_parse_pid_round_trip() {
+        let mut buf = [0u8; 11];
+        let mut path_buf = [0u8; 17];
+        assert_eq!(format_pid_decimal(-1, &mut buf), None);
+        assert_eq!(format_proc_pid_path(-5, &mut path_buf), None);
+        for pid in [0i32, 1, 9, 10, 42, 420, 1337, 65535, 999_999_999, i32::MAX] {
+            let formatted = format_pid_decimal(pid, &mut buf).unwrap();
+            assert_eq!(
+                parse_proc_root_entry_bytes(formatted),
+                Some(ProcRootEntry::Pid(pid))
+            );
+            let path = format_proc_pid_path(pid, &mut path_buf).unwrap();
+            assert!(path.starts_with(b"/proc/"));
+            assert_eq!(&path[6..], formatted);
+        }
+        assert_eq!(parse_proc_root_entry("2147483648"), None);
+    }
+
+    #[test]
+    fn parse_matches_reference_linear_match() {
+        let samples: &[&[u8]] = &[
+            b"",
+            b"self",
+            b"thread-self",
+            b"stat",
+            b"meminfo",
+            b"cmdline",
+            b"kmsg",
+            b"kdebug",
+            b"kallsyms",
+            b"elysia_trace",
+            b"elysia_perf",
+            b"elysia_wire",
+            b"driver",
+            b"0",
+            b"1234",
+            b"2147483647",
+            b"2147483648",
+            b"12abc",
+            b"stats",
+            b"cpuinfo",
+            b"thread-selg",
+        ];
+        for &s in samples {
+            let expected = match s {
+                b"self" => Some(ProcRootEntry::Self_),
+                b"thread-self" => Some(ProcRootEntry::ThreadSelf),
+                b"stat" => Some(ProcRootEntry::Stat),
+                b"meminfo" => Some(ProcRootEntry::Meminfo),
+                b"cmdline" => Some(ProcRootEntry::Cmdline),
+                b"kmsg" => Some(ProcRootEntry::Kmsg),
+                b"kdebug" => Some(ProcRootEntry::Kdebug),
+                b"kallsyms" => Some(ProcRootEntry::Kallsyms),
+                b"elysia_trace" => Some(ProcRootEntry::ElysiaTrace),
+                b"elysia_perf" => Some(ProcRootEntry::ElysiaPerf),
+                b"elysia_wire" => Some(ProcRootEntry::ElysiaWire),
+                b"driver" => Some(ProcRootEntry::Driver),
+                other => {
+                    if other.is_empty() || !other.iter().all(u8::is_ascii_digit) {
+                        None
+                    } else {
+                        core::str::from_utf8(other)
+                            .ok()
+                            .and_then(|t| t.parse::<i32>().ok())
+                            .map(ProcRootEntry::Pid)
+                    }
+                }
+            };
+            assert_eq!(parse_proc_root_entry_bytes(s), expected, "input={s:?}");
+        }
+    }
 }
 
 #[cfg(kani)]
@@ -144,6 +300,20 @@ mod kani_proofs {
                 parse_proc_root_entry_bytes(&buf),
                 Some(ProcRootEntry::Pid(expected))
             );
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn kani_format_pid_decimal_round_trips() {
+        let pid: i32 = kani::any();
+        let mut buf = [0u8; 11];
+        if pid < 0 {
+            assert_eq!(format_pid_decimal(pid, &mut buf), None);
+        } else if pid <= 999 {
+            let bytes = format_pid_decimal(pid, &mut buf).unwrap();
+            assert!(!bytes.is_empty() && bytes.len() <= 3);
+            assert_eq!(parse_ascii_pid(bytes), Some(pid));
         }
     }
 }

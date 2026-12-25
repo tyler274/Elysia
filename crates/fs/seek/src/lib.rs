@@ -43,6 +43,31 @@ pub const fn resolve_seek(current_pos: u64, file_size: u64, origin: SeekOrigin) 
     }
 }
 
+/// Strictly adds a signed offset to an unsigned cursor, returning `None` on
+/// underflow or overflow (never panicking on `i64::MIN`).
+#[must_use]
+pub const fn checked_add_signed(base: u64, delta: i64) -> Option<u64> {
+    if delta >= 0 {
+        base.checked_add(delta as u64)
+    } else {
+        base.checked_sub(delta.unsigned_abs())
+    }
+}
+
+/// Strictly resolves a seek request, returning `None` on negative/overflowing offsets.
+#[must_use]
+pub const fn resolve_seek_checked(
+    current_pos: u64,
+    file_size: u64,
+    origin: SeekOrigin,
+) -> Option<u64> {
+    match origin {
+        SeekOrigin::Start(pos) => Some(pos),
+        SeekOrigin::End(delta) => checked_add_signed(file_size, delta),
+        SeekOrigin::Current(delta) => checked_add_signed(current_pos, delta),
+    }
+}
+
 /// Returns the bounded chunk size `min(limit, remaining)`.
 #[must_use]
 pub const fn bounded_chunk_size(limit: usize, remaining: usize) -> usize {
@@ -90,6 +115,24 @@ mod tests {
         assert_eq!(write_start_pos(12, 99, false), 12);
         assert_eq!(write_start_pos(12, 99, true), 99);
     }
+
+    #[test]
+    fn resolve_seek_checked_rejects_extremes() {
+        assert_eq!(resolve_seek_checked(50, 200, SeekOrigin::Start(7)), Some(7));
+        assert_eq!(
+            resolve_seek_checked(50, 200, SeekOrigin::End(-20)),
+            Some(180)
+        );
+        assert_eq!(resolve_seek_checked(50, 200, SeekOrigin::End(-201)), None);
+        assert_eq!(
+            resolve_seek_checked(u64::MAX - 2, 200, SeekOrigin::Current(10)),
+            None
+        );
+        assert_eq!(
+            resolve_seek_checked(100, 200, SeekOrigin::Current(i64::MIN)),
+            None
+        );
+    }
 }
 
 #[cfg(kani)]
@@ -105,6 +148,9 @@ mod kani_proofs {
             assert!(out >= base);
         } else {
             assert!(out <= base);
+        }
+        if let Some(exact) = checked_add_signed(base, delta) {
+            assert_eq!(exact, out);
         }
     }
 

@@ -6,8 +6,43 @@ use crate::governors::{
 use crate::pelt::{
     SCHED_CAPACITY_SCALE, SchedAvg, arch_scale_freq_capacity, decay_load, scale_util_by_freq_inv,
 };
-use crate::uclamp::{EppHint, UCLAMP_BUCKETS, UclampRange, effective_uclamp_range};
-use crate::{FreqRelation, PolicyLimits, resolve_freq};
+use crate::uclamp::{
+    EppHint, UCLAMP_BUCKET_DELTA, UCLAMP_BUCKETS, UclampRange, effective_uclamp_range,
+};
+use crate::{FreqRelation, PolicyLimits, resolve_freq, resolve_pstate_khz};
+
+#[kani::proof]
+fn kani_uclamp_bucket_id_equiv_division() {
+    let value: u32 = kani::any();
+    let expected = if value >= SCHED_CAPACITY_SCALE {
+        UCLAMP_BUCKETS - 1
+    } else {
+        let idx = (value / UCLAMP_BUCKET_DELTA) as usize;
+        if idx >= UCLAMP_BUCKETS {
+            UCLAMP_BUCKETS - 1
+        } else {
+            idx
+        }
+    };
+    let got = UclampRange::bucket_id(value);
+    assert_eq!(got, expected);
+    assert!(got < UCLAMP_BUCKETS);
+}
+
+#[kani::proof]
+fn kani_resolve_pstate_khz_always_in_limits() {
+    let table: [u32; 4] = [800_000, 1_600_000, 3_200_000, 5_300_000];
+    let min_khz: u32 = kani::any();
+    let max_khz: u32 = kani::any();
+    let target_khz: u32 = kani::any();
+    let Ok(limits) = PolicyLimits::new(min_khz, max_khz) else {
+        return;
+    };
+    for rel in [FreqRelation::Low, FreqRelation::High, FreqRelation::Closest] {
+        let got = resolve_pstate_khz(&table, target_khz, limits, rel).unwrap();
+        assert!(got >= limits.min_khz && got <= limits.max_khz);
+    }
+}
 
 #[kani::proof]
 fn kani_resolve_freq_in_policy_bounds() {

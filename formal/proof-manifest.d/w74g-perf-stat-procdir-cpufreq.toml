@@ -1,0 +1,28 @@
+# Drop-in proof manifest entry for Wave 74 Track 74G (DAB-1298):
+# proc-dir, open-flags, seek, stat, statfs-abi, and cpufreq perf/equivalence invariants.
+
+[[entry]]
+proof = "formal/verus/w74g_perf_stat_procdir_cpufreq_invariants.rs"
+targets = [
+    "crates/core/proc-dir/src/lib.rs",
+    "crates/fs/open-flags/src/lib.rs",
+    "crates/fs/seek/src/lib.rs",
+    "crates/fs/stat/src/lib.rs",
+    "crates/fs/statfs-abi/src/lib.rs",
+    "crates/sched/cpufreq/src/lib.rs",
+    "crates/sched/cpufreq/src/uclamp.rs",
+    "crates/sched/cpufreq/src/pelt.rs",
+]
+symbols = [
+    "parse_proc_root_entry_bytes",
+    "format_pid_decimal",
+    "merge_status_flags",
+    "effective_frsize",
+    "normalize_frsize",
+    "statx_mode_for_mask",
+    "resolve_seek_checked",
+    "resolve_pstate_khz",
+    "UclampRange",
+]
+constants = { MAX_PID_DECIMAL_LEN = 10, UCLAMP_BUCKETS = 20 }
+binding = "model-bound"

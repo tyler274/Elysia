@@ -72,8 +72,8 @@ pub const fn decay_load(val: u64, n: u64) -> u64 {
     if n >= (LOAD_AVG_PERIOD as u64) * 63 {
         return 0;
     }
-    let halflives = n / (LOAD_AVG_PERIOD as u64);
-    let rem = (n % (LOAD_AVG_PERIOD as u64)) as usize;
+    let halflives = n >> 5;
+    let rem = (n & 31) as usize;
     let shifted = if halflives >= 64 { 0 } else { val >> halflives };
     if rem == 0 {
         return shifted;

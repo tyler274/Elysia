@@ -35,11 +35,8 @@ pub const STATFS_OFF_SPARE: usize = 88;
 ))]
 #[must_use]
 pub const fn normalize_frsize(block_size: u64, fragment_size: u64) -> u64 {
-    if fragment_size == 0 {
-        block_size
-    } else {
-        fragment_size
-    }
+    let sel = 0u64.wrapping_sub((fragment_size == 0) as u64);
+    (block_size & sel) | (fragment_size & !sel)
 }
 
 /// Splits a 64-bit filesystem ID into Linux's `f_fsid.val: [i32; 2]` pair.
