@@ -117,6 +117,87 @@ static_assert(offsetof(struct elysia_fault_info, reserved) == 0x38U, "reserved o
 typedef int (*elysia_recover_handler_t)(const struct elysia_fault_info *info,
                                       void *user_ctx);
 
+/* RT-M7 stack-safe trampoline contract constants (matches flight_recorder.rs). */
+#define ELYSIA_ALT_STACK_MIN_BYTES       16384ULL
+#define ELYSIA_TRAMPOLINE_SP_ALIGN       16ULL
+#define ELYSIA_TRAMPOLINE_RED_ZONE_BYTES 512ULL
+#define ELYSIA_TRAMPOLINE_CONTRACT_SIZE  40U
+#define ELYSIA_FLIGHT_RECORD_SIZE        48U
+
+/* Flight-recorder disposition codes. */
+#define ELYSIA_FLIGHT_DISP_ESCALATE_FAIL_CLOSED 0U
+#define ELYSIA_FLIGHT_DISP_DELIVER_SIGSEGV      1U
+#define ELYSIA_FLIGHT_DISP_DELIVER_USERFAULTFD  2U
+#define ELYSIA_FLIGHT_DISP_RESUME_CHECKPOINT    3U
+#define ELYSIA_FLIGHT_DISP_RESTART_WARM         4U
+#define ELYSIA_FLIGHT_DISP_RESTART_COLD         5U
+#define ELYSIA_FLIGHT_DISP_QUARANTINED          6U
+
+/* Pinned 40-byte ABI matching Rust #[repr(C)] TrampolineContract. */
+struct elysia_trampoline_contract {
+    uint64_t alt_stack_base;
+    uint64_t alt_stack_size;
+    uint64_t resume_ip;
+    uint64_t resume_sp;
+    uint64_t min_headroom_bytes;
+};
+
+/* Pinned 48-byte ABI matching Rust #[repr(C)] FlightRecord. */
+struct elysia_flight_record {
+    uint64_t seq;
+    uint64_t fault_addr;
+    uint64_t fault_ip;
+    uint64_t fault_sp;
+    uint64_t timestamp_ns;
+    uint32_t restored_pages;
+    uint8_t  fault_kind;
+    uint8_t  policy;
+    uint8_t  disposition_code;
+    uint8_t  access_flags;
+};
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(struct elysia_trampoline_contract) == 40U,
+               "struct elysia_trampoline_contract must be exactly 40 bytes");
+_Static_assert(offsetof(struct elysia_trampoline_contract, alt_stack_base) == 0x00U, "alt_stack_base");
+_Static_assert(offsetof(struct elysia_trampoline_contract, alt_stack_size) == 0x08U, "alt_stack_size");
+_Static_assert(offsetof(struct elysia_trampoline_contract, resume_ip) == 0x10U, "resume_ip");
+_Static_assert(offsetof(struct elysia_trampoline_contract, resume_sp) == 0x18U, "resume_sp");
+_Static_assert(offsetof(struct elysia_trampoline_contract, min_headroom_bytes) == 0x20U, "min_headroom_bytes");
+_Static_assert(sizeof(struct elysia_flight_record) == 48U,
+               "struct elysia_flight_record must be exactly 48 bytes");
+_Static_assert(offsetof(struct elysia_flight_record, seq) == 0x00U, "seq");
+_Static_assert(offsetof(struct elysia_flight_record, fault_addr) == 0x08U, "fault_addr");
+_Static_assert(offsetof(struct elysia_flight_record, fault_ip) == 0x10U, "fault_ip");
+_Static_assert(offsetof(struct elysia_flight_record, fault_sp) == 0x18U, "fault_sp");
+_Static_assert(offsetof(struct elysia_flight_record, timestamp_ns) == 0x20U, "timestamp_ns");
+_Static_assert(offsetof(struct elysia_flight_record, restored_pages) == 0x28U, "restored_pages");
+_Static_assert(offsetof(struct elysia_flight_record, fault_kind) == 0x2CU, "fault_kind");
+_Static_assert(offsetof(struct elysia_flight_record, policy) == 0x2DU, "policy");
+_Static_assert(offsetof(struct elysia_flight_record, disposition_code) == 0x2EU, "disposition_code");
+_Static_assert(offsetof(struct elysia_flight_record, access_flags) == 0x2FU, "access_flags");
+#elif defined(__cplusplus) && __cplusplus >= 201103L
+static_assert(sizeof(struct elysia_trampoline_contract) == 40U,
+              "struct elysia_trampoline_contract must be exactly 40 bytes");
+static_assert(offsetof(struct elysia_trampoline_contract, alt_stack_base) == 0x00U, "alt_stack_base");
+static_assert(offsetof(struct elysia_trampoline_contract, alt_stack_size) == 0x08U, "alt_stack_size");
+static_assert(offsetof(struct elysia_trampoline_contract, resume_ip) == 0x10U, "resume_ip");
+static_assert(offsetof(struct elysia_trampoline_contract, resume_sp) == 0x18U, "resume_sp");
+static_assert(offsetof(struct elysia_trampoline_contract, min_headroom_bytes) == 0x20U, "min_headroom_bytes");
+static_assert(sizeof(struct elysia_flight_record) == 48U,
+              "struct elysia_flight_record must be exactly 48 bytes");
+static_assert(offsetof(struct elysia_flight_record, seq) == 0x00U, "seq");
+static_assert(offsetof(struct elysia_flight_record, fault_addr) == 0x08U, "fault_addr");
+static_assert(offsetof(struct elysia_flight_record, fault_ip) == 0x10U, "fault_ip");
+static_assert(offsetof(struct elysia_flight_record, fault_sp) == 0x18U, "fault_sp");
+static_assert(offsetof(struct elysia_flight_record, timestamp_ns) == 0x20U, "timestamp_ns");
+static_assert(offsetof(struct elysia_flight_record, restored_pages) == 0x28U, "restored_pages");
+static_assert(offsetof(struct elysia_flight_record, fault_kind) == 0x2CU, "fault_kind");
+static_assert(offsetof(struct elysia_flight_record, policy) == 0x2DU, "policy");
+static_assert(offsetof(struct elysia_flight_record, disposition_code) == 0x2EU, "disposition_code");
+static_assert(offsetof(struct elysia_flight_record, access_flags) == 0x2FU, "access_flags");
+#endif
+
 #ifdef __cplusplus
 }
 #endif

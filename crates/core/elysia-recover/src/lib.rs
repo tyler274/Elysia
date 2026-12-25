@@ -10,6 +10,8 @@
 //! - [`cow`]: pure-safe [`CowVmaRegion`] scoped dirty-page snapshot/rollback
 //!   model implementing `VMA_CHECKPOINT_COW` semantics with strict dirty-page
 //!   quotas and atomic commit/rollback guarantees.
+//! - [`flight_recorder`]: kernel `FaultReport` handoff helpers, audited
+//!   stack-safe trampoline contract, and lock-free `RT-M7` flight-recorder ring.
 //! - [`partition_reset`]: deterministic cold partition address-space, FD, and
 //!   futex reset orchestrator with monotonic generation epoch invalidation.
 
@@ -21,6 +23,7 @@ extern crate alloc;
 
 pub mod abi;
 pub mod cow;
+pub mod flight_recorder;
 pub mod partition_reset;
 pub mod scope;
 
@@ -36,6 +39,14 @@ pub use abi::{
     VMA_CHECKPOINT_COW,
 };
 pub use cow::{CowError, CowVmaRegion, RollbackStats};
+pub use flight_recorder::{
+    ELYSIA_ALT_STACK_MIN_BYTES, ELYSIA_FLIGHT_RECORD_SIZE, ELYSIA_TRAMPOLINE_CONTRACT_SIZE,
+    ELYSIA_TRAMPOLINE_RED_ZONE_BYTES, ELYSIA_TRAMPOLINE_SP_ALIGN, FLIGHT_DISP_DELIVER_SIGSEGV,
+    FLIGHT_DISP_DELIVER_USERFAULTFD, FLIGHT_DISP_ESCALATE_FAIL_CLOSED, FLIGHT_DISP_QUARANTINED,
+    FLIGHT_DISP_RESTART_COLD, FLIGHT_DISP_RESTART_WARM, FLIGHT_DISP_RESUME_CHECKPOINT,
+    FlightRecord, FlightRecorder, TrampolineContract, TrampolineError, build_kernel_fault_report,
+    classify_x86_page_fault, encode_disposition_code, x86_pf_error_to_access_flags,
+};
 pub use partition_reset::{
     ColdPartitionReset, ColdResetError, ColdResetReport, FdResetEntry, FutexBucketState,
     MAX_RESET_GENERATION, PARTITION_EPOCH_INITIAL, PartitionPhase, try_advance_epoch,
