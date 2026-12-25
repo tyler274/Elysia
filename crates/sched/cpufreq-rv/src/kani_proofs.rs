@@ -111,3 +111,77 @@ fn kani_sstc_fie_no_div0_and_bounded() {
         assert!(fie.scale_util(util) <= util);
     }
 }
+
+#[kani::proof]
+fn kani_rpmi_perf_and_power_bounds() {
+    use crate::dt_capacity::effective_capacity;
+    use crate::rpmi::{
+        RpmiDevicePowerState, RpmiPerfDomainController, RpmiPerfGetLevelResp, RpmiPerfLevelDesc,
+        RpmiPerfSetLevelReq, RpmiPowerGetStateResp, RpmiPowerSetStateReq,
+    };
+
+    let hw_min: u32 = kani::any();
+    let hw_max: u32 = kani::any();
+    let init: u32 = kani::any();
+    let lim_lo: u32 = kani::any();
+    let lim_hi: u32 = kani::any();
+    let target: u32 = kani::any();
+
+    if let Ok(mut ctl) = RpmiPerfDomainController::new(0, hw_min, hw_max, init) {
+        if ctl.set_limits(lim_lo, lim_hi).is_ok() {
+            let (lo, hi) = ctl.limits();
+            assert!(lo >= hw_min && hi <= hw_max && lo <= hi);
+            assert!(ctl.current_level() >= lo && ctl.current_level() <= hi);
+        }
+        if let Ok((_hdr, req)) = ctl.build_set_level(target) {
+            let (lo, hi) = ctl.limits();
+            assert!(req.level_index >= lo && req.level_index <= hi);
+            assert!(ctl.current_level() == req.level_index);
+            assert!(RpmiPerfSetLevelReq::decode(&req.to_bytes()) == Ok(req));
+        }
+    }
+
+    let dom: u32 = kani::any();
+    let st: u32 = kani::any();
+    let preq = RpmiPowerSetStateReq {
+        domain_id: dom,
+        state: st,
+    };
+    assert!(RpmiPowerSetStateReq::decode(&preq.to_bytes()) == Ok(preq));
+    if let Some(ds) = RpmiDevicePowerState::from_raw(st) {
+        assert!((ds as u32) == st && st <= 1);
+    }
+
+    let pget = RpmiPowerGetStateResp {
+        status: 0,
+        state: st,
+    };
+    assert!(RpmiPowerGetStateResp::decode(&pget.to_bytes()) == Ok(pget));
+    let lget = RpmiPerfGetLevelResp {
+        status: 0,
+        level_index: target,
+    };
+    assert!(RpmiPerfGetLevelResp::decode(&lget.to_bytes()) == Ok(lget));
+    let desc = RpmiPerfLevelDesc {
+        level_index: target,
+        power_cost_mw: dom,
+        transition_latency_us: st,
+        freq_khz: kani::any(),
+    };
+    assert!(RpmiPerfLevelDesc::decode(&desc.to_bytes()) == Ok(desc));
+
+    let norm_cap: u64 = kani::any();
+    let fie_scale: u64 = kani::any();
+    let eff = effective_capacity(norm_cap, fie_scale);
+    let cap_clamped = if norm_cap > SCHED_CAPACITY_SCALE {
+        SCHED_CAPACITY_SCALE
+    } else {
+        norm_cap
+    };
+    assert!(eff <= cap_clamped);
+    if norm_cap == 0 || fie_scale == 0 {
+        assert!(eff == 0);
+    } else {
+        assert!(eff >= 1);
+    }
+}

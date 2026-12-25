@@ -284,6 +284,20 @@ constants = { PTE_R = 2, PTE_V = 1, PTE_W = 4, PTE_X = 8 }
 binding = "model-bound"
 
 [[entry]]
+proof = "formal/verus/cpufreq_rv_rpmi_invariants.rs"
+targets = ["crates/sched/cpufreq-rv/src/rpmi.rs", "crates/sched/cpufreq-rv/src/dt_capacity.rs", "crates/sched/cpufreq-rv/src/sstc_fie.rs"]
+symbols = ["RpmiPerfDomainController", "RpmiPowerSetStateReq", "effective_capacity", "SstcFieAtomic"]
+constants = { RPMI_HEADER_BYTES = 8, RPMI_NOTIFICATION_HEADER_BYTES = 4, SCHED_CAPACITY_SHIFT = 10, FIE_SCALE_BITS = 11 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/riscv_sud_sigsys_invariants.rs"
+targets = ["crates/core/riscv64/src/sud.rs"]
+symbols = ["SudState", "SudTrapDecision", "RiscvSigsysInfo", "SudAtomicFlag"]
+constants = { SYS_PRCTL = 167, PR_SET_SYSCALL_USER_DISPATCH = 59, PR_SYS_DISPATCH_OFF = 0, PR_SYS_DISPATCH_ON = 1, SYSCALL_DISPATCH_FILTER_ALLOW = 0, SYSCALL_DISPATCH_FILTER_BLOCK = 1, SIGSYS = 31, SYS_USER_DISPATCH = 2, AUDIT_ARCH_RISCV64 = 3221225715, SI_MAX_SIZE = 128, SIGSYS_INFO_PREFIX_BYTES = 32 }
+binding = "model-bound"
+
+[[entry]]
 proof = "formal/verus/rt_executor_invariants.rs"
 targets = ["crates/sched/rt/src/rt_executor.rs"]
 symbols = ["LOCKS", "LockOutcome"]

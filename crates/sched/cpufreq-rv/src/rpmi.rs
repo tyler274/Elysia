@@ -141,6 +141,52 @@ pub enum RpmiServiceGroup {
     Clock = 0x0008,
     /// `RPMI_SRVGRP_DEVICE_POWER` (`0x0009`).
     DevicePower = 0x0009,
+    /// `RPMI_SRVGRP_PERFORMANCE` (`0x000A`).
+    Performance = 0x000A,
+}
+
+/// RPMI Performance service IDs (`enum rpmi_perf_service_id`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RpmiPerfServiceId {
+    /// `RPMI_PERF_SRV_ENABLE_NOTIFICATION`.
+    EnableNotification = 0x01,
+    /// `RPMI_PERF_SRV_GET_NUM_DOMAINS`.
+    GetNumDomains = 0x02,
+    /// `RPMI_PERF_SRV_GET_ATTRIBUTES`.
+    GetAttributes = 0x03,
+    /// `RPMI_PERF_SRV_DESCRIBE_LEVELS`.
+    DescribeLevels = 0x04,
+    /// `RPMI_PERF_SRV_SET_LIMITS`.
+    SetLimits = 0x05,
+    /// `RPMI_PERF_SRV_GET_LIMITS`.
+    GetLimits = 0x06,
+    /// `RPMI_PERF_SRV_SET_LEVEL`.
+    SetLevel = 0x07,
+    /// `RPMI_PERF_SRV_GET_LEVEL`.
+    GetLevel = 0x08,
+}
+
+/// Device power state values for `RPMI_SRVGRP_DEVICE_POWER`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum RpmiDevicePowerState {
+    /// Domain powered off (`0`).
+    Off = 0,
+    /// Domain powered on (`1`).
+    On = 1,
+}
+
+impl RpmiDevicePowerState {
+    /// Decode a raw wire power state code.
+    #[must_use]
+    pub const fn from_raw(raw: u32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Off),
+            1 => Some(Self::On),
+            _ => None,
+        }
+    }
 }
 
 /// RPMI Clock service IDs (`enum rpmi_clock_service_id`).
@@ -511,5 +557,453 @@ mod tests {
             RpmiNotificationHeader::decode(&notif.to_bytes()).unwrap(),
             notif
         );
+    }
+
+    #[test]
+    fn rpmi_power_and_perf_domain_roundtrip_and_limits() {
+        let p_req = RpmiPowerSetStateReq {
+            domain_id: 2,
+            state: RpmiDevicePowerState::On as u32,
+        };
+        assert_eq!(
+            RpmiPowerSetStateReq::decode(&p_req.to_bytes()).unwrap(),
+            p_req
+        );
+        assert_eq!(
+            RpmiDevicePowerState::from_raw(p_req.state),
+            Some(RpmiDevicePowerState::On)
+        );
+        assert_eq!(RpmiDevicePowerState::from_raw(9), None);
+
+        let p_resp = RpmiPowerGetStateResp {
+            status: 0,
+            state: RpmiDevicePowerState::Off as u32,
+        };
+        assert_eq!(
+            RpmiPowerGetStateResp::decode(&p_resp.to_bytes()).unwrap(),
+            p_resp
+        );
+
+        let p_attrs = RpmiPowerDomainAttrs {
+            flags: 0x3,
+            min_state: 0,
+            max_state: 1,
+            transition_latency_us: 250,
+        };
+        assert_eq!(
+            RpmiPowerDomainAttrs::decode(&p_attrs.to_bytes()).unwrap(),
+            p_attrs
+        );
+
+        let perf_attrs = RpmiPerfDomainAttrs {
+            flags: 1,
+            num_levels: 4,
+            transition_latency_us: 120,
+        };
+        assert_eq!(
+            RpmiPerfDomainAttrs::decode(&perf_attrs.to_bytes()).unwrap(),
+            perf_attrs
+        );
+
+        let level_desc = RpmiPerfLevelDesc {
+            level_index: 2,
+            power_cost_mw: 1800,
+            transition_latency_us: 100,
+            freq_khz: 2_400_000,
+        };
+        assert_eq!(
+            RpmiPerfLevelDesc::decode(&level_desc.to_bytes()).unwrap(),
+            level_desc
+        );
+
+        let mut ctl = RpmiPerfDomainController::new(1, 0, 3, 1).unwrap();
+        assert_eq!(ctl.current_level(), 1);
+        assert_eq!(ctl.set_level(4), Err(RvCpufreqError::InvalidParam));
+        let (hdr0, req0) = ctl.build_set_level(2).unwrap();
+        assert_eq!(hdr0.servicegroup_id, RpmiServiceGroup::Performance as u16);
+        assert_eq!(hdr0.service_id, RpmiPerfServiceId::SetLevel as u8);
+        assert_eq!(req0.domain_id, 1);
+        assert_eq!(req0.level_index, 2);
+        assert_eq!(ctl.current_level(), 2);
+        assert_eq!(RpmiPerfSetLevelReq::decode(&req0.to_bytes()).unwrap(), req0);
+        let perf_resp = RpmiPerfGetLevelResp {
+            status: 0,
+            level_index: 2,
+        };
+        assert_eq!(
+            RpmiPerfGetLevelResp::decode(&perf_resp.to_bytes()).unwrap(),
+            perf_resp
+        );
+        // Tightened limits clamp subsequent transitions.
+        ctl.set_limits(1, 2).unwrap();
+        assert_eq!(ctl.set_level(3), Err(RvCpufreqError::InvalidParam));
+        assert_eq!(ctl.set_level(0), Err(RvCpufreqError::InvalidParam));
+        assert!(ctl.set_limits(3, 1).is_err());
+        assert!(RpmiPowerSetStateReq::decode(&[0u8; 4]).is_err());
+        assert!(RpmiPerfLevelDesc::decode(&[0u8; 8]).is_err());
+    }
+}
+
+/// Request payload for `RPMI_DP_SRV_SET_STATE` (8 bytes LE).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RpmiPowerSetStateReq {
+    /// Device power domain identifier.
+    pub domain_id: u32,
+    /// Target [`RpmiDevicePowerState`] value.
+    pub state: u32,
+}
+
+impl RpmiPowerSetStateReq {
+    /// Encode into an 8-byte little-endian payload.
+    #[must_use]
+    pub const fn to_bytes(self) -> [u8; 8] {
+        let d = self.domain_id.to_le_bytes();
+        let s = self.state.to_le_bytes();
+        [d[0], d[1], d[2], d[3], s[0], s[1], s[2], s[3]]
+    }
+
+    /// Decode from an 8-byte little-endian payload.
+    pub fn decode(buf: &[u8]) -> Result<Self, RvCpufreqError> {
+        if buf.len() < 8 {
+            return Err(RvCpufreqError::BufferTooShort {
+                expected: 8,
+                actual: buf.len(),
+            });
+        }
+        Ok(Self {
+            domain_id: u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+            state: u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]),
+        })
+    }
+}
+
+/// Response payload for `RPMI_DP_SRV_GET_STATE` (8 bytes LE).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RpmiPowerGetStateResp {
+    /// RPMI status code (`0` for success).
+    pub status: i32,
+    /// Current device power state.
+    pub state: u32,
+}
+
+impl RpmiPowerGetStateResp {
+    /// Encode into an 8-byte little-endian payload.
+    #[must_use]
+    pub const fn to_bytes(self) -> [u8; 8] {
+        let st = self.status.to_le_bytes();
+        let s = self.state.to_le_bytes();
+        [st[0], st[1], st[2], st[3], s[0], s[1], s[2], s[3]]
+    }
+
+    /// Decode from an 8-byte little-endian payload.
+    pub fn decode(buf: &[u8]) -> Result<Self, RvCpufreqError> {
+        if buf.len() < 8 {
+            return Err(RvCpufreqError::BufferTooShort {
+                expected: 8,
+                actual: buf.len(),
+            });
+        }
+        Ok(Self {
+            status: i32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+            state: u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]),
+        })
+    }
+}
+
+/// Device power domain attributes returned by `RPMI_DP_SRV_GET_ATTRS` (16 bytes LE).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RpmiPowerDomainAttrs {
+    /// Capability flags.
+    pub flags: u32,
+    /// Minimum supported power state.
+    pub min_state: u32,
+    /// Maximum supported power state.
+    pub max_state: u32,
+    /// Worst-case state transition latency in microseconds.
+    pub transition_latency_us: u32,
+}
+
+impl RpmiPowerDomainAttrs {
+    /// Encode into a 16-byte little-endian payload.
+    #[must_use]
+    pub const fn to_bytes(self) -> [u8; 16] {
+        let f = self.flags.to_le_bytes();
+        let lo = self.min_state.to_le_bytes();
+        let hi = self.max_state.to_le_bytes();
+        let lat = self.transition_latency_us.to_le_bytes();
+        [
+            f[0], f[1], f[2], f[3], lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3], lat[0],
+            lat[1], lat[2], lat[3],
+        ]
+    }
+
+    /// Decode from a 16-byte little-endian payload.
+    pub fn decode(buf: &[u8]) -> Result<Self, RvCpufreqError> {
+        if buf.len() < 16 {
+            return Err(RvCpufreqError::BufferTooShort {
+                expected: 16,
+                actual: buf.len(),
+            });
+        }
+        Ok(Self {
+            flags: u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+            min_state: u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]),
+            max_state: u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]),
+            transition_latency_us: u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]),
+        })
+    }
+}
+
+/// Performance domain attributes returned by `RPMI_PERF_SRV_GET_ATTRIBUTES` (12 bytes LE).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RpmiPerfDomainAttrs {
+    /// Capability flags.
+    pub flags: u32,
+    /// Number of discrete performance levels advertised by the domain.
+    pub num_levels: u32,
+    /// Worst-case level transition latency in microseconds.
+    pub transition_latency_us: u32,
+}
+
+impl RpmiPerfDomainAttrs {
+    /// Encode into a 12-byte little-endian payload.
+    #[must_use]
+    pub const fn to_bytes(self) -> [u8; 12] {
+        let f = self.flags.to_le_bytes();
+        let n = self.num_levels.to_le_bytes();
+        let lat = self.transition_latency_us.to_le_bytes();
+        [
+            f[0], f[1], f[2], f[3], n[0], n[1], n[2], n[3], lat[0], lat[1], lat[2], lat[3],
+        ]
+    }
+
+    /// Decode from a 12-byte little-endian payload.
+    pub fn decode(buf: &[u8]) -> Result<Self, RvCpufreqError> {
+        if buf.len() < 12 {
+            return Err(RvCpufreqError::BufferTooShort {
+                expected: 12,
+                actual: buf.len(),
+            });
+        }
+        Ok(Self {
+            flags: u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+            num_levels: u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]),
+            transition_latency_us: u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]),
+        })
+    }
+}
+
+/// Request payload for `RPMI_PERF_SRV_SET_LEVEL` (8 bytes LE).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RpmiPerfSetLevelReq {
+    /// Performance domain identifier.
+    pub domain_id: u32,
+    /// Target performance level index.
+    pub level_index: u32,
+}
+
+impl RpmiPerfSetLevelReq {
+    /// Encode into an 8-byte little-endian payload.
+    #[must_use]
+    pub const fn to_bytes(self) -> [u8; 8] {
+        let d = self.domain_id.to_le_bytes();
+        let l = self.level_index.to_le_bytes();
+        [d[0], d[1], d[2], d[3], l[0], l[1], l[2], l[3]]
+    }
+
+    /// Decode from an 8-byte little-endian payload.
+    pub fn decode(buf: &[u8]) -> Result<Self, RvCpufreqError> {
+        if buf.len() < 8 {
+            return Err(RvCpufreqError::BufferTooShort {
+                expected: 8,
+                actual: buf.len(),
+            });
+        }
+        Ok(Self {
+            domain_id: u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+            level_index: u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]),
+        })
+    }
+}
+
+/// Response payload for `RPMI_PERF_SRV_GET_LEVEL` (8 bytes LE).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RpmiPerfGetLevelResp {
+    /// RPMI status code (`0` for success).
+    pub status: i32,
+    /// Current performance level index.
+    pub level_index: u32,
+}
+
+impl RpmiPerfGetLevelResp {
+    /// Encode into an 8-byte little-endian payload.
+    #[must_use]
+    pub const fn to_bytes(self) -> [u8; 8] {
+        let st = self.status.to_le_bytes();
+        let l = self.level_index.to_le_bytes();
+        [st[0], st[1], st[2], st[3], l[0], l[1], l[2], l[3]]
+    }
+
+    /// Decode from an 8-byte little-endian payload.
+    pub fn decode(buf: &[u8]) -> Result<Self, RvCpufreqError> {
+        if buf.len() < 8 {
+            return Err(RvCpufreqError::BufferTooShort {
+                expected: 8,
+                actual: buf.len(),
+            });
+        }
+        Ok(Self {
+            status: i32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+            level_index: u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]),
+        })
+    }
+}
+
+/// Performance level descriptor returned by `RPMI_PERF_SRV_DESCRIBE_LEVELS` (20 bytes LE).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RpmiPerfLevelDesc {
+    /// Discrete level index.
+    pub level_index: u32,
+    /// Nominal power cost in milliwatts.
+    pub power_cost_mw: u32,
+    /// Worst-case transition latency in microseconds.
+    pub transition_latency_us: u32,
+    /// Operating frequency in kHz.
+    pub freq_khz: u64,
+}
+
+impl RpmiPerfLevelDesc {
+    /// Encode into a 20-byte little-endian payload.
+    #[must_use]
+    pub const fn to_bytes(self) -> [u8; 20] {
+        let i = self.level_index.to_le_bytes();
+        let p = self.power_cost_mw.to_le_bytes();
+        let lat = self.transition_latency_us.to_le_bytes();
+        let f = self.freq_khz.to_le_bytes();
+        [
+            i[0], i[1], i[2], i[3], p[0], p[1], p[2], p[3], lat[0], lat[1], lat[2], lat[3], f[0],
+            f[1], f[2], f[3], f[4], f[5], f[6], f[7],
+        ]
+    }
+
+    /// Decode from a 20-byte little-endian payload.
+    pub fn decode(buf: &[u8]) -> Result<Self, RvCpufreqError> {
+        if buf.len() < 20 {
+            return Err(RvCpufreqError::BufferTooShort {
+                expected: 20,
+                actual: buf.len(),
+            });
+        }
+        Ok(Self {
+            level_index: u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+            power_cost_mw: u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]),
+            transition_latency_us: u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]),
+            freq_khz: u64::from_le_bytes([
+                buf[12], buf[13], buf[14], buf[15], buf[16], buf[17], buf[18], buf[19],
+            ]),
+        })
+    }
+}
+
+/// Bounded state machine for an RPMI performance domain.
+///
+/// Maintains the invariant `hw_min <= lim_min <= cur_level <= lim_max <= hw_max`
+/// and issues wrapping 16-bit request correlation tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RpmiPerfDomainController {
+    domain_id: u32,
+    hw_min: u32,
+    hw_max: u32,
+    lim_min: u32,
+    lim_max: u32,
+    cur_level: u32,
+    next_token: u16,
+}
+
+impl RpmiPerfDomainController {
+    /// Construct a controller ensuring `hw_min <= initial_level <= hw_max`.
+    pub const fn new(
+        domain_id: u32,
+        hw_min: u32,
+        hw_max: u32,
+        initial_level: u32,
+    ) -> Result<Self, RvCpufreqError> {
+        if hw_min > hw_max || initial_level < hw_min || initial_level > hw_max {
+            return Err(RvCpufreqError::InvalidParam);
+        }
+        Ok(Self {
+            domain_id,
+            hw_min,
+            hw_max,
+            lim_min: hw_min,
+            lim_max: hw_max,
+            cur_level: initial_level,
+            next_token: 0,
+        })
+    }
+
+    /// Return the current performance level index.
+    #[must_use]
+    pub const fn current_level(&self) -> u32 {
+        self.cur_level
+    }
+
+    /// Return the active `[lim_min, lim_max]` bounds.
+    #[must_use]
+    pub const fn limits(&self) -> (u32, u32) {
+        (self.lim_min, self.lim_max)
+    }
+
+    /// Restrict active limits within `[hw_min, hw_max]` and clamp `cur_level` into range.
+    pub const fn set_limits(
+        &mut self,
+        min_level: u32,
+        max_level: u32,
+    ) -> Result<(), RvCpufreqError> {
+        if min_level > max_level || min_level < self.hw_min || max_level > self.hw_max {
+            return Err(RvCpufreqError::InvalidParam);
+        }
+        self.lim_min = min_level;
+        self.lim_max = max_level;
+        if self.cur_level < min_level {
+            self.cur_level = min_level;
+        } else if self.cur_level > max_level {
+            self.cur_level = max_level;
+        }
+        Ok(())
+    }
+
+    /// Validate and apply a new target level strictly within `[lim_min, lim_max]`.
+    pub const fn set_level(&mut self, level: u32) -> Result<(), RvCpufreqError> {
+        if level < self.lim_min || level > self.lim_max {
+            return Err(RvCpufreqError::InvalidParam);
+        }
+        self.cur_level = level;
+        Ok(())
+    }
+
+    /// Validate `level` and construct the matching [`RpmiHeader`] + [`RpmiPerfSetLevelReq`].
+    pub const fn build_set_level(
+        &mut self,
+        level: u32,
+    ) -> Result<(RpmiHeader, RpmiPerfSetLevelReq), RvCpufreqError> {
+        if level < self.lim_min || level > self.lim_max {
+            return Err(RvCpufreqError::InvalidParam);
+        }
+        let token = self.next_token;
+        self.next_token = self.next_token.wrapping_add(1);
+        self.cur_level = level;
+        let hdr = RpmiHeader {
+            servicegroup_id: RpmiServiceGroup::Performance as u16,
+            service_id: RpmiPerfServiceId::SetLevel as u8,
+            flags: 0,
+            datalen: 8,
+            token,
+        };
+        let req = RpmiPerfSetLevelReq {
+            domain_id: self.domain_id,
+            level_index: level,
+        };
+        Ok((hdr, req))
     }
 }

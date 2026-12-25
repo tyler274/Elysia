@@ -5,6 +5,74 @@
 
 use crate::RvCpufreqError;
 use crate::dt_capacity::{SCHED_CAPACITY_SCALE, SCHED_CAPACITY_SHIFT};
+#[cfg(not(loom))]
+use core::sync::atomic::{AtomicU64, Ordering};
+#[cfg(loom)]
+use loom::sync::atomic::{AtomicU64, Ordering};
+
+/// Low 11-bit mask holding a clamped `Sstc` FIE scale factor (`0..=1024`).
+pub const FIE_SCALE_BITS: u32 = 11;
+/// Bitmask extracting the packed scale factor from [`SstcFieAtomic`].
+pub const FIE_SCALE_MASK: u64 = (1u64 << FIE_SCALE_BITS) - 1;
+
+/// Lock-free atomic snapshot packing `(generation, scale)` for cross-hart reads.
+///
+/// Packing both fields into a single `AtomicU64` prevents torn observations
+/// while clamping every published scale strictly into `0..=SCHED_CAPACITY_SCALE`.
+pub struct SstcFieAtomic {
+    packed: AtomicU64,
+}
+
+impl SstcFieAtomic {
+    /// Construct a snapshot initialized to generation `0` and full scale (`1024`).
+    #[must_use]
+    pub fn new(initial_scale: u64) -> Self {
+        let clamped = if initial_scale > SCHED_CAPACITY_SCALE {
+            SCHED_CAPACITY_SCALE
+        } else {
+            initial_scale
+        };
+        Self {
+            packed: AtomicU64::new(clamped),
+        }
+    }
+
+    /// Publish a new validated scale factor and bump the monotonic generation.
+    ///
+    /// Returns the new generation number.
+    pub fn publish_scale(&self, scale: u64) -> u64 {
+        let clamped = if scale > SCHED_CAPACITY_SCALE {
+            SCHED_CAPACITY_SCALE
+        } else {
+            scale
+        };
+        let mut cur = self.packed.load(Ordering::Acquire);
+        loop {
+            let next_gen = (cur >> FIE_SCALE_BITS).wrapping_add(1);
+            let next = (next_gen << FIE_SCALE_BITS) | clamped;
+            match self
+                .packed
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return next_gen,
+                Err(observed) => cur = observed,
+            }
+        }
+    }
+
+    /// Read `(generation, scale)` atomically without tearing.
+    #[must_use]
+    pub fn load_snapshot(&self) -> (u64, u64) {
+        let raw = self.packed.load(Ordering::Acquire);
+        (raw >> FIE_SCALE_BITS, raw & FIE_SCALE_MASK)
+    }
+
+    /// Read the latest published scale factor (`<= SCHED_CAPACITY_SCALE`).
+    #[must_use]
+    pub fn load_scale(&self) -> u64 {
+        self.load_snapshot().1
+    }
+}
 
 /// Per-hart `Sstc` Frequency-Invariant Engine state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

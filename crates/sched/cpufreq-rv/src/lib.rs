@@ -16,17 +16,22 @@ pub mod sstc_fie;
 #[cfg(kani)]
 mod kani_proofs;
 
+#[cfg(all(test, loom))]
+mod loom_tests;
+
 pub use dt_capacity::{
-    CpuRawCapacity, SCHED_CAPACITY_SCALE, SCHED_CAPACITY_SHIFT, fallback_uniform,
-    normalize_capacities,
+    CpuRawCapacity, SCHED_CAPACITY_SCALE, SCHED_CAPACITY_SHIFT, effective_capacity,
+    fallback_uniform, normalize_capacities,
 };
 pub use rpmi::{
     RPMI_HEADER_BYTES, RPMI_NOTIFICATION_HEADER_BYTES, RpmiClockGetRateResp, RpmiClockServiceId,
-    RpmiClockSetRateReq, RpmiDevicePowerServiceId, RpmiError, RpmiHeader, RpmiMboxAttrId,
-    RpmiNotificationHeader, RpmiServiceGroup, RpmiSystemMsiServiceId, decode_frame, encode_frame,
-    rpmi_mkver, rpmi_ver_major, rpmi_ver_minor,
+    RpmiClockSetRateReq, RpmiDevicePowerServiceId, RpmiDevicePowerState, RpmiError, RpmiHeader,
+    RpmiMboxAttrId, RpmiNotificationHeader, RpmiPerfDomainAttrs, RpmiPerfDomainController,
+    RpmiPerfGetLevelResp, RpmiPerfLevelDesc, RpmiPerfServiceId, RpmiPerfSetLevelReq,
+    RpmiPowerDomainAttrs, RpmiPowerGetStateResp, RpmiPowerSetStateReq, RpmiServiceGroup,
+    RpmiSystemMsiServiceId, decode_frame, encode_frame, rpmi_mkver, rpmi_ver_major, rpmi_ver_minor,
 };
-pub use sstc_fie::SstcFieState;
+pub use sstc_fie::{FIE_SCALE_BITS, FIE_SCALE_MASK, SstcFieAtomic, SstcFieState};
 
 /// Unified error type for `cpufreq-rv`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
