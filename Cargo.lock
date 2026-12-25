@@ -704,6 +704,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "elysia-mlx5"
+version = "0.1.0"
+dependencies = [
+ "loom",
+]
+
+[[package]]
 name = "elysia-nv-shim"
 version = "0.1.0"
 dependencies = [

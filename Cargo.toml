@@ -119,6 +119,7 @@ members = [
     "crates/core/elysia-partition",
     "crates/drivers/elysia-nv-shim",
     "crates/drivers/elysia-nv-uabi",
+    "crates/drivers/elysia-mlx5",
     "crates/core/elysia-recover",
     "crates/core/elysia-ttd",
     "crates/virt/vmm-nested-multi",

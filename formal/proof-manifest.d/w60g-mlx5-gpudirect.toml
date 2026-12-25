@@ -1,0 +1,23 @@
+[[entry]]
+proof = "formal/verus/mlx5_gpudirect_invariants.rs"
+targets = [
+    "crates/drivers/elysia-mlx5/src/cmd.rs",
+    "crates/drivers/elysia-mlx5/src/wqe_cqe.rs",
+    "crates/drivers/elysia-mlx5/src/doorbell.rs",
+    "crates/drivers/elysia-mlx5/src/gpudirect.rs",
+]
+symbols = [
+    "MAX_CMD_PAYLOAD_BYTES",
+    "MAX_CMD_SLOTS",
+    "BLUEFLAME_ALIGN_BYTES",
+    "DOORBELL_MOVDIRI_BYTES",
+    "GPUDIRECT_PAGE_BYTES",
+    "CQE64_BYTES",
+    "Mlx5CmdQueue",
+    "WqeCtrlSeg",
+    "CqRing",
+    "DoorbellTarget",
+    "GpudirectRegion",
+]
+constants = { MAX_CMD_PAYLOAD_BYTES = 4096, MAX_CMD_SLOTS = 32, BLUEFLAME_ALIGN_BYTES = 64, DOORBELL_MOVDIRI_BYTES = 4, GPUDIRECT_PAGE_BYTES = 4096, CQE64_BYTES = 64 }
+binding = "model-bound"
