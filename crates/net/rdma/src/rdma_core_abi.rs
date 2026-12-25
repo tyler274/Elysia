@@ -449,28 +449,53 @@ pub const fn aligned_nla_len(payload_len: usize) -> Option<usize> {
     }
 }
 
+/// Maximum InfiniBand/RDMA device name buffer length including trailing NUL (`IB_DEVICE_NAME_MAX`).
+const IB_DEVICE_NAME_MAX: usize = 64;
+
 fn push_nla(out: &mut Vec<u8>, attr_type: u16, payload: &[u8]) {
-    let nla_len = (4 + payload.len()) as u16;
+    let raw_len = payload
+        .len()
+        .checked_add(4)
+        .expect("NLA payload length overflow");
+    let nla_len = u16::try_from(raw_len).expect("NLA attribute exceeds u16::MAX");
     out.extend_from_slice(&nla_len.to_le_bytes());
     out.extend_from_slice(&attr_type.to_le_bytes());
     out.extend_from_slice(payload);
     let pad = (4 - (payload.len() & 3)) & 3;
-    out.resize(out.len() + pad, 0);
+    out.resize(out.len().checked_add(pad).expect("NLA pad overflow"), 0);
 }
 
-fn finish_nldev_msg(op: u16, flags: u16, seq: u32, pid: u32, attrs: &[u8]) -> Vec<u8> {
-    let total = (16 + attrs.len()) as u32;
-    let mut out = Vec::with_capacity(total as usize);
-    out.extend_from_slice(&total.to_le_bytes());
+fn push_nla_cstr_bounded(out: &mut Vec<u8>, attr_type: u16, value: &str, max_with_nul: usize) {
+    let max_body = max_with_nul.saturating_sub(1);
+    let body_len = value.len().min(max_body);
+    let payload_len = body_len.checked_add(1).expect("NLA cstr overflow");
+    let nla_len =
+        u16::try_from(payload_len.checked_add(4).expect("NLA header overflow")).expect("u16 NLA");
+    out.extend_from_slice(&nla_len.to_le_bytes());
+    out.extend_from_slice(&attr_type.to_le_bytes());
+    out.extend_from_slice(&value.as_bytes()[..body_len]);
+    out.push(0);
+    let pad = (4 - (payload_len & 3)) & 3;
+    out.resize(out.len().checked_add(pad).expect("NLA pad overflow"), 0);
+}
+
+fn begin_nldev_msg(out: &mut Vec<u8>, op: u16, flags: u16, seq: u32, pid: u32) {
+    out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&rdma_nl_type(RDMA_NL_NLDEV, op).to_le_bytes());
     out.extend_from_slice(&flags.to_le_bytes());
     out.extend_from_slice(&seq.to_le_bytes());
     out.extend_from_slice(&pid.to_le_bytes());
-    out.extend_from_slice(attrs);
-    out
+}
+
+fn patch_nldev_len(out: &mut [u8]) {
+    let total = u32::try_from(out.len()).expect("NETLINK_RDMA message exceeds u32::MAX");
+    out[0..4].copy_from_slice(&total.to_le_bytes());
 }
 
 /// Encodes one `RDMA_NLDEV_CMD_RES_GET` summary reply with 4-byte-aligned NLA framing.
+///
+/// Bounds `dev_name` to `IB_DEVICE_NAME_MAX - 1` bytes (NUL-terminated) and writes into
+/// a single pre-sized allocation with checked `u16`/`u32` lengths (`CWE-190`).
 pub fn encode_nldev_res_get_reply(
     seq: u32,
     pid: u32,
@@ -478,58 +503,51 @@ pub fn encode_nldev_res_get_reply(
     dev_name: &str,
     summary: RdmaNlResSummary,
 ) -> Vec<u8> {
-    let mut attrs = Vec::new();
+    // 16 (nlmsghdr) + 8 (dev_index) + (4 + 64) (max dev_name) + 4 (nested hdr) + 72 (6 u64 attrs) = 168.
+    let mut out = Vec::with_capacity(168);
+    begin_nldev_msg(&mut out, RDMA_NLDEV_CMD_RES_GET, NLM_F_MULTI, seq, pid);
     push_nla(
-        &mut attrs,
+        &mut out,
         RDMA_NLDEV_ATTR_DEV_INDEX,
         &dev_index.to_le_bytes(),
     );
-    let mut name_nul = Vec::from(dev_name.as_bytes());
-    name_nul.push(0);
-    push_nla(&mut attrs, RDMA_NLDEV_ATTR_DEV_NAME, &name_nul);
+    push_nla_cstr_bounded(
+        &mut out,
+        RDMA_NLDEV_ATTR_DEV_NAME,
+        dev_name,
+        IB_DEVICE_NAME_MAX,
+    );
 
-    let mut nested = Vec::new();
-    push_nla(
-        &mut nested,
-        RDMA_NLDEV_ATTR_RES_PD,
-        &summary.pd_count.to_le_bytes(),
-    );
-    push_nla(
-        &mut nested,
-        RDMA_NLDEV_ATTR_RES_CQ,
-        &summary.cq_count.to_le_bytes(),
-    );
-    push_nla(
-        &mut nested,
-        RDMA_NLDEV_ATTR_RES_QP,
-        &summary.qp_count.to_le_bytes(),
-    );
-    push_nla(
-        &mut nested,
-        RDMA_NLDEV_ATTR_RES_MR,
-        &summary.mr_count.to_le_bytes(),
-    );
-    push_nla(
-        &mut nested,
-        RDMA_NLDEV_ATTR_RES_SRQ,
-        &summary.srq_count.to_le_bytes(),
-    );
-    push_nla(
-        &mut nested,
-        RDMA_NLDEV_ATTR_RES_ODP_MR,
-        &summary.odp_mr_count.to_le_bytes(),
-    );
-    push_nla(&mut attrs, RDMA_NLDEV_ATTR_RES_SUMMARY, &nested);
-
-    finish_nldev_msg(RDMA_NLDEV_CMD_RES_GET, NLM_F_MULTI, seq, pid, &attrs)
+    let mut nested = [0u8; 72];
+    for (idx, (attr, val)) in [
+        (RDMA_NLDEV_ATTR_RES_PD, summary.pd_count),
+        (RDMA_NLDEV_ATTR_RES_CQ, summary.cq_count),
+        (RDMA_NLDEV_ATTR_RES_QP, summary.qp_count),
+        (RDMA_NLDEV_ATTR_RES_MR, summary.mr_count),
+        (RDMA_NLDEV_ATTR_RES_SRQ, summary.srq_count),
+        (RDMA_NLDEV_ATTR_RES_ODP_MR, summary.odp_mr_count),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let off = idx * 12;
+        nested[off..off + 2].copy_from_slice(&12u16.to_le_bytes());
+        nested[off + 2..off + 4].copy_from_slice(&attr.to_le_bytes());
+        nested[off + 4..off + 12].copy_from_slice(&val.to_le_bytes());
+    }
+    push_nla(&mut out, RDMA_NLDEV_ATTR_RES_SUMMARY, &nested);
+    patch_nldev_len(&mut out);
+    out
 }
 
 /// Encodes one `RDMA_NLDEV_CMD_SYS_GET` reply reporting `netns` isolation mode.
 pub fn encode_nldev_sys_get_reply(seq: u32, pid: u32, exclusive_netns: bool) -> Vec<u8> {
     let mode: u8 = u8::from(!exclusive_netns);
-    let mut attrs = Vec::new();
-    push_nla(&mut attrs, RDMA_NLDEV_SYS_ATTR_NETNS_MODE, &[mode]);
-    finish_nldev_msg(RDMA_NLDEV_CMD_SYS_GET, 0, seq, pid, &attrs)
+    let mut out = Vec::with_capacity(24);
+    begin_nldev_msg(&mut out, RDMA_NLDEV_CMD_SYS_GET, 0, seq, pid);
+    push_nla(&mut out, RDMA_NLDEV_SYS_ATTR_NETNS_MODE, &[mode]);
+    patch_nldev_len(&mut out);
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -716,6 +734,13 @@ mod tests {
             decode_nldev_query_header(&wrong_client),
             Err(RdmaError::InvalidArgument)
         );
+
+        // Oversized dev_name (> u16::MAX) is bounded to IB_DEVICE_NAME_MAX without truncation.
+        let huge = "x".repeat(70_000);
+        let bounded = encode_nldev_res_get_reply(9, 10, 1, &huge, RdmaNlResSummary::default());
+        assert_eq!(bounded.len(), 168);
+        let bhdr = decode_nldev_query_header(&bounded).unwrap();
+        assert_eq!(bhdr.len as usize, bounded.len());
     }
 }
 
