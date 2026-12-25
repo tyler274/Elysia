@@ -166,3 +166,99 @@ fn linuxkpi_workqueue_no_duplicate_and_cancel() {
         assert!(wq.schedule(id).is_err());
     }
 }
+
+#[kani::proof]
+fn linuxkpi_loader_hook_rejects_rwx_and_oob_reloc() {
+    use crate::loader_hook::{
+        ModuleReloc, RelocKind, SectionDesc, SectionPerm, validate_module_plan,
+    };
+    use crate::module_abi::{
+        ContextRule, LinuxKpiSymbol, MODULE_ABI_MAGIC, MODULE_ABI_VERSION, ModuleExportTable,
+        SymbolCategory,
+    };
+
+    let mut exports: ModuleExportTable<1> = ModuleExportTable::new();
+    let sym = LinuxKpiSymbol::new(
+        1,
+        MODULE_ABI_VERSION,
+        SymbolCategory::Irq,
+        ContextRule::AnyContext,
+        b"request_irq",
+    )
+    .unwrap();
+    exports.register(sym).unwrap();
+
+    let perm = match kani::any::<u8>() & 3 {
+        0 => SectionPerm::ReadExec,
+        1 => SectionPerm::ReadOnly,
+        2 => SectionPerm::ReadWrite,
+        _ => SectionPerm::ReadWriteExec,
+    };
+    let size: u64 = kani::any();
+    let off: u64 = kani::any();
+    let sec = SectionDesc {
+        offset: 0x1000,
+        size,
+        align: 0x1000,
+        perm,
+    };
+    let rel = ModuleReloc {
+        section_index: 0,
+        offset: off,
+        kind: RelocKind::X86Abs64,
+        symbol_id: 1,
+        expected_category: SymbolCategory::Irq,
+        addend: 0,
+    };
+    if let Ok(res) = validate_module_plan(
+        MODULE_ABI_MAGIC,
+        MODULE_ABI_VERSION,
+        &[sec],
+        &[rel],
+        &exports,
+    ) {
+        assert!(perm.is_wx_safe());
+        assert!(size > 0);
+        assert!(off.checked_add(8).is_some());
+        assert!(off + 8 <= size);
+        assert_eq!(res.section_count, 1);
+        assert_eq!(res.reloc_count, 1);
+    }
+}
+
+#[kani::proof]
+fn linuxkpi_irq_spinlock_and_free_guard() {
+    use crate::contracts::IrqSpinlockContract;
+
+    let caller: u32 = kani::any();
+    let prev_irq: bool = kani::any();
+    let mut lock = IrqSpinlockContract::new();
+    if caller != 0 {
+        let flags = lock.try_lock_irqsave(caller, prev_irq).unwrap();
+        assert!(lock.assert_can_sleep().is_err());
+        assert!(lock.try_lock_irqsave(caller, !prev_irq).is_err());
+        assert_eq!(lock.unlock_irqrestore(flags), Ok(prev_irq));
+        assert!(lock.assert_can_sleep().is_ok());
+    } else {
+        assert!(lock.try_lock_irqsave(0, prev_irq).is_err());
+    }
+}
+
+#[kani::proof]
+fn linuxkpi_dma_coherent_pool_bounds_and_leak_free() {
+    use crate::contracts::DmaCoherentPool;
+
+    let mut pool: DmaCoherentPool<1> = DmaCoherentPool::new((1u64 << 32) - 1).unwrap();
+    let addr: u64 = kani::any();
+    let bytes: u64 = kani::any();
+    if let Ok(slot) = pool.alloc(addr, bytes, DmaDirection::Bidirectional) {
+        assert!(bytes > 0);
+        assert_eq!(addr & 4095, 0);
+        assert_eq!(bytes & 4095, 0);
+        assert!(addr.checked_add(bytes).is_some());
+        assert!(addr + bytes - 1 <= (1u64 << 32) - 1);
+        assert_eq!(pool.live_bytes(), bytes);
+        assert!(pool.free(slot, addr, bytes).is_ok());
+        assert!(pool.is_clean());
+    }
+}

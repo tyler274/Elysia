@@ -154,3 +154,44 @@ fn loom_dmabuf_pool_concurrent_export_import_close_zero_leak() {
         assert!(!p.pages_alive(slot));
     });
 }
+
+#[test]
+fn loom_os_atomic_spinlock_mutual_exclusion() {
+    use crate::os_interface::OsAtomicSpinlock;
+
+    loom::model(|| {
+        let lock = Arc::new(OsAtomicSpinlock::new());
+        let shared = Arc::new(AtomicU64::new(0));
+
+        let l1 = Arc::clone(&lock);
+        let l2 = Arc::clone(&lock);
+        let s1 = Arc::clone(&shared);
+        let s2 = Arc::clone(&shared);
+
+        let t1 = thread::spawn(move || {
+            if l1.try_acquire() {
+                let v = s1.load(Ordering::Relaxed);
+                s1.store(v + 1, Ordering::Relaxed);
+                l1.release();
+                1u64
+            } else {
+                0u64
+            }
+        });
+
+        let t2 = thread::spawn(move || {
+            if l2.try_acquire() {
+                let v = s2.load(Ordering::Relaxed);
+                s2.store(v + 1, Ordering::Relaxed);
+                l2.release();
+                1u64
+            } else {
+                0u64
+            }
+        });
+
+        let entered = t1.join().unwrap() + t2.join().unwrap();
+        assert_eq!(shared.load(Ordering::Acquire), entered);
+        assert!(!lock.is_locked());
+    });
+}
