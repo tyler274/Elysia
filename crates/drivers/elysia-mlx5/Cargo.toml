@@ -1,0 +1,13 @@
+[package]
+name = "elysia-mlx5"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-safe no_std mlx5-class RDMA cmd/WQE/CQE, Zen 5 MOVDIRI/MOVDIR64B doorbell, and GPUDirect RDMA dma-buf/AMD-Vi contracts for Elysia"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
+
+[lints]
+workspace = true
