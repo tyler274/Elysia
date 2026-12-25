@@ -18,12 +18,14 @@
 pub mod access;
 pub mod handle;
 pub mod loopback;
+pub mod odp;
 pub mod pin;
 pub mod quota;
 pub mod rdma_core;
 #[allow(missing_docs)]
 pub mod rdma_nvirt_oracle;
 pub mod sge;
+pub mod srq_mw;
 pub mod table;
 pub mod uapi;
 pub mod uverbs;

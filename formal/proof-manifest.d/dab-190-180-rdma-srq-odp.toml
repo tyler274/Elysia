@@ -1,0 +1,11 @@
+# Drop-in proof manifest entry for DAB-190 (SRQ/XRC/MW/atomics) and DAB-180 (ODP).
+
+[[entry]]
+proof = "formal/verus/rdma_srq_odp_invariants.rs"
+targets = [
+  "crates/net/rdma/src/srq_mw.rs",
+  "crates/net/rdma/src/odp.rs",
+]
+symbols = ["SharedReceiveQueue", "MemoryWindow", "apply_rdma_atomic", "OdpInvalidationSeq", "OdpMr", "trim_interval"]
+constants = { SRQ_MAX_WR = 4096, MW_TYPE_1 = 1, MW_TYPE_2 = 2, ODP_PAGE_SIZE = 4096, ODP_MAX_FAULT_PAGES = 512 }
+binding = "model-bound"
