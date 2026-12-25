@@ -17,6 +17,7 @@
 
 pub mod bpf_cap;
 pub mod capsicum;
+pub mod driver_containment;
 pub mod io_uring_cbpf;
 pub mod kcfi_cet;
 pub mod landlock;
@@ -36,6 +37,12 @@ mod kani_proofs;
 #[cfg(all(test, not(miri)))]
 mod proptest_tests;
 
+pub use driver_containment::{
+    AtomicTaintState, ContainmentError, DigestAlgorithm, KeyTrustStatus, LockdownMode,
+    MAX_MODULE_SIG_LEN, MODULE_SIG_HEADER_LEN, MODULE_SIG_MAGIC, MODULE_SIG_VERSION,
+    ModuleAdmission, ModuleLoadRequest, Philia093ModuleSignature, SigAlgorithm, TaintFlags,
+    TcbBoundaryGuard, TcbCapability, TrustTier, evaluate_module_admission,
+};
 pub use kcfi_cet::{
     CetTrackMode, CetTransitionState, CfiDomain, DEFAULT_MAX_KCFI_ENTRIES, ENDBR64_BYTES,
     ENDBR64_OPCODE, KERNEL_CANONICAL_START, KcfiCetError, KcfiEntry, KcfiTable, KcfiTypeId,

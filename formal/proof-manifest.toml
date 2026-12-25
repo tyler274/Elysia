@@ -702,3 +702,23 @@ targets = [
 symbols = ["ScxFirmwareHintGate", "BpfAuthTokenGate", "BpfTokenCapScope", "authorize_signed_bpf_load"]
 constants = { HINT_MAX_CPUPERF = 1024, TOKEN_EMPTY = 0, TOKEN_ACTIVE = 1, TOKEN_REVOKED = 2 }
 binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/cfi_mte_invariants.rs"
+targets = [
+  "crates/core/arch/src/arm64/cfi_mte.rs",
+  "crates/core/arch/src/x86_64/cet_kcfi.rs",
+]
+symbols = ["PacKeySet", "validate_bti_landing", "MteTagTable", "CetShadowStack", "verify_kcfi_indirect_call", "CfiPolicyLatch"]
+constants = { INSN_BTI = 0xD503_241F, INSN_BTI_C = 0xD503_245F, INSN_BTI_J = 0xD503_249F, INSN_BTI_JC = 0xD503_24DF, INSN_PACIASP = 0xD503_233F, INSN_PACIBSP = 0xD503_237F, MTE_GRANULE_SIZE = 16, MTE_TAG_SHIFT = 56, MTE_TAG_COUNT = 16, SHSTK_TOKEN_BUSY = 1 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/driver_containment_invariants.rs"
+targets = [
+  "crates/drivers/iommu/src/quarantine.rs",
+  "crates/security/security/src/driver_containment.rs",
+]
+symbols = ["QuarantineDomain", "QuarantineRegistry", "ProtectedRegions", "TaintFlags", "AtomicTaintState", "Philia093ModuleSignature", "evaluate_module_admission", "TcbBoundaryGuard"]
+constants = { MODULE_SIG_VERSION = 1, MODULE_SIG_HEADER_LEN = 66, MAX_MODULE_SIG_LEN = 4096, MAX_PROTECTED_RANGES = 64, MAX_DOMAIN_MAPPINGS = 256 }
+binding = "model-bound"
