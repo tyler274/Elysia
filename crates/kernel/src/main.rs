@@ -240,6 +240,7 @@ async fn launch_init(mut ctx: ProcessCtx, mut opts: KOptions) {
 #[cfg(target_arch = "x86_64")]
 enum RootDiskSource {
     Virtio(usize),
+    VirtioPart(alloc::string::String),
     Nvme(alloc::string::String),
 }
 
@@ -253,6 +254,22 @@ async fn mount_first_zfs_block_device(
     skip_nvme_name: Option<&str>,
     target_path: &str,
 ) -> bool {
+    for part_name in drivers::virtio::zfs_partition_names() {
+        if skip_nvme_name == Some(part_name.as_str()) {
+            continue;
+        }
+        if let Some(part_blk) = drivers::virtio::block_device_by_name(&part_name)
+            && VFS
+                .mount(mount_point.clone(), "zfs", Some(part_blk))
+                .await
+                .is_ok()
+        {
+            log::info!(
+                "Mounted ZFS pool at {target_path} from virtio-blk GPT partition {part_name}"
+            );
+            return true;
+        }
+    }
     let mut scan_idx = 0usize;
     while let Some(extra_blk) = drivers::virtio::block_device(scan_idx) {
         if skip_virtio_idx != Some(scan_idx)
@@ -336,7 +353,10 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
             panic!("Refusing boot: encrypted ZFS root key validation failed ({e})")
         });
 
-        while let Some(blk_dev) = drivers::virtio::block_device(idx) {
+        for part_name in drivers::virtio::zfs_partition_names() {
+            let Some(blk_dev) = drivers::virtio::block_device_by_name(&part_name) else {
+                continue;
+            };
             let fs_id = VFS.alloc_fs_id();
             match drivers::fs::zfs::ElysiaZfsFilesystem::mount_encrypted_root(
                 blk_dev,
@@ -347,15 +367,39 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
                     VFS.mount_root_fs(fs)
                         .await
                         .unwrap_or_else(|e| panic!("Failed to install encrypted root FS: {e}"));
-                    root_disk = Some(RootDiskSource::Virtio(idx));
+                    root_disk = Some(RootDiskSource::VirtioPart(part_name.clone()));
                     log::info!(
-                        "Mounted encrypted ZFS root \"{target_dataset}\" from virtio-blk disk #{idx}"
+                        "Mounted encrypted ZFS root \"{target_dataset}\" from virtio-blk GPT partition {part_name}"
                     );
                     break;
                 }
                 Err(e) => {
                     last_mount_err = Some(e);
-                    idx += 1;
+                }
+            }
+        }
+        if root_disk.is_none() {
+            while let Some(blk_dev) = drivers::virtio::block_device(idx) {
+                let fs_id = VFS.alloc_fs_id();
+                match drivers::fs::zfs::ElysiaZfsFilesystem::mount_encrypted_root(
+                    blk_dev,
+                    fs_id,
+                    &sealed_key,
+                ) {
+                    Ok(fs) => {
+                        VFS.mount_root_fs(fs)
+                            .await
+                            .unwrap_or_else(|e| panic!("Failed to install encrypted root FS: {e}"));
+                        root_disk = Some(RootDiskSource::Virtio(idx));
+                        log::info!(
+                            "Mounted encrypted ZFS root \"{target_dataset}\" from virtio-blk disk #{idx}"
+                        );
+                        break;
+                    }
+                    Err(e) => {
+                        last_mount_err = Some(e);
+                        idx += 1;
+                    }
                 }
             }
         }
@@ -391,34 +435,62 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
             .then_some(opts.zfs_root_dataset.as_deref())
             .flatten()
             .map(|ds| alloc::format!("dataset={ds}"));
-        while let Some(blk_dev) = drivers::virtio::block_device(idx) {
-            let mount_res = if let Some(ref mo) = zfs_mount_opts {
-                VFS.mount_root_with_options(&root_fs, Some(blk_dev), Some(mo.as_str()))
-                    .await
-            } else {
-                VFS.mount_root(&root_fs, Some(blk_dev)).await
-            };
-            match mount_res {
-                Ok(()) => {
-                    root_disk = Some(RootDiskSource::Virtio(idx));
-                    if let Some(ds) = opts
-                        .zfs_root_dataset
-                        .as_deref()
-                        .filter(|_| root_fs == "zfs")
-                    {
+        if root_fs == "zfs" {
+            for part_name in drivers::virtio::zfs_partition_names() {
+                let Some(blk_dev) = drivers::virtio::block_device_by_name(&part_name) else {
+                    continue;
+                };
+                let mount_res = if let Some(ref mo) = zfs_mount_opts {
+                    VFS.mount_root_with_options(&root_fs, Some(blk_dev), Some(mo.as_str()))
+                        .await
+                } else {
+                    VFS.mount_root(&root_fs, Some(blk_dev)).await
+                };
+                match mount_res {
+                    Ok(()) => {
+                        root_disk = Some(RootDiskSource::VirtioPart(part_name.clone()));
                         log::info!(
-                            "Mounted x86_64 root FS (zfs, dataset={ds}) from virtio-blk disk #{idx}"
+                            "Mounted x86_64 root FS (zfs, dataset={}) from virtio-blk GPT partition {part_name}",
+                            opts.zfs_root_dataset.as_deref().unwrap_or("<pool-root>")
                         );
-                    } else if idx > 0 {
-                        log::info!(
-                            "Mounted x86_64 root FS ({root_fs}) from virtio-blk disk #{idx}"
-                        );
+                        break;
                     }
-                    break;
+                    Err(e) => {
+                        last_mount_err = Some(e);
+                    }
                 }
-                Err(e) => {
-                    last_mount_err = Some(e);
-                    idx += 1;
+            }
+        }
+        if root_disk.is_none() {
+            while let Some(blk_dev) = drivers::virtio::block_device(idx) {
+                let mount_res = if let Some(ref mo) = zfs_mount_opts {
+                    VFS.mount_root_with_options(&root_fs, Some(blk_dev), Some(mo.as_str()))
+                        .await
+                } else {
+                    VFS.mount_root(&root_fs, Some(blk_dev)).await
+                };
+                match mount_res {
+                    Ok(()) => {
+                        root_disk = Some(RootDiskSource::Virtio(idx));
+                        if let Some(ds) = opts
+                            .zfs_root_dataset
+                            .as_deref()
+                            .filter(|_| root_fs == "zfs")
+                        {
+                            log::info!(
+                                "Mounted x86_64 root FS (zfs, dataset={ds}) from virtio-blk disk #{idx}"
+                            );
+                        } else if idx > 0 {
+                            log::info!(
+                                "Mounted x86_64 root FS ({root_fs}) from virtio-blk disk #{idx}"
+                            );
+                        }
+                        break;
+                    }
+                    Err(e) => {
+                        last_mount_err = Some(e);
+                        idx += 1;
+                    }
                 }
             }
         }
@@ -436,10 +508,10 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
     };
     let skip_virtio_idx = match &mounted_root_disk {
         RootDiskSource::Virtio(i) => Some(*i),
-        RootDiskSource::Nvme(_) => None,
+        RootDiskSource::VirtioPart(_) | RootDiskSource::Nvme(_) => None,
     };
     let skip_nvme_name = match &mounted_root_disk {
-        RootDiskSource::Nvme(name) => Some(name.as_str()),
+        RootDiskSource::Nvme(name) | RootDiskSource::VirtioPart(name) => Some(name.as_str()),
         RootDiskSource::Virtio(_) => None,
     };
 

@@ -26,6 +26,7 @@ pub mod accel;
 pub mod acl_xattr;
 pub mod arc_pressure;
 pub mod blkptr;
+pub mod block_arc;
 pub mod bookmark;
 pub mod boot_key;
 pub mod brt;
@@ -72,6 +73,11 @@ pub mod zvol;
 pub use accel::{ScalarAccel, ZfsAccel};
 pub use arc_pressure::{ArcPressureAdapter, ArcPressureSnapshot};
 pub use blkptr::{Blkptr, CompressionAlgo, Dva, EmbeddedType, dmu_ot_is_encrypted};
+pub use block_arc::{
+    ArcTier, BLOCK_ARC_DEFAULT_CAPACITY, BLOCK_ARC_MAX_CACHED_READ, BLOCK_ARC_METADATA_THRESHOLD,
+    BLOCK_ARC_PAGE_SIZE, BlockArcCache, BlockArcCounters, BlockArcStats, adapt_p_target,
+    block_range_for_io,
+};
 pub use boot_key::{
     BOOT_KEY_FLAG_ERROR, BOOT_KEY_FLAG_SEALED_TPM, BOOT_KEY_MAGIC, BOOT_KEY_MAX_DATASET_LEN,
     BOOT_KEY_RAW_LEN, BOOT_KEY_VERSION, BootKeyError, BootKeySource, RawBootKeyHandoff,

@@ -10,7 +10,7 @@ mod vdev;
 
 use alloc::{
     boxed::Box,
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     string::String,
     sync::{Arc, Weak},
     vec,
@@ -38,8 +38,10 @@ use elysia_lib::{
     proc::ids::{Gid, Uid},
 };
 use elysia_zfs::{
-    BlockDevice as ZfsBlockDevice, BlockDeviceMut as ZfsBlockDeviceMut, DatasetKey, OpenedDataset,
-    ScalarAccel, ZfsDatasetWriter, ZfsError, ZplFilesystem, ZplNodeType, ZplStat,
+    BLOCK_ARC_DEFAULT_CAPACITY, BLOCK_ARC_MAX_CACHED_READ, BLOCK_ARC_METADATA_THRESHOLD,
+    BLOCK_ARC_PAGE_SIZE, BlockArcCache, BlockDevice as ZfsBlockDevice,
+    BlockDeviceMut as ZfsBlockDeviceMut, DatasetKey, OpenedDataset, ScalarAccel, ZfsDatasetWriter,
+    ZfsError, ZplFilesystem, ZplNodeType, ZplStat,
 };
 use log::{info, warn};
 
@@ -48,8 +50,7 @@ use crate::{drivers::Driver, fs::FilesystemDriver, sync::SpinLock};
 /// Linux `ZFS_SUPER_MAGIC` (`statfs(2)`).
 pub const ZFS_SUPER_MAGIC: u64 = 0x2FC1_2FC1;
 
-const CACHE_BLOCK_SIZE: usize = 4096;
-const CACHE_MAX_BLOCKS: usize = 256;
+const CACHE_BLOCK_SIZE: usize = BLOCK_ARC_PAGE_SIZE;
 const TRUNCATE_ZERO_CHUNK: usize = 64 * 1024;
 /// Maximum file bytes preserved on a shrinking `truncate`, bounded by `ZfsDatasetWriter::create_file`.
 const MAX_ZFS_TRUNCATE_KEEP_BYTES: usize = 384 * 1024;
@@ -1344,53 +1345,10 @@ fn zfs_err_to_kernel(err: ZfsError) -> KernelError {
     }
 }
 
-struct BlockCache {
-    entries: BTreeMap<u64, [u8; CACHE_BLOCK_SIZE]>,
-    order: VecDeque<u64>,
-}
-
-impl BlockCache {
-    fn new() -> Self {
-        Self {
-            entries: BTreeMap::new(),
-            order: VecDeque::new(),
-        }
-    }
-
-    fn get(&self, block_idx: u64) -> Option<&[u8; CACHE_BLOCK_SIZE]> {
-        self.entries.get(&block_idx)
-    }
-
-    fn insert(&mut self, block_idx: u64, data: [u8; CACHE_BLOCK_SIZE]) {
-        if self.entries.contains_key(&block_idx) {
-            return;
-        }
-        if self.entries.len() >= CACHE_MAX_BLOCKS
-            && let Some(oldest) = self.order.pop_front()
-        {
-            self.entries.remove(&oldest);
-        }
-        self.entries.insert(block_idx, data);
-        self.order.push_back(block_idx);
-    }
-
-    fn invalidate_range(&mut self, offset: u64, len: usize) {
-        if len == 0 {
-            return;
-        }
-        let start_blk = offset / CACHE_BLOCK_SIZE as u64;
-        let end_blk = (offset + len as u64 - 1) / CACHE_BLOCK_SIZE as u64;
-        for blk in start_blk..=end_blk {
-            self.entries.remove(&blk);
-        }
-        self.order.retain(|b| !(*b >= start_blk && *b <= end_blk));
-    }
-}
-
 struct ElysiaZfsBlockAdapter {
     buf: BlockBuffer,
     size_bytes: u64,
-    cache: SpinLock<BlockCache>,
+    cache: SpinLock<BlockArcCache>,
 }
 
 impl ElysiaZfsBlockAdapter {
@@ -1399,7 +1357,7 @@ impl ElysiaZfsBlockAdapter {
         Ok(Self {
             buf: BlockBuffer::new(dev),
             size_bytes,
-            cache: SpinLock::new(BlockCache::new()),
+            cache: SpinLock::new(BlockArcCache::new(BLOCK_ARC_DEFAULT_CAPACITY)),
         })
     }
 
@@ -1422,10 +1380,13 @@ impl ElysiaZfsBlockAdapter {
             return Ok(());
         }
 
-        // Fast cached path for reads inside the aligned 4 KiB window when
-        // reading metadata or moderate chunks; larger contiguous reads go
-        // straight through `BlockBuffer::read_at`.
-        if out.len() <= CACHE_BLOCK_SIZE {
+        // Serve reads up to 128 KiB through the 4 MiB adaptive replacement
+        // cache (`BlockArcCache`) covering ZFS labels, uberblocks, MOS/dnode/ZAP
+        // metadata, indirect blocks, and normal data blocks. Reads <= 32 KiB
+        // carry the metadata-priority hint so sequential scans cannot evict
+        // hot root-boot metadata.
+        if out.len() <= BLOCK_ARC_MAX_CACHED_READ {
+            let promote_hint = out.len() <= BLOCK_ARC_METADATA_THRESHOLD;
             let mut pos = 0usize;
             let mut cur = offset;
             while pos < out.len() {
@@ -1443,7 +1404,9 @@ impl ElysiaZfsBlockAdapter {
                         .map_err(|_| ZfsError::IoError(-5))?;
                     out[pos..pos + take].copy_from_slice(&page[in_blk..in_blk + take]);
                     if blk_avail == CACHE_BLOCK_SIZE {
-                        self.cache.lock_save_irq().insert(blk_idx, page);
+                        self.cache
+                            .lock_save_irq()
+                            .insert(blk_idx, page, promote_hint);
                     }
                 }
                 pos += take;

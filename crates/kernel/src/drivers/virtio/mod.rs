@@ -1,22 +1,26 @@
 //! VirtIO transport discovery (`virtio-mmio` cmdline + `virtio-pci` bus scan)
 //! and device registry for `virtio-blk`, `virtio-net`, and `virtio-rng`.
 
-use alloc::{boxed::Box, format, sync::Arc, vec::Vec};
+#[cfg(target_arch = "x86_64")]
+use alloc::vec;
+use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
 #[cfg(target_arch = "x86_64")]
 use core::ptr::NonNull;
 
-use elysia_lib::fs::BlockDevice;
+use async_trait::async_trait;
 #[cfg(target_arch = "x86_64")]
+use elysia_lib::memory::{
+    address::{PA, VA},
+    address_space::{KernAddressSpace, VirtualMemory},
+    region::PhysMemoryRegion,
+};
 use elysia_lib::{
-    error::{KernelError, Result},
-    memory::{
-        address::{PA, VA},
-        address_space::{KernAddressSpace, VirtualMemory},
-        region::PhysMemoryRegion,
-    },
+    error::{IoError, KernelError, Result},
+    fs::BlockDevice,
 };
 #[cfg(target_arch = "x86_64")]
 use log::{debug, info, warn};
+use nvme_core::gpt;
 #[cfg(target_arch = "x86_64")]
 use virtio_drivers::{
     PhysAddr,
@@ -138,7 +142,103 @@ impl Transport for StrictTransport {
     }
 }
 
+/// GPT partition view backed by a parent [`VirtioBlkDevice`] (reusing `nvme_core::gpt`).
+pub struct VirtioBlkPartitionHandle {
+    parent: Arc<VirtioBlkDevice>,
+    dev_name: String,
+    first_lba: u64,
+    last_lba: u64,
+    lba_size: usize,
+    kind: gpt::PartitionKind,
+}
+
+impl VirtioBlkPartitionHandle {
+    /// Logical partition name (for example `"vda2"`).
+    pub fn dev_name(&self) -> &str {
+        &self.dev_name
+    }
+
+    /// Decoded GPT partition type classification.
+    pub fn kind(&self) -> gpt::PartitionKind {
+        self.kind
+    }
+
+    fn resolve_abs_lba(&self, rel_lba: u64, byte_len: usize) -> Result<u64> {
+        gpt::resolve_partition_io(
+            self.first_lba,
+            self.last_lba,
+            rel_lba,
+            byte_len,
+            self.lba_size,
+        )
+        .map_err(|err| match err {
+            gpt::GptError::InvalidLbaSize { .. } => KernelError::InvalidValue,
+            _ => KernelError::Io(IoError::OutOfBounds),
+        })
+    }
+}
+
+#[async_trait]
+impl BlockDevice for VirtioBlkPartitionHandle {
+    async fn read(&self, block_id: u64, buf: &mut [u8]) -> Result<()> {
+        let abs_lba = self.resolve_abs_lba(block_id, buf.len())?;
+        if buf.is_empty() {
+            return Ok(());
+        }
+        self.parent.read_sectors_sync(abs_lba, buf)
+    }
+
+    async fn write(&self, block_id: u64, buf: &[u8]) -> Result<()> {
+        let abs_lba = self.resolve_abs_lba(block_id, buf.len())?;
+        if buf.is_empty() {
+            return Ok(());
+        }
+        self.parent.write_sectors_sync(abs_lba, buf)
+    }
+
+    async fn sync(&self) -> Result<()> {
+        self.parent.flush_sync()
+    }
+
+    fn block_size(&self) -> usize {
+        self.lba_size
+    }
+
+    fn size_bytes(&self) -> Option<u64> {
+        self.last_lba
+            .checked_sub(self.first_lba)
+            .and_then(|diff| diff.checked_add(1))
+            .and_then(|count| count.checked_mul(self.lba_size as u64))
+    }
+}
+
+struct VirtioBlkPartitionRef(Arc<VirtioBlkPartitionHandle>);
+
+#[async_trait]
+impl BlockDevice for VirtioBlkPartitionRef {
+    async fn read(&self, block_id: u64, buf: &mut [u8]) -> Result<()> {
+        self.0.read(block_id, buf).await
+    }
+
+    async fn write(&self, block_id: u64, buf: &[u8]) -> Result<()> {
+        self.0.write(block_id, buf).await
+    }
+
+    async fn sync(&self) -> Result<()> {
+        self.0.sync().await
+    }
+
+    fn block_size(&self) -> usize {
+        self.0.block_size()
+    }
+
+    fn size_bytes(&self) -> Option<u64> {
+        self.0.size_bytes()
+    }
+}
+
 static BLK_DEVICES: SpinLock<Vec<Arc<VirtioBlkDevice>>> = SpinLock::new(Vec::new());
+static BLK_PARTITIONS: SpinLock<Vec<Arc<VirtioBlkPartitionHandle>>> = SpinLock::new(Vec::new());
 static NET_DEVICES: SpinLock<Vec<Arc<VirtioNetDevice>>> = SpinLock::new(Vec::new());
 
 /// Parsed `virtio_mmio.device=<size>@<base>:<irq>[:<id>]` descriptor.
@@ -224,9 +324,12 @@ pub fn block_device(index: usize) -> Option<Box<dyn BlockDevice>> {
         .map(|dev| Box::new(VirtioBlkHandle(dev)) as Box<dyn BlockDevice>)
 }
 
-/// Resolves a VirtIO block device name such as `/dev/vda`, `vda`, `/dev/vdb`, or `vdb`.
+/// Resolves a VirtIO block device or GPT partition name (`vda`, `/dev/vda`, `vda2`, `/dev/vda2`).
 pub fn block_device_by_name(name: &str) -> Option<Box<dyn BlockDevice>> {
     let short = name.strip_prefix("/dev/").unwrap_or(name);
+    if let Some(part) = partition_by_name(short) {
+        return Some(Box::new(VirtioBlkPartitionRef(part)) as Box<dyn BlockDevice>);
+    }
     let suffix = short.strip_prefix("vd")?;
     let bytes = suffix.as_bytes();
     if bytes.len() == 1 && bytes[0].is_ascii_lowercase() {
@@ -234,6 +337,127 @@ pub fn block_device_by_name(name: &str) -> Option<Box<dyn BlockDevice>> {
         return block_device(idx);
     }
     None
+}
+
+/// Looks up a discovered GPT partition on an attached VirtIO block device by name.
+pub fn partition_by_name(name: &str) -> Option<Arc<VirtioBlkPartitionHandle>> {
+    let short = name.strip_prefix("/dev/").unwrap_or(name);
+    BLK_PARTITIONS
+        .lock_save_irq()
+        .iter()
+        .find(|part| part.dev_name == short)
+        .cloned()
+}
+
+/// Returns the logical names of all discovered VirtIO GPT partitions in probe order.
+#[allow(dead_code)]
+pub fn partition_names() -> Vec<String> {
+    BLK_PARTITIONS
+        .lock_save_irq()
+        .iter()
+        .map(|part| part.dev_name.clone())
+        .collect()
+}
+
+/// Returns VirtIO GPT partition names ordered with `ZfsRoot`/`ZfsPool` partitions first.
+#[cfg(target_arch = "x86_64")]
+pub fn zfs_partition_names() -> Vec<String> {
+    let parts = BLK_PARTITIONS.lock_save_irq();
+    let mut zfs = Vec::new();
+    let mut other = Vec::new();
+    for part in parts.iter() {
+        if matches!(
+            part.kind,
+            gpt::PartitionKind::ZfsRoot | gpt::PartitionKind::ZfsPool
+        ) {
+            zfs.push(part.dev_name.clone());
+        } else {
+            other.push(part.dev_name.clone());
+        }
+    }
+    zfs.extend(other);
+    zfs
+}
+
+#[cfg(target_arch = "x86_64")]
+fn try_read_gpt_table(
+    dev: &VirtioBlkDevice,
+    header_lba: u64,
+    source: gpt::GptHeaderSource,
+) -> Option<gpt::GptTable> {
+    let num_lbas = dev.capacity_sectors();
+    if header_lba >= num_lbas {
+        return None;
+    }
+    let lba_size = gpt::MIN_LBA_SIZE;
+    let mut hdr_buf = vec![0u8; lba_size];
+    dev.read_sectors_sync(header_lba, &mut hdr_buf).ok()?;
+    let hdr = gpt::parse_gpt_header(&hdr_buf, lba_size, source).ok()?;
+    let entry_count = usize::try_from(hdr.num_partition_entries).ok()?;
+    let entry_size = usize::try_from(hdr.size_of_partition_entry).ok()?;
+    let array_bytes = entry_count.checked_mul(entry_size)?;
+    if array_bytes == 0 || array_bytes > gpt::MAX_GPT_ARRAY_BYTES {
+        return None;
+    }
+    let array_lbas = array_bytes.div_ceil(lba_size);
+    let array_end = hdr.partition_entry_lba.checked_add(array_lbas as u64)?;
+    if array_end > num_lbas {
+        return None;
+    }
+    let read_bytes = array_lbas.checked_mul(lba_size)?;
+    let mut entries_buf = vec![0u8; read_bytes];
+    dev.read_sectors_sync(hdr.partition_entry_lba, &mut entries_buf)
+        .ok()?;
+    gpt::parse_gpt(&hdr_buf, &entries_buf, lba_size, source).ok()
+}
+
+#[cfg(target_arch = "x86_64")]
+fn probe_partitions_for(
+    dev: &Arc<VirtioBlkDevice>,
+    disk_idx: usize,
+) -> Vec<Arc<VirtioBlkPartitionHandle>> {
+    let num_lbas = dev.capacity_sectors();
+    if num_lbas < 3 {
+        return Vec::new();
+    }
+    let lba_size = gpt::MIN_LBA_SIZE;
+    let mut mbr = vec![0u8; lba_size];
+    if dev.read_sectors_sync(0, &mut mbr).is_err() {
+        return Vec::new();
+    }
+    if gpt::validate_protective_mbr(&mbr).is_err() {
+        return Vec::new();
+    }
+    let Some(table) = try_read_gpt_table(dev, 1, gpt::GptHeaderSource::Primary)
+        .or_else(|| try_read_gpt_table(dev, num_lbas - 1, gpt::GptHeaderSource::Backup))
+    else {
+        return Vec::new();
+    };
+    let disk_letter = (b'a' + (disk_idx as u8).min(25)) as char;
+    let mut out = Vec::new();
+    for part in table.partitions {
+        if part.last_lba >= num_lbas || part.lba_count().is_none() {
+            continue;
+        }
+        let Some(part_num) = part.slot_index.checked_add(1) else {
+            continue;
+        };
+        let dev_name = format!("vd{disk_letter}{part_num}");
+        let size_mib = part.size_bytes(lba_size).map_or(0, |b| b / (1024 * 1024));
+        info!(
+            "virtio-blk: partition {dev_name} (lba {}..={}, {size_mib} MiB, kind={:?})",
+            part.first_lba, part.last_lba, part.kind
+        );
+        out.push(Arc::new(VirtioBlkPartitionHandle {
+            parent: Arc::clone(dev),
+            dev_name,
+            first_lba: part.first_lba,
+            last_lba: part.last_lba,
+            lba_size,
+            kind: part.kind,
+        }));
+    }
+    out
 }
 
 /// Returns the number of discovered VirtIO block devices.
@@ -254,7 +478,18 @@ fn attach_transport(transport: SomeTransport<'static>, irq: Option<usize>, label
     let dev_type = transport.device_type();
     match dev_type {
         DeviceType::Block => match VirtioBlkDevice::attach(transport, irq, label) {
-            Ok(dev) => BLK_DEVICES.lock_save_irq().push(dev),
+            Ok(dev) => {
+                let disk_idx = {
+                    let mut devs = BLK_DEVICES.lock_save_irq();
+                    let idx = devs.len();
+                    devs.push(Arc::clone(&dev));
+                    idx
+                };
+                let parts = probe_partitions_for(&dev, disk_idx);
+                if !parts.is_empty() {
+                    BLK_PARTITIONS.lock_save_irq().extend(parts);
+                }
+            }
             Err(e) => warn!("Failed to attach virtio-blk ({label}): {e}"),
         },
         DeviceType::Network => match VirtioNetDevice::attach(transport, irq, label) {
