@@ -31,6 +31,7 @@ use elysia_lib::{
 
 use security::{
     SecurityError,
+    lockdown::{LockdownVerdict, evaluate_pkey_mprotect_lockdown},
     mitigations::{MitigationPolicy, PROT_EXEC, PROT_READ, PROT_WRITE},
     pinsyscalls::{MAP_STACK, StackKind, StackVma},
 };
@@ -545,6 +546,39 @@ pub fn sys_mseal(ctx: &ProcessCtx, addr: VA, len: usize, flags: u64) -> Result<u
 }
 
 pub fn sys_mprotect(ctx: &ProcessCtx, addr: VA, len: usize, prot: u64) -> Result<usize> {
+    sys_mprotect_impl(ctx, addr, len, prot, None)
+}
+
+/// Handles `pkey_mprotect(2)`, holding a single `proc_vm` lock across
+/// `mseal(2)` / `memfd_secret(2)` immutability, key validation, `NX` stack
+/// policy, `W^X`, `XOM`, and `noexec` checks to eliminate lock-drop TOCTOU.
+pub fn sys_pkey_mprotect(
+    ctx: &ProcessCtx,
+    addr: VA,
+    len: usize,
+    prot: u64,
+    pkey: i32,
+) -> Result<usize> {
+    sys_mprotect_impl(ctx, addr, len, prot, Some(pkey))
+}
+
+fn lockdown_err_to_kernel(verdict: LockdownVerdict) -> Result<usize> {
+    match verdict {
+        LockdownVerdict::Allow => Ok(0),
+        LockdownVerdict::DenySigAbrt
+        | LockdownVerdict::DenySigSegv
+        | LockdownVerdict::DenyEperm => Err(KernelError::NotPermitted),
+        LockdownVerdict::DenyEinval => Err(KernelError::InvalidValue),
+    }
+}
+
+fn sys_mprotect_impl(
+    ctx: &ProcessCtx,
+    addr: VA,
+    len: usize,
+    prot: u64,
+    pkey: Option<i32>,
+) -> Result<usize> {
     let perms = prot_to_perms(prot);
     let region = VirtMemoryRegion::new(addr, len);
 
@@ -569,14 +603,31 @@ pub fn sys_mprotect(ctx: &ProcessCtx, addr: VA, len: usize, prot: u64) -> Result
     } else {
         (false, false, false)
     };
-    if is_secret {
-        SecretPagePolicy::sealed_non_swappable()
-            .check_mprotect(prot)
-            .map_err(map_secret_err)?;
+    if let Some(requested_pkey) = pkey {
+        let key_allocated =
+            u8::try_from(requested_pkey).is_ok_and(|k| k == 0 || KERNEL_PKEY_POOL.is_allocated(k));
+        let verdict = evaluate_pkey_mprotect_lockdown(
+            MMAP_SECURITY_POLICY,
+            prot,
+            requested_pkey,
+            is_sealed,
+            is_stack,
+            is_secret,
+            key_allocated,
+        );
+        lockdown_err_to_kernel(verdict)?;
+        let validated_key = requested_pkey as u8;
+        let _is_xom = validate_xom_pkey_request(prot, validated_key).map_err(xom_err_to_kernel)?;
+    } else {
+        if is_secret {
+            SecretPagePolicy::sealed_non_swappable()
+                .check_mprotect(prot)
+                .map_err(map_secret_err)?;
+        }
+        MMAP_SECURITY_POLICY
+            .check_mprotect(prot, is_sealed, is_stack)
+            .map_err(security_err_to_kernel)?;
     }
-    MMAP_SECURITY_POLICY
-        .check_mprotect(prot, is_sealed, is_stack)
-        .map_err(security_err_to_kernel)?;
     // Like Linux, a shared mapping whose backing was not opened for writing
     // cannot be upgraded to writable.
     if perms.write
@@ -610,44 +661,6 @@ pub fn sys_mprotect(ctx: &ProcessCtx, addr: VA, len: usize, prot: u64) -> Result
     vm_guard.mm_mut().mprotect(region, perms)?;
 
     Ok(0)
-}
-
-/// Handles `pkey_mprotect(2)`, enforcing `mseal(2)` immutability before key
-/// validation, `memfd_secret` sealing, `NX` stack policy, `noexec` checks, and
-/// PKU key validation (including execute-only memory `XOM` requests).
-pub fn sys_pkey_mprotect(
-    ctx: &ProcessCtx,
-    addr: VA,
-    len: usize,
-    prot: u64,
-    pkey: i32,
-) -> Result<usize> {
-    let region = VirtMemoryRegion::new(addr, len);
-    let proc_vm = ctx.shared().vm.shared_vm();
-    let (is_sealed, is_stack) = {
-        let vm_guard = proc_vm.lock_save_irq();
-        let checked_range =
-            addr.is_page_aligned() && len > 0 && addr.value().checked_add(len).is_some();
-        if checked_range {
-            let aligned = region.align_to_page_boundary();
-            let sealed = vm_guard.mm().ensure_unsealed(aligned).is_err();
-            let stack = vm_guard
-                .mm()
-                .iter_vmas()
-                .any(|vma| vma.region().overlaps(aligned) && is_stack_vma_name(vma.name()));
-            (sealed, stack)
-        } else {
-            (false, false)
-        }
-    };
-    let validated_key = MMAP_SECURITY_POLICY
-        .check_pkey_mprotect(prot, pkey, is_sealed, is_stack)
-        .map_err(security_err_to_kernel)?;
-    let _is_xom = validate_xom_pkey_request(prot, validated_key).map_err(xom_err_to_kernel)?;
-    if validated_key != 0 && !KERNEL_PKEY_POOL.is_allocated(validated_key) {
-        return Err(KernelError::InvalidValue);
-    }
-    sys_mprotect(ctx, addr, len, prot)
 }
 
 /// Handles `pkey_alloc(2)`. Validates `flags == 0` and known `init_val` bits;
