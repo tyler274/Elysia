@@ -12,6 +12,7 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 use elysia_bhyve::{
+    exit_guard::validate_io_exit,
     guest,
     policy::{OUTPUT_RIGHTS, STDIN_RIGHTS, VCPU_IOCTLS, VCPU_RIGHTS},
     probe::{self, Probe},
@@ -121,16 +122,16 @@ fn validate_run_size(run_size: usize) -> Result<usize, String> {
     Ok(run_size)
 }
 
-/// Validates that a 1-byte `KVM_EXIT_IO` data offset lies inside `run_size`.
-fn validate_io_data_offset(data_offset: u64, run_size: usize) -> Result<usize, String> {
-    let offset = usize::try_from(data_offset)
-        .map_err(|_| format!("KVM_EXIT_IO data_offset {data_offset:#x} overflows usize"))?;
-    if offset >= run_size {
-        return Err(format!(
-            "KVM_EXIT_IO data_offset {offset:#x} out of bounds for kvm_run size {run_size}"
-        ));
-    }
-    Ok(offset)
+/// Validates that a `KVM_EXIT_IO` access fits within `run_size`.
+fn validate_io_data_offset(
+    size: u8,
+    count: u32,
+    data_offset: u64,
+    run_size: usize,
+) -> Result<usize, String> {
+    validate_io_exit(size, count, data_offset, run_size).map_err(|e| {
+        format!("KVM_EXIT_IO rejected: {e:?} (offset={data_offset:#x}, run_size={run_size})")
+    })
 }
 
 /// A VM ready to run, before the sandbox is entered.
@@ -296,7 +297,8 @@ fn run(vm: &Vm) -> Result<Vec<u8>, String> {
                         io.port, io.size
                     ));
                 }
-                let offset = validate_io_data_offset(io.data_offset, vm.run_size)?;
+                let offset =
+                    validate_io_data_offset(io.size, io.count, io.data_offset, vm.run_size)?;
                 // SAFETY: `offset < vm.run_size` was validated above and
                 // `io.size == 1 && io.count == 1`, so `data` points to 1 valid
                 // byte inside the mapped `kvm_run` page.
@@ -431,12 +433,13 @@ mod tests {
         assert!(validate_run_size(min - 1).is_err());
         assert_eq!(validate_run_size(min).unwrap(), min);
 
-        assert_eq!(validate_io_data_offset(0, min).unwrap(), 0);
+        assert_eq!(validate_io_data_offset(1, 1, 0, min).unwrap(), 0);
         assert_eq!(
-            validate_io_data_offset((min - 1) as u64, min).unwrap(),
+            validate_io_data_offset(1, 1, (min - 1) as u64, min).unwrap(),
             min - 1
         );
-        assert!(validate_io_data_offset(min as u64, min).is_err());
-        assert!(validate_io_data_offset(u64::MAX, min).is_err());
+        assert!(validate_io_data_offset(1, 1, min as u64, min).is_err());
+        assert!(validate_io_data_offset(4, 2, (min - 4) as u64, min).is_err());
+        assert!(validate_io_data_offset(1, 1, u64::MAX, min).is_err());
     }
 }
