@@ -1,0 +1,16 @@
+[[entry]]
+proof = "formal/verus/elysia_partition_invariants.rs"
+targets = [
+  "crates/core/elysia-partition/src/tump.rs",
+  "crates/core/elysia-partition/src/amc20_193.rs",
+]
+symbols = [
+  "TuMpScheduleValidator",
+  "PartitionArch",
+  "AtomicTuMpPhase",
+  "Amc20193Registry",
+  "InterferenceState",
+  "AtomicInterferenceLatch",
+]
+constants = { MAX_DOMAIN_DESCRIPTORS = 32, MAX_TUMP_SKEW_NS = 1000000, MAX_INTERFERENCE_CHANNELS = 32, MAX_CLOS_ENTRIES = 16 }
+binding = "model-bound"

@@ -115,6 +115,7 @@ members = [
     "crates/core/zswap",
     "crates/virt/elysia-bhyve",
     "crates/core/elysia-fw-tables",
+    "crates/core/elysia-partition",
     "crates/drivers/elysia-nv-shim",
     "crates/core/elysia-recover",
     "crates/core/elysia-ttd",
@@ -216,6 +217,7 @@ usb = { path = "crates/drivers/usb" }
 vmm = { path = "crates/virt/vmm" }
 zswap = { path = "crates/core/zswap" }
 elysia-fw-tables = { path = "crates/core/elysia-fw-tables" }
+elysia-partition = { path = "crates/core/elysia-partition" }
 elysia-nv-shim = { path = "crates/drivers/elysia-nv-shim" }
 elysia-ostd = { path = "crates/core/elysia-ostd" }
 

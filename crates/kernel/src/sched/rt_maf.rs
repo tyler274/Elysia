@@ -7,16 +7,29 @@
 //! Zero `unsafe` blocks.
 
 use alloc::sync::Arc;
+use elysia_partition::{
+    Amc20193Assessment, Amc20193Registry, AmcViolation, AtomicInterferenceLatch, InterferenceState,
+    PartitionDomainDescriptor, TuMpError, TuMpModeConfig, TuMpScheduleValidator,
+};
 use rt::{
     RtError,
+    cache_partition::{CatCapabilities, CatRequest},
+    memguard::CoreBudget,
     multicore::{BarrierArrival, MifDispatchSlot, MifDispatcher, MultiCoreSchedule},
     rt_asym_lock::{RtAsymLockError, RtDeterminismLock, mask_irqs_outside_rt},
 };
 
-use crate::{drivers::timer::uptime, kernel::cpu_id::CpuId, sync::SpinLock};
+use crate::{
+    drivers::timer::uptime,
+    kernel::cpu_id::CpuId,
+    sync::{OnceLock, SpinLock},
+};
 
 static ACTIVE_MAF: SpinLock<Option<Arc<MifDispatcher>>> = SpinLock::new(None);
 static RT_ASYM_LOCK: SpinLock<Option<RtDeterminismLock>> = SpinLock::new(None);
+static ACTIVE_TUMP: SpinLock<Option<(TuMpScheduleValidator, Amc20193Assessment)>> =
+    SpinLock::new(None);
+static INTERFERENCE_LATCH: OnceLock<AtomicInterferenceLatch> = OnceLock::new();
 
 fn monotonic_now_ns() -> u64 {
     uptime().as_nanos().min(u64::MAX as u128) as u64
@@ -187,4 +200,93 @@ pub fn check_rt_task_migration(dst_cpu: u32, is_hard_rt_task: bool) -> Result<()
         return Err(RtAsymLockError::CoreOutOfRange);
     }
     Ok(())
+}
+
+/// Error returned when installing a tuMP + AMC 20-193 validated schedule.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TuMpInstallError {
+    /// Failed AMP / BMP / SMP tuMP schedule validation.
+    TuMp(TuMpError),
+    /// Failed AMC 20-193 shared-resource interference or CAT/MemGuard admission.
+    Amc(AmcViolation),
+    /// Underlying MAF/MIF dispatcher rejected installation.
+    Rt(RtError),
+    /// Runtime interference latch is permanently fault-latched.
+    FaultLatched,
+}
+
+fn interference_latch() -> &'static AtomicInterferenceLatch {
+    INTERFERENCE_LATCH.get_or_init(AtomicInterferenceLatch::new)
+}
+
+/// Validates and installs a deterministic AMP/BMP/SMP tuMP schedule together
+/// with its AMC 20-193 interference, CAT cache-partition, and MemGuard checks.
+#[allow(dead_code)]
+pub fn install_tump_schedule(
+    config: TuMpModeConfig,
+    schedule: MultiCoreSchedule,
+    descriptors: &[PartitionDomainDescriptor],
+    registry: &Amc20193Registry,
+    cat: Option<(CatCapabilities, &[CatRequest])>,
+    memguard: Option<(u64, u64, &[CoreBudget])>,
+    epoch_ns: Option<u64>,
+) -> Result<(Arc<MifDispatcher>, Amc20193Assessment), TuMpInstallError> {
+    if interference_latch().is_fault_latched() {
+        return Err(TuMpInstallError::FaultLatched);
+    }
+    let validator = TuMpScheduleValidator::validate(config, &schedule, descriptors)
+        .map_err(TuMpInstallError::TuMp)?;
+    let assessment = registry
+        .assess(descriptors, cat, memguard)
+        .map_err(TuMpInstallError::Amc)?;
+    let disp = install_maf_schedule(schedule, epoch_ns).map_err(TuMpInstallError::Rt)?;
+    *ACTIVE_TUMP.lock_save_irq() = Some((validator, assessment));
+    Ok((disp, assessment))
+}
+
+/// Removes the active tuMP validation record and underlying MAF/MIF schedule.
+#[allow(dead_code)]
+pub fn clear_tump_schedule() {
+    *ACTIVE_TUMP.lock_save_irq() = None;
+    clear_maf_schedule();
+}
+
+/// Returns `true` when an AMC 20-193 validated tuMP schedule is active and not fault-latched.
+#[allow(dead_code)]
+pub fn is_tump_compliant() -> bool {
+    ACTIVE_TUMP.lock_save_irq().is_some() && !interference_latch().is_fault_latched()
+}
+
+/// Returns the active AMC 20-193 assessment, if installed.
+#[allow(dead_code)]
+pub fn active_amc20_193_assessment() -> Option<Amc20193Assessment> {
+    ACTIVE_TUMP.lock_save_irq().map(|(_, a)| a)
+}
+
+/// Checks an observed inter-core MIF release skew against the active tuMP policy.
+#[allow(dead_code)]
+pub fn check_tump_skew(observed_skew_ns: u64) -> Result<(), TuMpError> {
+    if let Some((validator, _)) = *ACTIVE_TUMP.lock_save_irq() {
+        validator.check_skew(observed_skew_ns)?;
+    }
+    Ok(())
+}
+
+/// Escalates the global interference monitor latch at least to `Throttled`.
+#[allow(dead_code)]
+pub fn escalate_interference_throttle() -> InterferenceState {
+    interference_latch().escalate_throttled()
+}
+
+/// Permanently latches `FaultLatched` on unmitigated or unrecoverable interference.
+#[allow(dead_code)]
+pub fn latch_interference_fault() -> InterferenceState {
+    interference_latch().latch_fault()
+}
+
+/// Returns `true` once the global interference latch has failed closed.
+#[allow(dead_code)]
+pub fn is_interference_fault_latched() -> bool {
+    interference_latch().is_fault_latched()
 }
