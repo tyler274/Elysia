@@ -466,6 +466,21 @@ impl<T: Eq, const N: usize> Ruleset<T, N> {
     }
 }
 
+/// Evaluates the `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)`
+/// ABI version query (`DAB-168`), failing closed on any non-null attribute
+/// pointer, non-zero size, or invalid flag combination.
+pub const fn query_ruleset_version(
+    attr_is_null: bool,
+    size: usize,
+    flags: u32,
+) -> Result<u32, Error> {
+    if flags == CREATE_RULESET_VERSION && attr_is_null && size == 0 {
+        Ok(SUPPORTED_ABI_VERSION)
+    } else {
+        Err(Error::Invalid)
+    }
+}
+
 /// Evaluates the pure Landlock `REFER` / `MAKE_*` / `REMOVE_*` precedence rules
 /// (`EACCES` before `EXDEV`, no right escalation across directories) for a single layer.
 pub const fn check_refer_masks(
@@ -902,5 +917,83 @@ fn landlock_stacking_never_restores_access() {
         let allowed = domain.allows(&Object::Directory(2), &[1], request);
         assert!(!allowed || prior);
         prior = allowed;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn query_ruleset_version_enforces_abi_contract() {
+    assert_eq!(
+        query_ruleset_version(true, 0, CREATE_RULESET_VERSION),
+        Ok(SUPPORTED_ABI_VERSION)
+    );
+    assert_eq!(
+        query_ruleset_version(false, 0, CREATE_RULESET_VERSION),
+        Err(Error::Invalid)
+    );
+    assert_eq!(
+        query_ruleset_version(true, 8, CREATE_RULESET_VERSION),
+        Err(Error::Invalid)
+    );
+    assert_eq!(
+        query_ruleset_version(true, 0, CREATE_RULESET_VERSION | CREATE_RULESET_ERRATA),
+        Err(Error::Invalid)
+    );
+    assert_eq!(query_ruleset_version(true, 0, 0), Err(Error::Invalid));
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn landlock_query_version_fail_closed() {
+    let is_null: bool = kani::any();
+    let size: usize = kani::any();
+    let flags: u32 = kani::any();
+    match query_ruleset_version(is_null, size, flags) {
+        Ok(v) => {
+            assert_eq!(v, SUPPORTED_ABI_VERSION);
+            assert!(is_null && size == 0 && flags == CREATE_RULESET_VERSION);
+        }
+        Err(e) => {
+            assert_eq!(e, Error::Invalid);
+            assert!(!is_null || size != 0 || flags != CREATE_RULESET_VERSION);
+        }
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn landlock_refer_no_right_escalation_and_eacces_precedence() {
+    let handled: u64 = kani::any::<u64>() & FS_V2;
+    let src_rights: u64 = kani::any::<u64>() & FS_V2;
+    let dst_rights: u64 = kani::any::<u64>() & FS_V2;
+    let file_is_dir: bool = kani::any();
+    let is_rename: bool = kani::any();
+    let same_parent: bool = kani::any();
+    let kind = if is_rename {
+        ReferKind::Rename
+    } else {
+        ReferKind::Link
+    };
+    let make_right = if file_is_dir { MAKE_DIR } else { MAKE_REG };
+    let remove_right = if file_is_dir { REMOVE_DIR } else { REMOVE_FILE };
+    let res = check_refer_masks(
+        handled,
+        src_rights,
+        dst_rights,
+        kind,
+        file_is_dir,
+        same_parent,
+    );
+    if handled != 0 && (make_right & handled) != 0 && (dst_rights & make_right) == 0 {
+        assert_eq!(res, Err(ReferError::PermissionDenied));
+    } else if handled != 0
+        && is_rename
+        && (remove_right & handled) != 0
+        && (src_rights & remove_right) == 0
+    {
+        assert_eq!(res, Err(ReferError::PermissionDenied));
+    } else if handled != 0 && !same_parent && res.is_ok() {
+        assert!((src_rights & REFER) != 0 && (dst_rights & REFER) != 0);
+        assert_eq!((dst_rights & handled) & !(src_rights & handled), 0);
     }
 }

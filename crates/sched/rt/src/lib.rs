@@ -10,12 +10,14 @@
 //! - [`scx_cpuperf`]: `M6.10` `sched_ext` `cpuperf` kfuncs and Linux `v7.4` lazy preemption / proxy execution hooks.
 //! - [`zen5_qos`]: `RT-M8` AMD Zen 5 L3 CAT/CDP and MBA register encoders/validators.
 //! - [`rt_asym_lock`]: `M6.10` hard-RT determinism lock (fixed OPP, HFI/thermal IRQ masking, migration isolation).
+//! - [`arinc653`]: `DAB-278` ARINC-653 MAF/MIF partition dispatcher and cross-core release barrier.
 //! - [`rt_executor`]: `DAB-751` zero-allocation EDF/Priority/CBS/PIP async executor and IRQ-safe wake bitset.
 
 #![cfg_attr(not(any(test, loom)), no_std)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod arinc653;
 pub mod cache_partition;
 pub mod cbs;
 pub mod fault_policy;

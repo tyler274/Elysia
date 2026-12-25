@@ -1139,4 +1139,40 @@ mod sched_ext_proofs {
         // Throttled task cannot be selected before its deadline elapses.
         assert_eq!(exec.select_next_ready(1), None);
     }
+
+    #[kani::proof]
+    fn kani_arinc653_mode_transitions_no_backward_to_cold_start() {
+        use crate::arinc653::Arinc653Mode;
+
+        let pick = |v: u8| match v & 3 {
+            0 => Arinc653Mode::ColdStart,
+            1 => Arinc653Mode::WarmStart,
+            2 => Arinc653Mode::Normal,
+            _ => Arinc653Mode::Idle,
+        };
+        let from = pick(kani::any());
+        let to = pick(kani::any());
+        if from.can_transition_to(to) {
+            assert!(to != Arinc653Mode::ColdStart);
+            assert!(from != Arinc653Mode::Idle);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_arinc653_slot_remaining_ns_no_underflow() {
+        use crate::arinc653::slot_remaining_ns;
+
+        let offset: u64 = kani::any();
+        let end: u64 = kani::any();
+        match slot_remaining_ns(offset, end) {
+            Some(rem) => {
+                assert!(offset < end);
+                assert_eq!(offset + rem, end);
+                assert!(rem > 0);
+            }
+            None => {
+                assert!(offset >= end);
+            }
+        }
+    }
 }

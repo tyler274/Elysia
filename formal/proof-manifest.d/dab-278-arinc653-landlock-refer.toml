@@ -1,0 +1,11 @@
+[[entry]]
+proof = "formal/verus/arinc653_maf_mif_invariants.rs"
+targets = ["crates/sched/rt/src/arinc653.rs"]
+symbols = ["Arinc653Mode", "Arinc653Slot", "Arinc653Dispatcher", "slot_remaining_ns"]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/landlock_refer_invariants.rs"
+targets = ["crates/security/security/src/landlock.rs"]
+symbols = ["CREATE_RULESET_VERSION", "SUPPORTED_ABI_VERSION", "query_ruleset_version", "check_refer_masks"]
+binding = "model-bound"
