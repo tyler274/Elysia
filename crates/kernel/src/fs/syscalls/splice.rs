@@ -4,7 +4,7 @@ use crate::{kernel::kpipe::KPipe, process::fd_table::Fd, sched::syscall_ctx::Pro
 use alloc::sync::Arc;
 #[cfg(target_arch = "x86_64")]
 use copy_range::{
-    CopyRangeError, advance_offset, chunk_size_for_pipe, reject_same_file, resolve_transfer_error,
+    CopyRangeError, SpliceProgress, chunk_size_for_pipe, reject_same_file, resolve_transfer_error,
     validate_signed_offset, validate_splice_endpoints, validate_splice_flags,
 };
 use elysia_lib::{
@@ -120,31 +120,35 @@ pub async fn sys_splice(
         return Ok(0);
     }
 
-    let mut in_off = if !off_in.is_null() {
+    let init_in_off = if !off_in.is_null() {
         validate_signed_offset(copy_from_user(off_in).await?).map_err(map_copy_range_err)?
     } else {
         reader_ctx.pos
     };
-    let mut out_off = if !off_out.is_null() {
+    let init_out_off = if !off_out.is_null() {
         validate_signed_offset(copy_from_user(off_out).await?).map_err(map_copy_range_err)?
     } else {
         writer_ctx.pos
     };
+    let mut progress = SpliceProgress::new(
+        !off_in.is_null(),
+        !off_out.is_null(),
+        init_in_off,
+        init_out_off,
+    );
 
     let mut remaining = len;
-    let mut total_written = 0usize;
 
     while remaining > 0 {
         let chunk_sz = chunk_size_for_pipe(kbuf.capacity().get(), remaining);
         let saved_in = reader_ctx.pos;
         if !off_in.is_null() {
-            reader_ctx.pos = in_off;
+            reader_ctx.pos = progress.in_off();
         }
         let read = match reader_ops.splice_into(reader_ctx, &kbuf, chunk_sz).await {
             Ok(v) => {
                 if !off_in.is_null() {
                     reader_ctx.pos = saved_in;
-                    in_off = advance_offset(in_off, v);
                 }
                 v
             }
@@ -152,15 +156,15 @@ pub async fn sys_splice(
                 if !off_in.is_null() {
                     reader_ctx.pos = saved_in;
                 }
-                if total_written > 0 {
+                if progress.total_written() > 0 {
                     if !off_in.is_null() {
-                        copy_to_user(off_in, in_off as i64).await?;
+                        copy_to_user(off_in, progress.in_off() as i64).await?;
                     }
                     if !off_out.is_null() {
-                        copy_to_user(off_out, out_off as i64).await?;
+                        copy_to_user(off_out, progress.out_off() as i64).await?;
                     }
                 }
-                return resolve_transfer_error(total_written, e);
+                return resolve_transfer_error(progress.total_written(), e);
             }
         };
 
@@ -173,13 +177,12 @@ pub async fn sys_splice(
         while to_write > 0 {
             let saved_out = writer_ctx.pos;
             if !off_out.is_null() {
-                writer_ctx.pos = out_off;
+                writer_ctx.pos = progress.out_off();
             }
             let written = match writer_ops.splice_from(writer_ctx, &kbuf, to_write).await {
                 Ok(v) => {
                     if !off_out.is_null() {
                         writer_ctx.pos = saved_out;
-                        out_off = advance_offset(out_off, v);
                     }
                     v
                 }
@@ -187,15 +190,15 @@ pub async fn sys_splice(
                     if !off_out.is_null() {
                         writer_ctx.pos = saved_out;
                     }
-                    if total_written > 0 {
+                    if progress.total_written() > 0 {
                         if !off_in.is_null() {
-                            copy_to_user(off_in, in_off as i64).await?;
+                            copy_to_user(off_in, progress.in_off() as i64).await?;
                         }
                         if !off_out.is_null() {
-                            copy_to_user(off_out, out_off as i64).await?;
+                            copy_to_user(off_out, progress.out_off() as i64).await?;
                         }
                     }
-                    return resolve_transfer_error(total_written, e);
+                    return resolve_transfer_error(progress.total_written(), e);
                 }
             };
             if written == 0 {
@@ -203,23 +206,23 @@ pub async fn sys_splice(
                 break;
             }
             to_write -= written;
-            total_written += written;
+            progress.record_write(written);
         }
 
         remaining -= read;
         if !off_in.is_null() {
-            copy_to_user(off_in, in_off as i64).await?;
+            copy_to_user(off_in, progress.in_off() as i64).await?;
         }
         if !off_out.is_null() {
-            copy_to_user(off_out, out_off as i64).await?;
+            copy_to_user(off_out, progress.out_off() as i64).await?;
         }
         // Return after one transferred chunk whenever a pipe is involved so
         // single-threaded callers (e.g. `cat` splicing file <-> self-pipe)
         // never deadlock waiting for more data or pipe space.
-        if short_write || ((in_is_pipe || out_is_pipe) && total_written > 0) {
+        if short_write || ((in_is_pipe || out_is_pipe) && progress.total_written() > 0) {
             break;
         }
     }
 
-    Ok(total_written)
+    Ok(progress.total_written())
 }

@@ -2,7 +2,7 @@ use crate::{
     arch::{Arch, ArchImpl},
     clock::{
         syscalls::{
-            gettime::{sys_clock_getres, sys_clock_gettime},
+            gettime::{sys_clock_getres, sys_clock_gettime, sys_getrusage},
             itimer::{sys_getitimer, sys_setitimer},
             settime::sys_clock_settime,
             timeofday::{sys_gettimeofday, sys_settimeofday},
@@ -801,6 +801,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         0xa0 => sys_uname(&ctx, TUA::from_value(arg1 as _)).await,
         0xa1 => sys_sethostname(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
         0xa3 => Err(KernelError::InvalidValue),
+        0xa5 => sys_getrusage(&ctx, arg1.cast_signed() as _, TUA::from_value(arg2 as _)).await,
         0xa6 => sys_umask(&ctx, arg1 as _).map_err(|e| match e {}),
         0xa7 => sys_prctl(&mut ctx, arg1 as _, arg2, arg3, arg4, arg5).await,
         0xa8 => sys_getcpu(TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,

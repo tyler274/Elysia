@@ -1,0 +1,16 @@
+[[entry]]
+proof = "formal/verus/selfhost_followups_invariants.rs"
+targets = [
+    "crates/fs/copy-range/src/lib.rs",
+    "crates/fs/xattr/src/lib.rs",
+    "crates/core/itimer/src/lib.rs",
+]
+symbols = [
+    "SpliceProgress",
+    "XattrResolveBase",
+    "resolve_base_for_path",
+    "RUsageWho",
+    "ticks_to_timeval",
+]
+constants = { USECS_PER_SEC = 1000000, RUSAGE_SELF = 0, RUSAGE_CHILDREN = -1, RUSAGE_THREAD = 1, SYS_GETRUSAGE_X86_64 = 98, SYS_GETRUSAGE_AARCH64 = 165 }
+binding = "model-bound"
