@@ -1,0 +1,18 @@
+[[entry]]
+proof = "formal/verus/tmr_wcet_oracle_invariants.rs"
+targets = [
+  "crates/core/elysia-tmr-oracle/src/oracle.rs",
+  "crates/core/elysia-tmr-oracle/src/wcet.rs",
+  "crates/core/elysia-tmr-oracle/src/campaign.rs",
+]
+symbols = [
+  "TmrVmOracle",
+  "OracleState",
+  "AtomicOracleLatch",
+  "WcetEvaluator",
+  "WcetVerdict",
+  "FaultCampaignRunner",
+  "AtomicCampaignCounter",
+]
+constants = { MAX_WCET_SAMPLES = 64, MAX_CAMPAIGN_CASES = 32 }
+binding = "model-bound"
