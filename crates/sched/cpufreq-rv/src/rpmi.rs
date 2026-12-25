@@ -484,166 +484,6 @@ impl RpmiClockGetRateResp {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rpmi_version_and_error_mapping() {
-        let v = rpmi_mkver(1, 3);
-        assert_eq!(rpmi_ver_major(v), 1);
-        assert_eq!(rpmi_ver_minor(v), 3);
-
-        assert_eq!(RpmiError::Success.to_linux_errno(), 0);
-        assert_eq!(RpmiError::InvalidParam.to_linux_errno(), errno::EINVAL);
-        assert_eq!(RpmiError::BadRange.to_linux_errno(), errno::EINVAL);
-        assert_eq!(RpmiError::InvalidState.to_linux_errno(), errno::EINVAL);
-        assert_eq!(RpmiError::Denied.to_linux_errno(), errno::EPERM);
-        assert_eq!(RpmiError::HwFault.to_linux_errno(), errno::EFAULT);
-        assert_eq!(RpmiError::Already.to_linux_errno(), errno::EALREADY);
-        assert_eq!(RpmiError::Busy.to_linux_errno(), errno::EBUSY);
-        assert_eq!(RpmiError::Timeout.to_linux_errno(), errno::ETIMEDOUT);
-        assert_eq!(RpmiError::Io.to_linux_errno(), errno::ECOMM);
-        assert_eq!(RpmiError::NotSupp.to_linux_errno(), errno::EOPNOTSUPP);
-        assert_eq!(RpmiError::raw_to_linux_errno(-99), errno::EOPNOTSUPP);
-    }
-
-    #[test]
-    fn rpmi_frame_and_clock_rate_roundtrip() {
-        let req = RpmiClockSetRateReq {
-            clock_id: 3,
-            flags: 1,
-            rate_hz: 2_400_000_000,
-        };
-        let payload = req.to_bytes();
-        let hdr = RpmiHeader {
-            servicegroup_id: RpmiServiceGroup::Clock as u16,
-            service_id: RpmiClockServiceId::SetRate as u8,
-            flags: 0,
-            datalen: 0,
-            token: 0x1234,
-        };
-        let mut buf = [0u8; 64];
-        let written = encode_frame(hdr, &payload, 32, &mut buf).unwrap();
-        assert_eq!(written, RPMI_HEADER_BYTES + 16);
-
-        let (dec_hdr, dec_payload) = decode_frame(&buf[..written], 32).unwrap();
-        assert_eq!(dec_hdr.servicegroup_id, RpmiServiceGroup::Clock as u16);
-        assert_eq!(dec_hdr.service_id, RpmiClockServiceId::SetRate as u8);
-        assert_eq!(dec_hdr.datalen, 16);
-        assert_eq!(dec_hdr.token, 0x1234);
-        assert_eq!(RpmiClockSetRateReq::decode(dec_payload).unwrap(), req);
-
-        // Truncated and oversized rejections.
-        assert!(decode_frame(&buf[..4], 32).is_err());
-        assert!(decode_frame(&buf[..written], 8).is_err());
-        assert!(encode_frame(hdr, &payload, 8, &mut buf).is_err());
-
-        let resp = RpmiClockGetRateResp {
-            status: 0,
-            rate_hz: 1_800_000_000,
-        };
-        assert_eq!(
-            RpmiClockGetRateResp::decode(&resp.to_bytes()).unwrap(),
-            resp
-        );
-
-        let notif = RpmiNotificationHeader {
-            event_datalen: 4,
-            event_id: 2,
-            reserved: 0,
-        };
-        assert_eq!(
-            RpmiNotificationHeader::decode(&notif.to_bytes()).unwrap(),
-            notif
-        );
-    }
-
-    #[test]
-    fn rpmi_power_and_perf_domain_roundtrip_and_limits() {
-        let p_req = RpmiPowerSetStateReq {
-            domain_id: 2,
-            state: RpmiDevicePowerState::On as u32,
-        };
-        assert_eq!(
-            RpmiPowerSetStateReq::decode(&p_req.to_bytes()).unwrap(),
-            p_req
-        );
-        assert_eq!(
-            RpmiDevicePowerState::from_raw(p_req.state),
-            Some(RpmiDevicePowerState::On)
-        );
-        assert_eq!(RpmiDevicePowerState::from_raw(9), None);
-
-        let p_resp = RpmiPowerGetStateResp {
-            status: 0,
-            state: RpmiDevicePowerState::Off as u32,
-        };
-        assert_eq!(
-            RpmiPowerGetStateResp::decode(&p_resp.to_bytes()).unwrap(),
-            p_resp
-        );
-
-        let p_attrs = RpmiPowerDomainAttrs {
-            flags: 0x3,
-            min_state: 0,
-            max_state: 1,
-            transition_latency_us: 250,
-        };
-        assert_eq!(
-            RpmiPowerDomainAttrs::decode(&p_attrs.to_bytes()).unwrap(),
-            p_attrs
-        );
-
-        let perf_attrs = RpmiPerfDomainAttrs {
-            flags: 1,
-            num_levels: 4,
-            transition_latency_us: 120,
-        };
-        assert_eq!(
-            RpmiPerfDomainAttrs::decode(&perf_attrs.to_bytes()).unwrap(),
-            perf_attrs
-        );
-
-        let level_desc = RpmiPerfLevelDesc {
-            level_index: 2,
-            power_cost_mw: 1800,
-            transition_latency_us: 100,
-            freq_khz: 2_400_000,
-        };
-        assert_eq!(
-            RpmiPerfLevelDesc::decode(&level_desc.to_bytes()).unwrap(),
-            level_desc
-        );
-
-        let mut ctl = RpmiPerfDomainController::new(1, 0, 3, 1).unwrap();
-        assert_eq!(ctl.current_level(), 1);
-        assert_eq!(ctl.set_level(4), Err(RvCpufreqError::InvalidParam));
-        let (hdr0, req0) = ctl.build_set_level(2).unwrap();
-        assert_eq!(hdr0.servicegroup_id, RpmiServiceGroup::Performance as u16);
-        assert_eq!(hdr0.service_id, RpmiPerfServiceId::SetLevel as u8);
-        assert_eq!(req0.domain_id, 1);
-        assert_eq!(req0.level_index, 2);
-        assert_eq!(ctl.current_level(), 2);
-        assert_eq!(RpmiPerfSetLevelReq::decode(&req0.to_bytes()).unwrap(), req0);
-        let perf_resp = RpmiPerfGetLevelResp {
-            status: 0,
-            level_index: 2,
-        };
-        assert_eq!(
-            RpmiPerfGetLevelResp::decode(&perf_resp.to_bytes()).unwrap(),
-            perf_resp
-        );
-        // Tightened limits clamp subsequent transitions.
-        ctl.set_limits(1, 2).unwrap();
-        assert_eq!(ctl.set_level(3), Err(RvCpufreqError::InvalidParam));
-        assert_eq!(ctl.set_level(0), Err(RvCpufreqError::InvalidParam));
-        assert!(ctl.set_limits(3, 1).is_err());
-        assert!(RpmiPowerSetStateReq::decode(&[0u8; 4]).is_err());
-        assert!(RpmiPerfLevelDesc::decode(&[0u8; 8]).is_err());
-    }
-}
-
 /// Request payload for `RPMI_DP_SRV_SET_STATE` (8 bytes LE).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RpmiPowerSetStateReq {
@@ -1005,5 +845,165 @@ impl RpmiPerfDomainController {
             level_index: level,
         };
         Ok((hdr, req))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rpmi_version_and_error_mapping() {
+        let v = rpmi_mkver(1, 3);
+        assert_eq!(rpmi_ver_major(v), 1);
+        assert_eq!(rpmi_ver_minor(v), 3);
+
+        assert_eq!(RpmiError::Success.to_linux_errno(), 0);
+        assert_eq!(RpmiError::InvalidParam.to_linux_errno(), errno::EINVAL);
+        assert_eq!(RpmiError::BadRange.to_linux_errno(), errno::EINVAL);
+        assert_eq!(RpmiError::InvalidState.to_linux_errno(), errno::EINVAL);
+        assert_eq!(RpmiError::Denied.to_linux_errno(), errno::EPERM);
+        assert_eq!(RpmiError::HwFault.to_linux_errno(), errno::EFAULT);
+        assert_eq!(RpmiError::Already.to_linux_errno(), errno::EALREADY);
+        assert_eq!(RpmiError::Busy.to_linux_errno(), errno::EBUSY);
+        assert_eq!(RpmiError::Timeout.to_linux_errno(), errno::ETIMEDOUT);
+        assert_eq!(RpmiError::Io.to_linux_errno(), errno::ECOMM);
+        assert_eq!(RpmiError::NotSupp.to_linux_errno(), errno::EOPNOTSUPP);
+        assert_eq!(RpmiError::raw_to_linux_errno(-99), errno::EOPNOTSUPP);
+    }
+
+    #[test]
+    fn rpmi_frame_and_clock_rate_roundtrip() {
+        let req = RpmiClockSetRateReq {
+            clock_id: 3,
+            flags: 1,
+            rate_hz: 2_400_000_000,
+        };
+        let payload = req.to_bytes();
+        let hdr = RpmiHeader {
+            servicegroup_id: RpmiServiceGroup::Clock as u16,
+            service_id: RpmiClockServiceId::SetRate as u8,
+            flags: 0,
+            datalen: 0,
+            token: 0x1234,
+        };
+        let mut buf = [0u8; 64];
+        let written = encode_frame(hdr, &payload, 32, &mut buf).unwrap();
+        assert_eq!(written, RPMI_HEADER_BYTES + 16);
+
+        let (dec_hdr, dec_payload) = decode_frame(&buf[..written], 32).unwrap();
+        assert_eq!(dec_hdr.servicegroup_id, RpmiServiceGroup::Clock as u16);
+        assert_eq!(dec_hdr.service_id, RpmiClockServiceId::SetRate as u8);
+        assert_eq!(dec_hdr.datalen, 16);
+        assert_eq!(dec_hdr.token, 0x1234);
+        assert_eq!(RpmiClockSetRateReq::decode(dec_payload).unwrap(), req);
+
+        // Truncated and oversized rejections.
+        assert!(decode_frame(&buf[..4], 32).is_err());
+        assert!(decode_frame(&buf[..written], 8).is_err());
+        assert!(encode_frame(hdr, &payload, 8, &mut buf).is_err());
+
+        let resp = RpmiClockGetRateResp {
+            status: 0,
+            rate_hz: 1_800_000_000,
+        };
+        assert_eq!(
+            RpmiClockGetRateResp::decode(&resp.to_bytes()).unwrap(),
+            resp
+        );
+
+        let notif = RpmiNotificationHeader {
+            event_datalen: 4,
+            event_id: 2,
+            reserved: 0,
+        };
+        assert_eq!(
+            RpmiNotificationHeader::decode(&notif.to_bytes()).unwrap(),
+            notif
+        );
+    }
+
+    #[test]
+    fn rpmi_power_and_perf_domain_roundtrip_and_limits() {
+        let p_req = RpmiPowerSetStateReq {
+            domain_id: 2,
+            state: RpmiDevicePowerState::On as u32,
+        };
+        assert_eq!(
+            RpmiPowerSetStateReq::decode(&p_req.to_bytes()).unwrap(),
+            p_req
+        );
+        assert_eq!(
+            RpmiDevicePowerState::from_raw(p_req.state),
+            Some(RpmiDevicePowerState::On)
+        );
+        assert_eq!(RpmiDevicePowerState::from_raw(9), None);
+
+        let p_resp = RpmiPowerGetStateResp {
+            status: 0,
+            state: RpmiDevicePowerState::Off as u32,
+        };
+        assert_eq!(
+            RpmiPowerGetStateResp::decode(&p_resp.to_bytes()).unwrap(),
+            p_resp
+        );
+
+        let p_attrs = RpmiPowerDomainAttrs {
+            flags: 0x3,
+            min_state: 0,
+            max_state: 1,
+            transition_latency_us: 250,
+        };
+        assert_eq!(
+            RpmiPowerDomainAttrs::decode(&p_attrs.to_bytes()).unwrap(),
+            p_attrs
+        );
+
+        let perf_attrs = RpmiPerfDomainAttrs {
+            flags: 1,
+            num_levels: 4,
+            transition_latency_us: 120,
+        };
+        assert_eq!(
+            RpmiPerfDomainAttrs::decode(&perf_attrs.to_bytes()).unwrap(),
+            perf_attrs
+        );
+
+        let level_desc = RpmiPerfLevelDesc {
+            level_index: 2,
+            power_cost_mw: 1800,
+            transition_latency_us: 100,
+            freq_khz: 2_400_000,
+        };
+        assert_eq!(
+            RpmiPerfLevelDesc::decode(&level_desc.to_bytes()).unwrap(),
+            level_desc
+        );
+
+        let mut ctl = RpmiPerfDomainController::new(1, 0, 3, 1).unwrap();
+        assert_eq!(ctl.current_level(), 1);
+        assert_eq!(ctl.set_level(4), Err(RvCpufreqError::InvalidParam));
+        let (hdr0, req0) = ctl.build_set_level(2).unwrap();
+        assert_eq!(hdr0.servicegroup_id, RpmiServiceGroup::Performance as u16);
+        assert_eq!(hdr0.service_id, RpmiPerfServiceId::SetLevel as u8);
+        assert_eq!(req0.domain_id, 1);
+        assert_eq!(req0.level_index, 2);
+        assert_eq!(ctl.current_level(), 2);
+        assert_eq!(RpmiPerfSetLevelReq::decode(&req0.to_bytes()).unwrap(), req0);
+        let perf_resp = RpmiPerfGetLevelResp {
+            status: 0,
+            level_index: 2,
+        };
+        assert_eq!(
+            RpmiPerfGetLevelResp::decode(&perf_resp.to_bytes()).unwrap(),
+            perf_resp
+        );
+        // Tightened limits clamp subsequent transitions.
+        ctl.set_limits(1, 2).unwrap();
+        assert_eq!(ctl.set_level(3), Err(RvCpufreqError::InvalidParam));
+        assert_eq!(ctl.set_level(0), Err(RvCpufreqError::InvalidParam));
+        assert!(ctl.set_limits(3, 1).is_err());
+        assert!(RpmiPowerSetStateReq::decode(&[0u8; 4]).is_err());
+        assert!(RpmiPerfLevelDesc::decode(&[0u8; 8]).is_err());
     }
 }
