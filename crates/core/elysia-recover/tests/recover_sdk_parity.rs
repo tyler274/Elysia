@@ -156,6 +156,7 @@ fn elysia_guard_supervisor_end_to_end_with_flight_recorder() {
 }
 
 #[test]
+#[cfg(not(miri))]
 fn c11_and_cpp17_header_layout_parity() {
     let header_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/include");
     let src = r#"
