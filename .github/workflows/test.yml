@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   build-test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +32,7 @@ jobs:
           shared-key: "test-${{ matrix.smp-feature || 'up' }}"
           cache-on-failure: false
       - name: Install dependencies
+        if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install -y qemu-system-arm wget jq e2fsprogs
       - name: Cache arm cross toolchain
         id: arm-cache
