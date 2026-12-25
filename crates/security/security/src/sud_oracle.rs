@@ -10,9 +10,9 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(not(loom))]
+#[cfg(not(all(test, loom)))]
 use core::sync::atomic::{AtomicU64, Ordering};
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 use loom::sync::atomic::{AtomicU64, Ordering};
 
 use crate::SecurityError;
@@ -40,7 +40,7 @@ pub const ARM64_VDSO_BASE_VA: u64 = 0xffff_8100_0000_0000;
 pub const ARM64_VDSO_PAGE_SIZE: u64 = 4096;
 /// Post-`svc #0` return PC of Elysia's `aarch64` vDSO sigreturn trampoline (`VDSO_BASE + 8`).
 pub const ARM64_VDSO_RET_VA: u64 = ARM64_VDSO_BASE_VA + 8;
-/// Bitmask of unmaskable signals (`SIGKILL` | `SIGSTOP`, 1-indexed bits 8 and 18).
+/// Bitmask of unmaskable signals (`SIGKILL` = 9, `SIGSTOP` = 19; 0-indexed bits 8 and 18).
 pub const UNMASKABLE_SIGMASK_BITS: u64 = (1u64 << 8) | (1u64 << 18);
 
 /// Target architecture profile for SUD trap and trampoline evaluation.
@@ -401,7 +401,7 @@ impl Default for SudAtomicLatch {
 
 impl SudAtomicLatch {
     /// Creates a disarmed latch at generation `0`.
-    #[cfg(not(loom))]
+    #[cfg(not(all(test, loom)))]
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -410,7 +410,7 @@ impl SudAtomicLatch {
     }
 
     /// Creates a disarmed latch at generation `0`.
-    #[cfg(loom)]
+    #[cfg(all(test, loom))]
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -418,13 +418,21 @@ impl SudAtomicLatch {
         }
     }
 
-    /// Arms (`true`) or disarms (`false`) SUD and returns the new `(generation, armed)`.
+    /// Arms (`true`) or disarms (`false`) SUD using a CAS loop so concurrent
+    /// writers never lose a generation bump, returning `(generation, armed)`.
     pub fn store_armed(&self, armed: bool) -> (u64, bool) {
-        let prev = self.state.load(Ordering::Acquire);
-        let next_gen = (prev >> 1).wrapping_add(1);
-        let packed = (next_gen << 1) | u64::from(armed);
-        self.state.store(packed, Ordering::Release);
-        (next_gen, armed)
+        let mut prev = self.state.load(Ordering::Acquire);
+        loop {
+            let next_gen = (prev >> 1).wrapping_add(1);
+            let packed = (next_gen << 1) | u64::from(armed);
+            match self
+                .state
+                .compare_exchange(prev, packed, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return (next_gen, armed),
+                Err(actual) => prev = actual,
+            }
+        }
     }
 
     /// Disarms SUD on `execve` / `fork` and advances the generation.

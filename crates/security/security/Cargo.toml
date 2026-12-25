@@ -7,7 +7,7 @@ license = "MIT"
 
 [dependencies]
 
-[target.'cfg(loom)'.dependencies]
+[target.'cfg(loom)'.dev-dependencies]
 loom = { workspace = true }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
