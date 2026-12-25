@@ -386,6 +386,9 @@ dependencies = [
 [[package]]
 name = "cpufreq-rv"
 version = "0.1.0"
+dependencies = [
+ "loom",
+]
 
 [[package]]
 name = "crc"
@@ -1776,6 +1779,7 @@ dependencies = [
 name = "riscv64"
 version = "0.2.2"
 dependencies = [
+ "loom",
  "proptest",
 ]
 
