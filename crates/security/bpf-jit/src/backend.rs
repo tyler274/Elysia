@@ -94,10 +94,17 @@ pub const fn validate_branch_disp_i32(
     if disp >= (i32::MIN as i128) && disp <= (i32::MAX as i128) {
         Ok(disp as i32)
     } else {
+        let clamped = if disp < (i64::MIN as i128) {
+            i64::MIN
+        } else if disp > (i64::MAX as i128) {
+            i64::MAX
+        } else {
+            disp as i64
+        };
         Err(JitError::BranchOutOfRange {
             pc,
             target,
-            disp: disp as i64,
+            disp: clamped,
         })
     }
 }

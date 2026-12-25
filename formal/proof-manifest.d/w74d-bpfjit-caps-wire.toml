@@ -1,0 +1,23 @@
+[[entry]]
+proof = "formal/verus/w74d_bpfjit_caps_wire_invariants.rs"
+targets = [
+    "crates/security/bpf-jit/src/policy.rs",
+    "crates/security/bpf-jit/src/backend.rs",
+    "crates/security/bpf-jit/src/wx_backend.rs",
+    "crates/security/caps/src/lib.rs",
+    "crates/security/security-wire/src/lib.rs",
+]
+symbols = [
+    "MAX_TAIL_CALL_DEPTH",
+    "validate_tail_call_depth",
+    "validate_branch_disp_i32",
+    "ElysiaWxExecPageBackend",
+    "CapSet",
+    "can_capset_transition",
+    "raise_ambient",
+    "encode_tlv",
+    "decode_next_tlv",
+    "NonceTracker",
+]
+constants = { DEFAULT_MAX_JIT_BYTES = 262144, MAX_TAIL_CALL_DEPTH = 32, CAP_LAST_CAP = 40, WIRE_TLV_HEADER_LEN = 4, WIRE_MAX_PAYLOAD_LEN = 1024 }
+binding = "model-bound"

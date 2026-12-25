@@ -127,8 +127,11 @@ impl<const SLOTS: usize, const SLOT_BYTES: usize> WxExecPageBackend
         let mut i = 0;
         while i < SLOTS {
             if !self.slots[i].occupied {
+                if self.next_gen == u64::MAX {
+                    return Err(JitError::GenerationExhausted);
+                }
                 let generation = self.next_gen;
-                self.next_gen = self.next_gen.saturating_add(1).max(1);
+                self.next_gen += 1;
                 self.slots[i] = BackendSlot {
                     occupied: true,
                     generation,
@@ -238,5 +241,16 @@ mod tests {
                 exec: false,
             })
         );
+    }
+
+    #[test]
+    fn elysia_wx_backend_fails_closed_on_generation_exhaustion() {
+        let mut backend = ElysiaWxExecPageBackend::<1, 32>::new();
+        backend.next_gen = u64::MAX;
+        assert_eq!(
+            backend.alloc_writable(8),
+            Err(JitError::GenerationExhausted)
+        );
+        assert!(backend.invariants_hold());
     }
 }

@@ -17,6 +17,19 @@ pub const DEFAULT_MAX_JIT_BYTES: usize = 262_144;
 /// Default maximum BPF private stack frame size accepted by the JIT (64 KiB).
 pub const DEFAULT_MAX_JIT_STACK_SIZE: usize = 65_536;
 
+/// Maximum nested eBPF tail-call depth permitted before failing closed.
+pub const MAX_TAIL_CALL_DEPTH: u32 = 32;
+
+/// Validate that a nested tail-call `depth` stays strictly below [`MAX_TAIL_CALL_DEPTH`].
+#[inline]
+pub const fn validate_tail_call_depth(depth: u32) -> Result<(), JitError> {
+    if depth < MAX_TAIL_CALL_DEPTH {
+        Ok(())
+    } else {
+        Err(JitError::TailCallLimitExceeded { depth })
+    }
+}
+
 /// Target architecture identifier for a JIT backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JitArch {
@@ -261,6 +274,13 @@ pub enum JitError {
         /// Requested stack size in bytes.
         stack_size: usize,
     },
+    /// Nested tail-call depth reached or exceeded [`MAX_TAIL_CALL_DEPTH`].
+    TailCallLimitExceeded {
+        /// Attempted nested tail-call depth.
+        depth: u32,
+    },
+    /// Monotonic slot generation counter exhausted (`u64::MAX`); fail closed to prevent aliasing.
+    GenerationExhausted,
     /// Underlying RFC 9669 structural validation error.
     InvalidInstruction(IsaError),
 }
@@ -301,6 +321,15 @@ impl fmt::Display for JitError {
             }
             Self::InvalidStackSize { stack_size } => {
                 write!(f, "invalid JIT stack size {stack_size}")
+            }
+            Self::TailCallLimitExceeded { depth } => {
+                write!(
+                    f,
+                    "tail-call depth {depth} exceeds limit {MAX_TAIL_CALL_DEPTH}"
+                )
+            }
+            Self::GenerationExhausted => {
+                write!(f, "JIT slot generation counter exhausted")
             }
             Self::InvalidInstruction(err) => write!(f, "invalid BPF instruction: {err}"),
         }
@@ -516,13 +545,21 @@ impl JitImage {
 
     /// Transition `Writable -> SealedRx` after verifying size and relocations.
     pub fn seal_rx(&mut self, max_jit_bytes: usize) -> Result<(), JitError> {
+        let effective_max = if max_jit_bytes == 0 || max_jit_bytes > DEFAULT_MAX_JIT_BYTES {
+            return Err(JitError::ImageTooLarge {
+                len: self.code.len(),
+                max: DEFAULT_MAX_JIT_BYTES,
+            });
+        } else {
+            max_jit_bytes
+        };
         if self.code.is_empty() {
             return Err(JitError::EmptyCode);
         }
-        if self.code.len() > max_jit_bytes {
+        if self.code.len() > effective_max {
             return Err(JitError::ImageTooLarge {
                 len: self.code.len(),
-                max: max_jit_bytes,
+                max: effective_max,
             });
         }
         for (index, reloc) in self.relocs.iter().enumerate() {

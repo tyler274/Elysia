@@ -77,6 +77,108 @@ pub const fn is_self_cap_target(pid: i32) -> bool {
     pid == 0
 }
 
+/// Highest valid Linux POSIX capability index (`CAP_CHECKPOINT_RESTORE = 40`).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub const CAP_LAST_CAP: u32 = 40;
+
+/// Valid bitmask covering capability indices `0..=CAP_LAST_CAP` (41 bits).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub const CAP_VALID_MASK: u64 = (1u64 << (CAP_LAST_CAP + 1)) - 1;
+
+/// Returns `true` when `cap` lies within `0..=CAP_LAST_CAP`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(ret => ensures ret == (cap <= CAP_LAST_CAP)))]
+#[must_use]
+pub const fn is_valid_cap_num(cap: u32) -> bool {
+    cap <= CAP_LAST_CAP
+}
+
+/// Strips any undefined bits above [`CAP_LAST_CAP`] from a raw capability mask.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(ret => ensures ret == (bits & CAP_VALID_MASK)))]
+#[must_use]
+pub const fn sanitize_cap_mask(bits: u64) -> u64 {
+    bits & CAP_VALID_MASK
+}
+
+/// Complete per-task POSIX capability state plus irreversible `NO_NEW_PRIVS` bit.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct CapSet {
+    /// Active effective capabilities (`effective <= permitted`).
+    pub effective: u64,
+    /// Upper bound of capabilities this task may activate.
+    pub permitted: u64,
+    /// Inheritable capabilities preserved across `execve`.
+    pub inheritable: u64,
+    /// Ambient capabilities (`ambient <= permitted & inheritable`).
+    pub ambient: u64,
+    /// Capability bounding set limiting future gains.
+    pub bounding: u64,
+    /// Irreversible `PR_SET_NO_NEW_PRIVS` flag.
+    pub no_new_privs: bool,
+}
+
+impl CapSet {
+    /// Returns `true` when all capability masks lie within [`CAP_VALID_MASK`],
+    /// `effective <= permitted`, and `ambient <= permitted & inheritable`.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        (self.effective & !CAP_VALID_MASK) == 0
+            && (self.permitted & !CAP_VALID_MASK) == 0
+            && (self.inheritable & !CAP_VALID_MASK) == 0
+            && (self.ambient & !CAP_VALID_MASK) == 0
+            && (self.bounding & !CAP_VALID_MASK) == 0
+            && (self.effective & !self.permitted) == 0
+            && (self.ambient & !(self.permitted & self.inheritable)) == 0
+    }
+}
+
+/// Validates a non-escalating capability transition from `prev` to `next`.
+///
+/// Enforces:
+/// - `next.is_valid()`
+/// - `next.permitted <= prev.permitted` (no privilege escalation)
+/// - `next.bounding <= prev.bounding` (bounding set never widens)
+/// - `prev.no_new_privs => next.no_new_privs` (`NO_NEW_PRIVS` is irreversible)
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[must_use]
+pub const fn can_capset_transition(prev: &CapSet, next: &CapSet) -> bool {
+    if !next.is_valid() {
+        return false;
+    }
+    if (next.permitted & !prev.permitted) != 0 {
+        return false;
+    }
+    if (next.bounding & !prev.bounding) != 0 {
+        return false;
+    }
+    if prev.no_new_privs && !next.no_new_privs {
+        return false;
+    }
+    true
+}
+
+/// Attempts to raise `cap` in `caps.ambient`, failing closed when `cap` exceeds
+/// [`CAP_LAST_CAP`], `caps` is invalid, or `cap` is absent from
+/// `permitted & inheritable`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[must_use]
+pub const fn raise_ambient(caps: &CapSet, cap: u32) -> Option<CapSet> {
+    if !is_valid_cap_num(cap) || !caps.is_valid() {
+        return None;
+    }
+    let bit = 1u64 << cap;
+    if ((caps.permitted & caps.inheritable) & bit) == 0 {
+        return None;
+    }
+    Some(CapSet {
+        ambient: caps.ambient | bit,
+        ..*caps
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +225,55 @@ mod tests {
         assert!(!is_self_cap_target(1));
         assert!(!is_self_cap_target(-1));
     }
+
+    #[test]
+    fn capset_bounds_ambient_and_nnp_non_escalation() {
+        assert!(is_valid_cap_num(CAP_LAST_CAP));
+        assert!(!is_valid_cap_num(CAP_LAST_CAP + 1));
+        assert_eq!(sanitize_cap_mask(u64::MAX), CAP_VALID_MASK);
+
+        let base = CapSet {
+            effective: 0b101,
+            permitted: 0b111,
+            inheritable: 0b110,
+            ambient: 0b010,
+            bounding: CAP_VALID_MASK,
+            no_new_privs: true,
+        };
+        assert!(base.is_valid());
+
+        // Raising ambient bit 2 (in permitted & inheritable) succeeds.
+        let raised = raise_ambient(&base, 2).expect("ambient raise allowed");
+        assert_eq!(raised.ambient, 0b110);
+        assert!(raised.is_valid());
+        assert!(can_capset_transition(&base, &raised));
+
+        // Raising ambient bit 0 (missing from inheritable) or out-of-range cap fails closed.
+        assert_eq!(raise_ambient(&base, 0), None);
+        assert_eq!(raise_ambient(&base, CAP_LAST_CAP + 1), None);
+
+        // Clearing NO_NEW_PRIVS, widening permitted, or ambient > permitted & inheritable fail.
+        let drop_nnp = CapSet {
+            no_new_privs: false,
+            ..base
+        };
+        assert!(!can_capset_transition(&base, &drop_nnp));
+        let escalate = CapSet {
+            permitted: 0b1111,
+            ..base
+        };
+        assert!(!can_capset_transition(&base, &escalate));
+        let bad_ambient = CapSet {
+            ambient: 0b001,
+            ..base
+        };
+        assert!(!bad_ambient.is_valid());
+        let high_bit = CapSet {
+            permitted: 1u64 << (CAP_LAST_CAP + 1),
+            ..CapSet::default()
+        };
+        assert!(!high_bit.is_valid());
+    }
 }
 
 #[cfg(kani)]
@@ -142,6 +293,42 @@ mod kani_proofs {
                 assert_ne!(ver, LINUX_CAPABILITY_VERSION_1);
                 assert_ne!(ver, LINUX_CAPABILITY_VERSION_3);
             }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_capset_non_escalation_and_ambient_invariant() {
+        let prev = CapSet {
+            effective: kani::any(),
+            permitted: kani::any(),
+            inheritable: kani::any(),
+            ambient: kani::any(),
+            bounding: kani::any(),
+            no_new_privs: kani::any(),
+        };
+        let next = CapSet {
+            effective: kani::any(),
+            permitted: kani::any(),
+            inheritable: kani::any(),
+            ambient: kani::any(),
+            bounding: kani::any(),
+            no_new_privs: kani::any(),
+        };
+        if can_capset_transition(&prev, &next) {
+            assert!(next.is_valid());
+            assert_eq!(next.effective & !next.permitted, 0);
+            assert_eq!(next.ambient & !(next.permitted & next.inheritable), 0);
+            assert_eq!(next.permitted & !prev.permitted, 0);
+            assert_eq!(next.bounding & !prev.bounding, 0);
+            if prev.no_new_privs {
+                assert!(next.no_new_privs);
+            }
+        }
+        let cap: u32 = kani::any();
+        if let Some(after) = raise_ambient(&prev, cap) {
+            assert!(cap <= CAP_LAST_CAP);
+            assert!(after.is_valid());
+            assert_eq!(after.ambient & !(prev.permitted & prev.inheritable), 0);
         }
     }
 }
