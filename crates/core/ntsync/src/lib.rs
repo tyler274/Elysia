@@ -27,6 +27,9 @@ mod kani_proofs;
 mod tests;
 
 #[cfg(all(test, not(loom)))]
+mod conformance_tests;
+
+#[cfg(all(test, not(loom)))]
 mod model_tests;
 
 #[cfg(all(test, loom))]
