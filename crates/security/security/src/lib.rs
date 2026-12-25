@@ -21,6 +21,7 @@ pub mod driver_containment;
 pub mod io_uring_cbpf;
 pub mod kcfi_cet;
 pub mod landlock;
+pub mod lockdown;
 pub mod mitigations;
 pub mod pinsyscalls;
 pub mod pke_cet;
@@ -47,6 +48,11 @@ pub use kcfi_cet::{
     CetTrackMode, CetTransitionState, CfiDomain, DEFAULT_MAX_KCFI_ENTRIES, ENDBR64_BYTES,
     ENDBR64_OPCODE, KERNEL_CANONICAL_START, KcfiCetError, KcfiEntry, KcfiTable, KcfiTypeId,
     SHSTK_TOKEN_BUSY, ShadowStackWindow, addr_in_domain, verify_syscall_xom_origin,
+};
+pub use lockdown::{
+    LOCKDOWN_ALL_MASK, LOCKDOWN_MAP_STACK, LOCKDOWN_MSEAL_PKEY, LOCKDOWN_PINSYSCALLS,
+    LOCKDOWN_PKU_XOM, LockdownLatch, LockdownVerdict, SealedPkeyTracker,
+    check_syscall_origin_and_stack, evaluate_pkey_mprotect_lockdown,
 };
 pub use pinsyscalls::{
     MAP_STACK, MAX_PIN_ENTRIES, MAX_STACK_VMAS, MapStackPolicy, PAGE_SIZE, PinDecision, PinEntry,

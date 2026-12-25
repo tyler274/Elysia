@@ -8,8 +8,16 @@ use std::ptr;
 const SYS_MSEAL: libc::c_long = 462;
 #[cfg(target_arch = "x86_64")]
 const SYS_PKEY_MPROTECT: libc::c_long = 329;
+#[cfg(target_arch = "x86_64")]
+const SYS_PKEY_ALLOC: libc::c_long = 330;
+#[cfg(target_arch = "x86_64")]
+const SYS_PKEY_FREE: libc::c_long = 331;
 #[cfg(target_arch = "aarch64")]
 const SYS_PKEY_MPROTECT: libc::c_long = 288;
+#[cfg(target_arch = "aarch64")]
+const SYS_PKEY_ALLOC: libc::c_long = 289;
+#[cfg(target_arch = "aarch64")]
+const SYS_PKEY_FREE: libc::c_long = 290;
 const SYS_CLOSE_RANGE: libc::c_long = 436;
 const CLOSE_RANGE_CLOEXEC: u32 = 1 << 2;
 const CLOSE_RANGE_EXCEPT: u32 = 1 << 3;
@@ -289,3 +297,105 @@ fn test_close_range_v74_flags_and_dev_zero_private() {
 }
 
 register_test!(test_close_range_v74_flags_and_dev_zero_private);
+
+fn test_map_stack_nx_and_mseal_lockdown() {
+    unsafe {
+        // MAP_STACK + PROT_EXEC must be rejected on both x86_64 and aarch64.
+        let exec_stack = libc::mmap(
+            ptr::null_mut(),
+            page(),
+            libc::PROT_READ | libc::PROT_EXEC,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_STACK,
+            -1,
+            0,
+        );
+        assert_eq!(exec_stack, libc::MAP_FAILED, "exec MAP_STACK succeeded");
+        assert_eq!(errno(), libc::EPERM);
+
+        let stack = libc::mmap(
+            ptr::null_mut(),
+            page(),
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_STACK,
+            -1,
+            0,
+        );
+        assert_ne!(stack, libc::MAP_FAILED, "rw MAP_STACK failed: {}", errno());
+        let stack_ptr: *mut u8 = stack.cast();
+
+        // Upgrading a MAP_STACK VMA to PROT_EXEC via mprotect or pkey_mprotect fails closed.
+        assert_eperm(
+            libc::mprotect(stack, page(), libc::PROT_READ | libc::PROT_EXEC) as i64,
+            "mprotect(MAP_STACK, PROT_EXEC)",
+        );
+        assert_eperm(
+            libc::syscall(
+                SYS_PKEY_MPROTECT,
+                stack_ptr,
+                page(),
+                libc::PROT_READ | libc::PROT_EXEC,
+                0,
+            ) as i64,
+            "pkey_mprotect(MAP_STACK, PROT_EXEC)",
+        );
+
+        // Sealing a MAP_STACK VMA permanently blocks structural and key mutations.
+        assert_eq!(mseal(stack_ptr, page(), 0), 0, "{}", errno());
+        assert_eperm(libc::munmap(stack, page()) as i64, "munmap(sealed stack)");
+        assert_eperm(
+            libc::mprotect(stack, page(), libc::PROT_READ) as i64,
+            "mprotect(sealed stack)",
+        );
+        assert_eperm(
+            libc::syscall(SYS_PKEY_MPROTECT, stack_ptr, page(), libc::PROT_READ, 99) as i64,
+            "pkey_mprotect(sealed stack, invalid key)",
+        );
+    }
+}
+
+register_test!(test_map_stack_nx_and_mseal_lockdown);
+
+fn test_pkey_mprotect_xom_and_unsealed_key_validation() {
+    let base = map(1, libc::PROT_READ | libc::PROT_WRITE);
+    unsafe {
+        // Unsealed range validates key bounds (EINVAL), unlike sealed range (EPERM).
+        assert_eq!(
+            libc::syscall(SYS_PKEY_MPROTECT, base, page(), libc::PROT_READ, 99),
+            -1
+        );
+        assert_eq!(errno(), libc::EINVAL);
+
+        // Execute-only (XOM) with default key 0 is rejected (EINVAL).
+        assert_eq!(
+            libc::syscall(SYS_PKEY_MPROTECT, base, page(), libc::PROT_EXEC, 0),
+            -1
+        );
+        assert_eq!(errno(), libc::EINVAL);
+
+        // W^X violation on pkey_mprotect is rejected (EPERM).
+        assert_eperm(
+            libc::syscall(
+                SYS_PKEY_MPROTECT,
+                base,
+                page(),
+                libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+                0,
+            ) as i64,
+            "pkey_mprotect(RWX)",
+        );
+
+        // pkey_alloc rejects non-zero flags / unknown init_val bits; pkey_free rejects key 0 and 99.
+        assert_eq!(libc::syscall(SYS_PKEY_ALLOC, 1u64, 0u64), -1);
+        assert_eq!(errno(), libc::EINVAL);
+        assert_eq!(libc::syscall(SYS_PKEY_ALLOC, 0u64, 1u64 << 8), -1);
+        assert_eq!(errno(), libc::EINVAL);
+        assert_eq!(libc::syscall(SYS_PKEY_FREE, 0i32), -1);
+        assert_eq!(errno(), libc::EINVAL);
+        assert_eq!(libc::syscall(SYS_PKEY_FREE, 99i32), -1);
+        assert_eq!(errno(), libc::EINVAL);
+
+        assert_eq!(libc::munmap(base.cast(), page()), 0);
+    }
+}
+
+register_test!(test_pkey_mprotect_xom_and_unsealed_key_validation);

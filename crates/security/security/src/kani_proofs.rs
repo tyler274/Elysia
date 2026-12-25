@@ -1105,3 +1105,81 @@ fn kani_tcb_boundary_denies_privileged_for_quarantined() {
     assert_eq!(res.is_ok(), allowed);
     assert_eq!(taint.load().contains(TaintFlags::CFI_VIOLATED), !allowed);
 }
+
+#[kani::proof]
+fn kani_lockdown_latch_monotonic_and_rejects_unknown_bits() {
+    use crate::lockdown::{LOCKDOWN_ALL_MASK, LockdownLatch, LockdownVerdict};
+
+    let latch = LockdownLatch::new();
+    let first: u8 = kani::any();
+    let second: u8 = kani::any();
+    if (first & !LOCKDOWN_ALL_MASK) != 0 {
+        assert_eq!(latch.enable(first), Err(LockdownVerdict::DenyEinval));
+        assert_eq!(latch.load(), 0);
+    } else {
+        assert_eq!(latch.enable(first), Ok(0));
+        assert_eq!(latch.load(), first);
+        if (second & !LOCKDOWN_ALL_MASK) == 0 {
+            assert_eq!(latch.enable(second), Ok(first));
+            assert_eq!(latch.load(), first | second);
+            assert!((latch.load() & first) == first);
+        } else {
+            assert_eq!(latch.enable(second), Err(LockdownVerdict::DenyEinval));
+            assert_eq!(latch.load(), first);
+        }
+    }
+}
+
+#[kani::proof]
+fn kani_sealed_pkey_tracker_permanent_and_protects_key0() {
+    use crate::lockdown::{LockdownVerdict, SealedPkeyTracker};
+
+    let tracker = SealedPkeyTracker::new();
+    assert!(!tracker.can_free_key(0));
+    let key: u8 = kani::any();
+    let res = tracker.seal_key(key);
+    if (key as usize) >= 16 {
+        assert_eq!(res, Err(LockdownVerdict::DenyEinval));
+        assert!(!tracker.is_key_sealed(key));
+        assert!(!tracker.can_free_key(i32::from(key)));
+    } else {
+        assert_eq!(res, Ok(()));
+        assert!(tracker.is_key_sealed(key));
+        assert!(!tracker.can_free_key(i32::from(key)));
+    }
+}
+
+#[kani::proof]
+fn kani_evaluate_pkey_mprotect_lockdown_strict_ordering() {
+    use crate::lockdown::{LockdownVerdict, evaluate_pkey_mprotect_lockdown};
+    use crate::mitigations::{PROT_EXEC, PROT_READ, PROT_WRITE};
+
+    let mut policy = MitigationPolicy::default();
+    policy.enable_nx = kani::any();
+    policy.enable_pku = kani::any();
+    let prot: u64 = kani::any();
+    let pkey: i32 = kani::any();
+    let is_sealed: bool = kani::any();
+    let is_stack: bool = kani::any();
+    let is_secret: bool = kani::any();
+    let key_is_allocated: bool = kani::any();
+
+    let verdict = evaluate_pkey_mprotect_lockdown(
+        policy,
+        prot,
+        pkey,
+        is_sealed,
+        is_stack,
+        is_secret,
+        key_is_allocated,
+    );
+    if is_sealed || is_secret {
+        assert_eq!(verdict, LockdownVerdict::DenyEperm);
+    } else if verdict.is_allow() {
+        assert!((0..16).contains(&pkey));
+        assert!(pkey == 0 || (policy.enable_pku && key_is_allocated));
+        assert!(!(policy.enable_nx && is_stack && (prot & PROT_EXEC) != 0));
+        assert!(!((prot & PROT_WRITE) != 0 && (prot & PROT_EXEC) != 0));
+        assert!(!((prot & (PROT_READ | PROT_WRITE | PROT_EXEC)) == PROT_EXEC && pkey == 0));
+    }
+}
