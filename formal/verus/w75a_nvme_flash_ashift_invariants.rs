@@ -293,4 +293,6 @@ pub mod w75a_nvme_flash_ashift_model {
     }
 }
 
+fn main() {}
+
 } // verus!
