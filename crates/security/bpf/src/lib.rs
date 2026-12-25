@@ -34,6 +34,7 @@ pub mod maps;
 pub mod pcc;
 pub mod stream;
 pub mod tnum;
+pub mod token_cap;
 pub mod uapi;
 pub mod verifier;
 
