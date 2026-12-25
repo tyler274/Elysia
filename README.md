@@ -35,10 +35,10 @@
 * **`RISC-V64`**
   * S-mode bring-up on QEMU `virt` with Sv39 `W^X` paging, OpenSBI HSM SMP, and U-mode PID 1 (`crates/core/riscv64`, `crates/virt/elysia-riscv64-virt`).
 
-### Async Core & 116-Crate Modular Workspace
+### Async Core & Modular Workspace
 
 * Non-trivial syscalls are written as Rust `async` functions; spinlocks cannot be held across `.await` points, and `.interruptable()` lets signals cleanly interrupt pending waits.
-* **117 modular crates** under [`crates/`](crates/) (alongside the root kernel, `elysia-macros`, `uefi-stub`, and `usertest`), organized into 8 domain groups (`crates/{core,sched,fs,zfs,net,drivers,security,virt}/`) covering core/arch/memory/VFS (`elysia-lib` facade), filesystems (`ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `anon`), pure-Rust ZFS, networking/RDMA, storage/PCIe/USB/media/wireless drivers, graphics/DRM (`drm`, `drm-amd`, `drm-intel`, `drm-msm`), container sandboxing/leases (`oci-sandbox`, `zfs-container-lease`, `eac-lockdown`), virtualization/VBS/eBPF (`vmm-nested-multi`, `cve-proofs`), real-time and asymmetric scheduling, arithmetic tensor geometry bounds, compressed RAM (`zswap`), and time-travel debugging.
+* **132 crate manifests** under [`crates/`](crates/) (alongside the root kernel, `elysia-macros`, `uefi-stub`, and `usertest`), organized into 8 domain groups (`crates/{core,sched,fs,zfs,net,drivers,security,virt}/`) covering core/arch/memory/VFS (`elysia-lib` facade), filesystems (`ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `anon`), pure-Rust ZFS, networking/RDMA, storage/PCIe/USB/media/wireless drivers, graphics/DRM (`drm`, `drm-amd`, `drm-intel`, `drm-msm`), container sandboxing/leases (`oci-sandbox`, `zfs-container-lease`, `eac-lockdown`), virtualization/VBS/eBPF (`vmm-nested-multi`, `cve-proofs`), real-time and asymmetric scheduling, arithmetic tensor geometry bounds, compressed RAM (`zswap`), and time-travel debugging.
 * [`crates/elysia`](crates/elysia/) defines the `#![no_std]`, `#![forbid(unsafe_code)]`, zero-dependency kernel identity and boot contract crate (`0.1.0-alpha.1`), kept at its exact path and package name for crates.io Trusted Publishing.
 * `crates/zfs/elysia-zfs` is the canonical Cargo package name for the pure-Rust OpenZFS core.
 
@@ -72,12 +72,28 @@
 
 Monotonic CI ratchets ([`formal/proof-ratchet.json`](formal/proof-ratchet.json) and [`formal/tcb-ratchet.json`](formal/tcb-ratchet.json)) track verification coverage and enforce zero unjustified escapes:
 
-* **417 Verus SMT proof functions** across 65 files in [`formal/verus/`](formal/verus/)
-* **726 Kani CBMC harnesses**
-* **57 Loom DPOR concurrency tests**
-* **1,513 Miri Tree Borrows tests** (+ **24 doctests**)
+* **417 Verus SMT proof functions** (floor) across **129 files** in [`formal/verus/`](formal/verus/)
+* **731 Kani CBMC harnesses** (floor)
+* **57 Loom DPOR concurrency tests** (floor)
+* **1,556 Miri Tree Borrows tests** (+ **24 doctests**, floor)
 * **Lean 4** ATG formal certificate ([`formal/lean/AtgCyreneCertificate.lean`](formal/lean/AtgCyreneCertificate.lean))
-* **TCB `unsafe` safety ratchet:** **94.0% `#![forbid(unsafe_code)]` crate share** (110/117 crates, target 88%) and **72.1% LOC share** enforced automatically in CI.
+* **TCB `unsafe` safety ratchet:** **91.7% `#![forbid(unsafe_code)]` crate share floor** (111 listed `forbid_crates`, target 88%) and **72% LOC share floor** enforced automatically in CI.
+
+### Recent Wave 53-67 Highlights & Published Benchmarks
+
+**Recently merged on `master`:**
+
+* **Storage, RDMA, Isolation & Hardening:** GDS LLM streaming and ARC backpressure (`#115`, `dmabuf-nvme`), `splice`/xattr/`getrusage` unblocking `cc_hello` (`#113`), pure-safe `mlx5` RDMA cmd/WQE/CQE and GPUDirect contracts (`#112`), multi-VM 2oo3/TMR oracle and WCET evaluator (`#110`, `elysia-tmr-oracle`), randomized 64-bit KVA layout and guard-page capstone (`#109`), clean-room NVIDIA devfs/procfs UABI (`#108`, `elysia-nv-uabi`), and deterministic AMP/BMP/SMP partitioning (`#107`, `elysia-partition`).
+
+**Open Wave 66-68 PRs (in review / not yet merged on `master`):**
+
+| Track | PR | Measured Result / Scope |
+| --- | --- | --- |
+| Wave 66A (`DAB-1146`, host `--release` microbench, Ryzen 9 9950X3D) | `#122` (open) | `fd_table_find_free_gap_0_to_16000`: `7,609 ns -> 75 ns` (**101.5x**); `fd_table_insert_above_0_to_16000`: `7,765 ns -> 71 ns` (**109.4x**); `fd_table_insert_above_2048_4096`: `508 ns -> 8 ns` (**63.5x**); `rt_exec_select_next_n64_ready4`: `94 ns -> 7 ns` (**13.4x**); `fd_table_take_cloexec_4096_16set`: `9,300 ns -> 5,341 ns` (**1.74x**). |
+| Wave 66B (`DAB-1147`, host `--release` median of 3 warm runs) | `#119` (open) | `block_arc_overwrite_inval_32k`: `50,404 us -> 4,455 us` (**11.31x**); `mglru_4096x128`: `19,761 us -> 3,064 us` (**6.45x**); `classic_lru_4096x128`: `2,823 us -> 1,140 us` (**2.48x**); `gds_p2p_50k` control: `50-60 ns` p50. |
+| `[M21.1]` PT-1 (`DAB-1160`) | `#120` (open) | Gates `/proc/<pid>/{maps,exe,cwd,root}` on ptrace/VM checks (`CWE-200`), validates `process_vm` iovecs with zeroizing write bounce buffer (`CWE-190`/`CWE-226`), hardens `kmsg` kernel-pointer scrubber near EOF and on unprefixed canonical pointers (`CWE-209`). |
+| `[M21.2]` PT-2 (`DAB-1161`) | `#121` (open) | Patches 7 eBPF verifier, `ebpf74`, and `oci-sandbox` defects including partial stack-overwrite pointer smashing (`CWE-843`) and 2 Loom-reproduced TOCTOU races. |
+| `[M21.7]` Malicious Hardware (`DAB-1213`) | In progress | Bounded MMIO polling (`0xFFFF_FFFF` / `0xFFFF_FFFF_FFFF_FFFF` bus-fault rejection), copy-once DMA bounce guards (`CWE-367`), strict default-deny IOMMU/BAR/ECAM checks, IRQ storm rate-limiting, and MCE/ECC poison quarantine. |
 
 ## Target Hardware Matrix & Active Roadmap
 
@@ -130,6 +146,10 @@ See [`GOVERNANCE.md`](GOVERNANCE.md) and the [Public Roadmap (Project #1)](https
 * Every non-merge commit must include a DCO 1.1 `Signed-off-by: Name <email>` trailer (`git commit -s`).
 * Default-branch rulesets enforce cryptographic commit signatures (`required_signatures`).
 * Pull requests follow the canonical 6-section format (`## Traceability`, `## Summary`, `## Verification`, `## Unverified`, `## Impact`, `## Safety`) referencing `DAB-<n>` and the corresponding public GitHub issue.
+
+## Showcase Demo (`DAB-1214`)
+
+Real, unmocked QEMU/KVM end-to-end boot-to-desktop footage (`PhiLia093` UEFI -> `Elysia` kernel -> ZFS -> SDDM/Wayland -> video/music playback -> live IDE edit-compile-test loop) is being captured in [`tyler274/elysian-realm`](https://github.com/tyler274/elysian-realm) under Track `68L` (`DAB-1214`). Once published, the poster, manifest, and release-asset video link will be hosted under `assets/demos/` there.
 
 ## License
 
