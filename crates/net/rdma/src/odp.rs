@@ -247,7 +247,10 @@ impl OdpMr {
     }
 
     /// Trims or removes every resident interval overlapping byte range `[addr, addr + len)`.
-    /// Returns the number of pages evicted.
+    ///
+    /// Fails closed under interval-table pressure: if splitting an interval would
+    /// exceed [`ODP_MAX_RANGES`], the entire split interval is evicted so invalidated
+    /// pages are never left resident. Returns the number of pages evicted.
     pub fn invalidate_range(&mut self, addr: u64, len: u64) -> Result<u64, RdmaError> {
         if len == 0 {
             return Ok(0);
@@ -258,23 +261,36 @@ impl OdpMr {
             .checked_add(1)
             .ok_or(RdmaError::OutOfBounds)?;
 
+        let total = self.resident.len();
         let mut evicted = 0u64;
-        let mut next = Vec::with_capacity(self.resident.len());
-        for &(a, b) in &self.resident {
+        let mut next = Vec::with_capacity(total);
+        for (idx, &(a, b)) in self.resident.iter().enumerate() {
             let (left, right) = trim_interval(a, b, inv_start, inv_end);
             let old_len = b - a;
-            let kept = left.map_or(0, |(x, y)| y - x) + right.map_or(0, |(x, y)| y - x);
-            evicted = evicted.saturating_add(old_len - kept);
-            if let Some(seg) = left {
-                next.push(seg);
-            }
-            if let Some(seg) = right {
-                next.push(seg);
+            let remaining_input = total - idx - 1;
+            match (left, right) {
+                (Some(l), Some(r)) => {
+                    if next.len() + 2 + remaining_input <= ODP_MAX_RANGES {
+                        let kept = (l.1 - l.0) + (r.1 - r.0);
+                        evicted = evicted.saturating_add(old_len - kept);
+                        next.push(l);
+                        next.push(r);
+                    } else {
+                        // Fail closed: over-invalidate the entire split interval so no
+                        // invalidated page can remain resident when the range table is full.
+                        evicted = evicted.saturating_add(old_len);
+                    }
+                }
+                (Some(seg), None) | (None, Some(seg)) => {
+                    evicted = evicted.saturating_add(old_len - (seg.1 - seg.0));
+                    next.push(seg);
+                }
+                (None, None) => {
+                    evicted = evicted.saturating_add(old_len);
+                }
             }
         }
-        if next.len() > ODP_MAX_RANGES {
-            return Err(RdmaError::TableFull);
-        }
+        debug_assert!(next.len() <= ODP_MAX_RANGES);
         self.resident = next;
         Ok(evicted)
     }
@@ -435,28 +451,70 @@ mod tests {
             .expect("ro fault");
         assert_eq!(ok.page_count, 1);
     }
+
+    #[test]
+    fn odp_invalidate_range_fails_closed_at_max_ranges() {
+        let seq = Arc::new(OdpInvalidationSeq::new());
+        let mut mr = OdpMr::new(4, Access::ON_DEMAND, OdpMode::Implicit, Arc::clone(&seq))
+            .expect("implicit odp");
+        let s = seq.read_begin().expect("idle");
+        // Install ODP_MAX_RANGES (64) disjoint 3-page intervals separated by 1-page gaps.
+        for i in 0..ODP_MAX_RANGES {
+            let base = (i as u64) * 4 * ODP_PAGE_SIZE;
+            mr.resolve_page_fault(OdpFaultRequest {
+                addr: base,
+                len: 3 * ODP_PAGE_SIZE,
+                write: false,
+                observed_seq: s,
+            })
+            .expect("install interval");
+        }
+        assert_eq!(mr.resident.len(), ODP_MAX_RANGES);
+        assert_eq!(mr.resident_page_count(), (ODP_MAX_RANGES as u64) * 3);
+
+        // Punch a hole in the middle page of interval 0. Splitting would need 65 entries,
+        // so invalidate_range must over-invalidate the whole interval and never leave the
+        // middle page resident.
+        let evicted = mr
+            .invalidate_range(ODP_PAGE_SIZE, ODP_PAGE_SIZE)
+            .expect("fail-closed over-invalidation");
+        assert_eq!(evicted, 3);
+        assert_eq!(mr.resident.len(), ODP_MAX_RANGES - 1);
+        assert_eq!(mr.resident_page_count(), ((ODP_MAX_RANGES - 1) as u64) * 3);
+        assert!(mr.resident.iter().all(|&(a, _b)| a >= 3));
+    }
 }
 
 #[cfg(all(test, loom))]
 mod loom_tests {
     use super::*;
+    use loom::sync::atomic::AtomicBool;
     use loom::thread;
 
     #[test]
     fn loom_odp_invalidation_forces_fault_retry() {
         loom::model(|| {
             let seq = Arc::new(OdpInvalidationSeq::new());
+            let page_dropped = Arc::new(AtomicBool::new(false));
             let s_inv = Arc::clone(&seq);
+            let d_inv = Arc::clone(&page_dropped);
             let s_flt = Arc::clone(&seq);
+            let d_flt = Arc::clone(&page_dropped);
             let t_inv = thread::spawn(move || {
                 let _ = s_inv.begin_invalidation().expect("begin");
+                d_inv.store(true, Ordering::Release);
                 s_inv.end_invalidation().expect("end");
             });
             let t_flt = thread::spawn(move || {
                 if let Some(obs) = s_flt.read_begin() {
-                    let retry = s_flt.read_retry(obs);
-                    // Either we observed a consistent epoch (obs=0 or 1) or retry is demanded.
-                    assert!(obs == 0 || obs == 1 || retry);
+                    let dropped = d_flt.load(Ordering::Acquire);
+                    if obs == 0 && dropped {
+                        // Fault started before invalidation and observed its effect: must retry.
+                        assert!(s_flt.read_retry(obs));
+                    } else if obs == 1 {
+                        // Post-invalidation epoch must observe the invalidation's Release write.
+                        assert!(dropped);
+                    }
                 }
             });
             t_inv.join().expect("inv join");
