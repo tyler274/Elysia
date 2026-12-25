@@ -123,3 +123,44 @@ fn kani_itmt_rank_preserves_monotonic_order_and_bounds() {
         i += 1;
     }
 }
+
+#[kani::proof]
+fn kani_intel_poison_sentinels_fail_closed() {
+    use crate::hfi::HfiError;
+    use crate::hwp::{
+        CPUID_POISON_U32, HwpError, HwpFeatures, HwpInterrupt, HwpStatus, MSR_POISON_U64,
+    };
+    use crate::thermal::{
+        PackageThermInterrupt, PackageThermStatus, ThermalLvtEntry,
+        pkg_therm_supported_clear_mask_checked,
+    };
+
+    assert_eq!(
+        HwpFeatures::from_cpuid6_eax_checked(CPUID_POISON_U32),
+        Err(HwpError::MsrPoisoned)
+    );
+    assert_eq!(
+        HwpCapabilities::from_msr_checked(MSR_POISON_U64),
+        Err(HwpError::MsrPoisoned)
+    );
+    assert_eq!(
+        HwpRequest::from_msr_checked(MSR_POISON_U64),
+        Err(HwpError::MsrPoisoned)
+    );
+    assert_eq!(
+        HwpStatus::from_msr_checked(MSR_POISON_U64),
+        Err(HwpError::MsrPoisoned)
+    );
+    assert_eq!(
+        HwpInterrupt::from_msr_checked(MSR_POISON_U64),
+        Err(HwpError::MsrPoisoned)
+    );
+    assert_eq!(
+        HfiFeatures::from_cpuid6_edx(CPUID_POISON_U32),
+        Err(HfiError::PoisonedTelemetry)
+    );
+    assert!(pkg_therm_supported_clear_mask_checked(CPUID_POISON_U32).is_none());
+    assert!(PackageThermStatus::from_msr_checked(MSR_POISON_U64).is_none());
+    assert!(PackageThermInterrupt::from_msr_checked(MSR_POISON_U64).is_none());
+    assert!(ThermalLvtEntry::from_raw_checked(CPUID_POISON_U32).is_none());
+}

@@ -1,0 +1,38 @@
+[[entry]]
+proof = "formal/verus/w73d_sched_intel_rv_asym_invariants.rs"
+targets = [
+  "crates/sched/cpufreq-intel/src/hwp.rs",
+  "crates/sched/cpufreq-intel/src/hfi.rs",
+  "crates/sched/cpufreq-intel/src/thermal.rs",
+  "crates/sched/cpufreq-rv/src/dt_capacity.rs",
+  "crates/sched/cpufreq-rv/src/sstc_fie.rs",
+  "crates/sched/cpufreq-rv/src/rpmi.rs",
+  "crates/sched/asym-sched/src/descriptor.rs",
+  "crates/sched/asym-sched/src/eas.rs",
+  "crates/sched/sched-policy/src/lib.rs",
+  "crates/sched/sched-policy/src/uclamp.rs",
+  "crates/sched/sched-state/src/lib.rs",
+]
+symbols = [
+  "HwpCapabilities",
+  "HwpRequest",
+  "HwpFeatures",
+  "HwpStatus",
+  "HwpInterrupt",
+  "HfiFeatures",
+  "parse_hfi_header",
+  "PackageThermStatus",
+  "PackageThermInterrupt",
+  "ThermalLvtEntry",
+  "normalize_capacities_checked",
+  "SstcFieState",
+  "RpmiPerfDomainController",
+  "CoreDescriptor",
+  "validate_opp_table",
+  "should_preempt_rt_or_dl_checked",
+  "CpufreqPolicyState",
+  "validate_sched_weight",
+  "clamp_sched_weight",
+]
+constants = { MSR_POISON_U64 = 0xFFFF_FFFF_FFFF_FFFF, CPUID_POISON_U32 = 0xFFFF_FFFF, CSR_POISON_U64 = 0xFFFF_FFFF_FFFF_FFFF, MAX_RT_PRIO = 99, DEADLINE_RT_PRIO = 100, MIN_SCHED_WEIGHT = 1, MAX_SCHED_WEIGHT = 88761 }
+binding = "model-bound"

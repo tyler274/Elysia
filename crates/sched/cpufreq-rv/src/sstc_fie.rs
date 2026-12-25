@@ -14,6 +14,8 @@ use loom::sync::atomic::{AtomicU64, Ordering};
 pub const FIE_SCALE_BITS: u32 = 11;
 /// Bitmask extracting the packed scale factor from [`SstcFieAtomic`].
 pub const FIE_SCALE_MASK: u64 = (1u64 << FIE_SCALE_BITS) - 1;
+/// All-ones poison sentinel for faulty RISC-V CSR reads (`DAB-1213`).
+pub const CSR_POISON_U64: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 
 /// Lock-free atomic snapshot packing `(generation, scale)` for cross-hart reads.
 ///
@@ -124,6 +126,9 @@ impl SstcFieState {
     ///
     /// Returns `None` on the priming sample or when `delta_time == 0`.
     pub fn update_sample(&mut self, cycles: u64, time: u64) -> Option<u64> {
+        if cycles == CSR_POISON_U64 || time == CSR_POISON_U64 {
+            return None;
+        }
         if !self.primed {
             self.last_cycles = cycles;
             self.last_time = time;
@@ -193,5 +198,10 @@ mod tests {
         let s_boost = fie.update_sample(4_000_000_500, 20_000_100).unwrap();
         assert_eq!(s_boost, SCHED_CAPACITY_SCALE);
         assert_eq!(fie.scale_util(1000), 1000);
+
+        // DAB-1213: poisoned CSR reads are ignored without corrupting scale.
+        assert_eq!(fie.update_sample(CSR_POISON_U64, 30_000_100), None);
+        assert_eq!(fie.update_sample(5_000_000_500, CSR_POISON_U64), None);
+        assert_eq!(fie.current_scale(), SCHED_CAPACITY_SCALE);
     }
 }

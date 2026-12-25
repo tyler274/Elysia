@@ -185,3 +185,31 @@ fn kani_rpmi_perf_and_power_bounds() {
         assert!(eff >= 1);
     }
 }
+
+#[kani::proof]
+fn kani_rv_poison_sentinels_fail_closed() {
+    use crate::dt_capacity::normalize_capacities_checked;
+    use crate::rpmi::RpmiPerfDomainController;
+    use crate::sstc_fie::CSR_POISON_U64;
+
+    let mut out = [0u64; 1];
+    let bad_dmips = [CpuRawCapacity {
+        cpu_id: 0,
+        dmips_mhz: u32::MAX,
+        freq_khz: 1_000_000,
+    }];
+    assert!(normalize_capacities_checked(&bad_dmips, &mut out).is_err());
+
+    let bad_freq = [CpuRawCapacity {
+        cpu_id: 0,
+        dmips_mhz: 1024,
+        freq_khz: u64::MAX,
+    }];
+    assert!(normalize_capacities_checked(&bad_freq, &mut out).is_err());
+
+    assert!(RpmiPerfDomainController::new_checked(0, 0, u32::MAX, 0).is_err());
+
+    let mut fie = SstcFieState::new(10_000_000, 1_000_000, 2_000_000).unwrap();
+    assert!(fie.update_sample(CSR_POISON_U64, 100).is_none());
+    assert!(fie.update_sample(100, CSR_POISON_U64).is_none());
+}

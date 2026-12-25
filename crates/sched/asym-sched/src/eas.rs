@@ -45,7 +45,8 @@ pub struct EasDelta {
     pub delta_energy: u64,
 }
 
-/// Validate that an OPP slice is non-empty and sorted by non-decreasing `perf`.
+/// Validate that an OPP slice is non-empty, sorted by non-decreasing `perf`,
+/// and free of zero/out-of-range/poisoned values (`DAB-1213`).
 #[inline]
 #[must_use]
 pub fn validate_opp_table(states: &[OppState]) -> bool {
@@ -54,7 +55,13 @@ pub fn validate_opp_table(states: &[OppState]) -> bool {
     }
     let mut prev_perf = 0u32;
     for s in states {
-        if s.perf == 0 || s.perf < prev_perf {
+        if s.freq_khz == 0
+            || s.freq_khz == u32::MAX
+            || s.perf == 0
+            || s.perf > crate::descriptor::SCHED_CAPACITY_SCALE
+            || s.perf < prev_perf
+            || s.cost == u64::MAX
+        {
             return false;
         }
         prev_perf = s.perf;
@@ -216,22 +223,28 @@ pub fn select_energy_efficient_cpu(
         let mut prev_in_pd = false;
 
         for cpu in cpus {
-            if cpu.rt_isolated || !cpu.allowed || cpu.capacity == 0 {
+            if cpu.rt_isolated
+                || !cpu.allowed
+                || cpu.capacity == 0
+                || cpu.capacity_orig == 0
+                || cpu.capacity_orig > crate::descriptor::SCHED_CAPACITY_SCALE
+            {
                 continue;
             }
+            let eff_cap = cpu.capacity.min(cpu.capacity_orig);
             let fit = util_fits_cpu(
                 task_util,
                 uclamp_min,
                 uclamp_max,
-                cpu.capacity,
+                eff_cap,
                 cpu.capacity_orig,
             );
-            let spare = cpu.capacity.saturating_sub(cpu.util);
+            let spare = eff_cap.saturating_sub(cpu.util);
             if cpu.cpu_id == prev_cpu {
                 prev_in_pd = true;
                 prev_seen = true;
                 prev_fit = fit;
-                prev_actual_cap = cpu.capacity;
+                prev_actual_cap = eff_cap;
                 if let Some(d) = evaluate_pd_delta_e(states, allowed_cap, cpus, task_util, prev_cpu)
                 {
                     prev_delta = d.delta_energy;
@@ -243,7 +256,7 @@ pub fn select_energy_efficient_cpu(
                 max_spare_cpu = Some(cpu.cpu_id);
                 max_spare_cap = spare;
                 max_fit = fit;
-                max_actual_cap = cpu.capacity;
+                max_actual_cap = eff_cap;
             }
         }
 

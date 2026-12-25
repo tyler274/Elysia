@@ -252,6 +252,38 @@ impl CoreDescriptor {
         }
     }
 
+    /// Construct a [`CoreDescriptor`] rejecting zero/oversized capacities and
+    /// all-ones poisoned firmware priority/cost fields (`DAB-1213`).
+    #[allow(clippy::too_many_arguments)]
+    pub const fn new_checked(
+        cpu_id: u16,
+        package_id: u16,
+        ccd_or_cluster_id: u16,
+        perf_domain_id: u16,
+        core_kind: CoreKind,
+        capacity_orig: u32,
+        asym_priority: u16,
+        energy_cost_q8: u32,
+    ) -> Option<Self> {
+        if capacity_orig == 0
+            || capacity_orig > SCHED_CAPACITY_SCALE
+            || asym_priority == u16::MAX
+            || energy_cost_q8 == u32::MAX
+        {
+            return None;
+        }
+        Some(Self::new(
+            cpu_id,
+            package_id,
+            ccd_or_cluster_id,
+            perf_domain_id,
+            core_kind,
+            capacity_orig,
+            asym_priority,
+            energy_cost_q8,
+        ))
+    }
+
     /// Return a copy with `capacity_curr` clamped to `0..=self.capacity_orig`.
     #[inline]
     #[must_use]

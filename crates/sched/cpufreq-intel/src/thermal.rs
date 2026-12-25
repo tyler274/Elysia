@@ -54,6 +54,16 @@ pub const fn pkg_therm_supported_clear_mask(cpuid6_eax: u32) -> u64 {
     mask
 }
 
+/// Computes the package thermal clear-mask of supported write-0-to-clear log bits
+/// from `CPUID.6.EAX`, rejecting all-ones poison (`DAB-1213`).
+#[must_use]
+pub const fn pkg_therm_supported_clear_mask_checked(cpuid6_eax: u32) -> Option<u64> {
+    if cpuid6_eax == 0xFFFF_FFFF {
+        return None;
+    }
+    Some(pkg_therm_supported_clear_mask(cpuid6_eax))
+}
+
 /// Builds the exact value to write to `MSR_IA32_PACKAGE_THERM_STATUS` to clear
 /// `bits_to_clear` without clobbering concurrent write-0-to-clear log bits.
 #[must_use]
@@ -113,6 +123,15 @@ impl PackageThermStatus {
         }
     }
 
+    /// Decodes an `MSR_IA32_PACKAGE_THERM_STATUS` MSR value, rejecting all-ones poison (`DAB-1213`).
+    #[must_use]
+    pub const fn from_msr_checked(raw: u64) -> Option<Self> {
+        if raw == 0xFFFF_FFFF_FFFF_FFFF {
+            return None;
+        }
+        Some(Self::from_msr(raw))
+    }
+
     /// Encodes status/clear flags back into `MSR_IA32_PACKAGE_THERM_STATUS`.
     #[must_use]
     pub const fn to_msr(self) -> u64 {
@@ -156,6 +175,15 @@ impl PackageThermInterrupt {
             pln_enable: (raw & PACKAGE_THERM_INT_PLN_ENABLE) != 0,
             hfi_enable: (raw & PACKAGE_THERM_INT_HFI_ENABLE) != 0,
         }
+    }
+
+    /// Decodes an `MSR_IA32_PACKAGE_THERM_INTERRUPT` MSR value, rejecting all-ones poison (`DAB-1213`).
+    #[must_use]
+    pub const fn from_msr_checked(raw: u64) -> Option<Self> {
+        if raw == 0xFFFF_FFFF_FFFF_FFFF {
+            return None;
+        }
+        Some(Self::from_msr(raw))
     }
 
     /// Encodes enable flags back into `MSR_IA32_PACKAGE_THERM_INTERRUPT`.
@@ -208,6 +236,15 @@ impl ThermalLvtEntry {
             delivery_mode: ((raw & LVT_DELIVERY_MODE_MASK) >> 8) as u8,
             masked: (raw & LVT_MASKED) != 0,
         }
+    }
+
+    /// Decodes a raw 32-bit thermal LVT register value, rejecting all-ones poison (`DAB-1213`).
+    #[must_use]
+    pub const fn from_raw_checked(raw: u32) -> Option<Self> {
+        if raw == 0xFFFF_FFFF {
+            return None;
+        }
+        Some(Self::from_raw(raw))
     }
 
     /// Encodes this entry into a 32-bit thermal LVT register value.
@@ -292,5 +329,11 @@ mod tests {
             pkg_therm_clear_value(supported, PACKAGE_THERM_STATUS_HFI_UPDATED),
             PACKAGE_THERM_PTS_CLEAR_MASK | PACKAGE_THERM_STATUS_DPTI_ACK
         );
+
+        // DAB-1213: all-ones poison reads fail closed.
+        assert_eq!(pkg_therm_supported_clear_mask_checked(u32::MAX), None);
+        assert_eq!(PackageThermStatus::from_msr_checked(u64::MAX), None);
+        assert_eq!(PackageThermInterrupt::from_msr_checked(u64::MAX), None);
+        assert_eq!(ThermalLvtEntry::from_raw_checked(u32::MAX), None);
     }
 }

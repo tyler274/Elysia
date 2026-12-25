@@ -93,6 +93,20 @@ pub fn normalize_capacities(
     Ok(max_raw)
 }
 
+/// Normalize `raw` DT capacities while rejecting poisoned all-ones inputs
+/// (`dmips_mhz == u32::MAX`, `freq_khz == u64::MAX`, `DAB-1213`).
+pub fn normalize_capacities_checked(
+    raw: &[CpuRawCapacity],
+    out: &mut [u64],
+) -> Result<u128, RvCpufreqError> {
+    for c in raw {
+        if c.dmips_mhz == u32::MAX || c.freq_khz == u64::MAX {
+            return Err(RvCpufreqError::InvalidParam);
+        }
+    }
+    normalize_capacities(raw, out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,5 +164,15 @@ mod tests {
 
         fallback_uniform(&mut out);
         assert_eq!(out, [SCHED_CAPACITY_SCALE, SCHED_CAPACITY_SCALE]);
+
+        let poisoned = [CpuRawCapacity {
+            cpu_id: 0,
+            dmips_mhz: u32::MAX,
+            freq_khz: 1_000_000,
+        }];
+        assert_eq!(
+            normalize_capacities_checked(&poisoned, &mut out),
+            Err(RvCpufreqError::InvalidParam)
+        );
     }
 }
