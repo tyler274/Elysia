@@ -76,3 +76,60 @@ fn loom_kbuf_core_concurrent_write_read_no_lost_wakeup() {
         let _ = MaybeUninit::<u8>::uninit();
     });
 }
+
+#[test]
+fn loom_mseal_latch_monotonic_or() {
+    use crate::mseal_xom::{MsealLatch, SEAL_IMMUTABLE, SEAL_MSEAL, VmaMutationOp};
+
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(2);
+    builder.max_branches = 10_000;
+    builder.check(|| {
+        let latch = Arc::new(MsealLatch::new());
+        let l1 = Arc::clone(&latch);
+        let l2 = Arc::clone(&latch);
+
+        let t1 = thread::spawn(move || {
+            l1.seal(SEAL_MSEAL).unwrap();
+            assert!(l1.is_sealed());
+        });
+        let t2 = thread::spawn(move || {
+            l2.seal(SEAL_IMMUTABLE).unwrap();
+            assert!(l2.is_sealed());
+        });
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+        assert_eq!(latch.load(), SEAL_MSEAL | SEAL_IMMUTABLE);
+        assert!(
+            latch
+                .check_mutation(VmaMutationOp::MadviseDiscard, false)
+                .is_err()
+        );
+    });
+}
+
+#[test]
+fn loom_pkey_allocator_disjoint_and_never_zero() {
+    use crate::mseal_xom::PkeyAllocator;
+
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(2);
+    builder.max_branches = 10_000;
+    builder.check(|| {
+        let pool = Arc::new(PkeyAllocator::new());
+        let p1 = Arc::clone(&pool);
+        let p2 = Arc::clone(&pool);
+
+        let t1 = thread::spawn(move || p1.alloc_key().unwrap());
+        let t2 = thread::spawn(move || p2.alloc_key().unwrap());
+
+        let k1 = t1.join().unwrap();
+        let k2 = t2.join().unwrap();
+        assert_ne!(k1, 0);
+        assert_ne!(k2, 0);
+        assert_ne!(k1, k2);
+        pool.free_key(k1).unwrap();
+        pool.free_key(k2).unwrap();
+    });
+}

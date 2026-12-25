@@ -19,6 +19,7 @@ use elysia_lib::{
     error::{FsError, KernelError, Result},
     memory::{
         address::VA,
+        mseal_xom::{PkeyAllocator, XomError, check_mseal_flags, validate_xom_pkey_request},
         page::PageFrame,
         proc_vm::{
             memory_map::{AddressRequest, RemapDestination},
@@ -515,11 +516,23 @@ const MADV_DODUMP: i32 = 17;
 const MADV_WIPEONFORK: i32 = 18;
 const MADV_DONTNEED_LOCKED: i32 = 24;
 
+/// Process-global protection-key pool (`1..=15`) wired to `pkey_alloc(2)` /
+/// `pkey_free(2)` when hardware PKU is enabled.
+static KERNEL_PKEY_POOL: PkeyAllocator = PkeyAllocator::new();
+
+fn xom_err_to_kernel(err: XomError) -> KernelError {
+    match err {
+        XomError::InvalidKey | XomError::KeyNotAllocated | XomError::XomRequiresKey => {
+            KernelError::InvalidValue
+        }
+        XomError::KeysExhausted => KernelError::NoSpace,
+        XomError::WxViolation => KernelError::NotPermitted,
+    }
+}
+
 /// Handles `mseal(2)`, which permanently seals the mappings in a range.
 pub fn sys_mseal(ctx: &ProcessCtx, addr: VA, len: usize, flags: u64) -> Result<usize> {
-    if flags != 0 {
-        return Err(KernelError::InvalidValue);
-    }
+    check_mseal_flags(flags).map_err(|_| KernelError::InvalidValue)?;
 
     ctx.shared()
         .vm
@@ -627,29 +640,40 @@ pub fn sys_pkey_mprotect(
             (false, false)
         }
     };
-    let _validated_key = MMAP_SECURITY_POLICY
+    let validated_key = MMAP_SECURITY_POLICY
         .check_pkey_mprotect(prot, pkey, is_sealed, is_stack)
         .map_err(security_err_to_kernel)?;
+    let _is_xom = validate_xom_pkey_request(prot, validated_key).map_err(xom_err_to_kernel)?;
+    if validated_key != 0 && !KERNEL_PKEY_POOL.is_allocated(validated_key) {
+        return Err(KernelError::InvalidValue);
+    }
     sys_mprotect(ctx, addr, len, prot)
 }
 
 /// Handles `pkey_alloc(2)`. Validates `flags == 0` and known `init_val` bits;
-/// reports `ENOSPC` when hardware PKU protection keys are not enabled.
+/// allocates a non-zero key (`1..=15`) from [`KERNEL_PKEY_POOL`] when hardware
+/// PKU protection keys are enabled, or returns `ENOSPC` otherwise.
 pub fn sys_pkey_alloc(flags: u64, init_val: u64) -> Result<usize> {
     let _ = security::mitigations::validate_pkey_alloc(flags, init_val)
         .map_err(security_err_to_kernel)?;
     if !MMAP_SECURITY_POLICY.enable_pku {
         return Err(KernelError::NoSpace);
     }
-    Err(KernelError::NoSpace)
+    let key = KERNEL_PKEY_POOL.alloc_key().map_err(xom_err_to_kernel)?;
+    Ok(usize::from(key))
 }
 
-/// Handles `pkey_free(2)`. Rejects default key `0` and out-of-range keys.
+/// Handles `pkey_free(2)`. Rejects default key `0`, out-of-range keys, and
+/// keys not currently allocated in [`KERNEL_PKEY_POOL`].
 pub fn sys_pkey_free(pkey: i32) -> Result<usize> {
     let key = security::mitigations::validate_pkey(pkey).map_err(security_err_to_kernel)?;
-    if key == 0 {
-        return Err(KernelError::InvalidValue);
+    if !MMAP_SECURITY_POLICY.enable_pku {
+        if key == 0 {
+            return Err(KernelError::InvalidValue);
+        }
+        return Ok(0);
     }
+    KERNEL_PKEY_POOL.free_key(key).map_err(xom_err_to_kernel)?;
     Ok(0)
 }
 

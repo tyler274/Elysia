@@ -1,0 +1,6 @@
+[[entry]]
+proof = "formal/verus/mseal_xom_invariants.rs"
+targets = ["crates/core/memory/src/mseal_xom.rs"]
+symbols = ["MsealLatch", "PkeyAllocator", "Aarch64XomPerm", "encode_pkru_xom"]
+constants = { SEAL_MSEAL = 1, SEAL_IMMUTABLE = 2, SEAL_TEXT_WX = 4, PKEY_COUNT = 16 }
+binding = "model-bound"
