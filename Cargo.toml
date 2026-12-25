@@ -85,6 +85,7 @@ members = [
     "crates/net/net-fw",
     "crates/net/net-unix",
     "crates/net/net-wg",
+    "crates/net/tt-sync",
     "crates/drivers/iommu",
     "crates/drivers/nvme",
     "crates/drivers/nvme-core",

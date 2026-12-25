@@ -61,6 +61,7 @@ PURE_SAFE_CRATES=(
     "crates/net/net-sockopt"
     "crates/net/net-unix"
     "crates/net/net-wg"
+    "crates/net/tt-sync"
     "crates/virt/nested-svm"
     "crates/core/ntsync"
     "crates/drivers/nvme"
