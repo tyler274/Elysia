@@ -34,8 +34,8 @@ pub use nested_containment::{
     NESTED_STATE_TORN_DOWN, NPT_FRAME_SIZE, NestedContainmentGuard, NestedLifecycleState,
     NestedSandboxConfig, NestedSandboxError, NptFrameRange, VMADDR_CID_ANY, VMADDR_CID_HOST,
     VMADDR_CID_HYPERVISOR, VMADDR_CID_LOCAL, VsockCidBinding, authorize_vsock_route,
-    is_valid_guest_vsock_cid, upgrade_nested_tier, validate_l1_l2_npt_disjoint,
-    validate_nested_depth,
+    is_valid_guest_vsock_cid, upgrade_nested_tier, validate_frames_within_quota,
+    validate_l1_l2_npt_disjoint, validate_nested_depth,
 };
 pub use pod_sock::{
     AuthenticatedPeer, PIDFD_NONBLOCK, PIDFD_THREAD, POD_SOCK_HEADER_LEN, POD_SOCK_MAGIC,

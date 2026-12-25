@@ -10,8 +10,9 @@ pub mod shadow_asid;
 mod kani_proofs;
 
 pub use shadow_asid::{
-    AsidSlot, MAX_NESTED_DEPTH, NestedAsidPool, ShadowError, compose_2d_npt_perm,
-    validate_nested_depth, validate_npt_frame_disjointness, verify_vmcb02_isolation, walk_2d_npt,
+    AsidSlot, IOPM_SIZE_BYTES, MAX_NESTED_DEPTH, MSRPM_SIZE_BYTES, NestedAsidPool, ShadowError,
+    compose_2d_npt_perm, validate_nested_depth, validate_npt_frame_disjointness,
+    verify_vmcb02_isolation, walk_2d_npt,
 };
 
 use vmm::{

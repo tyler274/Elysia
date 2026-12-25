@@ -185,7 +185,7 @@ pub struct NptFrameRange {
 }
 
 impl NptFrameRange {
-    /// Constructs a validated non-empty, overflow-free frame range for L1 or L2.
+    /// Constructs a validated non-empty, frame- and byte-space overflow-free range for L1 or L2.
     #[inline]
     pub const fn new(
         base_frame: u64,
@@ -198,7 +198,11 @@ impl NptFrameRange {
         if page_count == 0 {
             return Err(NestedSandboxError::InvalidFrameRange);
         }
-        if base_frame.checked_add(page_count).is_none() {
+        let end = match base_frame.checked_add(page_count) {
+            Some(v) => v,
+            None => return Err(NestedSandboxError::InvalidFrameRange),
+        };
+        if end.checked_mul(NPT_FRAME_SIZE).is_none() {
             return Err(NestedSandboxError::InvalidFrameRange);
         }
         Ok(Self {
@@ -208,16 +212,21 @@ impl NptFrameRange {
         })
     }
 
-    /// Returns the exclusive end frame number, rejecting `u64` overflow.
+    /// Returns the exclusive end frame number, rejecting both frame-space and
+    /// `end * NPT_FRAME_SIZE` byte-space `u64` overflow.
     #[inline]
     pub const fn end_exclusive(&self) -> Result<u64, NestedSandboxError> {
         if self.page_count == 0 {
             return Err(NestedSandboxError::InvalidFrameRange);
         }
-        match self.base_frame.checked_add(self.page_count) {
-            Some(end) => Ok(end),
-            None => Err(NestedSandboxError::InvalidFrameRange),
+        let end = match self.base_frame.checked_add(self.page_count) {
+            Some(v) => v,
+            None => return Err(NestedSandboxError::InvalidFrameRange),
+        };
+        if end.checked_mul(NPT_FRAME_SIZE).is_none() {
+            return Err(NestedSandboxError::InvalidFrameRange);
         }
+        Ok(end)
     }
 
     /// Returns `true` iff `self` and `other` share at least one 4 KiB frame.
@@ -569,10 +578,35 @@ pub struct NestedSandboxConfig {
     pub tier: ContainmentTier,
 }
 
+/// Validates that the total byte footprint of `ranges` fits within `quota.memory_bytes()`.
+pub fn validate_frames_within_quota(
+    ranges: &[NptFrameRange],
+    quota: &GuestQuota,
+) -> Result<(), NestedSandboxError> {
+    let max_bytes = quota.memory_bytes()?;
+    let mut total_pages = 0u64;
+    let mut i = 0;
+    while i < ranges.len() {
+        let r = ranges[i];
+        let _ = r.end_exclusive()?;
+        total_pages = total_pages
+            .checked_add(r.page_count)
+            .ok_or(NestedSandboxError::QuotaOverflow)?;
+        i += 1;
+    }
+    let total_bytes = total_pages
+        .checked_mul(NPT_FRAME_SIZE)
+        .ok_or(NestedSandboxError::QuotaOverflow)?;
+    if total_bytes > max_bytes {
+        return Err(NestedSandboxError::QuotaExceeded);
+    }
+    Ok(())
+}
+
 impl NestedSandboxConfig {
     /// Validates the complete `L0 -> L1 -> L2` containment contract, including
-    /// depth caps, quotas, disjoint L1/L2 NPT frames, distinct isolated vsock
-    /// CIDs, and hardware-gated containment tier.
+    /// depth caps, quotas, disjoint L1/L2 NPT frames bounded by quota, distinct
+    /// isolated vsock CIDs, and hardware-gated containment tier.
     pub fn validate(
         &self,
         l1_frames: &[NptFrameRange],
@@ -588,6 +622,8 @@ impl NestedSandboxConfig {
             return Err(NestedSandboxError::InvalidFrameRange);
         }
         validate_l1_l2_npt_disjoint(l1_frames, l2_frames)?;
+        validate_frames_within_quota(l1_frames, &self.l1_quota)?;
+        validate_frames_within_quota(l2_frames, &self.l2_quota)?;
         if self.l1_vsock.level != 1 || self.l2_vsock.level != 2 {
             return Err(NestedSandboxError::NestedDepthExceeded);
         }
@@ -701,14 +737,30 @@ mod tests {
             Err(NestedSandboxError::FrameOverlap)
         );
 
-        // Overflow and zero-length rejected.
+        // Overflow (frame space and byte space end * 4096) and zero-length rejected.
         assert_eq!(
             NptFrameRange::new(u64::MAX - 3, 8, 1),
             Err(NestedSandboxError::InvalidFrameRange)
         );
         assert_eq!(
+            NptFrameRange::new(u64::MAX / NPT_FRAME_SIZE, 2, 1),
+            Err(NestedSandboxError::InvalidFrameRange)
+        );
+        assert_eq!(
             NptFrameRange::new(0x1000, 0, 1),
             Err(NestedSandboxError::InvalidFrameRange)
+        );
+        // Frame sum exceeding GuestQuota rejected.
+        let q1 = GuestQuota::new(1, 1, 1).unwrap(); // 256 frames (1 MiB)
+        let ok_frames = [NptFrameRange::new(0x100, 256, 1).unwrap()];
+        let over_frames = [
+            NptFrameRange::new(0x100, 200, 1).unwrap(),
+            NptFrameRange::new(0x200, 57, 1).unwrap(),
+        ];
+        assert_eq!(validate_frames_within_quota(&ok_frames, &q1), Ok(()));
+        assert_eq!(
+            validate_frames_within_quota(&over_frames, &q1),
+            Err(NestedSandboxError::QuotaExceeded)
         );
         // Wrong level tag in L2 slice rejected.
         let wrong_lvl = [NptFrameRange::new(0x4000, 16, 1).unwrap()];

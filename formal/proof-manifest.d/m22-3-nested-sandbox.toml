@@ -27,8 +27,11 @@ symbols = [
     "authorize_vsock_route",
     "upgrade_nested_tier",
     "validate_nested_depth",
+    "validate_frames_within_quota",
     "validate_npt_frame_disjointness",
     "validate_hvsock_cid_isolation",
+    "IOPM_SIZE_BYTES",
+    "MSRPM_SIZE_BYTES",
 ]
-constants = { MAX_NESTED_DEPTH = 2, MAX_GUEST_VCPUS = 64, MAX_GUEST_MEM_MIB = 65536, NPT_FRAME_SIZE = 4096, VMADDR_CID_HYPERVISOR = 0, VMADDR_CID_LOCAL = 1, VMADDR_CID_HOST = 2, MIN_GUEST_VSOCK_CID = 3 }
+constants = { MAX_NESTED_DEPTH = 2, MAX_GUEST_VCPUS = 64, MAX_GUEST_MEM_MIB = 65536, NPT_FRAME_SIZE = 4096, VMADDR_CID_HYPERVISOR = 0, VMADDR_CID_LOCAL = 1, VMADDR_CID_HOST = 2, MIN_GUEST_VSOCK_CID = 3, IOPM_SIZE_BYTES = 12288, MSRPM_SIZE_BYTES = 8192 }
 binding = "model-bound"

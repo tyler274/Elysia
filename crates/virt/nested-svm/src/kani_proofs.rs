@@ -37,14 +37,38 @@ fn kani_vmcb02_never_weakens_intercepts_or_asid() {
     v02.control.intercept_misc1 = kani::any();
     v01.control.guest_asid = 1;
     v02.control.guest_asid = kani::any();
-    v12.control.iopm_base_pa = 0;
-    v12.control.msrpm_base_pa = 0;
+    let iopm12: u64 = kani::any();
+    let iopm02: u64 = kani::any();
+    let msrpm12: u64 = kani::any();
+    let msrpm02: u64 = kani::any();
+    v12.control.iopm_base_pa = iopm12;
+    v02.control.iopm_base_pa = iopm02;
+    v12.control.msrpm_base_pa = msrpm12;
+    v02.control.msrpm_base_pa = msrpm02;
 
     let res = verify_vmcb02_isolation(0, 16, &v01, &v12, &v02);
     let required = v01.control.intercept_misc1 | v12.control.intercept_misc1;
     if res.is_ok() {
         assert_eq!(v02.control.intercept_misc1 & required, required);
         assert!(v02.control.guest_asid >= 2 && v02.control.guest_asid < 16);
+        if iopm12 != 0 && iopm02 != 0 {
+            let e12 = iopm12
+                .checked_add(crate::shadow_asid::IOPM_SIZE_BYTES)
+                .unwrap();
+            let e02 = iopm02
+                .checked_add(crate::shadow_asid::IOPM_SIZE_BYTES)
+                .unwrap();
+            assert!(e02 <= iopm12 || e12 <= iopm02);
+        }
+        if msrpm12 != 0 && msrpm02 != 0 {
+            let e12 = msrpm12
+                .checked_add(crate::shadow_asid::MSRPM_SIZE_BYTES)
+                .unwrap();
+            let e02 = msrpm02
+                .checked_add(crate::shadow_asid::MSRPM_SIZE_BYTES)
+                .unwrap();
+            assert!(e02 <= msrpm12 || e12 <= msrpm02);
+        }
     }
 }
 

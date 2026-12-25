@@ -222,6 +222,14 @@ fn kani_nested_npt_frame_disjointness_sound() {
     };
     let e1 = r1.end_exclusive().unwrap();
     let e2 = r2.end_exclusive().unwrap();
+    assert!(
+        e1.checked_mul(crate::nested_containment::NPT_FRAME_SIZE)
+            .is_some()
+    );
+    assert!(
+        e2.checked_mul(crate::nested_containment::NPT_FRAME_SIZE)
+            .is_some()
+    );
     assert_eq!(r1.overlaps(&r2).unwrap(), r2.overlaps(&r1).unwrap());
     if validate_l1_l2_npt_disjoint(&[r1], &[r2]).is_ok() {
         assert!(e1 <= b2 || e2 <= b1);

@@ -272,6 +272,67 @@ proof fn lemma_tearing_down_blocks_reentry(next: u8)
 {
 }
 
+pub const IOPM_SIZE_BYTES: u64 = 12_288;
+pub const MSRPM_SIZE_BYTES: u64 = 8_192;
+
+pub open spec fn spec_frame_byte_end_ok(base: u64, count: u64) -> bool {
+    &&& count > 0
+    &&& (base as nat) + (count as nat) <= (u64::MAX as nat)
+    &&& ((base as nat) + (count as nat)) * (NPT_FRAME_SIZE as nat) <= (u64::MAX as nat)
+}
+
+pub open spec fn spec_bitmap_disjoint(b1: u64, s1: u64, b2: u64, s2: u64) -> bool {
+    ||| b1 == 0
+    ||| b2 == 0
+    ||| (
+        (b1 as nat) + (s1 as nat) <= (u64::MAX as nat)
+        && (b2 as nat) + (s2 as nat) <= (u64::MAX as nat)
+        && ((b1 as nat) + (s1 as nat) <= (b2 as nat) || (b2 as nat) + (s2 as nat) <= (b1 as nat))
+    )
+}
+
+/// Valid NPT byte-space bounds imply end * 4096 never overflows u64.
+proof fn lemma_npt_byte_space_no_overflow(base: u64, count: u64)
+    requires
+        spec_frame_byte_end_ok(base, count),
+    ensures
+        ((base as nat) + (count as nat)) * (NPT_FRAME_SIZE as nat) <= (u64::MAX as nat),
+{
+}
+
+/// Partial overlaps (+4 KiB or +8 KiB) within a 12 KiB IOPM are never disjoint.
+proof fn lemma_iopm_partial_overlap_rejected(base: u64, offset: u64)
+    requires
+        base > 0,
+        offset == 4096u64 || offset == 8192u64,
+        (base as nat) + (offset as nat) + (IOPM_SIZE_BYTES as nat) <= (u64::MAX as nat),
+    ensures
+        !spec_bitmap_disjoint(base, IOPM_SIZE_BYTES, (base + offset) as u64, IOPM_SIZE_BYTES),
+{
+}
+
+/// Partial overlap (+4 KiB) within an 8 KiB MSRPM is never disjoint.
+proof fn lemma_msrpm_partial_overlap_rejected(base: u64)
+    requires
+        base > 0,
+        (base as nat) + 4096 + (MSRPM_SIZE_BYTES as nat) <= (u64::MAX as nat),
+    ensures
+        !spec_bitmap_disjoint(base, MSRPM_SIZE_BYTES, (base + 4096u64) as u64, MSRPM_SIZE_BYTES),
+{
+}
+
+/// Total NPT frame bytes bounded by GuestQuota never exceed MAX_GUEST_MEM_MIB * 1 MiB.
+proof fn lemma_frames_sum_within_quota(total_pages: u64, quota_mib: u64)
+    requires
+        quota_mib >= 1 && quota_mib <= MAX_GUEST_MEM_MIB,
+        (total_pages as nat) * (NPT_FRAME_SIZE as nat) <= (quota_mib as nat) * 1_048_576,
+    ensures
+        (total_pages as nat) * (NPT_FRAME_SIZE as nat) <= (MAX_GUEST_MEM_MIB as nat) * 1_048_576,
+{
+    assert((quota_mib as nat) * 1_048_576 <= (MAX_GUEST_MEM_MIB as nat) * 1_048_576) by (nonlinear_arith)
+        requires quota_mib <= MAX_GUEST_MEM_MIB;
+}
+
 fn main() {}
 
 } // verus!

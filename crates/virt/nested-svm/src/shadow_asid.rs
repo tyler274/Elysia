@@ -13,6 +13,27 @@ pub const MAX_NESTED_DEPTH: u8 = 2;
 /// Architectural 4 KiB NPT page size.
 const NPT_FRAME_BYTES: u64 = 4096;
 
+/// Architectural AMD SVM I/O permission bitmap size (12 KiB).
+pub const IOPM_SIZE_BYTES: u64 = 12 * 1024;
+
+/// Architectural AMD SVM MSR permission bitmap size (8 KiB).
+pub const MSRPM_SIZE_BYTES: u64 = 8 * 1024;
+
+/// Checks whether two non-zero half-open bitmap regions overlap (failing closed on overflow).
+#[inline]
+const fn bitmap_ranges_overlap(a_base: u64, a_size: u64, b_base: u64, b_size: u64) -> bool {
+    if a_base == 0 || b_base == 0 {
+        return false;
+    }
+    let Some(a_end) = a_base.checked_add(a_size) else {
+        return true;
+    };
+    let Some(b_end) = b_base.checked_add(b_size) else {
+        return true;
+    };
+    a_base < b_end && b_base < a_end
+}
+
 /// Errors reported by nested SVM shadowing and ASID isolation checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShadowError {
@@ -118,9 +139,27 @@ pub const fn verify_vmcb02_isolation(
         return Err(ShadowError::InvalidGuestAsid);
     }
 
-    if (c12.iopm_base_pa != 0 && c02.iopm_base_pa == c12.iopm_base_pa)
-        || (c12.msrpm_base_pa != 0 && c02.msrpm_base_pa == c12.msrpm_base_pa)
-    {
+    if bitmap_ranges_overlap(
+        c02.iopm_base_pa,
+        IOPM_SIZE_BYTES,
+        c12.iopm_base_pa,
+        IOPM_SIZE_BYTES,
+    ) || bitmap_ranges_overlap(
+        c02.msrpm_base_pa,
+        MSRPM_SIZE_BYTES,
+        c12.msrpm_base_pa,
+        MSRPM_SIZE_BYTES,
+    ) || bitmap_ranges_overlap(
+        c02.iopm_base_pa,
+        IOPM_SIZE_BYTES,
+        c12.msrpm_base_pa,
+        MSRPM_SIZE_BYTES,
+    ) || bitmap_ranges_overlap(
+        c02.msrpm_base_pa,
+        MSRPM_SIZE_BYTES,
+        c12.iopm_base_pa,
+        IOPM_SIZE_BYTES,
+    ) {
         return Err(ShadowError::BitmapAliased);
     }
 
@@ -327,11 +366,35 @@ mod tests {
             Err(ShadowError::InvalidGuestAsid)
         );
 
-        // Aliasing L1 IOPM base fails.
-        let mut bad_bm = v02;
-        bad_bm.control.iopm_base_pa = 0x5000;
+        // Aliasing L1 IOPM base (exact and partial +4/+8 KiB overlap) fails.
+        for offset in [0x0u64, 0x1000, 0x2000] {
+            let mut bad_bm = v02;
+            bad_bm.control.iopm_base_pa = 0x5000 + offset;
+            assert_eq!(
+                verify_vmcb02_isolation(0, 64, &l1, &v12, &bad_bm),
+                Err(ShadowError::BitmapAliased)
+            );
+        }
+        // Partial overlap of 8 KiB MSRPM at +4 KiB and cross-alias IOPM/MSRPM fail.
+        for offset in [0x0u64, 0x1000] {
+            let mut bad_msr = v02;
+            bad_msr.control.msrpm_base_pa = 0x6000 + offset;
+            assert_eq!(
+                verify_vmcb02_isolation(0, 64, &l1, &v12, &bad_msr),
+                Err(ShadowError::BitmapAliased)
+            );
+        }
+        let mut cross = v02;
+        cross.control.iopm_base_pa = 0x6000 + 0x1000;
         assert_eq!(
-            verify_vmcb02_isolation(0, 64, &l1, &v12, &bad_bm),
+            verify_vmcb02_isolation(0, 64, &l1, &v12, &cross),
+            Err(ShadowError::BitmapAliased)
+        );
+        // Overflowing bitmap end fails closed.
+        let mut ov = v02;
+        ov.control.iopm_base_pa = u64::MAX - 0x1000;
+        assert_eq!(
+            verify_vmcb02_isolation(0, 64, &l1, &v12, &ov),
             Err(ShadowError::BitmapAliased)
         );
     }
