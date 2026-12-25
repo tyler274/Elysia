@@ -62,17 +62,18 @@ impl SharedClockSnapshot {
     }
 
     /// Publishes a new consistent clock snapshot (single writer).
+    ///
+    /// Uses `AcqRel` on the odd-sequence RMW followed by `Release` payload
+    /// stores and a `Release` even-sequence store so weakly ordered targets
+    /// (AArch64) cannot hoist payload stores before the odd marker or sink
+    /// them past the even commit marker.
     pub fn publish(&self, snap: ClockSnapshot) {
-        let cur = self.seq.load(Ordering::Relaxed);
-        // Odd sequence marks writer active.
-        self.seq.store(cur.wrapping_add(1), Ordering::Release);
-        fence(Ordering::Release);
+        let cur = self.seq.fetch_add(1, Ordering::AcqRel);
         self.global_time_ns
-            .store(snap.global_time_ns, Ordering::Relaxed);
-        self.epoch.store(snap.epoch, Ordering::Relaxed);
+            .store(snap.global_time_ns, Ordering::Release);
+        self.epoch.store(snap.epoch, Ordering::Release);
         self.max_error_ns
-            .store(snap.max_error_ns, Ordering::Relaxed);
-        // Even sequence commits the consistent snapshot.
+            .store(snap.max_error_ns, Ordering::Release);
         self.seq.store(cur.wrapping_add(2), Ordering::Release);
     }
 

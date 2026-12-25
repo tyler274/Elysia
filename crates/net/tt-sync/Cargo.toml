@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std time-triggered global clock synchronization and Bus Guardian policing: IEEE 1588v2 PTP, IEEE 802.1Qbv TSN gate control lists, SAE AS6802 TTEthernet PCF/compression master, and lock-free snapshot bridge"
 license = "MIT"
+readme = "README.md"
 
 [dependencies]
 
