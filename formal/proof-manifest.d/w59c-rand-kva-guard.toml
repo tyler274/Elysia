@@ -1,0 +1,6 @@
+[[entry]]
+proof = "formal/verus/rand_kva_guard_invariants.rs"
+targets = ["crates/core/memory/src/rand_kva_guard.rs"]
+symbols = ["KvaArch", "KvaRegionKind", "GuardedRegion", "RandKvaGuardState", "compute_randomized_base", "entropy_bits_for_window", "overlaps_removed_direct_map"]
+constants = { MIN_KVA_ENTROPY_BITS = 16, X86_64_REMOVED_DIRECT_MAP_BASE = 18446612682070032384, X86_64_REMOVED_DIRECT_MAP_SIZE = 70368744177664, ARM64_REMOVED_DIRECT_MAP_BASE = 18446462598732840960, ARM64_REMOVED_DIRECT_MAP_SIZE = 70368744177664, MIN_LEAD_GUARD_PAGES = 1, MIN_TRAIL_GUARD_PAGES = 1 }
+binding = "model-bound"
