@@ -27,15 +27,21 @@ pub mod clock_sync;
 pub mod consensus;
 pub mod exact;
 pub mod inexact;
+pub mod lockstep;
 pub mod quorum;
+pub mod reintegration;
 pub mod replica_ring;
 
+#[cfg(kani)]
+mod kani_lockstep_reint;
 #[cfg(kani)]
 mod kani_proofs;
 
 #[cfg(all(test, not(miri), not(loom)))]
 mod proptest_tests;
 
+#[cfg(all(test, loom))]
+mod loom_lockstep;
 #[cfg(loom)]
 mod loom_tests;
 

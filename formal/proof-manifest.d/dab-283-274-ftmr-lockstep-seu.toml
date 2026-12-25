@@ -1,0 +1,16 @@
+[[entry]]
+proof = "formal/verus/ftmr_lockstep_seu_invariants.rs"
+targets = [
+  "crates/core/ftmr/src/lockstep.rs",
+  "crates/core/ftmr/src/reintegration.rs",
+]
+symbols = [
+  "LockstepMode",
+  "LockstepController",
+  "SafetyIslandWatchdog",
+  "DissimilarComMon",
+  "ReplicaLifecycle",
+  "SeuReintegrationController",
+]
+constants = { MAX_STAGGER_CYCLES = 4, MAX_MISMATCH_THRESHOLD = 8, MAX_REINTEGRATION_LIMIT = 16 }
+binding = "model-bound"
