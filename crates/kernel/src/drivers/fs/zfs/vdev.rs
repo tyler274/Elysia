@@ -71,6 +71,11 @@ impl<D: BlockDevice> SharedDev<D> {
                 _ => Some(resolve(name).ok_or(ZfsError::InvalidRaidz("unknown RAIDZ member"))?),
             });
         }
+        // Reject all-missing specs as InvalidRaidz (EINVAL) instead of letting
+        // RaidzVdev::open report NoValidLabel (EIO) when no member exists.
+        if disks.iter().all(Option::is_none) {
+            return Err(ZfsError::InvalidRaidz("no present RAIDZ members"));
+        }
         RaidzVdev::open(disks).map(|v| Self::Raidz(Arc::new(RaidzLock::new(v))))
     }
 
@@ -287,4 +292,45 @@ fn lock_mirror_mut<D: BlockDeviceMut>(
     v: &crate::sync::SpinLock<MirrorVdev<D>>,
 ) -> elysia_lib::sync::spinlock::SpinLockIrqGuard<'_, MirrorVdev<D>, crate::arch::ArchImpl> {
     v.lock_save_irq()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct DummyDev;
+
+    impl BlockDevice for DummyDev {
+        fn size(&self) -> u64 {
+            0
+        }
+
+        fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<(), ZfsError> {
+            Err(ZfsError::OutOfBounds {
+                offset,
+                len: out.len(),
+                device_size: 0,
+            })
+        }
+    }
+
+    #[cfg_attr(target_os = "none", elysia_macros::ktest)]
+    #[cfg_attr(not(target_os = "none"), test)]
+    fn open_raidz_rejects_all_missing_members_as_invalid_raidz() {
+        for source in [
+            "raidz:missing:missing",
+            "raidz:missing:missing:missing",
+            "raidz:missing::missing",
+            "raidz:missing:unknown",
+        ] {
+            let err = match SharedDev::open_raidz(source, |_| None::<DummyDev>) {
+                Ok(_) => panic!("expected InvalidRaidz for `{source}`"),
+                Err(e) => e,
+            };
+            assert!(
+                matches!(err, ZfsError::InvalidRaidz(_)),
+                "expected InvalidRaidz for `{source}`, got {err:?}"
+            );
+        }
+    }
 }
