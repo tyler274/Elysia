@@ -28,6 +28,7 @@ pub mod rt_exec;
 pub mod rt_executor;
 pub mod sched_ext;
 pub mod scx_cpuperf;
+pub mod scx_hint_gate;
 pub mod zen5_qos;
 
 #[cfg(kani)]

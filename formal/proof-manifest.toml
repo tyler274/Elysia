@@ -678,3 +678,13 @@ targets = [
 ]
 symbols = ["DARWIN_CLASS_BSD", "DARWIN_CLASS_MACH", "MetalCommandBuffer"]
 binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/scx_hint_bpf_token_invariants.rs"
+targets = [
+  "crates/sched/rt/src/scx_hint_gate.rs",
+  "crates/security/bpf/src/token_cap.rs",
+]
+symbols = ["ScxFirmwareHintGate", "BpfAuthTokenGate", "BpfTokenCapScope", "authorize_signed_bpf_load"]
+constants = { HINT_MAX_CPUPERF = 1024, TOKEN_EMPTY = 0, TOKEN_ACTIVE = 1, TOKEN_REVOKED = 2 }
+binding = "model-bound"
