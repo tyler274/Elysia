@@ -308,7 +308,7 @@ impl<'a> Iterator for Components<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::Path;
     use alloc::vec::Vec;
