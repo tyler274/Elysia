@@ -24,6 +24,59 @@ mod sealed {
     impl Sealed for u64 {}
 }
 
+/// All-ones bus-fault / hot-unplug sentinel for 32-bit MMIO reads (`DAB-1213`).
+pub const MMIO_POISON_U32: u32 = 0xFFFF_FFFF;
+
+/// All-ones bus-fault / hot-unplug sentinel for 64-bit MMIO reads (`DAB-1213`).
+pub const MMIO_POISON_U64: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+
+/// Hard upper bound on bounded MMIO register polling iterations (`CWE-835`).
+pub const MAX_MMIO_POLL_ITERS: u32 = 1_000_000;
+
+/// Pure-safe validator for PCI BAR / MMIO physical address windows (`DAB-1213`).
+///
+/// Rejects null, 32-bit and 64-bit all-ones poison bases, zero length,
+/// `base + len` overflow, and windows extending beyond `bus_limit`.
+#[must_use]
+pub const fn check_mmio_bar_window(base: u64, len: u64, bus_limit: u64) -> bool {
+    if base == 0
+        || base == MMIO_POISON_U32 as u64
+        || base == MMIO_POISON_U64
+        || len == 0
+        || bus_limit == 0
+    {
+        return false;
+    }
+    match base.checked_add(len) {
+        Some(end) => end <= bus_limit,
+        None => false,
+    }
+}
+
+/// Fixed-size single-read snapshot of a device-writable DMA descriptor (`CWE-367`).
+///
+/// Copies bytes once via volatile loads so validators never double-fetch mutable
+/// device memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyOnceDmaDesc<const N: usize> {
+    bytes: [u8; N],
+}
+
+impl<const N: usize> CopyOnceDmaDesc<N> {
+    /// Reads `N` bytes once from `region` at `offset` via volatile loads.
+    pub fn snapshot_volatile(region: &MmioRegion, offset: usize) -> Result<Self> {
+        let mut bytes = [0u8; N];
+        region.read_bytes(offset, &mut bytes)?;
+        Ok(Self { bytes })
+    }
+
+    /// Returns the immutable snapshotted descriptor bytes.
+    #[inline]
+    pub fn as_bytes(&self) -> &[u8; N] {
+        &self.bytes
+    }
+}
+
 /// Register widths that may be read or written through an [`MmioRegion`].
 ///
 /// Sealed: device registers are accessed as 8-, 16-, 32- or 64-bit unsigned
@@ -211,6 +264,48 @@ impl MmioRegion {
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
+
+    /// Reads a 32-bit register and rejects [`MMIO_POISON_U32`] bus-fault reads.
+    #[inline]
+    pub fn read_u32_checked(&self, offset: usize) -> Result<u32> {
+        let val = self.read::<u32>(offset)?;
+        if val == MMIO_POISON_U32 {
+            return Err(KernelError::InvalidValue);
+        }
+        Ok(val)
+    }
+
+    /// Reads a 64-bit register and rejects [`MMIO_POISON_U64`] bus-fault reads.
+    #[inline]
+    pub fn read_u64_checked(&self, offset: usize) -> Result<u64> {
+        let val = self.read::<u64>(offset)?;
+        if val == MMIO_POISON_U64 {
+            return Err(KernelError::InvalidValue);
+        }
+        Ok(val)
+    }
+
+    /// Polls a 32-bit register until `(val & mask) == expected`, failing closed
+    /// on [`MMIO_POISON_U32`], invalid iteration budget, or timeout (`CWE-835`).
+    pub fn poll_u32_mask_bounded(
+        &self,
+        offset: usize,
+        mask: u32,
+        expected: u32,
+        max_iters: u32,
+    ) -> Result<u32> {
+        if max_iters == 0 || max_iters > MAX_MMIO_POLL_ITERS {
+            return Err(KernelError::InvalidValue);
+        }
+        for _ in 0..max_iters {
+            let val = self.read_u32_checked(offset)?;
+            if (val & mask) == expected {
+                return Ok(val);
+            }
+            core::hint::spin_loop();
+        }
+        Err(KernelError::InvalidValue)
+    }
 }
 
 /// Bounds-, stride-, and alignment-checked array of `V`-wide registers inside
@@ -381,5 +476,38 @@ mod tests {
         assert!(MmioArray::<u32>::new(r.clone(), 0, 2, 2).is_err());
         assert!(MmioArray::<u32>::new(r.clone(), 2, 2, 4).is_err());
         assert!(MmioArray::<u32>::new(r, 24, 3, 4).is_err());
+    }
+
+    #[test]
+    fn poison_mmio_poll_bar_and_copy_once_fail_closed() {
+        assert!(check_mmio_bar_window(0xFE00_0000, 0x1000, 0x1_0000_0000));
+        assert!(!check_mmio_bar_window(0, 0x1000, 0x1_0000_0000));
+        assert!(!check_mmio_bar_window(
+            MMIO_POISON_U32 as u64,
+            0x1000,
+            u64::MAX
+        ));
+        assert!(!check_mmio_bar_window(MMIO_POISON_U64, 0x1000, u64::MAX));
+        assert!(!check_mmio_bar_window(u64::MAX - 4, 16, u64::MAX));
+
+        let mut backing = [0u64; 2];
+        let r = region(&mut backing);
+        r.write::<u32>(0, MMIO_POISON_U32).unwrap();
+        assert!(r.read_u32_checked(0).is_err());
+        assert!(r.poll_u32_mask_bounded(0, 1, 1, 8).is_err());
+
+        r.write::<u64>(8, MMIO_POISON_U64).unwrap();
+        assert!(r.read_u64_checked(8).is_err());
+
+        r.write::<u32>(0, 0x0000_0005).unwrap();
+        assert_eq!(r.poll_u32_mask_bounded(0, 0x1, 0x1, 8).unwrap(), 5);
+        assert!(r.poll_u32_mask_bounded(0, 0x1, 0x1, 0).is_err());
+        assert!(
+            r.poll_u32_mask_bounded(0, 0x1, 0x1, MAX_MMIO_POLL_ITERS + 1)
+                .is_err()
+        );
+
+        let snap = CopyOnceDmaDesc::<4>::snapshot_volatile(&r, 0).unwrap();
+        assert_eq!(snap.as_bytes(), &5u32.to_ne_bytes());
     }
 }

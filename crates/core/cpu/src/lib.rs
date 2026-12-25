@@ -9,6 +9,7 @@ pub mod arm64_sigframe;
 pub mod cpu_features;
 pub mod fault_recovery;
 pub mod fpu_state;
+pub mod hw_safeguards;
 pub mod hybrid_abi;
 pub mod partition;
 pub mod pkru;

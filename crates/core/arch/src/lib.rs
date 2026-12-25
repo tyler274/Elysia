@@ -8,6 +8,7 @@ mod loom_tests;
 
 pub mod arm64;
 pub mod direct_map_policy;
+pub mod hw_safeguards;
 pub mod paging_arch;
 pub(crate) mod pg_ops;
 pub mod x86_64;

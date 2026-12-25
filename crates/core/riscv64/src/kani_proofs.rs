@@ -93,6 +93,12 @@ fn kani_pmp_napot_no_overflow_and_lowest_wins() {
             Err(RiscvMmuError::PmpDenied)
         );
     }
+    if probe_addr == 0 || probe_addr == 0xFFFF_FFFF || probe_addr == u64::MAX {
+        assert_eq!(
+            pmp.check_pmp_dma_range(probe_addr, probe_size, PmpAccess::Read),
+            Err(RiscvMmuError::PmpDenied)
+        );
+    }
     assert_eq!(pmp.set(0, rw, 0), Err(RiscvMmuError::InvalidPmpConfig));
 }
 
