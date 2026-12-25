@@ -151,20 +151,23 @@ impl Path {
     /// assert_eq!(prefix.strip_prefix(path), None);
     /// ```
     pub fn strip_prefix(&self, base: &Path) -> Option<&Path> {
-        if self.inner.starts_with(&base.inner) {
-            // If the prefixes are the same, and they have the same length, the
-            // whole string is the prefix.
-            if base.inner.len() == self.inner.len() {
-                return Some(Path::new(""));
-            }
-            if self.inner.as_bytes().get(base.inner.len()) == Some(&b'/') {
-                let stripped = &self.inner[base.inner.len()..];
-                // If the base ends with a slash, we don't want a leading slash on the result
-                if base.inner.ends_with('/') {
-                    return Some(Path::new(stripped));
-                }
-                return Some(Path::new(&stripped[1..]));
-            }
+        let full = self.inner.as_bytes();
+        let pfx = base.inner.as_bytes();
+        if pfx.len() > full.len() || &full[..pfx.len()] != pfx {
+            return None;
+        }
+        if pfx.len() == full.len() {
+            return Some(Path::new(""));
+        }
+        // `b'/'` is pure ASCII (< 0x80), so byte offsets after `/` are always
+        // valid UTF-8 character boundaries.
+        if full[pfx.len()] == b'/' {
+            let start = if pfx.ends_with(b"/") {
+                pfx.len()
+            } else {
+                pfx.len() + 1
+            };
+            return Some(Path::new(&self.inner[start..]));
         }
         None
     }
@@ -185,23 +188,48 @@ impl Path {
     /// assert_eq!(path_root.parent(), None);
     /// ```
     pub fn parent(&self) -> Option<&Path> {
-        let mut count = 0usize;
-        let mut sum_len = 0usize;
-        let mut last_len = 0usize;
-        for comp in self.components() {
-            count += 1;
-            sum_len += comp.len();
-            last_len = comp.len();
+        let bytes = self.inner.as_bytes();
+        let mut end = bytes.len();
+
+        // Skip trailing slashes and `.` segments to locate the final component.
+        loop {
+            while end > 0 && bytes[end - 1] == b'/' {
+                end -= 1;
+            }
+            if end == 0 {
+                return None;
+            }
+            let mut start = end;
+            while start > 0 && bytes[start - 1] != b'/' {
+                start -= 1;
+            }
+            if &bytes[start..end] == b"." {
+                end = start;
+                continue;
+            }
+            end = start;
+            break;
         }
-        if count <= 1 {
-            return None;
+
+        // Skip separating slashes and any intermediate `.` segments preceding
+        // the removed final component to find the parent's end offset.
+        loop {
+            while end > 0 && bytes[end - 1] == b'/' {
+                end -= 1;
+            }
+            if end == 0 {
+                return None;
+            }
+            let mut start = end;
+            while start > 0 && bytes[start - 1] != b'/' {
+                start -= 1;
+            }
+            if &bytes[start..end] == b"." {
+                end = start;
+                continue;
+            }
+            break;
         }
-        let parent_len = (sum_len - last_len) + (count - 1) - 1;
-        let end = if self.is_absolute() {
-            parent_len + 1
-        } else {
-            parent_len
-        };
 
         Some(Path::new(&self.inner[..end]))
     }
@@ -256,32 +284,59 @@ impl<'a> Iterator for Components<'a> {
     type Item = &'a str;
 
     fn next(&mut self) -> Option<Self::Item> {
-        // Trim leading slashes
-        self.remaining = self.remaining.trim_start_matches('/');
-
-        if self.remaining.is_empty() {
-            return None;
-        }
-
-        match self.remaining.find('/') {
-            Some(index) => {
-                let component = &self.remaining[..index];
-                self.remaining = &self.remaining[index..];
-                if component == "." {
-                    self.next()
-                } else {
-                    Some(component)
-                }
+        let bytes = self.remaining.as_bytes();
+        let mut pos = 0usize;
+        loop {
+            while pos < bytes.len() && bytes[pos] == b'/' {
+                pos += 1;
             }
-            None => {
-                let component = self.remaining;
+            if pos >= bytes.len() {
                 self.remaining = "";
-                if component == "." {
-                    self.next()
-                } else {
-                    Some(component)
-                }
+                return None;
             }
+            let start = pos;
+            while pos < bytes.len() && bytes[pos] != b'/' {
+                pos += 1;
+            }
+            let component = &self.remaining[start..pos];
+            if component == "." {
+                continue;
+            }
+            self.remaining = &self.remaining[pos..];
+            return Some(component);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Path;
+    use alloc::vec::Vec;
+
+    #[test]
+    fn components_and_parent_handle_dup_slashes_dots_and_utf8() {
+        let p = Path::new("/a//b/./c/./");
+        assert_eq!(p.components().collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(p.parent(), Some(Path::new("/a//b")));
+        assert_eq!(Path::new("/a/./b").parent(), Some(Path::new("/a")));
+        assert_eq!(Path::new("/././a").parent(), None);
+        assert_eq!(Path::new("/a/b/c.txt").parent(), Some(Path::new("/a/b")));
+        assert_eq!(Path::new("/café/über").parent(), Some(Path::new("/café")));
+        assert_eq!(Path::new("a/b").parent(), Some(Path::new("a")));
+        assert_eq!(Path::new("a").parent(), None);
+        assert_eq!(Path::new("/").parent(), None);
+        assert_eq!(Path::new("").parent(), None);
+        assert_eq!(
+            Path::new("/a/b/").strip_prefix(Path::new("/a/b")),
+            Some(Path::new(""))
+        );
+        assert_eq!(Path::new("/a/bc").strip_prefix(Path::new("/a/b")), None);
+
+        // Deeply repeated `.` segments must iterate without recursion.
+        let deep_dots = alloc::format!("/{}leaf", "./".repeat(1024));
+        assert_eq!(
+            Path::new(&deep_dots).components().collect::<Vec<_>>(),
+            ["leaf"]
+        );
     }
 }

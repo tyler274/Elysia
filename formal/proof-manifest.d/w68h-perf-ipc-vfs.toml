@@ -1,0 +1,18 @@
+[[entry]]
+proof = "formal/verus/w68h_perf_ipc_vfs_invariants.rs"
+targets = [
+    "crates/core/epoll/src/lib.rs",
+    "crates/fs/vfs/src/casefold.rs",
+    "crates/core/elysia-core/src/path.rs",
+]
+symbols = [
+    "DENSE_FD_LIMIT",
+    "MAX_CASEFOLD_LEN",
+    "EpollTable",
+    "fold_ascii",
+    "fold_component_into",
+    "Components",
+    "Path",
+]
+constants = { DENSE_FD_LIMIT = 4096, MAX_CASEFOLD_LEN = 255 }
+binding = "model-bound"
