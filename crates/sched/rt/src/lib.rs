@@ -24,6 +24,7 @@ pub mod multicore;
 pub mod partition;
 pub mod redteam_wcet;
 pub mod rt_asym_lock;
+pub mod rt_det_lock_gate;
 pub mod rt_exec;
 pub mod rt_executor;
 pub mod sched_ext;

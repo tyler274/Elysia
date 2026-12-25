@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod amd_fw_pipeline;
 pub mod cppc;
 pub mod epp;
 pub mod hfi;
