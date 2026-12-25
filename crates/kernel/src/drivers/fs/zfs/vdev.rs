@@ -297,6 +297,7 @@ fn lock_mirror_mut<D: BlockDeviceMut>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use elysia_macros::ktest;
 
     struct DummyDev;
 
@@ -314,7 +315,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[ktest]
     fn open_raidz_rejects_all_missing_members_as_invalid_raidz() {
         for source in [
             "raidz:missing:missing",
