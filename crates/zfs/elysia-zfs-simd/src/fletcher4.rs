@@ -76,12 +76,55 @@ pub const fn reduce_fletcher4_8lanes(
     ZioCksum::new([a, b, c, d])
 }
 
+/// Maximum number of RAID-Z columns (data + parity) permitted by stripe bounds validation.
+pub const MAX_RAIDZ_COLS: usize = 255;
+
+/// Validates RAID-Z stripe geometry and returns the total stripe byte width (`CWE-190`).
+///
+/// Enforces:
+/// - `data_cols >= 1`
+/// - `1 <= parity_cols <= 3` (RAIDZ1 / RAIDZ2 / RAIDZ3)
+/// - `data_cols + parity_cols <= MAX_RAIDZ_COLS`
+/// - `col_len_bytes > 0` and 8-byte aligned (OpenZFS 64-bit word stride)
+/// - checked `(data_cols + parity_cols) * col_len_bytes` without overflow
+pub const fn validate_raidz_stripe_bounds(
+    data_cols: usize,
+    parity_cols: usize,
+    col_len_bytes: usize,
+) -> Result<usize, ZfsError> {
+    if data_cols == 0 || parity_cols == 0 || parity_cols > 3 || col_len_bytes == 0 {
+        return Err(ZfsError::InvalidBufferLength {
+            expected: 8,
+            actual: col_len_bytes,
+        });
+    }
+    let Some(total_cols) = data_cols.checked_add(parity_cols) else {
+        return Err(ZfsError::InvalidBufferLength {
+            expected: MAX_RAIDZ_COLS,
+            actual: usize::MAX,
+        });
+    };
+    if total_cols > MAX_RAIDZ_COLS || !col_len_bytes.is_multiple_of(8) {
+        return Err(ZfsError::InvalidBufferLength {
+            expected: col_len_bytes.saturating_add(8 - (col_len_bytes % 8)),
+            actual: col_len_bytes,
+        });
+    }
+    match total_cols.checked_mul(col_len_bytes) {
+        Some(total_bytes) => Ok(total_bytes),
+        None => Err(ZfsError::InvalidBufferLength {
+            expected: usize::MAX,
+            actual: col_len_bytes,
+        }),
+    }
+}
+
 /// Compute native-endian OpenZFS Fletcher-4 using `AVX-512F` when available in `caps`,
 /// falling back to scalar `elysia_zfs::fletcher4_native`.
 pub fn fletcher4_native_simd(data: &[u8], caps: CpuSimdCaps) -> Result<ZioCksum, ZfsError> {
     if !data.len().is_multiple_of(4) {
         return Err(ZfsError::InvalidBufferLength {
-            expected: data.len() + (4 - (data.len() % 4)),
+            expected: data.len().saturating_add(4 - (data.len() % 4)),
             actual: data.len(),
         });
     }
@@ -99,7 +142,7 @@ pub fn fletcher4_native_simd(data: &[u8], caps: CpuSimdCaps) -> Result<ZioCksum,
 pub fn fletcher4_byteswap_simd(data: &[u8], caps: CpuSimdCaps) -> Result<ZioCksum, ZfsError> {
     if !data.len().is_multiple_of(4) {
         return Err(ZfsError::InvalidBufferLength {
-            expected: data.len() + (4 - (data.len() % 4)),
+            expected: data.len().saturating_add(4 - (data.len() % 4)),
             actual: data.len(),
         });
     }

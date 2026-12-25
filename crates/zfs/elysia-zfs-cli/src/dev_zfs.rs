@@ -118,6 +118,8 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
 }
 
 fn build_request(cmd: &str, pool: &str) -> Result<ZfsIoctlRequest, String> {
+    elysia_zfs_ioctl::validate_zfs_name(pool)
+        .map_err(|e| format!("invalid pool/dataset name `{pool}`: {e:?}"))?;
     let norm = cmd.to_ascii_lowercase().replace('-', "_");
     match norm.as_str() {
         "pool_import" | "import" | "zfs_ioc_pool_import" => {

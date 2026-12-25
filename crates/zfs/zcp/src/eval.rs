@@ -13,8 +13,8 @@ use alloc::vec::Vec;
 use crate::ast::{AssignTarget, BinOp, Expr, Stmt, TableEntry, UnOp};
 use crate::host::ZcpSyncHost;
 use crate::limits::{
-    ZCP_MAX_ERROR_BYTES, ZCP_MAX_LOG_LINES, ZcpError, ZcpLimits, ZcpTxDisposition, ZcpUsage,
-    decide_tx_disposition,
+    ZCP_CLOSURE_BASE_BYTES, ZCP_MAX_ERROR_BYTES, ZCP_MAX_FUNCTIONS, ZCP_MAX_LOG_LINES, ZcpError,
+    ZcpLimits, ZcpTxDisposition, ZcpUsage, decide_tx_disposition,
 };
 use crate::parser::parse_program;
 use crate::value::{ZcpKey, ZcpValue};
@@ -82,6 +82,23 @@ impl<'a, H: ZcpSyncHost> Vm<'a, H> {
 
     fn charge(&mut self, bytes: usize) -> Result<(), ZcpError> {
         self.usage.try_alloc(bytes, self.limits.mem_limit)
+    }
+
+    /// Registers a closure under both `ZCP_MAX_FUNCTIONS` and `mem_limit` (`CWE-400`).
+    fn register_closure(&mut self, params: &[String], body: &[Stmt]) -> Result<usize, ZcpError> {
+        if self.functions.len() >= ZCP_MAX_FUNCTIONS {
+            return Err(ZcpError::MemLimitExceeded);
+        }
+        let approx = ZCP_CLOSURE_BASE_BYTES
+            .saturating_add(params.len().saturating_mul(32))
+            .saturating_add(body.len().saturating_mul(64));
+        self.charge(approx)?;
+        let id = self.functions.len();
+        self.functions.push(Closure {
+            params: params.to_vec(),
+            body: body.to_vec(),
+        });
+        Ok(id)
     }
 
     fn get_var(&self, name: &str) -> ZcpValue {
@@ -170,11 +187,7 @@ impl<'a, H: ZcpSyncHost> Vm<'a, H> {
                 params,
                 body,
             } => {
-                let id = self.functions.len();
-                self.functions.push(Closure {
-                    params: params.clone(),
-                    body: body.clone(),
-                });
+                let id = self.register_closure(params, body)?;
                 let val = ZcpValue::Function(id);
                 if *is_local {
                     self.set_local(name.clone(), val)?;
@@ -491,11 +504,7 @@ impl<'a, H: ZcpSyncHost> Vm<'a, H> {
                 Ok(ZcpValue::Table(map))
             }
             Expr::FuncDef { params, body } => {
-                let id = self.functions.len();
-                self.functions.push(Closure {
-                    params: params.clone(),
-                    body: body.clone(),
-                });
+                let id = self.register_closure(params, body)?;
                 Ok(ZcpValue::Function(id))
             }
             Expr::Index { table, key } => {
@@ -1143,4 +1152,33 @@ pub fn eval_program_dry_run(
 ) -> Result<ZcpOutcome, ZcpError> {
     limits.read_only = true;
     eval_program(source, args, limits, host)
+}
+
+#[cfg(test)]
+mod closure_cap_tests {
+    use super::*;
+    use crate::host::MemoryZcpHost;
+
+    #[test]
+    fn closure_allocation_is_bounded_by_mem_and_function_limits() {
+        let script = r#"
+            local i = 0
+            while i < 300 do
+                local f = function(x) return x + 1 end
+                i = i + 1
+            end
+            return i
+        "#;
+        let mut host = MemoryZcpHost::new();
+        let limits = ZcpLimits {
+            instr_limit: 50_000,
+            mem_limit: 1024 * 1024,
+            max_call_depth: 16,
+            read_only: true,
+        };
+        assert_eq!(
+            eval_program(script, ZcpValue::Nil, limits, &mut host),
+            Err(ZcpError::MemLimitExceeded)
+        );
+    }
 }

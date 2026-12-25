@@ -34,7 +34,10 @@ pub use delegation::{
     PERM_DESTROY, PERM_MOUNT, PERM_QUOTA, PERM_ROLLBACK, PERM_SNAPSHOT, validate_dataset_rel_path,
     validate_sha256_digest,
 };
-pub use lease::{AtomicLeaseSlot, DatasetLeaseTable, LeaseEntry, LeaseId, LeaseOwner};
+pub use lease::{
+    AtomicLeaseSlot, DatasetLeaseTable, LEASE_REVOKED_BIT, LeaseEntry, LeaseEpochGuard, LeaseId,
+    LeaseOwner, MAX_LEASE_EPOCH, check_lease_epoch_word,
+};
 pub use lease_fsm::{
     LeaseError, LeaseMode, LeaseState, lease_can_transition, lease_next_on_crash_recovery,
     lease_next_on_owner_exit,
