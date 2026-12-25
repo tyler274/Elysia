@@ -205,3 +205,5 @@ pub proof fn lemma_waiter_count_never_underflows(s: LockWakeState, found: bool)
 }
 
 } // verus!
+
+fn main() {}
