@@ -11,6 +11,14 @@
 
 extern crate alloc;
 
+pub mod mpk_recover;
+
+pub use mpk_recover::{
+    MPK_MAX_KEYS, MpkFaultCause, MpkFaultInfo, MpkRecoveryAction, MpkRecoveryPolicy,
+    MpkRecoveryTracker, PKRU_AD_BIT, PKRU_WD_BIT, pkru_access_denied, pkru_clear_key_bits,
+    pkru_write_denied, require_user_mode_only, validate_signal_free_uffd,
+};
+
 use alloc::{collections::BTreeMap, collections::VecDeque, vec::Vec};
 
 /// Raw `O_NONBLOCK` flag accepted by `userfaultfd(2)`.
