@@ -233,6 +233,25 @@ mod tests {
         assert_eq!(both.out_off(), 60);
         assert_eq!(both.total_written(), 10);
     }
+
+    #[test]
+    #[ignore]
+    fn bench_copy_range() {
+        extern crate std;
+        let t0 = std::time::Instant::now();
+        let mut p = SpliceProgress::new(true, true, 0, 0);
+        for i in 0..500_000usize {
+            let chunk =
+                chunk_size_for_pipe(core::hint::black_box(65_536), core::hint::black_box(i));
+            p.record_write(chunk);
+        }
+        let us = t0.elapsed().as_micros();
+        std::println!(
+            "BENCH copy_range_splice_x500k_us={us} total={} in_off={}",
+            p.total_written(),
+            p.in_off()
+        );
+    }
 }
 
 #[cfg(kani)]

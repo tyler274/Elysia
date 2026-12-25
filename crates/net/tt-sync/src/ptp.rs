@@ -172,6 +172,14 @@ pub struct PtpTimestamp {
     pub nanos: u32,
 }
 
+/// Exact truncating-toward-zero division by 2 for any `i128` without software
+/// `__divti3` division.
+#[inline]
+const fn div2_i128(v: i128) -> i128 {
+    let bias = (v >> 127) & 1;
+    v.wrapping_add(bias) >> 1
+}
+
 impl PtpTimestamp {
     /// Converts the timestamp into signed nanoseconds since epoch.
     pub fn to_ns(self) -> Result<i128, PtpError> {
@@ -190,8 +198,15 @@ impl PtpTimestamp {
         if ns < 0 {
             return Err(PtpError::InvalidTimestamp);
         }
-        let secs = ns / NS_PER_SEC;
-        let rem = ns % NS_PER_SEC;
+        // Fast path: 64-bit hardware division covers 584+ years of timestamps.
+        let (secs, rem) = if ns <= i128::from(u64::MAX) {
+            let n = ns as u64;
+            let q = n / 1_000_000_000;
+            let r = n - q * 1_000_000_000;
+            (i128::from(q), i128::from(r))
+        } else {
+            (ns / NS_PER_SEC, ns % NS_PER_SEC)
+        };
         if secs > ((1i128 << 48) - 1) {
             return Err(PtpError::Overflow);
         }
@@ -237,7 +252,7 @@ pub fn compute_e2e_offset_delay(
         .and_then(|v| v.checked_sub(t3_ns.checked_sub(t2_ns)?))
         .and_then(|v| v.checked_sub(corr_resp_ns))
         .ok_or(PtpError::Overflow)?;
-    let mean_path_delay_ns = round_trip / 2;
+    let mean_path_delay_ns = div2_i128(round_trip);
     if max_neg_delay_tolerance_ns >= 0 && mean_path_delay_ns < -max_neg_delay_tolerance_ns {
         return Err(PtpError::NegativePathDelay);
     }
@@ -246,7 +261,7 @@ pub fn compute_e2e_offset_delay(
         .and_then(|v| v.checked_sub(corr_sync_ns))
         .ok_or(PtpError::Overflow)?;
     Ok(ClockMeasurement {
-        offset_ns: offset_num / 2,
+        offset_ns: div2_i128(offset_num),
         mean_path_delay_ns,
     })
 }
@@ -446,6 +461,23 @@ mod tests {
         let m = compute_e2e_offset_delay(1_000, 1_620, 2_000, 2_380, 0, 0, 10).unwrap();
         assert_eq!(m.mean_path_delay_ns, 500);
         assert_eq!(m.offset_ns, 120);
+
+        // Verify div2_i128 matches truncating division across sign & boundary values.
+        for v in [i128::MIN, i128::MIN + 1, -5, -2, -1, 0, 1, 2, 5, i128::MAX] {
+            assert_eq!(div2_i128(v), v / 2, "v={v}");
+        }
+        // Verify from_ns fast/slow path boundary equivalence.
+        for ns in [
+            0i128,
+            1,
+            999_999_999,
+            1_000_000_000,
+            i128::from(u64::MAX),
+            i128::from(u64::MAX) + 1,
+        ] {
+            let ts = PtpTimestamp::from_ns(ns).unwrap();
+            assert_eq!(ts.to_ns().unwrap(), ns);
+        }
     }
 
     #[test]
@@ -490,5 +522,40 @@ mod tests {
         };
         assert_eq!(compare_bmca(&gnss, &local), Ordering::Less);
         assert_eq!(compare_bmca(&gnss, &gnss), Ordering::Equal);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_ptp_math() {
+        extern crate std;
+        let base_ns: i128 = 1_766_666_666_123_456_789;
+        let t0 = std::time::Instant::now();
+        let mut ns_sum = 0u32;
+        for i in 0..500_000i128 {
+            let ts = PtpTimestamp::from_ns(core::hint::black_box(base_ns + i * 1_007)).unwrap();
+            ns_sum = ns_sum.wrapping_add(core::hint::black_box(ts.nanos));
+        }
+        let from_ns_us = t0.elapsed().as_micros();
+
+        let t1 = std::time::Instant::now();
+        let mut off_sum = 0i128;
+        for i in 0..500_000i128 {
+            let m = compute_e2e_offset_delay(
+                core::hint::black_box(1_000 + i),
+                core::hint::black_box(1_620 + i),
+                core::hint::black_box(2_000 + i),
+                core::hint::black_box(2_380 + i),
+                0,
+                0,
+                100,
+            )
+            .unwrap();
+            off_sum =
+                off_sum.wrapping_add(core::hint::black_box(m.offset_ns + m.mean_path_delay_ns));
+        }
+        let e2e_us = t1.elapsed().as_micros();
+        std::println!(
+            "BENCH ptp_from_ns_x500k_us={from_ns_us} ptp_e2e_x500k_us={e2e_us} ns_sum={ns_sum} off_sum={off_sum}"
+        );
     }
 }

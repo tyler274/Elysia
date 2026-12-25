@@ -7,7 +7,7 @@
 
 extern crate alloc;
 
-use alloc::{format, string::String};
+use alloc::string::String;
 use core::str::FromStr;
 
 /// Supported `/proc/<pid>/<name>` entries.
@@ -138,14 +138,85 @@ pub fn parse_id_map(text: &str) -> Result<IdMapEntry, ProcMapError> {
     })
 }
 
+/// Formats `n` as right-aligned space-padded 10-column decimal ASCII.
+#[inline]
+fn write_u32_pad10(mut n: u32, dst: &mut [u8; 10]) {
+    let mut i = 10usize;
+    loop {
+        i -= 1;
+        dst[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    while i > 0 {
+        i -= 1;
+        dst[i] = b' ';
+    }
+}
+
+/// Formats `n` as unpadded base-10 ASCII into `buf` and returns the populated slice.
+#[inline]
+fn format_u64_dec(mut n: u64, buf: &mut [u8; 20]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    core::str::from_utf8(&buf[i..]).expect("ASCII decimal digits")
+}
+
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+/// Formats `n` as lowercase hex ASCII (at least `min_width` zero-padded digits).
+#[inline]
+fn write_u64_hex(mut n: u64, min_width: usize, dst: &mut [u8; 16]) -> usize {
+    let mut i = dst.len();
+    let mut digits = 0usize;
+    loop {
+        i -= 1;
+        dst[i] = HEX_LOWER[(n & 0x0f) as usize];
+        n >>= 4;
+        digits += 1;
+        if n == 0 && digits >= min_width {
+            break;
+        }
+    }
+    i
+}
+
+/// Formats a `/proc/<pid>/uid_map` or `gid_map` line into a stack buffer
+/// without heap allocation, always returning `33`.
+pub fn format_id_map_into(entry: Option<(u32, u32, u32)>, out: &mut [u8; 33]) -> usize {
+    if let Some((ins, outs, cnt)) = entry {
+        let mut col = [0u8; 10];
+        write_u32_pad10(ins, &mut col);
+        out[0..10].copy_from_slice(&col);
+        out[10] = b' ';
+        write_u32_pad10(outs, &mut col);
+        out[11..21].copy_from_slice(&col);
+        out[21] = b' ';
+        write_u32_pad10(cnt, &mut col);
+        out[22..32].copy_from_slice(&col);
+        out[32] = b'\n';
+    } else {
+        out.copy_from_slice(b"         0          0 4294967295\n");
+    }
+    33
+}
+
 /// Formats a `/proc/<pid>/uid_map` or `gid_map` line.
 #[must_use]
 pub fn format_id_map(entry: Option<(u32, u32, u32)>) -> String {
-    if let Some((ins, out, cnt)) = entry {
-        format!("{ins:10} {out:10} {cnt:10}\n")
-    } else {
-        String::from("         0          0 4294967295\n")
-    }
+    let mut buf = [0u8; 33];
+    let n = format_id_map_into(entry, &mut buf);
+    let s = core::str::from_utf8(&buf[..n]).expect("ASCII id_map line");
+    String::from(s)
 }
 
 /// Formats `/proc/<pid>/status`.
@@ -158,9 +229,22 @@ pub fn format_status(
     pid: u32,
     threads: usize,
 ) -> String {
-    format!(
-        "Name:\t{name}\nState:\t{state}\nTgid:\t{tgid}\nFDSize:\t{fd_size}\nPid:\t{pid}\nThreads:\t{threads}\n"
-    )
+    let mut out = String::with_capacity(64 + name.len() + state.len());
+    let mut num = [0u8; 20];
+    out.push_str("Name:\t");
+    out.push_str(name);
+    out.push_str("\nState:\t");
+    out.push_str(state);
+    out.push_str("\nTgid:\t");
+    out.push_str(format_u64_dec(u64::from(tgid), &mut num));
+    out.push_str("\nFDSize:\t");
+    out.push_str(format_u64_dec(fd_size as u64, &mut num));
+    out.push_str("\nPid:\t");
+    out.push_str(format_u64_dec(u64::from(pid), &mut num));
+    out.push_str("\nThreads:\t");
+    out.push_str(format_u64_dec(threads as u64, &mut num));
+    out.push('\n');
+    out
 }
 
 /// Snapshot of VMA fields formatted for `/proc/<pid>/maps`.
@@ -184,16 +268,45 @@ pub struct MapsVmaRow<'a> {
     pub name: &'a str,
 }
 
-/// Appends one formatted `/proc/<pid>/maps` line to `out`.
+/// Appends one formatted `/proc/<pid>/maps` line to `out` without
+/// intermediate heap allocation.
 pub fn push_maps_line(out: &mut String, row: &MapsVmaRow<'_>) {
-    let r = if row.read { 'r' } else { '-' };
-    let w = if row.write { 'w' } else { '-' };
-    let x = if row.execute { 'x' } else { '-' };
-    let s = if row.shared { 's' } else { 'p' };
-    out.push_str(&format!(
-        "{:x}-{:x} {r}{w}{x}{s} {:010x}                    {}\n",
-        row.start, row.end, row.file_offset, row.name
-    ));
+    let mut prefix = [0u8; 80];
+    let mut hex = [0u8; 16];
+    let mut pos = 0usize;
+
+    let s_idx = write_u64_hex(row.start as u64, 1, &mut hex);
+    let s_len = hex.len() - s_idx;
+    prefix[pos..pos + s_len].copy_from_slice(&hex[s_idx..]);
+    pos += s_len;
+    prefix[pos] = b'-';
+    pos += 1;
+
+    let e_idx = write_u64_hex(row.end as u64, 1, &mut hex);
+    let e_len = hex.len() - e_idx;
+    prefix[pos..pos + e_len].copy_from_slice(&hex[e_idx..]);
+    pos += e_len;
+
+    prefix[pos] = b' ';
+    prefix[pos + 1] = if row.read { b'r' } else { b'-' };
+    prefix[pos + 2] = if row.write { b'w' } else { b'-' };
+    prefix[pos + 3] = if row.execute { b'x' } else { b'-' };
+    prefix[pos + 4] = if row.shared { b's' } else { b'p' };
+    prefix[pos + 5] = b' ';
+    pos += 6;
+
+    let o_idx = write_u64_hex(row.file_offset, 10, &mut hex);
+    let o_len = hex.len() - o_idx;
+    prefix[pos..pos + o_len].copy_from_slice(&hex[o_idx..]);
+    pos += o_len;
+
+    prefix[pos..pos + 20].copy_from_slice(&[b' '; 20]);
+    pos += 20;
+
+    out.reserve(pos + row.name.len() + 1);
+    out.push_str(core::str::from_utf8(&prefix[..pos]).expect("ASCII maps prefix"));
+    out.push_str(row.name);
+    out.push('\n');
 }
 
 #[cfg(test)]
@@ -239,13 +352,19 @@ mod tests {
             format_id_map(Some((0, 1000, 1))),
             "         0       1000          1\n"
         );
+        assert_eq!(
+            format_id_map(Some((u32::MAX, 0, u32::MAX))),
+            alloc::format!("{:10} {:10} {:10}\n", u32::MAX, 0u32, u32::MAX)
+        );
     }
 
     #[test]
     fn status_and_maps_formatting() {
         let s = format_status("init", "R", 1, 4, 1, 1);
-        assert!(s.contains("Name:\tinit\n"));
-        assert!(s.contains("Threads:\t1\n"));
+        assert_eq!(
+            s,
+            "Name:\tinit\nState:\tR\nTgid:\t1\nFDSize:\t4\nPid:\t1\nThreads:\t1\n"
+        );
         let mut m = String::new();
         push_maps_line(
             &mut m,
@@ -261,5 +380,109 @@ mod tests {
             },
         );
         assert_eq!(m, "4000-5000 r-xp 0000000000                    [text]\n");
+
+        // Edge case: max usize start/end and >10 hex digit file_offset.
+        let mut edge = String::new();
+        let row = MapsVmaRow {
+            start: usize::MAX,
+            end: usize::MAX,
+            read: false,
+            write: true,
+            execute: false,
+            shared: true,
+            file_offset: u64::MAX,
+            name: "[edge]",
+        };
+        push_maps_line(&mut edge, &row);
+        assert_eq!(
+            edge,
+            alloc::format!(
+                "{:x}-{:x} -w-s {:010x}                    {}\n",
+                row.start,
+                row.end,
+                row.file_offset,
+                row.name
+            )
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_proc_fmt() {
+        extern crate std;
+        let t0 = std::time::Instant::now();
+        let mut id_sum = 0usize;
+        for i in 0..100_000u32 {
+            let s = format_id_map(Some((core::hint::black_box(i), 1000 + i, 1)));
+            id_sum += core::hint::black_box(s.len());
+        }
+        let id_us = t0.elapsed().as_micros();
+
+        let t1 = std::time::Instant::now();
+        let mut st_sum = 0usize;
+        for i in 0..50_000u32 {
+            let s = format_status(
+                core::hint::black_box("elysia-worker"),
+                "S",
+                core::hint::black_box(i),
+                16,
+                i,
+                4,
+            );
+            st_sum += core::hint::black_box(s.len());
+        }
+        let st_us = t1.elapsed().as_micros();
+
+        let mut maps_buf = String::with_capacity(128);
+        let row = MapsVmaRow {
+            start: 0x7fff_1000_4000,
+            end: 0x7fff_1000_9000,
+            read: true,
+            write: false,
+            execute: true,
+            shared: false,
+            file_offset: 0x2000,
+            name: "/usr/lib/libc.so.6",
+        };
+        let t2 = std::time::Instant::now();
+        let mut maps_sum = 0usize;
+        for i in 0..100_000usize {
+            maps_buf.clear();
+            let mut r = row;
+            r.start = core::hint::black_box(row.start.wrapping_add(i << 12));
+            push_maps_line(&mut maps_buf, &r);
+            maps_sum += core::hint::black_box(maps_buf.len());
+        }
+        let maps_us = t2.elapsed().as_micros();
+        std::println!(
+            "BENCH proc_id_map_x100k_us={id_us} proc_status_x50k_us={st_us} proc_maps_line_x100k_us={maps_us} id_sum={id_sum} st_sum={st_sum} maps_sum={maps_sum}"
+        );
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn kani_proc_fmt_id_map_into_exact_len() {
+        let ins: u32 = kani::any();
+        let outs: u32 = kani::any();
+        let cnt: u32 = kani::any();
+        let some_entry: bool = kani::any();
+        let mut buf = [0u8; 33];
+        let n = format_id_map_into(
+            if some_entry {
+                Some((ins, outs, cnt))
+            } else {
+                None
+            },
+            &mut buf,
+        );
+        assert_eq!(n, 33);
+        assert_eq!(buf[10], b' ');
+        assert_eq!(buf[21], b' ');
+        assert_eq!(buf[32], b'\n');
     }
 }
