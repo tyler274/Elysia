@@ -1,0 +1,10 @@
+[[entry]]
+proof = "formal/verus/tt_sync_invariants.rs"
+targets = [
+  "crates/net/tt-sync/src/ptp.rs",
+  "crates/net/tt-sync/src/tas.rs",
+  "crates/net/tt-sync/src/tte.rs",
+  "crates/net/tt-sync/src/sync_bus.rs",
+]
+symbols = ["compute_e2e_offset_delay", "TasSchedule", "fault_tolerant_midpoint", "AtomicGuardianLatch"]
+binding = "model-bound"
