@@ -21,6 +21,7 @@ pub mod discovery;
 pub mod handle;
 pub mod ioctl_dispatch;
 pub mod loopback;
+pub mod odp;
 pub mod pin;
 pub mod quota;
 pub mod rdma_cm;
@@ -28,6 +29,7 @@ pub mod rdma_core;
 #[allow(missing_docs)]
 pub mod rdma_nvirt_oracle;
 pub mod sge;
+pub mod srq_mw;
 pub mod table;
 pub mod transport;
 pub mod uapi;
