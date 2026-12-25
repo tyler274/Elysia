@@ -5,6 +5,7 @@ use crate::abi::{
     FaultKind, FaultReport,
 };
 use crate::cow::CowVmaRegion;
+use crate::partition_reset::{ColdPartitionReset, ColdResetError, FdResetEntry, PartitionPhase};
 use crate::scope::{FaultDisposition, RecoverController, RecoveryBudget};
 
 #[kani::proof]
@@ -116,4 +117,73 @@ fn kani_cow_checkpoint_quota_fails_closed_without_mutation() {
     assert!(region.write_slice(2, &payload).is_err());
     assert!(region.dirty_page_count() == 0);
     assert_bytes_eq_8(region.as_bytes(), &orig);
+}
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn kani_cold_reset_restores_cow_clears_resources_and_bumps_epoch() {
+    let mut region = CowVmaRegion::new(4, 2).unwrap();
+    let orig: [u8; 8] = kani::any();
+    assert!(region.write_slice(0, &orig).is_ok());
+    assert!(region.begin_checkpoint(12, 2).is_ok());
+
+    let idx: usize = kani::any();
+    let byte: u8 = kani::any();
+    if idx < 8 {
+        assert!(region.write_slice(idx, &[byte]).is_ok());
+    }
+
+    let mut reset: ColdPartitionReset<2, 2> = ColdPartitionReset::new(2);
+    let old_epoch = reset.epoch();
+    assert!(
+        reset
+            .register_fd(
+                0,
+                FdResetEntry {
+                    fd: 4,
+                    pinned_kernel: false,
+                    close_on_reset: true,
+                },
+            )
+            .is_ok()
+    );
+    assert!(reset.register_futex(0, 0x1000, kani::any()).is_ok());
+
+    let report = reset.reset_cold(&mut region, false).unwrap();
+    assert!(report.new_epoch > old_epoch);
+    assert!(reset.is_stale_handle(old_epoch));
+    assert!(reset.active_fd_count() == 0);
+    assert!(reset.active_futex_bucket_count() == 0);
+    assert!(reset.mapped_pages() == 0);
+    assert!(reset.phase() == PartitionPhase::Ready);
+    assert_bytes_eq_8(region.as_bytes(), &orig);
+}
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn kani_cold_reset_pinned_fd_fails_closed_without_mutation() {
+    let mut region = CowVmaRegion::new(4, 2).unwrap();
+    let mut reset: ColdPartitionReset<2, 1> = ColdPartitionReset::new(3);
+    let fd: u32 = kani::any();
+    let old_epoch = reset.epoch();
+    assert!(
+        reset
+            .register_fd(
+                0,
+                FdResetEntry {
+                    fd,
+                    pinned_kernel: true,
+                    close_on_reset: true,
+                },
+            )
+            .is_ok()
+    );
+    assert!(reset.register_futex(0, 0x2000, 1).is_ok());
+
+    assert!(reset.reset_cold(&mut region, false) == Err(ColdResetError::PinnedFdLeaked { fd }));
+    assert!(reset.epoch() == old_epoch);
+    assert!(reset.phase() == PartitionPhase::Running);
+    assert!(reset.active_fd_count() == 1);
+    assert!(reset.active_futex_bucket_count() == 1);
+    assert!(reset.mapped_pages() == 3);
 }

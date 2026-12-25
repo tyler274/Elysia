@@ -725,6 +725,9 @@ dependencies = [
 [[package]]
 name = "elysia-recover"
 version = "0.1.0"
+dependencies = [
+ "loom",
+]
 
 [[package]]
 name = "elysia-ttd"
@@ -2310,6 +2313,9 @@ version = "0.1.0"
 [[package]]
 name = "userfaultfd"
 version = "0.1.0"
+dependencies = [
+ "loom",
+]
 
 [[package]]
 name = "usertest"

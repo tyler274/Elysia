@@ -1,0 +1,10 @@
+[[entry]]
+proof = "formal/verus/recover_uffd_mpk_invariants.rs"
+targets = [
+  "crates/core/elysia-recover/src/partition_reset.rs",
+  "crates/core/userfaultfd/src/mpk_recover.rs",
+  "crates/core/userfaultfd/src/lib.rs",
+]
+symbols = ["ColdPartitionReset", "ColdResetReport", "try_advance_epoch", "MpkRecoveryTracker", "require_user_mode_only", "pkru_clear_key_bits"]
+constants = { PARTITION_EPOCH_INITIAL = 1, MPK_MAX_KEYS = 16, PKRU_AD_BIT = 1, PKRU_WD_BIT = 2, UFFD_USER_MODE_ONLY = 1 }
+binding = "model-bound"

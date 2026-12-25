@@ -10,6 +10,8 @@
 //! - [`cow`]: pure-safe [`CowVmaRegion`] scoped dirty-page snapshot/rollback
 //!   model implementing `VMA_CHECKPOINT_COW` semantics with strict dirty-page
 //!   quotas and atomic commit/rollback guarantees.
+//! - [`partition_reset`]: deterministic cold partition address-space, FD, and
+//!   futex reset orchestrator with monotonic generation epoch invalidation.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -19,6 +21,7 @@ extern crate alloc;
 
 pub mod abi;
 pub mod cow;
+pub mod partition_reset;
 pub mod scope;
 
 #[cfg(kani)]
@@ -33,6 +36,10 @@ pub use abi::{
     VMA_CHECKPOINT_COW,
 };
 pub use cow::{CowError, CowVmaRegion, RollbackStats};
+pub use partition_reset::{
+    ColdPartitionReset, ColdResetError, ColdResetReport, FdResetEntry, FutexBucketState,
+    MAX_RESET_GENERATION, PARTITION_EPOCH_INITIAL, PartitionPhase, try_advance_epoch,
+};
 pub use scope::{
     FaultDisposition, RecoverController, RecoverOutcome, RecoveryBudget, catch_segv,
     catch_segv_with_cow,

@@ -8,5 +8,8 @@ description = "Pure-safe no_std RT-M6 SEGV recovery SDK, FaultReport ABI, and VM
 [features]
 default = []
 
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
+
 [lints]
 workspace = true
