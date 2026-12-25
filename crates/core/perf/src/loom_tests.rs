@@ -116,3 +116,28 @@ fn loom_latency_hist_concurrent_record_and_snapshot() {
         assert!(final_snap.p99() <= final_snap.max());
     });
 }
+
+#[test]
+fn loom_perf_paranoid_policy_monotonic_and_redacts() {
+    use crate::safeguards::{PERF_KERNEL_ADDR_MIN, PerfParanoidPolicy};
+
+    loom::model(|| {
+        let policy = Arc::new(PerfParanoidPolicy::new(1));
+
+        let p1 = Arc::clone(&policy);
+        let raiser = thread::spawn(move || p1.raise_level(2));
+
+        let p2 = Arc::clone(&policy);
+        let downgrader = thread::spawn(move || p2.raise_level(-1));
+
+        let r = raiser.join().unwrap();
+        let _ = downgrader.join().unwrap();
+        assert!(r >= 2);
+        assert!(policy.level() >= 2);
+        assert_eq!(policy.filter_ip(PERF_KERNEL_ADDR_MIN + 0x10, false), 0);
+        assert_eq!(
+            policy.filter_ip(PERF_KERNEL_ADDR_MIN + 0x10, true),
+            PERF_KERNEL_ADDR_MIN + 0x10
+        );
+    });
+}

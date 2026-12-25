@@ -7,6 +7,8 @@
 
 extern crate alloc;
 
+pub mod safeguards;
+
 use alloc::collections::BTreeMap;
 
 /// Electrical/logical trigger mode for an interrupt line.
@@ -165,5 +167,31 @@ mod kani_proofs {
         assert_ne!(InterruptDescriptor::Spi(n), InterruptDescriptor::Ppi(n));
         assert_ne!(InterruptDescriptor::Spi(n), InterruptDescriptor::Ipi(n));
         assert_ne!(InterruptDescriptor::Ppi(n), InterruptDescriptor::Ipi(n));
+    }
+
+    #[kani::proof]
+    fn kani_irq_vector_classify_rejects_poison_and_spurious() {
+        let raw: u32 = kani::any();
+        if let Ok(v) = safeguards::classify_irq_vector(raw) {
+            assert_ne!(raw, safeguards::IRQ_POISON_VECTOR_U32);
+            assert!(raw <= safeguards::IRQ_MAX_VECTOR);
+            assert_ne!(v, safeguards::IRQ_SPURIOUS_APIC_VECTOR);
+            assert_ne!(v, safeguards::IRQ_SPURIOUS_PIC7_VECTOR);
+            assert_ne!(v, safeguards::IRQ_SPURIOUS_PIC15_VECTOR);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_irq_fsm_storm_latch_blocks_unmask_and_delivery() {
+        let w: u64 = kani::any();
+        let latched = safeguards::irq_fsm_latch_storm(w);
+        assert_ne!(latched & safeguards::IRQ_BIT_STORM_LATCH, 0);
+        assert_ne!(latched & safeguards::IRQ_BIT_MASKED, 0);
+        let after_unmask = safeguards::irq_fsm_unmask(latched);
+        assert_ne!(after_unmask & safeguards::IRQ_BIT_MASKED, 0);
+        assert!(!safeguards::irq_fsm_should_deliver(after_unmask));
+        let (after_ack, acked) = safeguards::irq_fsm_ack_if_deliverable(after_unmask);
+        assert!(!acked);
+        assert_eq!(after_ack, after_unmask);
     }
 }

@@ -22,6 +22,10 @@ pub const IPPROTO_TCP: i32 = 6;
 pub const CLOSE_ON_EXEC: i32 = 0x80000;
 /// `SOCK_NONBLOCK` modifier flag.
 pub const NONBLOCK: i32 = 0x800;
+/// Hard ceiling on valid file descriptor indices (`RLIMIT_NOFILE`).
+pub const MAX_VALID_FD: i32 = 1_048_576;
+/// Bitmask of valid socket base type bits.
+pub const SOCK_TYPE_MASK: i32 = 0xFF;
 
 /// Supported kernel socket backend selected by `socket(2)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +145,25 @@ pub fn encode_socketpair_fds(fd0: i32, fd1: i32) -> [u8; 8] {
     out
 }
 
+/// Validates that `raw_type` contains no unknown modifier bits outside
+/// `SOCK_TYPE_MASK | CLOSE_ON_EXEC | NONBLOCK` (rejecting negative/poison values).
+pub const fn validate_raw_socket_flags(raw_type: i32) -> Result<(), SocketPlanError> {
+    let allowed = SOCK_TYPE_MASK | CLOSE_ON_EXEC | NONBLOCK;
+    if (raw_type & !allowed) != 0 {
+        return Err(SocketPlanError::InvalidValue);
+    }
+    Ok(())
+}
+
+/// Validates a distinct, non-negative, in-range pair of socket file descriptors
+/// and encodes them as native-endian `[i32; 2]` bytes.
+pub fn validate_and_encode_socketpair_fds(fd0: i32, fd1: i32) -> Result<[u8; 8], SocketPlanError> {
+    if fd0 < 0 || fd1 < 0 || fd0 >= MAX_VALID_FD || fd1 >= MAX_VALID_FD || fd0 == fd1 {
+        return Err(SocketPlanError::InvalidValue);
+    }
+    Ok(encode_socketpair_fds(fd0, fd1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,6 +233,28 @@ mod tests {
         let raw = encode_socketpair_fds(7, 13);
         assert_eq!(i32::from_ne_bytes(raw[0..4].try_into().unwrap()), 7);
         assert_eq!(i32::from_ne_bytes(raw[4..8].try_into().unwrap()), 13);
+
+        assert!(validate_and_encode_socketpair_fds(7, 13).is_ok());
+        assert_eq!(
+            validate_and_encode_socketpair_fds(-1, 13),
+            Err(SocketPlanError::InvalidValue)
+        );
+        assert_eq!(
+            validate_and_encode_socketpair_fds(7, 7),
+            Err(SocketPlanError::InvalidValue)
+        );
+        assert_eq!(
+            validate_and_encode_socketpair_fds(MAX_VALID_FD, 13),
+            Err(SocketPlanError::InvalidValue)
+        );
+        assert_eq!(
+            validate_raw_socket_flags(SOCK_STREAM | CLOSE_ON_EXEC | NONBLOCK),
+            Ok(())
+        );
+        assert_eq!(
+            validate_raw_socket_flags(-1),
+            Err(SocketPlanError::InvalidValue)
+        );
     }
 }
 
@@ -237,5 +282,23 @@ mod kani_proofs {
             decode_socketpair_request(true, domain, raw_type, proto),
             Err(SocketPlanError::Fault)
         );
+    }
+
+    #[kani::proof]
+    fn kani_socket_fd_pair_and_flags_bounds() {
+        let fd0: i32 = kani::any();
+        let fd1: i32 = kani::any();
+        if let Ok(bytes) = validate_and_encode_socketpair_fds(fd0, fd1) {
+            let d0 = i32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let d1 = i32::from_ne_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+            assert!(d0 >= 0 && d0 < MAX_VALID_FD);
+            assert!(d1 >= 0 && d1 < MAX_VALID_FD);
+            assert_ne!(d0, d1);
+        }
+
+        let raw_type: i32 = kani::any();
+        if validate_raw_socket_flags(raw_type).is_ok() {
+            assert_eq!(raw_type & !(SOCK_TYPE_MASK | CLOSE_ON_EXEC | NONBLOCK), 0);
+        }
     }
 }
