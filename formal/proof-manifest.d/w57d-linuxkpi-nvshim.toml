@@ -1,0 +1,23 @@
+[[entry]]
+proof = "formal/verus/linuxkpi_nvshim_contracts_invariants.rs"
+targets = [
+    "crates/drivers/linuxkpi/src/module_abi.rs",
+    "crates/drivers/linuxkpi/src/contracts.rs",
+    "crates/drivers/linuxkpi/src/loader_hook.rs",
+    "crates/drivers/elysia-nv-shim/src/os_interface.rs",
+]
+symbols = [
+    "MODULE_ABI_MAGIC",
+    "MODULE_ABI_VERSION",
+    "ModuleExportTable",
+    "IrqHandlerTable",
+    "DmaCoherentPool",
+    "validate_module_plan",
+    "MAX_OS_ATOMIC_DELAY_US",
+    "PCI_ECAM_CONFIG_BYTES",
+    "OsMapIoSpaceReq",
+    "OsPciConfigReq",
+    "OsAllocTracker",
+]
+constants = { MODULE_ABI_MAGIC = 0x454B5049, MODULE_ABI_VERSION = 1, MAX_OS_ATOMIC_DELAY_US = 1000, PCI_ECAM_CONFIG_BYTES = 4096 }
+binding = "model-bound"

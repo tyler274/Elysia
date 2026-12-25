@@ -20,6 +20,9 @@ Apache-2.0`).
 - **`nv_state`, `prime`, `procfs`, `uvm`:** PCI identity, PRIME `dma-buf`
   geometry/sync validation, `/proc/driver/nvidia/*` formatters, and
   `/dev/nvidia-uvm` VA range tracking.
+- **`os_interface`:** clean-room native NVIDIA `os-interface.h` shim contracts
+  (`OsStatus`, `OsAllocTracker`, `OsMapIoSpaceReq`, `OsPciConfigReq`, bounded
+  atomic delays, timers, and `OsAtomicSpinlock`) bridged to `linuxkpi`.
 
 ## Verification
 

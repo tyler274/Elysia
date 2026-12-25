@@ -306,3 +306,60 @@ fn gb202_dmabuf_pool_refcount_leak_free() {
     }
     assert_eq!(pool.live_count(), 0);
 }
+
+#[kani::proof]
+fn nv_os_interface_mmio_rejects_cached_and_overflow() {
+    use crate::os_interface::{OsCacheMode, OsMapIoSpaceReq};
+
+    let mode = match kani::any::<u8>() % 3 {
+        0 => OsCacheMode::Cached,
+        1 => OsCacheMode::Uncached,
+        _ => OsCacheMode::WriteCombined,
+    };
+    let req = OsMapIoSpaceReq {
+        phys_base: kani::any(),
+        size_bytes: kani::any(),
+        cache_mode: mode,
+    };
+    if req.validate().is_ok() {
+        assert!(!matches!(mode, OsCacheMode::Cached));
+        assert!(req.phys_base != 0 && req.size_bytes != 0);
+        assert_eq!(req.phys_base & 4095, 0);
+        assert_eq!(req.size_bytes & 4095, 0);
+        assert!(req.phys_base.checked_add(req.size_bytes).is_some());
+    }
+}
+
+#[kani::proof]
+fn nv_os_interface_pci_config_bounds_and_align() {
+    use crate::os_interface::{OsPciConfigReq, PCI_ECAM_CONFIG_BYTES};
+
+    let bdf = NvPciBdf::new(0, 1, 0, 0).unwrap();
+    let offset: u16 = kani::any();
+    let width: u8 = kani::any();
+    let req = OsPciConfigReq { bdf, offset, width };
+    if req.validate().is_ok() {
+        assert!(width == 1 || width == 2 || width == 4);
+        assert_eq!(offset & ((width as u16) - 1), 0);
+        assert!((offset as u32) + (width as u32) <= PCI_ECAM_CONFIG_BYTES as u32);
+    }
+}
+
+#[kani::proof]
+fn nv_os_interface_alloc_tracker_no_double_free() {
+    use crate::os_interface::OsAllocTracker;
+
+    let mut tracker: OsAllocTracker<1> = OsAllocTracker::new();
+    let bytes: u64 = kani::any();
+    let contig: bool = kani::any();
+    if let Ok(handle) = tracker.alloc(bytes, contig) {
+        assert!(bytes > 0);
+        if contig {
+            assert_eq!(bytes & 4095, 0);
+        }
+        assert_eq!(tracker.live_bytes(), bytes);
+        assert!(tracker.free(handle).is_ok());
+        assert!(tracker.free(handle).is_err());
+        assert!(tracker.is_clean());
+    }
+}

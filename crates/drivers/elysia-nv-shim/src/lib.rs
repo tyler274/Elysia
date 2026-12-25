@@ -12,6 +12,7 @@
 //! - [`prime`]: `nvidia-drm` PRIME `dma-buf` import/export validation and refcount lifecycle.
 //! - [`procfs`]: `/proc/driver/nvidia/*` path parsing and zero-alloc text formatters.
 //! - [`nv_state`]: PCI identity and `BAR0`/`BAR1` LinuxKPI window validation.
+//! - [`os_interface`]: clean-room native NVIDIA `os-interface.h` shim contracts.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -23,6 +24,7 @@ pub mod firmware;
 pub mod gsp_rpc;
 pub mod hdcp_gsp;
 pub mod nv_state;
+pub mod os_interface;
 pub mod prime;
 pub mod procfs;
 pub mod uvm;
@@ -30,5 +32,5 @@ pub mod uvm;
 #[cfg(kani)]
 mod kani_proofs;
 
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 mod loom_tests;
