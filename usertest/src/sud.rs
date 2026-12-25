@@ -566,3 +566,176 @@ fn test_ptrace_sud_config_round_trip() {
     assert_eq!(libc::WEXITSTATUS(done), 0);
 }
 register_test!(test_ptrace_sud_config_round_trip);
+
+const EMULATED_RET: u64 = 0x4242;
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn set_ucontext_ret(uc: *mut libc::c_void, value: u64) {
+    let uc = uc.cast::<libc::ucontext_t>();
+    unsafe {
+        (*uc).uc_mcontext.gregs[libc::REG_RAX as usize] = value as i64;
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn set_ucontext_ret(uc: *mut libc::c_void, value: u64) {
+    let uc = uc.cast::<libc::ucontext_t>();
+    unsafe {
+        (*uc).uc_mcontext.regs[0] = value;
+    }
+}
+
+extern "C" fn sigsys_emulate_handler(
+    sig: libc::c_int,
+    info: *mut libc::siginfo_t,
+    uc: *mut libc::c_void,
+) {
+    assert_eq!(sig, libc::SIGSYS);
+    let raw = info.cast::<u8>();
+    unsafe {
+        SI_CODE.store(raw.add(8).cast::<i32>().read(), Ordering::SeqCst);
+        SI_CALL_ADDR.store(raw.add(16).cast::<u64>().read(), Ordering::SeqCst);
+        SI_SYSCALL.store(raw.add(24).cast::<i32>().read(), Ordering::SeqCst);
+        SI_ARCH.store(raw.add(28).cast::<u32>().read(), Ordering::SeqCst);
+        set_ucontext_ret(uc, EMULATED_RET);
+    }
+    HITS.fetch_add(1, Ordering::SeqCst);
+    SELECTOR.store(SYSCALL_DISPATCH_FILTER_ALLOW, Ordering::SeqCst);
+}
+
+extern "C" fn sigsys_emulate_keep_blocked(
+    sig: libc::c_int,
+    info: *mut libc::siginfo_t,
+    uc: *mut libc::c_void,
+) {
+    assert_eq!(sig, libc::SIGSYS);
+    let raw = info.cast::<u8>();
+    unsafe {
+        SI_CODE.store(raw.add(8).cast::<i32>().read(), Ordering::SeqCst);
+        SI_CALL_ADDR.store(raw.add(16).cast::<u64>().read(), Ordering::SeqCst);
+        SI_SYSCALL.store(raw.add(24).cast::<i32>().read(), Ordering::SeqCst);
+        SI_ARCH.store(raw.add(28).cast::<u32>().read(), Ordering::SeqCst);
+        set_ucontext_ret(uc, EMULATED_RET);
+    }
+    HITS.fetch_add(1, Ordering::SeqCst);
+}
+
+fn test_sud_emulated_return_and_ucontext_rollback() {
+    unsafe {
+        let mut action: libc::sigaction = core::mem::zeroed();
+        action.sa_sigaction = sigsys_emulate_handler as *const () as usize;
+        action.sa_flags = libc::SA_SIGINFO;
+        libc::sigemptyset(&mut action.sa_mask);
+        assert_eq!(
+            libc::sigaction(libc::SIGSYS, &action, core::ptr::null_mut()),
+            0
+        );
+    }
+    reset_observations();
+    SELECTOR.store(SYSCALL_DISPATCH_FILTER_ALLOW, Ordering::SeqCst);
+    sud_prctl(PR_SYS_DISPATCH_EXCLUSIVE_ON, 0, 0, selector_addr()).unwrap();
+
+    SELECTOR.store(SYSCALL_DISPATCH_FILTER_BLOCK, Ordering::SeqCst);
+    let (ret, ip) = raw_getppid();
+    assert_eq!(HITS.load(Ordering::SeqCst), 1);
+    assert_eq!(ret, EMULATED_RET as i64);
+    assert_eq!(SI_CODE.load(Ordering::SeqCst), SYS_USER_DISPATCH);
+    assert_eq!(SI_CALL_ADDR.load(Ordering::SeqCst), ip);
+    assert_eq!(
+        i64::from(SI_SYSCALL.load(Ordering::SeqCst)),
+        libc::SYS_getppid
+    );
+    assert_eq!(SI_ARCH.load(Ordering::SeqCst), AUDIT_ARCH);
+
+    sud_prctl(PR_SYS_DISPATCH_OFF, 0, 0, 0).unwrap();
+}
+register_test!(test_sud_emulated_return_and_ucontext_rollback);
+
+fn test_sud_trampoline_emulates_while_selector_blocked() {
+    let action = KernelSigaction {
+        handler: sigsys_emulate_keep_blocked as *const () as usize,
+        flags: libc::SA_SIGINFO as u64,
+        restorer: 0,
+        mask: 0,
+    };
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_rt_sigaction,
+            libc::SIGSYS,
+            &action as *const KernelSigaction,
+            core::ptr::null_mut::<KernelSigaction>(),
+            8usize,
+        )
+    };
+    assert_eq!(rc, 0);
+    reset_observations();
+    SELECTOR.store(SYSCALL_DISPATCH_FILTER_ALLOW, Ordering::SeqCst);
+    sud_prctl(PR_SYS_DISPATCH_EXCLUSIVE_ON, 0, 0, selector_addr()).unwrap();
+
+    SELECTOR.store(SYSCALL_DISPATCH_FILTER_BLOCK, Ordering::SeqCst);
+    let (ret, ip) = raw_getppid();
+    SELECTOR.store(SYSCALL_DISPATCH_FILTER_ALLOW, Ordering::SeqCst);
+    assert_eq!(HITS.load(Ordering::SeqCst), 1);
+    assert_eq!(ret, EMULATED_RET as i64);
+    assert_eq!(SI_CODE.load(Ordering::SeqCst), SYS_USER_DISPATCH);
+    assert_eq!(SI_CALL_ADDR.load(Ordering::SeqCst), ip);
+    assert_eq!(SI_ARCH.load(Ordering::SeqCst), AUDIT_ARCH);
+
+    sud_prctl(PR_SYS_DISPATCH_OFF, 0, 0, 0).unwrap();
+}
+register_test!(test_sud_trampoline_emulates_while_selector_blocked);
+
+fn test_sud_blocked_sigsys_kills() {
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0);
+    if pid == 0 {
+        install_sigsys_handler();
+        unsafe {
+            let mut set: libc::sigset_t = core::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGSYS);
+            if libc::sigprocmask(libc::SIG_BLOCK, &set, core::ptr::null_mut()) != 0 {
+                libc::_exit(2);
+            }
+        }
+        SELECTOR.store(SYSCALL_DISPATCH_FILTER_ALLOW, Ordering::SeqCst);
+        if sud_prctl(PR_SYS_DISPATCH_EXCLUSIVE_ON, 0, 0, selector_addr()).is_err() {
+            unsafe { libc::_exit(3) };
+        }
+        SELECTOR.store(SYSCALL_DISPATCH_FILTER_BLOCK, Ordering::SeqCst);
+        raw_getppid();
+        unsafe { libc::_exit(1) };
+    }
+    let status = wait_child(pid);
+    assert!(libc::WIFSIGNALED(status), "status {status:#x}");
+    assert_eq!(libc::WTERMSIG(status), libc::SIGSYS);
+}
+register_test!(test_sud_blocked_sigsys_kills);
+
+fn test_sud_unreadable_selector_kills_sigsegv() {
+    let page = unsafe {
+        libc::mmap(
+            core::ptr::null_mut(),
+            4096,
+            libc::PROT_NONE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    assert_ne!(page, libc::MAP_FAILED);
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0);
+    if pid == 0 {
+        if sud_prctl(PR_SYS_DISPATCH_EXCLUSIVE_ON, 0, 0, page as u64).is_err() {
+            unsafe { libc::_exit(2) };
+        }
+        raw_getppid();
+        unsafe { libc::_exit(1) };
+    }
+    let status = wait_child(pid);
+    assert_eq!(unsafe { libc::munmap(page, 4096) }, 0);
+    assert!(libc::WIFSIGNALED(status), "status {status:#x}");
+    assert_eq!(libc::WTERMSIG(status), libc::SIGSEGV);
+}
+register_test!(test_sud_unreadable_selector_kills_sigsegv);

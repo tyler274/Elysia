@@ -1,0 +1,21 @@
+[[entry]]
+proof = "formal/verus/sud_oracle_invariants.rs"
+targets = [
+    "crates/security/security/src/sud_oracle.rs",
+    "crates/security/security/src/uaccess.rs",
+]
+symbols = [
+    "SudArch",
+    "SelectorMemState",
+    "SigsysPayload",
+    "SudTrapContext",
+    "SudTrapOutcome",
+    "evaluate_sud_trap",
+    "is_default_sigtramp_return",
+    "is_valid_return_pc",
+    "apply_sigsys_return",
+    "SudAtomicLatch",
+    "run_sud_integration_oracle",
+]
+constants = { SIGSYS_SIGNUM = 31, SIGSYS_PREFIX_BYTES = 32, X86_64_SYS_RT_SIGRETURN = 15, ARM64_SYS_RT_SIGRETURN = 139, X86_64_SIGTRAMP_RET_VA = 139637976727559, ARM64_VDSO_BASE_VA = 18446604435732824064, ARM64_VDSO_PAGE_SIZE = 4096, USER_VA_MAX = 140737488351232 }
+binding = "model-bound"

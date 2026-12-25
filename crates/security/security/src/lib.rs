@@ -28,6 +28,7 @@ pub mod ptrace;
 pub mod seccomp;
 pub mod secret_directmap;
 pub mod sud;
+pub mod sud_oracle;
 pub mod toctou;
 pub mod uaccess;
 
