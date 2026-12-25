@@ -1,0 +1,16 @@
+[[entry]]
+proof = "formal/verus/rdma_ioctl_cm_invariants.rs"
+targets = [
+  "crates/net/rdma/src/ioctl_dispatch.rs",
+  "crates/net/rdma/src/rdma_cm.rs",
+]
+symbols = [
+  "CmStats",
+  "IoctlDispatcher",
+  "IoctlStats",
+  "RdmaCmManager",
+  "UcmConnParam",
+  "validate_ioctl_request",
+]
+constants = { UVERBS_ATTR_F_MANDATORY = 1, UVERBS_ATTR_F_VALID_OUTPUT = 2, RDMA_CM_MAX_PRIVATE_DATA = 56, RDMA_CM_MAX_RETRY = 7, MAX_CM_EVENTS = 64, MAX_CM_MCAST_PER_ID = 16 }
+binding = "model-bound"
