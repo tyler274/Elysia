@@ -229,3 +229,43 @@ fn kani_shadow_npt_perm_intersection_and_wx() {
         assert!(!(is_w && is_x));
     }
 }
+
+#[kani::proof]
+fn kani_passthrough_revoke_before_free_and_bar_bounds() {
+    use crate::VmmError;
+    use crate::passthrough::{PassthroughBarSlot, PassthroughFenceLatch};
+
+    // 1. Symbolic BAR validation and guest/host overlap symmetry.
+    let bar_a = PassthroughBarSlot {
+        bdf_key: 0x0001_0000,
+        guest_phys_addr: kani::any(),
+        host_phys_base: kani::any(),
+        size: kani::any(),
+        prefetchable: kani::any(),
+    };
+    let bar_b = PassthroughBarSlot {
+        bdf_key: 0x0002_0000,
+        guest_phys_addr: kani::any(),
+        host_phys_base: kani::any(),
+        size: kani::any(),
+        prefetchable: kani::any(),
+    };
+    if bar_a.validate().is_ok() && bar_b.validate().is_ok() {
+        assert!(bar_a.guest_overlaps(&bar_b) == bar_b.guest_overlaps(&bar_a));
+        assert!(bar_a.host_overlaps(&bar_b) == bar_b.host_overlaps(&bar_a));
+    }
+
+    // 2. Symbolic revoke-before-free fence latch semantics.
+    let latch = PassthroughFenceLatch::new();
+    assert!(!latch.is_safe_to_free());
+    let probe_epoch: u64 = kani::any();
+    let epoch = latch.begin_revoke();
+    assert!(epoch == 1);
+    assert!(!latch.is_safe_to_free());
+    if probe_epoch != epoch {
+        assert!(latch.ack_epoch(probe_epoch) == Err(VmmError::InvalidKvmArg));
+        assert!(!latch.is_safe_to_free());
+    }
+    assert!(latch.ack_epoch(epoch).is_ok());
+    assert!(latch.is_safe_to_free());
+}

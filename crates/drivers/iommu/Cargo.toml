@@ -10,5 +10,8 @@ elysia-core = { workspace = true }
 pci = { workspace = true }
 log = { workspace = true }
 
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
+
 [lints]
 workspace = true

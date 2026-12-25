@@ -1,0 +1,10 @@
+[[entry]]
+proof = "formal/verus/amdvi_vm_domain_invariants.rs"
+targets = [
+  "crates/drivers/iommu/src/vm_domain.rs",
+  "crates/drivers/iommu/src/amd_vi.rs",
+  "crates/virt/vmm/src/passthrough.rs",
+]
+symbols = ["VmId", "VmDomainState", "VmDmaEpochLatch", "VmPassthroughDomain", "VmDomainRegistry", "PassthroughBarSlot", "PassthroughFenceLatch", "VmPassthroughTracker"]
+constants = { PASSTHROUGH_DOMAIN_ID = 1, MAX_VM_PASSTHROUGH_DEVICES = 32, MAX_VM_DMA_MAPPINGS = 256, MAX_PASSTHROUGH_BARS = 32 }
+binding = "model-bound"

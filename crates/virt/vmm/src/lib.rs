@@ -16,6 +16,7 @@ pub mod ftmr_channel;
 pub mod kvm_abi;
 pub mod nested;
 pub mod npt;
+pub mod passthrough;
 pub mod shadow_npt;
 pub mod vcpu_sync;
 pub mod vmcb;
