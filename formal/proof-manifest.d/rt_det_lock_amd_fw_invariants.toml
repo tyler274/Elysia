@@ -1,0 +1,9 @@
+[[entry]]
+proof = "formal/verus/rt_det_lock_amd_fw_invariants.rs"
+targets = [
+  "crates/sched/rt/src/rt_det_lock_gate.rs",
+  "crates/sched/cpufreq-amd/src/amd_fw_pipeline.rs",
+]
+symbols = ["AtomicRtDetLock", "FixedOppLockRequest", "rt_pinned_cppc_req", "select_x3d_ccd"]
+constants = { DET_LOCK_UNLOCKED = 0, DET_LOCK_ENGAGED = 1, DET_LOCK_SEALED = 2, X3D_CCD0 = 0, X3D_CCD1 = 1 }
+binding = "model-bound"
