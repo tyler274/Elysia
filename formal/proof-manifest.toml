@@ -154,8 +154,14 @@ binding = "model-bound"
 
 [[entry]]
 proof = "formal/verus/ftmr_voting_invariants.rs"
-targets = ["crates/core/ftmr/src/consensus.rs", "crates/core/ftmr/src/exact.rs", "crates/core/ftmr/src/inexact.rs"]
-symbols = ["OM1_NODES", "SM1_NODES"]
+targets = [
+  "crates/core/ftmr/src/consensus.rs",
+  "crates/core/ftmr/src/exact.rs",
+  "crates/core/ftmr/src/inexact.rs",
+  "crates/core/ftmr/src/replica_ring.rs",
+  "crates/virt/vmm/src/ftmr_channel.rs",
+]
+symbols = ["OM1_NODES", "SM1_NODES", "ChannelReplicaRing", "TmrReplicaGroup"]
 binding = "model-bound"
 
 [[entry]]

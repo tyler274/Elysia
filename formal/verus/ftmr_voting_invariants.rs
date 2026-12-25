@@ -454,4 +454,104 @@ pub proof fn lemma_sm1_validity_for_loyal_source(v: int, dflt: int)
     assert(set![v].contains(set![v].choose()));
 }
 
+// ---------------------------------------------------------------------------
+// Wait-free typed SPSC replica ring (`crates/core/ftmr/src/replica_ring.rs`).
+// Models `ChannelReplicaRing<T, CAP>` where `head <= tail`, `tail - head <= cap`,
+// and `buf` holds the exact FIFO sequence of enqueued elements.
+// ---------------------------------------------------------------------------
+
+pub struct SpecReplicaRing {
+    pub head: nat,
+    pub tail: nat,
+    pub cap: nat,
+    pub buf: Seq<int>,
+}
+
+pub open spec fn spec_ring_wf(r: SpecReplicaRing) -> bool {
+    r.cap > 0
+        && r.head <= r.tail
+        && r.tail - r.head <= r.cap
+        && r.buf.len() == r.tail - r.head
+}
+
+pub open spec fn spec_ring_push(r: SpecReplicaRing, val: int) -> SpecReplicaRing {
+    if r.tail - r.head < r.cap {
+        SpecReplicaRing {
+            head: r.head,
+            tail: r.tail + 1,
+            cap: r.cap,
+            buf: r.buf.push(val),
+        }
+    } else {
+        r
+    }
+}
+
+pub open spec fn spec_ring_pop(r: SpecReplicaRing) -> (Option<int>, SpecReplicaRing) {
+    if r.head < r.tail && r.buf.len() > 0 {
+        (
+            Some(r.buf[0]),
+            SpecReplicaRing {
+                head: r.head + 1,
+                tail: r.tail,
+                cap: r.cap,
+                buf: r.buf.skip(1),
+            },
+        )
+    } else {
+        (None, r)
+    }
+}
+
+pub proof fn lemma_ring_push_preserves_wf_and_fifo(r: SpecReplicaRing, val: int)
+    requires
+        spec_ring_wf(r),
+        r.tail - r.head < r.cap,
+    ensures
+        spec_ring_wf(spec_ring_push(r, val)),
+        spec_ring_push(r, val).buf.len() == r.buf.len() + 1,
+        spec_ring_push(r, val).buf.last() == val,
+{
+}
+
+pub proof fn lemma_ring_full_rejects_without_overwrite(r: SpecReplicaRing, val: int)
+    requires
+        spec_ring_wf(r),
+        r.tail - r.head == r.cap,
+    ensures
+        spec_ring_push(r, val) == r,
+        spec_ring_wf(spec_ring_push(r, val)),
+{
+}
+
+pub proof fn lemma_ring_pop_returns_oldest_and_preserves_wf(r: SpecReplicaRing)
+    requires
+        spec_ring_wf(r),
+        r.head < r.tail,
+    ensures
+        spec_ring_pop(r).0 == Some(r.buf[0]),
+        spec_ring_wf(spec_ring_pop(r).1),
+        spec_ring_pop(r).1.buf.len() + 1 == r.buf.len(),
+{
+}
+
+pub proof fn lemma_ring_empty_pop_is_none(r: SpecReplicaRing)
+    requires
+        spec_ring_wf(r),
+        r.head == r.tail,
+    ensures
+        spec_ring_pop(r).0 == None::<int>,
+        spec_ring_pop(r).1 == r,
+{
+}
+
+pub proof fn lemma_replica_ring_non_vacuous_witnesses()
+    ensures
+        spec_ring_wf(SpecReplicaRing { head: 0, tail: 0, cap: 4, buf: Seq::empty() }),
+        spec_ring_push(SpecReplicaRing { head: 0, tail: 0, cap: 2, buf: Seq::empty() }, 7).buf
+            == seq![7int],
+        !spec_ring_wf(SpecReplicaRing { head: 0, tail: 3, cap: 2, buf: seq![1int, 2int, 3int] }),
+{
+}
+
 } // verus!

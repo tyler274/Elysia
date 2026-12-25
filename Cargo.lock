@@ -2370,6 +2370,7 @@ dependencies = [
 name = "vmm"
 version = "0.2.2"
 dependencies = [
+ "ftmr",
  "loom",
  "proptest",
 ]
