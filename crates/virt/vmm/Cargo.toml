@@ -6,6 +6,7 @@ description = "Pure-safe AMD SVM (VMCB, VMEXIT, NPT) and KVM ABI primitives for 
 license = "MIT"
 
 [dependencies]
+ftmr = { path = "../../core/ftmr" }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 proptest = "1.6"
