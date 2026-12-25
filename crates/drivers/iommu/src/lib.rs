@@ -12,3 +12,4 @@
 extern crate alloc;
 
 pub mod amd_vi;
+pub mod quarantine;

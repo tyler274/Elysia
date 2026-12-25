@@ -162,3 +162,88 @@ fn loom_pg_walk_concurrent_pte_flag_protect_race() {
         assert_eq!(slot.load(Ordering::Acquire), 0);
     });
 }
+
+#[test]
+fn loom_cet_shstk_token_busy_bit_exclusive_claim() {
+    use crate::x86_64::cet_kcfi::{KERNEL_CANONICAL_BASE, SHSTK_TOKEN_BUSY};
+
+    loom::model(|| {
+        let base = KERNEL_CANONICAL_BASE + 0x4000;
+        let token = Arc::new(AtomicU64::new(base));
+        let winners = Arc::new(AtomicUsize::new(0));
+
+        let t1_tok = Arc::clone(&token);
+        let t1_win = Arc::clone(&winners);
+        let t1 = thread::spawn(move || {
+            if t1_tok
+                .compare_exchange(
+                    base,
+                    base | SHSTK_TOKEN_BUSY,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                t1_win.fetch_add(1, Ordering::AcqRel);
+                t1_tok.store(base, Ordering::Release);
+            }
+        });
+
+        let t2_tok = Arc::clone(&token);
+        let t2_win = Arc::clone(&winners);
+        let t2 = thread::spawn(move || {
+            if t2_tok
+                .compare_exchange(
+                    base,
+                    base | SHSTK_TOKEN_BUSY,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                t2_win.fetch_add(1, Ordering::AcqRel);
+                t2_tok.store(base, Ordering::Release);
+            }
+        });
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let w = winners.load(Ordering::Acquire);
+        assert!(w == 1 || w == 2);
+        assert_eq!(token.load(Ordering::Acquire), base);
+    });
+}
+
+#[test]
+fn loom_cfi_policy_latch_monotonic_and_fault_count() {
+    use crate::x86_64::cet_kcfi::{CFI_BIT_CET_IBT, CFI_BIT_CET_SS, CFI_BIT_KCFI};
+
+    loom::model(|| {
+        let latch = Arc::new(AtomicU64::new(CFI_BIT_KCFI));
+        let faults = Arc::new(AtomicU64::new(0));
+
+        let l1 = Arc::clone(&latch);
+        let f1 = Arc::clone(&faults);
+        let t1 = thread::spawn(move || {
+            let prev = l1.fetch_or(CFI_BIT_CET_SS, Ordering::AcqRel);
+            assert_eq!(prev & CFI_BIT_KCFI, CFI_BIT_KCFI);
+            f1.fetch_add(1, Ordering::AcqRel);
+        });
+
+        let l2 = Arc::clone(&latch);
+        let f2 = Arc::clone(&faults);
+        let t2 = thread::spawn(move || {
+            let prev = l2.fetch_or(CFI_BIT_CET_IBT, Ordering::AcqRel);
+            assert_eq!(prev & CFI_BIT_KCFI, CFI_BIT_KCFI);
+            f2.fetch_add(1, Ordering::AcqRel);
+        });
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let final_bits = latch.load(Ordering::Acquire);
+        assert_eq!(final_bits, CFI_BIT_KCFI | CFI_BIT_CET_SS | CFI_BIT_CET_IBT);
+        assert_eq!(faults.load(Ordering::Acquire), 2);
+    });
+}

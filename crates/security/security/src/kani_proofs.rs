@@ -1030,3 +1030,78 @@ fn kani_shadow_stack_token_and_rop_invariant() {
         token_val == base && (token_val & SHSTK_TOKEN_BUSY) == 0
     );
 }
+
+#[kani::proof]
+fn kani_module_admission_fails_closed() {
+    use crate::driver_containment::*;
+
+    let lockdown = match kani::any::<u8>() % 3 {
+        0 => LockdownMode::Off,
+        1 => LockdownMode::Integrity,
+        _ => LockdownMode::Confidentiality,
+    };
+    let secure_boot: bool = kani::any();
+    let key_status = match kani::any::<u8>() % 5 {
+        0 => KeyTrustStatus::TrustedCore,
+        1 => KeyTrustStatus::TrustedFirstParty,
+        2 => KeyTrustStatus::TrustedThirdParty,
+        3 => KeyTrustStatus::Revoked,
+        _ => KeyTrustStatus::Unknown,
+    };
+    let req = ModuleLoadRequest {
+        signature_present: kani::any(),
+        signature_valid: kani::any(),
+        digest_matches: kani::any(),
+        key_status,
+        svn: kani::any(),
+        min_fused_svn: kani::any(),
+        proprietary: kani::any(),
+        out_of_tree: kani::any(),
+        force_load: kani::any(),
+    };
+
+    let res = evaluate_module_admission(lockdown, secure_boot, &req);
+    if req.signature_present
+        && (key_status == KeyTrustStatus::Revoked
+            || !req.signature_valid
+            || !req.digest_matches
+            || req.svn < req.min_fused_svn)
+    {
+        assert!(res.is_err());
+    } else if let Ok(adm) = res {
+        if req.proprietary {
+            assert_ne!(adm.tier, TrustTier::CoreSigned);
+            assert_eq!(adm.tier, TrustTier::QuarantinedProprietary);
+            assert!(adm.requires_iommu_quarantine);
+            assert!(adm.taint.contains(TaintFlags::PROPRIETARY));
+            assert_ne!(lockdown, LockdownMode::Confidentiality);
+        }
+        if secure_boot || lockdown != LockdownMode::Off {
+            assert!(req.signature_present);
+        }
+    }
+}
+
+#[kani::proof]
+fn kani_tcb_boundary_denies_privileged_for_quarantined() {
+    use crate::driver_containment::*;
+
+    let cap = match kani::any::<u8>() % 8 {
+        0 => TcbCapability::DirectMapWrite,
+        1 => TcbCapability::PageTableModify,
+        2 => TcbCapability::MsrWrite,
+        3 => TcbCapability::PhysicalMemoryRaw,
+        4 => TcbCapability::CryptoKeyAccess,
+        5 => TcbCapability::IommuBypass,
+        6 => TcbCapability::SafeDmaRequest,
+        _ => TcbCapability::MmioBarAccess,
+    };
+    let taint = AtomicTaintState::new();
+    let res = TcbBoundaryGuard::check_capability(TrustTier::QuarantinedProprietary, cap, &taint);
+    let allowed = matches!(
+        cap,
+        TcbCapability::SafeDmaRequest | TcbCapability::MmioBarAccess
+    );
+    assert_eq!(res.is_ok(), allowed);
+    assert_eq!(taint.load().contains(TaintFlags::CFI_VIOLATED), !allowed);
+}
