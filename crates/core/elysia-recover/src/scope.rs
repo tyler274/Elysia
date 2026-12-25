@@ -73,19 +73,22 @@ impl RecoveryBudget {
     }
 
     /// Records a fault at `now_ns`, returning `Some(attempt)` if permitted or
-    /// `None` if exhausted.
+    /// `None` if exhausted or poisoned (`now_ns == u64::MAX`, `DAB-1213`).
     pub fn try_consume(&mut self, now_ns: u64) -> Option<u32> {
-        if self.max_faults == 0 {
+        if self.max_faults == 0 || now_ns == u64::MAX {
             return None;
         }
-        if self.window_ns > 0 && now_ns.saturating_sub(self.window_start_ns) >= self.window_ns {
+        if self.window_ns > 0
+            && now_ns > self.window_start_ns
+            && (now_ns - self.window_start_ns) >= self.window_ns
+        {
             self.window_start_ns = now_ns;
             self.count = 0;
         }
         if self.count >= self.max_faults {
             return None;
         }
-        self.count += 1;
+        self.count = self.count.checked_add(1)?;
         Some(self.count)
     }
 

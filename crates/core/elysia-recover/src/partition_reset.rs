@@ -193,12 +193,20 @@ impl<const FDS: usize, const FUTEXES: usize> ColdPartitionReset<FDS, FUTEXES> {
     }
 
     /// Records an FD entry in `slot` while the partition is running.
+    ///
+    /// Rejects overwriting an existing pinned kernel FD so callers cannot
+    /// bypass [`ColdResetError::PinnedFdLeaked`] checks (`CWE-459`).
     pub fn register_fd(&mut self, slot: usize, entry: FdResetEntry) -> Result<(), ColdResetError> {
         if self.phase != PartitionPhase::Running {
             return Err(ColdResetError::InvalidPhase);
         }
         if slot >= FDS {
             return Err(ColdResetError::SlotOutOfBounds);
+        }
+        if let Some(existing) = self.fds[slot]
+            && existing.pinned_kernel
+        {
+            return Err(ColdResetError::PinnedFdLeaked { fd: existing.fd });
         }
         self.fds[slot] = Some(entry);
         Ok(())
@@ -478,6 +486,19 @@ mod tests {
         assert_eq!(reset.active_futex_bucket_count(), 1);
         assert_eq!(reset.mapped_pages(), 1);
         assert!(cow.is_checkpoint_active());
+
+        // CWE-459: overwriting a pinned FD slot must fail closed.
+        assert_eq!(
+            reset.register_fd(
+                0,
+                FdResetEntry {
+                    fd: 12,
+                    pinned_kernel: false,
+                    close_on_reset: true,
+                },
+            ),
+            Err(ColdResetError::PinnedFdLeaked { fd: 11 })
+        );
 
         let report = reset.reset_cold(&mut cow, true).unwrap();
         assert_eq!(report.forced_pinned_fds, 1);

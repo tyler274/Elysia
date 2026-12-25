@@ -176,6 +176,29 @@ fn recover_controller_fail_closed_budget_and_quarantine() {
             ..
         }
     ));
+
+    // DAB-1213/CWE-835: poisoned u64::MAX timestamp must fail closed to quarantine
+    // instead of resetting the anti-livelock window.
+    let mut poisoned = RecoverController::new(
+        ElysiaFaultPolicy::RestartPartition,
+        RecoveryBudget::new(2, 500),
+        true,
+    );
+    assert!(matches!(
+        catch_segv(&mut poisoned, || Err::<i32, _>(sample(100))).unwrap(),
+        RecoverOutcome::Recovered {
+            disposition: FaultDisposition::RestartCold { attempt: 1 },
+            ..
+        }
+    ));
+    assert!(matches!(
+        catch_segv(&mut poisoned, || Err::<i32, _>(sample(u64::MAX))).unwrap(),
+        RecoverOutcome::Escalated {
+            disposition: FaultDisposition::Quarantined,
+            ..
+        }
+    ));
+    assert!(poisoned.is_quarantined());
 }
 
 #[test]

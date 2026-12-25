@@ -456,6 +456,9 @@ impl<const N: usize> FlightRecorder<N> {
         disposition: FaultDisposition,
         restored_pages: u32,
     ) -> Result<u64, RecoverError> {
+        // Validate BEFORE incrementing next_seq so invalid reports never create
+        // sequence holes or inflate total_recorded() (CWE-362/CWE-190).
+        report.validate()?;
         let seq = self.next_seq.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let rec = FlightRecord::from_report(seq, report, disposition, restored_pages)?;
         let idx = ((seq - 1) as usize) & (N - 1);
@@ -666,6 +669,16 @@ mod tests {
         let slot1 = rec.read_slot(1).expect("slot 1 populated");
         assert_eq!(slot1.seq, 2);
         assert_eq!(slot1.restored_pages, 1);
+
+        // Invalid report must NOT increment next_seq or write a slot.
+        let mut bad = guard;
+        bad.reserved = 1;
+        assert_eq!(
+            rec.record(&bad, FaultDisposition::Quarantined, 0),
+            Err(RecoverError::NonZeroReserved)
+        );
+        assert_eq!(rec.total_recorded(), 3);
+        assert_eq!(rec.dropped_count(), 1);
     }
 }
 

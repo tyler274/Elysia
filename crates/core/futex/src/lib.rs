@@ -74,12 +74,17 @@ pub struct DecodedLegacyOp {
     pub use_realtime_clock: bool,
 }
 
-/// Decodes a legacy `futex(2)` `op` word and rejects unsupported realtime-clock
-/// combinations with [`FutexError::NotSupported`] (`ENOSYS`), matching Linux.
+/// Decodes a legacy `futex(2)` `op` word and rejects unknown command codes or
+/// unsupported realtime-clock combinations with [`FutexError::NotSupported`]
+/// (`ENOSYS`), matching Linux (`CWE-20`).
 pub const fn decode_legacy_op(op: i32) -> Result<DecodedLegacyOp, FutexError> {
     let cmd = op & !(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
     let private = (op & FUTEX_PRIVATE_FLAG) != 0;
     let use_realtime_clock = (op & FUTEX_CLOCK_REALTIME) != 0;
+
+    if cmd < 0 || cmd > FUTEX_LOCK_PI2 {
+        return Err(FutexError::NotSupported);
+    }
 
     if use_realtime_clock
         && cmd != FUTEX_WAIT_BITSET
@@ -133,13 +138,18 @@ pub const fn check_key_alignment(addr: usize) -> Result<(), FutexError> {
     Ok(())
 }
 
-/// Validates a futex2 user address: rejects null with [`FutexError::Fault`]
-/// and misaligned addresses with [`FutexError::InvalidValue`].
+/// Validates a futex2 user address: rejects null with [`FutexError::Fault`],
+/// misaligned addresses with [`FutexError::InvalidValue`], and 4-byte access
+/// ranges that wrap past `u64::MAX` (`CWE-190`/`CWE-787`).
 pub const fn validate_futex2_uaddr(uaddr: u64) -> Result<(), FutexError> {
+    let word_bytes = core::mem::size_of::<u32>() as u64;
     if uaddr == 0 {
         return Err(FutexError::Fault);
     }
-    if !uaddr.is_multiple_of(core::mem::size_of::<u32>() as u64) {
+    if !uaddr.is_multiple_of(word_bytes) {
+        return Err(FutexError::InvalidValue);
+    }
+    if uaddr.checked_add(word_bytes).is_none() {
         return Err(FutexError::InvalidValue);
     }
     Ok(())
@@ -369,5 +379,64 @@ mod tests {
             validate_futex2_waitv_entry(0, 0x1000, FUTEX2_SIZE_U32, 1),
             Err(FutexError::InvalidValue)
         );
+    }
+
+    #[test]
+    fn security_rejects_unknown_legacy_op_and_uaddr_wraparound() {
+        // CWE-20: reserved/negative legacy futex commands rejected with ENOSYS.
+        assert_eq!(decode_legacy_op(-1), Err(FutexError::NotSupported));
+        assert_eq!(
+            decode_legacy_op(FUTEX_WAIT | (1 << 10)),
+            Err(FutexError::NotSupported)
+        );
+        assert_eq!(
+            decode_legacy_op(FUTEX_LOCK_PI2 + 1),
+            Err(FutexError::NotSupported)
+        );
+
+        // CWE-190/CWE-787: 4-byte aligned address at u64::MAX - 3 wraps on load.
+        assert_eq!(
+            validate_futex2_uaddr(u64::MAX - 3),
+            Err(FutexError::InvalidValue)
+        );
+        assert_eq!(validate_futex2_uaddr(u64::MAX - 7), Ok(()));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_validate_futex2_uaddr_non_null_aligned_and_wrap_free() {
+        let uaddr: u64 = kani::any();
+        match validate_futex2_uaddr(uaddr) {
+            Ok(()) => {
+                assert!(uaddr != 0);
+                assert!(uaddr % 4 == 0);
+                assert!(uaddr.checked_add(4).is_some());
+            }
+            Err(FutexError::Fault) => assert!(uaddr == 0),
+            Err(FutexError::InvalidValue) => {
+                assert!(uaddr != 0);
+                assert!(uaddr % 4 != 0 || uaddr.checked_add(4).is_none());
+            }
+            Err(FutexError::NotSupported) => unreachable!(),
+        }
+    }
+
+    #[kani::proof]
+    fn kani_decode_legacy_op_bounds_cmd_and_realtime_gate() {
+        let op: i32 = kani::any();
+        if let Ok(decoded) = decode_legacy_op(op) {
+            assert!(decoded.cmd >= 0 && decoded.cmd <= FUTEX_LOCK_PI2);
+            if decoded.use_realtime_clock {
+                assert!(
+                    decoded.cmd == FUTEX_WAIT_BITSET
+                        || decoded.cmd == FUTEX_LOCK_PI
+                        || decoded.cmd == FUTEX_LOCK_PI2
+                );
+            }
+        }
     }
 }

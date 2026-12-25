@@ -16,6 +16,14 @@ use ttd::wire::{MAX_RAW_FRAME_LEN, WireChannel, WireError, WireStreamDecoder};
 pub const CHECKPOINT_FLAG_MEM_WRITE: u8 = 1;
 /// `BranchCheckpoint` flag indicating a recorded 64-bit register write (`arg0=reg`, `arg1=val`).
 pub const CHECKPOINT_FLAG_REG_WRITE: u8 = 2;
+/// Maximum `.elysiatrace` file size accepted by [`TraceStream::from_file`] (64 MiB, `CWE-770`).
+pub const MAX_TRACE_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum number of `.elysiatrace` records loaded into memory (`CWE-770`).
+pub const MAX_TRACE_RECORDS: usize = 1_000_000;
+/// Maximum total payload bytes retained by [`demux_wire_bytes`] (64 MiB, `CWE-400`).
+pub const MAX_DEMUX_STREAM_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum concurrent watchpoints installed on a [`ReplayCursor`] (`CWE-400`).
+pub const MAX_WATCHPOINTS: usize = 1_024;
 
 /// Errors returned by `elysia-ttd` trace loading, demuxing, or replay.
 #[derive(Debug)]
@@ -85,16 +93,25 @@ pub struct MuxedWireStreams {
 }
 
 /// Demultiplexes a raw `COBS`-framed `elysia-wire` byte stream into `Ch0..Ch3`.
+///
+/// Caps total retained payload bytes at [`MAX_DEMUX_STREAM_BYTES`] (`CWE-400`).
 pub fn demux_wire_bytes(raw: &[u8]) -> MuxedWireStreams {
     let mut decoder = WireStreamDecoder::new();
     let mut scratch = [0u8; MAX_RAW_FRAME_LEN];
     let mut out = MuxedWireStreams::default();
+    let mut retained_bytes = 0usize;
 
     for &b in raw {
         if let Some(res) = decoder.push_byte(b, &mut scratch) {
             match res {
                 Ok(frame) => {
-                    out.frames_decoded += 1;
+                    let next_total = retained_bytes.saturating_add(frame.payload.len());
+                    if next_total > MAX_DEMUX_STREAM_BYTES {
+                        out.bad_frames = out.bad_frames.saturating_add(1);
+                        break;
+                    }
+                    retained_bytes = next_total;
+                    out.frames_decoded = out.frames_decoded.saturating_add(1);
                     match frame.header.channel {
                         WireChannel::Console => out.console.extend_from_slice(frame.payload),
                         WireChannel::Telemetry => out.telemetry.extend_from_slice(frame.payload),
@@ -102,7 +119,7 @@ pub fn demux_wire_bytes(raw: &[u8]) -> MuxedWireStreams {
                         WireChannel::McpRpc => out.mcp_rpc.extend_from_slice(frame.payload),
                     }
                 }
-                Err(_) => out.bad_frames += 1,
+                Err(_) => out.bad_frames = out.bad_frames.saturating_add(1),
             }
         }
     }
@@ -149,7 +166,19 @@ impl TraceStream {
             ));
         }
 
-        let mut records = Vec::with_capacity(body.len() / TRACE_RECORD_LEN);
+        if bytes.len() as u64 > MAX_TRACE_FILE_BYTES {
+            return Err(TtdError::InvalidTraceFormat(
+                "trace exceeds MAX_TRACE_FILE_BYTES",
+            ));
+        }
+        let record_count = body.len() / TRACE_RECORD_LEN;
+        if record_count > MAX_TRACE_RECORDS {
+            return Err(TtdError::InvalidTraceFormat(
+                "trace exceeds MAX_TRACE_RECORDS",
+            ));
+        }
+
+        let mut records = Vec::with_capacity(record_count);
         let mut mem_writes = Vec::new();
         let mut reg_writes = Vec::new();
 
@@ -165,9 +194,13 @@ impl TraceStream {
                         cpu: rec.cpu,
                     });
                 } else if rec.flags == CHECKPOINT_FLAG_REG_WRITE {
+                    // Reject oversized register indices rather than truncating (CWE-681).
+                    let reg = u16::try_from(rec.arg0).map_err(|_| {
+                        TtdError::InvalidTraceFormat("register write index exceeds u16::MAX")
+                    })?;
                     reg_writes.push(RegWriteEntry {
                         cpu: rec.cpu,
-                        reg: (rec.arg0 & 0xFFFF) as u16,
+                        reg,
                         seq: rec.seq,
                         val: rec.arg1,
                     });
@@ -179,15 +212,26 @@ impl TraceStream {
         Self::from_records_and_writes(records, mem_writes, reg_writes)
     }
 
-    /// Loads a `.elysiatrace` file from disk.
+    /// Loads a `.elysiatrace` file from disk after enforcing [`MAX_TRACE_FILE_BYTES`].
     pub fn from_file(path: &Path) -> Result<Self, TtdError> {
+        let meta = fs::metadata(path)?;
+        if meta.len() > MAX_TRACE_FILE_BYTES {
+            return Err(TtdError::InvalidTraceFormat(
+                "trace file exceeds MAX_TRACE_FILE_BYTES",
+            ));
+        }
         let bytes = fs::read(path)?;
         Self::from_elysiatrace_bytes(&bytes)
     }
 
     /// Encodes a [`TraceStream`] back into `ELYSTRC1` `.elysiatrace` bytes.
     pub fn encode_elysiatrace(records: &[TraceRecord]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(TRACE_MAGIC.len() + records.len() * TRACE_RECORD_LEN);
+        let cap = records
+            .len()
+            .checked_mul(TRACE_RECORD_LEN)
+            .and_then(|n| n.checked_add(TRACE_MAGIC.len()))
+            .unwrap_or(TRACE_MAGIC.len());
+        let mut out = Vec::with_capacity(cap);
         out.extend_from_slice(&TRACE_MAGIC);
         let mut buf = [0u8; TRACE_RECORD_LEN];
         for rec in records {
@@ -351,11 +395,18 @@ impl ReplayCursor {
         self.current_record().map_or(0, |r| r.seq)
     }
 
-    /// Installs a breakpoint or watchpoint.
-    pub fn insert_watchpoint(&mut self, kind: WatchKind, addr: u64, len: u32) {
-        if !self.watchpoints.contains(&(kind, addr, len)) {
-            self.watchpoints.push((kind, addr, len));
+    /// Installs a breakpoint or watchpoint if below [`MAX_WATCHPOINTS`].
+    ///
+    /// Returns `true` if installed or already present, `false` if the cap is reached (`CWE-400`).
+    pub fn insert_watchpoint(&mut self, kind: WatchKind, addr: u64, len: u32) -> bool {
+        if self.watchpoints.contains(&(kind, addr, len)) {
+            return true;
         }
+        if self.watchpoints.len() >= MAX_WATCHPOINTS {
+            return false;
+        }
+        self.watchpoints.push((kind, addr, len));
+        true
     }
 
     /// Removes a breakpoint or watchpoint.
@@ -458,5 +509,40 @@ impl ReplayCursor {
         StopReason::EndOfTrace {
             seq: recs[self.pos].seq,
         }
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_oversized_reg_index_and_caps_watchpoints() {
+        // CWE-681: reg index > u16::MAX must fail closed rather than truncating to 0.
+        let bad_reg = vec![TraceRecord {
+            seq: 1,
+            timestamp_ns: 100,
+            cpu: 0,
+            kind: TraceEventKind::BranchCheckpoint,
+            flags: CHECKPOINT_FLAG_REG_WRITE,
+            pid: 1,
+            arg0: u64::from(u16::MAX) + 1,
+            arg1: 0xDEAD,
+        }];
+        let bytes = TraceStream::encode_elysiatrace(&bad_reg);
+        assert!(matches!(
+            TraceStream::from_elysiatrace_bytes(&bytes),
+            Err(TtdError::InvalidTraceFormat(_))
+        ));
+
+        // CWE-400: ReplayCursor watchpoints are hard-capped at MAX_WATCHPOINTS.
+        let ok_trace = TraceStream::from_records_and_writes(Vec::new(), Vec::new(), Vec::new())
+            .expect("empty trace");
+        let mut cursor = ReplayCursor::new_at_start(ok_trace);
+        for i in 0..MAX_WATCHPOINTS {
+            assert!(cursor.insert_watchpoint(WatchKind::WriteWatch, i as u64 * 8, 8));
+        }
+        assert!(cursor.insert_watchpoint(WatchKind::WriteWatch, 0, 8));
+        assert!(!cursor.insert_watchpoint(WatchKind::WriteWatch, 0xDEAD_0000, 8));
     }
 }

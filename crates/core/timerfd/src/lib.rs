@@ -162,13 +162,15 @@ impl TimerFdCore {
 
         let elapsed_ns = (now - exp).as_nanos();
         let interval_ns = self.interval.as_nanos().max(1);
-        let periods = (elapsed_ns / interval_ns) + 1;
+        // Saturating +1 prevents u128 overflow/wrap to 0 (CWE-190/CWE-835).
+        let periods = (elapsed_ns / interval_ns).saturating_add(1);
         let count = u64::try_from(periods).unwrap_or(u64::MAX);
 
         let advance_ns = periods.saturating_mul(interval_ns);
         let secs = u64::try_from(advance_ns / 1_000_000_000).unwrap_or(u64::MAX);
         let nanos = (advance_ns % 1_000_000_000) as u32;
-        self.expiration = exp.checked_add(Duration::new(secs, nanos));
+        // Saturate at Duration::MAX rather than silently disarming periodic timers (CWE-190).
+        self.expiration = Some(exp.saturating_add(Duration::new(secs, nanos)));
 
         Ok(count)
     }
@@ -326,5 +328,75 @@ mod tests {
         )
         .unwrap();
         assert_eq!(t.expiration(), Some(Duration::MAX));
+    }
+
+    #[test]
+    fn security_periodic_max_duration_saturates_without_disarm_or_panic() {
+        // CWE-190/CWE-835: extreme elapsed_ns with 1ns interval must not overflow or
+        // silently disarm an armed periodic timer.
+        let mut t = TimerFdCore::new(TimerClock::Monotonic, 0);
+        t.settime(
+            TFD_TIMER_ABSTIME,
+            TimerSpec {
+                interval: Duration::from_nanos(1),
+                value: Duration::from_secs(1),
+            },
+            Duration::ZERO,
+            0,
+        )
+        .unwrap();
+        assert_eq!(t.take_expirations(Duration::MAX, 0), Ok(u64::MAX));
+        assert_eq!(t.expiration(), Some(Duration::MAX));
+
+        // Subsequent poll at Duration::MAX remains armed and saturates cleanly.
+        assert_eq!(t.take_expirations(Duration::MAX, 0), Ok(1));
+        assert_eq!(t.expiration(), Some(Duration::MAX));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_periodic_take_expirations_never_panics_or_disarms() {
+        let exp_secs: u64 = kani::any();
+        let exp_ns: u32 = kani::any();
+        let now_secs: u64 = kani::any();
+        let now_ns: u32 = kani::any();
+        let int_secs: u64 = kani::any();
+        let int_ns: u32 = kani::any();
+
+        if exp_ns >= 1_000_000_000 || now_ns >= 1_000_000_000 || int_ns >= 1_000_000_000 {
+            return;
+        }
+        let exp = Duration::new(exp_secs, exp_ns);
+        let now = Duration::new(now_secs, now_ns);
+        let interval = Duration::new(int_secs, int_ns);
+        if interval.is_zero() || exp.is_zero() {
+            return;
+        }
+
+        let mut t = TimerFdCore::new(TimerClock::Monotonic, 0);
+        assert!(
+            t.settime(
+                TFD_TIMER_ABSTIME,
+                TimerSpec {
+                    interval,
+                    value: exp,
+                },
+                Duration::ZERO,
+                0,
+            )
+            .is_ok()
+        );
+        let count = t.take_expirations(now, 0).unwrap();
+        assert!(t.expiration().is_some());
+        if now >= exp {
+            assert!(count >= 1);
+            assert!(t.expiration().unwrap() >= exp);
+        } else {
+            assert!(count == 0);
+        }
     }
 }
