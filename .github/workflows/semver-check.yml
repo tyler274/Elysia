@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "semver-check-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
   semver-and-rustdoc:
     name: SemVer 2.0.0 & RustDoc Hygiene

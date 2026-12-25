@@ -147,6 +147,61 @@ STRICT_SAFETY_CRATES=(
     "crates/virt/elysia-riscv64-virt"
 )
 
+# Also load optional drop-in classification lists (scripts/tcb-audit.d/*.list)
+# and per-crate [package.metadata.elysia] unsafe_audit = "pure-safe"|"audited"
+# so parallel PRs adding crates never collide on this script.
+contains_crate() {
+    local needle="$1"
+    shift
+    local item
+    for item in "$@"; do
+        [[ "${item}" == "${needle}" ]] && return 0
+    done
+    return 1
+}
+
+if [[ -d "${SCRIPT_DIR}/tcb-audit.d" ]]; then
+    for list_file in "${SCRIPT_DIR}"/tcb-audit.d/*.list; do
+        [[ -f "${list_file}" ]] || continue
+        while IFS= read -r raw_line || [[ -n "${raw_line}" ]]; do
+            line="${raw_line%%#*}"
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            [[ -n "${line}" ]] || continue
+            kind="${line%% *}"
+            cpath="${line#* }"
+            case "${kind}" in
+                pure-safe) contains_crate "${cpath}" "${PURE_SAFE_CRATES[@]}" || PURE_SAFE_CRATES+=("${cpath}") ;;
+                audited)   contains_crate "${cpath}" "${AUDITED_CRATES[@]}" || AUDITED_CRATES+=("${cpath}") ;;
+                *) echo "ERROR: invalid entry in ${list_file}: ${raw_line}" >&2; exit 1 ;;
+            esac
+        done < "${list_file}"
+    done
+fi
+
+# Discover optional [package.metadata.elysia] unsafe_audit declarations.
+for meta_toml in crates/*/Cargo.toml crates/*/*/Cargo.toml; do
+    [[ -f "${meta_toml}" ]] || continue
+    cdir="$(dirname -- "${meta_toml}")"
+    audit_kind="$(awk '
+        /^\[package\.metadata\.elysia\]/ { in_sec = 1; next }
+        /^\[/ { in_sec = 0 }
+        in_sec && $0 ~ /^[[:space:]]*unsafe_audit[[:space:]]*=/ {
+            val = $0
+            sub(/^[^=]*=[[:space:]]*"/, "", val)
+            sub(/".*$/, "", val)
+            print val
+            exit
+        }
+    ' "${meta_toml}")"
+    case "${audit_kind}" in
+        "") ;;
+        pure-safe) contains_crate "${cdir}" "${PURE_SAFE_CRATES[@]}" || PURE_SAFE_CRATES+=("${cdir}") ;;
+        audited)   contains_crate "${cdir}" "${AUDITED_CRATES[@]}" || AUDITED_CRATES+=("${cdir}") ;;
+        *) echo "ERROR: invalid unsafe_audit='${audit_kind}' in ${meta_toml}" >&2; exit 1 ;;
+    esac
+done
+
 # Ensure every crate under crates/ (including domain-grouped crates/<domain>/*) is explicitly classified.
 for dir in crates/*; do
     [[ -d "${dir}" ]] || continue

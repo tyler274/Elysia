@@ -7,6 +7,10 @@ on:
   pull_request:
     branches: [ master ]
 
+concurrency:
+  group: "test-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
   build-test:
     runs-on: ubuntu-latest
@@ -22,16 +26,28 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           rustflags: ""
+      - name: Cache Cargo dependencies and target artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "test-${{ matrix.smp-feature || 'up' }}"
+          cache-on-failure: false
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y qemu-system-arm wget jq e2fsprogs
-      - name: Install arm toolchain
+      - name: Cache arm cross toolchain
+        id: arm-cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/arm-toolchain
+          key: arm-toolchain-${{ hashFiles('scripts/download-arm-toolchain.sh') }}
+      - name: Install arm toolchain (if not cached)
+        if: steps.arm-cache.outputs.cache-hit != 'true'
         run: |
           ./scripts/download-arm-toolchain.sh /tmp/arm-toolchain.tar.xz
-          mkdir -p /opt/arm-toolchain
-          tar -xf /tmp/arm-toolchain.tar.xz -C /opt/arm-toolchain --strip-components=1
+          mkdir -p "${HOME}/.cache/arm-toolchain"
+          tar -xf /tmp/arm-toolchain.tar.xz -C "${HOME}/.cache/arm-toolchain" --strip-components=1
           rm /tmp/arm-toolchain.tar.xz
       - name: Update PATH for arm toolchain
-        run: echo "/opt/arm-toolchain/bin:$PATH" >> $GITHUB_PATH
+        run: echo "${HOME}/.cache/arm-toolchain/bin" >> "$GITHUB_PATH"
       - name: Create Image
         run: ./scripts/create-image.sh
       # If all features are disabled
@@ -65,29 +81,9 @@ jobs:
         with:
           name: unittest-output-${{ matrix.smp-feature || 'up' }}
           path: unittest.log
-  upload-image:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-      - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          rustflags: ""
-      - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y wget jq e2fsprogs
-      - name: Install arm toolchain
-        run: |
-          ./scripts/download-arm-toolchain.sh /tmp/arm-toolchain.tar.xz
-          mkdir -p /opt/arm-toolchain
-          tar -xf /tmp/arm-toolchain.tar.xz -C /opt/arm-toolchain --strip-components=1
-          rm /tmp/arm-toolchain.tar.xz
-      - name: Update PATH for arm toolchain
-        run: echo "/opt/arm-toolchain/bin:$PATH" >> $GITHUB_PATH
-      - name: Create Image
-        run: ./scripts/create-image.sh
+      # Reuse the already-built image instead of running a duplicate upload-image job.
       - name: Upload image as artifact
+        if: ${{ matrix.smp-feature == 'smp' }}
         uses: actions/upload-artifact@v6
         with:
           name: elysia.img
