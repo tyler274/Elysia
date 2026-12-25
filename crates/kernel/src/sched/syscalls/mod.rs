@@ -158,6 +158,23 @@ pub async fn sys_sched_setparam(
     Ok(0)
 }
 
+/// Validates the initial fetched `sched_attr.size` and returns the pinned byte
+/// length to copy in the single body read (`CWE-367` double-fetch fix).
+pub(crate) const fn pin_sched_attr_copy_len(size_val: u32) -> Option<usize> {
+    if size_val != 0 && size_val < SCHED_ATTR_SIZE_VER0 {
+        return None;
+    }
+    if size_val > 4096 {
+        return None;
+    }
+    // Linux v7.4 `sched_copy_attr` ABI quirk: `size == 0` means `SCHED_ATTR_SIZE_VER0`.
+    if size_val >= SCHED_ATTR_SIZE_VER1 {
+        Some(SCHED_ATTR_SIZE_VER1 as usize)
+    } else {
+        Some(SCHED_ATTR_SIZE_VER0 as usize)
+    }
+}
+
 pub async fn sys_sched_setattr(
     _ctx: &ProcessCtx,
     pid: PidT,
@@ -169,23 +186,13 @@ pub async fn sys_sched_setattr(
     }
 
     let size_val = copy_from_user(TUA::<u32>::from_value(attr_ptr.value())).await?;
-    if size_val != 0 && size_val < SCHED_ATTR_SIZE_VER0 {
-        return Err(KernelError::InvalidValue);
-    }
-    if size_val > 4096 {
-        return Err(KernelError::InvalidValue);
-    }
-
-    // Linux v7.4 `sched_copy_attr` ABI quirk: `size == 0` means `SCHED_ATTR_SIZE_VER0`.
-    let copy_len = if size_val >= SCHED_ATTR_SIZE_VER1 {
-        SCHED_ATTR_SIZE_VER1 as usize
-    } else {
-        SCHED_ATTR_SIZE_VER0 as usize
-    };
+    let copy_len = pin_sched_attr_copy_len(size_val).ok_or(KernelError::InvalidValue)?;
     let mut raw = [0u8; SCHED_ATTR_SIZE_VER1 as usize];
     copy_from_user_slice(UA::from_value(attr_ptr.value()), &mut raw[..copy_len]).await?;
+    // Pin `size` to the already-validated first fetch so a racing user thread
+    // cannot swap it between the size check and the body copy (`CWE-367`).
     let attr = SchedAttr {
-        size: u32::from_ne_bytes(raw[0..4].try_into().unwrap()),
+        size: size_val,
         sched_policy: u32::from_ne_bytes(raw[4..8].try_into().unwrap()),
         sched_flags: u64::from_ne_bytes(raw[8..16].try_into().unwrap()),
         sched_nice: i32::from_ne_bytes(raw[16..20].try_into().unwrap()),
@@ -471,11 +478,10 @@ pub async fn sys_sched_setaffinity(
     copy_from_user_slice(mask, &mut cpu_set[..copy_len]).await?;
 
     // Check if this turns off all CPUs, which is not allowed.
+    let max_cpus = core::cmp::min(ArchImpl::cpu_count(), CPU_MASK_SIZE * 8);
     let mut any_true = false;
-    for i in 0..ArchImpl::cpu_count() {
-        let byte_index = i / 8;
-        let bit_index = i % 8;
-        if (cpu_set[byte_index] & (1 << bit_index)) != 0 {
+    for i in 0..max_cpus {
+        if crate::sched::cpu_mask_has_cpu(&cpu_set, i) {
             any_true = true;
             break;
         }
@@ -500,4 +506,35 @@ pub async fn sys_sched_setaffinity(
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg_attr(target_os = "none", elysia_macros::ktest)]
+    #[cfg_attr(not(target_os = "none"), test)]
+    fn sched_attr_pin_and_cpu_mask_bounds() {
+        assert_eq!(
+            pin_sched_attr_copy_len(0),
+            Some(SCHED_ATTR_SIZE_VER0 as usize)
+        );
+        assert_eq!(pin_sched_attr_copy_len(SCHED_ATTR_SIZE_VER0 - 1), None);
+        assert_eq!(
+            pin_sched_attr_copy_len(SCHED_ATTR_SIZE_VER0),
+            Some(SCHED_ATTR_SIZE_VER0 as usize)
+        );
+        assert_eq!(
+            pin_sched_attr_copy_len(SCHED_ATTR_SIZE_VER1),
+            Some(SCHED_ATTR_SIZE_VER1 as usize)
+        );
+        assert_eq!(pin_sched_attr_copy_len(4097), None);
+
+        let mut mask = [0u8; CPU_MASK_SIZE];
+        mask[0] = 0b0001;
+        assert!(crate::sched::cpu_mask_has_cpu(&mask, 0));
+        assert!(!crate::sched::cpu_mask_has_cpu(&mask, 1));
+        assert!(!crate::sched::cpu_mask_has_cpu(&mask, CPU_MASK_SIZE * 8));
+        assert!(!crate::sched::cpu_mask_has_cpu(&mask, usize::MAX));
+    }
 }

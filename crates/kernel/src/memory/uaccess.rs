@@ -8,8 +8,12 @@ use elysia_lib::memory::address::{TUA, UA};
 use elysia_ostd::uaccess::{USER_MAX_X86_64, UserRange};
 use security::{
     SecurityError,
-    uaccess::{USER_VA_MAX, UserIovec, validate_user_iovecs},
+    uaccess::{MAX_IOV_COUNT, USER_VA_MAX, UserIovec, validate_user_iovecs},
 };
+
+/// Upper bound on byte size accepted by [`copy_obj_array_from_user`] to prevent
+/// unbounded kernel heap allocations (`CWE-400`).
+pub const MAX_USER_ARRAY_BYTES: usize = 16 * 1024 * 1024;
 
 const _: () = assert!(USER_MAX_X86_64 == USER_VA_MAX);
 
@@ -33,9 +37,38 @@ pub fn validate_user_buf(addr: UA, len: usize) -> Result<()> {
     UserRange::new(addr.value() as u64, len).map(|_| ())
 }
 
+/// Validates element count and byte size for a userspace object array before
+/// allocating kernel storage. Rejects non-empty ZST arrays, multiplicative
+/// overflow (`CWE-190`), and allocations above [`MAX_USER_ARRAY_BYTES`]
+/// (`CWE-400`).
+pub(crate) const fn check_user_array_bytes(
+    len: usize,
+    elem_size: usize,
+) -> core::result::Result<usize, KernelError> {
+    if len == 0 {
+        return Ok(0);
+    }
+    if elem_size == 0 {
+        return Err(KernelError::InvalidValue);
+    }
+    let Some(total) = len.checked_mul(elem_size) else {
+        return Err(KernelError::Fault);
+    };
+    if total > MAX_USER_ARRAY_BYTES {
+        return Err(KernelError::InvalidValue);
+    }
+    Ok(total)
+}
+
 /// Validates a userspace `iovec` scatter-gather array via
 /// `security::uaccess::validate_user_iovecs`.
+///
+/// Enforces [`MAX_IOV_COUNT`] before allocating the temporary descriptor vector
+/// so oversized arrays cannot trigger unbounded kernel allocation (`CWE-400`).
 pub fn validate_user_iovs(iovs: &[IoVec]) -> Result<()> {
+    if iovs.len() > MAX_IOV_COUNT {
+        return Err(KernelError::InvalidValue);
+    }
     let mut mapped = Vec::with_capacity(iovs.len());
     for iov in iovs {
         mapped.push(UserIovec {
@@ -131,10 +164,11 @@ pub async fn copy_obj_array_from_user<T: UserCopyable>(
     mut src: TUA<T>,
     len: usize,
 ) -> Result<Vec<T>> {
-    let total = len
-        .checked_mul(core::mem::size_of::<T>())
-        .ok_or(KernelError::Fault)?;
+    let total = check_user_array_bytes(len, core::mem::size_of::<T>())?;
     validate_user_buf(src.to_untyped(), total)?;
+    if len == 0 {
+        return Ok(Vec::new());
+    }
 
     let mut ret = Vec::with_capacity(len);
 
@@ -229,4 +263,45 @@ macro_rules! impl_user_copyable_pod {
             unsafe impl $crate::memory::uaccess::UserCopyable for $ty {}
         )+
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg_attr(target_os = "none", elysia_macros::ktest)]
+    #[cfg_attr(not(target_os = "none"), test)]
+    fn user_array_bytes_rejects_overflow_zst_and_oversized() {
+        assert_eq!(check_user_array_bytes(0, 0), Ok(0));
+        assert_eq!(check_user_array_bytes(0, 16), Ok(0));
+        assert_eq!(check_user_array_bytes(1, 0), Err(KernelError::InvalidValue));
+        assert_eq!(
+            check_user_array_bytes(usize::MAX, 2),
+            Err(KernelError::Fault)
+        );
+        assert_eq!(
+            check_user_array_bytes(MAX_USER_ARRAY_BYTES + 1, 1),
+            Err(KernelError::InvalidValue)
+        );
+        assert_eq!(
+            check_user_array_bytes(MAX_USER_ARRAY_BYTES, 1),
+            Ok(MAX_USER_ARRAY_BYTES)
+        );
+    }
+
+    #[cfg_attr(target_os = "none", elysia_macros::ktest)]
+    #[cfg_attr(not(target_os = "none"), test)]
+    fn validate_user_iovs_rejects_over_max_iov_count() {
+        let iov = IoVec {
+            iov_base: UA::from_value(0x1000),
+            iov_len: 1,
+        };
+        let too_many = alloc::vec![iov; MAX_IOV_COUNT + 1];
+        assert_eq!(
+            validate_user_iovs(&too_many),
+            Err(KernelError::InvalidValue)
+        );
+        assert_eq!(validate_user_buf(UA::null(), 0), Ok(()));
+        assert!(validate_user_buf(UA::from_value(USER_VA_MAX as usize), 1).is_err());
+    }
 }

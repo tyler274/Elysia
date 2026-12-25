@@ -1,0 +1,23 @@
+[[entry]]
+proof = "formal/verus/w75e_pt_syscall_uaccess_invariants.rs"
+targets = [
+    "crates/kernel/src/memory/uaccess.rs",
+    "crates/kernel/src/memory/uaccess/cstr.rs",
+    "crates/kernel/src/process/exec.rs",
+    "crates/kernel/src/sched/mod.rs",
+    "crates/kernel/src/sched/syscalls/mod.rs",
+]
+symbols = [
+    "check_user_array_bytes",
+    "validate_user_iovs",
+    "copy_obj_array_from_user",
+    "decode_user_cstr",
+    "checked_ph_table_size",
+    "checked_exec_bias_va",
+    "sys_execve",
+    "pin_sched_attr_copy_len",
+    "sys_sched_setattr",
+    "cpu_mask_has_cpu",
+]
+constants = { MAX_USER_ARRAY_BYTES = 16777216, MAX_EXEC_PH_TABLE_BYTES = 65536, MAX_EXEC_INTERP_BYTES = 4096, MAX_EXEC_ARGS = 4096, MAX_EXEC_ENVP = 4096, MAX_EXEC_TOTAL_BYTES = 1048576 }
+binding = "model-bound"

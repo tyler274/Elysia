@@ -54,6 +54,55 @@ const STACK_END: usize = 0x0000_7800_0000_0000;
 const STACK_SZ: usize = 0x2000 * 0x400;
 const STACK_START: usize = STACK_END - STACK_SZ;
 
+/// Maximum ELF program-header table buffer size accepted during `execve` (`CWE-400`).
+pub(crate) const MAX_EXEC_PH_TABLE_BYTES: usize = 64 * 1024;
+/// Maximum `PT_INTERP` path buffer size accepted during `execve` (`CWE-400`).
+pub(crate) const MAX_EXEC_INTERP_BYTES: usize = 4096;
+/// Maximum number of `argv` strings copied from userspace in `execve` (`CWE-400`).
+pub(crate) const MAX_EXEC_ARGS: usize = 4096;
+/// Maximum number of `envp` strings copied from userspace in `execve` (`CWE-400`).
+pub(crate) const MAX_EXEC_ENVP: usize = 4096;
+/// Maximum cumulative `argv` + `envp` bytes copied from userspace in `execve`.
+pub(crate) const MAX_EXEC_TOTAL_BYTES: usize = 1024 * 1024;
+
+/// Computes `phoff + phnum * phentsize` with overflow and upper-bound checks
+/// (`CWE-190`, `CWE-400`).
+pub(crate) const fn checked_ph_table_size(phoff: u64, phnum: u16, phentsize: u16) -> Option<usize> {
+    if phnum == 0 || phentsize == 0 || phoff > usize::MAX as u64 {
+        return None;
+    }
+    let Some(entries) = (phnum as usize).checked_mul(phentsize as usize) else {
+        return None;
+    };
+    let Some(total) = (phoff as usize).checked_add(entries) else {
+        return None;
+    };
+    if total > MAX_EXEC_PH_TABLE_BYTES {
+        return None;
+    }
+    Some(total)
+}
+
+/// Applies an optional load bias to an ELF virtual address with overflow and
+/// canonical user-space upper-bound checks (`CWE-190`).
+pub(crate) const fn checked_exec_bias_va(vaddr: u64, bias: Option<usize>) -> Option<usize> {
+    if vaddr > usize::MAX as u64 {
+        return None;
+    }
+    let base = vaddr as usize;
+    let addr = match bias {
+        Some(b) => match base.checked_add(b) {
+            Some(v) => v,
+            None => return None,
+        },
+        None => base,
+    };
+    if (addr as u64) >= security::uaccess::USER_VA_MAX {
+        return None;
+    }
+    Some(addr)
+}
+
 /// Process a set of progream headers from an ELF. Create VMAs for all `PT_LOAD`
 /// segments, optionally applying `bias` to the load address.
 ///
@@ -88,9 +137,6 @@ fn process_prog_headers<E: Endian>(
     hdr_addr
 }
 
-const MAX_PH_TABLE_SIZE: usize = 64 * 1024;
-const MAX_INTERP_PATH: usize = 4096;
-
 #[cfg(target_arch = "x86_64")]
 const EXPECTED_MACHINE: u16 = elf::EM_X86_64;
 #[cfg(target_arch = "aarch64")]
@@ -99,31 +145,22 @@ const EXPECTED_MACHINE: u16 = elf::EM_AARCH64;
 const EXPECTED_MACHINE: u16 = elf::EM_RISCV;
 
 /// Validates ELF64 program-header table bounds without integer overflow or
-/// unbounded allocation (`CWE-190`, `CWE-770`).
+/// unbounded allocation (`CWE-190`, `CWE-400`, `CWE-770`).
 fn checked_phdr_table_size<E: Endian>(elf: &elf::FileHeader64<E>, endian: E) -> Result<usize> {
-    let phnum = elf.e_phnum.get(endian) as usize;
+    let phnum = elf.e_phnum.get(endian);
     if phnum == 0 {
         return Ok(0);
     }
-    let phentsize = elf.e_phentsize.get(endian) as usize;
-    if phentsize != core::mem::size_of::<ProgramHeader64<LittleEndian>>() {
+    let phentsize = elf.e_phentsize.get(endian);
+    if phentsize as usize != core::mem::size_of::<ProgramHeader64<LittleEndian>>() {
         return Err(ExecError::InvalidPHdrFormat.into());
     }
-    let phoff =
-        usize::try_from(elf.e_phoff.get(endian)).map_err(|_| ExecError::InvalidPHdrFormat)?;
-    if phoff < core::mem::size_of::<elf::FileHeader64<LittleEndian>>() {
+    let phoff = elf.e_phoff.get(endian);
+    if phoff < core::mem::size_of::<elf::FileHeader64<LittleEndian>>() as u64 {
         return Err(ExecError::InvalidPHdrFormat.into());
     }
-    let table_bytes = phnum
-        .checked_mul(phentsize)
-        .ok_or(ExecError::InvalidPHdrFormat)?;
-    let total = phoff
-        .checked_add(table_bytes)
-        .ok_or(ExecError::InvalidPHdrFormat)?;
-    if total > MAX_PH_TABLE_SIZE {
-        return Err(ExecError::InvalidPHdrFormat.into());
-    }
-    Ok(total)
+    checked_ph_table_size(phoff, phnum, phentsize)
+        .ok_or_else(|| ExecError::InvalidPHdrFormat.into())
 }
 
 async fn exec_elf(
@@ -164,8 +201,8 @@ async fn exec_elf(
             if filesz_u64 == 0 {
                 break;
             }
-            if filesz_u64 > MAX_INTERP_PATH as u64 || off.checked_add(filesz_u64).is_none() {
-                return Err(ExecError::InvalidElfFormat.into());
+            if filesz_u64 > MAX_EXEC_INTERP_BYTES as u64 || off.checked_add(filesz_u64).is_none() {
+                return Err(ExecError::InvalidPHdrFormat.into());
             }
             let filesz = filesz_u64 as usize;
 
@@ -198,18 +235,13 @@ async fn exec_elf(
     // Process the binary program headers. Prefer an explicit `PT_PHDR` entry
     // when present (standard for dynamically linked glibc binaries), falling
     // back to the `p_offset == 0` `PT_LOAD` mapping + `e_phoff`.
-    let explicit_phdr = hdrs
-        .iter()
-        .find(|hdr| hdr.p_type(endian) == elf::PT_PHDR)
-        .map(|hdr| {
-            let vaddr =
-                usize::try_from(hdr.p_vaddr(endian)).map_err(|_| ExecError::InvalidPHdrFormat)?;
-            vaddr
-                .checked_add(main_bias.unwrap_or(0))
-                .map(VA::from_value)
-                .ok_or(ExecError::InvalidPHdrFormat)
-        })
-        .transpose()?;
+    let explicit_phdr = match hdrs.iter().find(|hdr| hdr.p_type(endian) == elf::PT_PHDR) {
+        Some(hdr) => Some(VA::from_value(
+            checked_exec_bias_va(hdr.p_vaddr(endian), main_bias)
+                .ok_or(ExecError::InvalidPHdrFormat)?,
+        )),
+        None => None,
+    };
 
     let fallback_phdr =
         process_prog_headers(hdrs, &mut vmas, main_bias, inode.clone(), path, endian)
@@ -220,12 +252,8 @@ async fn exec_elf(
         auxv.push(phdr_va.value() as _);
     }
 
-    let entry_raw =
-        usize::try_from(elf.e_entry(endian)).map_err(|_| ExecError::InvalidElfFormat)?;
     let main_entry = VA::from_value(
-        entry_raw
-            .checked_add(main_bias.unwrap_or(0))
-            .ok_or(ExecError::InvalidElfFormat)?,
+        checked_exec_bias_va(elf.e_entry(endian), main_bias).ok_or(ExecError::InvalidElfFormat)?,
     );
 
     // AT_ENTRY is the same in the static and interp case.
@@ -238,6 +266,7 @@ async fn exec_elf(
         let euid: u32 = creds.euid().into();
         let gid: u32 = creds.gid().into();
         let egid: u32 = creds.egid().into();
+        let at_secure = u64::from(uid != euid || gid != egid);
         auxv.extend_from_slice(&[
             AT_UID,
             uid as u64,
@@ -250,7 +279,7 @@ async fn exec_elf(
             AT_CLKTCK,
             100,
             AT_SECURE,
-            0,
+            at_secure,
         ]);
     }
 
@@ -328,6 +357,9 @@ async fn exec_script(
     // Parse shebang line to get interpreter path and arguments
     let mut buf = vec![0u8; 256];
     let n = inode.read_at(0, &mut buf).await?;
+    if n < 2 || !buf[..n].starts_with(b"#!") {
+        return Err(ExecError::InvalidScriptFormat.into());
+    }
     let shebang_line =
         core::str::from_utf8(&buf[..n]).map_err(|_| ExecError::InvalidScriptFormat)?;
     let first_line = shebang_line
@@ -395,7 +427,7 @@ fn setup_user_stack(
     // Calculate the space needed and the virtual addresses for all strings and
     // pointers.
     let mut string_addrs = Vec::new();
-    let mut total_string_size = 0;
+    let mut total_string_size: usize = 0;
 
     // Reserve 16 dedicated bytes at the top of the user stack for `AT_RANDOM`
     // so they never overlap `argv`/`envp` strings (glibc uses these bytes for
@@ -405,15 +437,20 @@ fn setup_user_stack(
 
     // We add strings to the stack from top-down below `random_va`.
     for s in envp.iter().chain(argv.iter()) {
-        let len = s.len() + 1; // +1 for null terminator
-        total_string_size += len;
+        let len = s.len().checked_add(1).ok_or(KernelError::TooLarge)?; // +1 for null terminator
+        total_string_size = total_string_size
+            .checked_add(len)
+            .ok_or(KernelError::TooLarge)?;
+        if total_string_size > STACK_SZ {
+            return Err(KernelError::TooLarge);
+        }
         string_addrs.push(len); // Temporarily store length
     }
 
     let mut current_va = random_va;
     for len in string_addrs.iter_mut().rev() {
         // Now calculate the final virtual address of each string.
-        current_va -= *len;
+        current_va = current_va.checked_sub(*len).ok_or(KernelError::TooLarge)?;
         *len = current_va; // Replace length with the VA
     }
 
@@ -440,15 +477,24 @@ fn setup_user_stack(
 
     info_block.append(&mut auxv);
 
-    let info_block_size = info_block.len() * mem::size_of::<u64>();
+    let info_block_size = info_block
+        .len()
+        .checked_mul(mem::size_of::<u64>())
+        .ok_or(KernelError::TooLarge)?;
 
     // The top of the info block must be 16-byte aligned. The stack pointer on
     // entry to the new process must also be 16-byte aligned.
-    let strings_base_va = random_va - total_string_size;
-    let final_sp_unaligned = strings_base_va - info_block_size;
+    let strings_base_va = random_va
+        .checked_sub(total_string_size)
+        .ok_or(KernelError::TooLarge)?;
+    let final_sp_unaligned = strings_base_va
+        .checked_sub(info_block_size)
+        .ok_or(KernelError::TooLarge)?;
     let final_sp_val = final_sp_unaligned & !0xF; // Align down to 16 bytes
 
-    let total_stack_size = STACK_END - final_sp_val;
+    let total_stack_size = STACK_END
+        .checked_sub(final_sp_val)
+        .ok_or(KernelError::TooLarge)?;
     if total_stack_size > STACK_SZ {
         return Err(KernelError::TooLarge);
     }
@@ -553,11 +599,8 @@ async fn process_interp(
         iendian,
     );
 
-    let interp_entry_raw =
-        usize::try_from(interp_elf.e_entry(iendian)).map_err(|_| ExecError::InvalidElfFormat)?;
     let interp_entry = VA::from_value(
-        LINKER_BIAS
-            .checked_add(interp_entry_raw)
+        checked_exec_bias_va(interp_elf.e_entry(iendian), Some(LINKER_BIAS))
             .ok_or(ExecError::InvalidElfFormat)?,
     );
 
@@ -575,8 +618,12 @@ pub async fn sys_execve(
     let mut buf = [0; 1024];
     let mut argv = Vec::new();
     let mut envp = Vec::new();
+    let mut total_bytes: usize = 0;
 
     loop {
+        if argv.len() >= MAX_EXEC_ARGS {
+            return Err(KernelError::TooLarge);
+        }
         let ptr = copy_from_user(usr_argv).await?;
 
         if ptr.is_null() {
@@ -584,11 +631,20 @@ pub async fn sys_execve(
         }
 
         let str = UserCStr::from_ptr(ptr).copy_from_user(&mut buf).await?;
+        total_bytes = total_bytes
+            .checked_add(str.len().checked_add(1).ok_or(KernelError::TooLarge)?)
+            .ok_or(KernelError::TooLarge)?;
+        if total_bytes > MAX_EXEC_TOTAL_BYTES {
+            return Err(KernelError::TooLarge);
+        }
         argv.push(str.to_string());
         usr_argv = usr_argv.add_objs(1);
     }
 
     loop {
+        if envp.len() >= MAX_EXEC_ENVP {
+            return Err(KernelError::TooLarge);
+        }
         let ptr = copy_from_user(usr_env).await?;
 
         if ptr.is_null() {
@@ -596,6 +652,12 @@ pub async fn sys_execve(
         }
 
         let str = UserCStr::from_ptr(ptr).copy_from_user(&mut buf).await?;
+        total_bytes = total_bytes
+            .checked_add(str.len().checked_add(1).ok_or(KernelError::TooLarge)?)
+            .ok_or(KernelError::TooLarge)?;
+        if total_bytes > MAX_EXEC_TOTAL_BYTES {
+            return Err(KernelError::TooLarge);
+        }
         envp.push(str.to_string());
         usr_env = usr_env.add_objs(1);
     }
@@ -607,4 +669,28 @@ pub async fn sys_execve(
     kernel_exec(ctx, path, inode, argv, envp).await?;
 
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg_attr(target_os = "none", elysia_macros::ktest)]
+    #[cfg_attr(not(target_os = "none"), test)]
+    fn exec_ph_table_and_bias_va_reject_overflow() {
+        assert_eq!(checked_ph_table_size(64, 4, 56), Some(288));
+        assert_eq!(checked_ph_table_size(64, 0, 56), None);
+        assert_eq!(checked_ph_table_size(64, 4, 0), None);
+        assert_eq!(checked_ph_table_size(u64::MAX, 1, 56), None);
+        assert_eq!(checked_ph_table_size(0, u16::MAX, u16::MAX), None);
+        assert_eq!(
+            checked_exec_bias_va(0x1000, Some(PROG_BIAS)),
+            Some(PROG_BIAS + 0x1000)
+        );
+        assert_eq!(checked_exec_bias_va(u64::MAX, Some(PROG_BIAS)), None);
+        assert_eq!(
+            checked_exec_bias_va(security::uaccess::USER_VA_MAX, None),
+            None
+        );
+    }
 }
