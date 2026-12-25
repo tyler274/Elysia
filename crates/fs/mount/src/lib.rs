@@ -179,6 +179,9 @@ pub const fn validate_remount_flags(
 /// self-bind or parent-onto-descendant cycle (normalizing trailing slashes).
 #[must_use]
 pub fn would_create_bind_cycle(src_path: &str, dst_path: &str) -> bool {
+    if src_path.is_empty() || dst_path.is_empty() {
+        return false;
+    }
     let src = src_path.trim_end_matches('/');
     let dst = dst_path.trim_end_matches('/');
     if src.is_empty() {
@@ -344,6 +347,8 @@ mod tests {
         assert!(would_create_bind_cycle("/a", "/a/b"));
         assert!(would_create_bind_cycle("/a/", "/a/b/c"));
         assert!(would_create_bind_cycle("/", "/tmp"));
+        assert!(!would_create_bind_cycle("", "/tmp"));
+        assert!(!would_create_bind_cycle("/a", ""));
         assert!(!would_create_bind_cycle("/a", "/ab"));
         assert!(!would_create_bind_cycle("/a/b", "/a/c"));
     }

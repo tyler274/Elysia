@@ -23,6 +23,8 @@ async fn setxattr(
     let flags = validate_setxattr_request(name.len(), size, flags).map_err(|err| match err {
         XattrError::InvalidValue => KernelError::InvalidValue,
         XattrError::RangeError => KernelError::RangeError,
+        XattrError::PermissionDenied => FsError::PermissionDenied.into(),
+        XattrError::InvalidNamespace => KernelError::OpNotSupported,
     })?;
     let mut value_vec = vec![0u8; size];
     if size > 0 {
