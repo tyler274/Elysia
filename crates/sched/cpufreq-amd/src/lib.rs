@@ -12,6 +12,7 @@
 #![warn(missing_docs)]
 
 pub mod amd_fw_pipeline;
+pub mod cat_mba;
 pub mod cppc;
 pub mod epp;
 pub mod hfi;
@@ -20,6 +21,12 @@ pub mod x3d_cas;
 #[cfg(kani)]
 mod kani_proofs;
 
+pub use cat_mba::{
+    CatMbaError, HW_POISON_U32, HW_POISON_U64, L3CatCaps, MAX_CLOS_IDS, MAX_L3_CAT_WAY_BITS,
+    MBA_MAX_THROTTLE_PCT, MSR_IA32_PQR_ASSOC, PQR_ASSOC_RMID_MASK, decode_pqr_assoc,
+    encode_pqr_assoc, is_contiguous_nonzero_mask, is_poison_cpuid, is_poison_msr,
+    validate_msr_read,
+};
 pub use cppc::{
     AMD_CPPC_DES_PERF_MASK, AMD_CPPC_EPP_PERF_MASK, AMD_CPPC_FLOOR_PERF_CNT_MASK,
     AMD_CPPC_FLOOR_PERF_MASK, AMD_CPPC_HIGHEST_PERF_MASK, AMD_CPPC_LOWEST_PERF_MASK,
