@@ -16,6 +16,7 @@
 #![warn(missing_docs)]
 
 pub mod access;
+pub mod discovery;
 pub mod handle;
 pub mod loopback;
 pub mod pin;
@@ -29,7 +30,13 @@ pub mod uapi;
 pub mod uverbs;
 
 #[cfg(kani)]
+mod kani_discovery;
+
+#[cfg(kani)]
 mod kani_proofs;
+
+#[cfg(all(test, loom))]
+mod loom_discovery;
 
 #[cfg(all(test, loom))]
 mod loom_tests;

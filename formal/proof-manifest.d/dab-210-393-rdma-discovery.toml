@@ -1,0 +1,5 @@
+[[entry]]
+proof = "formal/verus/rdma_discovery_invariants.rs"
+targets = ["crates/net/rdma/src/discovery.rs"]
+symbols = ["nla_align", "validate_rdma_name", "RdmaDiscoveryEpoch", "build_infiniband_sysfs_tree"]
+binding = "model-bound"

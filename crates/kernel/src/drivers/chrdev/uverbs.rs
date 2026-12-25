@@ -34,6 +34,10 @@ use elysia_lib::{
 };
 use net_sockopt::{RecvFlags, SendFlags};
 use rdma::{
+    discovery::{
+        RDMA_NLDEV_CMD_GET_CHARDEV, RdmaDeviceDesc, build_infiniband_sysfs_tree,
+        encode_nldev_chardev_reply,
+    },
     handle::Key,
     loopback::{LoopbackCopyOp, PreparedSend, compute_icrc},
     quota::PinLimits,
@@ -50,7 +54,6 @@ use rdma::{
         UVERBS_METHOD_QUERY_PORT, UVERBS_OBJECT_DEVICE, UcmaFile, decode_ioctl_attrs,
         decode_ioctl_hdr, decode_ucm_create_id, decode_ucm_destroy_id, decode_ucm_hdr,
         encode_nldev_get_reply, encode_nldev_port_get_reply, encode_nlmsg_done, encode_nlmsg_error,
-        format_guid_colon, format_link_layer, format_phys_state, format_port_state,
         parse_nlmsg_header, rdma_nl_client, rdma_nl_op,
     },
     sge::Sge,
@@ -669,48 +672,57 @@ impl SysfsAttrOps for StaticSysfsAttr {
 }
 
 fn register_rdma_sysfs(soft: &SoftDevice, major: u64) {
-    let reg = |path: &[&str], value: String| {
-        let _ = sys::register_class_attr(path, Arc::new(StaticSysfsAttr { value }));
+    let guid_bytes = soft.device.node_guid.to_be_bytes();
+    let gid = [
+        0xfe,
+        0x80,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        guid_bytes[0] ^ 0x02,
+        guid_bytes[1],
+        guid_bytes[2],
+        guid_bytes[3],
+        guid_bytes[4],
+        guid_bytes[5],
+        guid_bytes[6],
+        guid_bytes[7],
+    ];
+    let desc = RdmaDeviceDesc {
+        dev_index: 1,
+        dev_name: "elysia0",
+        uverbs_name: "uverbs0",
+        abi_version: ABI_VERSION,
+        major,
+        minor: UVERBS_MINOR,
+        fw_ver: "0.2.2",
+        node_desc: "Elysia Software RoCEv2",
+        hca_type: "ElysiaSoftRoCE",
+        board_id: "ELYSIA0001",
+        node_guid: soft.device.node_guid,
+        sys_image_guid: soft.device.sys_image_guid,
+        port_state: soft.port.state,
+        phys_state: soft.port.phys_state,
+        link_layer: soft.port.link_layer,
+        lid: soft.port.lid,
+        sm_lid: soft.port.sm_lid,
+        cap_mask: soft.port.port_cap_flags,
+        gid,
+        is_roce_v2: true,
+        pkey: 0xffff,
+        active_speed: soft.port.active_speed,
+        active_width: soft.port.active_width,
     };
-    let mut abi_str = String::new();
-    let _ = core::fmt::Write::write_fmt(&mut abi_str, format_args!("{ABI_VERSION}\n"));
-    let mut dev_str = String::new();
-    let _ = core::fmt::Write::write_fmt(&mut dev_str, format_args!("{major}:{UVERBS_MINOR}\n"));
-    reg(&["infiniband_verbs", "uverbs0", "abi_version"], abi_str);
-    reg(
-        &["infiniband_verbs", "uverbs0", "ibdev"],
-        String::from("elysia0\n"),
-    );
-    reg(&["infiniband_verbs", "uverbs0", "dev"], dev_str);
-
-    reg(
-        &["infiniband", "elysia0", "fw_ver"],
-        String::from("0.2.2\n"),
-    );
-    reg(
-        &["infiniband", "elysia0", "node_type"],
-        String::from("1: CA\n"),
-    );
-    reg(
-        &["infiniband", "elysia0", "node_guid"],
-        format_guid_colon(soft.device.node_guid),
-    );
-    reg(
-        &["infiniband", "elysia0", "sys_image_guid"],
-        format_guid_colon(soft.device.sys_image_guid),
-    );
-    reg(
-        &["infiniband", "elysia0", "ports", "1", "state"],
-        String::from(format_port_state(soft.port.state)),
-    );
-    reg(
-        &["infiniband", "elysia0", "ports", "1", "phys_state"],
-        String::from(format_phys_state(soft.port.phys_state)),
-    );
-    reg(
-        &["infiniband", "elysia0", "ports", "1", "link_layer"],
-        String::from(format_link_layer(soft.port.link_layer)),
-    );
+    if let Ok(entries) = build_infiniband_sysfs_tree(&desc) {
+        for entry in entries {
+            let refs: Vec<&str> = entry.path.iter().map(String::as_str).collect();
+            let _ =
+                sys::register_class_attr(&refs, Arc::new(StaticSysfsAttr { value: entry.value }));
+        }
+    }
 }
 
 /// Pure-safe `NETLINK_RDMA` (`20`) socket serving `RDMA_NL_NLDEV` device/port dumps.
@@ -773,6 +785,14 @@ impl RdmaNetlinkSocket {
                         soft.port.phys_state,
                     ));
                     self.replies.push_back(encode_nlmsg_done(seq, out_pid));
+                }
+                RDMA_NLDEV_CMD_GET_CHARDEV => {
+                    if let Ok(reply) = encode_nldev_chardev_reply(seq, out_pid, 1, "uverbs0") {
+                        self.replies.push_back(reply);
+                    } else {
+                        self.replies
+                            .push_back(encode_nlmsg_error(seq, out_pid, -22, &raw));
+                    }
                 }
                 _ => {
                     self.replies
