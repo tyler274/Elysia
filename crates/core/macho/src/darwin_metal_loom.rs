@@ -127,3 +127,30 @@ fn loom_atomic_mach_port_reap_realloc_bumps_generation() {
         }
     });
 }
+
+#[test]
+fn loom_atomic_mach_port_failed_move_never_exposes_phantom_send() {
+    loom::model(|| {
+        let tbl = Arc::new(crate::darwin_abi::AtomicMachPortTable::<2>::new());
+        let p0 = tbl.alloc_receive().unwrap();
+        let p1 = tbl.alloc_receive().unwrap();
+        tbl.make_send(p0).unwrap();
+        // Initial rights: p0(recv+send) + p1(recv, send_refs=0) = 3.
+        let t_a = Arc::clone(&tbl);
+        let t_b = Arc::clone(&tbl);
+
+        let h1 = thread::spawn(move || t_a.move_send_into(p0, p1));
+        let h2 = thread::spawn(move || {
+            let _ = t_b.revoke(p0);
+            t_b.copy_send(p1)
+        });
+
+        let moved = h1.join().unwrap().is_ok();
+        let copied = h2.join().unwrap().is_ok();
+        if !moved {
+            assert!(!copied, "failed move_send_into exposed phantom send right");
+            assert_eq!(tbl.snapshot(p1.slot as usize).unwrap().send_refs, 0);
+        }
+        assert_eq!(tbl.total_live_refs(), 3 + u64::from(copied));
+    });
+}

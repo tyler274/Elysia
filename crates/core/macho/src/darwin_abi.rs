@@ -280,6 +280,27 @@ pub struct AtomicPortState {
 const PORT_FLAG_LIVE: u64 = 1u64 << 48;
 const PORT_FLAG_RECEIVE: u64 = 1u64 << 49;
 const PORT_FLAG_REVOKED: u64 = 1u64 << 50;
+/// Internal in-flight `move_send_into` reservation counter stored in bits `51..64`.
+/// Reserves destination capacity and pins `live`/`generation` without exposing
+/// uncommitted `send_refs` to concurrent `copy_send` or `dealloc_send` callers.
+const PORT_PENDING_SHIFT: u32 = 51;
+const PORT_PENDING_MASK: u64 = 0x1FFF;
+const PORT_PENDING_MAX: u16 = 0x1FFF;
+
+#[inline]
+const fn unpack_pending(word: u64) -> u16 {
+    ((word >> PORT_PENDING_SHIFT) & PORT_PENDING_MASK) as u16
+}
+
+#[inline]
+const fn pack_with_pending(st: AtomicPortState, pending: u16) -> u64 {
+    st.pack() | (((pending as u64) & PORT_PENDING_MASK) << PORT_PENDING_SHIFT)
+}
+
+#[inline]
+const fn is_slot_idle(st: AtomicPortState, pending: u16) -> bool {
+    st.total_refs() == 0 && pending == 0
+}
 
 impl AtomicPortState {
     /// Packs the capability state into a single lock-free `u64` word.
@@ -390,6 +411,7 @@ impl<const N: usize> AtomicMachPortTable<N> {
         let mut cur = slot.load(Ordering::Acquire);
         loop {
             let mut st = AtomicPortState::unpack(cur);
+            let pending = unpack_pending(cur);
             if !st.live {
                 return Err(MachPortError::InvalidPort);
             }
@@ -402,11 +424,21 @@ impl<const N: usize> AtomicMachPortTable<N> {
             if !st.receive_live {
                 return Err(MachPortError::InvalidPort);
             }
-            st.send_refs = st
+            if st
                 .send_refs
-                .checked_add(1)
-                .ok_or(MachPortError::RefOverflow)?;
-            match slot.compare_exchange_weak(cur, st.pack(), Ordering::AcqRel, Ordering::Acquire) {
+                .checked_add(pending)
+                .and_then(|used| used.checked_add(1))
+                .is_none()
+            {
+                return Err(MachPortError::RefOverflow);
+            }
+            st.send_refs += 1;
+            match slot.compare_exchange_weak(
+                cur,
+                pack_with_pending(st, pending),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
                 Ok(_) => return Ok(()),
                 Err(actual) => cur = actual,
             }
@@ -422,6 +454,7 @@ impl<const N: usize> AtomicMachPortTable<N> {
         let mut cur = slot.load(Ordering::Acquire);
         loop {
             let mut st = AtomicPortState::unpack(cur);
+            let pending = unpack_pending(cur);
             if !st.live {
                 return Err(MachPortError::InvalidPort);
             }
@@ -434,11 +467,21 @@ impl<const N: usize> AtomicMachPortTable<N> {
             if st.send_refs == 0 {
                 return Err(MachPortError::NoRightToTransfer);
             }
-            st.send_refs = st
+            if st
                 .send_refs
-                .checked_add(1)
-                .ok_or(MachPortError::RefOverflow)?;
-            match slot.compare_exchange_weak(cur, st.pack(), Ordering::AcqRel, Ordering::Acquire) {
+                .checked_add(pending)
+                .and_then(|used| used.checked_add(1))
+                .is_none()
+            {
+                return Err(MachPortError::RefOverflow);
+            }
+            st.send_refs += 1;
+            match slot.compare_exchange_weak(
+                cur,
+                pack_with_pending(st, pending),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
                 Ok(_) => return Ok(()),
                 Err(actual) => cur = actual,
             }
@@ -500,10 +543,14 @@ impl<const N: usize> AtomicMachPortTable<N> {
             return Err(MachPortError::NoRightToTransfer);
         }
 
-        // Step 1: Reserve +1 send_ref on `dst` (prevents `dst` from being reaped).
+        // Step 1: Reserve an internal pending-move slot on `dst` without
+        // exposing an uncommitted `send_ref` to concurrent `copy_send` or
+        // `dealloc_send`. The pending counter also pins `dst` live so its
+        // generation cannot recycle before rollback or commit completes.
         let mut dcur = dst_slot.load(Ordering::Acquire);
         loop {
-            let mut dst_st = AtomicPortState::unpack(dcur);
+            let dst_st = AtomicPortState::unpack(dcur);
+            let pending = unpack_pending(dcur);
             if !dst_st.live {
                 return Err(MachPortError::InvalidPort);
             }
@@ -513,13 +560,18 @@ impl<const N: usize> AtomicMachPortTable<N> {
             if dst_st.revoked {
                 return Err(MachPortError::Revoked);
             }
-            dst_st.send_refs = dst_st
-                .send_refs
-                .checked_add(1)
-                .ok_or(MachPortError::RefOverflow)?;
+            if pending >= PORT_PENDING_MAX
+                || dst_st
+                    .send_refs
+                    .checked_add(pending)
+                    .and_then(|used| used.checked_add(1))
+                    .is_none()
+            {
+                return Err(MachPortError::RefOverflow);
+            }
             match dst_slot.compare_exchange_weak(
                 dcur,
-                dst_st.pack(),
+                pack_with_pending(dst_st, pending + 1),
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
@@ -528,10 +580,11 @@ impl<const N: usize> AtomicMachPortTable<N> {
             }
         }
 
-        // Step 2: Consume -1 send_ref from `src`. On any failure, roll back `dst`.
+        // Step 2: Consume -1 send_ref from `src`.
         let mut scur = src_slot.load(Ordering::Acquire);
         let src_err = loop {
             let mut src_st = AtomicPortState::unpack(scur);
+            let src_pending = unpack_pending(scur);
             if !src_st.live {
                 break Some(MachPortError::InvalidPort);
             }
@@ -545,13 +598,13 @@ impl<const N: usize> AtomicMachPortTable<N> {
                 break Some(MachPortError::NoRightToTransfer);
             }
             src_st.send_refs -= 1;
-            if src_st.total_refs() == 0 {
+            if is_slot_idle(src_st, src_pending) {
                 src_st.live = false;
                 src_st.revoked = false;
             }
             match src_slot.compare_exchange_weak(
                 scur,
-                src_st.pack(),
+                pack_with_pending(src_st, src_pending),
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
@@ -560,9 +613,34 @@ impl<const N: usize> AtomicMachPortTable<N> {
             }
         };
 
+        // Step 3: Either release the pending reservation on failure or commit
+        // it into a real `send_ref` on success. Commits proceed even if `revoke`
+        // raced after Step 1 because the move already reserved capacity and
+        // consumed `src`.
+        let mut dcur = dst_slot.load(Ordering::Acquire);
+        loop {
+            let mut dst_st = AtomicPortState::unpack(dcur);
+            let pending = unpack_pending(dcur);
+            debug_assert!(dst_st.live && dst_st.generation == dst.generation && pending > 0);
+            let next_pending = pending - 1;
+            if src_err.is_none() {
+                dst_st.send_refs += 1;
+            } else if is_slot_idle(dst_st, next_pending) {
+                dst_st.live = false;
+                dst_st.revoked = false;
+            }
+            match dst_slot.compare_exchange_weak(
+                dcur,
+                pack_with_pending(dst_st, next_pending),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => dcur = actual,
+            }
+        }
+
         if let Some(err) = src_err {
-            // Exact rollback of our +1 reservation on `dst` (still live because send_refs >= 1).
-            let _ = self.dealloc_send(dst);
             return Err(err);
         }
         Ok(())
@@ -579,6 +657,7 @@ impl<const N: usize> AtomicMachPortTable<N> {
         let mut cur = slot.load(Ordering::Acquire);
         loop {
             let mut st = AtomicPortState::unpack(cur);
+            let pending = unpack_pending(cur);
             if !st.live {
                 return Err(MachPortError::InvalidPort);
             }
@@ -589,7 +668,12 @@ impl<const N: usize> AtomicMachPortTable<N> {
                 return Ok(());
             }
             st.revoked = true;
-            match slot.compare_exchange_weak(cur, st.pack(), Ordering::AcqRel, Ordering::Acquire) {
+            match slot.compare_exchange_weak(
+                cur,
+                pack_with_pending(st, pending),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
                 Ok(_) => return Ok(()),
                 Err(actual) => cur = actual,
             }
@@ -606,6 +690,7 @@ impl<const N: usize> AtomicMachPortTable<N> {
         let mut cur = slot.load(Ordering::Acquire);
         loop {
             let mut st = AtomicPortState::unpack(cur);
+            let pending = unpack_pending(cur);
             if !st.live {
                 return Err(MachPortError::InvalidPort);
             }
@@ -616,12 +701,17 @@ impl<const N: usize> AtomicMachPortTable<N> {
                 return Err(MachPortError::RefUnderflow);
             }
             st.send_refs -= 1;
-            let still_live = st.total_refs() > 0;
+            let still_live = !is_slot_idle(st, pending);
             if !still_live {
                 st.live = false;
                 st.revoked = false;
             }
-            match slot.compare_exchange_weak(cur, st.pack(), Ordering::AcqRel, Ordering::Acquire) {
+            match slot.compare_exchange_weak(
+                cur,
+                pack_with_pending(st, pending),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
                 Ok(_) => return Ok(still_live),
                 Err(actual) => cur = actual,
             }
@@ -637,6 +727,7 @@ impl<const N: usize> AtomicMachPortTable<N> {
         let mut cur = slot.load(Ordering::Acquire);
         loop {
             let mut st = AtomicPortState::unpack(cur);
+            let pending = unpack_pending(cur);
             if !st.live {
                 return Err(MachPortError::InvalidPort);
             }
@@ -647,12 +738,17 @@ impl<const N: usize> AtomicMachPortTable<N> {
                 return Err(MachPortError::InvalidPort);
             }
             st.receive_live = false;
-            let still_live = st.total_refs() > 0;
+            let still_live = !is_slot_idle(st, pending);
             if !still_live {
                 st.live = false;
                 st.revoked = false;
             }
-            match slot.compare_exchange_weak(cur, st.pack(), Ordering::AcqRel, Ordering::Acquire) {
+            match slot.compare_exchange_weak(
+                cur,
+                pack_with_pending(st, pending),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
                 Ok(_) => return Ok(still_live),
                 Err(actual) => cur = actual,
             }
