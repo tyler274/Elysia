@@ -1,0 +1,22 @@
+[[entry]]
+proof = "formal/verus/nvidia_uabi_invariants.rs"
+targets = [
+    "crates/drivers/elysia-nv-uabi/src/dev_nodes.rs",
+    "crates/drivers/elysia-nv-uabi/src/ioctl_abi.rs",
+    "crates/drivers/elysia-nv-uabi/src/capabilities.rs",
+]
+symbols = [
+    "NVIDIA_CHAR_MAJOR",
+    "NVIDIA_CTL_MINOR",
+    "NVIDIA_MODESET_MINOR",
+    "MAX_NV_GPUS",
+    "MAX_NV_IOCTL_PAYLOAD",
+    "NvDevNode",
+    "NvProcNode",
+    "NvDeviceTable",
+    "validate_ioctl_envelope",
+    "CapabilityNegotiator",
+    "AtomicCapPhase",
+]
+constants = { NVIDIA_CHAR_MAJOR = 195, NVIDIA_CTL_MINOR = 255, NVIDIA_MODESET_MINOR = 254, MAX_NV_GPUS = 32, MAX_NV_IOCTL_PAYLOAD = 4096 }
+binding = "model-bound"

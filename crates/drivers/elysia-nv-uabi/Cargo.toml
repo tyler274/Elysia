@@ -1,0 +1,13 @@
+[package]
+name = "elysia-nv-uabi"
+version = "0.1.0"
+edition = "2024"
+description = "Clean-room pure-safe no_std NVIDIA devfs/procfs UABI, ioctl envelope validation, and Vulkan/CUDA/DLSS capability negotiation for Elysia"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
+
+[lints]
+workspace = true
