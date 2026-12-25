@@ -1,0 +1,9 @@
+[[entry]]
+proof = "formal/verus/schedutil_uclamp_sysfs_invariants.rs"
+targets = [
+  "crates/sched/cpufreq/src/schedutil_unified.rs",
+  "crates/sched/cpufreq/src/uclamp_sysfs.rs",
+]
+symbols = ["eval_unified_schedutil", "AtomicSchedutilState", "apply_sched_setattr_uclamp", "parse_cgroup_uclamp"]
+constants = { UNIFIED_MAX_UTIL = 1024 }
+binding = "model-bound"

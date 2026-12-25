@@ -11,7 +11,9 @@
 pub mod governors;
 pub mod pelt;
 pub mod power_cat;
+pub mod schedutil_unified;
 pub mod uclamp;
+pub mod uclamp_sysfs;
 
 #[cfg(kani)]
 mod kani_proofs;
