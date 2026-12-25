@@ -176,7 +176,15 @@ pub const fn compute_randomized_base(
     seed: u64,
 ) -> Result<u64, KvaGuardError> {
     let page = PAGE_SIZE as u64;
-    if !window_base.is_multiple_of(page) || (window_base & (align_bytes.wrapping_sub(1))) != 0 {
+    let (slot_count, bits) = match entropy_bits_for_window(window_bytes, guarded_size, align_bytes)
+    {
+        Ok(pair) => pair,
+        Err(e) => return Err(e),
+    };
+    if bits < min_entropy_bits {
+        return Err(KvaGuardError::InsufficientEntropy);
+    }
+    if !window_base.is_multiple_of(page) || (window_base & (align_bytes - 1)) != 0 {
         return Err(KvaGuardError::InvalidAlignmentOrSize);
     }
     let Some(window_end) = window_base.checked_add(window_bytes) else {
@@ -187,14 +195,6 @@ pub const fn compute_randomized_base(
     }
     if overlaps_removed_direct_map(arch, window_base, window_bytes) {
         return Err(KvaGuardError::StaticDirectMapForbidden);
-    }
-    let (slot_count, bits) = match entropy_bits_for_window(window_bytes, guarded_size, align_bytes)
-    {
-        Ok(pair) => pair,
-        Err(e) => return Err(e),
-    };
-    if bits < min_entropy_bits {
-        return Err(KvaGuardError::InsufficientEntropy);
     }
     let slot_idx = splitmix64(seed) % slot_count;
     let offset = slot_idx * align_bytes;
@@ -569,6 +569,31 @@ mod tests {
         assert!(b1.is_multiple_of(PAGE_SIZE as u64));
         assert!(b1 >= window_base && b1 + guarded_size <= window_base + window_bytes);
 
+        // Reject zero-sized windows without underflowing `window_end - 1`.
+        assert_eq!(
+            compute_randomized_base(
+                KvaArch::X86_64,
+                0,
+                0,
+                guarded_size,
+                PAGE_SIZE as u64,
+                MIN_KVA_ENTROPY_BITS,
+                1,
+            ),
+            Err(KvaGuardError::InvalidAlignmentOrSize)
+        );
+        assert_eq!(
+            compute_randomized_base(
+                KvaArch::X86_64,
+                window_base,
+                0,
+                guarded_size,
+                PAGE_SIZE as u64,
+                MIN_KVA_ENTROPY_BITS,
+                1,
+            ),
+            Err(KvaGuardError::InvalidAlignmentOrSize)
+        );
         // Reject insufficient entropy.
         assert_eq!(
             compute_randomized_base(
