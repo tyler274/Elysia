@@ -50,6 +50,7 @@ struct BlkState {
 /// `exit_group` mid-I/O.
 pub struct VirtioBlkDevice {
     state: SpinLock<BlkState>,
+    capacity_sectors: u64,
     num_blocks: u64,
     readonly: bool,
     irq_count: AtomicU64,
@@ -96,6 +97,7 @@ impl VirtioBlkDevice {
                 },
                 |claimed| Self {
                     state: make_state(blk_slot.take().unwrap()),
+                    capacity_sectors,
                     num_blocks,
                     readonly,
                     irq_count: AtomicU64::new(0),
@@ -111,6 +113,7 @@ impl VirtioBlkDevice {
                     effective_irq = None;
                     Arc::new(Self {
                         state: make_state(blk),
+                        capacity_sectors,
                         num_blocks,
                         readonly,
                         irq_count: AtomicU64::new(0),
@@ -124,6 +127,7 @@ impl VirtioBlkDevice {
             blk.disable_interrupts();
             Arc::new(Self {
                 state: make_state(blk),
+                capacity_sectors,
                 num_blocks,
                 readonly,
                 irq_count: AtomicU64::new(0),
@@ -152,19 +156,25 @@ impl VirtioBlkDevice {
         self.irq_count.load(Ordering::Relaxed)
     }
 
-    fn read_blocks_sync(&self, block_id: u64, buf: &mut [u8]) -> Result<()> {
-        if !buf.len().is_multiple_of(BLOCK_SIZE) {
+    /// Total 512-byte sector capacity advertised by the device.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn capacity_sectors(&self) -> u64 {
+        self.capacity_sectors
+    }
+
+    pub(super) fn read_sectors_sync(&self, start_sector: u64, buf: &mut [u8]) -> Result<()> {
+        if !buf.len().is_multiple_of(SECTOR_SIZE) {
             return Err(KernelError::InvalidValue);
         }
-        let num_blocks = (buf.len() / BLOCK_SIZE) as u64;
-        if block_id
-            .checked_add(num_blocks)
-            .is_none_or(|end| end > self.num_blocks)
+        let sector_count = (buf.len() / SECTOR_SIZE) as u64;
+        if start_sector
+            .checked_add(sector_count)
+            .is_none_or(|end| end > self.capacity_sectors)
         {
             return Err(IoError::OutOfBounds.into());
         }
 
-        let mut cur_sector = block_id * SECTORS_PER_BLOCK;
+        let mut cur_sector = start_sector;
         for chunk in buf.chunks_mut(MAX_CHUNK_BYTES) {
             let mut st = self.state.lock_save_irq();
             let BlkState { blk, req, resp } = &mut *st;
@@ -185,22 +195,22 @@ impl VirtioBlkDevice {
         Ok(())
     }
 
-    fn write_blocks_sync(&self, block_id: u64, buf: &[u8]) -> Result<()> {
+    pub(super) fn write_sectors_sync(&self, start_sector: u64, buf: &[u8]) -> Result<()> {
         if self.readonly {
             return Err(KernelError::Other("read-only virtio-blk device"));
         }
-        if !buf.len().is_multiple_of(BLOCK_SIZE) {
+        if !buf.len().is_multiple_of(SECTOR_SIZE) {
             return Err(KernelError::InvalidValue);
         }
-        let num_blocks = (buf.len() / BLOCK_SIZE) as u64;
-        if block_id
-            .checked_add(num_blocks)
-            .is_none_or(|end| end > self.num_blocks)
+        let sector_count = (buf.len() / SECTOR_SIZE) as u64;
+        if start_sector
+            .checked_add(sector_count)
+            .is_none_or(|end| end > self.capacity_sectors)
         {
             return Err(IoError::OutOfBounds.into());
         }
 
-        let mut cur_sector = block_id * SECTORS_PER_BLOCK;
+        let mut cur_sector = start_sector;
         for chunk in buf.chunks(MAX_CHUNK_BYTES) {
             let mut st = self.state.lock_save_irq();
             let BlkState { blk, req, resp } = &mut *st;
@@ -221,7 +231,38 @@ impl VirtioBlkDevice {
         Ok(())
     }
 
-    fn flush_sync(&self) -> Result<()> {
+    fn read_blocks_sync(&self, block_id: u64, buf: &mut [u8]) -> Result<()> {
+        if !buf.len().is_multiple_of(BLOCK_SIZE) {
+            return Err(KernelError::InvalidValue);
+        }
+        let num_blocks = (buf.len() / BLOCK_SIZE) as u64;
+        if block_id
+            .checked_add(num_blocks)
+            .is_none_or(|end| end > self.num_blocks)
+        {
+            return Err(IoError::OutOfBounds.into());
+        }
+        self.read_sectors_sync(block_id * SECTORS_PER_BLOCK, buf)
+    }
+
+    fn write_blocks_sync(&self, block_id: u64, buf: &[u8]) -> Result<()> {
+        if self.readonly {
+            return Err(KernelError::Other("read-only virtio-blk device"));
+        }
+        if !buf.len().is_multiple_of(BLOCK_SIZE) {
+            return Err(KernelError::InvalidValue);
+        }
+        let num_blocks = (buf.len() / BLOCK_SIZE) as u64;
+        if block_id
+            .checked_add(num_blocks)
+            .is_none_or(|end| end > self.num_blocks)
+        {
+            return Err(IoError::OutOfBounds.into());
+        }
+        self.write_sectors_sync(block_id * SECTORS_PER_BLOCK, buf)
+    }
+
+    pub(super) fn flush_sync(&self) -> Result<()> {
         if self.readonly {
             return Ok(());
         }
