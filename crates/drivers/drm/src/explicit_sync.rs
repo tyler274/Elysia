@@ -117,10 +117,15 @@ impl<const MAX_SHARED: usize> DmaResvSlot<MAX_SHARED> {
     }
 
     /// Exports a `sync_file` fence snapshot per `flags` (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`).
+    ///
+    /// Matches Linux `dma_buf_export_sync_file`:
+    /// - `DMA_BUF_SYNC_WRITE` / `RW` exports both the exclusive write fence and pending
+    ///   shared read fences (write-after-read and write-after-write safety).
+    /// - `DMA_BUF_SYNC_READ` exports only the exclusive write fence (read-after-write safety).
     pub fn export_sync_file(&self, flags: u32) -> Result<SyncFence, ExplicitSyncError> {
         validate_sync_file_flags(flags)?;
         let mut best = self.exclusive_write;
-        if (flags & DMA_BUF_SYNC_FILE_READ) != 0 {
+        if (flags & DMA_BUF_SYNC_FILE_WRITE) != 0 {
             for f in self.shared_reads.iter().flatten() {
                 if f.timeline_point > best.timeline_point
                     || (f.timeline_point == best.timeline_point && !f.signaled)
@@ -133,25 +138,32 @@ impl<const MAX_SHARED: usize> DmaResvSlot<MAX_SHARED> {
     }
 
     /// Imports a `sync_file` fence per `flags` (`DMA_BUF_IOCTL_IMPORT_SYNC_FILE`),
-    /// guaranteeing the exclusive write fence point never regresses.
+    /// guaranteeing the exclusive write fence point never regresses and leaving
+    /// `exclusive_write` untouched if the shared read table is full.
     pub fn import_sync_file(
         &mut self,
         flags: u32,
         fence: SyncFence,
     ) -> Result<(), ExplicitSyncError> {
         validate_sync_file_flags(flags)?;
+        let read_slot = if (flags & DMA_BUF_SYNC_FILE_READ) != 0 {
+            Some(
+                self.shared_reads
+                    .iter_mut()
+                    .find(|s| s.is_none())
+                    .ok_or(ExplicitSyncError::TableFull)?,
+            )
+        } else {
+            None
+        };
         if (flags & DMA_BUF_SYNC_FILE_WRITE) != 0
             && (fence.timeline_point > self.exclusive_write.timeline_point
                 || (fence.timeline_point == self.exclusive_write.timeline_point && !fence.signaled))
         {
             self.exclusive_write = fence;
         }
-        if (flags & DMA_BUF_SYNC_FILE_READ) != 0 {
-            if let Some(slot) = self.shared_reads.iter_mut().find(|s| s.is_none()) {
-                *slot = Some(fence);
-            } else {
-                return Err(ExplicitSyncError::TableFull);
-            }
+        if let Some(slot) = read_slot {
+            *slot = Some(fence);
         }
         Ok(())
     }
@@ -234,19 +246,45 @@ mod tests {
             signaled: false,
         };
         resv.import_sync_file(DMA_BUF_SYNC_FILE_READ, f9).unwrap();
-        // Write export returns 5; read/RW export returns 9.
+        // Per Linux dma_buf_export_sync_file:
+        // - READ waits on the exclusive write fence only (5).
+        // - WRITE and RW wait on both write and pending shared read fences (9).
         assert_eq!(
-            resv.export_sync_file(DMA_BUF_SYNC_FILE_WRITE)
+            resv.export_sync_file(DMA_BUF_SYNC_FILE_READ)
                 .unwrap()
                 .timeline_point,
             5
         );
         assert_eq!(
-            resv.export_sync_file(DMA_BUF_SYNC_FILE_READ)
+            resv.export_sync_file(DMA_BUF_SYNC_FILE_WRITE)
                 .unwrap()
                 .timeline_point,
             9
         );
+        assert_eq!(
+            resv.export_sync_file(DMA_BUF_SYNC_FILE_RW)
+                .unwrap()
+                .timeline_point,
+            9
+        );
+
+        // Fill remaining shared read slot, then confirm RW import failure is atomic.
+        let f7 = SyncFence {
+            id: 4,
+            timeline_point: 7,
+            signaled: false,
+        };
+        resv.import_sync_file(DMA_BUF_SYNC_FILE_READ, f7).unwrap();
+        let f12 = SyncFence {
+            id: 5,
+            timeline_point: 12,
+            signaled: false,
+        };
+        assert_eq!(
+            resv.import_sync_file(DMA_BUF_SYNC_FILE_RW, f12),
+            Err(ExplicitSyncError::TableFull)
+        );
+        assert_eq!(resv.exclusive_write().timeline_point, 5);
     }
 
     #[test]
