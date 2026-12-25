@@ -1,0 +1,18 @@
+[[entry]]
+proof = "formal/verus/ntsync_conformance_invariants.rs"
+targets = [
+    "crates/core/ntsync/src/lib.rs",
+    "crates/core/ntsync/src/uapi.rs",
+    "crates/core/ntsync/src/object.rs",
+    "crates/core/ntsync/src/device.rs",
+]
+symbols = [
+    "EOWNERDEAD",
+    "NTSYNC_MAX_WAIT_COUNT",
+    "NTSYNC_WAIT_REALTIME",
+    "NtsyncDevice",
+    "ObjState",
+    "acquire_all",
+]
+constants = { NTSYNC_MAX_WAIT_COUNT = 64, NTSYNC_WAIT_REALTIME = 1, EOWNERDEAD = 130 }
+binding = "model-bound"
