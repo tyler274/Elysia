@@ -746,6 +746,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "elysia-tmr-oracle"
+version = "0.1.0"
+dependencies = [
+ "ftmr",
+ "loom",
+]
+
+[[package]]
 name = "elysia-ttd"
 version = "0.2.2"
 dependencies = [

@@ -1,0 +1,18 @@
+[package]
+name = "elysia-tmr-oracle"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pure-safe no_std multi-VM 2oo3/TMR and Byzantine fault-injection oracle, AMC 20-193 WCET evaluator, and fault-campaign runner for Elysia"
+
+[package.metadata.elysia]
+unsafe_audit = "pure-safe"
+
+[dependencies]
+ftmr = { path = "../ftmr" }
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
+
+[lints]
+workspace = true
