@@ -18,6 +18,7 @@
 
 pub mod dma_buf;
 pub mod exec;
+pub mod explicit_sync;
 pub mod gem;
 pub mod gpuvm;
 pub mod hdcp;

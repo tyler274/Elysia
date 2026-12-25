@@ -10,6 +10,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod waitv;
+
 /// Legacy `FUTEX_WAIT` command.
 pub const FUTEX_WAIT: i32 = 0;
 /// Legacy `FUTEX_WAKE` command.

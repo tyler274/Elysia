@@ -1,0 +1,11 @@
+[[entry]]
+proof = "formal/verus/dxvk_syncobj_futex_invariants.rs"
+targets = [
+  "crates/core/futex/src/lib.rs",
+  "crates/core/futex/src/waitv.rs",
+  "crates/drivers/drm/src/explicit_sync.rs",
+  "crates/drivers/input/src/pressure_vessel.rs",
+]
+symbols = ["FutexWaitvEntry", "AtomicWaitvState", "WaitvMultiWaiter", "decode_waitv_batch", "DmaResvSlot", "validate_sync_file_flags", "syncobj_transfer_with_export", "ContainerInputPolicy", "check_hidraw_access", "check_uinput_create"]
+constants = { FUTEX_WAITV_MAX = 128, WAITV_ARMED = 0, WAITV_WOKEN = 1, WAITV_TIMED_OUT = 2, DMA_BUF_SYNC_FILE_READ = 1, DMA_BUF_SYNC_FILE_WRITE = 2, HID_MAX_DESCRIPTOR_SIZE = 4096 }
+binding = "model-bound"
