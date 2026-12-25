@@ -12,9 +12,9 @@
 #![forbid(unsafe_code)]
 
 use crate::PAGE_SIZE;
-#[cfg(not(loom))]
+#[cfg(not(all(test, loom)))]
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 use loom::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 /// Permission bit: readable mapping.
@@ -96,7 +96,7 @@ struct ReserveSlot {
 }
 
 impl ReserveSlot {
-    #[cfg(not(loom))]
+    #[cfg(not(all(test, loom)))]
     const fn new() -> Self {
         Self {
             state_gen: AtomicU64::new(pack_state_gen(1, SLOT_FREE)),
@@ -105,7 +105,7 @@ impl ReserveSlot {
         }
     }
 
-    #[cfg(loom)]
+    #[cfg(all(test, loom))]
     fn new() -> Self {
         Self {
             state_gen: AtomicU64::new(pack_state_gen(1, SLOT_FREE)),
@@ -121,8 +121,8 @@ pub struct DynamicMapReserve<const N: usize> {
 }
 
 impl<const N: usize> DynamicMapReserve<N> {
-    /// Creates an empty reserve of `N` free slots (`const` outside `cfg(loom)`).
-    #[cfg(not(loom))]
+    /// Creates an empty reserve of `N` free slots (`const` outside Loom test builds).
+    #[cfg(not(all(test, loom)))]
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -131,7 +131,7 @@ impl<const N: usize> DynamicMapReserve<N> {
     }
 
     /// Creates an empty reserve of `N` free slots under Loom model checking.
-    #[cfg(loom)]
+    #[cfg(all(test, loom))]
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -316,7 +316,7 @@ impl EarlyBootAllocLedger {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
 
