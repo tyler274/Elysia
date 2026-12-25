@@ -224,9 +224,14 @@ impl<T: Fat32Operations> Clone for Fat32DirStream<T> {
     }
 }
 
+/// Maximum UTF-16 code units buffered across consecutive FAT32 LFN entries
+/// (20 entries * 13 code units, covering the 255-character FAT32 LFN limit).
+const MAX_LFN_CHARS: usize = 20 * 13;
+
 impl<T: Fat32Operations> Fat32DirStream<T> {
     pub fn new(fs: Arc<T>, root: Cluster) -> Self {
-        let max_sz = fs.iter_clusters(root).count() as u64 * fs.bytes_per_cluster() as u64;
+        let max_sz =
+            (fs.iter_clusters(root).count() as u64).saturating_mul(fs.bytes_per_cluster() as u64);
         let fs_id = fs.id();
 
         // For directory nodes, the size is 0. In our case, fake the size to be
@@ -247,9 +252,11 @@ impl<T: Fat32Operations> Fat32DirStream<T> {
     async fn next_fat32_entry(&mut self) -> Result<Option<Fat32DirEntry>> {
         loop {
             let mut entry_bytes = [0; 32];
-            self.reader
-                .read_at(self.offset * 32, &mut entry_bytes)
-                .await?;
+            let byte_off = self.offset.checked_mul(32).ok_or(FsError::OutOfBounds)?;
+            let read_n = self.reader.read_at(byte_off, &mut entry_bytes).await?;
+            if read_n < 32 {
+                return Ok(None);
+            }
 
             match entry_bytes[0] {
                 0x00 => return Ok(None), // End of directory, no more entries
@@ -265,6 +272,11 @@ impl<T: Fat32Operations> Fat32DirStream<T> {
             // Check attribute byte (offset 11) to differentiate LFN vs 8.3
             let attribute_byte = entry_bytes[11];
             if attribute_byte == 0x0F {
+                // Reject oversized LFN chains to prevent quadratic splice DoS (CWE-400).
+                if self.lfn_buffer.len().saturating_add(13) > MAX_LFN_CHARS {
+                    self.lfn_buffer.clear();
+                    return Err(FsError::InvalidFs.into());
+                }
                 // It's an LFN entry
                 let lfn_entry = LfnEntry::from_bytes(&entry_bytes);
 
@@ -835,5 +847,32 @@ mod test {
         assert_eq!(entries[0].cluster, Cluster(3));
         assert_eq!(entries[1].name, "my notes.md");
         assert_eq!(entries[1].cluster, Cluster(4));
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_lfn_sequence_and_truncated_entry() {
+        // 21 consecutive LFN entries exceed MAX_LFN_CHARS (20 * 13) and must fail closed.
+        let mut data = Vec::new();
+        for i in 0..21u8 {
+            let mut lfn = [0u8; 32];
+            lfn[0] = i + 1;
+            lfn[11] = 0x0F;
+            data.extend_from_slice(&lfn);
+        }
+        data.extend_from_slice(&DirEntryBuilder::new("EVIL", "TXT").build());
+        let fs = setup_dir_test(data).await;
+        let mut dir_stream = Fat32DirStream::new(fs, Cluster(2));
+        assert!(matches!(
+            dir_stream.next_fat32_entry().await,
+            Err(KernelError::Fs(FsError::InvalidFs))
+        ));
+
+        // Truncated 16-byte directory entry must return Ok(None), not parse partial zeros.
+        let fs_short = setup_dir_test(vec![b'A'; 16]).await;
+        let mut short_stream = Fat32DirStream::new(fs_short, Cluster(2));
+        // Overwrite max_sz directly to simulate a truncated cluster stream.
+        short_stream.reader =
+            Fat32Reader::new(Arc::new(MockFs::new(&[b'A'; 16], 512, 1)), Cluster(2), 16);
+        assert!(short_stream.next_fat32_entry().await.unwrap().is_none());
     }
 }

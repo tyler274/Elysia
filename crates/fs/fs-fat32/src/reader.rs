@@ -41,6 +41,9 @@ impl<T: Fat32Operations> Fat32Reader<T> {
 
         let bpc = self.fs.bytes_per_cluster();
         let sector_size = self.fs.sector_size();
+        if bpc == 0 || sector_size == 0 {
+            return Err(elysia_core::error::FsError::InvalidFs.into());
+        }
 
         // Determine the maximum possible length of the cluster chain from the
         // file size. This acts as a safety rail against cycles in the FAT.
@@ -66,6 +69,9 @@ impl<T: Fat32Operations> Fat32Reader<T> {
                     .fs
                     .read_sector(sector, offset_in_first_sector, &mut buf[total_bytes_read..])
                     .await?;
+                if bytes_read == 0 {
+                    return Ok(total_bytes_read);
+                }
                 total_bytes_read += bytes_read;
 
                 // Read any remaining full sectors within this first cluster.
@@ -75,6 +81,9 @@ impl<T: Fat32Operations> Fat32Reader<T> {
                     }
                     let buf_slice = &mut buf[total_bytes_read..];
                     let bytes_read = self.fs.read_sector(sector, 0, buf_slice).await?;
+                    if bytes_read == 0 {
+                        return Ok(total_bytes_read);
+                    }
                     total_bytes_read += bytes_read;
                 }
             }
@@ -93,6 +102,9 @@ impl<T: Fat32Operations> Fat32Reader<T> {
                 }
                 let buf_slice = &mut buf[total_bytes_read..];
                 let bytes_read = self.fs.read_sector(sector, 0, buf_slice).await?;
+                if bytes_read == 0 {
+                    break 'aligned_loop;
+                }
                 total_bytes_read += bytes_read;
             }
         }

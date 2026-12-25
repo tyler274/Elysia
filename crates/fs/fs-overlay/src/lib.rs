@@ -44,6 +44,47 @@ pub const OVERLAYFS_SUPER_MAGIC: u64 = 0x794c_7630;
 /// Filename prefix identifying an overlayfs whiteout marker.
 pub const WHITEOUT_PREFIX: &str = ".wh.";
 
+/// Validates raw bytes of a single overlayfs directory entry name, rejecting
+/// empty names, `.`/`..`, whiteout markers (`.wh.*`), path separators
+/// (`/`, `\`), and NUL bytes (`CWE-22`).
+#[must_use]
+pub const fn is_valid_entry_name_bytes(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    if bytes.len() == 1 && bytes[0] == b'.' {
+        return false;
+    }
+    if bytes.len() == 2 && bytes[0] == b'.' && bytes[1] == b'.' {
+        return false;
+    }
+    if bytes.len() >= 4
+        && bytes[0] == b'.'
+        && bytes[1] == b'w'
+        && bytes[2] == b'h'
+        && bytes[3] == b'.'
+    {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' || b == b'\\' || b == 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Validates a single overlayfs directory entry name, rejecting empty names,
+/// `.`/`..`, whiteout markers (`.wh.*`), path separators (`/`, `\`), and NUL
+/// bytes (`CWE-22`).
+#[must_use]
+pub const fn is_valid_entry_name(name: &str) -> bool {
+    is_valid_entry_name_bytes(name.as_bytes())
+}
+
 /// Mounted overlay filesystem uniting an optional writable `upper` layer with
 /// one or more read-only `lower` layers.
 pub struct OverlayFilesystem<C: CpuOps> {
@@ -285,7 +326,7 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for OverlayInode<C> {
         if name == "." {
             return Ok(self.clone_with_upper().await);
         }
-        if name.starts_with(WHITEOUT_PREFIX) {
+        if !is_valid_entry_name(name) {
             return Err(FsError::NotFound.into());
         }
 
@@ -394,6 +435,9 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for OverlayInode<C> {
         permissions: FilePermissions,
         time: Option<Duration>,
     ) -> Result<Arc<dyn Inode>> {
+        if !is_valid_entry_name(name) {
+            return Err(FsError::InvalidInput.into());
+        }
         let up_dir = self.ensure_upper_dir().await?;
         let wh_name = format!("{WHITEOUT_PREFIX}{name}");
         let _ = up_dir.unlink(&wh_name).await;
@@ -410,6 +454,9 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for OverlayInode<C> {
     }
 
     async fn symlink(&self, name: &str, target: &Path) -> Result<()> {
+        if !is_valid_entry_name(name) {
+            return Err(FsError::InvalidInput.into());
+        }
         let up_dir = self.ensure_upper_dir().await?;
         let wh_name = format!("{WHITEOUT_PREFIX}{name}");
         let _ = up_dir.unlink(&wh_name).await;
@@ -417,6 +464,9 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for OverlayInode<C> {
     }
 
     async fn unlink(&self, name: &str) -> Result<()> {
+        if !is_valid_entry_name(name) {
+            return Err(FsError::InvalidInput.into());
+        }
         let up_dir = self.ensure_upper_dir().await?;
         let removed_upper = up_dir.unlink(name).await;
 
@@ -448,6 +498,9 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for OverlayInode<C> {
         new_name: &str,
         no_replace: bool,
     ) -> Result<()> {
+        if !is_valid_entry_name(old_name) || !is_valid_entry_name(new_name) {
+            return Err(FsError::InvalidInput.into());
+        }
         let old_ovl = old_parent
             .as_any()
             .downcast_ref::<OverlayInode<C>>()
@@ -954,5 +1007,67 @@ mod tests {
             .await
             .expect("readlink");
         assert_eq!(target.as_str(), "/target");
+    }
+
+    #[tokio::test]
+    async fn rejects_whiteout_and_traversal_mutations() {
+        let lower = MemNode::new_dir();
+        lower.insert("secret", MemNode::new_file(b"keep"));
+        let upper = MemNode::new_dir();
+        let root = TestFs::new(23, Some(upper), vec![lower])
+            .root_inode()
+            .await
+            .expect("root");
+
+        // Unlink legitimately hides lower file via internal whiteout.
+        root.unlink("secret").await.expect("unlink lower");
+        assert!(root.lookup("secret").await.is_err());
+
+        // Direct whiteout / traversal operations must be rejected (CWE-22).
+        for bad in [
+            ".wh.secret",
+            ".wh.new",
+            "..",
+            ".",
+            "a/b",
+            "a\\b",
+            "a\0b",
+            "",
+        ] {
+            assert!(!is_valid_entry_name(bad));
+            assert!(
+                root.create(bad, FileType::File, FilePermissions::empty(), None)
+                    .await
+                    .is_err()
+            );
+            assert!(root.unlink(bad).await.is_err());
+            assert!(root.symlink(bad, Path::new("/tmp")).await.is_err());
+            assert!(
+                root.rename_from(Arc::clone(&root), "x", bad, false)
+                    .await
+                    .is_err()
+            );
+        }
+        // Lower file remains hidden (whiteout could not be unlinked).
+        assert!(root.lookup("secret").await.is_err());
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn kani_entry_name_rejects_whiteout_and_separators() {
+        let b: [u8; 4] = kani::any();
+        let len: usize = kani::any::<u8>() as usize % 5;
+        let slice = &b[..len];
+        if is_valid_entry_name_bytes(slice) {
+            assert!(!slice.is_empty());
+            assert!(slice != b"." && slice != b"..");
+            assert!(!(slice.len() >= 4 && &slice[..4] == WHITEOUT_PREFIX.as_bytes()));
+            assert!(!slice.contains(&b'/') && !slice.contains(&b'\\') && !slice.contains(&0));
+        }
     }
 }

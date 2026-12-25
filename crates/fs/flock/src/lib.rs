@@ -171,7 +171,17 @@ impl<K: Ord + Copy> FlockTable<K> {
             .is_some_and(InodeFlock::has_exclusive);
         let entry = self.by_inode.entry(inode_id).or_default();
         if entry.try_acquire(file_id, exclusive) {
-            self.by_file.insert(file_id, inode_id);
+            // Cleanly release any previous inode lock held by this open file
+            // description so rebinding never leaks a permanent ghost lock.
+            if let Some(prev_inode) = self.by_file.insert(file_id, inode_id)
+                && prev_inode != inode_id
+                && let Some(prev_entry) = self.by_inode.get_mut(&prev_inode)
+            {
+                let _ = prev_entry.release(file_id);
+                if prev_entry.is_empty() {
+                    self.by_inode.remove(&prev_inode);
+                }
+            }
             AcquireOutcome {
                 acquired: true,
                 wake_waiters: prev_exclusive && !exclusive,
@@ -190,7 +200,9 @@ impl<K: Ord + Copy> FlockTable<K> {
     /// Explicitly unlocks `inode_id` for `file_id`, returning `true` if waiters
     /// should be woken.
     pub fn unlock(&mut self, inode_id: K, file_id: u64) -> bool {
-        self.by_file.remove(&file_id);
+        if self.by_file.get(&file_id) == Some(&inode_id) {
+            self.by_file.remove(&file_id);
+        }
         let mut woke = false;
         if let Some(entry) = self.by_inode.get_mut(&inode_id) {
             woke = entry.release(file_id);
@@ -278,6 +290,21 @@ mod tests {
         assert_eq!(tbl.active_files(), 0);
         assert_eq!(tbl.active_inodes(), 0);
         assert!(!tbl.release_open_file(99));
+    }
+
+    #[test]
+    fn rebind_and_mismatched_unlock_do_not_leak_ghost_locks() {
+        let mut tbl = FlockTable::<u64>::new();
+        assert!(tbl.try_acquire(10, 1, true).acquired);
+        // Mismatched unlock must leave file 1's lock on inode 10 intact.
+        assert!(!tbl.unlock(20, 1));
+        assert!(!tbl.try_acquire(10, 2, true).acquired);
+
+        // Rebinding file 1 to inode 20 must release inode 10 cleanly.
+        assert!(tbl.try_acquire(20, 1, true).acquired);
+        assert!(tbl.try_acquire(10, 2, true).acquired);
+        assert_eq!(tbl.active_files(), 2);
+        assert_eq!(tbl.active_inodes(), 2);
     }
 }
 

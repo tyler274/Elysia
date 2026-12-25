@@ -1,0 +1,19 @@
+[[entry]]
+proof = "formal/verus/w73g_pt_vfs_ipc_net_invariants.rs"
+targets = [
+    "crates/fs/fs-fat32/src/fat.rs",
+    "crates/fs/fs-fat32/src/dir.rs",
+    "crates/fs/fs-overlay/src/lib.rs",
+    "crates/fs/inotify/src/lib.rs",
+    "crates/net/net-msg/src/lib.rs",
+]
+symbols = [
+    "ClusterChainIterator",
+    "Fat32DirStream",
+    "is_valid_entry_name",
+    "InotifyState",
+    "checked_cmsg_align",
+    "encode_scm_rights_cmsg",
+]
+constants = { MAX_LFN_CHARS = 260, MAX_QUEUED_EVENTS = 16384, CMSGHDR_SIZE = 16 }
+binding = "model-bound"

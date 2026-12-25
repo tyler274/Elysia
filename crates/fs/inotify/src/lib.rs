@@ -83,6 +83,9 @@ pub const INOTIFY_ALWAYS_EVENTS: u32 = IN_IGNORED | IN_Q_OVERFLOW | IN_UNMOUNT;
 /// Size in bytes of the fixed `struct inotify_event` header.
 pub const INOTIFY_EVENT_HEADER_SIZE: usize = 16;
 
+/// Default maximum queued events per inotify instance (`fs.inotify.max_queued_events`).
+pub const MAX_QUEUED_EVENTS: usize = 16_384;
+
 /// Errors returned by pure-safe inotify state operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InotifyError {
@@ -256,10 +259,13 @@ impl InotifyState {
         self.watches_by_wd.len()
     }
 
-    fn alloc_wd(&mut self) -> i32 {
+    fn alloc_wd(&mut self) -> Result<i32, InotifyError> {
         let wd = self.next_wd.max(1);
-        self.next_wd = wd.saturating_add(1);
-        wd
+        if wd == i32::MAX {
+            return Err(InotifyError::InvalidValue);
+        }
+        self.next_wd = wd + 1;
+        Ok(wd)
     }
 
     /// Adds a new watch or updates an existing watch for `inode_key`.
@@ -291,7 +297,7 @@ impl InotifyState {
             });
         }
 
-        let wd = self.alloc_wd();
+        let wd = self.alloc_wd()?;
         self.wd_by_inode.insert(inode_key, wd);
         self.watches_by_wd.insert(
             wd,
@@ -351,7 +357,22 @@ impl InotifyState {
     }
 
     /// Enqueues an event unconditionally without consulting watch masks.
+    ///
+    /// Caps queued events at [`MAX_QUEUED_EVENTS`] and appends a single
+    /// `IN_Q_OVERFLOW` sentinel (`wd = -1`) when full to prevent unbounded
+    /// event-flood memory growth (`CWE-400`).
     pub fn enqueue_unconditional(&mut self, wd: i32, mask: u32, cookie: u32, name: Option<&str>) {
+        if self.queue.len() >= MAX_QUEUED_EVENTS {
+            let already_overflowed = self
+                .queue
+                .back()
+                .is_some_and(|ev| ev.header.mask & IN_Q_OVERFLOW != 0);
+            if !already_overflowed {
+                self.queue
+                    .push_back(QueuedEvent::new(-1, IN_Q_OVERFLOW, 0, None));
+            }
+            return;
+        }
         self.queue
             .push_back(QueuedEvent::new(wd, mask, cookie, name));
     }
@@ -543,5 +564,48 @@ mod tests {
         assert_eq!(live, vec![(1, 10)]);
         reg.remove_watch(7, 1, 1);
         assert_eq!(reg.inode_count(), 0);
+    }
+
+    #[test]
+    fn queue_flood_caps_with_single_overflow_and_wd_exhaustion_fails_closed() {
+        let mut st = InotifyState::new();
+        for i in 0..(MAX_QUEUED_EVENTS + 32) {
+            st.enqueue_unconditional(1, IN_CREATE, i as u32, None);
+        }
+        assert_eq!(st.queue_len(), MAX_QUEUED_EVENTS + 1);
+        assert_eq!(
+            st.queue.back().unwrap().header.mask & IN_Q_OVERFLOW,
+            IN_Q_OVERFLOW
+        );
+        assert_eq!(st.queue.back().unwrap().header.wd, -1);
+
+        // Watch descriptor exhaustion must fail closed instead of reusing i32::MAX.
+        let mut exhausted = InotifyState::new();
+        exhausted.next_wd = i32::MAX;
+        assert_eq!(
+            exhausted.add_or_update_watch(999, IN_CREATE),
+            Err(InotifyError::InvalidValue)
+        );
+        assert_eq!(exhausted.watch_count(), 0);
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_validate_watch_mask_and_always_events() {
+        let mask: u32 = kani::any();
+        if validate_watch_mask(mask) {
+            assert_eq!(mask & !INOTIFY_ALLOWED_MASK, 0);
+            assert_ne!(mask & IN_ALL_EVENTS, 0);
+            assert!(!(mask & IN_MASK_ADD != 0 && mask & IN_MASK_CREATE != 0));
+        }
+        let watch: u32 = kani::any();
+        let ev: u32 = kani::any();
+        if ev & INOTIFY_ALWAYS_EVENTS != 0 {
+            assert!(event_matches_mask(watch, ev));
+        }
     }
 }
