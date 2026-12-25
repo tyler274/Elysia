@@ -1364,6 +1364,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-refinement"
+version = "0.1.0"
+dependencies = [
+ "bpf",
+ "elysia-zfs",
+ "rdma",
+ "vbs",
+ "zswap",
+]
+
+[[package]]
 name = "mount"
 version = "0.1.0"
 dependencies = [
