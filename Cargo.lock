@@ -569,6 +569,7 @@ dependencies = [
  "elysia-macros",
  "elysia-nv-shim",
  "elysia-ostd",
+ "elysia-partition",
  "elysia-zfs",
  "elysia-zfs-ioctl",
  "epoll",
@@ -720,6 +721,14 @@ dependencies = [
  "paste",
  "pci",
  "sync",
+]
+
+[[package]]
+name = "elysia-partition"
+version = "0.1.0"
+dependencies = [
+ "loom",
+ "rt",
 ]
 
 [[package]]

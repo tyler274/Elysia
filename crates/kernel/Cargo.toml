@@ -77,6 +77,7 @@ inotify = { workspace = true }
 media = { path = "../drivers/media" }
 net-fw = { path = "../net/net-fw" }
 net-unix = { workspace = true }
+elysia-partition = { workspace = true }
 partition = { workspace = true }
 proc-fmt = { workspace = true }
 ptrace = { workspace = true }

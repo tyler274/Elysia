@@ -1,0 +1,18 @@
+[package]
+name = "elysia-partition"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pure-safe no_std deterministic multi-core partitioning (AMP/BMP/SMP tuMP) and AMC 20-193 interference mitigation for Elysia"
+
+[package.metadata.elysia]
+unsafe_audit = "pure-safe"
+
+[dependencies]
+rt = { path = "../../sched/rt" }
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
+
+[lints]
+workspace = true
