@@ -29,6 +29,25 @@ pub const SYSFS_MAGIC: u64 = 0x6265_6572;
 
 /// Virtual page size reported for sysfs attribute files (matching Linux).
 const SYSFS_ATTR_SIZE: u64 = 4096;
+/// Maximum allowed dynamic path depth under `/sys/class/...` (`CWE-400`).
+pub const MAX_SYSFS_PATH_SEGMENTS: usize = 32;
+/// Maximum allowed sysfs attribute component length in bytes.
+pub const MAX_SYSFS_NAME_LEN: usize = 255;
+
+/// Validates a sysfs path component against traversal, separators, and control bytes.
+pub fn validate_sysfs_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.len() > MAX_SYSFS_NAME_LEN
+        || name
+            .bytes()
+            .any(|b| b == b'/' || b == b'\\' || b == 0 || b < 0x20 || b == 0x7f)
+    {
+        return Err(KernelError::Fs(FsError::InvalidInput));
+    }
+    Ok(())
+}
 
 /// Callbacks implementing a single `/sys/block/<dev>/<attr>` attribute file.
 pub trait SysfsAttrOps: Send + Sync {
@@ -112,6 +131,10 @@ impl Inode for ClassDirInode {
     }
 
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
+        validate_sysfs_name(name)?;
+        if self.path.len() >= MAX_SYSFS_PATH_SEGMENTS {
+            return Err(KernelError::Fs(FsError::InvalidInput));
+        }
         let mut child_path = self.path.clone();
         child_path.push(name.to_string());
         let mut segs = Vec::with_capacity(child_path.len() + 1);
@@ -971,5 +994,15 @@ mod tests {
         x3d.write_at(0, b"cache\n").await.expect("write x3d");
         let n4 = x3d.read_at(0, &mut buf).await.expect("read x3d 2");
         assert_eq!(&buf[..n4], b"cache\n");
+    }
+
+    #[test]
+    fn sysfs_name_validation_rejects_traversal_and_control_bytes() {
+        assert!(validate_sysfs_name("scaling_governor").is_ok());
+        for bad in ["", ".", "..", "a/b", "a\\b", "a\0b", "a\nb"] {
+            assert!(validate_sysfs_name(bad).is_err(), "bad={bad:?}");
+        }
+        let long = "a".repeat(MAX_SYSFS_NAME_LEN + 1);
+        assert!(validate_sysfs_name(&long).is_err());
     }
 }

@@ -35,6 +35,65 @@ use vfs::{
 
 /// Linux `CGROUP2_SUPER_MAGIC`.
 pub const CGROUP2_MAGIC: u64 = 0x6367_7270;
+/// Hard global nesting depth cap preventing stack exhaustion (`CWE-674`).
+pub const MAX_CGROUP_DEPTH: u64 = 64;
+/// Hard global descendant count cap preventing unbounded fanout (`CWE-400`).
+pub const MAX_CGROUP_DESCENDANTS: u64 = 4096;
+/// Maximum directory inode ID before `file_inode_id` (`id << 8`) would wrap.
+const MAX_CGROUP_INODE_ID: u64 = (1u64 << 55) - 1;
+
+/// Validates a cgroup directory component name (rejects traversal and control chars).
+pub fn validate_cgroup_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.len() > 255
+        || name
+            .bytes()
+            .any(|b| b == b'/' || b == b'\\' || b == 0 || b < 0x20 || b == 0x7f)
+    {
+        return Err(FsError::InvalidInput.into());
+    }
+    Ok(())
+}
+
+/// Validates monotonic controller delegation (`child_mask` must be a subset of `parent_mask`).
+pub const fn validate_controller_delegation(parent_mask: u32, child_mask: u32) -> Result<()> {
+    if (child_mask & !parent_mask) != 0 {
+        return Err(KernelError::InvalidValue);
+    }
+    Ok(())
+}
+
+/// Parses `cpu.max` (`"max"` or `"<quota> <period>"`), rejecting zero periods,
+/// zero quotas, extra tokens, and overflow.
+pub fn parse_cpu_max(text: &str) -> Result<Option<(u64, u64)>> {
+    let trimmed = text.trim();
+    if trimmed == "max" {
+        return Ok(None);
+    }
+    let mut parts = trimmed.split_whitespace();
+    let quota_str = parts.next().ok_or(KernelError::InvalidValue)?;
+    let period_str = parts.next().ok_or(KernelError::InvalidValue)?;
+    if parts.next().is_some() {
+        return Err(KernelError::InvalidValue);
+    }
+    let quota = quota_str
+        .parse::<u64>()
+        .map_err(|_| KernelError::InvalidValue)?;
+    let period = period_str
+        .parse::<u64>()
+        .map_err(|_| KernelError::InvalidValue)?;
+    if quota == 0 || period == 0 {
+        return Err(KernelError::InvalidValue);
+    }
+    Ok(Some((quota, period)))
+}
+
+/// Parses `memory.max` (`"max"` or an unsigned 64-bit byte ceiling).
+pub fn parse_memory_max(text: &str) -> Result<CgroupLimit> {
+    CgroupLimit::parse(text.trim())
+}
 
 const AVAILABLE_CONTROLLERS: &[&str] = &[];
 
@@ -357,9 +416,7 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> Inode for CgroupDirInode<
             return Err(KernelError::NotSupported);
         }
 
-        if name.is_empty() || name == "." || name == ".." || name.contains('/') {
-            return Err(FsError::InvalidInput.into());
-        }
+        validate_cgroup_name(name)?;
 
         if self.has_control_file(name).is_some() {
             return Err(FsError::AlreadyExists.into());
@@ -374,7 +431,7 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> Inode for CgroupDirInode<
             return Err(FsError::AlreadyExists.into());
         }
 
-        let id = fs.alloc_inode_id();
+        let id = fs.alloc_inode_id()?;
         let child = CgroupDirInode::new_child(Arc::downgrade(&fs), id, name.to_string(), &this);
         children.insert(name.to_string(), child.clone());
 
@@ -740,9 +797,22 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
         fs
     }
 
-    fn alloc_inode_id(&self) -> InodeId {
-        let raw = self.next_inode_id.fetch_add(1, Ordering::Relaxed);
-        InodeId::from_fsid_and_inodeid(CGROUPFS_ID, raw)
+    fn alloc_inode_id(&self) -> Result<InodeId> {
+        let mut cur = self.next_inode_id.load(Ordering::Acquire);
+        loop {
+            if cur >= MAX_CGROUP_INODE_ID {
+                return Err(KernelError::TooLarge);
+            }
+            match self.next_inode_id.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(InodeId::from_fsid_and_inodeid(CGROUPFS_ID, cur)),
+                Err(actual) => cur = actual,
+            }
+        }
     }
 
     fn inherited_node(&self, parent_tgid: Option<u32>) -> Arc<CgroupDirInode<C, H>> {
@@ -854,23 +924,30 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
     }
 
     fn check_create_constraints(&self, parent: &Arc<CgroupDirInode<C, H>>) -> Result<()> {
-        let mut distance = 1;
+        let mut distance: u64 = 1;
         let mut current = Some(parent.clone());
 
         while let Some(node) = current {
+            if distance > MAX_CGROUP_DEPTH {
+                return Err(KernelError::InvalidValue);
+            }
+            let descendants = self
+                .num_descendants(&node)
+                .checked_add(1)
+                .ok_or(KernelError::InvalidValue)?;
+            if descendants > MAX_CGROUP_DESCENDANTS {
+                return Err(KernelError::InvalidValue);
+            }
             let state = node.state.lock_save_irq();
             if !state.max_depth.allows(distance) {
                 return Err(KernelError::InvalidValue);
             }
-            if !state
-                .max_descendants
-                .allows(self.num_descendants(&node) + 1)
-            {
+            if !state.max_descendants.allows(descendants) {
                 return Err(KernelError::InvalidValue);
             }
             drop(state);
 
-            distance += 1;
+            distance = distance.checked_add(1).ok_or(KernelError::InvalidValue)?;
             current = node.parent.lock_save_irq().as_ref().and_then(Weak::upgrade);
         }
 
@@ -1269,5 +1346,54 @@ mod tests {
         max_f.write_at(0, b"max\n").await.expect("reset max");
         assert_eq!(read_string(&max_f).await, "max\n");
         assert_eq!(read_string(&min_f).await, "25.50\n");
+    }
+
+    #[tokio::test]
+    async fn cgroup_hardening_names_delegation_cpu_and_memory_max() {
+        assert!(validate_cgroup_name("svc.slice").is_ok());
+        for bad in ["", ".", "..", "a/b", "a\\b", "a\0b", "a\nb"] {
+            assert!(validate_cgroup_name(bad).is_err(), "bad={bad:?}");
+        }
+        assert!(validate_controller_delegation(0b111, 0b101).is_ok());
+        assert!(validate_controller_delegation(0b101, 0b111).is_err());
+        assert_eq!(parse_cpu_max("max\n").unwrap(), None);
+        assert_eq!(
+            parse_cpu_max("50000 100000\n").unwrap(),
+            Some((50_000, 100_000))
+        );
+        assert!(parse_cpu_max("50000 0").is_err());
+        assert!(parse_cpu_max("0 100000").is_err());
+        assert!(parse_cpu_max("1 2 3").is_err());
+        assert_eq!(parse_memory_max("max\n").unwrap(), CgroupLimit::Max);
+        assert_eq!(
+            parse_memory_max("1048576\n").unwrap(),
+            CgroupLimit::Value(1_048_576)
+        );
+        assert!(parse_memory_max("-1").is_err());
+
+        // Control chars / backslash must be rejected on directory creation.
+        let host = Arc::new(MockHost::new());
+        let fs = CgroupFs::<MockCpuOps, _>::new(host);
+        let root = fs.root_inode().await.expect("root");
+        assert!(
+            root.create(
+                "bad\nname",
+                FileType::Directory,
+                FilePermissions::empty(),
+                None
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            root.create(
+                "bad\\name",
+                FileType::Directory,
+                FilePermissions::empty(),
+                None
+            )
+            .await
+            .is_err()
+        );
     }
 }

@@ -93,7 +93,23 @@ pub enum MountAction {
     MountFs,
 }
 
-/// Error returned by ZFS mount option validation.
+/// Hard cap on mount table entries preventing unbounded mount DoS (`CWE-400`).
+pub const MAX_MOUNTS: usize = 1024;
+/// Locked read-only bit (`MNT_LOCK_READONLY`).
+pub const MNT_LOCK_READONLY: u64 = 0x01;
+/// Locked nosuid bit (`MNT_LOCK_NOSUID`).
+pub const MNT_LOCK_NOSUID: u64 = 0x02;
+/// Locked nodev bit (`MNT_LOCK_NODEV`).
+pub const MNT_LOCK_NODEV: u64 = 0x04;
+/// Locked noexec bit (`MNT_LOCK_NOEXEC`).
+pub const MNT_LOCK_NOEXEC: u64 = 0x08;
+/// Locked atime bit (`MNT_LOCK_ATIME`).
+pub const MNT_LOCK_ATIME: u64 = 0x10;
+/// Bitmask of all defined `MNT_LOCK_*` flags.
+pub const MNT_LOCK_MASK: u64 =
+    MNT_LOCK_READONLY | MNT_LOCK_NOSUID | MNT_LOCK_NODEV | MNT_LOCK_NOEXEC | MNT_LOCK_ATIME;
+
+/// Error returned by ZFS mount option and mount-security validation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MountError {
     /// Caller lacks privilege for raw multi-device RAIDZ mount (`EACCES`).
@@ -102,6 +118,79 @@ pub enum MountError {
     InvalidValue,
     /// Disallowed option key passed in ZFS mount data (`EOPNOTSUPP`).
     OpNotSupported,
+    /// Mount table reached [`MAX_MOUNTS`] (`ENOSPC`).
+    MountLimitExceeded,
+    /// Remount attempted to clear a locked security flag (`EPERM`).
+    LockedFlagViolation,
+    /// Bind mount would attach a directory onto itself or a descendant (`EINVAL`).
+    BindCycle,
+}
+
+/// Validates that inserting one more mount keeps the table within [`MAX_MOUNTS`].
+pub const fn validate_mount_table_insert(current_count: usize) -> Result<(), MountError> {
+    if current_count >= MAX_MOUNTS {
+        Err(MountError::MountLimitExceeded)
+    } else {
+        Ok(())
+    }
+}
+
+/// Enforces `MNT_LOCK_*` monotonicity on remount: once a security flag is
+/// locked and set, clearing it on remount is forbidden.
+pub const fn validate_remount_flags(
+    locked: u64,
+    current: MountFlags,
+    requested: MountFlags,
+) -> Result<(), MountError> {
+    if (locked & MNT_LOCK_READONLY) != 0
+        && current.contains(MountFlags::MS_RDONLY)
+        && !requested.contains(MountFlags::MS_RDONLY)
+    {
+        return Err(MountError::LockedFlagViolation);
+    }
+    if (locked & MNT_LOCK_NOSUID) != 0
+        && current.contains(MountFlags::MS_NOSUID)
+        && !requested.contains(MountFlags::MS_NOSUID)
+    {
+        return Err(MountError::LockedFlagViolation);
+    }
+    if (locked & MNT_LOCK_NODEV) != 0
+        && current.contains(MountFlags::MS_NODEV)
+        && !requested.contains(MountFlags::MS_NODEV)
+    {
+        return Err(MountError::LockedFlagViolation);
+    }
+    if (locked & MNT_LOCK_NOEXEC) != 0
+        && current.contains(MountFlags::MS_NOEXEC)
+        && !requested.contains(MountFlags::MS_NOEXEC)
+    {
+        return Err(MountError::LockedFlagViolation);
+    }
+    if (locked & MNT_LOCK_ATIME) != 0
+        && current.contains(MountFlags::MS_NOATIME)
+        && !requested.contains(MountFlags::MS_NOATIME)
+    {
+        return Err(MountError::LockedFlagViolation);
+    }
+    Ok(())
+}
+
+/// Detects whether bind-mounting `src_path` onto `dst_path` would create a
+/// self-bind or parent-onto-descendant cycle (normalizing trailing slashes).
+#[must_use]
+pub fn would_create_bind_cycle(src_path: &str, dst_path: &str) -> bool {
+    let src = src_path.trim_end_matches('/');
+    let dst = dst_path.trim_end_matches('/');
+    if src.is_empty() {
+        return dst_path.starts_with('/');
+    }
+    if src == dst {
+        return true;
+    }
+    if let Some(rest) = dst.strip_prefix(src) {
+        return rest.starts_with('/');
+    }
+    false
 }
 
 /// Classifies `mount(2)` flags into a [`MountAction`].
@@ -225,6 +314,39 @@ mod tests {
             Ok(Some(String::from("ro")))
         );
     }
+
+    #[test]
+    fn remount_lock_monotonicity_bind_cycle_and_limit() {
+        assert_eq!(validate_mount_table_insert(MAX_MOUNTS - 1), Ok(()));
+        assert_eq!(
+            validate_mount_table_insert(MAX_MOUNTS),
+            Err(MountError::MountLimitExceeded)
+        );
+
+        let cur = MountFlags::MS_RDONLY | MountFlags::MS_NOSUID | MountFlags::MS_NODEV;
+        let locked = MNT_LOCK_READONLY | MNT_LOCK_NOSUID | MNT_LOCK_NODEV;
+        assert_eq!(validate_remount_flags(locked, cur, cur), Ok(()));
+        assert_eq!(
+            validate_remount_flags(locked, cur, MountFlags::MS_RDONLY | MountFlags::MS_NOSUID),
+            Err(MountError::LockedFlagViolation)
+        );
+        assert_eq!(
+            validate_remount_flags(locked, cur, MountFlags::MS_NOSUID | MountFlags::MS_NODEV),
+            Err(MountError::LockedFlagViolation)
+        );
+        // Tightening (adding NOEXEC) is always allowed.
+        assert_eq!(
+            validate_remount_flags(locked, cur, cur | MountFlags::MS_NOEXEC),
+            Ok(())
+        );
+
+        assert!(would_create_bind_cycle("/a", "/a"));
+        assert!(would_create_bind_cycle("/a", "/a/b"));
+        assert!(would_create_bind_cycle("/a/", "/a/b/c"));
+        assert!(would_create_bind_cycle("/", "/tmp"));
+        assert!(!would_create_bind_cycle("/a", "/ab"));
+        assert!(!would_create_bind_cycle("/a/b", "/a/c"));
+    }
 }
 
 #[cfg(kani)]
@@ -238,6 +360,40 @@ mod kani_proofs {
         let action = classify_mount_flags(flags);
         if flags.contains(MountFlags::MS_BIND) {
             assert_eq!(action, MountAction::Bind);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_validate_remount_flags_locked_monotonic() {
+        let locked: u64 = kani::any();
+        let cur = MountFlags::from_bits_truncate(kani::any::<u64>());
+        let req = MountFlags::from_bits_truncate(kani::any::<u64>());
+        if validate_remount_flags(locked, cur, req).is_ok() {
+            if (locked & MNT_LOCK_READONLY) != 0 && cur.contains(MountFlags::MS_RDONLY) {
+                assert!(req.contains(MountFlags::MS_RDONLY));
+            }
+            if (locked & MNT_LOCK_NOSUID) != 0 && cur.contains(MountFlags::MS_NOSUID) {
+                assert!(req.contains(MountFlags::MS_NOSUID));
+            }
+            if (locked & MNT_LOCK_NODEV) != 0 && cur.contains(MountFlags::MS_NODEV) {
+                assert!(req.contains(MountFlags::MS_NODEV));
+            }
+            if (locked & MNT_LOCK_NOEXEC) != 0 && cur.contains(MountFlags::MS_NOEXEC) {
+                assert!(req.contains(MountFlags::MS_NOEXEC));
+            }
+            if (locked & MNT_LOCK_ATIME) != 0 && cur.contains(MountFlags::MS_NOATIME) {
+                assert!(req.contains(MountFlags::MS_NOATIME));
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_validate_mount_table_insert_bounded() {
+        let count: usize = kani::any();
+        match validate_mount_table_insert(count) {
+            Ok(()) => assert!(count < MAX_MOUNTS),
+            Err(MountError::MountLimitExceeded) => assert!(count >= MAX_MOUNTS),
+            Err(_) => panic!("unexpected error"),
         }
     }
 }
