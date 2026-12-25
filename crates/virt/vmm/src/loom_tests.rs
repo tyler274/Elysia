@@ -99,3 +99,38 @@ fn loom_nested_l0_invalidation_vs_l2_entry_never_missed() {
         }
     });
 }
+
+#[test]
+fn loom_passthrough_fence_latch_revoke_before_free() {
+    use crate::passthrough::PassthroughFenceLatch;
+
+    loom::model(|| {
+        let latch = Arc::new(PassthroughFenceLatch::new());
+        let l1 = Arc::clone(&latch);
+        let l2 = Arc::clone(&latch);
+
+        let revoker = thread::spawn(move || {
+            let e = l1.begin_revoke();
+            assert!(!l1.is_safe_to_free());
+            let _ = l1.ack_epoch(e);
+            e
+        });
+        let observer = thread::spawn(move || {
+            let (e1, r1) = l2.snapshot();
+            if e1 == 0 {
+                assert!(!r1);
+            }
+            let safe = l2.is_safe_to_free();
+            let (e2, r2) = l2.snapshot();
+            assert!(e2 >= e1);
+            if safe {
+                assert!(e2 >= 1 && r2);
+            }
+        });
+
+        let e = revoker.join().unwrap();
+        observer.join().unwrap();
+        assert_eq!(e, 1);
+        assert!(latch.is_safe_to_free());
+    });
+}

@@ -5,7 +5,7 @@
 //! the full controller and domain state machines run under host unit tests and
 //! Miri Tree Borrows without hardware.
 
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, loom)), no_std)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
@@ -13,3 +13,10 @@ extern crate alloc;
 
 pub mod amd_vi;
 pub mod quarantine;
+pub mod vm_domain;
+
+#[cfg(kani)]
+mod kani_proofs;
+
+#[cfg(all(test, loom))]
+mod loom_tests;
