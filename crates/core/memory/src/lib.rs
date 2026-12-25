@@ -36,6 +36,7 @@ pub mod mseal_xom;
 pub mod page;
 #[cfg(feature = "paging")]
 pub mod paging;
+pub mod rand_kva_guard;
 pub mod region;
 
 pub use elysia_core::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
