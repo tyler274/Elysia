@@ -5,11 +5,53 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-/// Error returned by `copy_file_range(2)` validation.
+/// Error returned by `copy_file_range(2)` / `splice(2)` validation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyRangeError {
-    /// Non-zero flags, negative offset, or identical source/destination (`EINVAL`).
+    /// Non-zero/unknown flags, negative offset, invalid pipe combination, or
+    /// identical source/destination (`EINVAL`).
     InvalidValue,
+    /// Offset pointer supplied for a pipe file descriptor (`ESPIPE`).
+    SeekPipe,
+}
+
+/// `SPLICE_F_MOVE`: hint to move pages instead of copying.
+pub const SPLICE_F_MOVE: u32 = 0x01;
+/// `SPLICE_F_NONBLOCK`: do not block on I/O.
+pub const SPLICE_F_NONBLOCK: u32 = 0x02;
+/// `SPLICE_F_MORE`: hint that more data will follow in a subsequent splice.
+pub const SPLICE_F_MORE: u32 = 0x04;
+/// `SPLICE_F_GIFT`: pages passed in are a gift to the kernel.
+pub const SPLICE_F_GIFT: u32 = 0x08;
+/// Bitmask of all defined Linux `splice(2)` flags.
+pub const SPLICE_F_VALID_MASK: u32 =
+    SPLICE_F_MOVE | SPLICE_F_NONBLOCK | SPLICE_F_MORE | SPLICE_F_GIFT;
+
+/// Validates `splice(2)` flags (rejects unknown bits with `InvalidValue`).
+pub const fn validate_splice_flags(flags: u32) -> Result<(), CopyRangeError> {
+    if (flags & !SPLICE_F_VALID_MASK) != 0 {
+        return Err(CopyRangeError::InvalidValue);
+    }
+    Ok(())
+}
+
+/// Validates `splice(2)` endpoint types and offset-pointer presence.
+///
+/// Linux requires at least one endpoint to be a pipe (`EINVAL` otherwise) and
+/// forbids supplying an explicit offset pointer for a pipe endpoint (`ESPIPE`).
+pub const fn validate_splice_endpoints(
+    in_is_pipe: bool,
+    out_is_pipe: bool,
+    has_off_in: bool,
+    has_off_out: bool,
+) -> Result<(), CopyRangeError> {
+    if !in_is_pipe && !out_is_pipe {
+        return Err(CopyRangeError::InvalidValue);
+    }
+    if (in_is_pipe && has_off_in) || (out_is_pipe && has_off_out) {
+        return Err(CopyRangeError::SeekPipe);
+    }
+    Ok(())
 }
 
 /// Validates `copy_file_range(2)` flags (must be zero on Linux).
@@ -90,6 +132,31 @@ mod tests {
         assert_eq!(resolve_transfer_error(0, "io"), Err("io"));
         assert_eq!(resolve_transfer_error(64, "io"), Ok(64));
     }
+
+    #[test]
+    fn validates_splice_flags_and_endpoints() {
+        assert_eq!(validate_splice_flags(0), Ok(()));
+        assert_eq!(validate_splice_flags(SPLICE_F_VALID_MASK), Ok(()));
+        assert_eq!(
+            validate_splice_flags(0x10),
+            Err(CopyRangeError::InvalidValue)
+        );
+        assert_eq!(
+            validate_splice_endpoints(false, false, false, false),
+            Err(CopyRangeError::InvalidValue)
+        );
+        assert_eq!(
+            validate_splice_endpoints(true, false, true, false),
+            Err(CopyRangeError::SeekPipe)
+        );
+        assert_eq!(
+            validate_splice_endpoints(false, true, false, true),
+            Err(CopyRangeError::SeekPipe)
+        );
+        assert_eq!(validate_splice_endpoints(true, false, false, true), Ok(()));
+        assert_eq!(validate_splice_endpoints(false, true, true, false), Ok(()));
+        assert_eq!(validate_splice_endpoints(true, true, false, false), Ok(()));
+    }
 }
 
 #[cfg(kani)]
@@ -110,5 +177,22 @@ mod kani_proofs {
         let off: u64 = kani::any();
         let delta: usize = kani::any();
         assert!(advance_offset(off, delta) >= off);
+    }
+
+    #[kani::proof]
+    fn kani_splice_flags_and_endpoints_contract() {
+        let flags: u32 = kani::any();
+        let ok_flags = validate_splice_flags(flags).is_ok();
+        assert_eq!(ok_flags, (flags & !SPLICE_F_VALID_MASK) == 0);
+
+        let ip: bool = kani::any();
+        let op: bool = kani::any();
+        let hoi: bool = kani::any();
+        let hoo: bool = kani::any();
+        match validate_splice_endpoints(ip, op, hoi, hoo) {
+            Ok(()) => assert!((ip || op) && !(ip && hoi) && !(op && hoo)),
+            Err(CopyRangeError::InvalidValue) => assert!(!ip && !op),
+            Err(CopyRangeError::SeekPipe) => assert!((ip || op) && ((ip && hoi) || (op && hoo))),
+        }
     }
 }

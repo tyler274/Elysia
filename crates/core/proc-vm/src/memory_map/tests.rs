@@ -556,10 +556,106 @@ fn test_merge_file_backed_contiguous() {
     assert_vma_exists(&pvm, addr1, size1 + size2);
     let vma = pvm.find_vma(VA::from_value(addr1)).unwrap();
     match &vma.kind {
-        VMAreaKind::File(fm) => assert_eq!(fm.offset, offset1),
+        VMAreaKind::File(fm) => {
+            assert_eq!(fm.offset, offset1);
+            assert_eq!(fm.len, (size1 + size2) as u64);
+        }
         _ => panic!("Expected file-backed VMA"),
     }
     assert!(pvm.address_space.ops_log.lock().unwrap().is_empty());
+}
+
+#[test]
+fn test_no_merge_file_backed_with_partial_tail() {
+    let mut pvm: MemoryMap<MockAddressSpace> = MemoryMap::new().unwrap();
+    let perms = VMAPermissions::ro();
+    let inode = new_inode();
+    let addr1 = MMAP_BASE - 10 * PAGE_SIZE;
+    let size1 = 2 * PAGE_SIZE;
+    let offset1 = 0x136000u64;
+    let left_len = size1 as u64 - 0x6b8;
+
+    let addr2 = addr1 + size1;
+    let size2 = 4 * PAGE_SIZE;
+    let offset2 = offset1 + size1 as u64;
+
+    pvm.insert_and_merge(VMArea::new(
+        VirtMemoryRegion::new(VA::from_value(addr1), size1),
+        VMAreaKind::File(VMFileMapping {
+            file: Arc::clone(&inode),
+            offset: offset1,
+            len: left_len,
+        }),
+        perms,
+    ));
+    pvm.insert_and_merge(VMArea::new(
+        VirtMemoryRegion::new(VA::from_value(addr2), size2),
+        VMAreaKind::File(VMFileMapping {
+            file: Arc::clone(&inode),
+            offset: offset2,
+            len: size2 as u64,
+        }),
+        perms,
+    ));
+
+    assert_eq!(pvm.vmas.len(), 2);
+    let left = pvm.find_vma(VA::from_value(addr1)).unwrap();
+    match &left.kind {
+        VMAreaKind::File(fm) => {
+            assert_eq!(fm.offset, offset1);
+            assert_eq!(fm.len, left_len);
+        }
+        _ => panic!("Expected file-backed left VMA"),
+    }
+    let right = pvm.find_vma(VA::from_value(addr2)).unwrap();
+    match &right.kind {
+        VMAreaKind::File(fm) => {
+            assert_eq!(fm.offset, offset2);
+            assert_eq!(fm.len, size2 as u64);
+        }
+        _ => panic!("Expected file-backed right VMA"),
+    }
+}
+
+#[test]
+fn test_unmap_punch_hole_file_backed_preserves_offsets_and_len() {
+    let mut pvm: MemoryMap<MockAddressSpace> = MemoryMap::new().unwrap();
+    let inode = new_inode();
+    let base = MMAP_BASE - 10 * PAGE_SIZE;
+    let total_size = 5 * PAGE_SIZE;
+    let file_offset = 0x2000u64;
+    let file_len = 4 * PAGE_SIZE as u64 + 0x300;
+
+    pvm.insert_and_merge(VMArea::new(
+        VirtMemoryRegion::new(VA::from_value(base), total_size),
+        VMAreaKind::File(VMFileMapping {
+            file: inode,
+            offset: file_offset,
+            len: file_len,
+        }),
+        VMAPermissions::rw(),
+    ));
+
+    let hole = VirtMemoryRegion::new(VA::from_value(base + PAGE_SIZE), PAGE_SIZE);
+    pvm.unmap_region(hole, None).unwrap();
+
+    assert_eq!(pvm.vmas.len(), 2);
+    let left = pvm.find_vma(VA::from_value(base)).unwrap();
+    match &left.kind {
+        VMAreaKind::File(fm) => {
+            assert_eq!(fm.offset, file_offset);
+            assert_eq!(fm.len, PAGE_SIZE as u64);
+        }
+        _ => panic!("Expected file-backed left VMA"),
+    }
+    let right = pvm.find_vma(VA::from_value(base + 2 * PAGE_SIZE)).unwrap();
+    match &right.kind {
+        VMAreaKind::File(fm) => {
+            assert_eq!(fm.offset, file_offset + 2 * PAGE_SIZE as u64);
+            assert_eq!(fm.len, file_len - 2 * PAGE_SIZE as u64);
+        }
+        _ => panic!("Expected file-backed right VMA"),
+    }
 }
 
 #[test]

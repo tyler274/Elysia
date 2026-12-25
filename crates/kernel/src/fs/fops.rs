@@ -160,6 +160,11 @@ pub trait FileOps: Send + Sync {
         Ok(())
     }
 
+    /// Returns `true` when this open file description is a pipe endpoint.
+    fn is_pipe(&self) -> bool {
+        false
+    }
+
     async fn splice_into(
         &mut self,
         _ctx: &mut FileCtx,

@@ -514,17 +514,40 @@ impl VMArea {
             (VMAreaKind::File(self_map), VMAreaKind::File(other_map)) => {
                 // Check that they point to the same inode.
                 let same_file = Arc::ptr_eq(&self_map.file, &other_map.file);
+                let self_sz = self.region.size() as u64;
+
+                // Only merge when `self` has full file backing across its
+                // entire region; otherwise merging with `other` would drop the
+                // zero-filled tail gap and wipe `other`'s file bytes.
+                let self_fully_backed = self_map.len == self_sz;
 
                 // Check that the file offsets are contiguous. `other` VMA's
                 // offset must be `self`'s offset + `self`'s size.
                 let contiguous_offset =
-                    other_map.offset == self_map.offset + self.region.size() as u64;
+                    self_map.offset.checked_add(self_sz) == Some(other_map.offset);
 
-                same_file && contiguous_offset
+                let no_len_overflow = self_map.len.checked_add(other_map.len).is_some();
+
+                same_file && self_fully_backed && contiguous_offset && no_len_overflow
             }
 
             _ => false,
         }
+    }
+
+    /// Absorbs `right` into `self` after `self.can_merge_with(right)` succeeds,
+    /// preserving the combined file-backed length for `VMAreaKind::File`.
+    pub(super) fn absorb_right(&mut self, right: &VMArea) {
+        debug_assert!(self.can_merge_with(right));
+        if let (VMAreaKind::File(left_map), VMAreaKind::File(right_map)) =
+            (&mut self.kind, &right.kind)
+        {
+            left_map.len = left_map
+                .len
+                .checked_add(right_map.len)
+                .expect("can_merge_with checked non-overflowing file length");
+        }
+        self.region.expand_by(right.region.size());
     }
 
     #[must_use]

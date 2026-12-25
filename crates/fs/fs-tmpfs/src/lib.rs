@@ -97,6 +97,7 @@ where
         Ok(Self {
             id,
             attr: SpinLockIrq::new(FileAttr {
+                id,
                 file_type: FileType::File,
                 size: 0,
                 nlinks: 1,
@@ -251,7 +252,9 @@ where
     }
 
     async fn getattr(&self) -> Result<FileAttr> {
-        Ok(self.attr.lock_save_irq().clone())
+        let mut attr = self.attr.lock_save_irq().clone();
+        attr.id = self.id;
+        Ok(attr)
     }
 
     async fn setattr(&self, attr: FileAttr) -> Result<()> {
@@ -359,7 +362,9 @@ where
     }
 
     async fn getattr(&self) -> Result<FileAttr> {
-        Ok(self.attrs.lock_save_irq().clone())
+        let mut attr = self.attrs.lock_save_irq().clone();
+        attr.id = self.id();
+        Ok(attr)
     }
 
     async fn setattr(&self, attr: FileAttr) -> Result<()> {
@@ -651,9 +656,14 @@ where
     T: AddressTranslator<()>,
 {
     pub fn new(id: u64, fs: Weak<TmpFs<C, G, T>>, permissions: FilePermissions) -> Arc<Self> {
+        let inode_id = fs
+            .upgrade()
+            .map(|f| InodeId::from_fsid_and_inodeid(f.id(), id))
+            .unwrap_or_else(InodeId::dummy);
         Arc::new_cyclic(|weak_this| Self {
             entries: SpinLockIrq::new(Vec::new()),
             attrs: SpinLockIrq::new(FileAttr {
+                id: inode_id,
                 size: 0,
                 file_type: FileType::Directory,
                 block_size: BLOCK_SZ as _,
@@ -682,7 +692,9 @@ impl<C: CpuOps> Inode for TmpFsSymlinkInode<C> {
     }
 
     async fn getattr(&self) -> Result<FileAttr> {
-        Ok(self.attr.lock_save_irq().clone())
+        let mut attr = self.attr.lock_save_irq().clone();
+        attr.id = self.id;
+        Ok(attr)
     }
 
     async fn setattr(&self, attr: FileAttr) -> Result<()> {
@@ -747,6 +759,7 @@ impl<C: CpuOps> TmpFsSymlinkInode<C> {
             id,
             target,
             attr: SpinLockIrq::new(FileAttr {
+                id,
                 file_type: FileType::Symlink,
                 size: 0,
                 nlinks: 1,
@@ -1164,6 +1177,19 @@ mod tests {
 
         assert_ne!(f1.id(), f2.id());
         assert_ne!(f1.id(), root.id());
+        let a1 = f1.getattr().await.unwrap();
+        let a2 = f2.getattr().await.unwrap();
+        let ar = root.getattr().await.unwrap();
+        assert_eq!(a1.id, f1.id());
+        assert_eq!(a2.id, f2.id());
+        assert_eq!(ar.id, root.id());
+        assert_ne!(a1.id, a2.id);
+        assert_ne!(a1.id, ar.id);
+        root.symlink("s1", Path::new("f1")).await.unwrap();
+        let sym = root.lookup("s1").await.unwrap();
+        let asym = sym.getattr().await.unwrap();
+        assert_eq!(asym.id, sym.id());
+        assert_ne!(asym.id, a1.id);
     }
 
     #[tokio::test]

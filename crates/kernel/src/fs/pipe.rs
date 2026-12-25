@@ -127,6 +127,10 @@ impl PipeReader {
 
 #[async_trait]
 impl FileOps for PipeReader {
+    fn is_pipe(&self) -> bool {
+        true
+    }
+
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
         let inner = self.inner.clone();
         Box::pin(async move {
@@ -247,6 +251,10 @@ impl PipeWriter {
 
 #[async_trait]
 impl FileOps for PipeWriter {
+    fn is_pipe(&self) -> bool {
+        true
+    }
+
     fn poll_write_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
         let inner = self.inner.clone();
         Box::pin(async move {
@@ -346,8 +354,11 @@ pub async fn sys_pipe2(ctx: &ProcessCtx, fds: TUA<[Fd; 2]>, flags: u32) -> Resul
             })
         };
 
-        let mut read_file = OpenFile::new(Box::new(reader), flags & !OpenFlags::O_CLOEXEC);
-        let mut write_file = OpenFile::new(Box::new(writer), flags & !OpenFlags::O_CLOEXEC);
+        // Per Linux pipe2(2), the read end is always O_RDONLY and the write
+        // end is always O_WRONLY (required by glibc `fdopen(pipe_wfd, "w")`).
+        let status_flags = flags & !(OpenFlags::O_CLOEXEC | OpenFlags::O_ACCMODE);
+        let mut read_file = OpenFile::new(Box::new(reader), status_flags | OpenFlags::O_RDONLY);
+        let mut write_file = OpenFile::new(Box::new(writer), status_flags | OpenFlags::O_WRONLY);
 
         read_file.update(inode.clone(), PathBuf::new());
         write_file.update(inode, PathBuf::new());
