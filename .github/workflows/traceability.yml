@@ -9,8 +9,8 @@ permissions:
   pull-requests: read # Needed to read the PR body and commits.
 
 concurrency:
-  group: "${{ github.workflow }}-${{ github.event.pull_request.number }}"
-  cancel-in-progress: true
+  group: "traceability-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
   traceability:

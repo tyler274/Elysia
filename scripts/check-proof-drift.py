@@ -346,6 +346,32 @@ def check_manifest(repo_root: Path, manifest_path: Path) -> tuple[list[str], dic
     entries = manifest.get("entry", [])
     if not isinstance(entries, list):
         return (["[[entry]] must be a list of tables"], stats)
+    entries = list(entries)
+
+    # Also load optional drop-in manifest fragments from formal/proof-manifest.d/*.toml
+    # to eliminate parallel-PR merge conflicts on the monolithic manifest file.
+    dropin_dir = manifest_path.parent / "proof-manifest.d"
+    if dropin_dir.is_dir():
+        for frag_path in sorted(dropin_dir.glob("*.toml")):
+            if not frag_path.is_file():
+                continue
+            try:
+                frag = tomllib.loads(frag_path.read_text(encoding="utf-8"))
+            except tomllib.TOMLDecodeError as exc:
+                errors.append(f"invalid TOML in drop-in {frag_path.relative_to(repo_root).as_posix()}: {exc}")
+                continue
+            if "ratchet" in frag:
+                errors.append(
+                    f"drop-in manifest must not define [ratchet]: {frag_path.relative_to(repo_root).as_posix()}"
+                )
+                continue
+            frag_entries = frag.get("entry", [])
+            if not isinstance(frag_entries, list):
+                errors.append(
+                    f"drop-in [[entry]] must be a list of tables: {frag_path.relative_to(repo_root).as_posix()}"
+                )
+                continue
+            entries.extend(frag_entries)
 
     on_disk = discover_proof_files(repo_root)
     on_disk_set = set(on_disk)

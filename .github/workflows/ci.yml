@@ -3,11 +3,91 @@ name: CI
 on:
   push:
     branches: [ master ]
+  schedule:
+    - cron: '0 7 * * *'
   workflow_dispatch:
   pull_request:
     branches: [ master ]
 
+concurrency:
+  group: "ci-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
+  fast-hygiene-and-tcb:
+    name: Fast gates — TCB audit, stale-brand ratchet, CI selector tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Run TCB & pure-safe unsafe audit
+        run: ./scripts/tcb-unsafe-audit.sh
+
+      - name: Check residual legacy identifier refs (monotonic ratchet)
+        run: bash scripts/check-no-stale-brand-refs.sh --self-test && bash scripts/check-no-stale-brand-refs.sh
+
+      - name: Test CI affected-crates selector
+        run: python3 scripts/test_ci_affected_crates.py
+
+      - name: Report forbid(unsafe_code) coverage and TCB size
+        run: |
+          ./scripts/tcb-coverage-report.sh
+          ./scripts/tcb-coverage-report.sh --markdown >> "$GITHUB_STEP_SUMMARY"
+          ./scripts/tcb-coverage-report.sh --json > tcb-coverage.json
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v6
+        with:
+          name: tcb-coverage
+          path: tcb-coverage.json
+
+  affected-crates:
+    name: Compute affected crates (PR reverse-dep closure)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.select.outputs.full }}
+      loom_packages: ${{ steps.select.outputs.loom_packages }}
+      run_cve_loom: ${{ steps.select.outputs.run_cve_loom }}
+      miri_core_packages: ${{ steps.select.outputs.miri_core_packages }}
+      miri_a_packages: ${{ steps.select.outputs.miri_a_packages }}
+      miri_b_packages: ${{ steps.select.outputs.miri_b_packages }}
+      kani_core_mem_arch: ${{ steps.select.outputs.kani_core_mem_arch }}
+      kani_all_core_mem_arch: ${{ steps.select.outputs.kani_all_core_mem_arch }}
+      kani_subsys_net_sec: ${{ steps.select.outputs.kani_subsys_net_sec }}
+      kani_all_subsys_net_sec: ${{ steps.select.outputs.kani_all_subsys_net_sec }}
+      kani_drivers_vmm_rt: ${{ steps.select.outputs.kani_drivers_vmm_rt }}
+      kani_all_drivers_vmm_rt: ${{ steps.select.outputs.kani_all_drivers_vmm_rt }}
+      kani_posix_ostd: ${{ steps.select.outputs.kani_posix_ostd }}
+      kani_all_posix_ostd: ${{ steps.select.outputs.kani_all_posix_ostd }}
+      standalone_atg_sched: ${{ steps.select.outputs.standalone_atg_sched }}
+      standalone_cyrene_sim: ${{ steps.select.outputs.standalone_cyrene_sim }}
+      standalone_dmabuf_nvme: ${{ steps.select.outputs.standalone_dmabuf_nvme }}
+      standalone_storage_proto: ${{ steps.select.outputs.standalone_storage_proto }}
+      standalone_zfs_simd: ${{ steps.select.outputs.standalone_zfs_simd }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Select affected Tier 2 crates
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${BASE_SHA}" ]; then
+            python3 scripts/ci-affected-crates.py --base "${BASE_SHA}" --head "${HEAD_SHA}" --github-output "${GITHUB_OUTPUT}"
+          else
+            python3 scripts/ci-affected-crates.py --full --github-output "${GITHUB_OUTPUT}"
+          fi
+
   tier0-lint-and-unit:
     name: Tier 0 — fmt, clippy (arm64 + x86_64 + elysia-lib), unit tests, x86_64 link
     runs-on: ubuntu-latest
@@ -21,6 +101,12 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           rustflags: ""
+
+      - name: Cache Cargo dependencies and target artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "tier0-lint-and-unit"
+          cache-on-failure: false
 
       - name: Verify installed toolchain and targets
         run: |
@@ -126,17 +212,21 @@ jobs:
         with:
           rustflags: ""
 
+      - name: Cache Cargo dependencies and target artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "libkernel-crates"
+          cache-on-failure: false
+
       - name: Verify no_std builds across libkernel-* subcrates
         run: |
-          for pkg in \
-            elysia bpf bpf-jit elysia-core cpu dm-crypt pci proc \
-            sync memory arch \
-            vfs fs-cgroup fs-dev fs-ext4 fs-fat32 fs-overlay \
-            fs-squashfs fs-sys fs-tmpfs iommu macho media net-fw net-wg nvme proc-vm perf platform rdma zcp zswap elysia-recover \
-            riscv64 rtl8126 rt ftmr security ttd usb vbs nvme-core epoll fd-table fs-anon inotify net-unix partition proc-fmt ptrace timerfd userfaultfd clone futex input itimer net-msg nested-svm ntsync prctl sched-state tty wait copy-range flock mount net-sockopt pipe pvclock sched-policy stat irq-core open-flags proc-dir seek socket-desc stat-abi uts xattr caps exit-state iov statfs-abi linuxkpi elysia-nv-shim asym-sched atg cpufreq cpufreq-amd cpufreq-arm cpufreq-intel cpufreq-rv cve-proofs drm drm-amd drm-intel drm-msm eac-lockdown oci-sandbox vmm-nested-multi zfs-container-lease wireless elysia-fw-tables elysia-ostd
-          do
-            cargo check -p "$pkg" --no-default-features --target x86_64-unknown-none
-          done
+          cargo check \
+            -p elysia -p bpf -p bpf-jit -p elysia-core -p cpu -p dm-crypt -p pci -p proc \
+            -p sync -p memory -p arch \
+            -p vfs -p fs-cgroup -p fs-dev -p fs-ext4 -p fs-fat32 -p fs-overlay \
+            -p fs-squashfs -p fs-sys -p fs-tmpfs -p iommu -p macho -p media -p net-fw -p net-wg -p nvme -p proc-vm -p perf -p platform -p rdma -p zcp -p zswap -p elysia-recover \
+            -p riscv64 -p rtl8126 -p rt -p ftmr -p security -p ttd -p usb -p vbs -p nvme-core -p epoll -p fd-table -p fs-anon -p inotify -p net-unix -p partition -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p ntsync -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p linuxkpi -p elysia-nv-shim -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p wireless -p elysia-fw-tables -p elysia-ostd \
+            --no-default-features --target x86_64-unknown-none
           cargo check --manifest-path crates/sched/atg-sched/Cargo.toml --no-default-features --target x86_64-unknown-none
           cargo check --manifest-path crates/drivers/dmabuf-nvme/Cargo.toml --no-default-features --target x86_64-unknown-none
           cargo check --manifest-path crates/fs/storage-proto/Cargo.toml --no-default-features --target x86_64-unknown-none
@@ -151,17 +241,9 @@ jobs:
             cargo check -p elysia-lib --no-default-features --features "$feat" --target x86_64-unknown-none
           done
 
-      - name: Verify standalone per-crate host tests
+      - name: Verify feature-slice isolation host tests
         run: |
-          for pkg in \
-            bpf bpf-jit elysia-core cpu dm-crypt pci proc \
-            sync arch \
-            fs-cgroup fs-dev fs-ext4 fs-fat32 fs-overlay \
-            fs-squashfs fs-sys fs-tmpfs iommu macho media net-fw net-wg nvme proc-vm perf platform rdma zcp zswap elysia-recover \
-            riscv64 rtl8126 rt ftmr security ttd usb vbs nvme-core epoll fd-table fs-anon inotify net-unix partition proc-fmt ptrace timerfd userfaultfd clone futex input itimer net-msg nested-svm ntsync prctl sched-state tty wait copy-range flock mount net-sockopt pipe pvclock sched-policy stat irq-core open-flags proc-dir seek socket-desc stat-abi uts xattr caps exit-state iov statfs-abi linuxkpi elysia-nv-shim asym-sched atg cpufreq cpufreq-amd cpufreq-arm cpufreq-intel cpufreq-rv cve-proofs drm drm-amd drm-intel drm-msm eac-lockdown oci-sandbox vmm-nested-multi zfs-container-lease wireless elysia-bhyve elysia-fw-tables elysia-ttd elysia-ostd elysia-lib
-          do
-            cargo test -p "$pkg" --target x86_64-unknown-linux-gnu
-          done
+          # Standard per-crate host tests already run batched in tier0-lint-and-unit.
           cargo test -p elysia --lib --target x86_64-unknown-linux-gnu
           cargo test -p memory --no-default-features --target x86_64-unknown-linux-gnu
           cargo test -p memory --all-features --target x86_64-unknown-linux-gnu
@@ -181,6 +263,12 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           rustflags: ""
+
+      - name: Cache Cargo dependencies and target artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "tier1-x86_64-firecracker"
+          cache-on-failure: false
 
       - name: Build x86_64 release kernel and ext4 usertest rootfs image
         run: |
@@ -244,6 +332,12 @@ jobs:
         with:
           rustflags: ""
 
+      - name: Cache Cargo dependencies and target artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "tier1-arm64-qemu-el2"
+          cache-on-failure: false
+
       - name: Install QEMU and e2fsprogs
         run: sudo apt-get update && sudo apt-get install -y qemu-system-arm e2fsprogs
 
@@ -280,6 +374,12 @@ jobs:
         with:
           rustflags: ""
 
+      - name: Cache Cargo dependencies and target artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "tier1-riscv64-qemu-virt"
+          cache-on-failure: false
+
       - name: Install QEMU (riscv64 with bundled OpenSBI)
         run: |
           sudo apt-get update
@@ -308,7 +408,7 @@ jobs:
 
   tier2-kani-verification:
     name: Tier 2 — Kani (${{ matrix.shard }})
-    needs: tier0-lint-and-unit
+    needs: affected-crates
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -316,100 +416,56 @@ jobs:
       matrix:
         include:
           - shard: core-mem-arch
-            packages: >-
-              elysia-core
-              vfs
-              fs-tmpfs
-              fs-squashfs
-              arch
-              cpu
-              sync
-              proc-vm
-              riscv64
-              elysia-ostd
-            all_features_packages: memory
+            output_key: kani_core_mem_arch
+            all_key: kani_all_core_mem_arch
           - shard: subsys-net-sec
-            packages: >-
-              bpf
-              bpf-jit
-              dm-crypt
-              net-fw
-              net-wg
-              net-sockopt
-              security
-              vbs
-              zcp
-              ttd
-              rt
-              elysia-recover
-              cve-proofs
-              eac-lockdown
-              oci-sandbox
-              zfs-container-lease
-            all_features_packages: ""
+            output_key: kani_subsys_net_sec
+            all_key: kani_all_subsys_net_sec
           - shard: drivers-vmm-rt
-            packages: >-
-              pci
-              media
-              usb
-              vmm
-              perf
-              platform
-              rdma
-              zswap
-              ftmr
-              copy-range
-              flock
-              linuxkpi
-              elysia-nv-shim
-              cpufreq
-              cpufreq-amd
-              cpufreq-arm
-              cpufreq-intel
-              drm
-              drm-amd
-              drm-intel
-              drm-msm
-              vmm-nested-multi
-              wireless
-            all_features_packages: ""
+            output_key: kani_drivers_vmm_rt
+            all_key: kani_all_drivers_vmm_rt
           - shard: posix-ostd
-            packages: >-
-              mount
-              ntsync
-              pipe
-              pvclock
-              sched-policy
-              stat
-              irq-core
-              open-flags
-              proc-dir
-              seek
-              socket-desc
-              stat-abi
-              uts
-              xattr
-              caps
-              exit-state
-              iov
-              statfs-abi
-              macho
-              asym-sched
-              atg
-              cpufreq-rv
-              elysia-fw-tables
-            all_features_packages: ""
+            output_key: kani_posix_ostd
+            all_key: kani_all_posix_ostd
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
+      - name: Select packages for shard
+        id: pkgs
+        env:
+          OUT_KEY: ${{ matrix.output_key }}
+          ALL_KEY: ${{ matrix.all_key }}
+          SHARD: ${{ matrix.shard }}
+          NEEDS_JSON: ${{ toJSON(needs.affected-crates.outputs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          outputs = json.loads(os.environ["NEEDS_JSON"])
+          pkgs = outputs.get(os.environ["OUT_KEY"], "").strip()
+          all_pkgs = outputs.get(os.environ["ALL_KEY"], "").strip()
+          shard = os.environ["SHARD"]
+          standalone = shard == "drivers-vmm-rt" and any(
+              outputs.get(k) == "true"
+              for k in ("standalone_atg_sched", "standalone_cyrene_sim", "standalone_dmabuf_nvme", "standalone_storage_proto", "standalone_zfs_simd")
+          )
+          any_work = bool(pkgs or all_pkgs or standalone)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"packages={pkgs}\n")
+              fh.write(f"all_features_packages={all_pkgs}\n")
+              fh.write(f"any_work={'true' if any_work else 'false'}\n")
+          print(f"shard={shard} any_work={any_work} pkgs='{pkgs}' all='{all_pkgs}'")
+          PY
+
       - name: Install Rust
+        if: steps.pkgs.outputs.any_work == 'true'
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           rustflags: ""
 
       - name: Cache Kani verifier and Cargo registry
+        if: steps.pkgs.outputs.any_work == 'true'
         uses: actions/cache@v5
         with:
           path: |
@@ -424,6 +480,7 @@ jobs:
             ${{ runner.os }}-kani-0.68.0-
 
       - name: Install Kani verifier (if not cached)
+        if: steps.pkgs.outputs.any_work == 'true'
         run: |
           if ! command -v cargo-kani >/dev/null 2>&1 || ! cargo kani --version 2>/dev/null | grep -q "0.68.0"; then
             cargo install --locked --version 0.68.0 --target x86_64-unknown-linux-gnu kani-verifier
@@ -434,46 +491,47 @@ jobs:
           cargo kani --version
 
       - name: Run elysia-lib workspace Kani formal proofs (${{ matrix.shard }})
+        if: steps.pkgs.outputs.packages != '' || steps.pkgs.outputs.all_features_packages != ''
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: |
-          for pkg in ${{ matrix.packages }}; do
+          for pkg in ${{ steps.pkgs.outputs.packages }}; do
             cargo kani -j --output-format terse --package "$pkg"
           done
-          for pkg in ${{ matrix.all_features_packages }}; do
+          for pkg in ${{ steps.pkgs.outputs.all_features_packages }}; do
             cargo kani -j --output-format terse --package "$pkg" --all-features
           done
 
       - name: Run standalone Kani formal proofs (atg-sched)
-        if: matrix.shard == 'drivers-vmm-rt'
+        if: matrix.shard == 'drivers-vmm-rt' && needs.affected-crates.outputs.standalone_atg_sched == 'true'
         working-directory: crates/sched/atg-sched
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: cargo kani -j --output-format terse
 
       - name: Run standalone Kani formal proofs (elysia-atg-cyrene-sim)
-        if: matrix.shard == 'drivers-vmm-rt'
+        if: matrix.shard == 'drivers-vmm-rt' && needs.affected-crates.outputs.standalone_cyrene_sim == 'true'
         working-directory: crates/sched/elysia-atg-cyrene-sim
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: cargo kani -j --output-format terse
 
       - name: Run standalone Kani formal proofs (dmabuf-nvme)
-        if: matrix.shard == 'drivers-vmm-rt'
+        if: matrix.shard == 'drivers-vmm-rt' && needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true'
         working-directory: crates/drivers/dmabuf-nvme
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: cargo kani -j --output-format terse
 
       - name: Run standalone Kani formal proofs (storage-proto)
-        if: matrix.shard == 'drivers-vmm-rt'
+        if: matrix.shard == 'drivers-vmm-rt' && needs.affected-crates.outputs.standalone_storage_proto == 'true'
         working-directory: crates/fs/storage-proto
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: cargo kani -j --output-format terse
 
       - name: Run standalone Kani formal proofs (elysia-zfs-simd)
-        if: matrix.shard == 'drivers-vmm-rt'
+        if: matrix.shard == 'drivers-vmm-rt' && needs.affected-crates.outputs.standalone_zfs_simd == 'true'
         working-directory: crates/zfs/elysia-zfs-simd
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
@@ -484,8 +542,8 @@ jobs:
           --harness kani_batch_partition_bounds
 
   tier2-tcb-and-loom:
-    name: Tier 2 — TCB Audit & Loom exhaustive concurrency models
-    needs: tier0-lint-and-unit
+    name: Tier 2 — Loom exhaustive concurrency models
+    needs: affected-crates
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -493,31 +551,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Run TCB & pure-safe unsafe audit
-        run: ./scripts/tcb-unsafe-audit.sh
-
-      - name: Check residual legacy identifier refs (monotonic ratchet)
-        run: bash scripts/check-no-stale-brand-refs.sh --self-test && bash scripts/check-no-stale-brand-refs.sh
-
-      - name: Report forbid(unsafe_code) coverage and TCB size
-        run: |
-          ./scripts/tcb-coverage-report.sh
-          ./scripts/tcb-coverage-report.sh --markdown >> "$GITHUB_STEP_SUMMARY"
-          ./scripts/tcb-coverage-report.sh --json > tcb-coverage.json
-
-      - name: Upload coverage report
-        uses: actions/upload-artifact@v6
-        with:
-          name: tcb-coverage
-          path: tcb-coverage.json
-
       - name: Install Rust (nightly for Loom)
+        if: needs.affected-crates.outputs.loom_packages != '' || needs.affected-crates.outputs.run_cve_loom == 'true' || needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true'
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           toolchain: nightly
           rustflags: ""
 
       - name: Cache Cargo registry
+        if: needs.affected-crates.outputs.loom_packages != '' || needs.affected-crates.outputs.run_cve_loom == 'true' || needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true'
         uses: actions/cache@v5
         with:
           path: |
@@ -527,15 +569,30 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-loom-cargo-
 
-      - name: Run Loom exhaustive concurrency models (sync, cpu, memory, proc-vm, arch)
+      - name: Run Loom exhaustive concurrency models (affected workspace crates)
+        if: needs.affected-crates.outputs.loom_packages != '' || needs.affected-crates.outputs.run_cve_loom == 'true'
         env:
           RUSTFLAGS: "--cfg loom"
           LOOM_MAX_PREEMPTIONS: "2"
+          LOOM_PKGS: ${{ needs.affected-crates.outputs.loom_packages }}
+          RUN_CVE_LOOM: ${{ needs.affected-crates.outputs.run_cve_loom }}
         run: |
-          cargo test --target x86_64-unknown-linux-gnu --release -p sync -p cpu -p memory --all-features -p proc-vm -p arch -p vmm -p perf -p rdma -p rt -p ftmr -p ntsync -p cpufreq-intel -p drm -p elysia-nv-shim -p rtl8126 -p zfs-container-lease --lib loom_tests
-          cargo test --target x86_64-unknown-linux-gnu --release -p cve-proofs --test loom_cve_races
+          if [ -n "${LOOM_PKGS}" ]; then
+            ARGS=""
+            for pkg in ${LOOM_PKGS}; do
+              ARGS="${ARGS} -p ${pkg}"
+              if [ "${pkg}" = "memory" ]; then
+                ARGS="${ARGS} --all-features"
+              fi
+            done
+            cargo test --target x86_64-unknown-linux-gnu --release ${ARGS} --lib loom_tests
+          fi
+          if [ "${RUN_CVE_LOOM}" = "true" ]; then
+            cargo test --target x86_64-unknown-linux-gnu --release -p cve-proofs --test loom_cve_races
+          fi
 
       - name: Run Loom exhaustive concurrency models (standalone dmabuf-nvme)
+        if: needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true'
         working-directory: crates/drivers/dmabuf-nvme
         env:
           RUSTFLAGS: "--cfg loom"
@@ -544,7 +601,7 @@ jobs:
 
   tier2-miri-core:
     name: Tier 2 — Miri Tree Borrows (core, vmm, arch, ostd, memory)
-    needs: tier0-lint-and-unit
+    needs: affected-crates
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -553,6 +610,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Install Rust (nightly for Miri)
+        if: needs.affected-crates.outputs.miri_core_packages != ''
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           toolchain: nightly
@@ -560,6 +618,7 @@ jobs:
           rustflags: ""
 
       - name: Cache Cargo registry and Miri artifacts
+        if: needs.affected-crates.outputs.miri_core_packages != ''
         uses: actions/cache@v5
         with:
           path: |
@@ -571,18 +630,24 @@ jobs:
             ${{ runner.os }}-miri-core-
 
       - name: Run Miri Tree Borrows checks (core, vmm, arch, ostd, memory)
+        if: needs.affected-crates.outputs.miri_core_packages != ''
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
+          MIRI_PKGS: ${{ needs.affected-crates.outputs.miri_core_packages }}
         run: |
-          cargo miri test --target x86_64-unknown-linux-gnu -p elysia-core --all-features
-          cargo miri test --target x86_64-unknown-linux-gnu -p vmm -- --skip proptest_tests
-          cargo miri test --target x86_64-unknown-linux-gnu -p arch
-          cargo miri test --target x86_64-unknown-linux-gnu -p elysia-ostd
-          cargo miri test --target x86_64-unknown-linux-gnu -p memory --all-features -- --skip allocators::phys::tests --skip allocators::slab::
+          for pkg in ${MIRI_PKGS}; do
+            case "${pkg}" in
+              elysia-core) cargo miri test --target x86_64-unknown-linux-gnu -p elysia-core --all-features ;;
+              vmm)         cargo miri test --target x86_64-unknown-linux-gnu -p vmm -- --skip proptest_tests ;;
+              arch)        cargo miri test --target x86_64-unknown-linux-gnu -p arch ;;
+              elysia-ostd) cargo miri test --target x86_64-unknown-linux-gnu -p elysia-ostd ;;
+              memory)      cargo miri test --target x86_64-unknown-linux-gnu -p memory --all-features -- --skip allocators::phys::tests --skip allocators::slab:: ;;
+            esac
+          done
 
   tier2-miri-crates-a:
     name: Tier 2 — Miri Tree Borrows (crates shard A)
-    needs: tier0-lint-and-unit
+    needs: affected-crates
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -591,6 +656,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Install Rust (nightly for Miri)
+        if: needs.affected-crates.outputs.miri_a_packages != ''
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           toolchain: nightly
@@ -598,6 +664,7 @@ jobs:
           rustflags: ""
 
       - name: Cache Cargo registry and Miri artifacts
+        if: needs.affected-crates.outputs.miri_a_packages != ''
         uses: actions/cache@v5
         with:
           path: |
@@ -609,14 +676,20 @@ jobs:
             ${{ runner.os }}-miri-crates-a-
 
       - name: Run Miri Tree Borrows checks (crates shard A)
+        if: needs.affected-crates.outputs.miri_a_packages != ''
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
+          MIRI_PKGS: ${{ needs.affected-crates.outputs.miri_a_packages }}
         run: |
-          cargo miri test --target x86_64-unknown-linux-gnu -p bpf -p bpf-jit -p sync -p cpu -p dm-crypt -p proc-vm -p pci -p riscv64 -p rt -p ftmr -p elysia-recover -p security -p ttd -p iommu -p media -p net-fw -p net-wg -p usb -p vbs -p elysia-ttd -p vfs -p fs-tmpfs -p fs-squashfs -p fs-fat32 -p fs-ext4 -p fs-anon -p fs-cgroup -p fs-dev -p fs-overlay -p fs-sys -p nvme -p epoll -p fd-table -p inotify -p net-unix -p partition -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv
+          ARGS=""
+          for pkg in ${MIRI_PKGS}; do
+            ARGS="${ARGS} -p ${pkg}"
+          done
+          cargo miri test --target x86_64-unknown-linux-gnu ${ARGS}
 
   tier2-miri-crates-b:
     name: Tier 2 — Miri Tree Borrows (crates shard B)
-    needs: tier0-lint-and-unit
+    needs: affected-crates
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -625,6 +698,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Install Rust (nightly for Miri)
+        if: needs.affected-crates.outputs.miri_b_packages != '' || needs.affected-crates.outputs.standalone_atg_sched == 'true' || needs.affected-crates.outputs.standalone_cyrene_sim == 'true' || needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true' || needs.affected-crates.outputs.standalone_storage_proto == 'true'
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           toolchain: nightly
@@ -632,6 +706,7 @@ jobs:
           rustflags: ""
 
       - name: Cache Cargo registry and Miri artifacts
+        if: needs.affected-crates.outputs.miri_b_packages != '' || needs.affected-crates.outputs.standalone_atg_sched == 'true' || needs.affected-crates.outputs.standalone_cyrene_sim == 'true' || needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true' || needs.affected-crates.outputs.standalone_storage_proto == 'true'
         uses: actions/cache@v5
         with:
           path: |
@@ -643,31 +718,50 @@ jobs:
             ${{ runner.os }}-miri-crates-b-
 
       - name: Run Miri Tree Borrows checks (crates shard B)
+        if: needs.affected-crates.outputs.miri_b_packages != ''
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
+          MIRI_PKGS: ${{ needs.affected-crates.outputs.miri_b_packages }}
         run: |
-          cargo miri test --target x86_64-unknown-linux-gnu -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p perf -p platform -p rdma -p zcp -p zswap -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p macho -p linuxkpi -p elysia-nv-shim -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p wireless -p elysia-bhyve -p elysia-fw-tables
-          cargo miri test --target x86_64-unknown-linux-gnu -p ntsync -- --skip model_tests
+          ARGS=""
+          RUN_NTSYNC=0
+          for pkg in ${MIRI_PKGS}; do
+            if [ "${pkg}" = "ntsync" ]; then
+              RUN_NTSYNC=1
+            else
+              ARGS="${ARGS} -p ${pkg}"
+            fi
+          done
+          if [ -n "${ARGS}" ]; then
+            cargo miri test --target x86_64-unknown-linux-gnu ${ARGS}
+          fi
+          if [ "${RUN_NTSYNC}" = "1" ]; then
+            cargo miri test --target x86_64-unknown-linux-gnu -p ntsync -- --skip model_tests
+          fi
 
       - name: Run Miri Tree Borrows checks (atg-sched)
+        if: needs.affected-crates.outputs.standalone_atg_sched == 'true'
         working-directory: crates/sched/atg-sched
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
         run: cargo miri test --target x86_64-unknown-linux-gnu
 
       - name: Run Miri Tree Borrows checks (elysia-atg-cyrene-sim)
+        if: needs.affected-crates.outputs.standalone_cyrene_sim == 'true'
         working-directory: crates/sched/elysia-atg-cyrene-sim
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
         run: cargo miri test --target x86_64-unknown-linux-gnu
 
       - name: Run Miri Tree Borrows checks (dmabuf-nvme)
+        if: needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true'
         working-directory: crates/drivers/dmabuf-nvme
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
         run: cargo miri test --target x86_64-unknown-linux-gnu
 
       - name: Run Miri Tree Borrows checks (storage-proto)
+        if: needs.affected-crates.outputs.standalone_storage_proto == 'true'
         working-directory: crates/fs/storage-proto
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
@@ -675,7 +769,6 @@ jobs:
 
   tier2-verus-verification:
     name: Tier 2 — Verus unbounded formal proofs (kernel + Elysia-ZFS)
-    needs: tier0-lint-and-unit
     runs-on: ubuntu-latest
     timeout-minutes: 25
 

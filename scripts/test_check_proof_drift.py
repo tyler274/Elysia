@@ -177,6 +177,49 @@ binding = "extracted"
             errors, _ = MOD.check_manifest(root, manifest)
             self.assertTrue(any("duplicate manifest entry" in e for e in errors))
 
+    def test_dropin_manifest_loads_and_validates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = self._build_valid_tree(root)
+            write(root, "formal/verus/extra_invariants.rs", "pub const EXTRA_CAP: u64 = 16;\nfn main() {}\n")
+            write(root, "crates/core/demo/src/extra.rs", "pub const EXTRA_CAP: u64 = 16;\npub struct Extra;\n")
+            write(
+                root,
+                "formal/proof-manifest.d/extra.toml",
+                '[[entry]]\nproof = "formal/verus/extra_invariants.rs"\n'
+                'targets = ["crates/core/demo/src/extra.rs"]\n'
+                'symbols = ["Extra"]\nconstants = { EXTRA_CAP = 16 }\n'
+                'binding = "model-bound"\n',
+            )
+            errors, stats = MOD.check_manifest(root, manifest)
+            self.assertEqual(errors, [])
+            self.assertEqual(stats["manifest_entries"], 3)
+
+    def test_dropin_manifest_rejects_ratchet_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = self._build_valid_tree(root)
+            write(
+                root,
+                "formal/proof-manifest.d/bad.toml",
+                "[ratchet]\nmax_unbound_proofs = 99\n",
+            )
+            errors, _ = MOD.check_manifest(root, manifest)
+            self.assertTrue(any("must not define [ratchet]" in e for e in errors))
+
+    def test_dropin_manifest_rejects_duplicate_proof(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = self._build_valid_tree(root)
+            write(
+                root,
+                "formal/proof-manifest.d/dup.toml",
+                '[[entry]]\nproof = "formal/verus/demo_invariants.rs"\n'
+                'targets = ["crates/core/demo/src/lib.rs"]\nsymbols = []\nbinding = "direct"\n',
+            )
+            errors, _ = MOD.check_manifest(root, manifest)
+            self.assertTrue(any("duplicate manifest entry" in e for e in errors))
+
 
 if __name__ == "__main__":
     unittest.main()
