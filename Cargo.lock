@@ -712,6 +712,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "elysia-nv-uabi"
+version = "0.1.0"
+dependencies = [
+ "loom",
+]
+
+[[package]]
 name = "elysia-ostd"
 version = "0.1.0"
 dependencies = [
