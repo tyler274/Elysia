@@ -218,7 +218,7 @@ jobs:
           shared-key: "libkernel-crates"
           cache-on-failure: false
 
-      - name: Verify no_std builds across libkernel-* subcrates
+      - name: Verify no_std builds across modular subcrates
         run: |
           cargo check \
             -p elysia -p bpf -p bpf-jit -p elysia-core -p cpu -p dm-crypt -p pci -p proc \
