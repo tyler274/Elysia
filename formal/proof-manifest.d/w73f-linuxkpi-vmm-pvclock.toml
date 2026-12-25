@@ -1,0 +1,21 @@
+# Drop-in proof manifest entry for Wave 73 Track 73F (DAB-1281, DAB-1213).
+
+[[entry]]
+proof = "formal/verus/w73f_linuxkpi_vmm_pvclock_invariants.rs"
+targets = [
+  "crates/virt/pvclock/src/lib.rs",
+  "crates/drivers/linuxkpi/src/dma.rs",
+  "crates/virt/vmm/src/npt.rs",
+  "crates/virt/vmm/src/vmexit.rs",
+]
+symbols = [
+  "pvclock_read_ns",
+  "pvclock_seqlock_read_bounded",
+  "MonotonicPvclock",
+  "Kref",
+  "validate_gpa_range",
+  "reject_mmio_poison_u32",
+  "reject_mmio_poison_u64",
+]
+constants = {}
+binding = "model-bound"

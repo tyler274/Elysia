@@ -134,3 +134,65 @@ fn loom_passthrough_fence_latch_revoke_before_free() {
         assert!(latch.is_safe_to_free());
     });
 }
+
+#[test]
+fn loom_pvclock_seqlock_and_monotonic_watermark() {
+    use loom::sync::atomic::AtomicU64;
+
+    loom::model(|| {
+        let seq = Arc::new(AtomicUsize::new(0));
+        let tsc_ts = Arc::new(AtomicU64::new(100));
+        let sys_ns = Arc::new(AtomicU64::new(1000));
+        let watermark = Arc::new(AtomicU64::new(1000));
+
+        // Writer updates (tsc_ts, sys_ns) under seqlock odd->even protocol.
+        let s_w = Arc::clone(&seq);
+        let t_w = Arc::clone(&tsc_ts);
+        let n_w = Arc::clone(&sys_ns);
+        let writer = thread::spawn(move || {
+            s_w.store(1, Ordering::Release);
+            t_w.store(200, Ordering::Release);
+            n_w.store(2000, Ordering::Release);
+            s_w.store(2, Ordering::Release);
+        });
+
+        // Reader retries up to 4 times; any consistent even snapshot must be untorn.
+        let s_r = Arc::clone(&seq);
+        let t_r = Arc::clone(&tsc_ts);
+        let n_r = Arc::clone(&sys_ns);
+        let wm_r = Arc::clone(&watermark);
+        let reader = thread::spawn(move || {
+            for _ in 0..4 {
+                let v1 = s_r.load(Ordering::Acquire);
+                if (v1 & 1) != 0 {
+                    continue;
+                }
+                let t = t_r.load(Ordering::Acquire);
+                let n = n_r.load(Ordering::Acquire);
+                let v2 = s_r.load(Ordering::Acquire);
+                if v1 == v2 && (v1 & 1) == 0 {
+                    // Untorn pair invariant: (100, 1000) or (200, 2000).
+                    assert!((t == 100 && n == 1000) || (t == 200 && n == 2000));
+                    let mut cur = wm_r.load(Ordering::Acquire);
+                    while n > cur {
+                        match wm_r.compare_exchange_weak(
+                            cur,
+                            n,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        ) {
+                            Ok(_) => break,
+                            Err(actual) => cur = actual,
+                        }
+                    }
+                    assert!(wm_r.load(Ordering::Acquire) >= n);
+                    return;
+                }
+            }
+        });
+
+        writer.join().unwrap();
+        reader.join().unwrap();
+        assert!(watermark.load(Ordering::Acquire) >= 1000);
+    });
+}

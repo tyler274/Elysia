@@ -128,6 +128,21 @@ impl NptSlot {
     }
 }
 
+/// Validates a 4 KiB-aligned guest-physical range strictly inside `[0, MAX_NPT_GPA_END)`.
+#[inline]
+pub const fn validate_gpa_range(base: u64, len: u64) -> Result<u64, VmmError> {
+    if len == 0 || (base & NPT_PAGE_MASK) != 0 || (len & NPT_PAGE_MASK) != 0 {
+        return Err(VmmError::UnalignedOrEmpty);
+    }
+    let Some(end) = base.checked_add(len) else {
+        return Err(VmmError::AddressOverflow);
+    };
+    if end > MAX_NPT_GPA_END {
+        return Err(VmmError::AddressOverflow);
+    }
+    Ok(end)
+}
+
 /// 4-level x86_64 NPT table indices `(pml4, pdpt, pd, pt)` for a GPA.
 #[inline]
 pub const fn npt_indices(gpa: u64) -> (usize, usize, usize, usize) {

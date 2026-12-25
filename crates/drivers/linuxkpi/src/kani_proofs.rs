@@ -262,3 +262,39 @@ fn linuxkpi_dma_coherent_pool_bounds_and_leak_free() {
         assert!(pool.is_clean());
     }
 }
+
+#[kani::proof]
+fn linuxkpi_kref_no_double_free_no_uaf_no_overflow() {
+    use crate::dma::Kref;
+
+    let mut k = Kref::new();
+    let do_get: bool = kani::any();
+    if do_get {
+        assert_eq!(k.get(), Ok(2));
+        assert_eq!(k.put(), Ok(false));
+    }
+    assert_eq!(k.put(), Ok(true));
+    assert!(k.put().is_err());
+    assert!(k.get().is_err());
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn linuxkpi_sg_disjoint_rejects_overlap() {
+    use crate::dma::{SgEntry, SgTable};
+
+    let mut sg: SgTable<2> = SgTable::new();
+    let a = SgEntry {
+        dma_addr: kani::any(),
+        length: kani::any(),
+    };
+    let b = SgEntry {
+        dma_addr: kani::any(),
+        length: kani::any(),
+    };
+    if sg.push_disjoint(a, true).is_ok() && sg.push_disjoint(b, true).is_ok() {
+        let a_end = a.end().unwrap();
+        let b_end = b.end().unwrap();
+        assert!(a_end <= b.dma_addr || b_end <= a.dma_addr);
+    }
+}
