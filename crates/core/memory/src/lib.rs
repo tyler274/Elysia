@@ -27,6 +27,7 @@ pub mod allocators;
 pub mod asi_secret;
 #[cfg(feature = "alloc")]
 pub mod claimed_page;
+pub mod direct_map_reserve;
 #[cfg(feature = "kbuf")]
 pub mod kbuf;
 #[cfg(feature = "alloc")]

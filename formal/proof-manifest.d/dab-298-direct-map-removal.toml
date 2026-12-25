@@ -1,0 +1,8 @@
+[[entry]]
+proof = "formal/verus/direct_map_removal_invariants.rs"
+targets = [
+  "crates/core/arch/src/direct_map_policy.rs",
+  "crates/core/memory/src/direct_map_reserve.rs",
+]
+symbols = ["DirectMapPolicy", "DynamicMapReserve", "EarlyBootAllocLedger"]
+binding = "model-bound"
