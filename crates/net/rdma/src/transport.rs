@@ -644,10 +644,19 @@ impl UetDeliveryHdr {
     }
 
     /// Validates this header against `mtu`, version, non-zero `pdc_id`, known flags,
-    /// and bounded `entropy_path_id`.
-    pub const fn validate(self, mtu: u16) -> Result<(), UetError> {
+    /// and bounded `entropy_path_id` (`< MAX_UET_PATHS`).
+    pub const fn validate(self, mtu: u16) -> Result<(), RdmaError> {
         if let Err(err) = validate_uet_packet(self.as_oracle_header(), mtu) {
-            return Err(err);
+            return Err(match err {
+                UetError::UnsupportedVersion | UetError::ZeroPdcId => RdmaError::InvalidArgument,
+                UetError::ExceedsMtu => RdmaError::OutOfBounds,
+            });
+        }
+        if (self.flags & !UET_FLAGS_MASK) != 0 {
+            return Err(RdmaError::InvalidArgument);
+        }
+        if (self.entropy_path_id as usize) >= MAX_UET_PATHS {
+            return Err(RdmaError::OutOfBounds);
         }
         Ok(())
     }
@@ -1107,11 +1116,11 @@ impl UetPdc {
             payload_len,
             reserved: 0,
         };
-        if hdr.validate(self.mtu).is_err() {
+        if let Err(err) = hdr.validate(self.mtu) {
             let _ = self
                 .scheduler
                 .record_completion(path_id as usize, 0, false, false);
-            return Err(RdmaError::OutOfBounds);
+            return Err(err);
         }
         self.next_tx_psn = self.next_tx_psn.wrapping_add(1);
         Ok(hdr)
@@ -1120,13 +1129,16 @@ impl UetPdc {
     /// Handles an inbound [`UetDeliveryHdr`], turning trimmed packets into immediate
     /// alternate-path retransmission requests.
     pub fn on_rx(&mut self, hdr: UetDeliveryHdr) -> Result<UetRxAction, RdmaError> {
-        if hdr.pdc_id != self.pdc_id || hdr.validate(self.mtu).is_err() {
+        if hdr.pdc_id != self.pdc_id {
             return Err(RdmaError::InvalidArgument);
         }
+        hdr.validate(self.mtu)?;
+        if (hdr.entropy_path_id as usize) >= self.scheduler.num_paths() {
+            return Err(RdmaError::OutOfBounds);
+        }
         if (hdr.flags & UET_FLAG_TRIMMED) != 0 {
-            let _ = self
-                .scheduler
-                .record_completion(hdr.entropy_path_id as usize, 0, true, true);
+            self.scheduler
+                .record_completion(hdr.entropy_path_id as usize, 0, true, true)?;
             let alt = self.scheduler.select_path().unwrap_or(hdr.entropy_path_id);
             self.trims_recovered = self.trims_recovered.saturating_add(1);
             return Ok(UetRxAction::RequestRetransmit {
@@ -1135,9 +1147,8 @@ impl UetPdc {
             });
         }
         let ecn = (hdr.flags & UET_FLAG_ECN) != 0;
-        let _ = self
-            .scheduler
-            .record_completion(hdr.entropy_path_id as usize, 10, ecn, false);
+        self.scheduler
+            .record_completion(hdr.entropy_path_id as usize, 10, ecn, false)?;
         if !self.mode.is_reliable() && !self.mode.is_ordered() {
             return Ok(UetRxAction::Deliver {
                 ack_psn: hdr.psn,
@@ -1342,5 +1353,58 @@ mod tests {
         assert_eq!(win.buffered_count(), 0);
         assert_eq!(win.received_total(), 3);
         assert_eq!(win.duplicates(), 2);
+    }
+
+    #[test]
+    fn uet_validate_and_on_rx_reject_unknown_flags_and_oob_path() {
+        let mut pdc = UetPdc::new(
+            7,
+            UetPdsMode::ReliableUnordered,
+            1500,
+            4,
+            UetSprayPolicy::RoundRobin,
+        )
+        .unwrap();
+        let valid = UetDeliveryHdr {
+            version: UET_VERSION_1,
+            mode: UetPdsMode::ReliableUnordered,
+            flags: UET_FLAG_SOM | UET_FLAG_EOM,
+            entropy_path_id: 2,
+            pdc_id: 7,
+            msg_id: 1,
+            psn: 0,
+            payload_len: 1200,
+            reserved: 0,
+        };
+        assert_eq!(valid.validate(1500), Ok(()));
+
+        let bad_flag = UetDeliveryHdr {
+            flags: 0x80,
+            ..valid
+        };
+        assert_eq!(bad_flag.validate(1500), Err(RdmaError::InvalidArgument));
+        assert_eq!(pdc.on_rx(bad_flag), Err(RdmaError::InvalidArgument));
+
+        let oob_global = UetDeliveryHdr {
+            entropy_path_id: MAX_UET_PATHS as u8,
+            ..valid
+        };
+        assert_eq!(oob_global.validate(1500), Err(RdmaError::OutOfBounds));
+        assert_eq!(pdc.on_rx(oob_global), Err(RdmaError::OutOfBounds));
+
+        // Within MAX_UET_PATHS but outside this PDC's configured 4 subpaths.
+        let oob_pdc = UetDeliveryHdr {
+            entropy_path_id: 4,
+            ..valid
+        };
+        assert_eq!(oob_pdc.validate(1500), Ok(()));
+        assert_eq!(pdc.on_rx(oob_pdc), Err(RdmaError::OutOfBounds));
+
+        let over_mtu = UetDeliveryHdr {
+            payload_len: 1501,
+            ..valid
+        };
+        assert_eq!(over_mtu.validate(1500), Err(RdmaError::OutOfBounds));
+        assert_eq!(pdc.on_rx(over_mtu), Err(RdmaError::OutOfBounds));
     }
 }
