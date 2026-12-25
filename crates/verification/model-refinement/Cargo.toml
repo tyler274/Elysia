@@ -1,0 +1,18 @@
+[package]
+name = "model-refinement"
+version = "0.1.0"
+edition = "2024"
+description = "Stateful model-to-implementation refinement harnesses binding zswap, bpf, vbs, rdma, and elysia-zfs production state machines to their Verus specification invariants"
+license = "MIT"
+
+[dependencies]
+
+[dev-dependencies]
+zswap = { path = "../../core/zswap" }
+bpf = { path = "../../security/bpf" }
+vbs = { path = "../../virt/vbs" }
+rdma = { path = "../../net/rdma" }
+elysia-zfs = { path = "../../zfs/elysia-zfs" }
+
+[lints]
+workspace = true

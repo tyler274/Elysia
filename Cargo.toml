@@ -106,6 +106,7 @@ members = [
     "crates/drivers/usb",
     "crates/core/userfaultfd",
     "crates/virt/vbs",
+    "crates/verification/model-refinement",
     "crates/virt/vmm",
     "crates/net/wireless",
     "crates/sched/cpufreq-amd",

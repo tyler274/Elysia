@@ -1,0 +1,6 @@
+[[entry]]
+proof = "formal/verus/model_refinement_invariants.rs"
+targets = ["crates/verification/model-refinement/src/lib.rs"]
+symbols = ["RefinementError", "RefinementPair", "RefinementStats", "run_refinement_trace"]
+constants = { MAX_TRACE_STEPS = 4096 }
+binding = "model-bound"

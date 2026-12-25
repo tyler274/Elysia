@@ -32,6 +32,11 @@ jobs:
           set -o pipefail
           python3 scripts/test_check_proof_drift.py && python3 scripts/check-proof-drift.py | tee -a proof-ratchet.log
 
+      - name: Check Verus-to-Rust model refinement constant parity
+        run: |
+          set -o pipefail
+          python3 scripts/test_check_model_refinement.py && python3 scripts/check-model-refinement.py | tee -a proof-ratchet.log
+
       - name: Summarise
         if: always()
         run: |
@@ -42,3 +47,20 @@ jobs:
             cat proof-ratchet.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  model-refinement:
+    name: Stateful model-to-implementation refinement harnesses
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+
+      - name: Run model refinement harnesses
+        run: cargo test -p model-refinement --target x86_64-unknown-linux-gnu --locked
