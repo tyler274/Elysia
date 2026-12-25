@@ -54,7 +54,7 @@ impl SimpleFile for ProcKdebugInode {
         };
         let access = evaluate_kdebug_access(caller_part, has_cap_syslog, has_cap_sys_admin);
         if access == KdebugAccess::Deny {
-            return Err(KernelError::NotPermitted.into());
+            return Err(KernelError::NotPermitted);
         }
 
         if access == KdebugAccess::SelfPartitionOnly {
