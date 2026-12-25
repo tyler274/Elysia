@@ -15,7 +15,7 @@ pub mod zfs_block_arc_gpt_model {
     use vstd::prelude::*;
 
     pub spec const BLOCK_ARC_PAGE_SIZE: nat = 4096;
-    pub spec const BLOCK_ARC_DEFAULT_CAPACITY: nat = 4096;
+    pub spec const BLOCK_ARC_DEFAULT_CAPACITY: nat = 1024;
     pub spec const BLOCK_ARC_MAX_CACHED_READ: nat = 128 * 1024;
 
     pub open spec fn adapt_p(p: nat, cap: nat, b1: nat, b2: nat, hit_b1: bool) -> nat {

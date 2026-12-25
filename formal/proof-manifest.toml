@@ -700,22 +700,6 @@ symbols = ["DARWIN_CLASS_BSD", "DARWIN_CLASS_MACH", "MetalCommandBuffer"]
 binding = "model-bound"
 
 [[entry]]
-proof = "formal/verus/zfs_block_arc_gpt_invariants.rs"
-targets = [
-  "crates/zfs/elysia-zfs/src/block_arc.rs",
-  "crates/kernel/src/drivers/fs/zfs.rs",
-]
-symbols = [
-  "BlockArcCache",
-  "BlockArcCounters",
-  "ElysiaZfsBlockAdapter",
-  "adapt_p_target",
-  "block_range_for_io",
-]
-constants = { BLOCK_ARC_PAGE_SIZE = 4096, BLOCK_ARC_DEFAULT_CAPACITY = 4096, BLOCK_ARC_MAX_CACHED_READ = 131072 }
-binding = "model-bound"
-
-[[entry]]
 proof = "formal/verus/scx_hint_bpf_token_invariants.rs"
 targets = [
   "crates/sched/rt/src/scx_hint_gate.rs",

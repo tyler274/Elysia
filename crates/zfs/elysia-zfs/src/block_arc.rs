@@ -12,6 +12,7 @@
 //! blocks, and normal data blocks, while keeping sequential scans from evicting
 //! frequently accessed metadata.
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 #[cfg(not(loom))]
@@ -21,8 +22,8 @@ use loom::sync::atomic::{AtomicU64, Ordering};
 
 /// Block granularity managed by [`BlockArcCache`] (4 KiB).
 pub const BLOCK_ARC_PAGE_SIZE: usize = 4096;
-/// Default resident capacity (4096 x 4 KiB = 16 MiB).
-pub const BLOCK_ARC_DEFAULT_CAPACITY: usize = 4096;
+/// Default resident capacity (1024 x 4 KiB = 4 MiB; 4x the legacy 1 MiB FIFO).
+pub const BLOCK_ARC_DEFAULT_CAPACITY: usize = 1024;
 /// Maximum single read length served through [`BlockArcCache`] (128 KiB).
 pub const BLOCK_ARC_MAX_CACHED_READ: usize = 128 * 1024;
 /// Threshold at or below which reads are treated as metadata-biased (`32 KiB`).
@@ -188,7 +189,9 @@ struct Node {
     tier: ArcTier,
     prev: Option<usize>,
     next: Option<usize>,
-    data: Option<[u8; BLOCK_ARC_PAGE_SIZE]>,
+    /// Boxed per-page payload so `Vec<Option<Node>>` never issues multi-MiB
+    /// contiguous reallocations under the kernel heap (`ElyMalloc`).
+    data: Option<Box<[u8; BLOCK_ARC_PAGE_SIZE]>>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -284,7 +287,7 @@ impl BlockArcCache {
                 self.hits = self.hits.saturating_add(1);
                 self.unlink(slot, tier);
                 self.push_front(slot, ArcTier::T2);
-                self.nodes[slot].as_ref()?.data.as_ref()
+                self.nodes[slot].as_ref()?.data.as_deref()
             }
             ArcTier::B1 | ArcTier::B2 => None,
         }
@@ -304,7 +307,7 @@ impl BlockArcCache {
                 ArcTier::T1 | ArcTier::T2 => {
                     self.unlink(slot, tier);
                     if let Some(n) = self.nodes[slot].as_mut() {
-                        n.data = Some(data);
+                        n.data = Some(Box::new(data));
                     }
                     self.push_front(slot, ArcTier::T2);
                     return;
@@ -321,7 +324,7 @@ impl BlockArcCache {
                     self.replace_if_full(false);
                     self.unlink(slot, ArcTier::B1);
                     if let Some(n) = self.nodes[slot].as_mut() {
-                        n.data = Some(data);
+                        n.data = Some(Box::new(data));
                     }
                     self.push_front(slot, ArcTier::T2);
                     return;
@@ -338,7 +341,7 @@ impl BlockArcCache {
                     self.replace_if_full(true);
                     self.unlink(slot, ArcTier::B2);
                     if let Some(n) = self.nodes[slot].as_mut() {
-                        n.data = Some(data);
+                        n.data = Some(Box::new(data));
                     }
                     self.push_front(slot, ArcTier::T2);
                     return;
@@ -354,7 +357,7 @@ impl BlockArcCache {
         } else {
             ArcTier::T1
         };
-        let slot = self.alloc_node(block_idx, tier, Some(data));
+        let slot = self.alloc_node(block_idx, tier, Some(Box::new(data)));
         self.index.insert(block_idx, slot);
         self.push_front(slot, tier);
     }
@@ -400,7 +403,7 @@ impl BlockArcCache {
         &mut self,
         key: u64,
         tier: ArcTier,
-        data: Option<[u8; BLOCK_ARC_PAGE_SIZE]>,
+        data: Option<Box<[u8; BLOCK_ARC_PAGE_SIZE]>>,
     ) -> usize {
         let node = Node {
             key,

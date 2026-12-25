@@ -1380,7 +1380,7 @@ impl ElysiaZfsBlockAdapter {
             return Ok(());
         }
 
-        // Serve reads up to 128 KiB through the 16 MiB adaptive replacement
+        // Serve reads up to 128 KiB through the 4 MiB adaptive replacement
         // cache (`BlockArcCache`) covering ZFS labels, uberblocks, MOS/dnode/ZAP
         // metadata, indirect blocks, and normal data blocks. Reads <= 32 KiB
         // carry the metadata-priority hint so sequential scans cannot evict
