@@ -1,0 +1,18 @@
+[[entry]]
+proof = "formal/verus/rdma_transport_vhost_invariants.rs"
+targets = [
+  "crates/net/rdma/src/transport.rs",
+  "crates/net/rdma/src/async_vhost.rs",
+]
+symbols = [
+  "DcqcnController",
+  "InflightUringOp",
+  "RdmaUringRing",
+  "SoftRoceEngine",
+  "SriovHandle",
+  "SriovPfManager",
+  "UetMultiPathScheduler",
+  "UetReorderWindow",
+]
+constants = { BTH_FECN_BIT = 0x80, BTH_BECN_BIT = 0x40, UET_WINDOW_SIZE = 64, MAX_UET_PATHS = 16 }
+binding = "model-bound"

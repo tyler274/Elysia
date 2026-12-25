@@ -16,6 +16,7 @@
 #![warn(missing_docs)]
 
 pub mod access;
+pub mod async_vhost;
 pub mod discovery;
 pub mod handle;
 pub mod ioctl_dispatch;
@@ -28,6 +29,7 @@ pub mod rdma_core;
 pub mod rdma_nvirt_oracle;
 pub mod sge;
 pub mod table;
+pub mod transport;
 pub mod uapi;
 pub mod uverbs;
 
@@ -36,6 +38,12 @@ mod kani_discovery;
 
 #[cfg(kani)]
 mod kani_proofs;
+
+#[cfg(kani)]
+mod kani_transport_vhost;
+
+#[cfg(all(test, loom))]
+mod loom_async_vhost;
 
 #[cfg(all(test, loom))]
 mod loom_discovery;
