@@ -1,0 +1,9 @@
+[[entry]]
+proof = "formal/verus/bpf_mldsa_pcc_geo_invariants.rs"
+targets = [
+  "crates/security/bpf/src/token_cap.rs",
+  "crates/security/bpf/src/pcc_geo_gate.rs",
+]
+symbols = ["MlDsaVerifier", "DenyAllMlDsaVerifier", "decode_pq_envelope", "verify_pq_envelope_signature", "authorize_signed_bpf_load_verified", "verify_pcc_with_geo_cost", "precheck_and_verify", "cross_cert_binding_ok"]
+constants = { PQ_BPF_SIG_MSG_LEN = 64, TOKEN_EMPTY = 0, TOKEN_ACTIVE = 1, TOKEN_REVOKED = 2 }
+binding = "model-bound"
