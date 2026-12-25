@@ -1,0 +1,12 @@
+[[entry]]
+proof = "formal/verus/w73c_drm_intel_msm_invariants.rs"
+targets = [
+    "crates/drivers/drm-intel/src/hw_safeguards.rs",
+    "crates/drivers/drm-msm/src/hw_safeguards.rs",
+]
+symbols = [
+    "check_xe_mmio_u32",
+    "check_msm_mmio_u32",
+]
+constants = { XE_MAX_FENCE_POLL_ITERS = 1024, MSM_MAX_FENCE_POLL_ITERS = 1024 }
+binding = "model-bound"

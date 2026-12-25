@@ -12,6 +12,8 @@ use drm::gem::{GemError, GemObject, GemTable};
 use drm::gpuvm::{GpuVaMapping, GpuVm, GpuVmError, GpuVmFlags};
 use drm::sched::{GpuScheduler, SchedError, SchedPriority};
 
+pub mod hw_safeguards;
+
 /// `DRM_XE_DEVICE_QUERY`.
 pub const DRM_XE_DEVICE_QUERY: u32 = 0x00;
 /// `DRM_XE_GEM_CREATE`.
@@ -347,6 +349,8 @@ impl<const BO_MAX: usize, const VM_MAX: usize, const JOB_MAX: usize>
     }
 }
 
+#[cfg(kani)]
+mod kani_hw_safeguards;
 #[cfg(kani)]
 mod kani_proofs;
 

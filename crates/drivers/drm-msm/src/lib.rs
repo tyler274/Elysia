@@ -11,6 +11,8 @@
 use drm::gem::{GemError, GemObject, GemTable};
 use drm::sched::{GpuScheduler, SchedError, SchedPriority};
 
+pub mod hw_safeguards;
+
 /// `DRM_MSM_GET_PARAM`.
 pub const DRM_MSM_GET_PARAM: u32 = 0x00;
 /// `DRM_MSM_GEM_NEW`.
@@ -286,6 +288,8 @@ impl<const BO_MAX: usize, const JOB_MAX: usize> MsmDevice<BO_MAX, JOB_MAX> {
     }
 }
 
+#[cfg(kani)]
+mod kani_hw_safeguards;
 #[cfg(kani)]
 mod kani_proofs;
 
