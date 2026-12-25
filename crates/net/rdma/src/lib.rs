@@ -18,9 +18,11 @@
 pub mod access;
 pub mod discovery;
 pub mod handle;
+pub mod ioctl_dispatch;
 pub mod loopback;
 pub mod pin;
 pub mod quota;
+pub mod rdma_cm;
 pub mod rdma_core;
 #[allow(missing_docs)]
 pub mod rdma_nvirt_oracle;
