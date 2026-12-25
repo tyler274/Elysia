@@ -7,11 +7,15 @@ use std::ptr;
 
 const SYS_MSEAL: libc::c_long = 462;
 #[cfg(target_arch = "x86_64")]
+const SYS_MMAP: libc::c_long = 9;
+#[cfg(target_arch = "x86_64")]
 const SYS_PKEY_MPROTECT: libc::c_long = 329;
 #[cfg(target_arch = "x86_64")]
 const SYS_PKEY_ALLOC: libc::c_long = 330;
 #[cfg(target_arch = "x86_64")]
 const SYS_PKEY_FREE: libc::c_long = 331;
+#[cfg(target_arch = "aarch64")]
+const SYS_MMAP: libc::c_long = 222;
 #[cfg(target_arch = "aarch64")]
 const SYS_PKEY_MPROTECT: libc::c_long = 288;
 #[cfg(target_arch = "aarch64")]
@@ -301,15 +305,19 @@ register_test!(test_close_range_v74_flags_and_dev_zero_private);
 fn test_map_stack_nx_and_mseal_lockdown() {
     unsafe {
         // MAP_STACK + PROT_EXEC must be rejected on both x86_64 and aarch64.
-        let exec_stack = libc::mmap(
-            ptr::null_mut(),
+        // Issue raw SYS_MMAP so we check the kernel's EPERM directly; musl's
+        // mmap() wrapper translates -EPERM to -ENOMEM for anonymous non-fixed
+        // mappings with addr == NULL.
+        let exec_stack = libc::syscall(
+            SYS_MMAP,
+            ptr::null_mut::<libc::c_void>(),
             page(),
             libc::PROT_READ | libc::PROT_EXEC,
             libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_STACK,
-            -1,
-            0,
+            -1i32,
+            0i64,
         );
-        assert_eq!(exec_stack, libc::MAP_FAILED, "exec MAP_STACK succeeded");
+        assert_eq!(exec_stack, -1, "exec MAP_STACK succeeded");
         assert_eq!(errno(), libc::EPERM);
 
         let stack = libc::mmap(
