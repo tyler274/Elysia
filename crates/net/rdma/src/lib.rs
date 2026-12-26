@@ -26,6 +26,7 @@ pub mod pin;
 pub mod quota;
 pub mod rdma_cm;
 pub mod rdma_core;
+pub mod rdma_core_abi;
 #[allow(missing_docs)]
 pub mod rdma_nvirt_oracle;
 pub mod sge;
