@@ -530,9 +530,10 @@ name = "eac-lockdown"
 version = "0.1.0"
 
 [[package]]
-name = "elymalloc-core"
-version = "3.7.2"
-source = "git+https://github.com/tyler274/ElyMalloc.git?branch=main3#7e82334c449d3df538bc708e0b7344c332ad55fa"
+name = "elymalloc"
+version = "3.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1e473cb26d348a561b336bd12bef4b01ae559de385730fb1b34014774def0cb"
 dependencies = [
  "libc",
  "windows-sys 0.59.0",
@@ -563,7 +564,7 @@ dependencies = [
  "drm-amd",
  "drm-intel",
  "drm-msm",
- "elymalloc-core",
+ "elymalloc",
  "elysia-fw-tables",
  "elysia-lib",
  "elysia-macros",
@@ -1557,7 +1558,7 @@ name = "partition"
 version = "0.1.0"
 dependencies = [
  "cpu",
- "elymalloc-core",
+ "elymalloc",
  "rt",
 ]
 
@@ -1789,7 +1790,7 @@ name = "rdma"
 version = "0.2.2"
 dependencies = [
  "bitflags 2.11.1",
- "elymalloc-core",
+ "elymalloc",
  "loom",
  "proptest",
  "security",

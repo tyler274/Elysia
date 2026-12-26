@@ -98,7 +98,7 @@ zswap = { workspace = true }
 elysia-macros = { path = "../macros" }
 elysia-zfs = { path = "../zfs/elysia-zfs" }
 elysia-zfs-ioctl = { path = "../zfs/elysia-zfs-ioctl" }
-elymalloc-core = { git = "https://github.com/tyler274/ElyMalloc.git", branch = "main3", default-features = false, features = ["kernel"] }
+elymalloc-core = { package = "elymalloc", version = "3.8.3", default-features = false, features = ["kernel"] }
 
 async-trait = { workspace = true }
 bitflags = { workspace = true }
