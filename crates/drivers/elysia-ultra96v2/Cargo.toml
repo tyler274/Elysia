@@ -1,0 +1,16 @@
+[package]
+name = "elysia-ultra96v2"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-safe no_std Avnet Ultra96-V2 (Zynq UltraScale+ MPSoC ZU3EG, aarch64) BSP, CSU/PCAP FPGA loader, and coherent AXI-DMA/ACP ring invariants for Elysia"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+
+[dependencies]
+elysia-fw-tables = { workspace = true }
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
+
+[lints]
+workspace = true
