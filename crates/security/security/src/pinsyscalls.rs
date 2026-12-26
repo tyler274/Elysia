@@ -17,6 +17,11 @@
 //! `PT_OPENBSD_SYSCALLS` loading, and `mmap(MAP_STACK)` VMA tracking are wired
 //! separately in the kernel runtime.
 
+#[cfg(not(all(test, loom)))]
+use core::sync::atomic::{AtomicU8, Ordering};
+#[cfg(all(test, loom))]
+use loom::sync::atomic::{AtomicU8, Ordering};
+
 use crate::uaccess::{USER_VA_MAX, is_canonical_user_va};
 
 /// POSIX `SIGABRT` signal number delivered on syscall-origin pin violations.
@@ -31,6 +36,215 @@ pub const MAP_STACK: u64 = 0x20000;
 pub const MAX_PIN_ENTRIES: usize = 64;
 /// Default inline thread-stack VMA capacity for [`MapStackPolicy`].
 pub const MAX_STACK_VMAS: usize = 16;
+/// OpenBSD ELF program header type for `pinsyscalls` syscall-origin tables.
+pub const PT_OPENBSD_SYSCALLS: u32 = 0x65a3_dde6;
+/// Encoded wire size of one OpenBSD `pinsyscalls` record (`offset: u32, sysno: u32`).
+pub const OPENBSD_PIN_RECORD_SIZE: usize = 8;
+/// Maximum number of OpenBSD `pinsyscalls` records accepted per table load.
+pub const MAX_OPENBSD_PIN_RECORDS: usize = 64;
+/// Bit in [`AtomicPinSyscallsGate`] enabling `pinsyscalls` origin checking.
+pub const PIN_GATE_ENABLED: u8 = 1 << 0;
+/// Bit in [`AtomicPinSyscallsGate`] permanently sealing policy mutations.
+pub const PIN_GATE_SEALED: u8 = 1 << 1;
+/// Bit in [`AtomicPinSyscallsGate`] enabling `MAP_STACK` pivot checking.
+pub const PIN_GATE_MAP_STACK: u8 = 1 << 2;
+
+/// Decoded OpenBSD `PT_OPENBSD_SYSCALLS` table entry (`offset: u32, sysno: u32`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenBsdPinRecord {
+    /// Byte offset from the ELF load bias (`base_va`) to the `syscall` site.
+    pub offset: u32,
+    /// Authorized system call number.
+    pub sysno: u32,
+}
+
+/// Validates and loads an OpenBSD `PT_OPENBSD_SYSCALLS` table (`(offset: u32, sysno: u32)` LE)
+/// into `table`.
+///
+/// Validation is strictly two-phase: every record is decoded, checked for
+/// `base_va + offset` overflow and canonical user-space bounds, and checked
+/// against remaining capacity before any entry is inserted into `table`.
+/// If any record fails validation, `table` is left completely unmodified.
+pub fn parse_openbsd_pinsyscalls<const N: usize>(
+    buf: &[u8],
+    base_va: u64,
+    table: &mut PinSyscallsTable<N>,
+) -> Result<usize, PinError> {
+    if table.is_sealed() {
+        return Err(PinError::Sealed);
+    }
+    if !is_canonical_user_va(base_va) {
+        return Err(PinError::InvalidRange);
+    }
+    if buf.is_empty() || !buf.len().is_multiple_of(OPENBSD_PIN_RECORD_SIZE) {
+        return Err(PinError::InvalidRange);
+    }
+    let count = buf.len() / OPENBSD_PIN_RECORD_SIZE;
+    if count > MAX_OPENBSD_PIN_RECORDS {
+        return Err(PinError::InvalidRange);
+    }
+
+    // Phase 1: validate every record and count net new entries before mutating `table`.
+    let mut new_entries = 0usize;
+    let mut i = 0usize;
+    while i < count {
+        let off = i * OPENBSD_PIN_RECORD_SIZE;
+        let rec_offset = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
+        let rec_sysno =
+            u32::from_le_bytes([buf[off + 4], buf[off + 5], buf[off + 6], buf[off + 7]]);
+        let rip = base_va
+            .checked_add(rec_offset as u64)
+            .ok_or(PinError::InvalidRange)?;
+        let range = RipRange::single(rip)?;
+        let entry = PinEntry {
+            syscall_nr: rec_sysno,
+            range,
+        };
+
+        let mut already = false;
+        let mut t = 0usize;
+        while t < table.len {
+            if table.entries[t] == Some(entry) {
+                already = true;
+                break;
+            }
+            t += 1;
+        }
+        if !already {
+            let mut j = 0usize;
+            while j < i {
+                let prev_off = j * OPENBSD_PIN_RECORD_SIZE;
+                let prev_offset = u32::from_le_bytes([
+                    buf[prev_off],
+                    buf[prev_off + 1],
+                    buf[prev_off + 2],
+                    buf[prev_off + 3],
+                ]);
+                let prev_sysno = u32::from_le_bytes([
+                    buf[prev_off + 4],
+                    buf[prev_off + 5],
+                    buf[prev_off + 6],
+                    buf[prev_off + 7],
+                ]);
+                if prev_offset == rec_offset && prev_sysno == rec_sysno {
+                    already = true;
+                    break;
+                }
+                j += 1;
+            }
+        }
+        if !already {
+            new_entries += 1;
+        }
+        i += 1;
+    }
+
+    if table.len.saturating_add(new_entries) > N {
+        return Err(PinError::TableFull);
+    }
+
+    // Phase 2: commit validated records (cannot fail).
+    let mut k = 0usize;
+    while k < count {
+        let off = k * OPENBSD_PIN_RECORD_SIZE;
+        let rec_offset = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
+        let rec_sysno =
+            u32::from_le_bytes([buf[off + 4], buf[off + 5], buf[off + 6], buf[off + 7]]);
+        let rip = base_va + (rec_offset as u64);
+        table.add_pin(rec_sysno, rip)?;
+        k += 1;
+    }
+    Ok(count)
+}
+
+/// Single-word lock-free monotonic gate tracking `pinsyscalls` enablement,
+/// `MAP_STACK` enforcement, and permanent lock-once sealing.
+#[derive(Debug)]
+pub struct AtomicPinSyscallsGate {
+    bits: AtomicU8,
+}
+
+impl Default for AtomicPinSyscallsGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AtomicPinSyscallsGate {
+    /// Creates an unarmed, unsealed gate.
+    #[cfg(not(all(test, loom)))]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            bits: AtomicU8::new(0),
+        }
+    }
+
+    /// Creates an unarmed, unsealed gate under Loom.
+    #[cfg(all(test, loom))]
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            bits: AtomicU8::new(0),
+        }
+    }
+
+    fn set_bit_if_unsealed(&self, bit: u8) -> Result<u8, PinError> {
+        let mut cur = self.bits.load(Ordering::Acquire);
+        loop {
+            if (cur & PIN_GATE_SEALED) != 0 {
+                return Err(PinError::Sealed);
+            }
+            let next = cur | bit;
+            match self
+                .bits
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Ok(next),
+                Err(obs) => cur = obs,
+            }
+        }
+    }
+
+    /// Enables `pinsyscalls` enforcement if the gate is not yet sealed.
+    pub fn enable_pinsyscalls(&self) -> Result<u8, PinError> {
+        self.set_bit_if_unsealed(PIN_GATE_ENABLED)
+    }
+
+    /// Enables `MAP_STACK` enforcement if the gate is not yet sealed.
+    pub fn enable_map_stack(&self) -> Result<u8, PinError> {
+        self.set_bit_if_unsealed(PIN_GATE_MAP_STACK)
+    }
+
+    /// Permanently seals this gate against further flag mutations.
+    pub fn seal(&self) -> u8 {
+        self.bits.fetch_or(PIN_GATE_SEALED, Ordering::AcqRel) | PIN_GATE_SEALED
+    }
+
+    /// Returns `true` iff `pinsyscalls` origin checking is enabled.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        (self.bits.load(Ordering::Acquire) & PIN_GATE_ENABLED) != 0
+    }
+
+    /// Returns `true` iff `MAP_STACK` stack-pivot checking is enabled.
+    #[must_use]
+    pub fn is_map_stack_enforced(&self) -> bool {
+        (self.bits.load(Ordering::Acquire) & PIN_GATE_MAP_STACK) != 0
+    }
+
+    /// Returns `true` iff the gate has been permanently sealed.
+    #[must_use]
+    pub fn is_sealed(&self) -> bool {
+        (self.bits.load(Ordering::Acquire) & PIN_GATE_SEALED) != 0
+    }
+
+    /// Returns the raw gate bitmask with `Acquire` ordering.
+    #[must_use]
+    pub fn raw_bits(&self) -> u8 {
+        self.bits.load(Ordering::Acquire)
+    }
+}
 
 /// Verdict returned by [`PinSyscallsTable::check_syscall`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -865,7 +1079,7 @@ impl<const N: usize> MapStackPolicy<N> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
 
@@ -1182,5 +1396,133 @@ mod tests {
         .unwrap();
         policy.register_vma(b).unwrap();
         assert_eq!(policy.register_vma(c), Err(StackError::TableFull));
+    }
+
+    #[test]
+    fn openbsd_pinsyscalls_parser_is_two_phase_and_gate_seals_monotonically() {
+        assert_eq!(PT_OPENBSD_SYSCALLS, 0x65a3_dde6);
+        let mut buf = [0u8; 16];
+        buf[0..4].copy_from_slice(&0x100u32.to_le_bytes());
+        buf[4..8].copy_from_slice(&1u32.to_le_bytes()); // write
+        buf[8..12].copy_from_slice(&0x100u32.to_le_bytes());
+        buf[12..16].copy_from_slice(&1u32.to_le_bytes()); // duplicate
+
+        let mut table = PinSyscallsTable::<1>::empty();
+        assert_eq!(
+            parse_openbsd_pinsyscalls(&buf, LIBC_BASE, &mut table),
+            Ok(2)
+        );
+        assert_eq!(table.len(), 1);
+        table.enable().unwrap();
+        assert_eq!(
+            table.check_syscall(1, LIBC_BASE + 0x100),
+            PinDecision::Allow
+        );
+        assert_eq!(
+            table.check_syscall(1, LIBC_BASE + 0x104),
+            PinDecision::DenySigAbrt
+        );
+
+        // Bad length / unaligned / overflow / sealed leave table untouched.
+        let mut t2 = PinSyscallsTable::<2>::empty();
+        assert_eq!(
+            parse_openbsd_pinsyscalls(&buf[..7], LIBC_BASE, &mut t2),
+            Err(PinError::InvalidRange)
+        );
+        let mut overflow_buf = [0u8; 16];
+        overflow_buf[0..4].copy_from_slice(&0x10u32.to_le_bytes());
+        overflow_buf[4..8].copy_from_slice(&2u32.to_le_bytes());
+        overflow_buf[8..12].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+        overflow_buf[12..16].copy_from_slice(&3u32.to_le_bytes());
+        assert_eq!(
+            parse_openbsd_pinsyscalls(&overflow_buf, USER_VA_MAX - 0x20, &mut t2),
+            Err(PinError::InvalidRange)
+        );
+        assert_eq!(t2.len(), 0);
+
+        table.seal();
+        assert_eq!(
+            parse_openbsd_pinsyscalls(&buf, LIBC_BASE, &mut table),
+            Err(PinError::Sealed)
+        );
+
+        let gate = AtomicPinSyscallsGate::new();
+        assert!(!gate.is_enabled());
+        assert!(!gate.is_map_stack_enforced());
+        assert!(!gate.is_sealed());
+        assert!(gate.enable_pinsyscalls().is_ok());
+        assert!(gate.enable_map_stack().is_ok());
+        assert!((gate.seal() & PIN_GATE_SEALED) != 0);
+        assert!(gate.is_sealed());
+        assert_eq!(gate.enable_pinsyscalls(), Err(PinError::Sealed));
+        assert_eq!(gate.enable_map_stack(), Err(PinError::Sealed));
+    }
+}
+
+#[cfg(all(test, loom))]
+mod loom_tests {
+    use super::*;
+    use loom::sync::Arc;
+    use loom::thread;
+
+    #[test]
+    fn loom_pin_gate_monotonic_seal_and_enable() {
+        loom::model(|| {
+            let gate = Arc::new(AtomicPinSyscallsGate::new());
+            let g1 = Arc::clone(&gate);
+            let g2 = Arc::clone(&gate);
+            let t_en = thread::spawn(move || g1.enable_pinsyscalls());
+            let t_seal = thread::spawn(move || g2.seal());
+            let en_res = t_en.join().unwrap();
+            let _ = t_seal.join().unwrap();
+            assert!(gate.is_sealed());
+            match en_res {
+                Ok(_) => assert!(gate.is_enabled()),
+                Err(PinError::Sealed) => assert!(!gate.is_enabled()),
+                Err(_) => panic!("unexpected pin error"),
+            }
+        });
+    }
+
+    #[test]
+    fn loom_pin_gate_concurrent_enable_map_stack() {
+        loom::model(|| {
+            let gate = Arc::new(AtomicPinSyscallsGate::new());
+            let g1 = Arc::clone(&gate);
+            let g2 = Arc::clone(&gate);
+            let t1 = thread::spawn(move || g1.enable_pinsyscalls());
+            let t2 = thread::spawn(move || g2.enable_map_stack());
+            assert!(t1.join().unwrap().is_ok());
+            assert!(t2.join().unwrap().is_ok());
+            assert!(gate.is_enabled());
+            assert!(gate.is_map_stack_enforced());
+        });
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_openbsd_pin_parser_rejects_malformed_and_preserves_bounds() {
+        let raw: [u8; 8] = kani::any();
+        let base_va: u64 = kani::any();
+        let mut table = PinSyscallsTable::<1>::empty();
+        let res = parse_openbsd_pinsyscalls(&raw, base_va, &mut table);
+        match res {
+            Ok(n) => {
+                assert_eq!(n, 1);
+                assert_eq!(table.len(), 1);
+                let off = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as u64;
+                let end = base_va.checked_add(off).unwrap();
+                assert!(is_canonical_user_va(base_va));
+                assert!(is_canonical_user_va(end));
+                assert!(end < USER_VA_MAX);
+            }
+            Err(_) => {
+                assert_eq!(table.len(), 0);
+            }
+        }
     }
 }
