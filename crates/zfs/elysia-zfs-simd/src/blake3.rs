@@ -261,6 +261,10 @@ fn hash_single_chunk_cv(
     cv
 }
 
+/// # Safety
+///
+/// Caller must verify runtime support for `avx512f,avx512bw,avx512dq,avx512vl`
+/// (and OS XSAVE state) before calling.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl")]
 unsafe fn hash_16_chunks_avx512(
@@ -393,6 +397,10 @@ unsafe fn hash_16_chunks_avx512(
     out
 }
 
+/// # Safety
+///
+/// Caller must verify runtime support for `avx512f,avx512bw,avx512dq,avx512vl`
+/// (and OS XSAVE state) and ensure `input.len() >= BATCH_BYTES`.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl")]
 unsafe fn blake3_hash_avx512(key_words: &[u32; 8], base_flags: u32, input: &[u8]) -> [u8; 32] {

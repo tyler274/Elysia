@@ -467,6 +467,8 @@ static L1: PageTable = PageTable::new();
 static L0: PageTable = PageTable::new();
 static MAPPED_LEAVES: AtomicUsize = AtomicUsize::new(0);
 
+// SAFETY: Linker-script boundary symbols for `.text`, `.rodata`, and kernel
+// image end; only their addresses are taken via `sym_addr`.
 unsafe extern "C" {
     static __text_start: u8;
     static __text_end: u8;
@@ -866,6 +868,8 @@ extern "C" fn user_trap(frame: &mut UserFrame) {
     frame.regs[10] = ret as u64;
 }
 
+// SAFETY: Assembly user-entry trampoline and linker-script stack region symbol
+// defined in `boot.S` / linker script.
 unsafe extern "C" {
     fn _enter_user(entry: u64, user_sp: u64, kernel_sp: u64) -> !;
     static __stacks: u8;
@@ -985,6 +989,7 @@ extern "C" fn boot_main(hartid: u64, dtb: u64) -> ! {
     unsafe { _enter_user(entry, USER_STACK_TOP, kernel_sp) }
 }
 
+// SAFETY: Secondary-hart boot trampoline defined in assembly for SBI HSM start.
 unsafe extern "C" {
     fn _secondary_start();
 }

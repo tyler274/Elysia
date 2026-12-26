@@ -64,7 +64,7 @@ pub struct FrameList {
 impl FrameList {
     /// Initalise the FrameList
     ///
-    /// # SAFETY
+    /// # Safety
     ///
     /// The memory pointed to by `pages` must have been initialized to default
     /// values and be long enough to account for all pages in the system.

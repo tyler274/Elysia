@@ -289,6 +289,9 @@ pub trait TLBInvalidator {
 
 #[doc(hidden)]
 #[allow(missing_docs)]
+// SAFETY: Caller guarantees `slot` is valid, aligned, and exclusively mapped
+// for a volatile `u64` descriptor read/write, and `invalidator` orders the
+// architecture TLB/barrier sequence around the replacement.
 pub unsafe fn update_descriptor<D: PageTableEntry<RawDescriptor = u64>>(
     slot: *mut u64,
     va: VA,

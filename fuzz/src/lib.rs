@@ -11,6 +11,8 @@
 //! (`src/process/seccomp.rs`), not in a workspace subcrate, so it has no
 //! target here.
 
+#![forbid(unsafe_code)]
+
 use async_trait::async_trait;
 use elysia_core::error::Result;
 use vfs::{BlockDevice, FileType, Inode, blk::buffer::BlockBuffer};

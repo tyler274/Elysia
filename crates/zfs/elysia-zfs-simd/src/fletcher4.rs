@@ -155,6 +155,10 @@ pub fn fletcher4_byteswap_simd(data: &[u8], caps: CpuSimdCaps) -> Result<ZioCksu
     fletcher4_byteswap(data)
 }
 
+/// # Safety
+///
+/// Caller must verify runtime support for `avx512f,avx512bw,avx512dq,avx512vl`
+/// (and OS XSAVE state) before calling.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl")]
 unsafe fn fletcher4_avx512(data: &[u8], byteswap: bool) -> ZioCksum {

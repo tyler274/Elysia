@@ -106,6 +106,8 @@ where
     T: AddressTranslator<()>,
     SG: SlabGetter<CPU, PG, T>,
 {
+    // SAFETY: Implements `GlobalAlloc::alloc`; callers satisfy non-zero `layout`
+    // invariants and receive a properly aligned block or panic on OOM.
     unsafe fn alloc(&self, layout: core::alloc::Layout) -> *mut u8 {
         let mut cache = S::get();
 
@@ -140,6 +142,8 @@ where
         ptr
     }
 
+    // SAFETY: Implements `GlobalAlloc::dealloc`; caller guarantees `ptr` was
+    // returned by `alloc` on this allocator with the identical `layout`.
     unsafe fn dealloc(&self, ptr: *mut u8, layout: core::alloc::Layout) {
         let mut cache = S::get();
 

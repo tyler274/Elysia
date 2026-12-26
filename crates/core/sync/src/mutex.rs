@@ -317,14 +317,17 @@ mod tests {
         dropped_waiter: core::sync::atomic::AtomicBool,
     }
 
+    // SAFETY: `REENTRANT_VTABLE` clone contract; `data` is a live `Rc<ReentrantPayload>` raw pointer.
     unsafe fn reentrant_clone(data: *const ()) -> RawWaker {
         // SAFETY: `data` points to a live `Rc<ReentrantPayload>` allocation.
         unsafe { Rc::increment_strong_count(data.cast::<ReentrantPayload>()) };
         RawWaker::new(data, &REENTRANT_VTABLE)
     }
 
+    // SAFETY: `REENTRANT_VTABLE` wake_by_ref contract; intentional no-op that never dereferences `data`.
     unsafe fn reentrant_wake_by_ref(_data: *const ()) {}
 
+    // SAFETY: `REENTRANT_VTABLE` drop contract; consumes the owning `Rc<ReentrantPayload>` reference once.
     unsafe fn reentrant_drop(data: *const ()) {
         // SAFETY: Consumes the strong reference owned by this `RawWaker`.
         let payload = unsafe { Rc::from_raw(data.cast::<ReentrantPayload>()) };
@@ -336,6 +339,7 @@ mod tests {
         drop(payload.fut.borrow_mut().take());
     }
 
+    // SAFETY: `REENTRANT_VTABLE` wake contract; delegates ownership consumption to `reentrant_drop`.
     unsafe fn reentrant_wake(data: *const ()) {
         // SAFETY: Mirrors `Waker::wake` consuming ownership via `drop`.
         unsafe { reentrant_drop(data) };

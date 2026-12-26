@@ -1,6 +1,8 @@
 //! CLI entrypoint for the offline Cyrene ATG placement simulator, RAIDZ MDS
 //! cut-rank verifier, and finite-dimensional certificate checker.
 
+#![forbid(unsafe_code)]
+
 use elysia_atg_cyrene_sim::cert::{
     build_certificate, export_certificate_json, import_and_verify_certificate_json,
     verify_certificate,

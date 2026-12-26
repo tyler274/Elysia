@@ -135,6 +135,9 @@ impl CpuSimdCaps {
     }
 }
 
+/// # Safety
+///
+/// Caller must verify `CPUID.01H:ECX[27]` (`OSXSAVE`) is set before executing `xgetbv`.
 #[cfg(target_arch = "x86_64")]
 #[inline]
 unsafe fn xgetbv0() -> u64 {

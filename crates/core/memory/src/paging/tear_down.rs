@@ -124,11 +124,13 @@ where
         let mut cursor = 0;
 
         loop {
-            // SAFETY: `table_pa` is a live, aligned page table of level `Self` held by the teardown walk; `deallocator` is not invoked while mapped.
             let next_item: Option<(
                 usize,
                 LocalEntryKind<<T::Descriptor as TableMapper>::NextLevel>,
-            )> = unsafe {
+            )> =
+                // SAFETY: `table_pa` is a live, aligned page table of level `Self`
+                // held by the teardown walk; `deallocator` is not invoked while mapped.
+                unsafe {
                 ctx.mapper.with_page_table(table_pa, |pgtable| {
                     let table = Self::from_ptr(pgtable);
                     for i in cursor..<T as PgTable>::DESCRIPTORS_PER_PAGE {
