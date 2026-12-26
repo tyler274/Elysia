@@ -1,0 +1,27 @@
+[[entry]]
+proof = "formal/verus/w78a_fs_bcachefs_invariants.rs"
+targets = [
+  "crates/fs/fs-bcachefs/src/sb.rs",
+  "crates/fs/fs-bcachefs/src/bkey.rs",
+  "crates/fs/fs-bcachefs/src/journal.rs",
+  "crates/fs/fs-bcachefs/src/btree.rs",
+  "crates/fs/fs-bcachefs/src/alloc.rs",
+  "crates/fs/fs-bcachefs/src/checksum.rs",
+  "crates/fs/fs-bcachefs/src/fs.rs",
+]
+symbols = [
+  "Superblock",
+  "SbLayout",
+  "Bpos",
+  "BchBkey",
+  "JsetEntry",
+  "filter_replay_entries",
+  "BtreeNode",
+  "BucketAllocator",
+  "crc32c",
+  "siphash24",
+  "dentry_hash",
+  "Bcachefs",
+]
+constants = { BCH_BLKSIZE = 4096, BCH_SB_FIXED_HEADER_SIZE = 752, BCH_SB_LAYOUT_OFFSET = 240, BCH_SB_LAYOUT_SIZE = 512, BCH_SB_MAX_FIELDS = 64, BCH_ROOT_INO = 4096, MAX_BKEY_PAYLOAD_BYTES = 2048, MAX_JOURNAL_REPLAY_ENTRIES = 8192, MAX_BTREE_LEVELS = 8, MAX_RENAME_DEPTH = 256, DEFAULT_BLOCKS_PER_BUCKET = 8 }
+binding = "model-bound"

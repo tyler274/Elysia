@@ -34,6 +34,7 @@ PURE_SAFE_CRATES=(
     "crates/fs/fs-ceph"
     "crates/fs/fs-ext4"
     "crates/fs/fs-anon"
+    "crates/fs/fs-bcachefs"
     "crates/fs/fs-cgroup"
     "crates/fs/fs-dev"
     "crates/fs/fs-exfat"

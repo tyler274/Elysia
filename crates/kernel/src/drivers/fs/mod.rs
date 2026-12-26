@@ -1,4 +1,5 @@
 use alloc::sync::Arc;
+use bcachefs::BcachefsFsDriver;
 use cgroup::CgroupFsDriver;
 use dev::DevFsDriver;
 use ext4::Ext4FsDriver;
@@ -15,6 +16,7 @@ use zfs::ZfsDriver;
 
 use super::DM;
 
+pub mod bcachefs;
 pub mod cgroup;
 pub mod dev;
 pub mod ext4;
@@ -43,6 +45,7 @@ pub fn register_fs_drivers() {
     dm.insert_driver(Arc::new(TmpFsDriver::new()));
     dm.insert_driver(Arc::new(CgroupFsDriver::new()));
     dm.insert_driver(Arc::new(ZfsDriver::new()));
+    dm.insert_driver(Arc::new(BcachefsFsDriver::new()));
     dm.insert_driver(Arc::new(XfsFsDriver::new()));
     dm.insert_driver(Arc::new(OverlayFsDriver::new()));
     dm.insert_driver(Arc::new(Ntfs3FsDriver::new()));
