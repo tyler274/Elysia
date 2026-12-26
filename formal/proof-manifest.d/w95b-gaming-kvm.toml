@@ -1,0 +1,23 @@
+[[entry]]
+proof = "formal/verus/w95b_gaming_kvm_abi.rs"
+targets = [
+    "crates/virt/vmm/src/eventfd.rs",
+    "crates/kernel/src/drivers/vmm/kvm.rs",
+    "crates/core/futex/src/lib.rs",
+    "crates/core/futex/src/waitv.rs",
+    "crates/core/ntsync/src/uapi.rs",
+    "crates/core/ntsync/src/device.rs",
+]
+symbols = [
+    "KVM_IOEVENTFD_FLAG_DATAMATCH",
+    "KVM_IOEVENTFD_FLAG_PIO",
+    "FUTEX_WAITV_MAX",
+    "NTSYNC_MAX_WAIT_COUNT",
+    "matches_mmio_ioeventfd",
+    "decode_x86_mov_write_operand",
+    "validate_waitv_batch_bounded",
+    "canonical_lock_order",
+    "validate_unique_wait_objs",
+]
+constants = { KVM_IOEVENTFD_FLAG_DATAMATCH = 1, KVM_IOEVENTFD_FLAG_PIO = 2, FUTEX_WAITV_MAX = 128, NTSYNC_MAX_WAIT_COUNT = 64 }
+binding = "model-bound"

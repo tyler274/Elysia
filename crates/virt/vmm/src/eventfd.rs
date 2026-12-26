@@ -64,6 +64,166 @@ pub const fn matches_ioeventfd(
     }
 }
 
+/// Checks whether a guest MMIO write matches a registered `KVM_IOEVENTFD` entry,
+/// failing closed when `KVM_IOEVENTFD_FLAG_DATAMATCH` is set and the written
+/// operand could not be decoded (`decoded == None`).
+#[must_use]
+pub const fn matches_mmio_ioeventfd(
+    entry_addr: u64,
+    entry_len: u32,
+    entry_datamatch: u64,
+    entry_flags: u32,
+    gpa: u64,
+    decoded: Option<(u32, u64)>,
+) -> bool {
+    if (entry_flags & KVM_IOEVENTFD_FLAG_PIO) != 0 || entry_addr != gpa {
+        return false;
+    }
+    match decoded {
+        Some((len, val)) => matches_ioeventfd(
+            entry_addr,
+            entry_len,
+            entry_datamatch,
+            entry_flags,
+            gpa,
+            len,
+            val,
+            false,
+        ),
+        None => {
+            if (entry_flags & KVM_IOEVENTFD_FLAG_DATAMATCH) != 0 {
+                false
+            } else {
+                entry_len == 0 || entry_len == 4
+            }
+        }
+    }
+}
+
+/// Decodes a clean-room subset of x86-64 `MOV [mem], reg/imm` instructions used
+/// for MMIO doorbell writes under `KVM_IOEVENTFD_FLAG_DATAMATCH`.
+///
+/// `gprs` holds architectural registers in hardware encoding order:
+/// `[rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8..r15]`.
+/// Returns `Some((width_bytes, value, insn_len))`, or `None` if `insn` is
+/// truncated, malformed, or uses an unsupported opcode (fail-closed).
+#[must_use]
+pub fn decode_x86_mov_write_operand(insn: &[u8], gprs: &[u64; 16]) -> Option<(u32, u64, usize)> {
+    let mut i = 0usize;
+    let mut op_size_16 = false;
+    let mut rex = 0u8;
+
+    while i < insn.len() {
+        let b = insn[i];
+        match b {
+            0x66 => {
+                op_size_16 = true;
+                i += 1;
+            }
+            0x40..=0x4F => {
+                rex = b;
+                i += 1;
+            }
+            _ => break,
+        }
+    }
+    if i >= insn.len() {
+        return None;
+    }
+    let opcode = insn[i];
+    i += 1;
+
+    // Require ModRM byte and memory operand (mod != 0b11).
+    if i >= insn.len() {
+        return None;
+    }
+    let modrm = insn[i];
+    i += 1;
+    let mode = (modrm >> 6) & 0x3;
+    let reg_field = ((modrm >> 3) & 0x7) as usize;
+    let rm = modrm & 0x7;
+    if mode == 0b11 {
+        return None;
+    }
+
+    // Advance past optional SIB and displacement bytes.
+    if rm == 0b100 {
+        if i >= insn.len() {
+            return None;
+        }
+        let sib = insn[i];
+        i += 1;
+        if mode == 0 && (sib & 0x7) == 0b101 {
+            i = i.checked_add(4)?;
+        }
+    } else if mode == 0 && rm == 0b101 {
+        i = i.checked_add(4)?;
+    }
+    match mode {
+        1 => i = i.checked_add(1)?,
+        2 => i = i.checked_add(4)?,
+        _ => {}
+    }
+    if i > insn.len() {
+        return None;
+    }
+
+    let rex_w = (rex & 0x08) != 0;
+    let rex_r = ((rex & 0x04) != 0) as usize;
+    let reg_idx = (rex_r << 3) | reg_field;
+
+    match opcode {
+        // MOV r/m8, r8
+        0x88 => {
+            if reg_idx >= 16 {
+                return None;
+            }
+            let val = gprs[reg_idx] & 0xFF;
+            Some((1, val, i))
+        }
+        // MOV r/m{16,32,64}, r{16,32,64}
+        0x89 => {
+            if reg_idx >= 16 {
+                return None;
+            }
+            let (width, mask) = if rex_w {
+                (8, u64::MAX)
+            } else if op_size_16 {
+                (2, 0xFFFF)
+            } else {
+                (4, 0xFFFF_FFFF)
+            };
+            Some((width, gprs[reg_idx] & mask, i))
+        }
+        // MOV r/m8, imm8 (/0)
+        0xC6 if reg_field == 0 => {
+            let imm = *insn.get(i)? as u64;
+            i = i.checked_add(1)?;
+            Some((1, imm, i))
+        }
+        // MOV r/m{16,32,64}, imm{16,32} (/0)
+        0xC7 if reg_field == 0 => {
+            if op_size_16 && !rex_w {
+                let end = i.checked_add(2)?;
+                let b = insn.get(i..end)?;
+                let val = u16::from_le_bytes([b[0], b[1]]) as u64;
+                Some((2, val, end))
+            } else {
+                let end = i.checked_add(4)?;
+                let b = insn.get(i..end)?;
+                let imm32 = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                let (width, val) = if rex_w {
+                    (8, imm32 as i32 as i64 as u64)
+                } else {
+                    (4, imm32 as u64)
+                };
+                Some((width, val, end))
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Encodes an AMD VMCB `EVENTINJ` word for an external interrupt on `gsi`.
 ///
 /// Fails closed returning `None` when `gsi >= MAX_IRQCHIP_GSI`.
@@ -254,5 +414,76 @@ mod tests {
         assert_eq!(gsi_map.take_next_gsi(), Some(4));
         assert_eq!(gsi_map.take_next_gsi(), Some(11));
         assert_eq!(gsi_map.take_next_gsi(), None);
+    }
+
+    #[test]
+    fn x86_mov_decode_and_mmio_datamatch_fail_closed() {
+        let mut gprs = [0u64; 16];
+        gprs[0] = 0x1122_3344_5566_7788; // rax
+        gprs[8] = 0xDEAD_BEEF_CAFE_BABE; // r8
+
+        // MOV [rdi], eax -> 89 07
+        assert_eq!(
+            decode_x86_mov_write_operand(&[0x89, 0x07], &gprs),
+            Some((4, 0x5566_7788, 2))
+        );
+        // MOV [rdi], r8 -> 4C 89 07
+        assert_eq!(
+            decode_x86_mov_write_operand(&[0x4C, 0x89, 0x07], &gprs),
+            Some((8, 0xDEAD_BEEF_CAFE_BABE, 3))
+        );
+        // MOV word ptr [rdi], ax -> 66 89 07
+        assert_eq!(
+            decode_x86_mov_write_operand(&[0x66, 0x89, 0x07], &gprs),
+            Some((2, 0x7788, 3))
+        );
+        // MOV byte ptr [rdi], al -> 88 07
+        assert_eq!(
+            decode_x86_mov_write_operand(&[0x88, 0x07], &gprs),
+            Some((1, 0x88, 2))
+        );
+        // MOV dword ptr [rdi+0x50], 0x12345678 -> C7 47 50 78 56 34 12
+        assert_eq!(
+            decode_x86_mov_write_operand(&[0xC7, 0x47, 0x50, 0x78, 0x56, 0x34, 0x12], &gprs),
+            Some((4, 0x1234_5678, 7))
+        );
+        // MOV byte ptr [rdi], 0x42 -> C6 07 42
+        assert_eq!(
+            decode_x86_mov_write_operand(&[0xC6, 0x07, 0x42], &gprs),
+            Some((1, 0x42, 3))
+        );
+        // Truncated or register-to-register MOV fails closed.
+        assert_eq!(
+            decode_x86_mov_write_operand(&[0xC7, 0x07, 0x01], &gprs),
+            None
+        );
+        assert_eq!(decode_x86_mov_write_operand(&[0x89, 0xC0], &gprs), None);
+        assert_eq!(decode_x86_mov_write_operand(&[], &gprs), None);
+
+        // Fail-closed: DATAMATCH on MMIO with undecodable insn never matches 0.
+        assert!(!matches_mmio_ioeventfd(
+            0xD000_0050,
+            4,
+            0,
+            KVM_IOEVENTFD_FLAG_DATAMATCH,
+            0xD000_0050,
+            None
+        ));
+        assert!(matches_mmio_ioeventfd(
+            0xD000_0050,
+            4,
+            0x1234_5678,
+            KVM_IOEVENTFD_FLAG_DATAMATCH,
+            0xD000_0050,
+            Some((4, 0x1234_5678))
+        ));
+        assert!(matches_mmio_ioeventfd(
+            0xD000_0050,
+            0,
+            0,
+            0,
+            0xD000_0050,
+            None
+        ));
     }
 }

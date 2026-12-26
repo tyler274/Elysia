@@ -31,8 +31,8 @@ use elysia_lib::{
 use log::info;
 use vmm::{
     eventfd::{
-        GsiPendingBitmap, can_inject_extint, encode_extint_event_inj, ioeventfd_width_mask,
-        matches_ioeventfd,
+        GsiPendingBitmap, can_inject_extint, decode_x86_mov_write_operand, encode_extint_event_inj,
+        ioeventfd_width_mask, matches_ioeventfd, matches_mmio_ioeventfd,
     },
     kvm_abi::{
         KVM_API_VERSION, KVM_CREATE_VCPU, KVM_CREATE_VM, KVM_EXIT_IO_IN, KVM_EXIT_IO_OUT,
@@ -548,6 +548,26 @@ impl KvmVm {
                 .iter()
                 .filter(|e| {
                     matches_ioeventfd(e.addr, e.len, e.datamatch, e.flags, addr, len, val, is_pio)
+                })
+                .map(|e| e.handle.clone())
+                .collect()
+        };
+        if matched.is_empty() {
+            return false;
+        }
+        for handle in matched {
+            handle.signal(1);
+        }
+        true
+    }
+
+    fn dispatch_mmio_ioeventfd(&self, gpa: u64, decoded: Option<(u32, u64)>) -> bool {
+        let matched: Vec<EventFdHandle> = {
+            let table = self.ioeventfds.lock_save_irq();
+            table
+                .iter()
+                .filter(|e| {
+                    matches_mmio_ioeventfd(e.addr, e.len, e.datamatch, e.flags, gpa, decoded)
                 })
                 .map(|e| e.handle.clone())
                 .collect()
@@ -1265,10 +1285,52 @@ impl KvmVcpu {
                             if is_write {
                                 let next = st.active_vmcb().control.next_rip;
                                 let rip = st.active_vmcb().save.rip;
-                                let matched = self.vm.dispatch_ioeventfd(gpa, 4, 0, false);
-                                if matched && next > rip {
-                                    st.active_vmcb_mut().save.rip = next;
-                                    continue;
+                                // Gate on `next > rip` BEFORE signaling so an unadvanced
+                                // instruction never double-signals on fallback to KVM_EXIT_MMIO.
+                                if next > rip {
+                                    let page_off = (rip as usize) & (PAGE_SIZE - 1);
+                                    let mut page_buf = [0u8; PAGE_SIZE];
+                                    let decoded = if self
+                                        .vm
+                                        .npt
+                                        .lock_save_irq()
+                                        .read_guest_page(
+                                            rip & !(PAGE_SIZE as u64 - 1),
+                                            &mut page_buf,
+                                        )
+                                        .is_ok()
+                                    {
+                                        let end = (page_off + 15).min(PAGE_SIZE);
+                                        let gprs = [
+                                            st.active_vmcb().save.rax,
+                                            st.gprs.rcx,
+                                            st.gprs.rdx,
+                                            st.gprs.rbx,
+                                            st.active_vmcb().save.rsp,
+                                            st.gprs.rbp,
+                                            st.gprs.rsi,
+                                            st.gprs.rdi,
+                                            st.gprs.r8,
+                                            st.gprs.r9,
+                                            st.gprs.r10,
+                                            st.gprs.r11,
+                                            st.gprs.r12,
+                                            st.gprs.r13,
+                                            st.gprs.r14,
+                                            st.gprs.r15,
+                                        ];
+                                        decode_x86_mov_write_operand(
+                                            &page_buf[page_off..end],
+                                            &gprs,
+                                        )
+                                        .map(|(w, v, _)| (w, v))
+                                    } else {
+                                        None
+                                    };
+                                    if self.vm.dispatch_mmio_ioeventfd(gpa, decoded) {
+                                        st.active_vmcb_mut().save.rip = next;
+                                        continue;
+                                    }
                                 }
                             }
                             let mut mmio = KvmRunMmio::default();

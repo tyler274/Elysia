@@ -341,3 +341,28 @@ fn kani_ioeventfd_match_and_extint_bounds() {
         assert_ne!(rflags & (1u64 << 9), 0);
     }
 }
+
+#[kani::proof]
+fn kani_x86_mov_decode_and_mmio_datamatch_fail_closed() {
+    use crate::eventfd::{
+        KVM_IOEVENTFD_FLAG_DATAMATCH, decode_x86_mov_write_operand, matches_mmio_ioeventfd,
+    };
+
+    let insn: [u8; 8] = kani::any();
+    let gprs = [0x1122_3344_5566_7788u64; 16];
+    if let Some((width, _val, len)) = decode_x86_mov_write_operand(&insn, &gprs) {
+        assert!(matches!(width, 1 | 2 | 4 | 8));
+        assert!(len >= 2 && len <= insn.len());
+    }
+
+    let addr: u64 = kani::any();
+    let dm: u64 = kani::any();
+    assert!(!matches_mmio_ioeventfd(
+        addr,
+        4,
+        dm,
+        KVM_IOEVENTFD_FLAG_DATAMATCH,
+        addr,
+        None,
+    ));
+}

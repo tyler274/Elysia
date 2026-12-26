@@ -190,6 +190,37 @@ impl NtsyncDevice {
         self.entry(id)?.state.event_read()
     }
 
+    /// Returns a strictly ascending, deduplicated object-ID lock order for a
+    /// batch wait (including optional alert object), guaranteeing deadlock-free
+    /// multi-object acquisition across concurrent callers.
+    pub fn canonical_lock_order(objs: &[ObjId], alert: Option<ObjId>) -> Vec<ObjId> {
+        let mut order: Vec<ObjId> = Vec::with_capacity(objs.len() + usize::from(alert.is_some()));
+        order.extend_from_slice(objs);
+        if let Some(id) = alert {
+            order.push(id);
+        }
+        order.sort_unstable();
+        order.dedup();
+        order
+    }
+
+    /// Validates that a wait-all batch names at most [`NTSYNC_MAX_WAIT_COUNT`]
+    /// distinct object IDs (alert included), failing closed with `InvalidArgument`.
+    pub fn validate_unique_wait_objs(
+        objs: &[ObjId],
+        alert: Option<ObjId>,
+    ) -> Result<(), NtsyncError> {
+        if objs.len() > NTSYNC_MAX_WAIT_COUNT {
+            return Err(NtsyncError::InvalidArgument);
+        }
+        for (i, id) in objs.iter().chain(alert.iter()).enumerate() {
+            if objs[..i.min(objs.len())].contains(id) {
+                return Err(NtsyncError::InvalidArgument);
+            }
+        }
+        Ok(())
+    }
+
     /// Queues a `WAIT_ANY` (`all == false`) or `WAIT_ALL` and tries to
     /// satisfy it at once. Every id must name a live object of this device,
     /// and a wait-all must name distinct objects (alert included); otherwise
@@ -204,11 +235,11 @@ impl NtsyncDevice {
         if owner == 0 || objs.len() > NTSYNC_MAX_WAIT_COUNT {
             return Err(NtsyncError::InvalidArgument);
         }
-        for (i, id) in objs.iter().chain(alert.iter()).enumerate() {
+        if all {
+            Self::validate_unique_wait_objs(objs, alert)?;
+        }
+        for id in objs.iter().chain(alert.iter()) {
             if !self.objs.contains_key(id) {
-                return Err(NtsyncError::InvalidArgument);
-            }
-            if all && objs[..i.min(objs.len())].contains(id) {
                 return Err(NtsyncError::InvalidArgument);
             }
         }
@@ -358,5 +389,51 @@ impl NtsyncDevice {
             }
         }
         woke
+    }
+}
+
+#[cfg(test)]
+mod batch_order_tests {
+    use super::*;
+
+    #[test]
+    fn canonical_lock_order_is_strictly_sorted_and_deduped() {
+        let a = NtsyncDevice::canonical_lock_order(&[9, 3, 7, 3], Some(5));
+        let b = NtsyncDevice::canonical_lock_order(&[7, 5, 9, 3], Some(3));
+        assert_eq!(a, b);
+        assert_eq!(a, alloc::vec![3, 5, 7, 9]);
+        assert!(NtsyncDevice::validate_unique_wait_objs(&[3, 5, 7], Some(9)).is_ok());
+        assert_eq!(
+            NtsyncDevice::validate_unique_wait_objs(&[3, 5, 7], Some(5)),
+            Err(NtsyncError::InvalidArgument)
+        );
+    }
+
+    #[test]
+    fn wait_any_fifo_fairness_serves_earliest_waiter_first() {
+        let mut dev = NtsyncDevice::new();
+        dev.insert(
+            1,
+            ObjState::new_sem(NtsyncSemArgs { count: 0, max: 4 }).unwrap(),
+        )
+        .unwrap();
+        let w1 = dev.begin_wait(1, &[1], None, false).unwrap();
+        let w2 = dev.begin_wait(2, &[1], None, false).unwrap();
+        let w3 = dev.begin_wait(3, &[1], None, false).unwrap();
+        assert_eq!(dev.outcome(w1), None);
+        assert_eq!(dev.outcome(w2), None);
+        assert_eq!(dev.outcome(w3), None);
+
+        assert!(dev.sem_release(1, 1).unwrap().woke);
+        assert!(dev.outcome(w1).is_some());
+        assert!(dev.outcome(w2).is_none());
+        assert!(dev.outcome(w3).is_none());
+
+        assert!(dev.sem_release(1, 1).unwrap().woke);
+        assert!(dev.outcome(w2).is_some());
+        assert!(dev.outcome(w3).is_none());
+
+        assert!(dev.sem_release(1, 1).unwrap().woke);
+        assert!(dev.outcome(w3).is_some());
     }
 }
