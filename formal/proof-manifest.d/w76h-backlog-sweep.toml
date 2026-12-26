@@ -1,0 +1,17 @@
+[[entry]]
+proof = "formal/verus/w76h_backlog_sweep_invariants.rs"
+targets = [
+    "crates/security/security/src/pinsyscalls.rs",
+    "crates/core/memory/src/asi_secret.rs",
+    "crates/kernel/src/memory/memfd_secret.rs",
+]
+symbols = [
+    "OpenBsdPinRecord",
+    "parse_openbsd_pinsyscalls",
+    "AtomicPinSyscallsGate",
+    "secret_page_count",
+    "AtomicSecretQuota",
+    "AtomicAsiEpoch",
+]
+constants = { PT_OPENBSD_SYSCALLS = 1705237990, OPENBSD_PIN_RECORD_SIZE = 8, MAX_OPENBSD_PIN_RECORDS = 64, PIN_GATE_ENABLED = 1, PIN_GATE_SEALED = 2, PIN_GATE_MAP_STACK = 4, MAX_MEMFD_SECRET_GLOBAL_PAGES = 65536 }
+binding = "model-bound"

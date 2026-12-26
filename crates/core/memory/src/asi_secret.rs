@@ -39,9 +39,185 @@
 use crate::PAGE_SIZE;
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::hint::black_box;
+#[cfg(not(all(test, loom)))]
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+#[cfg(all(test, loom))]
+use loom::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// Linux x86_64 syscall number for `memfd_secret(2)`.
 pub const SYS_MEMFD_SECRET: u64 = 447;
+/// Global page cap across all live `memfd_secret(2)` descriptors (256 MiB at 4 KiB/page).
+pub const MAX_MEMFD_SECRET_GLOBAL_PAGES: u32 = 65_536;
+/// Maximum ASI epoch before wraparound rejection (63-bit counter).
+pub const MAX_ASI_EPOCH: u64 = (1u64 << 63) - 1;
+/// Bit 63 in [`AtomicAsiEpoch`] identifying [`KernelView::ReducedUntrusted`].
+const ASI_VIEW_REDUCED_BIT: u64 = 1u64 << 63;
+
+/// Computes the overflow-safe number of `PAGE_SIZE` pages needed to back `bytes`.
+pub fn secret_page_count(bytes: usize) -> Result<u32, MemfdSecretError> {
+    let pages = bytes.div_ceil(PAGE_SIZE);
+    u32::try_from(pages).map_err(|_| MemfdSecretError::OutOfRange {
+        offset: bytes,
+        len: 0,
+        frame_size: u32::MAX as usize,
+    })
+}
+
+/// Lock-free global page quota accounting live `memfd_secret(2)` backing pages.
+#[derive(Debug)]
+pub struct AtomicSecretQuota {
+    live_pages: AtomicU32,
+    limit_pages: u32,
+}
+
+impl AtomicSecretQuota {
+    /// Creates a quota allowing at most `limit_pages` live secret pages.
+    #[cfg(not(all(test, loom)))]
+    #[must_use]
+    pub const fn new(limit_pages: u32) -> Self {
+        Self {
+            live_pages: AtomicU32::new(0),
+            limit_pages,
+        }
+    }
+
+    /// Creates a quota under Loom.
+    #[cfg(all(test, loom))]
+    #[must_use]
+    pub fn new(limit_pages: u32) -> Self {
+        Self {
+            live_pages: AtomicU32::new(0),
+            limit_pages,
+        }
+    }
+
+    /// Reserves `pages`, failing closed on overflow or cap exhaustion.
+    pub fn reserve_pages(&self, pages: u32) -> Result<u32, MemfdSecretError> {
+        let mut cur = self.live_pages.load(Ordering::Acquire);
+        loop {
+            let next = cur.checked_add(pages).ok_or(MemfdSecretError::OutOfRange {
+                offset: cur as usize,
+                len: pages as usize,
+                frame_size: self.limit_pages as usize,
+            })?;
+            if next > self.limit_pages {
+                return Err(MemfdSecretError::OutOfRange {
+                    offset: cur as usize,
+                    len: pages as usize,
+                    frame_size: self.limit_pages as usize,
+                });
+            }
+            match self.live_pages.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(next),
+                Err(obs) => cur = obs,
+            }
+        }
+    }
+
+    /// Releases `pages`, failing closed on underflow.
+    pub fn release_pages(&self, pages: u32) -> Result<u32, MemfdSecretError> {
+        let mut cur = self.live_pages.load(Ordering::Acquire);
+        loop {
+            let next = cur.checked_sub(pages).ok_or(MemfdSecretError::OutOfRange {
+                offset: cur as usize,
+                len: pages as usize,
+                frame_size: self.limit_pages as usize,
+            })?;
+            match self.live_pages.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(next),
+                Err(obs) => cur = obs,
+            }
+        }
+    }
+
+    /// Returns the number of currently reserved secret pages.
+    #[must_use]
+    pub fn live_pages(&self) -> u32 {
+        self.live_pages.load(Ordering::Acquire)
+    }
+}
+
+/// Single-word lock-free ASI view + strictly monotonic 63-bit epoch counter.
+///
+/// Packs `KernelView` in bit 63 (`0` = `FullKernel`, `1` = `ReducedUntrusted`)
+/// and `epoch` in bits `0..=62`, rejecting increments at [`MAX_ASI_EPOCH`] so
+/// the counter can never wrap.
+#[derive(Debug)]
+pub struct AtomicAsiEpoch {
+    word: AtomicU64,
+}
+
+impl Default for AtomicAsiEpoch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AtomicAsiEpoch {
+    /// Creates an initial `FullKernel` epoch at `0`.
+    #[cfg(not(all(test, loom)))]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            word: AtomicU64::new(0),
+        }
+    }
+
+    /// Creates an initial `FullKernel` epoch at `0` under Loom.
+    #[cfg(all(test, loom))]
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            word: AtomicU64::new(0),
+        }
+    }
+
+    /// Transitions to `view` and advances the monotonic epoch by 1.
+    pub fn advance(&self, view: KernelView) -> Result<u64, AsiError> {
+        let view_bit = match view {
+            KernelView::FullKernel => 0u64,
+            KernelView::ReducedUntrusted => ASI_VIEW_REDUCED_BIT,
+        };
+        let mut cur = self.word.load(Ordering::Acquire);
+        loop {
+            let epoch = cur & MAX_ASI_EPOCH;
+            if epoch >= MAX_ASI_EPOCH {
+                return Err(AsiError::UntrustedFastPathOverride);
+            }
+            let next_epoch = epoch + 1;
+            let next = view_bit | next_epoch;
+            match self
+                .word
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Ok(next_epoch),
+                Err(obs) => cur = obs,
+            }
+        }
+    }
+
+    /// Returns the current `(KernelView, epoch)` snapshot.
+    #[must_use]
+    pub fn snapshot(&self) -> (KernelView, u64) {
+        let raw = self.word.load(Ordering::Acquire);
+        let view = if (raw & ASI_VIEW_REDUCED_BIT) != 0 {
+            KernelView::ReducedUntrusted
+        } else {
+            KernelView::FullKernel
+        };
+        (view, raw & MAX_ASI_EPOCH)
+    }
+}
 
 /// Kernel Address Space Isolation (ASI) operating mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1148,7 +1324,7 @@ impl Zen5SpecHygiene {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
 
@@ -1491,6 +1667,68 @@ mod tests {
         }
         assert!(data.iter().all(|&b| b == 0));
     }
+
+    #[test]
+    fn secret_quota_and_asi_epoch_enforce_bounds() {
+        assert_eq!(secret_page_count(0), Ok(0));
+        assert_eq!(secret_page_count(1), Ok(1));
+        assert_eq!(secret_page_count(PAGE_SIZE), Ok(1));
+        assert_eq!(secret_page_count(PAGE_SIZE + 1), Ok(2));
+
+        let quota = AtomicSecretQuota::new(4);
+        assert_eq!(quota.reserve_pages(3), Ok(3));
+        assert!(quota.reserve_pages(2).is_err());
+        assert_eq!(quota.live_pages(), 3);
+        assert_eq!(quota.release_pages(2), Ok(1));
+        assert!(quota.release_pages(2).is_err());
+        assert_eq!(quota.live_pages(), 1);
+        assert_eq!(quota.release_pages(1), Ok(0));
+
+        let epoch = AtomicAsiEpoch::new();
+        assert_eq!(epoch.snapshot(), (KernelView::FullKernel, 0));
+        assert_eq!(epoch.advance(KernelView::ReducedUntrusted), Ok(1));
+        assert_eq!(epoch.snapshot(), (KernelView::ReducedUntrusted, 1));
+        assert_eq!(epoch.advance(KernelView::FullKernel), Ok(2));
+        assert_eq!(epoch.snapshot(), (KernelView::FullKernel, 2));
+    }
+}
+
+#[cfg(all(test, loom))]
+mod loom_tests {
+    use super::*;
+    use loom::sync::Arc;
+    use loom::thread;
+
+    #[test]
+    fn loom_secret_quota_never_exceeds_cap_or_underflows() {
+        loom::model(|| {
+            let quota = Arc::new(AtomicSecretQuota::new(2));
+            let q1 = Arc::clone(&quota);
+            let q2 = Arc::clone(&quota);
+            let t1 = thread::spawn(move || q1.reserve_pages(2));
+            let t2 = thread::spawn(move || q2.reserve_pages(2));
+            let ok1 = t1.join().unwrap().is_ok();
+            let ok2 = t2.join().unwrap().is_ok();
+            assert_eq!(usize::from(ok1) + usize::from(ok2), 1);
+            assert_eq!(quota.live_pages(), 2);
+            assert_eq!(quota.release_pages(2), Ok(0));
+        });
+    }
+
+    #[test]
+    fn loom_asi_epoch_strictly_monotonic_no_wrap() {
+        loom::model(|| {
+            let epoch = Arc::new(AtomicAsiEpoch::new());
+            let e1 = Arc::clone(&epoch);
+            let e2 = Arc::clone(&epoch);
+            let t1 = thread::spawn(move || e1.advance(KernelView::ReducedUntrusted).unwrap());
+            let t2 = thread::spawn(move || e2.advance(KernelView::FullKernel).unwrap());
+            let v1 = t1.join().unwrap();
+            let v2 = t2.join().unwrap();
+            assert_ne!(v1, v2);
+            assert_eq!(epoch.snapshot().1, 2);
+        });
+    }
 }
 
 #[cfg(kani)]
@@ -1671,6 +1909,27 @@ mod kani_proofs {
             if cfg.asi_mode == AsiMode::Strict {
                 assert!(plan.asi_cr3_switch);
             }
+        }
+    }
+
+    #[kani::proof]
+    fn verify_secret_page_count_and_asi_epoch_packing() {
+        let bytes: usize = kani::any();
+        if let Ok(pages) = secret_page_count(bytes) {
+            assert_eq!(pages as usize, bytes.div_ceil(PAGE_SIZE));
+        }
+
+        let view_reduced: bool = kani::any();
+        let epoch: u64 = kani::any();
+        if epoch <= MAX_ASI_EPOCH {
+            let bit = if view_reduced {
+                ASI_VIEW_REDUCED_BIT
+            } else {
+                0
+            };
+            let packed = bit | epoch;
+            assert_eq!(packed & MAX_ASI_EPOCH, epoch);
+            assert_eq!((packed & ASI_VIEW_REDUCED_BIT) != 0, view_reduced);
         }
     }
 }

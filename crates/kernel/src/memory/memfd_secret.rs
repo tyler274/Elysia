@@ -10,12 +10,15 @@
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use async_trait::async_trait;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use elysia_lib::error::{FsError, KernelError, Result};
 use elysia_lib::fs::attr::{FileAttr, FilePermissions};
 use elysia_lib::fs::{FileType, Inode, InodeId, OpenFlags};
 use elysia_lib::memory::PAGE_SIZE;
 use elysia_lib::memory::address::UA;
+use elysia_lib::memory::asi_secret::{
+    AtomicSecretQuota, MAX_MEMFD_SECRET_GLOBAL_PAGES, secret_page_count,
+};
 use elysia_lib::pkru::{SecretMappingError, SecretPagePolicy};
 
 use crate::fs::fops::FileOps;
@@ -32,6 +35,8 @@ pub const MEMFD_SECRET_VMA_NAME: &str = "[anon:secret]";
 const MEMFD_SECRET_FS_ID: u64 = 0x6d65_6d73_6563;
 const SCRUB_CHUNK_SIZE: usize = 512;
 static NEXT_SECRET_INO: AtomicU64 = AtomicU64::new(1);
+static GLOBAL_SECRET_QUOTA: AtomicSecretQuota =
+    AtomicSecretQuota::new(MAX_MEMFD_SECRET_GLOBAL_PAGES);
 
 /// Maps a [`SecretMappingError`] into the matching [`KernelError`].
 pub fn map_secret_err(err: SecretMappingError) -> KernelError {
@@ -49,22 +54,28 @@ pub fn map_secret_err(err: SecretMappingError) -> KernelError {
 }
 
 fn scrub_backing_range(backing: &SharedAnon, start: usize, end: usize) {
+    let _ = scrub_backing_range_checked(backing, start, end);
+}
+
+fn scrub_backing_range_checked(backing: &SharedAnon, start: usize, end: usize) -> Result<()> {
     if end <= start {
-        return;
+        return Ok(());
     }
     let zeros = [0u8; SCRUB_CHUNK_SIZE];
     let mut off = start;
     while off < end {
         let chunk = (end - off).min(SCRUB_CHUNK_SIZE);
-        let _ = backing.write_at(off, &zeros[..chunk]);
+        backing.write_at(off, &zeros[..chunk])?;
         off += chunk;
     }
+    Ok(())
 }
 
 struct MemfdSecretInode {
     id: InodeId,
     backing: Arc<SharedAnon>,
     size: Arc<AtomicUsize>,
+    reserved_pages: Arc<AtomicU32>,
 }
 
 impl Drop for MemfdSecretInode {
@@ -74,6 +85,10 @@ impl Drop for MemfdSecretInode {
         let size = self.size.swap(0, Ordering::AcqRel);
         scrub_backing_range(&self.backing, 0, size);
         self.backing.truncate(0);
+        let pages = self.reserved_pages.swap(0, Ordering::AcqRel);
+        if pages > 0 {
+            let _ = GLOBAL_SECRET_QUOTA.release_pages(pages);
+        }
     }
 }
 
@@ -120,6 +135,7 @@ impl Inode for MemfdSecretInode {
 struct MemfdSecret {
     backing: Arc<SharedAnon>,
     size: Arc<AtomicUsize>,
+    reserved_pages: Arc<AtomicU32>,
     _policy: SecretPagePolicy,
 }
 
@@ -127,24 +143,27 @@ impl MemfdSecret {
     fn new(policy: SecretPagePolicy) -> (Self, Arc<dyn Inode>) {
         let backing = Arc::new(SharedAnon::new());
         let size = Arc::new(AtomicUsize::new(0));
+        let reserved_pages = Arc::new(AtomicU32::new(0));
         let ino = NEXT_SECRET_INO.fetch_add(1, Ordering::Relaxed);
         let inode: Arc<dyn Inode> = Arc::new(MemfdSecretInode {
             id: InodeId::from_fsid_and_inodeid(MEMFD_SECRET_FS_ID, ino),
             backing: backing.clone(),
             size: size.clone(),
+            reserved_pages: reserved_pages.clone(),
         });
         (
             Self {
                 backing,
                 size,
+                reserved_pages,
                 _policy: policy,
             },
             inode,
         )
     }
 
-    fn scrub_range(&self, start: usize, end: usize) {
-        scrub_backing_range(&self.backing, start, end);
+    fn scrub_range_checked(&self, start: usize, end: usize) -> Result<()> {
+        scrub_backing_range_checked(&self.backing, start, end)
     }
 }
 
@@ -168,19 +187,41 @@ impl FileOps for MemfdSecret {
             .validate_truncate(new_size)
             .map_err(map_secret_err)?;
         let cur_size = self.size.load(Ordering::Acquire);
+        let cur_pages = self.reserved_pages.load(Ordering::Acquire);
+        let target_pages = secret_page_count(new_size).map_err(|_| KernelError::InvalidValue)?;
         if new_size < cur_size {
-            self.scrub_range(new_size, cur_size);
+            self.scrub_range_checked(new_size, cur_size)?;
             self.backing.truncate(new_size);
+            if target_pages < cur_pages {
+                let delta = cur_pages - target_pages;
+                self.reserved_pages.store(target_pages, Ordering::Release);
+                let _ = GLOBAL_SECRET_QUOTA.release_pages(delta);
+            }
         } else if new_size > cur_size {
+            let reserved_delta = target_pages.saturating_sub(cur_pages);
+            if reserved_delta > 0 {
+                GLOBAL_SECRET_QUOTA
+                    .reserve_pages(reserved_delta)
+                    .map_err(|_| KernelError::NoMemory)?;
+            }
             let gap = new_size - cur_size;
             let zeros = [0u8; SCRUB_CHUNK_SIZE];
             let mut off = cur_size;
             let mut rem = gap;
             while rem > 0 {
                 let chunk = rem.min(SCRUB_CHUNK_SIZE);
-                self.backing.write_at(off, &zeros[..chunk])?;
+                if let Err(err) = self.backing.write_at(off, &zeros[..chunk]) {
+                    self.backing.truncate(cur_size);
+                    if reserved_delta > 0 {
+                        let _ = GLOBAL_SECRET_QUOTA.release_pages(reserved_delta);
+                    }
+                    return Err(err);
+                }
                 off += chunk;
                 rem -= chunk;
+            }
+            if reserved_delta > 0 {
+                self.reserved_pages.store(target_pages, Ordering::Release);
             }
         }
         self.size.store(new_size, Ordering::Release);
