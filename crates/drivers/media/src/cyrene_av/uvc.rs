@@ -2,6 +2,14 @@
 
 /// Minimum valid UVC payload header size in bytes.
 pub const UVC_MIN_HEADER_LEN: usize = 2;
+/// Minimum UVC 1.0 VideoStreaming Probe/Commit control block length in bytes.
+pub const UVC_PROBE_MIN_LEN: usize = 26;
+/// Hard ceiling on negotiated `dwMaxVideoFrameSize` in bytes (32 MiB).
+pub const UVC_MAX_FRAME_BYTES: u32 = 33_554_432;
+/// Hard ceiling on negotiated `dwMaxPayloadTransferSize` in bytes (1 MiB).
+pub const UVC_MAX_PAYLOAD_TRANSFER_BYTES: u32 = 1_048_576;
+/// Minimum allowed frame interval in 100 ns units (~240 fps cap; prevents zero/flood).
+pub const UVC_MIN_FRAME_INTERVAL_100NS: u32 = 41_666;
 
 /// Cyrene EMEET SmartCam C960 USB vendor ID (`328f:00e2`).
 pub const EMEET_C960_VID: u16 = 0x328f;
@@ -32,6 +40,78 @@ pub enum UvcError {
     DeviceError,
     /// Frame accumulator would exceed the configured DMA buffer ceiling.
     DmaOverflow,
+    /// VideoStreaming Probe/Commit descriptor or frame dimensions were invalid.
+    InvalidProbe,
+}
+
+/// Validated subset of a UVC VideoStreaming Probe/Commit control block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UvcVideoProbe {
+    /// Non-zero video format index.
+    pub format_index: u8,
+    /// Non-zero frame descriptor index.
+    pub frame_index: u8,
+    /// Frame interval in 100 ns units (`>= UVC_MIN_FRAME_INTERVAL_100NS`, non-poison).
+    pub frame_interval_100ns: u32,
+    /// Maximum video frame size in bytes (`1..=UVC_MAX_FRAME_BYTES`).
+    pub max_video_frame_size: u32,
+    /// Maximum payload transfer size in bytes (`1..=min(UVC_MAX_PAYLOAD_TRANSFER_BYTES, max_video_frame_size)`).
+    pub max_payload_transfer_size: u32,
+}
+
+/// Parses and validates a UVC 1.0/1.1/1.5 Probe/Commit control buffer (`>= 26` bytes).
+pub fn parse_and_validate_probe(buf: &[u8]) -> Result<UvcVideoProbe, UvcError> {
+    if buf.len() < UVC_PROBE_MIN_LEN {
+        return Err(UvcError::InvalidProbe);
+    }
+    let format_index = buf[2];
+    let frame_index = buf[3];
+    let frame_interval_100ns = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
+    let max_video_frame_size = u32::from_le_bytes([buf[18], buf[19], buf[20], buf[21]]);
+    let max_payload_transfer_size = u32::from_le_bytes([buf[22], buf[23], buf[24], buf[25]]);
+    if format_index == 0 || frame_index == 0 {
+        return Err(UvcError::InvalidProbe);
+    }
+    if frame_interval_100ns < UVC_MIN_FRAME_INTERVAL_100NS || frame_interval_100ns == u32::MAX {
+        return Err(UvcError::InvalidProbe);
+    }
+    if max_video_frame_size == 0 || max_video_frame_size > UVC_MAX_FRAME_BYTES {
+        return Err(UvcError::InvalidProbe);
+    }
+    if max_payload_transfer_size == 0
+        || max_payload_transfer_size > UVC_MAX_PAYLOAD_TRANSFER_BYTES
+        || max_payload_transfer_size > max_video_frame_size
+    {
+        return Err(UvcError::InvalidProbe);
+    }
+    Ok(UvcVideoProbe {
+        format_index,
+        frame_index,
+        frame_interval_100ns,
+        max_video_frame_size,
+        max_payload_transfer_size,
+    })
+}
+
+/// Overflow-checked uncompressed UVC frame byte count capped at [`UVC_MAX_FRAME_BYTES`].
+pub const fn checked_uvc_frame_bytes(
+    width: u32,
+    height: u32,
+    bytes_per_pixel: u32,
+) -> Result<u32, UvcError> {
+    if width == 0 || height == 0 || bytes_per_pixel == 0 {
+        return Err(UvcError::InvalidProbe);
+    }
+    let Some(pixels) = width.checked_mul(height) else {
+        return Err(UvcError::DmaOverflow);
+    };
+    let Some(total) = pixels.checked_mul(bytes_per_pixel) else {
+        return Err(UvcError::DmaOverflow);
+    };
+    if total > UVC_MAX_FRAME_BYTES {
+        return Err(UvcError::DmaOverflow);
+    }
+    Ok(total)
 }
 
 /// Validated zero-copy UVC payload header + slice.
@@ -153,6 +233,39 @@ mod tests {
         let overflow = [2u8, 0, 1, 2, 3, 4, 5, 6];
         assert_eq!(
             acc.ingest(parse_uvc_packet(&overflow).unwrap()),
+            Err(UvcError::DmaOverflow)
+        );
+
+        // Probe descriptor and frame-size overflow checks.
+        let mut probe = [0u8; UVC_PROBE_MIN_LEN];
+        probe[2] = 1;
+        probe[3] = 1;
+        probe[4..8].copy_from_slice(&333_333u32.to_le_bytes()); // ~30 fps
+        probe[18..22].copy_from_slice(&4_147_200u32.to_le_bytes()); // 1920x1080x2
+        probe[22..26].copy_from_slice(&3072u32.to_le_bytes());
+        assert!(parse_and_validate_probe(&probe).is_ok());
+        assert_eq!(
+            parse_and_validate_probe(&probe[..10]),
+            Err(UvcError::InvalidProbe)
+        );
+        probe[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(
+            parse_and_validate_probe(&probe),
+            Err(UvcError::InvalidProbe)
+        );
+        probe[4..8].copy_from_slice(&333_333u32.to_le_bytes());
+        probe[18..22].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(
+            parse_and_validate_probe(&probe),
+            Err(UvcError::InvalidProbe)
+        );
+        assert_eq!(checked_uvc_frame_bytes(1920, 1080, 2), Ok(4_147_200));
+        assert_eq!(
+            checked_uvc_frame_bytes(u32::MAX, 2, 2),
+            Err(UvcError::DmaOverflow)
+        );
+        assert_eq!(
+            checked_uvc_frame_bytes(16384, 16384, 4),
             Err(UvcError::DmaOverflow)
         );
     }

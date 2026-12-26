@@ -123,6 +123,15 @@ impl OsdReplica {
         if version.version <= self.committed_version {
             return Err(CephError::StaleEpoch);
         }
+        if version.epoch == crate::mds::CEPH_POISON_U64
+            || version.version == crate::mds::CEPH_POISON_U64
+            || obj.pool_id == crate::mds::CEPH_POISON_U32
+        {
+            return Err(CephError::InvalidArgument);
+        }
+        if data.len() > crate::msgr2::MAX_FRAME_PAYLOAD_BYTES {
+            return Err(CephError::FrameTooLarge);
+        }
         if self.log.len() >= MAX_PG_LOG_ENTRIES {
             return Err(CephError::CapacityExceeded);
         }
@@ -159,6 +168,12 @@ impl OsdReplica {
         }
         if version.epoch < self.current_epoch || version.version <= self.committed_version {
             return Err(CephError::StaleEpoch);
+        }
+        if version.epoch == crate::mds::CEPH_POISON_U64
+            || version.version == crate::mds::CEPH_POISON_U64
+            || obj.pool_id == crate::mds::CEPH_POISON_U32
+        {
+            return Err(CephError::InvalidArgument);
         }
         if self.log.len() >= MAX_PG_LOG_ENTRIES {
             return Err(CephError::CapacityExceeded);
@@ -321,6 +336,18 @@ impl OsdCluster {
         if acting_set.is_empty() {
             return Err(CephError::NoEligibleOsd);
         }
+        // Reject poison OSD IDs and duplicates that would inflate quorum counts.
+        for (i, &id) in acting_set.iter().enumerate() {
+            if id == crate::mds::CEPH_POISON_U32 {
+                return Err(CephError::InvalidArgument);
+            }
+            if acting_set[i + 1..].contains(&id) {
+                return Err(CephError::InvalidArgument);
+            }
+        }
+        if epoch == crate::mds::CEPH_POISON_U64 {
+            return Err(CephError::InvalidArgument);
+        }
         if epoch < self.committed_epoch {
             return Err(CephError::StaleEpoch);
         }
@@ -363,6 +390,17 @@ impl OsdCluster {
     ) -> Result<(ObjectVersion, usize), CephError> {
         if acting_set.is_empty() {
             return Err(CephError::NoEligibleOsd);
+        }
+        for (i, &id) in acting_set.iter().enumerate() {
+            if id == crate::mds::CEPH_POISON_U32 {
+                return Err(CephError::InvalidArgument);
+            }
+            if acting_set[i + 1..].contains(&id) {
+                return Err(CephError::InvalidArgument);
+            }
+        }
+        if epoch == crate::mds::CEPH_POISON_U64 {
+            return Err(CephError::InvalidArgument);
         }
         if epoch < self.committed_epoch {
             return Err(CephError::StaleEpoch);
@@ -508,6 +546,29 @@ mod tests {
         assert_eq!(
             cluster.read_object(&[0, 1, 2], &obj),
             Ok(b"hello-v2".to_vec())
+        );
+
+        // Duplicate OSD IDs and poison OSD/pool IDs must fail closed.
+        assert_eq!(
+            cluster.replicated_write(&[0, 0, 1], 3, obj.clone(), b"dup".to_vec()),
+            Err(CephError::InvalidArgument)
+        );
+        assert_eq!(
+            cluster.replicated_write(
+                &[0, 1, crate::mds::CEPH_POISON_U32],
+                3,
+                obj.clone(),
+                b"poison".to_vec()
+            ),
+            Err(CephError::InvalidArgument)
+        );
+        let poison_obj = ObjectId {
+            pool_id: crate::mds::CEPH_POISON_U32,
+            name: "bad".to_string(),
+        };
+        assert_eq!(
+            cluster.replicated_write(&[0, 1, 2], 3, poison_obj, b"x".to_vec()),
+            Err(CephError::InvalidArgument)
         );
     }
 }

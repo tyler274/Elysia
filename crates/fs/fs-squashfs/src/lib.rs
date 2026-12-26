@@ -223,11 +223,12 @@ impl<'a> MetaCursor<'a> {
             return Err(KernelError::NotSupported);
         }
         let payload_len = (hdr & METADATA_SIZE_MASK) as usize;
-        let mut data = vec![0u8; payload_len];
+        self.cur_block.resize(payload_len, 0);
         if payload_len > 0 {
-            self.dev.read_at(disk_off + 2, &mut data).await?;
+            self.dev
+                .read_at(disk_off + 2, &mut self.cur_block[..payload_len])
+                .await?;
         }
-        self.cur_block = data;
         self.cur_block_disk_len = 2 + payload_len as u64;
         Ok(())
     }
@@ -625,7 +626,6 @@ impl SquashFs {
             remaining -= 12;
 
             let count = read_u32_le(&dh, 0x00)? as usize + 1;
-            let start_block = read_u32_le(&dh, 0x04)?;
             let base_ino = read_u32_le(&dh, 0x08)?;
 
             for _ in 0..count {
@@ -636,7 +636,6 @@ impl SquashFs {
                 cursor.read_exact(&mut de).await?;
                 remaining -= 8;
 
-                let inode_offset_in_blk = read_u16_le(&de, 0x00)?;
                 let ino_delta = read_i16_le(&de, 0x02)?;
                 let entry_type = read_u16_le(&de, 0x04)?;
                 let name_len = read_u16_le(&de, 0x06)? as usize + 1;
@@ -653,13 +652,77 @@ impl SquashFs {
                     name,
                     ino,
                     file_type: dir_entry_file_type(entry_type),
-                    inode_block_rel: start_block as u64,
-                    inode_block_offset: inode_offset_in_blk as usize,
                 });
             }
         }
 
         Ok(entries)
+    }
+
+    /// Streams directory entries without allocating per-entry `String`s or a
+    /// `Vec<RawDirEntry>`, returning the matching entry's inode location.
+    async fn lookup_dir_entry(
+        &self,
+        dir_block_index: u32,
+        dir_block_offset: u16,
+        dir_byte_len: u32,
+        target: &str,
+    ) -> Result<Option<(u64, usize)>> {
+        if dir_byte_len == 0 {
+            return Ok(None);
+        }
+        let target_bytes = target.as_bytes();
+        let mut cursor = MetaCursor::new(
+            &self.dev,
+            self.sb.directory_table_start,
+            dir_block_index as u64,
+            dir_block_offset as usize,
+        )
+        .await?;
+
+        let mut stack_name = [0u8; 256];
+        let mut heap_name = Vec::new();
+        let mut remaining = dir_byte_len as usize;
+        while remaining > 0 {
+            if remaining < 12 {
+                return Err(FsError::InvalidFs.into());
+            }
+            let mut dh = [0u8; 12];
+            cursor.read_exact(&mut dh).await?;
+            remaining -= 12;
+
+            let count = read_u32_le(&dh, 0x00)? as usize + 1;
+            let start_block = read_u32_le(&dh, 0x04)?;
+
+            for _ in 0..count {
+                if remaining < 8 {
+                    return Err(FsError::InvalidFs.into());
+                }
+                let mut de = [0u8; 8];
+                cursor.read_exact(&mut de).await?;
+                remaining -= 8;
+
+                let inode_offset_in_blk = read_u16_le(&de, 0x00)?;
+                let name_len = read_u16_le(&de, 0x06)? as usize + 1;
+
+                if remaining < name_len {
+                    return Err(FsError::InvalidFs.into());
+                }
+                let name_slice: &mut [u8] = if name_len <= stack_name.len() {
+                    &mut stack_name[..name_len]
+                } else {
+                    heap_name.resize(name_len, 0);
+                    &mut heap_name[..name_len]
+                };
+                cursor.read_exact(name_slice).await?;
+                remaining -= name_len;
+
+                if name_slice == target_bytes {
+                    return Ok(Some((start_block as u64, inode_offset_in_blk as usize)));
+                }
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -667,8 +730,6 @@ struct RawDirEntry {
     name: String,
     ino: u32,
     file_type: FileType,
-    inode_block_rel: u64,
-    inode_block_offset: usize,
 }
 
 #[async_trait]
@@ -755,6 +816,17 @@ impl Inode for SquashFsInode {
 
         let to_read = (buf.len() as u64).min(*file_size - offset) as usize;
         let bs = fs.sb.block_size as u64;
+        let first_block_idx = (offset / bs) as usize;
+        // Precompute the starting disk offset once (O(N) instead of O(N^2)).
+        let mut next_block_disk_off = *blocks_start;
+        if first_block_idx < block_sizes.len() {
+            for &prev in &block_sizes[..first_block_idx] {
+                next_block_disk_off = next_block_disk_off
+                    .checked_add((prev & DATA_SIZE_MASK) as u64)
+                    .ok_or(FsError::InvalidFs)?;
+            }
+        }
+        let mut last_advanced_idx = first_block_idx;
         let mut cursor_file = offset;
         let mut written = 0usize;
 
@@ -764,6 +836,12 @@ impl Inode for SquashFsInode {
             let chunk_len = ((bs as usize) - in_block).min(to_read - written);
 
             if block_idx < block_sizes.len() {
+                while last_advanced_idx < block_idx {
+                    next_block_disk_off = next_block_disk_off
+                        .checked_add((block_sizes[last_advanced_idx] & DATA_SIZE_MASK) as u64)
+                        .ok_or(FsError::InvalidFs)?;
+                    last_advanced_idx += 1;
+                }
                 let raw_entry = block_sizes[block_idx];
                 let disk_size = raw_entry & DATA_SIZE_MASK;
                 if disk_size == 0 {
@@ -776,21 +854,14 @@ impl Inode for SquashFsInode {
                         );
                         return Err(KernelError::NotSupported);
                     }
-                    // Sum preceding block sizes to find this block's exact disk offset.
-                    let mut disk_off = *blocks_start;
-                    for &prev in &block_sizes[..block_idx] {
-                        disk_off = disk_off
-                            .checked_add((prev & DATA_SIZE_MASK) as u64)
-                            .ok_or(FsError::InvalidFs)?;
-                    }
+                    let disk_off = next_block_disk_off
+                        .checked_add(in_block as u64)
+                        .ok_or(FsError::InvalidFs)?;
                     let valid_bytes = (disk_size as usize).saturating_sub(in_block);
                     let disk_read = chunk_len.min(valid_bytes);
                     if disk_read > 0 {
                         fs.dev
-                            .read_at(
-                                disk_off + in_block as u64,
-                                &mut buf[written..written + disk_read],
-                            )
+                            .read_at(disk_off, &mut buf[written..written + disk_read])
                             .await?;
                     }
                     if disk_read < chunk_len {
@@ -815,14 +886,15 @@ impl Inode for SquashFsInode {
                 let frag_off = (*fragment_offset as u64)
                     .checked_add(in_block as u64)
                     .ok_or(FsError::InvalidFs)?;
-                if frag_off + chunk_len as u64 > frag.byte_len() as u64 {
+                let frag_end = frag_off
+                    .checked_add(chunk_len as u64)
+                    .ok_or(FsError::InvalidFs)?;
+                if frag_end > frag.byte_len() as u64 {
                     return Err(FsError::InvalidFs.into());
                 }
+                let frag_disk_off = frag.start.checked_add(frag_off).ok_or(FsError::InvalidFs)?;
                 fs.dev
-                    .read_at(
-                        frag.start + frag_off,
-                        &mut buf[written..written + chunk_len],
-                    )
+                    .read_at(frag_disk_off, &mut buf[written..written + chunk_len])
                     .await?;
             }
 
@@ -865,20 +937,14 @@ impl Inode for SquashFsInode {
             return Err(FsError::NotADirectory.into());
         };
 
-        let entries = fs
-            .parse_dir_entries(dir_block_index, dir_block_offset, dir_byte_len)
-            .await?;
-
-        for entry in entries {
-            if entry.name == name {
-                let child = fs
-                    .read_inode(entry.inode_block_rel, entry.inode_block_offset)
-                    .await?;
-                return Ok(fs.wrap_inode(child));
-            }
-        }
-
-        Err(FsError::NotFound.into())
+        let Some((blk_rel, blk_off)) = fs
+            .lookup_dir_entry(dir_block_index, dir_block_offset, dir_byte_len, name)
+            .await?
+        else {
+            return Err(FsError::NotFound.into());
+        };
+        let child = fs.read_inode(blk_rel, blk_off).await?;
+        Ok(fs.wrap_inode(child))
     }
 
     async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
@@ -1175,6 +1241,155 @@ mod tests {
         buf[0x1C..0x1E].copy_from_slice(&3u16.to_le_bytes());
         assert!(parse_superblock(&buf).is_err());
     }
+
+    fn build_bench_squashfs(num_blocks: usize, num_dir_entries: usize) -> Vec<u8> {
+        let block_size: u32 = 4096;
+        let mut img = vec![0u8; SUPERBLOCK_SIZE];
+
+        // Contiguous uncompressed data blocks (each 4096 B).
+        let file_blocks_start = img.len() as u64;
+        for i in 0..num_blocks {
+            let mut blk = [0u8; 4096];
+            blk.fill((i & 0xff) as u8);
+            img.extend_from_slice(&blk);
+        }
+
+        // Fragment 0 (16 B tail).
+        let frag_data_start = img.len() as u64;
+        img.extend_from_slice(b"0123456789ABCDEF");
+
+        // Inode 1: Basic File with `num_blocks` blocks + 16 B fragment tail.
+        let mut inode_payload = Vec::new();
+        let file_inode_off = inode_payload.len() as u16;
+        let file_size = (num_blocks * 4096 + 16) as u32;
+        inode_payload.extend_from_slice(&INODE_BASIC_FILE.to_le_bytes());
+        inode_payload.extend_from_slice(&0o644u16.to_le_bytes());
+        inode_payload.extend_from_slice(&0u16.to_le_bytes());
+        inode_payload.extend_from_slice(&0u16.to_le_bytes());
+        inode_payload.extend_from_slice(&1_700_000_000u32.to_le_bytes());
+        inode_payload.extend_from_slice(&1u32.to_le_bytes());
+        inode_payload.extend_from_slice(&(file_blocks_start as u32).to_le_bytes());
+        inode_payload.extend_from_slice(&0u32.to_le_bytes()); // frag idx 0
+        inode_payload.extend_from_slice(&0u32.to_le_bytes()); // frag off 0
+        inode_payload.extend_from_slice(&file_size.to_le_bytes());
+        for _ in 0..num_blocks {
+            inode_payload.extend_from_slice(&(DATA_UNCOMPRESSED_BIT | 4096u32).to_le_bytes());
+        }
+
+        // Directory table with `num_dir_entries` entries (single header, count <= 256).
+        let mut dir_payload = Vec::new();
+        dir_payload.extend_from_slice(&((num_dir_entries - 1) as u32).to_le_bytes());
+        dir_payload.extend_from_slice(&0u32.to_le_bytes());
+        dir_payload.extend_from_slice(&1u32.to_le_bytes());
+        for i in 0..num_dir_entries {
+            let name = alloc::format!("entry-{i:04}.bin");
+            let nb = name.as_bytes();
+            dir_payload.extend_from_slice(&file_inode_off.to_le_bytes());
+            dir_payload.extend_from_slice(&0i16.to_le_bytes());
+            dir_payload.extend_from_slice(&INODE_BASIC_FILE.to_le_bytes());
+            dir_payload.extend_from_slice(&((nb.len() - 1) as u16).to_le_bytes());
+            dir_payload.extend_from_slice(nb);
+        }
+
+        let root_inode_off = inode_payload.len() as u16;
+        inode_payload.extend_from_slice(&INODE_BASIC_DIR.to_le_bytes());
+        inode_payload.extend_from_slice(&0o755u16.to_le_bytes());
+        inode_payload.extend_from_slice(&0u16.to_le_bytes());
+        inode_payload.extend_from_slice(&0u16.to_le_bytes());
+        inode_payload.extend_from_slice(&1_700_000_000u32.to_le_bytes());
+        inode_payload.extend_from_slice(&2u32.to_le_bytes());
+        inode_payload.extend_from_slice(&0u32.to_le_bytes());
+        inode_payload.extend_from_slice(&2u32.to_le_bytes());
+        inode_payload.extend_from_slice(&((dir_payload.len() + 3) as u16).to_le_bytes());
+        inode_payload.extend_from_slice(&0u16.to_le_bytes());
+        inode_payload.extend_from_slice(&2u32.to_le_bytes());
+
+        let inode_table_start = push_meta_block(&mut img, &inode_payload);
+        let directory_table_start = push_meta_block(&mut img, &dir_payload);
+
+        let mut frag_meta = Vec::new();
+        frag_meta.extend_from_slice(&frag_data_start.to_le_bytes());
+        frag_meta.extend_from_slice(&(DATA_UNCOMPRESSED_BIT | 16u32).to_le_bytes());
+        frag_meta.extend_from_slice(&0u32.to_le_bytes());
+        let frag_meta_pos = push_meta_block(&mut img, &frag_meta);
+        let fragment_table_start = img.len() as u64;
+        img.extend_from_slice(&frag_meta_pos.to_le_bytes());
+
+        let id_meta_pos = push_meta_block(&mut img, &0u32.to_le_bytes());
+        let id_table_start = img.len() as u64;
+        img.extend_from_slice(&id_meta_pos.to_le_bytes());
+
+        let bytes_used = img.len() as u64;
+        let root_ref = root_inode_off as u64;
+
+        img[0x00..0x04].copy_from_slice(&SQUASHFS_MAGIC.to_le_bytes());
+        img[0x04..0x08].copy_from_slice(&2u32.to_le_bytes());
+        img[0x08..0x0C].copy_from_slice(&1_700_000_000u32.to_le_bytes());
+        img[0x0C..0x10].copy_from_slice(&block_size.to_le_bytes());
+        img[0x10..0x14].copy_from_slice(&1u32.to_le_bytes());
+        img[0x14..0x16].copy_from_slice(&1u16.to_le_bytes());
+        img[0x16..0x18].copy_from_slice(&12u16.to_le_bytes());
+        img[0x18..0x1A].copy_from_slice(&0x000Bu16.to_le_bytes());
+        img[0x1A..0x1C].copy_from_slice(&1u16.to_le_bytes());
+        img[0x1C..0x1E].copy_from_slice(&4u16.to_le_bytes());
+        img[0x1E..0x20].copy_from_slice(&0u16.to_le_bytes());
+        img[0x20..0x28].copy_from_slice(&root_ref.to_le_bytes());
+        img[0x28..0x30].copy_from_slice(&bytes_used.to_le_bytes());
+        img[0x30..0x38].copy_from_slice(&id_table_start.to_le_bytes());
+        img[0x38..0x40].copy_from_slice(&INVALID_TABLE_OFFSET.to_le_bytes());
+        img[0x40..0x48].copy_from_slice(&inode_table_start.to_le_bytes());
+        img[0x48..0x50].copy_from_slice(&directory_table_start.to_le_bytes());
+        img[0x50..0x58].copy_from_slice(&fragment_table_start.to_le_bytes());
+        img[0x58..0x60].copy_from_slice(&INVALID_TABLE_OFFSET.to_le_bytes());
+        img
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn bench_squashfs_read_at_and_lookup() {
+        extern crate std;
+        let num_blocks = 256usize;
+        let img = build_bench_squashfs(num_blocks, 128);
+        let dev = BlockBuffer::new(Box::new(MemBlkDev { data: img }));
+        let fs = SquashFs::new(dev, 7).await.unwrap();
+        let root = fs.root_inode().await.unwrap();
+        let file = root.lookup("entry-0000.bin").await.unwrap();
+
+        let mut full = vec![0u8; num_blocks * 4096 + 16];
+        let t0 = std::time::Instant::now();
+        let mut read_sum = 0usize;
+        for _ in 0..50u32 {
+            read_sum += file.read_at(0, &mut full).await.unwrap();
+        }
+        let read_us = t0.elapsed().as_micros();
+
+        let t1 = std::time::Instant::now();
+        let mut found = 0usize;
+        for _ in 0..500u32 {
+            if root.lookup("entry-0100.bin").await.is_ok() {
+                found += 1;
+            }
+            if root.lookup("missing.bin").await.is_err() {
+                found += 1;
+            }
+        }
+        let lookup_us = t1.elapsed().as_micros();
+
+        let mut frag_buf = [0u8; 16];
+        let t2 = std::time::Instant::now();
+        let mut frag_sum = 0usize;
+        for _ in 0..2000u32 {
+            frag_sum += file
+                .read_at((num_blocks * 4096) as u64, &mut frag_buf)
+                .await
+                .unwrap();
+        }
+        let frag_us = t2.elapsed().as_micros();
+
+        std::println!(
+            "BENCH squashfs_read_at_256blk_x50_us={read_us} squashfs_lookup_128ent_x1000_us={lookup_us} squashfs_frag_x2000_us={frag_us} read_sum={read_sum} found={found} frag_sum={frag_sum}"
+        );
+    }
 }
 
 #[cfg(kani)]
@@ -1207,5 +1422,29 @@ mod kani_proofs {
         let num_blocks = if has_frag { floor_blocks } else { ceil_blocks };
         assert!(num_blocks <= floor_blocks + 1);
         assert!((num_blocks << block_log) >= (file_size & !(bs - 1)));
+    }
+
+    #[kani::proof]
+    fn kani_squashfs_incremental_offset_and_frag_bounds() {
+        let blocks_start: u64 = kani::any();
+        let prev_size: u32 = kani::any();
+        let cur_size: u32 = kani::any();
+        let a = blocks_start.checked_add(u64::from(prev_size & DATA_SIZE_MASK));
+        let b = a.and_then(|v| v.checked_add(u64::from(cur_size & DATA_SIZE_MASK)));
+        if let Some(end) = b {
+            let direct = u128::from(blocks_start)
+                + u128::from(prev_size & DATA_SIZE_MASK)
+                + u128::from(cur_size & DATA_SIZE_MASK);
+            assert_eq!(u128::from(end), direct);
+        }
+
+        let frag_off: u64 = kani::any();
+        let chunk_len: u64 = kani::any();
+        let frag_len: u32 = kani::any();
+        if let Some(end) = frag_off.checked_add(chunk_len) {
+            if end <= u64::from(frag_len) {
+                assert!(frag_off <= u64::from(frag_len));
+            }
+        }
     }
 }

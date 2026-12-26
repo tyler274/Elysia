@@ -159,24 +159,37 @@ fn decode_next_utf8(bytes: &[u8]) -> Result<(char, usize), CasefoldError> {
     Ok((ch, len))
 }
 
+/// Branchless ASCII uppercase-to-lowercase fold (`b < 0x80`).
+#[inline]
+const fn fold_ascii(b: u8) -> u8 {
+    if b >= b'A' && b <= b'Z' { b + 32 } else { b }
+}
+
 fn folded_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() > MAX_CASEFOLD_LEN || b.len() > MAX_CASEFOLD_LEN {
+    if a.len() != b.len() || a.len() > MAX_CASEFOLD_LEN {
         return false;
     }
-    let mut ia = 0usize;
-    let mut ib = 0usize;
-    while ia < a.len() && ib < b.len() {
-        let (Ok((ca, na)), Ok((cb, nb))) = (decode_next_utf8_cp(a, ia), decode_next_utf8_cp(b, ib))
+    let mut i = 0usize;
+    while i < a.len() {
+        let ba = a[i];
+        let bb = b[i];
+        if ba < 0x80 && bb < 0x80 {
+            if fold_ascii(ba) != fold_ascii(bb) {
+                return false;
+            }
+            i += 1;
+            continue;
+        }
+        let (Ok((ca, na)), Ok((cb, nb))) = (decode_next_utf8_cp(a, i), decode_next_utf8_cp(b, i))
         else {
             return false;
         };
-        if fold_codepoint(ca) != fold_codepoint(cb) {
+        if na != nb || fold_codepoint(ca) != fold_codepoint(cb) {
             return false;
         }
-        ia += na;
-        ib += nb;
+        i += na;
     }
-    ia == a.len() && ib == b.len()
+    true
 }
 
 fn is_valid_foldable(input: &[u8]) -> bool {
@@ -185,6 +198,10 @@ fn is_valid_foldable(input: &[u8]) -> bool {
     }
     let mut idx = 0usize;
     while idx < input.len() {
+        if input[idx] < 0x80 {
+            idx += 1;
+            continue;
+        }
         let Ok((_, n)) = decode_next_utf8_cp(input, idx) else {
             return false;
         };
@@ -205,6 +222,17 @@ pub fn fold_component_into(input: &[u8], out: &mut [u8]) -> Result<usize, Casefo
     let mut read = 0usize;
     let mut written = 0usize;
     while read < input.len() {
+        let b0 = input[read];
+        if b0 < 0x80 {
+            let next = written + 1;
+            if next > out.len() {
+                return Err(CasefoldError::BufferTooSmall);
+            }
+            out[written] = fold_ascii(b0);
+            read += 1;
+            written = next;
+            continue;
+        }
         let (cp, consumed) = decode_next_utf8_cp(input, read)?;
         let folded = char::from_u32(fold_codepoint(cp)).ok_or(CasefoldError::InvalidUtf8)?;
         let need = folded.len_utf8();
