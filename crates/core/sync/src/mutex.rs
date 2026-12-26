@@ -17,51 +17,73 @@ struct MutexState {
     next_waiter_id: u64,
 }
 
+enum CancelAction {
+    None,
+    Drop(Waker),
+    Wake(Waker),
+}
+
 impl MutexState {
-    fn poll_lock(&mut self, waiter_id: &mut Option<u64>, waker: &Waker) -> bool {
+    fn poll_lock(&mut self, waiter_id: &mut Option<u64>, waker: &Waker) -> (bool, Option<Waker>) {
         if !self.is_locked {
             self.is_locked = true;
-            if let Some(id) = waiter_id.take()
+            let removed = if let Some(id) = waiter_id.take()
                 && let Some(pos) = self.waiters.iter().position(|(wid, _)| *wid == id)
             {
-                self.waiters.remove(pos);
-            }
-            true
+                self.waiters.remove(pos).map(|(_, w)| w)
+            } else {
+                None
+            };
+            (true, removed)
         } else {
-            if let Some(id) = *waiter_id
+            let displaced = if let Some(id) = *waiter_id
                 && let Some((_, existing)) = self.waiters.iter_mut().find(|(wid, _)| *wid == id)
             {
                 if !existing.will_wake(waker) {
-                    *existing = waker.clone();
+                    Some(core::mem::replace(existing, waker.clone()))
+                } else {
+                    None
                 }
             } else {
                 let id = self.next_waiter_id;
                 self.next_waiter_id = self.next_waiter_id.wrapping_add(1);
                 self.waiters.push_back((id, waker.clone()));
                 *waiter_id = Some(id);
-            }
-            false
+                None
+            };
+            (false, displaced)
         }
     }
 
-    fn cancel_waiter(&mut self, waiter_id: &mut Option<u64>) {
+    fn cancel_waiter(&mut self, waiter_id: &mut Option<u64>) -> CancelAction {
         let Some(id) = waiter_id.take() else {
-            return;
+            return CancelAction::None;
         };
         if let Some(pos) = self.waiters.iter().position(|(wid, _)| *wid == id) {
-            self.waiters.remove(pos);
+            match self.waiters.remove(pos) {
+                Some((_, w)) => CancelAction::Drop(w),
+                None => CancelAction::None,
+            }
         } else if !self.is_locked
             && let Some((_, next_waker)) = self.waiters.pop_front()
         {
-            next_waker.wake();
+            CancelAction::Wake(next_waker)
+        } else {
+            CancelAction::None
         }
     }
 
-    fn unlock(&mut self) {
+    fn unlock(&mut self) -> Option<Waker> {
         self.is_locked = false;
-        if let Some((_, next_waker)) = self.waiters.pop_front() {
-            next_waker.wake();
-        }
+        self.waiters.pop_front().map(|(_, next_waker)| next_waker)
+    }
+}
+
+fn finish_cancel(action: CancelAction) {
+    match action {
+        CancelAction::None => {}
+        CancelAction::Drop(waker) => drop(waker),
+        CancelAction::Wake(waker) => waker.wake(),
     }
 }
 
@@ -157,9 +179,15 @@ impl<'a, T: ?Sized, CPU: CpuOps> Future for MutexGuardFuture<'a, T, CPU> {
     type Output = AsyncMutexGuard<'a, T, CPU>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self.mutex.state.lock_save_irq();
+        // Drop any displaced/removed waker strictly after releasing the spinlock:
+        // dropping the last task `Arc` can drop a future referencing this same `Mutex`.
+        let (acquired, old_waker) = {
+            let mut state = self.mutex.state.lock_save_irq();
+            state.poll_lock(&mut self.waiter_id, cx.waker())
+        };
+        drop(old_waker);
 
-        if state.poll_lock(&mut self.waiter_id, cx.waker()) {
+        if acquired {
             Poll::Ready(AsyncMutexGuard { mutex: self.mutex })
         } else {
             Poll::Pending
@@ -170,17 +198,22 @@ impl<'a, T: ?Sized, CPU: CpuOps> Future for MutexGuardFuture<'a, T, CPU> {
 impl<T: ?Sized, CPU: CpuOps> Drop for MutexGuardFuture<'_, T, CPU> {
     fn drop(&mut self) {
         if self.waiter_id.is_some() {
-            self.mutex
+            let action = self
+                .mutex
                 .state
                 .lock_save_irq()
                 .cancel_waiter(&mut self.waiter_id);
+            finish_cancel(action);
         }
     }
 }
 
 impl<T: ?Sized, CPU: CpuOps> Drop for AsyncMutexGuard<'_, T, CPU> {
     fn drop(&mut self) {
-        self.mutex.state.lock_save_irq().unlock();
+        let next = self.mutex.state.lock_save_irq().unlock();
+        if let Some(waker) = next {
+            waker.wake();
+        }
     }
 }
 
@@ -223,7 +256,10 @@ impl<CPU: CpuOps> Mutex<(), CPU> {
     /// # Safety
     /// The caller must ensure that they have previously called [`Self::acquire()`].
     pub(crate) unsafe fn release(&self) {
-        self.state.lock_save_irq().unlock();
+        let next = self.state.lock_save_irq().unlock();
+        if let Some(waker) = next {
+            waker.wake();
+        }
     }
 }
 
@@ -237,9 +273,13 @@ impl<CPU: CpuOps> Future for MutexAcquireFuture<'_, CPU> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self.mutex.state.lock_save_irq();
+        let (acquired, old_waker) = {
+            let mut state = self.mutex.state.lock_save_irq();
+            state.poll_lock(&mut self.waiter_id, cx.waker())
+        };
+        drop(old_waker);
 
-        if state.poll_lock(&mut self.waiter_id, cx.waker()) {
+        if acquired {
             Poll::Ready(())
         } else {
             Poll::Pending
@@ -250,10 +290,211 @@ impl<CPU: CpuOps> Future for MutexAcquireFuture<'_, CPU> {
 impl<CPU: CpuOps> Drop for MutexAcquireFuture<'_, CPU> {
     fn drop(&mut self) {
         if self.waiter_id.is_some() {
-            self.mutex
+            let action = self
+                .mutex
                 .state
                 .lock_save_irq()
                 .cancel_waiter(&mut self.waiter_id);
+            finish_cancel(action);
         }
+    }
+}
+
+#[cfg(all(test, not(loom)))]
+mod tests {
+    use super::*;
+    use alloc::boxed::Box;
+    use alloc::rc::Rc;
+    use core::pin::pin;
+    use core::task::{RawWaker, RawWakerVTable};
+    use elysia_core::test::MockCpuOps;
+    use std::cell::RefCell;
+
+    type TestMutex = Mutex<usize, MockCpuOps>;
+
+    struct ReentrantPayload {
+        fut: RefCell<Option<MutexGuardFuture<'static, usize, MockCpuOps>>>,
+        dropped_waiter: core::sync::atomic::AtomicBool,
+    }
+
+    unsafe fn reentrant_clone(data: *const ()) -> RawWaker {
+        // SAFETY: `data` points to a live `Rc<ReentrantPayload>` allocation.
+        unsafe { Rc::increment_strong_count(data.cast::<ReentrantPayload>()) };
+        RawWaker::new(data, &REENTRANT_VTABLE)
+    }
+
+    unsafe fn reentrant_wake_by_ref(_data: *const ()) {}
+
+    unsafe fn reentrant_drop(data: *const ()) {
+        // SAFETY: Consumes the strong reference owned by this `RawWaker`.
+        let payload = unsafe { Rc::from_raw(data.cast::<ReentrantPayload>()) };
+        payload
+            .dropped_waiter
+            .store(true, core::sync::atomic::Ordering::Release);
+        // Dropping `fut` re-enters `Mutex::state.lock_save_irq()` on the same
+        // mutex; this deadlocks if the waker was woken or dropped under the lock.
+        drop(payload.fut.borrow_mut().take());
+    }
+
+    unsafe fn reentrant_wake(data: *const ()) {
+        // SAFETY: Mirrors `Waker::wake` consuming ownership via `drop`.
+        unsafe { reentrant_drop(data) };
+    }
+
+    static REENTRANT_VTABLE: RawWakerVTable = RawWakerVTable::new(
+        reentrant_clone,
+        reentrant_wake,
+        reentrant_wake_by_ref,
+        reentrant_drop,
+    );
+
+    fn reentrant_waker(payload: Rc<ReentrantPayload>) -> Waker {
+        let raw = RawWaker::new(Rc::into_raw(payload).cast(), &REENTRANT_VTABLE);
+        // SAFETY: All four vtable functions preserve `Rc<ReentrantPayload>` ownership.
+        unsafe { Waker::from_raw(raw) }
+    }
+
+    #[test]
+    fn unlock_drops_reentrant_waker_outside_spinlock() {
+        let mutex_ptr = Box::into_raw(Box::new(Mutex::new(0)));
+        // SAFETY: `mutex_ptr` stays valid until all futures/guards/payloads are dropped below.
+        let mutex: &'static TestMutex = unsafe { &*mutex_ptr };
+        {
+            let mut lock1 = pin!(mutex.lock());
+            let Poll::Ready(guard) = lock1.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+            else {
+                panic!("first lock should acquire immediately");
+            };
+
+            // Queue a waiter whose waker drop re-enters the same mutex's `cancel_waiter`.
+            let payload = Rc::new(ReentrantPayload {
+                fut: RefCell::new(None),
+                dropped_waiter: core::sync::atomic::AtomicBool::new(false),
+            });
+            let mut reentrant_fut = mutex.lock();
+            let waker = reentrant_waker(Rc::clone(&payload));
+            let mut cx = Context::from_waker(&waker);
+            assert!(matches!(
+                Pin::new(&mut reentrant_fut).poll(&mut cx),
+                Poll::Pending
+            ));
+            drop(waker);
+            *payload.fut.borrow_mut() = Some(reentrant_fut);
+
+            // Unlock pops and wakes `payload`; dropping its last ref cancels the future.
+            drop(guard);
+            assert!(
+                payload
+                    .dropped_waiter
+                    .load(core::sync::atomic::Ordering::Acquire)
+            );
+
+            let mut lock2 = pin!(mutex.lock());
+            assert!(matches!(
+                lock2.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(_)
+            ));
+        }
+        // SAFETY: All references and futures borrowing `mutex` have been dropped.
+        unsafe { drop(Box::from_raw(mutex_ptr)) };
+    }
+
+    #[test]
+    fn cancel_waiter_drops_and_wakes_outside_spinlock() {
+        let mutex_ptr = Box::into_raw(Box::new(Mutex::new(0)));
+        // SAFETY: `mutex_ptr` stays valid until all futures/guards/payloads are dropped below.
+        let mutex: &'static TestMutex = unsafe { &*mutex_ptr };
+        {
+            let mut lock1 = pin!(mutex.lock());
+            let Poll::Ready(guard) = lock1.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+            else {
+                panic!("first lock should acquire immediately");
+            };
+
+            // Register waiter A whose waker drop cancels another waiter B on the same mutex.
+            let payload_a = Rc::new(ReentrantPayload {
+                fut: RefCell::new(None),
+                dropped_waiter: core::sync::atomic::AtomicBool::new(false),
+            });
+            let mut fut_b = mutex.lock();
+            assert!(matches!(
+                Pin::new(&mut fut_b).poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Pending
+            ));
+            *payload_a.fut.borrow_mut() = Some(fut_b);
+
+            let mut fut_a = mutex.lock();
+            let waker_a = reentrant_waker(Rc::clone(&payload_a));
+            assert!(matches!(
+                Pin::new(&mut fut_a).poll(&mut Context::from_waker(&waker_a)),
+                Poll::Pending
+            ));
+            drop(waker_a);
+
+            // Cancelling `fut_a` drops `payload_a`'s waker, which cancels `fut_b`.
+            drop(fut_a);
+            assert!(
+                payload_a
+                    .dropped_waiter
+                    .load(core::sync::atomic::Ordering::Acquire)
+            );
+
+            drop(guard);
+            let mut lock2 = pin!(mutex.lock());
+            assert!(matches!(
+                lock2.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(_)
+            ));
+        }
+        // SAFETY: All references and futures borrowing `mutex` have been dropped.
+        unsafe { drop(Box::from_raw(mutex_ptr)) };
+    }
+
+    #[test]
+    fn poll_lock_replaces_waker_outside_spinlock() {
+        let mutex_ptr = Box::into_raw(Box::new(Mutex::new(0)));
+        // SAFETY: `mutex_ptr` stays valid until all futures/guards/payloads are dropped below.
+        let mutex: &'static TestMutex = unsafe { &*mutex_ptr };
+        {
+            let mut lock1 = pin!(mutex.lock());
+            let Poll::Ready(guard) = lock1.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+            else {
+                panic!("first lock should acquire immediately");
+            };
+
+            let payload = Rc::new(ReentrantPayload {
+                fut: RefCell::new(None),
+                dropped_waiter: core::sync::atomic::AtomicBool::new(false),
+            });
+            let mut fut_other = mutex.lock();
+            assert!(matches!(
+                Pin::new(&mut fut_other).poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Pending
+            ));
+            *payload.fut.borrow_mut() = Some(fut_other);
+
+            let mut fut_repolled = mutex.lock();
+            let waker = reentrant_waker(Rc::clone(&payload));
+            assert!(matches!(
+                Pin::new(&mut fut_repolled).poll(&mut Context::from_waker(&waker)),
+                Poll::Pending
+            ));
+            drop(waker);
+            // Repoll with a distinct waker (`Waker::noop`) so the old re-entrant waker is displaced.
+            assert!(matches!(
+                Pin::new(&mut fut_repolled).poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Pending
+            ));
+            assert!(
+                payload
+                    .dropped_waiter
+                    .load(core::sync::atomic::Ordering::Acquire)
+            );
+
+            drop(fut_repolled);
+            drop(guard);
+        }
+        // SAFETY: All references and futures borrowing `mutex` have been dropped.
+        unsafe { drop(Box::from_raw(mutex_ptr)) };
     }
 }

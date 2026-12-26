@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-/* Elysia prctl(2) fault-recovery operations (matches libkernel-prctl). */
+/* Elysia prctl(2) fault-recovery operations (matches crates/core/prctl). */
 #define PR_ELYSIA_SET_FAULT_POLICY 0x4D4F5353UL
 #define PR_ELYSIA_GET_FAULT_POLICY 0x4D4F5354UL
 #define PR_ELYSIA_SET_CHECKPOINT   0x4D4F5355UL

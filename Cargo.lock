@@ -582,6 +582,7 @@ dependencies = [
  "fs-cgroup",
  "fs-dev",
  "fs-exfat",
+ "fs-f2fs",
  "fs-nfs",
  "fs-ntfs",
  "fs-overlay",
@@ -949,6 +950,10 @@ dependencies = [
  "tokio",
  "vfs",
 ]
+
+[[package]]
+name = "fs-f2fs"
+version = "0.1.0"
 
 [[package]]
 name = "fs-fat32"

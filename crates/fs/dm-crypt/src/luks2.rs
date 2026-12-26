@@ -588,10 +588,13 @@ pub fn validate_json_metadata(
         }
     }
 
-    // Validate segments start past the LUKS2 metadata + keyslots area.
+    // Validate segments start past the LUKS2 metadata + keyslots area and are sector-aligned.
     for seg in segment_offsets.iter().flatten() {
         let (off, sector_size) = *seg;
-        if !is_valid_sector_size(sector_size) || off < keyslots_area_end {
+        if !is_valid_sector_size(sector_size)
+            || off < keyslots_area_end
+            || !off.is_multiple_of(sector_size as u64)
+        {
             return Err(Luks2Error::InvalidSegment);
         }
     }

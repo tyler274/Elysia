@@ -90,7 +90,7 @@ pub fn parse_device_descriptor(bytes: &[u8]) -> Result<DeviceDescriptor, DescErr
     if bytes.len() < USB_DEVICE_DESC_LEN {
         return Err(DescError::TooShort);
     }
-    if bytes[0] < USB_DEVICE_DESC_LEN as u8 {
+    if bytes[0] < USB_DEVICE_DESC_LEN as u8 || usize::from(bytes[0]) > bytes.len() {
         return Err(DescError::InvalidLength(bytes[0]));
     }
     if bytes[1] != USB_DESC_DEVICE {
@@ -134,6 +134,9 @@ pub fn parse_config_header(bytes: &[u8]) -> Result<ConfigHeader, DescError> {
     let total_length = u16::from_le_bytes([bytes[2], bytes[3]]);
     if total_length < USB_CONFIG_HEADER_LEN as u16 {
         return Err(DescError::InvalidTotalLength(total_length));
+    }
+    if bytes[0] > total_length.min(u8::MAX as u16) as u8 {
+        return Err(DescError::InvalidLength(bytes[0]));
     }
     Ok(ConfigHeader {
         total_length,
@@ -478,6 +481,20 @@ mod tests {
             parse_config_header(&[9, 0x02, 4, 0, 1, 1, 0, 0, 0]),
             Err(DescError::InvalidTotalLength(4))
         );
+        // Oversized bLength > buffer len / > wTotalLength rejected (`CWE-20`).
+        let mut big_dev = QEMU_USB_KBD_DEV_DESC;
+        big_dev[0] = 255;
+        assert_eq!(
+            parse_device_descriptor(&big_dev),
+            Err(DescError::InvalidLength(255))
+        );
+        assert_eq!(
+            parse_config_header(&[20, 0x02, 9, 0, 1, 1, 0, 0, 0]),
+            Err(DescError::InvalidLength(20))
+        );
+        // `wTotalLength = 0xFFFF` with short slice terminates cleanly without wrap/panic.
+        let wrap_cfg: [u8; 11] = [9, 0x02, 0xFF, 0xFF, 1, 1, 0, 0, 0, 0, 0x04];
+        assert_eq!(find_hid_interface(&wrap_cfg), None);
     }
 
     #[test]

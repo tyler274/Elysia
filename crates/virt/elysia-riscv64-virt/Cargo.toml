@@ -7,6 +7,10 @@ edition = "2024"
 description = "S-mode riscv64gc bring-up for QEMU virt on OpenSBI: SBI console, HSM SMP and an Sv39 W^X identity map"
 license = "MIT"
 
+[lib]
+path = "src/lib.rs"
+test = true
+
 [[bin]]
 name = "elysia-riscv64-virt"
 test = false
@@ -24,6 +28,7 @@ debug = true
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"

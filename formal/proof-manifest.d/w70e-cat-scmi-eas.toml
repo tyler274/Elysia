@@ -1,0 +1,17 @@
+[[entry]]
+proof = "formal/verus/w70e_cat_scmi_eas_invariants.rs"
+targets = [
+    "crates/sched/cpufreq-amd/src/cat_mba.rs",
+    "crates/sched/cpufreq-arm/src/scmi.rs",
+    "crates/sched/cpufreq-arm/src/amu.rs",
+]
+symbols = [
+    "HW_POISON_U64",
+    "MAX_L3_CAT_WAY_BITS",
+    "MAX_CLOS_IDS",
+    "MBA_MAX_THROTTLE_PCT",
+    "SCMI_MAX_MSG_BYTES",
+    "AMU_POISON_COUNTER",
+]
+constants = { HW_POISON_U64 = 18446744073709551615, MAX_L3_CAT_WAY_BITS = 32, MAX_CLOS_IDS = 128, MBA_MAX_THROTTLE_PCT = 90, SCMI_MAX_MSG_BYTES = 512, AMU_POISON_COUNTER = 18446744073709551615 }
+binding = "model-bound"

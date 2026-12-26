@@ -1,0 +1,28 @@
+[[entry]]
+proof = "formal/verus/w77a_fs_f2fs_invariants.rs"
+targets = [
+  "crates/fs/fs-f2fs/src/sb.rs",
+  "crates/fs/fs-f2fs/src/cp.rs",
+  "crates/fs/fs-f2fs/src/meta.rs",
+  "crates/fs/fs-f2fs/src/node.rs",
+  "crates/fs/fs-f2fs/src/dir.rs",
+  "crates/fs/fs-f2fs/src/xattr.rs",
+  "crates/fs/fs-f2fs/src/crc.rs",
+  "crates/fs/fs-f2fs/src/fs.rs",
+]
+symbols = [
+  "Superblock",
+  "Checkpoint",
+  "SitEntry",
+  "SegmentAllocator",
+  "nid_to_nat_pos",
+  "segno_to_sit_pos",
+  "slots_for_name_len",
+  "dentry_hash",
+  "xattr_entry_encoded_len",
+  "locate_data_block",
+  "recover_fsync_data",
+  "rename",
+]
+constants = { F2FS_BLKSIZE = 4096, F2FS_BLOCKS_PER_SEG = 512, F2FS_HASH_COL_BIT = 0x8000_0000, NR_DENTRY_IN_BLOCK = 214, MAX_ROLL_FORWARD_STEPS = 4096, MAX_RENAME_DEPTH = 256, DEF_ADDRS_PER_INODE = 923, ADDRS_PER_BLOCK = 1018 }
+binding = "model-bound"
