@@ -1183,3 +1183,77 @@ fn kani_evaluate_pkey_mprotect_lockdown_strict_ordering() {
         assert!(!((prot & (PROT_READ | PROT_WRITE | PROT_EXEC)) == PROT_EXEC && pkey == 0));
     }
 }
+
+#[kani::proof]
+fn kani_eac_v2_handoff_enforcement_iff() {
+    use crate::eac_linux_v2::{
+        EacHandoffExpectation, EacHandoffObserved, EacProfileState, enforce_eac_uki_handoff,
+        karl_pair_well_formed,
+    };
+    let exp = EacHandoffExpectation::strict();
+    let obs = EacHandoffObserved {
+        secure_boot_enforcing: kani::any(),
+        tpm2_pcr_banks: kani::any(),
+        dma_locked: kani::any(),
+        karl_boot_gen: kani::any(),
+        karl_seed_commitment: kani::any(),
+        blocklist_loaded: kani::any(),
+        blocklist_epoch: kani::any(),
+    };
+    let res = enforce_eac_uki_handoff(EacProfileState::Enforcing, &exp, &obs);
+    let expected_ok = karl_pair_well_formed(obs.karl_boot_gen, obs.karl_seed_commitment)
+        && obs.secure_boot_enforcing
+        && obs.tpm2_pcr_banks != 0
+        && obs.dma_locked
+        && obs.karl_boot_gen != 0
+        && obs.blocklist_loaded
+        && obs.blocklist_epoch >= 1;
+    assert_eq!(res.is_ok(), expected_ok);
+}
+
+#[kani::proof]
+fn kani_eac_v2_gate_denies_unsigned_and_kmem_write() {
+    use crate::eac_linux_v2::{EacGateOp, EacLockdownLevel, EacProfileState, check_eac_v2_gate};
+    let level = match kani::any::<u8>() % 3 {
+        0 => EacLockdownLevel::None,
+        1 => EacLockdownLevel::Integrity,
+        _ => EacLockdownLevel::Confidentiality,
+    };
+    assert!(
+        check_eac_v2_gate(
+            EacProfileState::Enforcing,
+            level,
+            EacGateOp::LoadKernelModule { signed: false }
+        )
+        .is_err()
+    );
+    assert!(check_eac_v2_gate(EacProfileState::Enforcing, level, EacGateOp::WriteDevKmem).is_err());
+    assert!(check_eac_v2_gate(EacProfileState::Enforcing, level, EacGateOp::WriteDevMem).is_err());
+    assert!(
+        check_eac_v2_gate(
+            EacProfileState::Enforcing,
+            level,
+            EacGateOp::PtraceProtectedTarget {
+                subject_verified_eac: kani::any(),
+                subject_signed: false,
+            }
+        )
+        .is_err()
+    );
+    if level == EacLockdownLevel::Confidentiality {
+        assert!(
+            check_eac_v2_gate(EacProfileState::Enforcing, level, EacGateOp::ReadProcKcore).is_err()
+        );
+    }
+}
+
+#[kani::proof]
+fn kani_eac_v2_karl_pair_biconditional() {
+    use crate::eac_linux_v2::karl_pair_well_formed;
+    let boot_gen: u32 = kani::any();
+    let seed: u64 = kani::any();
+    assert_eq!(
+        karl_pair_well_formed(boot_gen, seed),
+        (boot_gen == 0) == (seed == 0)
+    );
+}

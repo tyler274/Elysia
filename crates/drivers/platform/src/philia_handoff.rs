@@ -261,6 +261,8 @@ pub enum PhiliaHandoffError {
     InvalidSlbRange,
     /// Required signed `.vdb` driver blocklist was not loaded.
     DriverBlocklistNotLoaded,
+    /// Boot-Generation KARL/FG-KASLR handoff slot (`48..60`) was partially populated.
+    PartialKarlHandoff,
 }
 
 /// Decoded PhiLia093 v1 EFI Configuration Table handoff record.
@@ -300,6 +302,10 @@ pub struct ParsedPhiliaHandoff {
     pub slb_size_bytes: u32,
     /// Raw `acpi_table_flags` bitmask (`IVRS`, `DMAR`, `RSDP`).
     pub acpi_table_flags: u32,
+    /// Boot-generation counter bound to the KARL/FG-KASLR slot (`48..52`, `0` when unset).
+    pub karl_boot_gen: u32,
+    /// Truncated non-secret commitment over the KARL/FG-KASLR seed (`52..60`, `0` when unset).
+    pub karl_seed_commitment: u64,
 }
 
 impl ParsedPhiliaHandoff {
@@ -319,6 +325,12 @@ impl ParsedPhiliaHandoff {
     #[must_use]
     pub const fn has_rsdp(self) -> bool {
         (self.acpi_table_flags & PHILIA_ACPI_RSDP_FOUND) != 0
+    }
+
+    /// Returns `true` when the Boot-Generation KARL/FG-KASLR handoff slot is populated.
+    #[must_use]
+    pub const fn has_karl_handoff(self) -> bool {
+        self.karl_boot_gen != 0 && self.karl_seed_commitment != 0
     }
 
     /// Encodes this record back into the exact 64-byte little-endian wire layout.
@@ -392,6 +404,17 @@ impl ParsedPhiliaHandoff {
         out[45] = acpi[1];
         out[46] = acpi[2];
         out[47] = acpi[3];
+        let karl_gen = self.karl_boot_gen.to_le_bytes();
+        out[48] = karl_gen[0];
+        out[49] = karl_gen[1];
+        out[50] = karl_gen[2];
+        out[51] = karl_gen[3];
+        let karl_seed = self.karl_seed_commitment.to_le_bytes();
+        let mut k = 0;
+        while k < 8 {
+            out[52 + k] = karl_seed[k];
+            k += 1;
+        }
 
         let crc_bytes = crc32_ieee_prefix(&out, PHILIA_HANDOFF_CRC_RANGE_LEN).to_le_bytes();
         out[60] = crc_bytes[0];
@@ -419,6 +442,9 @@ impl ParsedPhiliaHandoff {
         }
         if self.driver_blocklist_required && !self.driver_blocklist_loaded {
             return Err(PhiliaHandoffError::DriverBlocklistNotLoaded);
+        }
+        if (self.karl_boot_gen == 0) != (self.karl_seed_commitment == 0) {
+            return Err(PhiliaHandoffError::PartialKarlHandoff);
         }
         Ok(())
     }
@@ -455,16 +481,17 @@ pub fn parse_philia_handoff_v1(bytes: &[u8]) -> Result<ParsedPhiliaHandoff, Phil
 
     let flags = frame[23];
     let acpi_table_flags = u32::from_le_bytes([frame[44], frame[45], frame[46], frame[47]]);
-    let reserved0 = u32::from_le_bytes([frame[48], frame[49], frame[50], frame[51]]);
-    let reserved1 = u32::from_le_bytes([frame[52], frame[53], frame[54], frame[55]]);
-    let reserved2 = u32::from_le_bytes([frame[56], frame[57], frame[58], frame[59]]);
     if (flags & PHILIA_FLAG_RESERVED_MASK) != 0
         || (acpi_table_flags & PHILIA_ACPI_RESERVED_MASK) != 0
-        || reserved0 != 0
-        || reserved1 != 0
-        || reserved2 != 0
     {
         return Err(PhiliaHandoffError::NonZeroReserved);
+    }
+    let karl_boot_gen = u32::from_le_bytes([frame[48], frame[49], frame[50], frame[51]]);
+    let karl_seed_commitment = u64::from_le_bytes([
+        frame[52], frame[53], frame[54], frame[55], frame[56], frame[57], frame[58], frame[59],
+    ]);
+    if (karl_boot_gen == 0) != (karl_seed_commitment == 0) {
+        return Err(PhiliaHandoffError::PartialKarlHandoff);
     }
 
     Ok(ParsedPhiliaHandoff {
@@ -487,6 +514,8 @@ pub fn parse_philia_handoff_v1(bytes: &[u8]) -> Result<ParsedPhiliaHandoff, Phil
         ]),
         slb_size_bytes: u32::from_le_bytes([frame[40], frame[41], frame[42], frame[43]]),
         acpi_table_flags,
+        karl_boot_gen,
+        karl_seed_commitment,
     })
 }
 
@@ -513,7 +542,33 @@ mod tests {
             slb_base_phys: 0x0010_0000,
             slb_size_bytes: 32 * 1024,
             acpi_table_flags: PHILIA_ACPI_IVRS_PRESENT | PHILIA_ACPI_RSDP_FOUND,
+            karl_boot_gen: 0,
+            karl_seed_commitment: 0,
         }
+    }
+
+    #[test]
+    fn karl_slot_roundtrips_and_rejects_partial() {
+        let mut h = sample_handoff();
+        h.karl_boot_gen = 42;
+        h.karl_seed_commitment = 0x9e37_79b9_7f4a_7c15;
+        let wire = h.encode_v1();
+        let parsed = parse_philia_handoff_v1(&wire).expect("valid karl slot");
+        assert!(parsed.has_karl_handoff());
+        assert_eq!(parsed.karl_boot_gen, 42);
+        assert_eq!(parsed.karl_seed_commitment, 0x9e37_79b9_7f4a_7c15);
+
+        let mut partial = h;
+        partial.karl_seed_commitment = 0;
+        assert_eq!(
+            partial.validate(),
+            Err(PhiliaHandoffError::PartialKarlHandoff)
+        );
+        let partial_wire = partial.encode_v1();
+        assert_eq!(
+            parse_philia_handoff_v1(&partial_wire),
+            Err(PhiliaHandoffError::PartialKarlHandoff)
+        );
     }
 
     #[test]
