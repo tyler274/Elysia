@@ -1,0 +1,15 @@
+[[entry]]
+proof = "formal/verus/w72g_perf_ext4_squashfs_unix_invariants.rs"
+targets = [
+  "crates/fs/fs-ext4/src/disk.rs",
+  "crates/fs/fs-squashfs/src/lib.rs",
+  "crates/net/net-unix/src/lib.rs",
+]
+symbols = [
+  "crc32c",
+  "SquashFs",
+  "extract_unix_path_slice",
+  "validate_scm_rights_count",
+]
+constants = { DATA_SIZE_MASK = 0x00FF_FFFF, MAX_SCM_RIGHTS_FDS = 253 }
+binding = "model-bound"

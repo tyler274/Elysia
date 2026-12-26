@@ -2,7 +2,7 @@
 
 use crate::XfsError;
 use crate::crc32c::{xfs_check_crc, xfs_write_crc};
-use crate::sb::{read_be_u32, read_be_u64};
+use crate::sb::{XFS_POISON_U32, XFS_POISON_U64, read_be_u32, read_be_u64};
 use alloc::vec::Vec;
 
 /// On-disk XFS log record header magic.
@@ -61,10 +61,20 @@ impl LogRecord {
         if !xfs_check_crc(&buf[..expected_len], XLOG_CRC_OFFSET) {
             return Err(XfsError::BadCrc);
         }
+        let cycle = read_be_u32(buf, 4);
+        let lsn = read_be_u64(buf, 8);
+        let target_ino = read_be_u32(buf, 20);
+        if cycle == XFS_POISON_U32
+            || lsn == XFS_POISON_U64
+            || target_ino == 0
+            || target_ino == XFS_POISON_U32
+        {
+            return Err(XfsError::InvalidLogRecord);
+        }
         Ok(Self {
-            cycle: read_be_u32(buf, 4),
-            lsn: read_be_u64(buf, 8),
-            target_ino: read_be_u32(buf, 20) as u64,
+            cycle,
+            lsn,
+            target_ino: target_ino as u64,
             payload: buf[XLOG_REC_HEADER_SIZE..expected_len].to_vec(),
         })
     }

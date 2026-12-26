@@ -1,9 +1,11 @@
-use alloc::vec;
+use alloc::{vec, vec::Vec};
 use core::{cmp::min, slice};
 
 use super::{
     PageOffsetTranslator,
-    uaccess::{copy_from_user_slice, copy_obj_array_from_user, copy_to_user_slice},
+    uaccess::{
+        copy_from_user_slice, copy_obj_array_from_user, copy_to_user_slice, validate_user_iovs,
+    },
 };
 use crate::process::{
     Tid, find_task_by_tid, ptrace::check_ptrace_or_vm_access, thread_group::pid::PidT,
@@ -14,6 +16,14 @@ use elysia_lib::{
     error::{KernelError, Result},
     memory::{PAGE_SIZE, address::TUA, address_space::AccessKind},
 };
+
+struct ZeroizeBuf(Vec<u8>);
+
+impl Drop for ZeroizeBuf {
+    fn drop(&mut self) {
+        self.0.fill(0);
+    }
+}
 
 const UIO_MAXIOV: usize = 1024;
 
@@ -46,6 +56,8 @@ async fn process_vm_rw(
 
     let local_iovs = copy_obj_array_from_user(local_iov, liov_count).await?;
     let remote_iovs = copy_obj_array_from_user(remote_iov, riov_count).await?;
+    validate_user_iovs(&local_iovs)?;
+    validate_user_iovs(&remote_iovs)?;
 
     let mut total_bytes_copied = 0usize;
 
@@ -55,9 +67,10 @@ async fn process_vm_rw(
     let mut remote_iov_idx = 0usize;
     let mut remote_iov_curr_offset = 0usize;
 
-    // Heap-allocate the bounce page only for writes so it doesn't bloat the async state machine.
+    // Heap-allocate the bounce page only for writes so it doesn't bloat the async state machine;
+    // wrap in `ZeroizeBuf` so copied cross-process data is scrubbed on every exit path.
     let mut kbuf = if write {
-        Some(vec![0u8; PAGE_SIZE])
+        Some(ZeroizeBuf(vec![0u8; PAGE_SIZE]))
     } else {
         None
     };
@@ -110,7 +123,7 @@ async fn process_vm_rw(
 
         let copy_result = if let Some(buf) = kbuf.as_mut() {
             async {
-                copy_from_user_slice(local_va, &mut buf[..chunk_sz]).await?;
+                copy_from_user_slice(local_va, &mut buf.0[..chunk_sz]).await?;
 
                 // Pin the remote page for write (resolving CoW if shared).
                 // SAFETY: We exclusively copy `chunk_sz` bytes within one page frame.
@@ -130,7 +143,7 @@ async fn process_vm_rw(
                         chunk_sz,
                     )
                 };
-                remote_pg_slice.copy_from_slice(&buf[..chunk_sz]);
+                remote_pg_slice.copy_from_slice(&buf.0[..chunk_sz]);
                 Ok(())
             }
             .await

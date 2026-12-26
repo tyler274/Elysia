@@ -2,6 +2,11 @@
 //!
 //! Written with zero `kani::assume` / `kani::any_where` escapes.
 
+use crate::cat_mba::{
+    CatMbaError, HW_POISON_U32, HW_POISON_U64, L3CatCaps, MAX_CLOS_IDS, MAX_L3_CAT_WAY_BITS,
+    MBA_MAX_THROTTLE_PCT, PQR_ASSOC_RMID_MASK, decode_pqr_assoc, encode_pqr_assoc,
+    is_contiguous_nonzero_mask, validate_msr_read,
+};
 use crate::cppc::{AmdCppcCap1, AmdCppcReq, AmdCppcReq2, freq_to_perf, perf_to_freq};
 use crate::epp::{AmdCpuCoreType, epp_values_for_soc};
 use crate::hfi::{
@@ -99,5 +104,58 @@ fn amd_hfi_header_and_bitmap_fail_closed() {
             kani::any::<u8>() as usize,
             kani::any::<u8>() as usize,
         );
+    }
+}
+
+#[kani::proof]
+fn amd_cat_mask_contiguous_and_bounded() {
+    let mask: u64 = kani::any();
+    let cbm_len: u32 = kani::any();
+    let ok = is_contiguous_nonzero_mask(mask, cbm_len);
+    if ok {
+        assert!(cbm_len >= 1 && cbm_len <= MAX_L3_CAT_WAY_BITS);
+        assert!(mask != 0 && mask != HW_POISON_U64);
+        assert!((mask & !((1u64 << cbm_len) - 1)) == 0);
+        let shifted = mask >> mask.trailing_zeros();
+        assert!((shifted + 1).is_power_of_two());
+    }
+}
+
+#[kani::proof]
+fn amd_cat_cdp_mba_and_poison_fail_closed() {
+    let eax: u32 = kani::any();
+    let edx: u32 = kani::any();
+    let cdp: bool = kani::any();
+    let mba: bool = kani::any();
+    let mba_max: u8 = kani::any();
+    assert!(validate_msr_read(HW_POISON_U64) == Err(CatMbaError::HardwarePoison));
+    if let Ok(caps) = L3CatCaps::parse(eax, edx, cdp, mba, mba_max) {
+        assert!(eax != HW_POISON_U32 && edx != HW_POISON_U32);
+        assert!(caps.cbm_len >= 1 && caps.cbm_len <= MAX_L3_CAT_WAY_BITS);
+        assert!(caps.clos_count >= 1 && caps.clos_count <= MAX_CLOS_IDS);
+        let req_pct: u8 = kani::any();
+        match caps.clamp_mba_throttle(req_pct) {
+            Ok(pct) => {
+                assert!(mba);
+                assert!(pct <= caps.mba_max_throttle_pct);
+                assert!(pct <= MBA_MAX_THROTTLE_PCT);
+            }
+            Err(CatMbaError::MbaUnsupported) => assert!(!mba),
+            Err(_) => unreachable!(),
+        }
+    }
+}
+
+#[kani::proof]
+fn amd_pqr_assoc_roundtrip_and_poison_rejected() {
+    let rmid: u32 = kani::any();
+    let clos_id: u16 = kani::any();
+    let clos_count: u16 = kani::any();
+    assert!(decode_pqr_assoc(HW_POISON_U64, 16) == Err(CatMbaError::HardwarePoison));
+    if let Ok(raw) = encode_pqr_assoc(rmid, clos_id, clos_count) {
+        assert!(rmid <= PQR_ASSOC_RMID_MASK);
+        assert!(clos_count >= 1 && clos_count <= MAX_CLOS_IDS);
+        assert!(clos_id < clos_count);
+        assert!(decode_pqr_assoc(raw, clos_count) == Ok((rmid, clos_id)));
     }
 }

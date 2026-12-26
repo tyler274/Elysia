@@ -1257,3 +1257,78 @@ fn kani_eac_v2_karl_pair_biconditional() {
         (boot_gen == 0) == (seed == 0)
     );
 }
+
+#[kani::proof]
+fn kani_strict_partition_ptrace_never_crosses_partitions() {
+    use crate::redteam_iso::can_ptrace_strict_partition;
+
+    let caller = CredSnapshot {
+        uid: kani::any(),
+        euid: kani::any(),
+        suid: kani::any(),
+        gid: kani::any(),
+        egid: kani::any(),
+        sgid: kani::any(),
+        cap_sys_ptrace: kani::any(),
+        partition_id: kani::any(),
+    };
+    let target = CredSnapshot {
+        uid: kani::any(),
+        euid: kani::any(),
+        suid: kani::any(),
+        gid: kani::any(),
+        egid: kani::any(),
+        sgid: kani::any(),
+        cap_sys_ptrace: kani::any(),
+        partition_id: kani::any(),
+    };
+    let dump_raw: u32 = kani::any();
+    if let Some(dumpable) = DumpableState::from_raw(dump_raw) {
+        let res = can_ptrace_strict_partition(&caller, &target, dumpable, PtraceMode::Attach);
+        if caller.partition_id != target.partition_id {
+            assert_eq!(res, Err(crate::SecurityError::Eperm));
+        } else if !caller.cap_sys_ptrace && dumpable != DumpableState::User {
+            assert_eq!(res, Err(crate::SecurityError::Eperm));
+        }
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(18)]
+fn kani_scrub_kmsg_pointers_idempotent_and_preserves_len() {
+    use crate::redteam_iso::try_scrub_at;
+
+    let mut buf: [u8; 8] = kani::any();
+    let orig = buf;
+    let res = try_scrub_at(&mut buf, 0);
+    assert_eq!(buf.len(), 8);
+    if let Some(end) = res {
+        assert!(end >= 7 && end <= 8);
+        assert_eq!(buf[0], b'0');
+        assert!(buf[1] == b'x' || buf[1] == b'X');
+        assert_eq!(buf[2], b'0');
+        assert_eq!(buf[6], b'0');
+        // Second pass on already-scrubbed token must not match again.
+        assert_eq!(try_scrub_at(&mut buf, 0), None);
+    } else {
+        assert_eq!(buf, orig);
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(18)]
+fn kani_scrub_kmsg_bare_16hex_kernel_pointer() {
+    use crate::redteam_iso::try_scrub_at;
+
+    let mut buf: [u8; 16] = *b"ffff888000001000";
+    let last: u8 = kani::any();
+    buf[15] = last;
+    let res = try_scrub_at(&mut buf, 0);
+    if last.is_ascii_hexdigit() {
+        assert_eq!(res, Some(16));
+        assert_eq!(&buf, b"0000000000000000");
+        assert_eq!(try_scrub_at(&mut buf, 0), None);
+    } else {
+        assert_eq!(res, None);
+    }
+}
