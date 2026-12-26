@@ -29,13 +29,16 @@ impl LogRecord {
     /// Encodes this log record into a framed big-endian byte buffer with CRC32C.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = alloc::vec![0u8; XLOG_REC_HEADER_SIZE + self.payload.len()];
-        out[0..4].copy_from_slice(&XLOG_HEADER_MAGIC_NUM.to_be_bytes());
-        out[4..8].copy_from_slice(&self.cycle.to_be_bytes());
-        out[8..16].copy_from_slice(&self.lsn.to_be_bytes());
-        out[16..20].copy_from_slice(&(self.payload.len() as u32).to_be_bytes());
-        out[20..24].copy_from_slice(&(self.target_ino as u32).to_be_bytes());
-        out[XLOG_REC_HEADER_SIZE..].copy_from_slice(&self.payload);
+        let mut hdr = [0u8; XLOG_REC_HEADER_SIZE];
+        hdr[0..4].copy_from_slice(&XLOG_HEADER_MAGIC_NUM.to_be_bytes());
+        hdr[4..8].copy_from_slice(&self.cycle.to_be_bytes());
+        hdr[8..16].copy_from_slice(&self.lsn.to_be_bytes());
+        hdr[16..20].copy_from_slice(&(self.payload.len() as u32).to_be_bytes());
+        hdr[20..24].copy_from_slice(&(self.target_ino as u32).to_be_bytes());
+        // Avoid zero-filling the entire payload before copy_from_slice.
+        let mut out = Vec::with_capacity(XLOG_REC_HEADER_SIZE + self.payload.len());
+        out.extend_from_slice(&hdr);
+        out.extend_from_slice(&self.payload);
         xfs_write_crc(&mut out, XLOG_CRC_OFFSET);
         out
     }
@@ -70,26 +73,39 @@ impl LogRecord {
     }
 }
 
-/// Validates strictly increasing LSN order across a sequence of decoded records
-/// and filters out already-applied records (`lsn <= last_checkpoint_lsn`).
-pub fn records_to_replay(
+/// Validates strictly increasing LSN order across `records` and returns the
+/// index of the first record with `lsn > last_checkpoint_lsn`, if any.
+fn records_to_replay_start(
     records: &[LogRecord],
     last_checkpoint_lsn: u64,
-) -> Result<Vec<&LogRecord>, XfsError> {
+) -> Result<Option<usize>, XfsError> {
     let mut prev: Option<u64> = None;
-    let mut pending = Vec::new();
-    for rec in records {
+    let mut first_pending: Option<usize> = None;
+    for (i, rec) in records.iter().enumerate() {
         if let Some(p) = prev
             && rec.lsn <= p
         {
             return Err(XfsError::InvalidLogRecord);
         }
         prev = Some(rec.lsn);
-        if rec.lsn > last_checkpoint_lsn {
-            pending.push(rec);
+        if first_pending.is_none() && rec.lsn > last_checkpoint_lsn {
+            first_pending = Some(i);
         }
     }
-    Ok(pending)
+    Ok(first_pending)
+}
+
+/// Validates strictly increasing LSN order across a sequence of decoded records
+/// and returns the exact pending suffix (`lsn > last_checkpoint_lsn`) in a single
+/// allocation.
+pub fn records_to_replay(
+    records: &[LogRecord],
+    last_checkpoint_lsn: u64,
+) -> Result<Vec<&LogRecord>, XfsError> {
+    let Some(start) = records_to_replay_start(records, last_checkpoint_lsn)? else {
+        return Ok(Vec::new());
+    };
+    Ok(records[start..].iter().collect())
 }
 
 #[cfg(test)]
@@ -118,5 +134,87 @@ mod tests {
         let all = alloc::vec![r1, r2];
         assert_eq!(records_to_replay(&all, 10).unwrap().len(), 1);
         assert_eq!(records_to_replay(&all, 11).unwrap().len(), 0);
+        assert_eq!(records_to_replay(&all, 9).unwrap().len(), 2);
+
+        // Non-monotonic LSN after first_pending must still be rejected.
+        let bad = alloc::vec![
+            LogRecord {
+                lsn: 10,
+                cycle: 1,
+                target_ino: 128,
+                payload: alloc::vec![],
+            },
+            LogRecord {
+                lsn: 12,
+                cycle: 1,
+                target_ino: 128,
+                payload: alloc::vec![],
+            },
+            LogRecord {
+                lsn: 11,
+                cycle: 1,
+                target_ino: 128,
+                payload: alloc::vec![],
+            },
+        ];
+        assert_eq!(records_to_replay(&bad, 5), Err(XfsError::InvalidLogRecord));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_log_replay_suffix_strictly_increasing_and_filtered() {
+        let l0: u64 = kani::any();
+        let l1: u64 = kani::any();
+        let l2: u64 = kani::any();
+        let cp: u64 = kani::any();
+        let recs = [
+            LogRecord {
+                lsn: l0,
+                cycle: 1,
+                target_ino: 1,
+                payload: Vec::new(),
+            },
+            LogRecord {
+                lsn: l1,
+                cycle: 1,
+                target_ino: 2,
+                payload: Vec::new(),
+            },
+            LogRecord {
+                lsn: l2,
+                cycle: 1,
+                target_ino: 3,
+                payload: Vec::new(),
+            },
+        ];
+        match records_to_replay_start(&recs, cp) {
+            Ok(start) => {
+                assert!(l0 < l1 && l1 < l2);
+                let pending_len = match start {
+                    Some(s) => {
+                        assert!(s < 3);
+                        assert!(recs[s].lsn > cp);
+                        if s > 0 {
+                            assert!(recs[s - 1].lsn <= cp);
+                        }
+                        3 - s
+                    }
+                    None => {
+                        assert!(l2 <= cp);
+                        0
+                    }
+                };
+                let expected = usize::from(l0 > cp) + usize::from(l1 > cp) + usize::from(l2 > cp);
+                assert_eq!(pending_len, expected);
+            }
+            Err(XfsError::InvalidLogRecord) => {
+                assert!(!(l0 < l1 && l1 < l2));
+            }
+            Err(_) => panic!("unexpected error variant"),
+        }
     }
 }
