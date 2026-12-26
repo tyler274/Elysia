@@ -230,10 +230,24 @@ impl<const N: usize> DatasetPool<N> {
 
     /// Atomically claim exclusive reap ownership from either `Mounted` or
     /// `Allocating` (failed-spawn cleanup).
+    ///
+    /// Uses a single CAS loop so a concurrent `Allocating -> Mounted`
+    /// transition can never skip reaping and leak an ephemeral dataset.
     #[must_use]
     pub fn begin_reap(&self, idx: usize) -> bool {
-        self.cas(idx, DATASET_MOUNTED, DATASET_REAPING)
-            || self.cas(idx, DATASET_ALLOCATING, DATASET_REAPING)
+        let Some(slot) = self.slots.get(idx) else {
+            return false;
+        };
+        let mut cur = slot.load(Ordering::Acquire);
+        loop {
+            if cur != DATASET_ALLOCATING && cur != DATASET_MOUNTED {
+                return false;
+            }
+            match slot.compare_exchange(cur, DATASET_REAPING, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return true,
+                Err(actual) => cur = actual,
+            }
+        }
     }
 
     /// Complete destruction of a reaping slot (`Reaping -> Reaped`) and

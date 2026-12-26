@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod eval;
 pub mod governor;
 pub mod placement;
 pub mod pricing;
@@ -28,6 +29,7 @@ pub mod pricing;
 #[cfg(kani)]
 mod kani_proofs;
 
+pub use eval::{EvalWeights, PlacementComparison, compare_greedy_vs_atg};
 pub use governor::{AtgGovernorConfig, AtgGovernorDecision, AtgGovernorState, ERROR_Q_SHIFT};
 pub use placement::{
     AtgPlacementDecision, CandidateSite, InterferenceScore, MAX_PLACEMENT_CANDIDATES,

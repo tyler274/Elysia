@@ -15,6 +15,7 @@ pub mod acs_iommu;
 pub mod container_scope;
 pub mod dispatch;
 pub mod gds_llm;
+pub mod hw_safeguards;
 pub mod p2p_fsm;
 pub mod uapi;
 #[allow(missing_docs)]
@@ -24,9 +25,13 @@ pub mod zfs_bridge;
 #[cfg(all(test, loom))]
 mod loom_gds_llm;
 #[cfg(all(test, loom))]
+mod loom_hw_safeguards;
+#[cfg(all(test, loom))]
 mod loom_tests;
 
 #[cfg(kani)]
 mod kani_gds_llm;
+#[cfg(kani)]
+mod kani_hw_safeguards;
 #[cfg(kani)]
 mod kani_proofs;

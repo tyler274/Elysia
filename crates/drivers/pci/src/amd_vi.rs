@@ -510,30 +510,79 @@ pub const fn ring_bytes(log2_entries: u8) -> usize {
 }
 
 /// Advances a ring head/tail byte offset by one entry, wrapping at
-/// `ring_bytes`.
+/// `ring_bytes`. Returns `0` on invalid `ring_bytes < RING_ENTRY_SIZE` or
+/// overflowing `offset` (fail-safe against faulty MMIO reads, `DAB-1213`).
 #[inline]
 pub const fn ring_advance(offset: usize, ring_bytes: usize) -> usize {
-    let next = offset + RING_ENTRY_SIZE;
-    if next >= ring_bytes { 0 } else { next }
+    if ring_bytes < RING_ENTRY_SIZE {
+        return 0;
+    }
+    match offset.checked_add(RING_ENTRY_SIZE) {
+        Some(next) if next < ring_bytes => next,
+        _ => 0,
+    }
 }
 
 /// Normalizes a raw Head/Tail Pointer Register value into a ring byte offset
 /// (`bits 18:4`, wrapped into `0..ring_bytes`).
+///
+/// Returns `None` on invalid `ring_bytes == 0` or all-ones bus-fault reads
+/// (`u64::MAX`, `DAB-1213`).
+#[inline]
+pub const fn ring_ptr_checked(reg: u64, ring_bytes: usize) -> Option<usize> {
+    if ring_bytes < RING_ENTRY_SIZE || reg == u64::MAX {
+        return None;
+    }
+    Some(((reg & 0x7_FFF0) as usize) % ring_bytes)
+}
+
+/// Normalizes a raw Head/Tail Pointer Register value into a ring byte offset
+/// (`bits 18:4`, wrapped into `0..ring_bytes`). Returns `0` on zero/invalid
+/// `ring_bytes` or `u64::MAX` bus-fault reads.
 #[inline]
 pub const fn ring_ptr(reg: u64, ring_bytes: usize) -> usize {
-    ((reg & 0x7_FFF0) as usize) % ring_bytes
+    match ring_ptr_checked(reg, ring_bytes) {
+        Some(off) => off,
+        None => 0,
+    }
+}
+
+/// Checked free-entry count for an IOMMU ring (`CWE-190`/`CWE-369` safe).
+///
+/// Rejects `ring_bytes < RING_ENTRY_SIZE`, unaligned or out-of-bounds
+/// `head`/`tail`, or a full/corrupt ring state.
+#[inline]
+pub const fn ring_free_entries_checked(
+    head: usize,
+    tail: usize,
+    ring_bytes: usize,
+) -> Option<usize> {
+    if ring_bytes < RING_ENTRY_SIZE
+        || !ring_bytes.is_multiple_of(RING_ENTRY_SIZE)
+        || head >= ring_bytes
+        || tail >= ring_bytes
+    {
+        return None;
+    }
+    let used = if tail >= head {
+        tail - head
+    } else {
+        (ring_bytes - head) + tail
+    };
+    let rem = ring_bytes - used;
+    let slots = rem / RING_ENTRY_SIZE;
+    if slots == 0 { None } else { Some(slots - 1) }
 }
 
 /// Number of free entries in a ring given producer `tail` and consumer `head`
 /// byte offsets (one slot is always kept empty to disambiguate full/empty).
+/// Returns `0` on invalid or out-of-range inputs instead of panicking.
 #[inline]
 pub const fn ring_free_entries(head: usize, tail: usize, ring_bytes: usize) -> usize {
-    let used = if tail >= head {
-        tail - head
-    } else {
-        ring_bytes - head + tail
-    };
-    (ring_bytes - used) / RING_ENTRY_SIZE - 1
+    match ring_free_entries_checked(head, tail, ring_bytes) {
+        Some(n) => n,
+        None => 0,
+    }
 }
 
 /// DTE qword 0: `V` (valid).
@@ -1139,6 +1188,15 @@ mod tests {
         assert_eq!(ring_ptr(4096, 4096), 0);
         assert_eq!(ring_free_entries(0, 0, 4096), 255);
         assert_eq!(ring_free_entries(0, 4080, 4096), 0);
+        // Faulty/unplugged MMIO inputs must never panic (`CWE-369`/`CWE-190`).
+        assert_eq!(ring_ptr_checked(u64::MAX, 4096), None);
+        assert_eq!(ring_ptr_checked(0x100, 0), None);
+        assert_eq!(ring_ptr(u64::MAX, 0), 0);
+        assert_eq!(ring_advance(usize::MAX, 4096), 0);
+        assert_eq!(ring_advance(0, 0), 0);
+        assert_eq!(ring_free_entries_checked(4096, 0, 4096), None);
+        assert_eq!(ring_free_entries_checked(0, 0, 0), None);
+        assert_eq!(ring_free_entries(usize::MAX, usize::MAX, 0), 0);
     }
 
     #[test]
@@ -1344,5 +1402,24 @@ mod kani_proofs {
         let next = ring_advance(tail, bytes);
         assert!(next < bytes && next % RING_ENTRY_SIZE == 0);
         assert!(ring_free_entries(head, tail, bytes) < (bytes / RING_ENTRY_SIZE));
+    }
+
+    #[kani::proof]
+    fn ring_checked_helpers_never_panic_on_any_input() {
+        let reg: u64 = kani::any();
+        let head: usize = kani::any();
+        let tail: usize = kani::any();
+        let bytes: usize = kani::any();
+
+        if let Some(off) = ring_ptr_checked(reg, bytes) {
+            assert!(off < bytes && reg != u64::MAX && bytes >= RING_ENTRY_SIZE);
+        }
+        if let Some(free) = ring_free_entries_checked(head, tail, bytes) {
+            assert!(bytes >= RING_ENTRY_SIZE);
+            assert!(head < bytes && tail < bytes);
+            assert!(free < bytes / RING_ENTRY_SIZE);
+        }
+        let next = ring_advance(head, bytes);
+        assert!(bytes < RING_ENTRY_SIZE || next < bytes);
     }
 }

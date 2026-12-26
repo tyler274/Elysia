@@ -150,6 +150,27 @@ impl<const N: usize> EmPerfDomain<N> {
         let idx = self.get_efficient_state(capped);
         self.states[idx].cost.saturating_mul(sum_util)
     }
+
+    /// Overflow-checked energy computation returning `None` if `ps.cost * sum_util`
+    /// would exceed `u64::MAX`.
+    #[must_use]
+    pub fn checked_energy(
+        &self,
+        max_util: u64,
+        sum_util: u64,
+        allowed_cpu_cap: u64,
+    ) -> Option<u64> {
+        if sum_util == 0 {
+            return Some(0);
+        }
+        let capped = if max_util < allowed_cpu_cap {
+            max_util
+        } else {
+            allowed_cpu_cap
+        };
+        let idx = self.get_efficient_state(capped);
+        self.states[idx].cost.checked_mul(sum_util)
+    }
 }
 
 /// Selects the domain index minimizing marginal energy (`delta_E`) for placing
@@ -228,5 +249,7 @@ mod tests {
         );
         // Zero sum_util always yields 0 energy.
         assert_eq!(little.compute_energy(200, 0, 400), 0);
+        assert_eq!(little.checked_energy(200, 0, 400), Some(0));
+        assert_eq!(little.checked_energy(200, u64::MAX, 400), None);
     }
 }
