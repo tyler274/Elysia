@@ -43,7 +43,8 @@ use crate::backend::{
     derive_blind_u64, validate_branch_disp_i32, validate_reloc_target_pc,
 };
 use crate::policy::{
-    BpfJitPolicy, DEFAULT_MAX_JIT_STACK_SIZE, JitArch, JitConfig, JitError, JitImage, JitMetadata,
+    BpfJitPolicy, DEFAULT_MAX_JIT_BYTES, DEFAULT_MAX_JIT_STACK_SIZE, JitArch, JitConfig, JitError,
+    JitImage, JitMetadata,
 };
 
 /// Intel/AMD CET Indirect Branch Tracking landing pad (`ENDBR64`).
@@ -133,11 +134,22 @@ impl JitBackend for X86_64JitBackend {
                 stack_size: cfg.stack_size,
             });
         }
+        if cfg.max_jit_bytes == 0 || cfg.max_jit_bytes > DEFAULT_MAX_JIT_BYTES {
+            return Err(JitError::ImageTooLarge {
+                len: 0,
+                max: DEFAULT_MAX_JIT_BYTES,
+            });
+        }
         validate_program_encoding(insns).map_err(JitError::InvalidInstruction)?;
 
         let strict = cfg.policy.requires_hardening();
+        let initial_cap = insns
+            .len()
+            .saturating_mul(16)
+            .saturating_add(64)
+            .min(cfg.max_jit_bytes);
         let mut em = Emitter {
-            code: Vec::with_capacity(insns.len().saturating_mul(16).saturating_add(64)),
+            code: Vec::with_capacity(initial_cap),
             relocs: Vec::new(),
             strict,
             blind_seed: cfg.blind_seed,
@@ -151,6 +163,12 @@ impl JitBackend for X86_64JitBackend {
         let mut insn_offsets = vec![0usize; insns.len()];
         let mut pc = 0usize;
         while pc < insns.len() {
+            if em.code.len() > cfg.max_jit_bytes {
+                return Err(JitError::ImageTooLarge {
+                    len: em.code.len(),
+                    max: cfg.max_jit_bytes,
+                });
+            }
             insn_offsets[pc] = em.code.len();
             let insn = insns[pc];
             let stride = em.emit_insn(insns, pc, insn)?;

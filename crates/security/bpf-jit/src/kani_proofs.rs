@@ -221,3 +221,25 @@ fn kani_elysia_wx_backend_no_rwx_and_stale_handle_fenced() {
     assert!(backend.permissions(h1).is_none());
     assert!(backend.invariants_hold());
 }
+
+#[kani::proof]
+fn kani_tail_call_depth_and_disp_saturation() {
+    let depth: u32 = kani::any();
+    let res = crate::policy::validate_tail_call_depth(depth);
+    assert_eq!(res.is_ok(), depth < crate::policy::MAX_TAIL_CALL_DEPTH);
+
+    let from_end: usize = kani::any();
+    let to: usize = kani::any();
+    if let Err(crate::policy::JitError::BranchOutOfRange { disp, .. }) =
+        validate_branch_disp_i32(0, 0, from_end, to)
+    {
+        let exact = (to as i128) - (from_end as i128);
+        if exact < i64::MIN as i128 {
+            assert_eq!(disp, i64::MIN);
+        } else if exact > i64::MAX as i128 {
+            assert_eq!(disp, i64::MAX);
+        } else {
+            assert_eq!(disp as i128, exact);
+        }
+    }
+}

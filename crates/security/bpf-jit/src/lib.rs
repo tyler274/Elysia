@@ -35,7 +35,8 @@ pub use backend::{
 use bpf::VerifiedProgram;
 pub use policy::{
     BpfJitPolicy, DEFAULT_MAX_JIT_BYTES, DEFAULT_MAX_JIT_STACK_SIZE, JitArch, JitConfig, JitError,
-    JitImage, JitMetadata, WxExecPageBackend, WxJitSlot, WxPermissions, WxSealState,
+    JitImage, JitMetadata, MAX_TAIL_CALL_DEPTH, WxExecPageBackend, WxJitSlot, WxPermissions,
+    WxSealState, validate_tail_call_depth,
 };
 pub use riscv64::Riscv64JitBackend;
 pub use wx_backend::{ElysiaWxExecPageBackend, WxSlotHandle};
@@ -994,6 +995,60 @@ mod tests {
         assert_eq!(
             img.seal_rx(1024),
             Err(JitError::UnresolvedRelocation { index: 0 })
+        );
+    }
+
+    #[test]
+    fn tail_call_limit_max_jit_bytes_and_disp_saturation() {
+        assert_eq!(validate_tail_call_depth(0), Ok(()));
+        assert_eq!(validate_tail_call_depth(MAX_TAIL_CALL_DEPTH - 1), Ok(()));
+        assert_eq!(
+            validate_tail_call_depth(MAX_TAIL_CALL_DEPTH),
+            Err(JitError::TailCallLimitExceeded {
+                depth: MAX_TAIL_CALL_DEPTH
+            })
+        );
+
+        let prog = verify_prog(&[
+            BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_0, 0, 0, 7),
+            BpfInsn::exit(),
+        ]);
+        let backend = X86_64JitBackend::new();
+        let mut zero_cfg = JitConfig::strict(42);
+        zero_cfg.max_jit_bytes = 0;
+        assert!(matches!(
+            backend.compile_verified(&prog, &zero_cfg),
+            Err(JitError::ImageTooLarge { .. })
+        ));
+        let mut huge_cfg = JitConfig::strict(42);
+        huge_cfg.max_jit_bytes = DEFAULT_MAX_JIT_BYTES + 1;
+        assert!(matches!(
+            backend.compile_verified(&prog, &huge_cfg),
+            Err(JitError::ImageTooLarge { .. })
+        ));
+        let mut tiny_cfg = JitConfig::strict(42);
+        tiny_cfg.max_jit_bytes = 8;
+        assert!(matches!(
+            backend.compile_verified(&prog, &tiny_cfg),
+            Err(JitError::ImageTooLarge { .. })
+        ));
+
+        // Branch displacement diagnostic must saturate cleanly without wrapping.
+        assert_eq!(
+            validate_branch_disp_i32(0, 1, 0, usize::MAX),
+            Err(JitError::BranchOutOfRange {
+                pc: 0,
+                target: 1,
+                disp: i64::MAX,
+            })
+        );
+        assert_eq!(
+            validate_branch_disp_i32(1, 0, usize::MAX, 0),
+            Err(JitError::BranchOutOfRange {
+                pc: 1,
+                target: 0,
+                disp: i64::MIN,
+            })
         );
     }
 }
