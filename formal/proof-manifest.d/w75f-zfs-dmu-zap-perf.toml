@@ -1,0 +1,15 @@
+[[entry]]
+proof = "formal/verus/w75f_zfs_dmu_zap_perf_invariants.rs"
+targets = ["crates/zfs/elysia-zfs/src/dmu.rs"]
+symbols = [
+  "DnodePhys",
+  "resolve_dnode_blkptr",
+  "read_zap_entries",
+  "encode_micro_zap",
+  "parse_micro_zap",
+  "parse_fat_zap_leaf",
+  "zap_hash",
+  "encode_fat_zap",
+]
+constants = { DNODE_SIZE = 512, DNODE_CORE_SIZE = 64, ZAP_LEAF_CHUNKSIZE = 24, ZAP_LEAF_ARRAY_BYTES = 21 }
+binding = "model-bound"

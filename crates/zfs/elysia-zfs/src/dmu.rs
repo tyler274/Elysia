@@ -42,6 +42,42 @@ const ZAP_LEAF_CHUNKSIZE: usize = 24;
 const ZAP_LEAF_ARRAY_BYTES: usize = 21;
 const CHAIN_END: u16 = 0xffff;
 const ZFS_CRC64_POLY: u64 = 0xC96C_5795_D787_0F42;
+const ZFS_CRC64_TABLE: [u64; 256] = build_crc64_table();
+
+const fn build_crc64_table() -> [u64; 256] {
+    let mut table = [0u64; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut x = i as u64;
+        let mut bit = 0usize;
+        while bit < 8 {
+            x = (x >> 1) ^ if (x & 1) != 0 { ZFS_CRC64_POLY } else { 0 };
+            bit += 1;
+        }
+        table[i] = x;
+        i += 1;
+    }
+    table
+}
+
+/// Inserts non-zero `id` into `leaf_blks` preserving discovery order while
+/// avoiding `O(N^2)` scans via a 1-entry run cache and sorted index.
+#[inline]
+fn push_unique_leaf_blk(
+    leaf_blks: &mut Vec<u64>,
+    seen_sorted: &mut Vec<u64>,
+    last_id: &mut u64,
+    id: u64,
+) {
+    if id == 0 || id == *last_id {
+        return;
+    }
+    *last_id = id;
+    if let Err(pos) = seen_sorted.binary_search(&id) {
+        seen_sorted.insert(pos, id);
+        leaf_blks.push(id);
+    }
+}
 
 /// Decoded on-disk `dnode_phys_t` (512 bytes or `(extra_slots + 1) * 512` bytes).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -281,6 +317,9 @@ pub fn resolve_dnode_blkptr<D: BlockDevice>(
     let shift = (dnode.dn_indblkshift as u32)
         .checked_sub(7)
         .ok_or(ZfsError::InvalidDmuObject("invalid dn_indblkshift"))?;
+    if shift >= 64 {
+        return Err(ZfsError::InvalidDmuObject("invalid dn_indblkshift"));
+    }
     let epb_mask = (1u64 << shift) - 1;
 
     let top_shift = shift
@@ -452,11 +491,8 @@ pub fn read_zap_entries<D: BlockDevice>(
     let ptrtbl_shift = endian.read_u64(blk0[32..40].try_into().unwrap());
 
     let mut leaf_blks: Vec<u64> = Vec::new();
-    let mut push_unique = |id: u64| {
-        if id != 0 && !leaf_blks.contains(&id) {
-            leaf_blks.push(id);
-        }
-    };
+    let mut seen_sorted: Vec<u64> = Vec::new();
+    let mut last_id: u64 = 0;
 
     if ptrtbl_numblks == 0 {
         // Embedded pointer table occupies the second half of block 0.
@@ -465,14 +501,22 @@ pub fn read_zap_entries<D: BlockDevice>(
         for i in 0..count {
             let off = half + i * 8;
             let leaf_id = endian.read_u64(blk0[off..off + 8].try_into().unwrap());
-            push_unique(leaf_id);
+            push_unique_leaf_blk(&mut leaf_blks, &mut seen_sorted, &mut last_id, leaf_id);
         }
     } else {
         for b in 0..ptrtbl_numblks {
-            let pt_blk = read_dnode_block(dev, dnode, ptrtbl_blk + b, ctx)?;
+            let pt_blkid = ptrtbl_blk
+                .checked_add(b)
+                .ok_or(ZfsError::InvalidDmuObject("fatZAP ptrtbl block overflow"))?;
+            let pt_blk = read_dnode_block(dev, dnode, pt_blkid, ctx)?;
             let (chunks, _) = pt_blk.as_chunks::<8>();
             for c in chunks {
-                push_unique(endian.read_u64(*c));
+                push_unique_leaf_blk(
+                    &mut leaf_blks,
+                    &mut seen_sorted,
+                    &mut last_id,
+                    endian.read_u64(*c),
+                );
             }
         }
     }
@@ -543,34 +587,26 @@ pub fn parse_micro_zap(blk: &[u8], endian: Endianness) -> Result<Vec<ZapEntry>, 
     if blk.len() < 64 {
         return Err(ZfsError::InvalidDmuObject("microZAP block too short"));
     }
-    let mut out = Vec::new();
-    let mut off = 64usize;
-    while off + 64 <= blk.len() {
-        let name_bytes = &blk[off + 14..off + 64];
+    let slots = &blk[64..];
+    let (chunks, _) = slots.as_chunks::<64>();
+    let non_empty = chunks.iter().filter(|c| c[14] != 0).count();
+    let mut out = Vec::with_capacity(non_empty);
+    for c in chunks {
+        if c[14] == 0 {
+            continue;
+        }
+        let name_bytes = &c[14..64];
         let nul = name_bytes
             .iter()
             .position(|&b| b == 0)
             .unwrap_or(name_bytes.len());
-        if nul > 0 {
-            let val = endian.read_u64([
-                blk[off],
-                blk[off + 1],
-                blk[off + 2],
-                blk[off + 3],
-                blk[off + 4],
-                blk[off + 5],
-                blk[off + 6],
-                blk[off + 7],
-            ]);
-            let name =
-                core::str::from_utf8(&name_bytes[..nul]).map_err(|_| ZfsError::InvalidUtf8)?;
-            out.push(ZapEntry {
-                name: String::from(name),
-                int_size: 8,
-                raw_value: val.to_be_bytes().to_vec(),
-            });
-        }
-        off += 64;
+        let val = endian.read_u64([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        let name = core::str::from_utf8(&name_bytes[..nul]).map_err(|_| ZfsError::InvalidUtf8)?;
+        out.push(ZapEntry {
+            name: String::from(name),
+            int_size: 8,
+            raw_value: val.to_be_bytes().to_vec(),
+        });
     }
     Ok(out)
 }
@@ -608,25 +644,36 @@ pub fn parse_fat_zap_leaf(
         Endianness::Big => u16::from_be_bytes([slice[0], slice[1]]),
     };
 
+    let read_chain_into =
+        |buf: &mut [u8], start_chunk: u16, total_bytes: usize| -> Result<(), ZfsError> {
+            let mut written = 0usize;
+            let mut cur = start_chunk;
+            let mut hops = 0usize;
+            while written < total_bytes {
+                if cur == CHAIN_END || (cur as usize) >= num_chunks || hops > num_chunks {
+                    return Err(ZfsError::InvalidDmuObject("fatZAP array chain broken"));
+                }
+                let c_off = chunks_offset + (cur as usize) * ZAP_LEAF_CHUNKSIZE;
+                if leaf[c_off] != ZAP_CHUNK_ARRAY {
+                    return Err(ZfsError::InvalidDmuObject("fatZAP expected array chunk"));
+                }
+                let take = ZAP_LEAF_ARRAY_BYTES.min(total_bytes - written);
+                buf[written..written + take].copy_from_slice(&leaf[c_off + 1..c_off + 1 + take]);
+                written += take;
+                cur = read_u16(&leaf[c_off + 22..c_off + 24]);
+                hops += 1;
+            }
+            Ok(())
+        };
+
     let read_chain = |start_chunk: u16, total_bytes: usize| -> Result<Vec<u8>, ZfsError> {
-        let mut buf = Vec::with_capacity(total_bytes);
-        let mut cur = start_chunk;
-        let mut hops = 0usize;
-        while buf.len() < total_bytes {
-            if cur == CHAIN_END || (cur as usize) >= num_chunks || hops > num_chunks {
-                return Err(ZfsError::InvalidDmuObject("fatZAP array chain broken"));
-            }
-            let c_off = chunks_offset + (cur as usize) * ZAP_LEAF_CHUNKSIZE;
-            if leaf[c_off] != ZAP_CHUNK_ARRAY {
-                return Err(ZfsError::InvalidDmuObject("fatZAP expected array chunk"));
-            }
-            let take = ZAP_LEAF_ARRAY_BYTES.min(total_bytes - buf.len());
-            buf.extend_from_slice(&leaf[c_off + 1..c_off + 1 + take]);
-            cur = read_u16(&leaf[c_off + 22..c_off + 24]);
-            hops += 1;
-        }
+        let mut buf = alloc::vec![0u8; total_bytes];
+        read_chain_into(&mut buf, start_chunk, total_bytes)?;
         Ok(buf)
     };
+
+    let mut name_stack = [0u8; 64];
+    let mut name_scratch: Vec<u8> = Vec::new();
 
     for idx in 0..num_chunks {
         let off = chunks_offset + idx * ZAP_LEAF_CHUNKSIZE;
@@ -639,7 +686,14 @@ pub fn parse_fat_zap_leaf(
         let value_chunk = read_u16(&leaf[off + 8..off + 10]);
         let value_numints = read_u16(&leaf[off + 10..off + 12]) as usize;
 
-        let name_raw = read_chain(name_chunk, name_numints)?;
+        let name_raw: &[u8] = if name_numints <= name_stack.len() {
+            read_chain_into(&mut name_stack[..name_numints], name_chunk, name_numints)?;
+            &name_stack[..name_numints]
+        } else {
+            name_scratch.resize(name_numints, 0);
+            read_chain_into(&mut name_scratch[..name_numints], name_chunk, name_numints)?;
+            &name_scratch[..name_numints]
+        };
         let nul = name_raw
             .iter()
             .position(|&b| b == 0)
@@ -661,16 +715,13 @@ pub fn parse_fat_zap_leaf(
 }
 
 /// Compute OpenZFS `zap_hash(salt, key)` using `ZFS_CRC64_POLY` (`0xC96C5795D7870F42`),
-/// masked to the top 28 bits (`ZAP_HASHBITS = 28`).
+/// masked to the top 28 bits (`ZAP_HASHBITS = 28`), via a compile-time 256-entry table.
 #[must_use]
 pub fn zap_hash(salt: u64, key: &str) -> u64 {
     let mut crc = salt;
     for &byte in key.as_bytes() {
-        let mut x = (crc ^ u64::from(byte)) & 0xff;
-        for _ in 0..8 {
-            x = (x >> 1) ^ if (x & 1) != 0 { ZFS_CRC64_POLY } else { 0 };
-        }
-        crc = (crc >> 8) ^ x;
+        let idx = ((crc ^ u64::from(byte)) & 0xff) as usize;
+        crc = (crc >> 8) ^ ZFS_CRC64_TABLE[idx];
     }
     crc & !((1u64 << (64 - 28)) - 1)
 }
@@ -780,6 +831,10 @@ pub fn encode_fat_zap(
             Ok(first)
         };
 
+    let mut name_stack = [0u8; 256];
+    let mut name_heap: Vec<u8> = Vec::new();
+    let mut val_heap: Vec<u8> = Vec::new();
+
     for &(name, val) in entries {
         if name.is_empty() {
             return Err(ZfsError::InvalidDmuObject("fatZAP key must not be empty"));
@@ -790,23 +845,38 @@ pub fn encode_fat_zap(
         let entry_chunk = next_free;
         next_free += 1;
 
-        let mut name_nul = Vec::with_capacity(name.len() + 1);
-        name_nul.extend_from_slice(name.as_bytes());
-        name_nul.push(0);
-        let name_chunk = alloc_chain(&mut leaf, &mut next_free, &name_nul)?;
+        let nb = name.as_bytes();
+        let name_len_nul = nb.len() + 1;
+        let name_nul: &[u8] = if name_len_nul <= name_stack.len() {
+            name_stack[..nb.len()].copy_from_slice(nb);
+            name_stack[nb.len()] = 0;
+            &name_stack[..name_len_nul]
+        } else {
+            name_heap.clear();
+            name_heap.reserve(name_len_nul);
+            name_heap.extend_from_slice(nb);
+            name_heap.push(0);
+            &name_heap
+        };
+        let name_chunk = alloc_chain(&mut leaf, &mut next_free, name_nul)?;
 
-        let (int_size, val_numints, val_bytes): (u8, u16, Vec<u8>) = match val {
-            FatZapValue::U64(v) => (8, 1, v.to_be_bytes().to_vec()),
-            FatZapValue::Bytes(b) => (1, b.len() as u16, b.to_vec()),
+        let u64_buf: [u8; 8];
+        let (int_size, val_numints, val_bytes): (u8, u16, &[u8]) = match val {
+            FatZapValue::U64(v) => {
+                u64_buf = v.to_be_bytes();
+                (8, 1, &u64_buf)
+            }
+            FatZapValue::Bytes(b) => (1, b.len() as u16, b),
             FatZapValue::U64Array(vals) => {
-                let mut buf = Vec::with_capacity(vals.len() * 8);
+                val_heap.clear();
+                val_heap.reserve(vals.len() * 8);
                 for &v in vals {
-                    buf.extend_from_slice(&v.to_be_bytes());
+                    val_heap.extend_from_slice(&v.to_be_bytes());
                 }
-                (8, vals.len() as u16, buf)
+                (8, vals.len() as u16, &val_heap)
             }
         };
-        let value_chunk = alloc_chain(&mut leaf, &mut next_free, &val_bytes)?;
+        let value_chunk = alloc_chain(&mut leaf, &mut next_free, val_bytes)?;
 
         let h = zap_hash(salt, name);
         let bucket = (h >> (64 - (bs - 5))) as usize;
@@ -1187,5 +1257,88 @@ mod tests {
         assert_eq!(parsed[1].as_bytes().unwrap(), &key_bytes);
         assert_eq!(parsed[2].name, "DSL_CRYPTO_HMAC_KEY_1");
         assert_eq!(parsed[2].as_bytes().unwrap(), &hmac_bytes);
+    }
+
+    #[test]
+    fn crc64_table_matches_bitwise_reference_for_all_bytes() {
+        for b in 0u16..=255 {
+            let mut x = b as u64;
+            for _ in 0..8 {
+                x = (x >> 1)
+                    ^ if (x & 1) != 0 {
+                        super::ZFS_CRC64_POLY
+                    } else {
+                        0
+                    };
+            }
+            assert_eq!(super::ZFS_CRC64_TABLE[b as usize], x);
+        }
+    }
+
+    #[test]
+    fn push_unique_leaf_blk_deduplicates_and_preserves_order() {
+        let mut order = alloc::vec::Vec::new();
+        let mut sorted = alloc::vec::Vec::new();
+        let mut last = 0u64;
+        for id in [0u64, 3, 3, 1, 3, 2, 0, 1, 4, 4, 2] {
+            super::push_unique_leaf_blk(&mut order, &mut sorted, &mut last, id);
+        }
+        assert_eq!(order, alloc::vec![3, 1, 2, 4]);
+        assert_eq!(sorted, alloc::vec![1, 2, 3, 4]);
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_crc64_table_matches_bitwise_all_bytes() {
+        let b: u8 = kani::any();
+        let mut x = b as u64;
+        let mut bit = 0;
+        while bit < 8 {
+            x = (x >> 1) ^ if (x & 1) != 0 { ZFS_CRC64_POLY } else { 0 };
+            bit += 1;
+        }
+        assert_eq!(ZFS_CRC64_TABLE[b as usize], x);
+    }
+
+    #[kani::proof]
+    fn kani_zap_hash_masks_to_top_28_bits() {
+        let salt: u64 = kani::any();
+        let bytes: [u8; 4] = [kani::any(), kani::any(), kani::any(), kani::any()];
+        let mut crc = salt;
+        let mut i = 0;
+        while i < 4 {
+            let idx = ((crc ^ u64::from(bytes[i])) & 0xff) as usize;
+            crc = (crc >> 8) ^ ZFS_CRC64_TABLE[idx];
+            i += 1;
+        }
+        let h = crc & !((1u64 << (64 - 28)) - 1);
+        assert_eq!(h & ((1u64 << 36) - 1), 0);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn kani_push_unique_leaf_blk_zero_ignored_and_unique() {
+        let a: u64 = kani::any();
+        let b: u64 = kani::any();
+        let mut order = Vec::with_capacity(2);
+        let mut sorted = Vec::with_capacity(2);
+        let mut last = 0u64;
+        push_unique_leaf_blk(&mut order, &mut sorted, &mut last, a);
+        push_unique_leaf_blk(&mut order, &mut sorted, &mut last, b);
+        if a == 0 && b == 0 {
+            assert!(order.is_empty());
+        } else if a == b || a == 0 || b == 0 {
+            assert_eq!(order.len(), 1);
+            assert_ne!(order[0], 0);
+        } else {
+            assert_eq!(order.len(), 2);
+            assert_eq!(order[0], a);
+            assert_eq!(order[1], b);
+            assert_ne!(order[0], order[1]);
+        }
     }
 }
