@@ -626,3 +626,19 @@ fn verify_uac2_iso_ring_wraparound_conservation() {
         step += 1;
     }
 }
+
+#[kani::proof]
+fn verify_desc_parse_rejects_oversized_header_lengths() {
+    use crate::desc::{parse_config_header, parse_device_descriptor};
+
+    let dev: [u8; 18] = kani::any();
+    if let Ok(parsed) = parse_device_descriptor(&dev) {
+        assert!(dev[0] >= 18 && usize::from(dev[0]) <= dev.len());
+        assert!(parsed.bcd_usb == u16::from_le_bytes([dev[2], dev[3]]));
+    }
+    let cfg: [u8; 9] = kani::any();
+    if let Ok(hdr) = parse_config_header(&cfg) {
+        assert!(hdr.total_length >= 9);
+        assert!(cfg[0] >= 9 && usize::from(cfg[0]) <= usize::from(hdr.total_length));
+    }
+}

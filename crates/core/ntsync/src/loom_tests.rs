@@ -188,3 +188,123 @@ fn alert_event_wakes_wait_all_without_taking_objects() {
         assert_eq!(dev.event_read(3).unwrap().signaled, 0);
     });
 }
+
+#[test]
+fn event_pulse_vs_wait_all_and_close_never_leaks() {
+    loom::model(|| {
+        let mut dev = NtsyncDevice::new();
+        dev.insert(
+            1,
+            ObjState::new_event(NtsyncEventArgs {
+                manual: 1,
+                signaled: 0,
+            }),
+        )
+        .unwrap();
+        dev.insert(
+            2,
+            ObjState::new_sem(NtsyncSemArgs { count: 1, max: 1 }).unwrap(),
+        )
+        .unwrap();
+        let shared = Arc::new(Shared {
+            dev: Mutex::new(dev),
+            cv: Condvar::new(),
+        });
+
+        let waiter = {
+            let shared = shared.clone();
+            thread::spawn(move || {
+                let mut dev = shared.dev.lock().unwrap();
+                let wid = dev.begin_wait(7, &[1, 2], None, true).unwrap();
+                shared.cv.notify_all();
+                while dev.outcome(wid).is_none() {
+                    dev = shared.cv.wait(dev).unwrap();
+                }
+                dev.end_wait(wid).unwrap()
+            })
+        };
+
+        // Ensure the waiter has queued before pulsing and closing fd 1.
+        {
+            let mut dev = shared.dev.lock().unwrap();
+            while dev.waiter_count() == 0 {
+                dev = shared.cv.wait(dev).unwrap();
+            }
+            // Pulse wakes the manual-reset wait-all waiter and leaves the event unsignaled.
+            let woke = dev.event_pulse(1).unwrap().woke;
+            assert!(woke);
+            shared.cv.notify_all();
+            // Closing the event fd while waiter may still be finishing must keep it alive
+            // until end_wait drops the queued wait reference.
+            dev.close(1);
+        }
+
+        let outcome = waiter.join().unwrap();
+        assert_eq!(outcome.index, 0);
+        assert!(!outcome.ownerdead);
+        let dev = shared.dev.lock().unwrap();
+        assert!(!dev.contains(1));
+        assert_eq!(dev.obj_refcount(1), None);
+        assert_eq!(dev.obj_refcount(2), Some(1));
+        assert_eq!(dev.sem_read(2).unwrap().count, 0);
+        assert_eq!(dev.waiter_count(), 0);
+    });
+}
+
+#[test]
+fn concurrent_mutex_unlock_grants_single_waiter() {
+    loom::model(|| {
+        let mut dev = NtsyncDevice::new();
+        dev.insert(
+            1,
+            ObjState::new_mutex(NtsyncMutexArgs { owner: 1, count: 1 }).unwrap(),
+        )
+        .unwrap();
+        let shared = Arc::new(Shared {
+            dev: Mutex::new(dev),
+            cv: Condvar::new(),
+        });
+
+        let w1 = {
+            let shared = shared.clone();
+            thread::spawn(move || {
+                let outcome = wait_any(&shared, 2, &[1]);
+                let mut dev = shared.dev.lock().unwrap();
+                assert_eq!(dev.mutex_read(1).unwrap().0.owner, 2);
+                if dev.mutex_unlock(1, 2).unwrap().woke {
+                    shared.cv.notify_all();
+                }
+                outcome
+            })
+        };
+        let w2 = {
+            let shared = shared.clone();
+            thread::spawn(move || {
+                let outcome = wait_any(&shared, 3, &[1]);
+                let mut dev = shared.dev.lock().unwrap();
+                assert_eq!(dev.mutex_read(1).unwrap().0.owner, 3);
+                if dev.mutex_unlock(1, 3).unwrap().woke {
+                    shared.cv.notify_all();
+                }
+                outcome
+            })
+        };
+
+        let woke = shared.dev.lock().unwrap().mutex_unlock(1, 1).unwrap().woke;
+        if woke {
+            shared.cv.notify_all();
+        }
+
+        let o1 = w1.join().unwrap();
+        let o2 = w2.join().unwrap();
+        assert_eq!(o1.index, 0);
+        assert_eq!(o2.index, 0);
+        assert!(!o1.ownerdead && !o2.ownerdead);
+        let dev = shared.dev.lock().unwrap();
+        assert_eq!(
+            dev.mutex_read(1).unwrap(),
+            (NtsyncMutexArgs { owner: 0, count: 0 }, false)
+        );
+        assert_eq!(dev.waiter_count(), 0);
+    });
+}

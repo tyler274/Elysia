@@ -1,0 +1,25 @@
+[[entry]]
+proof = "formal/verus/w69g_pt_hw_parsers_invariants.rs"
+targets = [
+    "crates/core/elysia-fw-tables/src/fdt.rs",
+    "crates/core/elysia-fw-tables/src/acpi.rs",
+    "crates/drivers/pci/src/lib.rs",
+    "crates/drivers/pci/src/amd_vi.rs",
+    "crates/drivers/pci/src/switch.rs",
+    "crates/drivers/pci/src/gsp_msgq.rs",
+    "crates/drivers/usb/src/desc.rs",
+    "crates/drivers/usb/src/enum_sm.rs",
+]
+symbols = [
+    "FDT_RSVMAP_MIN_BYTES",
+    "ranges_overlap",
+    "decode_memory_bar",
+    "ring_ptr_checked",
+    "ring_free_entries_checked",
+    "ring_advance",
+    "read_aer_summary",
+    "reset_root_port",
+    "recv_rpc",
+]
+constants = { FDT_RSVMAP_MIN_BYTES = 16, RING_ENTRY_SIZE = 16 }
+binding = "model-bound"

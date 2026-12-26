@@ -7,6 +7,33 @@ use vmm::{npt::NptPerm, vmcb::Vmcb};
 
 use crate::{WalkError, walk};
 
+/// Maximum supported nested AMD SVM depth (`L0 = 0`, `L1 = 1`, `L2 = 2`).
+pub const MAX_NESTED_DEPTH: u8 = 2;
+
+/// Architectural 4 KiB NPT page size.
+const NPT_FRAME_BYTES: u64 = 4096;
+
+/// Architectural AMD SVM I/O permission bitmap size (12 KiB).
+pub const IOPM_SIZE_BYTES: u64 = 12 * 1024;
+
+/// Architectural AMD SVM MSR permission bitmap size (8 KiB).
+pub const MSRPM_SIZE_BYTES: u64 = 8 * 1024;
+
+/// Checks whether two non-zero half-open bitmap regions overlap (failing closed on overflow).
+#[inline]
+const fn bitmap_ranges_overlap(a_base: u64, a_size: u64, b_base: u64, b_size: u64) -> bool {
+    if a_base == 0 || b_base == 0 {
+        return false;
+    }
+    let Some(a_end) = a_base.checked_add(a_size) else {
+        return true;
+    };
+    let Some(b_end) = b_base.checked_add(b_size) else {
+        return true;
+    };
+    a_base < b_end && b_base < a_end
+}
+
 /// Errors reported by nested SVM shadowing and ASID isolation checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShadowError {
@@ -22,6 +49,59 @@ pub enum ShadowError {
     AsidPoolExhausted,
     /// Caller attempted to recycle or free an unknown/unallocated ASID.
     AsidNotFound,
+    /// Requested nesting depth exceeds [`MAX_NESTED_DEPTH`].
+    NestedDepthExceeded,
+    /// L1 or L2 NPT frame range is misaligned, empty, or overflows `u64`.
+    InvalidNptFrameRange,
+    /// L1 and L2 NPT backing frame ranges overlap.
+    NptFrameOverlap,
+}
+
+/// Validates that `depth` stays within `0..=MAX_NESTED_DEPTH` (blocks `L3+`).
+#[inline]
+pub const fn validate_nested_depth(depth: u8) -> Result<(), ShadowError> {
+    if depth > MAX_NESTED_DEPTH {
+        return Err(ShadowError::NestedDepthExceeded);
+    }
+    Ok(())
+}
+
+/// Validates that L1 and L2 NPT backing GPA ranges are 4 KiB aligned,
+/// non-empty, overflow-free, and strictly disjoint.
+#[inline]
+pub const fn validate_npt_frame_disjointness(
+    l1_base_gpa: u64,
+    l1_pages: u64,
+    l2_base_gpa: u64,
+    l2_pages: u64,
+) -> Result<(), ShadowError> {
+    if l1_pages == 0
+        || l2_pages == 0
+        || (l1_base_gpa & (NPT_FRAME_BYTES - 1)) != 0
+        || (l2_base_gpa & (NPT_FRAME_BYTES - 1)) != 0
+    {
+        return Err(ShadowError::InvalidNptFrameRange);
+    }
+    let l1_bytes = match l1_pages.checked_mul(NPT_FRAME_BYTES) {
+        Some(v) => v,
+        None => return Err(ShadowError::InvalidNptFrameRange),
+    };
+    let l2_bytes = match l2_pages.checked_mul(NPT_FRAME_BYTES) {
+        Some(v) => v,
+        None => return Err(ShadowError::InvalidNptFrameRange),
+    };
+    let l1_end = match l1_base_gpa.checked_add(l1_bytes) {
+        Some(v) => v,
+        None => return Err(ShadowError::InvalidNptFrameRange),
+    };
+    let l2_end = match l2_base_gpa.checked_add(l2_bytes) {
+        Some(v) => v,
+        None => return Err(ShadowError::InvalidNptFrameRange),
+    };
+    if l1_base_gpa < l2_end && l2_base_gpa < l1_end {
+        return Err(ShadowError::NptFrameOverlap);
+    }
+    Ok(())
 }
 
 /// Verifies that the merged `VMCB02` preserves both L0 (`VMCB01`) and L1 (`VMCB12`)
@@ -59,9 +139,27 @@ pub const fn verify_vmcb02_isolation(
         return Err(ShadowError::InvalidGuestAsid);
     }
 
-    if (c12.iopm_base_pa != 0 && c02.iopm_base_pa == c12.iopm_base_pa)
-        || (c12.msrpm_base_pa != 0 && c02.msrpm_base_pa == c12.msrpm_base_pa)
-    {
+    if bitmap_ranges_overlap(
+        c02.iopm_base_pa,
+        IOPM_SIZE_BYTES,
+        c12.iopm_base_pa,
+        IOPM_SIZE_BYTES,
+    ) || bitmap_ranges_overlap(
+        c02.msrpm_base_pa,
+        MSRPM_SIZE_BYTES,
+        c12.msrpm_base_pa,
+        MSRPM_SIZE_BYTES,
+    ) || bitmap_ranges_overlap(
+        c02.iopm_base_pa,
+        IOPM_SIZE_BYTES,
+        c12.msrpm_base_pa,
+        MSRPM_SIZE_BYTES,
+    ) || bitmap_ranges_overlap(
+        c02.msrpm_base_pa,
+        MSRPM_SIZE_BYTES,
+        c12.iopm_base_pa,
+        IOPM_SIZE_BYTES,
+    ) {
         return Err(ShadowError::BitmapAliased);
     }
 
@@ -268,11 +366,35 @@ mod tests {
             Err(ShadowError::InvalidGuestAsid)
         );
 
-        // Aliasing L1 IOPM base fails.
-        let mut bad_bm = v02;
-        bad_bm.control.iopm_base_pa = 0x5000;
+        // Aliasing L1 IOPM base (exact and partial +4/+8 KiB overlap) fails.
+        for offset in [0x0u64, 0x1000, 0x2000] {
+            let mut bad_bm = v02;
+            bad_bm.control.iopm_base_pa = 0x5000 + offset;
+            assert_eq!(
+                verify_vmcb02_isolation(0, 64, &l1, &v12, &bad_bm),
+                Err(ShadowError::BitmapAliased)
+            );
+        }
+        // Partial overlap of 8 KiB MSRPM at +4 KiB and cross-alias IOPM/MSRPM fail.
+        for offset in [0x0u64, 0x1000] {
+            let mut bad_msr = v02;
+            bad_msr.control.msrpm_base_pa = 0x6000 + offset;
+            assert_eq!(
+                verify_vmcb02_isolation(0, 64, &l1, &v12, &bad_msr),
+                Err(ShadowError::BitmapAliased)
+            );
+        }
+        let mut cross = v02;
+        cross.control.iopm_base_pa = 0x6000 + 0x1000;
         assert_eq!(
-            verify_vmcb02_isolation(0, 64, &l1, &v12, &bad_bm),
+            verify_vmcb02_isolation(0, 64, &l1, &v12, &cross),
+            Err(ShadowError::BitmapAliased)
+        );
+        // Overflowing bitmap end fails closed.
+        let mut ov = v02;
+        ov.control.iopm_base_pa = u64::MAX - 0x1000;
+        assert_eq!(
+            verify_vmcb02_isolation(0, 64, &l1, &v12, &ov),
             Err(ShadowError::BitmapAliased)
         );
     }
@@ -297,5 +419,33 @@ mod tests {
         assert_eq!(s3.flush_epoch, new_epoch);
         assert!(pool.invariants_hold());
         assert_eq!(pool.release_and_flush(99), Err(ShadowError::AsidNotFound));
+    }
+
+    #[test]
+    fn nested_depth_cap_and_npt_frame_disjointness() {
+        assert_eq!(validate_nested_depth(0), Ok(()));
+        assert_eq!(validate_nested_depth(1), Ok(()));
+        assert_eq!(validate_nested_depth(MAX_NESTED_DEPTH), Ok(()));
+        assert_eq!(
+            validate_nested_depth(MAX_NESTED_DEPTH + 1),
+            Err(ShadowError::NestedDepthExceeded)
+        );
+
+        assert_eq!(
+            validate_npt_frame_disjointness(0x10_0000, 16, 0x11_0000, 16),
+            Ok(())
+        );
+        assert_eq!(
+            validate_npt_frame_disjointness(0x10_0000, 16, 0x10_f000, 4),
+            Err(ShadowError::NptFrameOverlap)
+        );
+        assert_eq!(
+            validate_npt_frame_disjointness(0x10_0001, 16, 0x20_0000, 16),
+            Err(ShadowError::InvalidNptFrameRange)
+        );
+        assert_eq!(
+            validate_npt_frame_disjointness(u64::MAX - 0xfff, 2, 0x20_0000, 16),
+            Err(ShadowError::InvalidNptFrameRange)
+        );
     }
 }
