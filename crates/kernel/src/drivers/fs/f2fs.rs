@@ -27,7 +27,14 @@ use fs_f2fs::{
 };
 use log::warn;
 
-use crate::{drivers::Driver, fs::FilesystemDriver, sync::SpinLock};
+use crate::{
+    drivers::Driver,
+    fs::FilesystemDriver,
+    sync::{Mutex, SpinLock},
+};
+
+/// Maximum block-device image size buffered in kernel heap memory (64 MiB).
+const MAX_F2FS_MIRROR_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Maps [`F2fsError`] into [`KernelError`].
 fn map_f2fs_err(err: F2fsError) -> KernelError {
@@ -52,16 +59,20 @@ fn f2fs_ftype_to_vfs(ftype: u8) -> FileType {
     }
 }
 
-fn split_xattr_name(name: &str) -> (u8, &[u8]) {
-    if let Some(rest) = name.strip_prefix("user.") {
-        (1, rest.as_bytes())
+fn split_xattr_name(name: &str) -> Result<(u8, &[u8])> {
+    let (idx, rest) = if let Some(rest) = name.strip_prefix("user.") {
+        (1, rest)
     } else if let Some(rest) = name.strip_prefix("trusted.") {
-        (4, rest.as_bytes())
+        (4, rest)
     } else if let Some(rest) = name.strip_prefix("security.") {
-        (6, rest.as_bytes())
+        (6, rest)
     } else {
-        (1, name.as_bytes())
+        return Err(KernelError::NotSupported);
+    };
+    if rest.is_empty() {
+        return Err(KernelError::InvalidValue);
     }
+    Ok((idx, rest.as_bytes()))
 }
 
 fn join_xattr_name(name_index: u8, name: &[u8]) -> Option<String> {
@@ -69,7 +80,7 @@ fn join_xattr_name(name_index: u8, name: &[u8]) -> Option<String> {
         1 => "user.",
         4 => "trusted.",
         6 => "security.",
-        _ => "user.",
+        _ => return None,
     };
     let tail = core::str::from_utf8(name).ok()?;
     Some(format!("{prefix}{tail}"))
@@ -84,19 +95,21 @@ struct StagedBlockDev {
 impl StagedBlockDev {
     async fn load_from(dev: &dyn BlockDevice) -> Result<Self> {
         let dev_blk_sz = dev.block_size();
-        if dev_blk_sz == 0 {
+        if dev_blk_sz == 0 || dev_blk_sz > F2FS_BLKSIZE || F2FS_BLKSIZE % dev_blk_sz != 0 {
             return Err(KernelError::InvalidValue);
         }
         let total_bytes = dev.size_bytes().ok_or(KernelError::InvalidValue)?;
+        if total_bytes > MAX_F2FS_MIRROR_BYTES {
+            return Err(KernelError::NotSupported);
+        }
         let f2fs_blocks = total_bytes / (F2FS_BLKSIZE as u64);
         if f2fs_blocks == 0 {
             return Err(KernelError::InvalidValue);
         }
-        let mut raw = vec![
-            0u8;
-            usize::try_from(f2fs_blocks * F2FS_BLKSIZE as u64)
-                .map_err(|_| KernelError::InvalidValue)?
-        ];
+        let byte_len = f2fs_blocks
+            .checked_mul(F2FS_BLKSIZE as u64)
+            .ok_or(KernelError::InvalidValue)?;
+        let mut raw = vec![0u8; usize::try_from(byte_len).map_err(|_| KernelError::InvalidValue)?];
         let mut off = 0usize;
         while off < raw.len() {
             let chunk = (raw.len() - off).min(F2FS_BLKSIZE);
@@ -111,18 +124,16 @@ impl StagedBlockDev {
         })
     }
 
-    fn take_dirty_chunks(&mut self) -> Vec<(u64, [u8; F2FS_BLKSIZE])> {
-        let keys: Vec<u64> = core::mem::take(&mut self.dirty_blocks)
+    fn take_dirty_blocks(&mut self) -> Vec<u64> {
+        core::mem::take(&mut self.dirty_blocks)
             .into_keys()
-            .collect();
-        let mut out = Vec::with_capacity(keys.len());
-        let mut buf = [0u8; F2FS_BLKSIZE];
-        for blk in keys {
-            if self.inner.read_block(blk, &mut buf).is_ok() {
-                out.push((blk, buf));
-            }
+            .collect()
+    }
+
+    fn requeue_dirty(&mut self, blocks: &[u64]) {
+        for &blk in blocks {
+            self.dirty_blocks.insert(blk, ());
         }
-        out
     }
 }
 
@@ -197,6 +208,8 @@ impl FilesystemDriver for F2fsFsDriver {
 pub struct F2fsFilesystem {
     dev: Arc<dyn BlockDevice>,
     inner: Arc<SpinLock<F2fs<StagedBlockDev>>>,
+    /// Serializes async write-back flushes (lock order: `flush_lock` -> `inner`).
+    flush_lock: Arc<Mutex<()>>,
     fs_id: u64,
 }
 
@@ -209,22 +222,59 @@ impl F2fsFilesystem {
         Ok(Self {
             dev,
             inner: Arc::new(SpinLock::new(fs)),
+            flush_lock: Arc::new(Mutex::new(())),
             fs_id,
         })
     }
 
     async fn flush_dirty(&self) -> Result<()> {
+        let _flush_guard = self.flush_lock.lock().await;
+        let dev_blk_sz = self.dev.block_size() as u64;
+        if dev_blk_sz == 0
+            || dev_blk_sz > F2FS_BLKSIZE as u64
+            || (F2FS_BLKSIZE as u64) % dev_blk_sz != 0
+        {
+            return Err(KernelError::InvalidValue);
+        }
         let dirty = {
             let mut guard = self.inner.lock_save_irq();
             guard.sync_checkpoint(false).map_err(map_f2fs_err)?;
-            guard.dev_mut().take_dirty_chunks()
+            guard.dev_mut().take_dirty_blocks()
         };
-        let dev_blk_sz = self.dev.block_size() as u64;
-        for (blk, buf) in dirty {
-            let lba = (blk * F2FS_BLKSIZE as u64) / dev_blk_sz;
-            self.dev.write(lba, &buf).await?;
+        let mut buf = [0u8; F2FS_BLKSIZE];
+        for (idx, &blk) in dirty.iter().enumerate() {
+            let read_res = {
+                let guard = self.inner.lock_save_irq();
+                guard.dev().read_block(blk, &mut buf)
+            };
+            if let Err(err) = read_res {
+                self.inner
+                    .lock_save_irq()
+                    .dev_mut()
+                    .requeue_dirty(&dirty[idx..]);
+                return Err(map_f2fs_err(err));
+            }
+            let Some(byte_off) = blk.checked_mul(F2FS_BLKSIZE as u64) else {
+                self.inner
+                    .lock_save_irq()
+                    .dev_mut()
+                    .requeue_dirty(&dirty[idx..]);
+                return Err(KernelError::InvalidValue);
+            };
+            let lba = byte_off / dev_blk_sz;
+            if let Err(err) = self.dev.write(lba, &buf).await {
+                self.inner
+                    .lock_save_irq()
+                    .dev_mut()
+                    .requeue_dirty(&dirty[idx..]);
+                return Err(err);
+            }
         }
-        self.dev.sync().await
+        if let Err(err) = self.dev.sync().await {
+            self.inner.lock_save_irq().dev_mut().requeue_dirty(&dirty);
+            return Err(err);
+        }
+        Ok(())
     }
 
     fn make_inode(&self, ino: u32) -> Arc<dyn Inode> {
@@ -350,7 +400,7 @@ impl Inode for F2fsVfsInode {
     }
 
     async fn getxattr(&self, name: &str) -> Result<Vec<u8>> {
-        let (idx, key) = split_xattr_name(name);
+        let (idx, key) = split_xattr_name(name)?;
         self.fs
             .inner
             .lock_save_irq()
@@ -358,17 +408,32 @@ impl Inode for F2fsVfsInode {
             .map_err(map_f2fs_err)
     }
 
-    async fn setxattr(&self, name: &str, buf: &[u8], _create: bool, _replace: bool) -> Result<()> {
-        let (idx, key) = split_xattr_name(name);
-        self.fs
-            .inner
-            .lock_save_irq()
+    async fn setxattr(&self, name: &str, buf: &[u8], create: bool, replace: bool) -> Result<()> {
+        if create && replace {
+            return Err(KernelError::InvalidValue);
+        }
+        let (idx, key) = split_xattr_name(name)?;
+        let mut guard = self.fs.inner.lock_save_irq();
+        if create || replace {
+            let exists = match guard.get_xattr(self.ino, idx, key) {
+                Ok(_) => true,
+                Err(F2fsError::NotFound) => false,
+                Err(err) => return Err(map_f2fs_err(err)),
+            };
+            if create && exists {
+                return Err(FsError::AlreadyExists.into());
+            }
+            if replace && !exists {
+                return Err(FsError::NotFound.into());
+            }
+        }
+        guard
             .set_xattr(self.ino, idx, key, buf)
             .map_err(map_f2fs_err)
     }
 
     async fn removexattr(&self, name: &str) -> Result<()> {
-        let (idx, key) = split_xattr_name(name);
+        let (idx, key) = split_xattr_name(name)?;
         self.fs
             .inner
             .lock_save_irq()
@@ -440,6 +505,9 @@ impl Inode for F2fsVfsInode {
         let Some(other) = inode.as_any().downcast_ref::<Self>() else {
             return Err(KernelError::InvalidValue);
         };
+        if other.fs.fs_id != self.fs.fs_id {
+            return Err(FsError::InvalidInput.into());
+        }
         self.fs
             .inner
             .lock_save_irq()
@@ -466,6 +534,9 @@ impl Inode for F2fsVfsInode {
         let Some(old_dir) = old_parent.as_any().downcast_ref::<Self>() else {
             return Err(KernelError::InvalidValue);
         };
+        if old_dir.fs.fs_id != self.fs.fs_id {
+            return Err(FsError::InvalidInput.into());
+        }
         let mut guard = self.fs.inner.lock_save_irq();
         if no_replace && guard.lookup(self.ino, new_name).is_ok() {
             return Err(FsError::AlreadyExists.into());
