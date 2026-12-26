@@ -1,0 +1,21 @@
+[[entry]]
+proof = "formal/verus/w95a_drm_atomic_syncobj.rs"
+targets = [
+    "crates/drivers/drm/src/kms.rs",
+    "crates/drivers/drm/src/syncobj.rs",
+]
+symbols = [
+    "MAX_VRR_REFRESH_HZ",
+    "MAX_HDR_PRIMARY_COORD",
+    "MAX_HDR_LUMINANCE_NITS",
+    "VrrRange",
+    "VrrConfig",
+    "HdrEotf",
+    "HdrOutputMetadata",
+    "validate_vrr_config",
+    "validate_hdr_output_metadata",
+    "validate_atomic_vrr_hdr_commit",
+    "validate_timeline_transfer_req",
+]
+constants = { MAX_VRR_REFRESH_HZ = 1000, MAX_HDR_PRIMARY_COORD = 50000, MAX_HDR_LUMINANCE_NITS = 10000 }
+binding = "model-bound"
