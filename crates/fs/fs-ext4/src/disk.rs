@@ -37,13 +37,51 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
 }
 
-// ext4 uses the reflected Castagnoli CRC without the final complement.
-fn crc32c(mut crc: u32, bytes: &[u8]) -> u32 {
-    for &byte in bytes {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
+// Compile-time reflected Castagnoli CRC32C slicing-by-8 tables (polynomial 0x82f6_3b78).
+const CRC32C_TABLES: [[u32; 256]; 8] = {
+    let mut tables = [[0u32; 256]; 8];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
             crc = (crc >> 1) ^ (0x82f6_3b78 & 0u32.wrapping_sub(crc & 1));
+            bit += 1;
         }
+        tables[0][i] = crc;
+        i += 1;
+    }
+    let mut k = 1usize;
+    while k < 8 {
+        let mut j = 0usize;
+        while j < 256 {
+            let prev = tables[k - 1][j];
+            tables[k][j] = (prev >> 8) ^ tables[0][(prev & 0xff) as usize];
+            j += 1;
+        }
+        k += 1;
+    }
+    tables
+};
+
+// ext4 uses the reflected Castagnoli CRC without the final complement.
+pub(crate) fn crc32c(mut crc: u32, bytes: &[u8]) -> u32 {
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        let lo = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) ^ crc;
+        let hi = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        crc = CRC32C_TABLES[7][(lo & 0xff) as usize]
+            ^ CRC32C_TABLES[6][((lo >> 8) & 0xff) as usize]
+            ^ CRC32C_TABLES[5][((lo >> 16) & 0xff) as usize]
+            ^ CRC32C_TABLES[4][((lo >> 24) & 0xff) as usize]
+            ^ CRC32C_TABLES[3][(hi & 0xff) as usize]
+            ^ CRC32C_TABLES[2][((hi >> 8) & 0xff) as usize]
+            ^ CRC32C_TABLES[1][((hi >> 16) & 0xff) as usize]
+            ^ CRC32C_TABLES[0][((hi >> 24) & 0xff) as usize];
+    }
+    for &byte in remainder {
+        let idx = ((crc ^ u32::from(byte)) & 0xff) as usize;
+        crc = (crc >> 8) ^ CRC32C_TABLES[0][idx];
     }
     crc
 }
@@ -274,6 +312,46 @@ mod tests {
         assert_eq!(
             crc32c(crc32c(!0, b"1234"), b"56789"),
             crc32c(!0, b"123456789")
+        );
+        // Cross-check table implementation against bit-by-bit reference across sizes.
+        fn crc32c_ref(mut crc: u32, bytes: &[u8]) -> u32 {
+            for &byte in bytes {
+                crc ^= u32::from(byte);
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ (0x82f6_3b78 & 0u32.wrapping_sub(crc & 1));
+                }
+            }
+            crc
+        }
+        let sample: Vec<u8> = (0..4096usize)
+            .map(|i| (i.wrapping_mul(37) & 0xff) as u8)
+            .collect();
+        for len in [0, 1, 7, 15, 16, 128, 1024, 4096] {
+            assert_eq!(crc32c(!0, &sample[..len]), crc32c_ref(!0, &sample[..len]));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_ext4_crc32c_and_extent() {
+        extern crate std;
+        let data = vec![0x5au8; 4 * 1024 * 1024];
+        let t0 = std::time::Instant::now();
+        let mut acc = 0u32;
+        for i in 0..10u32 {
+            acc ^= crc32c(!0 ^ i, &data);
+        }
+        let crc_us = t0.elapsed().as_micros();
+        let t1 = std::time::Instant::now();
+        let mut ok_count = 0u64;
+        for i in 0..1_000_000u64 {
+            if super::super::extent::fits(i.wrapping_mul(4096), 4096, 1 << 40) {
+                ok_count += 1;
+            }
+        }
+        let ext_us = t1.elapsed().as_micros();
+        std::println!(
+            "BENCH ext4_crc32c_4m_x10_us={crc_us} ext4_extent_fits_x1m_us={ext_us} acc={acc} ok={ok_count}"
         );
     }
 }

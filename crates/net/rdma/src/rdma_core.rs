@@ -320,6 +320,50 @@ pub fn decode_ioctl_attrs(buf: &[u8], hdr: IoctlHdr) -> Result<Vec<IoctlAttr>, U
 
 /// `NETLINK_RDMA` (`include/uapi/linux/netlink.h`).
 pub const NETLINK_RDMA: i32 = 20;
+/// Maximum number of queued replies on a single `NETLINK_RDMA` socket (`CWE-400`).
+pub const MAX_NL_REPLIES: usize = 64;
+
+/// Returns `true` if `cur_len + incoming` fits within [`MAX_NL_REPLIES`] without overflow.
+pub const fn nl_reply_queue_has_room(cur_len: usize, incoming: usize) -> bool {
+    match cur_len.checked_add(incoming) {
+        Some(total) => total <= MAX_NL_REPLIES,
+        None => false,
+    }
+}
+
+/// Validates that an `RDMA_VERBS_IOCTL` output attribute buffer is at least `required`
+/// bytes wide, preventing short-buffer overwrites.
+pub const fn validate_ioctl_out_attr_len(
+    attr_len: u16,
+    required: usize,
+) -> Result<(), UverbsError> {
+    if (attr_len as usize) < required {
+        return Err(UverbsError::NoSpc);
+    }
+    Ok(())
+}
+
+/// Validates an `RDMA_VERBS_IOCTL` port number without truncating high bits into `u8`,
+/// rejecting `0`, values above `u8::MAX`, and values above `phys_port_cnt`.
+pub const fn validate_ioctl_port_num(raw_port: u64, phys_port_cnt: u8) -> Result<u8, UverbsError> {
+    if raw_port == 0 || raw_port > u8::MAX as u64 {
+        return Err(UverbsError::Inval);
+    }
+    let port = raw_port as u8;
+    if port > phys_port_cnt {
+        return Err(UverbsError::Inval);
+    }
+    Ok(port)
+}
+
+/// Rejects empty (`0`) and all-ones poison (`u64::MAX`) `dma-buf` sizes (`DAB-1213`).
+pub const fn validate_dmabuf_size(size: u64) -> Result<(), UverbsError> {
+    if size == 0 || size == u64::MAX {
+        return Err(UverbsError::Inval);
+    }
+    Ok(())
+}
+
 /// `RDMA_NL_NLDEV` client ID.
 pub const RDMA_NL_NLDEV: u16 = 5;
 /// `RDMA_NLDEV_CMD_GET` (dump RDMA devices).
@@ -1023,5 +1067,32 @@ mod tests {
         assert_eq!(cm.pop_event().unwrap().event, RDMA_CM_EVENT_DISCONNECTED);
         assert_eq!(cm.destroy_id(id), Ok(4));
         assert_eq!(cm.destroy_id(id), Err(UverbsError::NoEnt));
+    }
+
+    #[test]
+    fn uverbs0_ioctl_bounds_port_truncation_dmabuf_poison_and_nl_cap() {
+        assert!(nl_reply_queue_has_room(0, 2));
+        assert!(nl_reply_queue_has_room(MAX_NL_REPLIES - 2, 2));
+        assert!(!nl_reply_queue_has_room(MAX_NL_REPLIES - 1, 2));
+        assert!(!nl_reply_queue_has_room(usize::MAX, 1));
+
+        assert_eq!(validate_ioctl_out_attr_len(4, 4), Ok(()));
+        assert_eq!(validate_ioctl_out_attr_len(8, 4), Ok(()));
+        assert_eq!(validate_ioctl_out_attr_len(3, 4), Err(UverbsError::NoSpc));
+        assert_eq!(validate_ioctl_out_attr_len(0, 1), Err(UverbsError::NoSpc));
+
+        assert_eq!(validate_ioctl_port_num(1, 1), Ok(1));
+        assert_eq!(validate_ioctl_port_num(0, 1), Err(UverbsError::Inval));
+        assert_eq!(validate_ioctl_port_num(2, 1), Err(UverbsError::Inval));
+        // High bits must not silently truncate to port 1.
+        assert_eq!(validate_ioctl_port_num(0x101, 1), Err(UverbsError::Inval));
+        assert_eq!(
+            validate_ioctl_port_num(u64::MAX, 1),
+            Err(UverbsError::Inval)
+        );
+
+        assert_eq!(validate_dmabuf_size(4096), Ok(()));
+        assert_eq!(validate_dmabuf_size(0), Err(UverbsError::Inval));
+        assert_eq!(validate_dmabuf_size(u64::MAX), Err(UverbsError::Inval));
     }
 }

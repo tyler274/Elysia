@@ -269,11 +269,95 @@ pub struct CtLookup {
     pub nat: Option<NatBinding>,
 }
 
+/// Number of buckets in the bounded direct-mapped conntrack lookup hint tables.
+///
+/// Always verified against exact [`FiveTuple`] equality and expiry; collisions
+/// or stale hints fall back cleanly to the exact slot scan over `0..high_water`.
+pub const CT_HINT_BUCKETS: usize = 512;
+const CT_HINT_MASK: usize = CT_HINT_BUCKETS - 1;
+const NO_SLOT_HINT: u16 = u16::MAX;
+
+#[inline]
+const fn mix_hash(mut x: u64) -> u64 {
+    x ^= x >> 33;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    x ^ (x >> 9)
+}
+
+#[inline]
+const fn hash_ip(ip: IpAddr) -> u64 {
+    match ip {
+        IpAddr::V4(b) => u32::from_ne_bytes(b) as u64,
+        IpAddr::V6(b) => {
+            let lo = u64::from_ne_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+            let hi = u64::from_ne_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]);
+            lo ^ mix_hash(hi)
+        }
+    }
+}
+
+#[inline]
+const fn proto_tag(proto: L4Proto) -> u64 {
+    match proto {
+        L4Proto::Icmp => 1,
+        L4Proto::Tcp => 6,
+        L4Proto::Udp => 17,
+        L4Proto::Icmpv6 => 58,
+        L4Proto::Other(n) => 256 + (n as u64),
+    }
+}
+
+#[inline]
+const fn tuple_bucket(t: &FiveTuple) -> usize {
+    let ports = ((t.src_port as u64) << 16) | (t.dst_port as u64);
+    let h = mix_hash(
+        hash_ip(t.src_ip)
+            ^ mix_hash(hash_ip(t.dst_ip))
+            ^ (ports << 11)
+            ^ (ports >> 7)
+            ^ proto_tag(t.proto),
+    );
+    (h as usize) & CT_HINT_MASK
+}
+
+#[inline]
+pub(crate) fn record_slot_hint(
+    table: &mut [u16; CT_HINT_BUCKETS],
+    bucket: usize,
+    idx: usize,
+) -> bool {
+    if idx >= NO_SLOT_HINT as usize {
+        return true;
+    }
+    let val = idx as u16;
+    if table[bucket] == NO_SLOT_HINT || table[bucket] == val {
+        table[bucket] = val;
+        return false;
+    }
+    let next = (bucket + 1) & CT_HINT_MASK;
+    if table[next] == NO_SLOT_HINT || table[next] == val {
+        table[next] = val;
+        return false;
+    }
+    // Overwrote an existing hint; callers must fall back to exact scan on miss.
+    table[next] = val;
+    true
+}
+
 /// Fixed-capacity `RT-M3` quota-bounded 5-tuple connection tracking table.
 #[derive(Debug, Clone)]
 pub struct ConntrackTable<const CAP: usize> {
     slots: [Option<CtEntry>; CAP],
     len: usize,
+    high_water: usize,
+    free_hint: usize,
+    half_open_syn_count: usize,
+    orig_hint: [u16; CT_HINT_BUCKETS],
+    reply_hint: [u16; CT_HINT_BUCKETS],
+    orig_overflowed: bool,
+    reply_overflowed: bool,
     quota: CtQuota,
     stats: CtStats,
 }
@@ -284,6 +368,13 @@ impl<const CAP: usize> ConntrackTable<CAP> {
         Self {
             slots: [None; CAP],
             len: 0,
+            high_water: 0,
+            free_hint: 0,
+            half_open_syn_count: 0,
+            orig_hint: [NO_SLOT_HINT; CT_HINT_BUCKETS],
+            reply_hint: [NO_SLOT_HINT; CT_HINT_BUCKETS],
+            orig_overflowed: false,
+            reply_overflowed: false,
             quota,
             stats: CtStats {
                 lookups: 0,
@@ -342,11 +433,25 @@ impl<const CAP: usize> ConntrackTable<CAP> {
     /// Removes all entries from the table.
     pub fn flush(&mut self) {
         let mut i = 0;
-        while i < CAP {
+        while i < self.high_water {
             self.slots[i] = None;
             i += 1;
         }
         self.len = 0;
+        self.high_water = 0;
+        self.free_hint = 0;
+        self.half_open_syn_count = 0;
+        self.orig_hint = [NO_SLOT_HINT; CT_HINT_BUCKETS];
+        self.reply_hint = [NO_SLOT_HINT; CT_HINT_BUCKETS];
+        self.orig_overflowed = false;
+        self.reply_overflowed = false;
+    }
+
+    #[inline]
+    fn shrink_high_water(&mut self) {
+        while self.high_water > 0 && self.slots[self.high_water - 1].is_none() {
+            self.high_water -= 1;
+        }
     }
 
     /// Attaches a NAT binding and updated reply tuple to an existing tracked entry.
@@ -359,6 +464,12 @@ impl<const CAP: usize> ConntrackTable<CAP> {
         if let Some(Some(entry)) = self.slots.get_mut(index) {
             entry.nat = Some(binding);
             entry.reply_tuple = reply_tuple;
+            if CAP > 4 {
+                let bucket = tuple_bucket(&reply_tuple);
+                if record_slot_hint(&mut self.reply_hint, bucket, index) {
+                    self.reply_overflowed = true;
+                }
+            }
             true
         } else {
             false
@@ -369,16 +480,30 @@ impl<const CAP: usize> ConntrackTable<CAP> {
     pub fn gc(&mut self, now_ms: u64) -> usize {
         let mut reclaimed = 0usize;
         let mut i = 0;
-        while i < CAP {
-            if let Some(entry) = self.slots[i]
-                && entry.is_expired(now_ms)
-            {
+        let limit = self.high_water;
+        while i < limit {
+            let expired_half_open = match &self.slots[i] {
+                Some(entry) if entry.is_expired(now_ms) => {
+                    Some(entry.proto_state.is_half_open_syn())
+                }
+                _ => None,
+            };
+            if let Some(was_syn) = expired_half_open {
                 self.slots[i] = None;
                 self.len = self.len.saturating_sub(1);
+                if was_syn {
+                    self.half_open_syn_count = self.half_open_syn_count.saturating_sub(1);
+                }
+                if i < self.free_hint {
+                    self.free_hint = i;
+                }
                 self.stats.evictions_expired += 1;
                 reclaimed += 1;
             }
             i += 1;
+        }
+        if reclaimed > 0 {
+            self.shrink_high_water();
         }
         reclaimed
     }
@@ -387,8 +512,9 @@ impl<const CAP: usize> ConntrackTable<CAP> {
     pub fn count_by_src(&self, src_ip: IpAddr) -> usize {
         let mut count = 0usize;
         let mut i = 0;
-        while i < CAP {
-            if let Some(entry) = self.slots[i]
+        let limit = self.high_water;
+        while i < limit {
+            if let Some(entry) = &self.slots[i]
                 && entry.orig_tuple.src_ip == src_ip
             {
                 count += 1;
@@ -398,36 +524,75 @@ impl<const CAP: usize> ConntrackTable<CAP> {
         count
     }
 
-    /// Counts active half-open TCP SYN entries.
-    pub fn count_half_open_syn(&self) -> usize {
-        let mut count = 0usize;
-        let mut i = 0;
-        while i < CAP {
-            if let Some(entry) = self.slots[i]
-                && entry.proto_state.is_half_open_syn()
-            {
-                count += 1;
-            }
-            i += 1;
-        }
-        count
+    /// Counts active half-open TCP SYN entries in `O(1)` time.
+    #[inline]
+    pub const fn count_half_open_syn(&self) -> usize {
+        self.half_open_syn_count
     }
 
     /// Performs a read-only lookup for `tuple`, ignoring expired entries.
+    ///
+    /// Probes the bounded direct-mapped hint tables first (`O(1)` common path),
+    /// always validating expiry and exact [`FiveTuple`] equality before
+    /// returning. Falls back to an exact scan over `0..high_water` on miss.
     pub fn lookup(&mut self, tuple: FiveTuple, now_ms: u64) -> Option<(usize, CtDir, CtState)> {
         self.stats.lookups += 1;
+        let bucket = if CAP > 4 { tuple_bucket(&tuple) } else { 0 };
+        if CAP > 4 {
+            let next_bucket = (bucket + 1) & CT_HINT_MASK;
+
+            for b in [bucket, next_bucket] {
+                let h = self.orig_hint[b];
+                if h != NO_SLOT_HINT {
+                    let idx = h as usize;
+                    if let Some(Some(entry)) = self.slots.get(idx)
+                        && !entry.is_expired(now_ms)
+                        && entry.orig_tuple == tuple
+                    {
+                        self.stats.hits += 1;
+                        return Some((idx, CtDir::Original, entry.ct_state));
+                    }
+                }
+            }
+            for b in [bucket, next_bucket] {
+                let h = self.reply_hint[b];
+                if h != NO_SLOT_HINT {
+                    let idx = h as usize;
+                    if let Some(Some(entry)) = self.slots.get(idx)
+                        && !entry.is_expired(now_ms)
+                        && entry.reply_tuple == tuple
+                    {
+                        self.stats.hits += 1;
+                        return Some((idx, CtDir::Reply, entry.ct_state));
+                    }
+                }
+            }
+            // Soundness: if neither hint table ever evicted an occupied entry,
+            // every live slot resides in its 2-probe bucket window.
+            if !self.orig_overflowed && !self.reply_overflowed {
+                return None;
+            }
+        }
+
         let mut i = 0;
-        while i < CAP {
-            if let Some(entry) = self.slots[i] {
+        let limit = self.high_water;
+        while i < limit {
+            if let Some(entry) = &self.slots[i] {
                 if entry.is_expired(now_ms) {
                     i += 1;
                     continue;
                 }
                 if entry.orig_tuple == tuple {
+                    if CAP > 4 && record_slot_hint(&mut self.orig_hint, bucket, i) {
+                        self.orig_overflowed = true;
+                    }
                     self.stats.hits += 1;
                     return Some((i, CtDir::Original, entry.ct_state));
                 }
                 if entry.reply_tuple == tuple {
+                    if CAP > 4 && record_slot_hint(&mut self.reply_hint, bucket, i) {
+                        self.reply_overflowed = true;
+                    }
                     self.stats.hits += 1;
                     return Some((i, CtDir::Reply, entry.ct_state));
                 }
@@ -627,6 +792,7 @@ impl<const CAP: usize> ConntrackTable<CAP> {
             }
         };
 
+        let was_half_open_syn = entry.proto_state.is_half_open_syn();
         entry.proto_state = next_proto;
         entry.ct_state = next_ct;
         entry.last_seen_ms = now_ms;
@@ -643,10 +809,22 @@ impl<const CAP: usize> ConntrackTable<CAP> {
             }
         }
         let nat = entry.nat;
+        let is_closed = next_proto.is_closed();
+        let now_half_open_syn = !is_closed && next_proto.is_half_open_syn();
 
-        if next_proto.is_closed() {
+        if was_half_open_syn && !now_half_open_syn {
+            self.half_open_syn_count = self.half_open_syn_count.saturating_sub(1);
+        } else if !was_half_open_syn && now_half_open_syn {
+            self.half_open_syn_count = self.half_open_syn_count.saturating_add(1);
+        }
+
+        if is_closed {
             self.slots[idx] = None;
             self.len = self.len.saturating_sub(1);
+            if idx < self.free_hint {
+                self.free_hint = idx;
+            }
+            self.shrink_high_water();
             self.stats.evictions_expired += 1;
             return Ok(CtLookup {
                 index: None,
@@ -732,6 +910,7 @@ impl<const CAP: usize> ConntrackTable<CAP> {
         let orig_tuple = pkt.tuple();
         let reply_tuple = custom_reply_tuple.unwrap_or_else(|| orig_tuple.reversed());
 
+        let is_half_open_syn = proto_state.is_half_open_syn();
         self.slots[free_idx] = Some(CtEntry {
             orig_tuple,
             reply_tuple,
@@ -748,6 +927,23 @@ impl<const CAP: usize> ConntrackTable<CAP> {
             assured: false,
         });
         self.len += 1;
+        if is_half_open_syn {
+            self.half_open_syn_count += 1;
+        }
+        if free_idx + 1 > self.high_water {
+            self.high_water = free_idx + 1;
+        }
+        self.free_hint = if free_idx + 1 < CAP { free_idx + 1 } else { 0 };
+        if CAP > 4 {
+            let ob = tuple_bucket(&orig_tuple);
+            let rb = tuple_bucket(&reply_tuple);
+            if record_slot_hint(&mut self.orig_hint, ob, free_idx) {
+                self.orig_overflowed = true;
+            }
+            if record_slot_hint(&mut self.reply_hint, rb, free_idx) {
+                self.reply_overflowed = true;
+            }
+        }
         self.stats.inserts += 1;
 
         Ok(CtLookup {
@@ -761,20 +957,30 @@ impl<const CAP: usize> ConntrackTable<CAP> {
     fn evict_oldest_unassured(&mut self) -> bool {
         let mut best_idx: Option<usize> = None;
         let mut best_ts = u64::MAX;
+        let mut best_was_syn = false;
         let mut i = 0;
-        while i < CAP {
-            if let Some(entry) = self.slots[i]
+        let limit = self.high_water;
+        while i < limit {
+            if let Some(entry) = &self.slots[i]
                 && !entry.assured
                 && entry.last_seen_ms < best_ts
             {
                 best_ts = entry.last_seen_ms;
                 best_idx = Some(i);
+                best_was_syn = entry.proto_state.is_half_open_syn();
             }
             i += 1;
         }
         if let Some(idx) = best_idx {
             self.slots[idx] = None;
             self.len = self.len.saturating_sub(1);
+            if best_was_syn {
+                self.half_open_syn_count = self.half_open_syn_count.saturating_sub(1);
+            }
+            if idx < self.free_hint {
+                self.free_hint = idx;
+            }
+            self.shrink_high_water();
             self.stats.evictions_unassured += 1;
             true
         } else {
@@ -783,12 +989,24 @@ impl<const CAP: usize> ConntrackTable<CAP> {
     }
 
     fn find_free_slot(&self) -> Option<usize> {
-        let mut i = 0;
+        let start = if self.free_hint < CAP {
+            self.free_hint
+        } else {
+            0
+        };
+        let mut i = start;
         while i < CAP {
             if self.slots[i].is_none() {
                 return Some(i);
             }
             i += 1;
+        }
+        let mut j = 0;
+        while j < start {
+            if self.slots[j].is_none() {
+                return Some(j);
+            }
+            j += 1;
         }
         None
     }
@@ -885,5 +1103,143 @@ pub const fn transition_tcp(state: TcpState, flags: TcpFlags, dir: CtDir) -> Opt
         (TcpState::TimeWait, _) => Some(TcpState::TimeWait),
         (TcpState::Close, _) => Some(TcpState::Close),
         (TcpState::None, CtDir::Reply) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nat::NatKind;
+
+    fn tcp_pkt(
+        src: [u8; 4],
+        sport: u16,
+        dst: [u8; 4],
+        dport: u16,
+        flags: TcpFlags,
+    ) -> ParsedPacket {
+        ParsedPacket {
+            src_ip: IpAddr::V4(src),
+            dst_ip: IpAddr::V4(dst),
+            proto: L4Proto::Tcp,
+            src_port: sport,
+            dst_port: dport,
+            icmp_type: 0,
+            icmp_code: 0,
+            tcp_flags: flags,
+            ttl_or_hlim: 64,
+            l4_offset: 20,
+            total_len: 40,
+            is_fragment: false,
+        }
+    }
+
+    fn scan_half_open_syn<const CAP: usize>(ct: &ConntrackTable<CAP>) -> usize {
+        let mut count = 0usize;
+        for i in 0..CAP {
+            if let Some(e) = ct.get(i)
+                && e.proto_state.is_half_open_syn()
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn half_open_syn_count_and_hint_invariants() {
+        let quota = CtQuota {
+            max_entries: 4,
+            max_per_src_ip: 4,
+            max_tcp_syn: 4,
+            evict_unassured_first: true,
+            ..CtQuota::default()
+        };
+        let mut ct: ConntrackTable<8> = ConntrackTable::new(quota);
+
+        let syn1 = tcp_pkt([10, 0, 0, 1], 1000, [198, 51, 100, 1], 443, TcpFlags::SYN);
+        let r1 = ct.track_accepted(&syn1, 10, None, None).unwrap();
+        assert_eq!(ct.count_half_open_syn(), scan_half_open_syn(&ct));
+        assert_eq!(ct.count_half_open_syn(), 1);
+        assert!(ct.lookup(syn1.tuple(), 11).is_some());
+        assert!(ct.lookup(syn1.tuple().reversed(), 11).is_some());
+
+        // Transition SYN_SENT -> SYN_RECV -> ESTABLISHED drops half-open count to 0.
+        let syn_ack = tcp_pkt(
+            [198, 51, 100, 1],
+            443,
+            [10, 0, 0, 1],
+            1000,
+            TcpFlags(TcpFlags::SYN.0 | TcpFlags::ACK.0),
+        );
+        ct.track_accepted(&syn_ack, 12, None, None).unwrap();
+        assert_eq!(ct.count_half_open_syn(), scan_half_open_syn(&ct));
+        assert_eq!(ct.count_half_open_syn(), 1);
+
+        let ack = tcp_pkt([10, 0, 0, 1], 1000, [198, 51, 100, 1], 443, TcpFlags::ACK);
+        ct.track_accepted(&ack, 13, None, None).unwrap();
+        assert_eq!(ct.count_half_open_syn(), scan_half_open_syn(&ct));
+        assert_eq!(ct.count_half_open_syn(), 0);
+
+        // attach_nat updates reply_hint for the translated reply tuple.
+        let custom_reply = FiveTuple {
+            src_ip: IpAddr::v4(198, 51, 100, 1),
+            dst_ip: IpAddr::v4(203, 0, 113, 5),
+            src_port: 443,
+            dst_port: 40000,
+            proto: L4Proto::Tcp,
+        };
+        let binding = NatBinding {
+            kind: NatKind::Snat,
+            orig_ip: IpAddr::v4(10, 0, 0, 1),
+            orig_port: 1000,
+            trans_ip: IpAddr::v4(203, 0, 113, 5),
+            trans_port: 40000,
+        };
+        assert!(ct.attach_nat(r1.index.unwrap(), binding, custom_reply));
+        assert_eq!(
+            ct.lookup(custom_reply, 14),
+            Some((r1.index.unwrap(), CtDir::Reply, CtState::Established))
+        );
+
+        // RST closes entry and reclaims slot cleanly.
+        let rst = tcp_pkt([10, 0, 0, 1], 1000, [198, 51, 100, 1], 443, TcpFlags::RST);
+        ct.track_accepted(&rst, 15, None, None).unwrap();
+        assert_eq!(ct.len(), 0);
+        assert_eq!(ct.count_half_open_syn(), 0);
+        assert_eq!(ct.lookup(syn1.tuple(), 16), None);
+        assert_eq!(ct.lookup(custom_reply, 16), None);
+
+        // Insert past hint table capacity (overflow fallback) and verify exact lookups.
+        let big_quota = CtQuota {
+            max_entries: 600,
+            max_per_src_ip: 600,
+            max_tcp_syn: 600,
+            ..CtQuota::default()
+        };
+        let mut big: ConntrackTable<600> = ConntrackTable::new(big_quota);
+        let mut pkts = [syn1; 520];
+        for (i, slot) in pkts.iter_mut().enumerate() {
+            let p = tcp_pkt(
+                [10, (i / 256) as u8, (i & 0xff) as u8, 2],
+                2000 + i as u16,
+                [198, 51, 100, 1],
+                80,
+                TcpFlags::SYN,
+            );
+            *slot = p;
+            big.track_accepted(&p, 100, None, None).unwrap();
+        }
+        assert_eq!(big.count_half_open_syn(), 520);
+        assert!(big.orig_overflowed || big.reply_overflowed);
+        for p in &pkts {
+            assert!(big.lookup(p.tuple(), 101).is_some());
+            assert!(big.lookup(p.tuple().reversed(), 101).is_some());
+        }
+        assert_eq!(big.gc(40_000), 520);
+        assert_eq!(big.count_half_open_syn(), 0);
+        assert_eq!(big.high_water, 0);
+        big.flush();
+        assert!(!big.orig_overflowed && !big.reply_overflowed);
     }
 }
