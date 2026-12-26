@@ -75,6 +75,7 @@ members = [
     "crates/fs/fs-nfs",
     "crates/fs/fs-ntfs",
     "crates/fs/fs-overlay",
+    "crates/fs/fs-bcachefs",
     "crates/fs/fs-squashfs",
     "crates/fs/fs-sys",
     "crates/fs/fs-tmpfs",
@@ -207,6 +208,7 @@ fs-fat32 = { path = "crates/fs/fs-fat32" }
 fs-nfs = { path = "crates/fs/fs-nfs" }
 fs-ntfs = { path = "crates/fs/fs-ntfs" }
 fs-overlay = { path = "crates/fs/fs-overlay" }
+fs-bcachefs = { path = "crates/fs/fs-bcachefs", default-features = false }
 fs-squashfs = { path = "crates/fs/fs-squashfs" }
 fs-sys = { path = "crates/fs/fs-sys" }
 fs-tmpfs = { path = "crates/fs/fs-tmpfs" }

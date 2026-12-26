@@ -69,6 +69,7 @@ fs-cgroup = { workspace = true }
 fs-dev = { workspace = true }
 fs-exfat = { workspace = true }
 fs-nfs = { workspace = true }
+fs-bcachefs = { workspace = true }
 fs-ntfs = { workspace = true }
 fs-overlay = { workspace = true }
 fs-sys = { workspace = true }
