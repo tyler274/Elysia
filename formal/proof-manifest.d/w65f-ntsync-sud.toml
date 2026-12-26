@@ -1,0 +1,18 @@
+# Drop-in proof manifest entry for DAB-252 (M7.10b: ntsync, SUD, Wine casefold).
+
+[[entry]]
+proof = "formal/verus/ntsync_sud_casefold_invariants.rs"
+targets = [
+  "crates/core/ntsync/src/device.rs",
+  "crates/core/ntsync/src/object.rs",
+  "crates/security/security/src/sud.rs",
+  "crates/fs/vfs/src/casefold.rs",
+]
+symbols = [
+  "NtsyncDevice",
+  "SudConfig",
+  "fold_rel_path_into",
+  "is_safe_wine_rel_path",
+]
+constants = { MAX_CASEFOLD_LEN = 255, SYSCALL_DISPATCH_FILTER_ALLOW = 0, SYSCALL_DISPATCH_FILTER_BLOCK = 1 }
+binding = "model-bound"

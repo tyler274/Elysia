@@ -8,7 +8,7 @@
 //! without a sanitizer toolchain.
 //!
 //! Coverage notes: the seccomp cBPF validator lives in the kernel binary
-//! (`src/process/seccomp.rs`), not in a `libkernel-*` crate, so it has no
+//! (`src/process/seccomp.rs`), not in a workspace subcrate, so it has no
 //! target here.
 
 use async_trait::async_trait;
