@@ -8,3 +8,4 @@
 .vscode/
 
 ext4_mount/
+.direnv/
