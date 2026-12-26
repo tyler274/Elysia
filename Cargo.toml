@@ -127,6 +127,7 @@ members = [
     "crates/drivers/elysia-nv-uabi",
     "crates/drivers/elysia-hotplug-bus",
     "crates/drivers/elysia-mlx5",
+    "crates/drivers/elysia-fpga-mgr",
     "crates/drivers/elysia-ultra96v2",
     "crates/core/elysia-recover",
     "crates/core/elysia-ttd",
