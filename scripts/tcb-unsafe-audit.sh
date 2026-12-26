@@ -39,6 +39,7 @@ PURE_SAFE_CRATES=(
     "crates/fs/fs-exfat"
     "crates/fs/fs-f2fs"
     "crates/fs/fs-fat32"
+    "crates/fs/fs-flash-tier"
     "crates/fs/fs-nfs"
     "crates/fs/fs-ntfs"
     "crates/fs/fs-overlay"
