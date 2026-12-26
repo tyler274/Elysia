@@ -38,11 +38,27 @@ pub enum CmsgError {
     InvalidValue,
 }
 
+/// Overflow-checked alignment of a control-message length up to `usize`
+/// alignment (`CMSG_ALIGN`). Returns `None` if rounding up overflows `usize`
+/// (`CWE-190`).
+#[inline]
+#[must_use]
+pub const fn checked_cmsg_align(len: usize) -> Option<usize> {
+    let align = size_of::<usize>();
+    match len.checked_add(align - 1) {
+        Some(v) => Some(v & !(align - 1)),
+        None => None,
+    }
+}
+
 /// Aligns a control-message length up to `usize` alignment (`CMSG_ALIGN`).
 #[inline]
 #[must_use]
 pub const fn cmsg_align(len: usize) -> usize {
-    (len + size_of::<usize>() - 1) & !(size_of::<usize>() - 1)
+    match checked_cmsg_align(len) {
+        Some(v) => v,
+        None => len,
+    }
 }
 
 /// Validates `sendmsg(2)` `msg_iovlen` and `msg_controllen` bounds.
@@ -110,11 +126,16 @@ pub fn parse_scm_rights_fds(control: &[u8]) -> Result<Vec<i32>, CmsgError> {
             }
         }
 
-        let step = cmsg_align(cmsg_len);
+        let Some(step) = checked_cmsg_align(cmsg_len) else {
+            return Err(CmsgError::InvalidValue);
+        };
         if step == 0 {
-            break;
+            return Err(CmsgError::InvalidValue);
         }
-        offset = offset.saturating_add(step);
+        offset = match offset.checked_add(step) {
+            Some(next) => next,
+            None => return Err(CmsgError::InvalidValue),
+        };
     }
 
     Ok(fds)
@@ -134,17 +155,28 @@ pub const fn scm_rights_fd_capacity(msg_controllen: usize) -> Option<usize> {
 
 /// Encodes `installed_fds` into a `SOL_SOCKET`/`SCM_RIGHTS` control buffer
 /// bounded by `msg_controllen`.
+///
+/// Returns an empty vector when `msg_controllen` cannot hold the header, and
+/// truncates the encoded FD list safely if `msg_controllen` is smaller than
+/// required for all descriptors (`CWE-120`).
 #[must_use]
 pub fn encode_scm_rights_cmsg(installed_fds: &[i32], msg_controllen: usize) -> Vec<u8> {
     let hdr_len = cmsg_align(CMSGHDR_SIZE);
-    let data_bytes = core::mem::size_of_val(installed_fds);
+    if msg_controllen < hdr_len {
+        return Vec::new();
+    }
+    let max_fds = (msg_controllen - hdr_len) / size_of::<i32>();
+    let count = installed_fds.len().min(max_fds);
+    let data_bytes = count * size_of::<i32>();
     let cmsg_len = hdr_len + data_bytes;
-    let total_len = cmsg_align(cmsg_len).min(msg_controllen);
+    let total_len = checked_cmsg_align(cmsg_len)
+        .unwrap_or(msg_controllen)
+        .min(msg_controllen);
     let mut out_ctrl = vec![0u8; total_len];
     out_ctrl[0..8].copy_from_slice(&cmsg_len.to_ne_bytes());
     out_ctrl[8..12].copy_from_slice(&SOL_SOCKET.to_ne_bytes());
     out_ctrl[12..16].copy_from_slice(&SCM_RIGHTS.to_ne_bytes());
-    for (i, raw_fd) in installed_fds.iter().enumerate() {
+    for (i, raw_fd) in installed_fds.iter().take(count).enumerate() {
         let pos = hdr_len + i * size_of::<i32>();
         out_ctrl[pos..pos + 4].copy_from_slice(&raw_fd.to_ne_bytes());
     }
@@ -212,5 +244,39 @@ mod tests {
         other.extend_from_slice(&buf);
         buf = other;
         assert_eq!(parse_scm_rights_fds(&buf).unwrap(), vec![5]);
+    }
+
+    #[test]
+    fn short_msg_controllen_and_align_overflow_never_panic() {
+        assert_eq!(checked_cmsg_align(usize::MAX), None);
+        assert_eq!(checked_cmsg_align(usize::MAX - 6), None);
+        assert_eq!(checked_cmsg_align(17), Some(24));
+
+        // Buffer smaller than cmsghdr must return empty Vec instead of panicking (CWE-120).
+        assert!(encode_scm_rights_cmsg(&[3, 4], 0).is_empty());
+        assert!(encode_scm_rights_cmsg(&[3, 4], 7).is_empty());
+        assert!(encode_scm_rights_cmsg(&[3, 4], 15).is_empty());
+
+        // Buffer fitting only 1 of 3 FDs must truncate cleanly and parse back [3].
+        let trunc = encode_scm_rights_cmsg(&[3, 4, 5], CMSGHDR_SIZE + 4);
+        assert_eq!(parse_scm_rights_fds(&trunc).unwrap(), vec![3]);
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_checked_cmsg_align_never_overflows() {
+        let len: usize = kani::any();
+        let align = size_of::<usize>();
+        if let Some(a) = checked_cmsg_align(len) {
+            assert!(a >= len);
+            assert_eq!(a % align, 0);
+            assert!(a - len < align);
+        } else {
+            assert!(len > usize::MAX - (align - 1));
+        }
     }
 }

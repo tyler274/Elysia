@@ -139,9 +139,12 @@ trait Fat32Operations: Send + Sync + 'static {
 
 impl Fat32Operations for Fat32Filesystem {
     async fn read_sector(&self, sector: Sector, offset: usize, buf: &mut [u8]) -> Result<usize> {
-        debug_assert!(offset < self.bpb.sector_size());
+        let sec_sz = self.bpb.sector_size();
+        if offset >= sec_sz {
+            return Err(FsError::OutOfBounds.into());
+        }
 
-        let bytes_left_in_sec = self.bpb.sector_size() - offset;
+        let bytes_left_in_sec = sec_sz - offset;
 
         let read_sz = min(buf.len(), bytes_left_in_sec);
 

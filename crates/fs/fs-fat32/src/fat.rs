@@ -36,6 +36,20 @@ pub struct Fat {
 pub struct ClusterChainIterator<'a> {
     fat: &'a Fat,
     current_or_next: Option<Cluster>,
+    // Floyd's hare cursor + pigeonhole step cap prevent infinite loops on
+    // cyclic FAT chains (CWE-835).
+    hare: Option<Cluster>,
+    steps_left: usize,
+    started: bool,
+}
+
+impl<'a> ClusterChainIterator<'a> {
+    fn step_next(&self, cluster: Cluster) -> Option<Cluster> {
+        match self.fat.data.get(cluster.value()) {
+            Some(FatEntry::NextCluster(next)) => Some(*next),
+            _ => None,
+        }
+    }
 }
 
 impl<'a> Iterator for ClusterChainIterator<'a> {
@@ -44,10 +58,34 @@ impl<'a> Iterator for ClusterChainIterator<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         let cluster_to_return = self.current_or_next?;
 
+        if self.steps_left == 0 {
+            self.current_or_next = None;
+            self.hare = None;
+            return Some(Err(IoError::MetadataCorruption.into()));
+        }
+        self.steps_left -= 1;
+
+        if self.started {
+            if let Some(h) = self.hare {
+                let h1 = self.step_next(h);
+                self.hare = h1.and_then(|c| self.step_next(c));
+                if self.hare == Some(cluster_to_return) {
+                    self.current_or_next = None;
+                    self.hare = None;
+                    return Some(Err(IoError::MetadataCorruption.into()));
+                }
+            }
+        } else {
+            self.started = true;
+            // Advance hare by 1 initially so the first check compares distinct steps.
+            self.hare = self.step_next(cluster_to_return);
+        }
+
         let entry = match self.fat.data.get(cluster_to_return.value()) {
             Some(entry) => entry,
             None => {
                 self.current_or_next = None;
+                self.hare = None;
                 return Some(Err(IoError::OutOfBounds.into()));
             }
         };
@@ -55,12 +93,14 @@ impl<'a> Iterator for ClusterChainIterator<'a> {
         match entry {
             FatEntry::Eoc => {
                 self.current_or_next = None;
+                self.hare = None;
             }
             FatEntry::NextCluster(next) => {
                 self.current_or_next = Some(*next);
             }
             FatEntry::Bad | FatEntry::Reserved | FatEntry::Free => {
                 self.current_or_next = None;
+                self.hare = None;
                 return Some(Err(IoError::MetadataCorruption.into()));
             }
         }
@@ -111,6 +151,9 @@ impl Fat {
         ClusterChainIterator {
             fat: self,
             current_or_next: Some(root),
+            hare: Some(root),
+            steps_left: self.data.len(),
+            started: false,
         }
     }
 }
@@ -357,5 +400,32 @@ mod test {
         img[44..48].copy_from_slice(&2u32.to_le_bytes()); // root_cluster
         let dev = BlockBuffer::new(Box::new(MemBlkDevice { data: img }));
         assert!(crate::Fat32Filesystem::new(dev, 1).await.is_err());
+    }
+
+    #[test]
+    fn test_chain_cycle_terminates_with_error() {
+        let fat = setup_chain_test_fat();
+        // Fixture chain 13 -> 14 -> 15 -> 13 must terminate with MetadataCorruption (CWE-835).
+        let chain: Vec<_> = fat.get_cluster_chain(Cluster(13)).collect();
+        assert!(chain.len() <= fat.data.len());
+        assert!(matches!(
+            chain.last(),
+            Some(Err(KernelError::Io(IoError::MetadataCorruption)))
+        ));
+
+        // Self-loop cluster 2 -> 2 must also terminate immediately.
+        let self_loop = Fat {
+            data: vec![
+                FatEntry::Free,
+                FatEntry::Reserved,
+                FatEntry::NextCluster(Cluster(2)),
+            ],
+        };
+        let loop_chain: Vec<_> = self_loop.get_cluster_chain(Cluster(2)).collect();
+        assert!(loop_chain.len() <= self_loop.data.len());
+        assert!(matches!(
+            loop_chain.last(),
+            Some(Err(KernelError::Io(IoError::MetadataCorruption)))
+        ));
     }
 }

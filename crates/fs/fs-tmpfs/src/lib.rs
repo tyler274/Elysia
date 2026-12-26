@@ -258,7 +258,11 @@ where
     }
 
     async fn setattr(&self, attr: FileAttr) -> Result<()> {
-        self.inner.lock_save_irq().size = attr.size as _;
+        let new_size = usize::try_from(attr.size).map_err(|_| FsError::OutOfBounds)?;
+        if new_size > MAX_SZ {
+            return Err(FsError::OutOfBounds.into());
+        }
+        self.inner.lock_save_irq().size = new_size;
         *self.attr.lock_save_irq() = attr;
         Ok(())
     }
@@ -438,24 +442,43 @@ where
     }
 
     async fn link(&self, name: &str, inode: Arc<dyn Inode>) -> Result<()> {
-        let mut attr = inode.getattr().await?;
-        let kind = attr.file_type;
-        attr.nlinks += 1;
-        inode.setattr(attr).await?;
-
         let case_mode = *self.case_sensitivity.lock_save_irq();
-        let mut entries = self.entries.lock_save_irq();
-
-        if find_dir_entry_idx(case_mode, &entries, name)?.is_some() {
-            return Err(FsError::AlreadyExists.into());
+        {
+            let entries = self.entries.lock_save_irq();
+            if find_dir_entry_idx(case_mode, &entries, name)?.is_some() {
+                return Err(FsError::AlreadyExists.into());
+            }
         }
 
-        entries.push(TmpFsDirEnt {
-            name: name.to_string(),
-            id: inode.id(),
-            kind,
-            inode,
-        });
+        let orig_attr = inode.getattr().await?;
+        let kind = orig_attr.file_type;
+        let next_links = orig_attr
+            .nlinks
+            .checked_add(1)
+            .ok_or(FsError::OutOfBounds)?;
+        let mut updated_attr = orig_attr.clone();
+        updated_attr.nlinks = next_links;
+        inode.setattr(updated_attr).await?;
+
+        let inserted = {
+            let mut entries = self.entries.lock_save_irq();
+            if find_dir_entry_idx(case_mode, &entries, name)?.is_some() {
+                false
+            } else {
+                entries.push(TmpFsDirEnt {
+                    name: name.to_string(),
+                    id: inode.id(),
+                    kind,
+                    inode: Arc::clone(&inode),
+                });
+                true
+            }
+        };
+
+        if !inserted {
+            let _ = inode.setattr(orig_attr).await;
+            return Err(FsError::AlreadyExists.into());
+        }
 
         Ok(())
     }
@@ -1411,5 +1434,34 @@ mod tests {
         sub.set_case_sensitivity(CaseSensitivity::Sensitive)
             .unwrap();
         assert_eq!(sub.case_sensitivity(), CaseSensitivity::Sensitive);
+    }
+
+    #[tokio::test]
+    async fn setattr_rejects_oversized_and_link_preserves_nlinks_on_exists() {
+        let (fs, reg) = setup_env();
+        let mut bad = reg.getattr().await.unwrap();
+        bad.size = (MAX_SZ as u64) + 1;
+        assert!(matches!(
+            reg.setattr(bad.clone()).await,
+            Err(KernelError::Fs(FsError::OutOfBounds))
+        ));
+        bad.size = u64::MAX;
+        assert!(matches!(
+            reg.setattr(bad.clone()).await,
+            Err(KernelError::Fs(FsError::OutOfBounds))
+        ));
+        assert_eq!(reg.getattr().await.unwrap().size, 0);
+
+        let root = fs.root_inode().await.unwrap();
+        let f = root
+            .create("orig", FileType::File, FilePermissions::all(), None)
+            .await
+            .unwrap();
+        let before = f.getattr().await.unwrap().nlinks;
+        assert!(matches!(
+            root.link("orig", Arc::clone(&f)).await,
+            Err(KernelError::Fs(FsError::AlreadyExists))
+        ));
+        assert_eq!(f.getattr().await.unwrap().nlinks, before);
     }
 }
