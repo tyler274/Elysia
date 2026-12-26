@@ -101,11 +101,12 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo dependencies and target artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "tier0-lint-and-unit"
+          shared-key: "tier0-lint-and-unit-${{ runner.os }}-gh-v2"
           cache-on-failure: false
 
       - name: Verify installed toolchain and targets
@@ -211,11 +212,12 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo dependencies and target artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "libkernel-crates"
+          shared-key: "libkernel-crates-${{ runner.os }}-gh-v2"
           cache-on-failure: false
 
       - name: Verify no_std builds across libkernel-* subcrates
@@ -263,11 +265,12 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo dependencies and target artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "tier1-x86_64-firecracker"
+          shared-key: "tier1-x86_64-firecracker-${{ runner.name }}-v2"
           cache-on-failure: false
 
       - name: Build x86_64 release kernel and ext4 usertest rootfs image
@@ -325,7 +328,7 @@ jobs:
   tier1-arm64-qemu-el2:
     name: Tier 1 — arm64 QEMU virt EL2→EL1 boot, 4-CPU SMP, PID 1 userspace
     needs: tier0-lint-and-unit
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
@@ -335,11 +338,12 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo dependencies and target artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "tier1-arm64-qemu-el2"
+          shared-key: "tier1-arm64-qemu-el2-${{ runner.os }}-gh-v2"
           cache-on-failure: false
 
       - name: Install QEMU and e2fsprogs
@@ -368,7 +372,7 @@ jobs:
   tier1-riscv64-qemu-virt:
     name: Tier 1 — riscv64gc QEMU virt (OpenSBI, Sv39 W^X, HSM SMP, U-mode PID 1)
     needs: tier0-lint-and-unit
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
@@ -378,11 +382,12 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo dependencies and target artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "tier1-riscv64-qemu-virt"
+          shared-key: "tier1-riscv64-qemu-virt-${{ runner.os }}-gh-v2"
           cache-on-failure: false
 
       - name: Install QEMU (riscv64 with bundled OpenSBI)
@@ -415,8 +420,8 @@ jobs:
   tier2-kani-verification:
     name: Tier 2 — Kani (${{ matrix.shard }})
     needs: affected-crates
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
-    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -469,6 +474,7 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           rustflags: ""
+          cache: false
 
       - name: Cache Kani verifier and Cargo registry
         if: steps.pkgs.outputs.any_work == 'true'
@@ -481,9 +487,9 @@ jobs:
             ~/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-kani-0.68.0-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.os }}-gh-v2-kani-0.68.0-${{ hashFiles('rust-toolchain.toml') }}
           restore-keys: |
-            ${{ runner.os }}-kani-0.68.0-
+            ${{ runner.os }}-gh-v2-kani-0.68.0-
 
       - name: Install Kani verifier (if not cached)
         if: steps.pkgs.outputs.any_work == 'true'
@@ -550,7 +556,7 @@ jobs:
   tier2-tcb-and-loom:
     name: Tier 2 — Loom exhaustive concurrency models
     needs: affected-crates
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 25
 
     steps:
@@ -563,6 +569,7 @@ jobs:
         with:
           toolchain: nightly
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo registry
         if: needs.affected-crates.outputs.loom_packages != '' || needs.affected-crates.outputs.run_cve_loom == 'true' || needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true'
@@ -571,9 +578,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-loom-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-gh-v2-loom-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-loom-cargo-
+            ${{ runner.os }}-gh-v2-loom-cargo-
 
       - name: Run Loom exhaustive concurrency models (affected workspace crates)
         if: needs.affected-crates.outputs.loom_packages != '' || needs.affected-crates.outputs.run_cve_loom == 'true'
@@ -608,7 +615,7 @@ jobs:
   tier2-miri-core:
     name: Tier 2 — Miri Tree Borrows (core, vmm, arch, ostd, memory)
     needs: affected-crates
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 25
 
     steps:
@@ -622,6 +629,7 @@ jobs:
           toolchain: nightly
           components: miri, rust-src
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo registry and Miri artifacts
         if: needs.affected-crates.outputs.miri_core_packages != ''
@@ -631,9 +639,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/miri
-          key: ${{ runner.os }}-miri-core-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-gh-v2-miri-core-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-miri-core-
+            ${{ runner.os }}-gh-v2-miri-core-
 
       - name: Run full Miri Tree Borrows checks (core, vmm, arch, ostd, memory)
         if: needs.affected-crates.outputs.full == 'true'
@@ -665,7 +673,7 @@ jobs:
   tier2-miri-crates-a:
     name: Tier 2 — Miri Tree Borrows (crates shard A)
     needs: affected-crates
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 25
 
     steps:
@@ -679,6 +687,7 @@ jobs:
           toolchain: nightly
           components: miri, rust-src
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo registry and Miri artifacts
         if: needs.affected-crates.outputs.miri_a_packages != ''
@@ -688,9 +697,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/miri
-          key: ${{ runner.os }}-miri-crates-a-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-gh-v2-miri-crates-a-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-miri-crates-a-
+            ${{ runner.os }}-gh-v2-miri-crates-a-
 
       - name: Run full Miri Tree Borrows checks (crates shard A)
         if: needs.affected-crates.outputs.full == 'true'
@@ -714,7 +723,7 @@ jobs:
   tier2-miri-crates-b:
     name: Tier 2 — Miri Tree Borrows (crates shard B)
     needs: affected-crates
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 25
 
     steps:
@@ -728,6 +737,7 @@ jobs:
           toolchain: nightly
           components: miri, rust-src
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo registry and Miri artifacts
         if: needs.affected-crates.outputs.miri_b_packages != '' || needs.affected-crates.outputs.standalone_atg_sched == 'true' || needs.affected-crates.outputs.standalone_cyrene_sim == 'true' || needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true' || needs.affected-crates.outputs.standalone_storage_proto == 'true'
@@ -737,9 +747,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/miri
-          key: ${{ runner.os }}-miri-crates-b-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-gh-v2-miri-crates-b-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-miri-crates-b-
+            ${{ runner.os }}-gh-v2-miri-crates-b-
 
       - name: Run full Miri Tree Borrows checks (crates shard B)
         if: needs.affected-crates.outputs.full == 'true'
@@ -801,7 +811,7 @@ jobs:
 
   tier2-verus-verification:
     name: Tier 2 — Verus unbounded formal proofs (kernel + Elysia-ZFS)
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 25
 
     steps:
@@ -812,7 +822,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.cache/elysia-verus
-          key: verus-0.2026.12.13.c2ee748-x86-linux
+          key: ${{ runner.os }}-gh-v2-verus-0.2026.12.13.c2ee748-x86-linux
 
       - name: Verify all Verus formal proof modules
         run: ./scripts/run-verus.sh
