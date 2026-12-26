@@ -221,9 +221,12 @@ fn philia_handoff_validate_fail_closed() {
         slb_base_phys: kani::any(),
         slb_size_bytes: kani::any(),
         acpi_table_flags: PHILIA_ACPI_IVRS_PRESENT | PHILIA_ACPI_RSDP_FOUND,
+        karl_boot_gen: kani::any(),
+        karl_seed_commitment: kani::any(),
     };
 
     if h.validate().is_ok() {
+        assert!((h.karl_boot_gen == 0) == (h.karl_seed_commitment == 0));
         assert!(matches!(h.stage, PhiliaBootStage::Handoff));
         if matches!(h.dma_policy, PhiliaDmaPolicy::Required) {
             assert!(h.dma_locked);
@@ -260,6 +263,8 @@ fn philia_handoff_parser_detects_single_bit_tamper() {
         slb_base_phys: 0,
         slb_size_bytes: 0,
         acpi_table_flags: PHILIA_ACPI_IVRS_PRESENT | PHILIA_ACPI_RSDP_FOUND,
+        karl_boot_gen: 0,
+        karl_seed_commitment: 0,
     };
     let mut raw = base.encode_v1();
     assert!(parse_philia_handoff_v1(&raw) == Ok(base));
