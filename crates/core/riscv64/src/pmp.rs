@@ -241,4 +241,18 @@ impl<const N: usize> PmpTable<N> {
             Err(RiscvMmuError::PmpDenied)
         }
     }
+
+    /// Strict non-M-mode DMA range check rejecting null and all-ones poison
+    /// physical addresses (`DAB-1213`) before evaluating PMP rules.
+    pub fn check_pmp_dma_range(
+        &self,
+        addr: u64,
+        size: u64,
+        access: PmpAccess,
+    ) -> Result<(), RiscvMmuError> {
+        if addr == 0 || addr == 0xFFFF_FFFF || addr == u64::MAX {
+            return Err(RiscvMmuError::PmpDenied);
+        }
+        self.check_pmp_access(addr, size, access, false)
+    }
 }

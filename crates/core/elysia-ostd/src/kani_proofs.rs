@@ -46,3 +46,19 @@ fn kani_mmio_array_stride_alignment_and_bounds() {
         }
     }
 }
+
+#[kani::proof]
+fn kani_mmio_bar_window_and_poison_guards() {
+    use crate::mmio::{MMIO_POISON_U32, MMIO_POISON_U64, check_mmio_bar_window};
+
+    let base: u64 = kani::any();
+    let len: u64 = kani::any();
+    let limit: u64 = kani::any();
+    if check_mmio_bar_window(base, len, limit) {
+        assert!(base != 0);
+        assert!(base != MMIO_POISON_U32 as u64);
+        assert!(base != MMIO_POISON_U64);
+        assert!(len > 0);
+        assert!(base.checked_add(len).is_some_and(|end| end <= limit));
+    }
+}

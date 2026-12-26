@@ -1,0 +1,20 @@
+[[entry]]
+proof = "formal/verus/w75d_core_arch_ostd_invariants.rs"
+targets = [
+    "crates/core/elysia-ostd/src/mmio.rs",
+    "crates/core/cpu/src/hw_safeguards.rs",
+    "crates/core/arch/src/hw_safeguards.rs",
+    "crates/core/riscv64/src/pmp.rs",
+]
+symbols = [
+    "check_mmio_bar_window",
+    "CopyOnceDmaDesc",
+    "check_ecam_offset",
+    "check_acpi_table_header",
+    "check_fdt_header",
+    "AtomicIrqStormWindow",
+    "check_iommu_dma_window",
+    "check_pmp_dma_range",
+]
+constants = { MAX_MMIO_POLL_ITERS = 1000000, ECAM_MAX_BYTES = 268435456, ACPI_MIN_HEADER_LEN = 36, FDT_MIN_HEADER_LEN = 40, FDT_MAX_TOTALSIZE = 67108864, MAX_IRQ_BURST = 1024 }
+binding = "model-bound"

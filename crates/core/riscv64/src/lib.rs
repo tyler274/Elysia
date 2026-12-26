@@ -136,6 +136,23 @@ mod tests {
             pmp.check_pmp_access(u64::MAX, 16, PmpAccess::Write, false),
             Err(RiscvMmuError::PmpDenied)
         );
+        // Poison DMA bases rejected even against NAPOT-all entry 1.
+        assert_eq!(
+            pmp.check_pmp_dma_range(0, 8, PmpAccess::Read),
+            Err(RiscvMmuError::PmpDenied)
+        );
+        assert_eq!(
+            pmp.check_pmp_dma_range(0xFFFF_FFFF, 8, PmpAccess::Read),
+            Err(RiscvMmuError::PmpDenied)
+        );
+        assert_eq!(
+            pmp.check_pmp_dma_range(u64::MAX, 8, PmpAccess::Read),
+            Err(RiscvMmuError::PmpDenied)
+        );
+        assert_eq!(
+            pmp.check_pmp_dma_range(0x8000_2000, 8, PmpAccess::Write),
+            Ok(())
+        );
         // Locked entry 0 cannot be overwritten.
         assert_eq!(
             pmp.set(
