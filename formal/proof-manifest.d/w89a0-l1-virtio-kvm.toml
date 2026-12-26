@@ -1,0 +1,24 @@
+[[entry]]
+proof = "formal/verus/w89a0_l1_virtio_kvm.rs"
+targets = [
+    "crates/drivers/virtio-fs/src/lib.rs",
+    "crates/drivers/virtio-vsock/src/lib.rs",
+    "crates/kernel/src/drivers/vmm/kvm.rs",
+]
+symbols = [
+    "VIRTQ_MIN_SIZE",
+    "VIRTQ_MAX_SIZE",
+    "VIRTIO_FS_MAX_TAG_LEN",
+    "FUSE_IN_HEADER_LEN",
+    "FUSE_OUT_HEADER_LEN",
+    "MAX_FUSE_PAYLOAD_BYTES",
+    "VSOCK_HDR_LEN",
+    "MAX_VSOCK_PKT_BYTES",
+    "MAX_CPUID_ENTRIES",
+    "MAX_MSR_ENTRIES",
+    "MAX_IOEVENTFDS",
+    "MAX_IRQFDS",
+    "MAX_IRQCHIP_GSI",
+]
+constants = { VIRTQ_MIN_SIZE = 2, VIRTQ_MAX_SIZE = 32768, VIRTIO_FS_MAX_TAG_LEN = 36, FUSE_IN_HEADER_LEN = 40, FUSE_OUT_HEADER_LEN = 16, MAX_FUSE_PAYLOAD_BYTES = 1048576, VSOCK_HDR_LEN = 44, MAX_VSOCK_PKT_BYTES = 65536, MAX_CPUID_ENTRIES = 128, MAX_MSR_ENTRIES = 128, MAX_IOEVENTFDS = 64, MAX_IRQFDS = 64, MAX_IRQCHIP_GSI = 24 }
+binding = "model-bound"

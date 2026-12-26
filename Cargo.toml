@@ -131,6 +131,8 @@ members = [
     "crates/drivers/elysia-fpga-mgr",
     "crates/drivers/elysia-fpga-transport",
     "crates/drivers/elysia-ultra96v2",
+    "crates/drivers/virtio-fs",
+    "crates/drivers/virtio-vsock",
     "crates/core/elysia-recover",
     "crates/core/elysia-ttd",
     "crates/virt/vmm-nested-multi",

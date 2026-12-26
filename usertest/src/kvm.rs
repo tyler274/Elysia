@@ -31,8 +31,8 @@ fn test_kvm_device_contract() {
 
         let api = libc::ioctl(fd, KVM_GET_API_VERSION, 0);
         assert_eq!(api, 12, "KVM_GET_API_VERSION must return 12");
-        assert_eq!(libc::ioctl(fd, KVM_CHECK_EXTENSION, 3usize), 1);
-        assert_eq!(libc::ioctl(fd, KVM_CHECK_EXTENSION, 0usize), 0);
+        let c = |n: usize| libc::ioctl(fd, KVM_CHECK_EXTENSION, n);
+        assert_eq!([c(3), c(0), c(9999)], [1, 1, 0]);
         let mmap_sz = libc::ioctl(fd, KVM_GET_VCPU_MMAP_SIZE, 0);
         assert!(
             mmap_sz >= 4096,

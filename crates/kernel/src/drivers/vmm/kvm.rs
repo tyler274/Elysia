@@ -68,7 +68,7 @@ use crate::{
         shared_anon::SharedAnon,
         uaccess::{copy_from_user, copy_from_user_slice, copy_to_user, copy_to_user_slice},
     },
-    process::fd_table::FdFlags,
+    process::fd_table::{Fd, FdFlags},
     sched::current_work,
     sync::SpinLock,
 };
@@ -90,7 +90,172 @@ const INTERCEPT_INVLPGA: u32 = 1 << 26;
 const INTERCEPT_XSETBV: u32 = 1 << 13;
 const KVM_CHECK_EXTENSION: usize = 0xAE03;
 const KVM_GET_VCPU_MMAP_SIZE: usize = 0xAE04;
+const KVM_CAP_IRQCHIP: usize = 0;
+const KVM_CAP_EXT_CPUID: usize = 7;
+const KVM_CAP_IRQFD: usize = 32;
+const KVM_CAP_PIT2: usize = 33;
+const KVM_CAP_IOEVENTFD: usize = 36;
 const KVM_CAP_NESTED_STATE: usize = 157;
+const KVM_GET_MSR_INDEX_LIST: usize = 0xC004_AE02;
+const KVM_GET_SUPPORTED_CPUID: usize = 0xC008_AE05;
+const KVM_CREATE_IRQCHIP: usize = 0xAE60;
+const KVM_IRQ_LINE: usize = 0x4008_AE61;
+const KVM_GET_IRQCHIP: usize = 0xC208_AE62;
+const KVM_SET_IRQCHIP: usize = 0x8208_AE63;
+const KVM_IRQFD: usize = 0x4020_AE76;
+const KVM_CREATE_PIT2: usize = 0x4040_AE77;
+const KVM_IOEVENTFD: usize = 0x4040_AE79;
+const KVM_GET_MSRS: usize = 0xC008_AE88;
+const KVM_SET_MSRS: usize = 0x4008_AE89;
+const KVM_GET_LAPIC: usize = 0x8400_AE8E;
+const KVM_SET_LAPIC: usize = 0x4400_AE8F;
+const KVM_SET_CPUID2: usize = 0x4008_AE90;
+const KVM_GET_CPUID2: usize = 0xC008_AE91;
+const KVM_GET_PIT2: usize = 0x8070_AE9F;
+const KVM_SET_PIT2: usize = 0x4070_AEA0;
+const KVM_IRQCHIP_SIZE: usize = 520;
+const KVM_PIT2_SIZE: usize = 112;
+const KVM_PIT_CONFIG_SIZE: usize = 64;
+const KVM_PIT_SPEAKER_DUMMY: u32 = 1 << 0;
+const KVM_IOEVENTFD_SIZE: usize = 64;
+const KVM_IOEVENTFD_FLAG_DATAMATCH: u32 = 1 << 0;
+const KVM_IOEVENTFD_FLAG_PIO: u32 = 1 << 1;
+const KVM_IOEVENTFD_FLAG_DEASSIGN: u32 = 1 << 2;
+const KVM_IOEVENTFD_ALLOWED_FLAGS: u32 =
+    KVM_IOEVENTFD_FLAG_DATAMATCH | KVM_IOEVENTFD_FLAG_PIO | KVM_IOEVENTFD_FLAG_DEASSIGN;
+const KVM_IRQFD_SIZE: usize = 32;
+const KVM_IRQFD_FLAG_DEASSIGN: u32 = 1 << 0;
+const KVM_IRQFD_FLAG_RESAMPLE: u32 = 1 << 1;
+const KVM_IRQFD_ALLOWED_FLAGS: u32 = KVM_IRQFD_FLAG_DEASSIGN | KVM_IRQFD_FLAG_RESAMPLE;
+const KVM_LAPIC_SIZE: usize = 1024;
+const KVM_CPUID_HEADER_SIZE: usize = 8;
+const KVM_CPUID_ENTRY2_SIZE: usize = 40;
+const KVM_MSRS_HEADER_SIZE: usize = 8;
+const KVM_MSR_ENTRY_SIZE: usize = 16;
+const MAX_CPUID_ENTRIES: usize = 128;
+const MAX_MSR_ENTRIES: usize = 128;
+const MAX_IOEVENTFDS: usize = 64;
+const MAX_IRQFDS: usize = 64;
+const MAX_IRQCHIP_GSI: usize = 24;
+const MSR_IA32_TSC: u32 = 0x0000_0010;
+const MSR_IA32_APIC_BASE: u32 = 0x0000_001B;
+const MSR_IA32_PAT: u32 = 0x0000_0277;
+const MSR_IA32_EFER: u32 = 0xC000_0080;
+const MSR_IA32_STAR: u32 = 0xC000_0081;
+const MSR_IA32_LSTAR: u32 = 0xC000_0082;
+const MSR_IA32_CSTAR: u32 = 0xC000_0083;
+const MSR_IA32_SFMASK: u32 = 0xC000_0084;
+const MSR_IA32_FS_BASE: u32 = 0xC000_0100;
+const MSR_IA32_GS_BASE: u32 = 0xC000_0101;
+const MSR_IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
+const MSR_VM_CR: u32 = 0xC001_0114;
+const MSR_VM_HSAVE_PA: u32 = 0xC001_0117;
+const SUPPORTED_MSRS: &[u32] = &[
+    MSR_IA32_TSC,
+    MSR_IA32_APIC_BASE,
+    MSR_IA32_PAT,
+    MSR_IA32_EFER,
+    MSR_IA32_STAR,
+    MSR_IA32_LSTAR,
+    MSR_IA32_CSTAR,
+    MSR_IA32_SFMASK,
+    MSR_IA32_FS_BASE,
+    MSR_IA32_GS_BASE,
+    MSR_IA32_KERNEL_GS_BASE,
+    MSR_VM_CR,
+    MSR_VM_HSAVE_PA,
+];
+const EFER_ALLOWED_MASK: u64 = 0x0000_0000_0000_1D01;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct KvmCpuidEntry2 {
+    function: u32,
+    index: u32,
+    flags: u32,
+    eax: u32,
+    ebx: u32,
+    ecx: u32,
+    edx: u32,
+}
+
+impl KvmCpuidEntry2 {
+    fn from_bytes(b: &[u8]) -> Self {
+        Self {
+            function: u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            index: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
+            flags: u32::from_le_bytes([b[8], b[9], b[10], b[11]]),
+            eax: u32::from_le_bytes([b[12], b[13], b[14], b[15]]),
+            ebx: u32::from_le_bytes([b[16], b[17], b[18], b[19]]),
+            ecx: u32::from_le_bytes([b[20], b[21], b[22], b[23]]),
+            edx: u32::from_le_bytes([b[24], b[25], b[26], b[27]]),
+        }
+    }
+
+    fn to_bytes(self) -> [u8; KVM_CPUID_ENTRY2_SIZE] {
+        let mut out = [0u8; KVM_CPUID_ENTRY2_SIZE];
+        out[0..4].copy_from_slice(&self.function.to_le_bytes());
+        out[4..8].copy_from_slice(&self.index.to_le_bytes());
+        out[8..12].copy_from_slice(&self.flags.to_le_bytes());
+        out[12..16].copy_from_slice(&self.eax.to_le_bytes());
+        out[16..20].copy_from_slice(&self.ebx.to_le_bytes());
+        out[20..24].copy_from_slice(&self.ecx.to_le_bytes());
+        out[24..28].copy_from_slice(&self.edx.to_le_bytes());
+        out
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct GuestMsrState {
+    tsc: u64,
+    star: u64,
+    lstar: u64,
+    cstar: u64,
+    sfmask: u64,
+    fs_base: u64,
+    gs_base: u64,
+    kernel_gs_base: u64,
+    vm_cr: u64,
+    vm_hsave_pa: u64,
+}
+
+struct IoeventFdEntry {
+    addr: u64,
+    len: u32,
+    datamatch: u64,
+    flags: u32,
+    _file: Arc<OpenFile>,
+}
+
+struct IrqFdEntry {
+    gsi: u32,
+    _file: Arc<OpenFile>,
+    _resample: Option<Arc<OpenFile>>,
+}
+
+fn supported_cpuid_entries() -> Vec<KvmCpuidEntry2> {
+    let leaves: &[(u32, u32, u32)] = &[
+        (0x0000_0000, 0, 0),
+        (0x0000_0001, 0, 0),
+        (0x0000_0007, 0, 1),
+        (0x8000_0000, 0, 0),
+        (0x8000_0001, 0, 0),
+        (0x8000_000A, 0, 0),
+    ];
+    let mut out = Vec::with_capacity(leaves.len());
+    for &(func, idx, flags) in leaves {
+        let r = cpu_ops::cpuid(func, idx);
+        out.push(KvmCpuidEntry2 {
+            function: func,
+            index: idx,
+            flags,
+            eax: r.eax,
+            ebx: r.ebx,
+            ecx: r.ecx,
+            edx: r.edx,
+        });
+    }
+    out
+}
 const KVM_GET_NESTED_STATE: usize = 0xC080_AEBE;
 const KVM_SET_NESTED_STATE: usize = 0x4080_AEBF;
 const KVM_STATE_NESTED_FORMAT_SVM: u16 = 1;
@@ -334,6 +499,11 @@ pub struct KvmVm {
     npt: SpinLock<NptPageTable>,
     next_vcpu_id: SpinLock<u32>,
     vcpus: SpinLock<Vec<Weak<KvmVcpu>>>,
+    irqchip: SpinLock<Option<Vec<u8>>>,
+    pit2: SpinLock<Option<Vec<u8>>>,
+    gsi_levels: SpinLock<[u8; MAX_IRQCHIP_GSI]>,
+    ioeventfds: SpinLock<Vec<IoeventFdEntry>>,
+    irqfds: SpinLock<Vec<IrqFdEntry>>,
 }
 
 impl KvmVm {
@@ -347,6 +517,11 @@ impl KvmVm {
             npt: SpinLock::new(NptPageTable::new(iommu_domain)?),
             next_vcpu_id: SpinLock::new(0),
             vcpus: SpinLock::new(Vec::new()),
+            irqchip: SpinLock::new(None),
+            pit2: SpinLock::new(None),
+            gsi_levels: SpinLock::new([0; MAX_IRQCHIP_GSI]),
+            ioeventfds: SpinLock::new(Vec::new()),
+            irqfds: SpinLock::new(Vec::new()),
         })
     }
 
@@ -470,6 +645,9 @@ struct KvmVcpuInner {
     nested: NestedSvmState,
     shadow_npt_hw: NptPageTable,
     cached_vmcb12: Option<Vmcb>,
+    cpuid_entries: Vec<KvmCpuidEntry2>,
+    lapic: Vec<u8>,
+    msrs: GuestMsrState,
 }
 
 impl KvmVcpuInner {
@@ -580,6 +758,9 @@ impl KvmVcpuInner {
             nested: NestedSvmState::new(svm_features),
             shadow_npt_hw,
             cached_vmcb12: None,
+            cpuid_entries: Vec::new(),
+            lapic: vec![0u8; KVM_LAPIC_SIZE],
+            msrs: GuestMsrState::default(),
         })
     }
 
@@ -1050,15 +1231,27 @@ impl KvmVcpu {
                 VmExitReason::Cpuid => {
                     let leaf = st.active_vmcb().save.rax as u32;
                     let subleaf = st.gprs.rcx as u32;
-                    let mut res = cpu_ops::cpuid(leaf, subleaf);
+                    let (mut eax, mut ebx, mut ecx, mut edx) = if !st.cpuid_entries.is_empty() {
+                        if let Some(e) = st.cpuid_entries.iter().find(|e| {
+                            e.function == leaf && ((e.flags & 1) == 0 || e.index == subleaf)
+                        }) {
+                            (e.eax, e.ebx, e.ecx, e.edx)
+                        } else {
+                            (0, 0, 0, 0)
+                        }
+                    } else {
+                        let r = cpu_ops::cpuid(leaf, subleaf);
+                        (r.eax, r.ebx, r.ecx, r.edx)
+                    };
                     if leaf == 0x8000_0001 && (!st.nested_enabled || st.nested.in_guest_mode) {
                         // Hide CPUID SVM capability bit (ECX[2]) unless nested SVM is enabled.
-                        res.ecx &= !(1 << 2);
+                        ecx &= !(1 << 2);
                     }
-                    st.active_vmcb_mut().save.rax = res.eax as u64;
-                    st.gprs.rbx = res.ebx as u64;
-                    st.gprs.rcx = res.ecx as u64;
-                    st.gprs.rdx = res.edx as u64;
+                    let _ = (&mut eax, &mut ebx, &mut edx);
+                    st.active_vmcb_mut().save.rax = eax as u64;
+                    st.gprs.rbx = ebx as u64;
+                    st.gprs.rcx = ecx as u64;
+                    st.gprs.rdx = edx as u64;
                     let next = st.active_vmcb().control.next_rip;
                     let rip = st.active_vmcb().save.rip;
                     st.active_vmcb_mut().save.rip = if next > rip { next } else { rip + 2 };
@@ -1298,12 +1491,57 @@ impl FileOps for KvmSystemFileOps {
             x if x == KVM_GET_API_VERSION as usize => Ok(KVM_API_VERSION as usize),
             KVM_GET_VCPU_MMAP_SIZE => Ok(PAGE_SIZE),
             KVM_CHECK_EXTENSION => match argp {
-                // KVM_CAP_USER_MEMORY (3), KVM_CAP_NR_VCPUS (9), KVM_CAP_MAX_VCPUS (66)
-                3 | 9 | 66 => Ok(1),
+                KVM_CAP_IRQCHIP | 3 | KVM_CAP_EXT_CPUID | 9 | KVM_CAP_IRQFD | KVM_CAP_PIT2
+                | KVM_CAP_IOEVENTFD | 66 => Ok(1),
                 // KVM_CAP_NESTED_STATE (157) returns max nested state buffer size.
                 KVM_CAP_NESTED_STATE => Ok(KVM_STATE_NESTED_SVM_MAX_SIZE),
                 _ => Ok(0),
             },
+            KVM_GET_SUPPORTED_CPUID => {
+                let mut hdr = [0u8; KVM_CPUID_HEADER_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut hdr).await?;
+                let caller_nent = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+                if caller_nent > MAX_CPUID_ENTRIES {
+                    return Err(KernelError::InvalidValue);
+                }
+                let entries = supported_cpuid_entries();
+                let need = entries.len();
+                hdr[0..4].copy_from_slice(&(need as u32).to_le_bytes());
+                hdr[4..8].copy_from_slice(&0u32.to_le_bytes());
+                copy_to_user_slice(&hdr, UA::from_value(argp)).await?;
+                if caller_nent < need {
+                    return Err(KernelError::TooLarge);
+                }
+                let mut buf = Vec::with_capacity(need * KVM_CPUID_ENTRY2_SIZE);
+                for e in entries {
+                    buf.extend_from_slice(&e.to_bytes());
+                }
+                let data_ua = argp
+                    .checked_add(KVM_CPUID_HEADER_SIZE)
+                    .ok_or(KernelError::Fault)?;
+                copy_to_user_slice(&buf, UA::from_value(data_ua)).await?;
+                Ok(0)
+            }
+            KVM_GET_MSR_INDEX_LIST => {
+                let mut hdr = [0u8; 4];
+                copy_from_user_slice(UA::from_value(argp), &mut hdr).await?;
+                let caller_n = u32::from_le_bytes(hdr) as usize;
+                if caller_n > MAX_MSR_ENTRIES {
+                    return Err(KernelError::InvalidValue);
+                }
+                let need = SUPPORTED_MSRS.len();
+                copy_to_user_slice(&(need as u32).to_le_bytes(), UA::from_value(argp)).await?;
+                if caller_n < need {
+                    return Err(KernelError::TooLarge);
+                }
+                let mut buf = Vec::with_capacity(need * 4);
+                for &idx in SUPPORTED_MSRS {
+                    buf.extend_from_slice(&idx.to_le_bytes());
+                }
+                let data_ua = argp.checked_add(4).ok_or(KernelError::Fault)?;
+                copy_to_user_slice(&buf, UA::from_value(data_ua)).await?;
+                Ok(0)
+            }
             x if x == KVM_CREATE_VM as usize => {
                 let vm = Arc::new(KvmVm::new()?);
                 let file = Arc::new(OpenFile::new(
@@ -1358,6 +1596,209 @@ impl FileOps for KvmVmFileOps {
                     .map_err(|_| KernelError::InvalidValue)?
                     .consume();
                 self.vm.set_user_memory_region(reg.into()).await?;
+                Ok(0)
+            }
+            KVM_CREATE_IRQCHIP => {
+                let mut chip = self.vm.irqchip.lock_save_irq();
+                if chip.is_some() {
+                    return Err(KernelError::InUse);
+                }
+                *chip = Some(vec![0u8; KVM_IRQCHIP_SIZE]);
+                Ok(0)
+            }
+            KVM_GET_IRQCHIP => {
+                let mut buf = vec![0u8; KVM_IRQCHIP_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut buf[..4]).await?;
+                let chip_id = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+                if chip_id > 2 {
+                    return Err(KernelError::InvalidValue);
+                }
+                {
+                    let chip = self.vm.irqchip.lock_save_irq();
+                    let Some(state) = chip.as_ref() else {
+                        return Err(FsError::NoDevice.into());
+                    };
+                    buf.copy_from_slice(state);
+                }
+                buf[0..4].copy_from_slice(&chip_id.to_le_bytes());
+                copy_to_user_slice(&buf, UA::from_value(argp)).await?;
+                Ok(0)
+            }
+            KVM_SET_IRQCHIP => {
+                let mut buf = vec![0u8; KVM_IRQCHIP_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut buf).await?;
+                let chip_id = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+                if chip_id > 2 {
+                    return Err(KernelError::InvalidValue);
+                }
+                let mut chip = self.vm.irqchip.lock_save_irq();
+                let Some(state) = chip.as_mut() else {
+                    return Err(FsError::NoDevice.into());
+                };
+                state.copy_from_slice(&buf);
+                Ok(0)
+            }
+            KVM_IRQ_LINE => {
+                let mut buf = [0u8; 8];
+                copy_from_user_slice(UA::from_value(argp), &mut buf).await?;
+                let irq = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+                let level = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
+                if irq >= MAX_IRQCHIP_GSI {
+                    return Err(KernelError::InvalidValue);
+                }
+                if self.vm.irqchip.lock_save_irq().is_none() {
+                    return Err(FsError::NoDevice.into());
+                }
+                self.vm.gsi_levels.lock_save_irq()[irq] = u8::from(level != 0);
+                Ok(0)
+            }
+            KVM_CREATE_PIT2 => {
+                let mut cfg = [0u8; KVM_PIT_CONFIG_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut cfg).await?;
+                let flags = u32::from_le_bytes([cfg[0], cfg[1], cfg[2], cfg[3]]);
+                if (flags & !KVM_PIT_SPEAKER_DUMMY) != 0 {
+                    return Err(KernelError::InvalidValue);
+                }
+                if self.vm.irqchip.lock_save_irq().is_none() {
+                    return Err(FsError::NoDevice.into());
+                }
+                let mut pit = self.vm.pit2.lock_save_irq();
+                if pit.is_some() {
+                    return Err(KernelError::InUse);
+                }
+                let mut state = vec![0u8; KVM_PIT2_SIZE];
+                state[72..76].copy_from_slice(&flags.to_le_bytes());
+                *pit = Some(state);
+                Ok(0)
+            }
+            KVM_GET_PIT2 => {
+                let copy = {
+                    let pit = self.vm.pit2.lock_save_irq();
+                    let Some(state) = pit.as_ref() else {
+                        return Err(FsError::NoDevice.into());
+                    };
+                    state.clone()
+                };
+                copy_to_user_slice(&copy, UA::from_value(argp)).await?;
+                Ok(0)
+            }
+            KVM_SET_PIT2 => {
+                let mut buf = vec![0u8; KVM_PIT2_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut buf).await?;
+                let flags = u32::from_le_bytes([buf[72], buf[73], buf[74], buf[75]]);
+                if (flags & !KVM_PIT_SPEAKER_DUMMY) != 0 {
+                    return Err(KernelError::InvalidValue);
+                }
+                let mut pit = self.vm.pit2.lock_save_irq();
+                let Some(state) = pit.as_mut() else {
+                    return Err(FsError::NoDevice.into());
+                };
+                state.copy_from_slice(&buf);
+                Ok(0)
+            }
+            KVM_IOEVENTFD => {
+                let mut buf = [0u8; KVM_IOEVENTFD_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut buf).await?;
+                let datamatch = u64::from_le_bytes([
+                    buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
+                ]);
+                let addr = u64::from_le_bytes([
+                    buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15],
+                ]);
+                let len = u32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]);
+                let raw_fd = i32::from_le_bytes([buf[20], buf[21], buf[22], buf[23]]);
+                let flags = u32::from_le_bytes([buf[24], buf[25], buf[26], buf[27]]);
+                if (flags & !KVM_IOEVENTFD_ALLOWED_FLAGS) != 0
+                    || !matches!(len, 0 | 1 | 2 | 4 | 8)
+                    || addr.checked_add(len as u64).is_none()
+                    || raw_fd < 0
+                {
+                    return Err(KernelError::InvalidValue);
+                }
+                let mut table = self.vm.ioeventfds.lock_save_irq();
+                if (flags & KVM_IOEVENTFD_FLAG_DEASSIGN) != 0 {
+                    let before = table.len();
+                    table.retain(|e| {
+                        !(e.addr == addr
+                            && e.len == len
+                            && e.datamatch == datamatch
+                            && (e.flags & KVM_IOEVENTFD_FLAG_PIO)
+                                == (flags & KVM_IOEVENTFD_FLAG_PIO))
+                    });
+                    if table.len() == before {
+                        return Err(FsError::NotFound.into());
+                    }
+                    return Ok(0);
+                }
+                if table.len() >= MAX_IOEVENTFDS {
+                    return Err(KernelError::TooLarge);
+                }
+                drop(table);
+                let file = current_work()
+                    .fd_table
+                    .lock_save_irq()
+                    .get(Fd(raw_fd))
+                    .ok_or(KernelError::BadFd)?;
+                let mut table = self.vm.ioeventfds.lock_save_irq();
+                if table.len() >= MAX_IOEVENTFDS {
+                    return Err(KernelError::TooLarge);
+                }
+                table.push(IoeventFdEntry {
+                    addr,
+                    len,
+                    datamatch,
+                    flags,
+                    _file: file,
+                });
+                Ok(0)
+            }
+            KVM_IRQFD => {
+                let mut buf = [0u8; KVM_IRQFD_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut buf).await?;
+                let raw_fd = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as i32;
+                let gsi = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
+                let flags = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
+                let resample_raw = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]) as i32;
+                if (flags & !KVM_IRQFD_ALLOWED_FLAGS) != 0
+                    || gsi as usize >= MAX_IRQCHIP_GSI
+                    || raw_fd < 0
+                {
+                    return Err(KernelError::InvalidValue);
+                }
+                let mut table = self.vm.irqfds.lock_save_irq();
+                if (flags & KVM_IRQFD_FLAG_DEASSIGN) != 0 {
+                    let before = table.len();
+                    table.retain(|e| e.gsi != gsi);
+                    if table.len() == before {
+                        return Err(FsError::NotFound.into());
+                    }
+                    return Ok(0);
+                }
+                if table.len() >= MAX_IRQFDS {
+                    return Err(KernelError::TooLarge);
+                }
+                drop(table);
+                let cur = current_work();
+                let fd_tbl = cur.fd_table.lock_save_irq();
+                let file = fd_tbl.get(Fd(raw_fd)).ok_or(KernelError::BadFd)?;
+                let resample = if (flags & KVM_IRQFD_FLAG_RESAMPLE) != 0 {
+                    if resample_raw < 0 {
+                        return Err(KernelError::InvalidValue);
+                    }
+                    Some(fd_tbl.get(Fd(resample_raw)).ok_or(KernelError::BadFd)?)
+                } else {
+                    None
+                };
+                drop(fd_tbl);
+                let mut table = self.vm.irqfds.lock_save_irq();
+                if table.len() >= MAX_IRQFDS {
+                    return Err(KernelError::TooLarge);
+                }
+                table.push(IrqFdEntry {
+                    gsi,
+                    _file: file,
+                    _resample: resample,
+                });
                 Ok(0)
             }
             x if x == KVM_CREATE_VCPU as usize => {
@@ -1437,6 +1878,172 @@ impl FileOps for KvmVcpuFileOps {
                 .map_err(|_| KernelError::InvalidValue)?
                 .consume();
                 self.vcpu.set_sregs(sregs)?;
+                Ok(0)
+            }
+            KVM_SET_CPUID2 => {
+                let mut hdr = [0u8; KVM_CPUID_HEADER_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut hdr).await?;
+                let nent = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+                let pad = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+                if nent > MAX_CPUID_ENTRIES || pad != 0 {
+                    return Err(KernelError::InvalidValue);
+                }
+                let mut entries = Vec::with_capacity(nent);
+                if nent > 0 {
+                    let data_ua = argp
+                        .checked_add(KVM_CPUID_HEADER_SIZE)
+                        .ok_or(KernelError::Fault)?;
+                    let mut raw = vec![0u8; nent * KVM_CPUID_ENTRY2_SIZE];
+                    copy_from_user_slice(UA::from_value(data_ua), &mut raw).await?;
+                    for chunk in raw.as_chunks::<KVM_CPUID_ENTRY2_SIZE>().0 {
+                        entries.push(KvmCpuidEntry2::from_bytes(chunk));
+                    }
+                }
+                self.vcpu.state.lock_save_irq().cpuid_entries = entries;
+                Ok(0)
+            }
+            KVM_GET_CPUID2 => {
+                let mut hdr = [0u8; KVM_CPUID_HEADER_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut hdr).await?;
+                let caller_nent = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+                if caller_nent > MAX_CPUID_ENTRIES {
+                    return Err(KernelError::InvalidValue);
+                }
+                let entries = self.vcpu.state.lock_save_irq().cpuid_entries.clone();
+                let need = entries.len();
+                hdr[0..4].copy_from_slice(&(need as u32).to_le_bytes());
+                hdr[4..8].copy_from_slice(&0u32.to_le_bytes());
+                copy_to_user_slice(&hdr, UA::from_value(argp)).await?;
+                if caller_nent < need {
+                    return Err(KernelError::TooLarge);
+                }
+                if need > 0 {
+                    let mut raw = Vec::with_capacity(need * KVM_CPUID_ENTRY2_SIZE);
+                    for e in entries {
+                        raw.extend_from_slice(&e.to_bytes());
+                    }
+                    let data_ua = argp
+                        .checked_add(KVM_CPUID_HEADER_SIZE)
+                        .ok_or(KernelError::Fault)?;
+                    copy_to_user_slice(&raw, UA::from_value(data_ua)).await?;
+                }
+                Ok(0)
+            }
+            KVM_GET_MSRS => {
+                let mut hdr = [0u8; KVM_MSRS_HEADER_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut hdr).await?;
+                let nmsrs = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+                if nmsrs > MAX_MSR_ENTRIES {
+                    return Err(KernelError::InvalidValue);
+                }
+                if nmsrs == 0 {
+                    return Ok(0);
+                }
+                let data_ua = argp
+                    .checked_add(KVM_MSRS_HEADER_SIZE)
+                    .ok_or(KernelError::Fault)?;
+                let mut raw = vec![0u8; nmsrs * KVM_MSR_ENTRY_SIZE];
+                copy_from_user_slice(UA::from_value(data_ua), &mut raw).await?;
+                let handled = {
+                    let st = self.vcpu.state.lock_save_irq();
+                    let mut count = 0usize;
+                    for chunk in raw.as_chunks_mut::<KVM_MSR_ENTRY_SIZE>().0 {
+                        let index = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                        let reserved = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+                        if reserved != 0 {
+                            return Err(KernelError::InvalidValue);
+                        }
+                        let val = match index {
+                            MSR_IA32_TSC => st.msrs.tsc,
+                            MSR_IA32_APIC_BASE => st.apic_base,
+                            MSR_IA32_PAT => st.nested_gpat,
+                            MSR_IA32_EFER => st.guest_efer,
+                            MSR_IA32_STAR => st.msrs.star,
+                            MSR_IA32_LSTAR => st.msrs.lstar,
+                            MSR_IA32_CSTAR => st.msrs.cstar,
+                            MSR_IA32_SFMASK => st.msrs.sfmask,
+                            MSR_IA32_FS_BASE => st.msrs.fs_base,
+                            MSR_IA32_GS_BASE => st.msrs.gs_base,
+                            MSR_IA32_KERNEL_GS_BASE => st.msrs.kernel_gs_base,
+                            MSR_VM_CR => st.msrs.vm_cr,
+                            MSR_VM_HSAVE_PA => st.msrs.vm_hsave_pa,
+                            _ => break,
+                        };
+                        chunk[8..16].copy_from_slice(&val.to_le_bytes());
+                        count += 1;
+                    }
+                    count
+                };
+                copy_to_user_slice(&raw, UA::from_value(data_ua)).await?;
+                Ok(handled)
+            }
+            KVM_SET_MSRS => {
+                let mut hdr = [0u8; KVM_MSRS_HEADER_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut hdr).await?;
+                let nmsrs = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+                if nmsrs > MAX_MSR_ENTRIES {
+                    return Err(KernelError::InvalidValue);
+                }
+                if nmsrs == 0 {
+                    return Ok(0);
+                }
+                let data_ua = argp
+                    .checked_add(KVM_MSRS_HEADER_SIZE)
+                    .ok_or(KernelError::Fault)?;
+                let mut raw = vec![0u8; nmsrs * KVM_MSR_ENTRY_SIZE];
+                copy_from_user_slice(UA::from_value(data_ua), &mut raw).await?;
+                let mut st = self.vcpu.state.lock_save_irq();
+                let mut handled = 0usize;
+                for chunk in raw.as_chunks::<KVM_MSR_ENTRY_SIZE>().0 {
+                    let index = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    let reserved = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+                    let val = u64::from_le_bytes([
+                        chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14],
+                        chunk[15],
+                    ]);
+                    if reserved != 0 {
+                        return Err(KernelError::InvalidValue);
+                    }
+                    match index {
+                        MSR_IA32_TSC => st.msrs.tsc = val,
+                        MSR_IA32_APIC_BASE => st.apic_base = val,
+                        MSR_IA32_PAT => st.nested_gpat = val,
+                        MSR_IA32_EFER => {
+                            if (val & !EFER_ALLOWED_MASK) != 0 {
+                                return Err(KernelError::InvalidValue);
+                            }
+                            st.guest_efer = val;
+                            st.vmcb_mut().save.efer = val | EFER_SVME;
+                        }
+                        MSR_IA32_STAR => st.msrs.star = val,
+                        MSR_IA32_LSTAR => st.msrs.lstar = val,
+                        MSR_IA32_CSTAR => st.msrs.cstar = val,
+                        MSR_IA32_SFMASK => st.msrs.sfmask = val,
+                        MSR_IA32_FS_BASE => st.msrs.fs_base = val,
+                        MSR_IA32_GS_BASE => st.msrs.gs_base = val,
+                        MSR_IA32_KERNEL_GS_BASE => st.msrs.kernel_gs_base = val,
+                        MSR_VM_CR => st.msrs.vm_cr = val,
+                        MSR_VM_HSAVE_PA => {
+                            if (val & 0xFFF) != 0 {
+                                return Err(KernelError::InvalidValue);
+                            }
+                            st.msrs.vm_hsave_pa = val;
+                        }
+                        _ => break,
+                    }
+                    handled += 1;
+                }
+                Ok(handled)
+            }
+            KVM_GET_LAPIC => {
+                let copy = self.vcpu.state.lock_save_irq().lapic.clone();
+                copy_to_user_slice(&copy, UA::from_value(argp)).await?;
+                Ok(0)
+            }
+            KVM_SET_LAPIC => {
+                let mut raw = vec![0u8; KVM_LAPIC_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut raw).await?;
+                self.vcpu.state.lock_save_irq().lapic.copy_from_slice(&raw);
                 Ok(0)
             }
             x if x == KVM_RUN as usize => self.vcpu.run_loop(),
