@@ -1,5 +1,11 @@
 //! Dual-ABI Darwin syscall router (BSD vs Mach traps), `kqueue`/`kevent` filter
-//! mapping, and bounded Mach port right refcount/transfer conservation.
+//! mapping, bounded Mach port right refcount/transfer conservation, and
+//! lock-free generation-tagged Mach port capability revocation (`DAB-288`).
+
+#[cfg(not(loom))]
+use core::sync::atomic::{AtomicU64, Ordering};
+#[cfg(loom)]
+use loom::sync::atomic::{AtomicU64, Ordering};
 
 /// Darwin BSD syscall class tag (`SYSCALL_CLASS_UNIX`).
 pub const DARWIN_CLASS_BSD: u32 = 0x0200_0000;
@@ -77,19 +83,23 @@ pub const fn map_kevent_filter(filter: i16) -> Option<EventBackend> {
     }
 }
 
-/// Errors produced by [`MachPortTable`].
+/// Errors produced by [`MachPortTable`] and [`AtomicMachPortTable`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MachPortError {
     /// No free port slot remained.
     TableFull,
     /// Port index out of bounds or slot is dead.
     InvalidPort,
-    /// Right count would overflow `u32`.
+    /// Right count would overflow `u32` (or `u16` in atomic slots).
     RefOverflow,
     /// Right count is already zero (double release rejected).
     RefUnderflow,
     /// Transfer requires at least one live right.
     NoRightToTransfer,
+    /// Capability token generation did not match the live slot (ABA guard).
+    StaleGeneration,
+    /// Port capability has been permanently revoked for new transfers/copies.
+    Revoked,
 }
 
 /// Single Mach port slot tracking `send`, `send_once`, and `receive` rights.
@@ -236,6 +246,529 @@ impl<const N: usize> MachPortTable<N> {
         let mut sum = 0u64;
         for s in &self.slots {
             sum += s.total_refs();
+        }
+        sum
+    }
+}
+
+/// Generation-tagged Mach port capability handle preventing ABA reuse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachPortName {
+    /// Slot index inside [`AtomicMachPortTable`].
+    pub slot: u32,
+    /// Monotonic generation stamped when the slot was allocated.
+    pub generation: u16,
+}
+
+/// Unpacked representation of one atomic Mach port slot state word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AtomicPortState {
+    /// Monotonic generation counter (`0` = never allocated, `u16::MAX` = retired).
+    pub generation: u16,
+    /// Active `MACH_PORT_RIGHT_SEND` count (`0..=u16::MAX`).
+    pub send_refs: u16,
+    /// Active `MACH_PORT_RIGHT_SEND_ONCE` count (`0..=u16::MAX`).
+    pub send_once_refs: u16,
+    /// Slot is currently allocated.
+    pub live: bool,
+    /// Receive right is currently held.
+    pub receive_live: bool,
+    /// Terminal revocation latch blocking new mint/copy/move operations.
+    pub revoked: bool,
+}
+
+const PORT_FLAG_LIVE: u64 = 1u64 << 48;
+const PORT_FLAG_RECEIVE: u64 = 1u64 << 49;
+const PORT_FLAG_REVOKED: u64 = 1u64 << 50;
+/// Internal in-flight `move_send_into` reservation counter stored in bits `51..64`.
+/// Reserves destination capacity and pins `live`/`generation` without exposing
+/// uncommitted `send_refs` to concurrent `copy_send` or `dealloc_send` callers.
+const PORT_PENDING_SHIFT: u32 = 51;
+const PORT_PENDING_MASK: u64 = 0x1FFF;
+const PORT_PENDING_MAX: u16 = 0x1FFF;
+
+#[inline]
+const fn unpack_pending(word: u64) -> u16 {
+    ((word >> PORT_PENDING_SHIFT) & PORT_PENDING_MASK) as u16
+}
+
+#[inline]
+const fn pack_with_pending(st: AtomicPortState, pending: u16) -> u64 {
+    st.pack() | (((pending as u64) & PORT_PENDING_MASK) << PORT_PENDING_SHIFT)
+}
+
+#[inline]
+const fn is_slot_idle(st: AtomicPortState, pending: u16) -> bool {
+    st.total_refs() == 0 && pending == 0
+}
+
+impl AtomicPortState {
+    /// Packs the capability state into a single lock-free `u64` word.
+    #[must_use]
+    pub const fn pack(self) -> u64 {
+        let mut w = (self.generation as u64)
+            | ((self.send_refs as u64) << 16)
+            | ((self.send_once_refs as u64) << 32);
+        if self.live {
+            w |= PORT_FLAG_LIVE;
+        }
+        if self.receive_live {
+            w |= PORT_FLAG_RECEIVE;
+        }
+        if self.revoked {
+            w |= PORT_FLAG_REVOKED;
+        }
+        w
+    }
+
+    /// Unpacks a `u64` slot word into [`AtomicPortState`].
+    #[must_use]
+    pub const fn unpack(word: u64) -> Self {
+        Self {
+            generation: (word & 0xFFFF) as u16,
+            send_refs: ((word >> 16) & 0xFFFF) as u16,
+            send_once_refs: ((word >> 32) & 0xFFFF) as u16,
+            live: (word & PORT_FLAG_LIVE) != 0,
+            receive_live: (word & PORT_FLAG_RECEIVE) != 0,
+            revoked: (word & PORT_FLAG_REVOKED) != 0,
+        }
+    }
+
+    /// Returns total live rights (`send + send_once + receive`).
+    #[must_use]
+    pub const fn total_refs(self) -> u64 {
+        (self.send_refs as u64)
+            + (self.send_once_refs as u64)
+            + if self.receive_live { 1 } else { 0 }
+    }
+}
+
+/// Lock-free, fixed-capacity Mach port capability table with generation-tagged
+/// port names, `COPY_SEND`, `MOVE_SEND`, and permanent revocation.
+pub struct AtomicMachPortTable<const N: usize> {
+    slots: [AtomicU64; N],
+}
+
+impl<const N: usize> Default for AtomicMachPortTable<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> AtomicMachPortTable<N> {
+    /// Creates an empty lock-free Mach port namespace.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            slots: core::array::from_fn(|_| AtomicU64::new(0)),
+        }
+    }
+
+    /// Allocates a free slot holding one `receive` right and returns its
+    /// generation-tagged [`MachPortName`]. Slots reaching `generation == u16::MAX`
+    /// stay permanently retired to prevent ABA handle forgery.
+    pub fn alloc_receive(&self) -> Result<MachPortName, MachPortError> {
+        let mut i = 0;
+        while i < N {
+            let slot = &self.slots[i];
+            let mut cur = slot.load(Ordering::Acquire);
+            loop {
+                let st = AtomicPortState::unpack(cur);
+                if st.live || st.generation == u16::MAX {
+                    break;
+                }
+                let next_gen = st.generation + 1;
+                let next = AtomicPortState {
+                    generation: next_gen,
+                    send_refs: 0,
+                    send_once_refs: 0,
+                    live: true,
+                    receive_live: true,
+                    revoked: false,
+                }
+                .pack();
+                match slot.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+                    Ok(_) => {
+                        return Ok(MachPortName {
+                            slot: i as u32,
+                            generation: next_gen,
+                        });
+                    }
+                    Err(actual) => cur = actual,
+                }
+            }
+            i += 1;
+        }
+        Err(MachPortError::TableFull)
+    }
+
+    /// Mints one `send` right from a live, unrevoked port holding `receive`.
+    pub fn make_send(&self, name: MachPortName) -> Result<(), MachPortError> {
+        let slot = self
+            .slots
+            .get(name.slot as usize)
+            .ok_or(MachPortError::InvalidPort)?;
+        let mut cur = slot.load(Ordering::Acquire);
+        loop {
+            let mut st = AtomicPortState::unpack(cur);
+            let pending = unpack_pending(cur);
+            if !st.live {
+                return Err(MachPortError::InvalidPort);
+            }
+            if st.generation != name.generation {
+                return Err(MachPortError::StaleGeneration);
+            }
+            if st.revoked {
+                return Err(MachPortError::Revoked);
+            }
+            if !st.receive_live {
+                return Err(MachPortError::InvalidPort);
+            }
+            if st
+                .send_refs
+                .checked_add(pending)
+                .and_then(|used| used.checked_add(1))
+                .is_none()
+            {
+                return Err(MachPortError::RefOverflow);
+            }
+            st.send_refs += 1;
+            match slot.compare_exchange_weak(
+                cur,
+                pack_with_pending(st, pending),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Duplicates an existing `send` right (`MACH_MSG_TYPE_COPY_SEND`).
+    pub fn copy_send(&self, name: MachPortName) -> Result<(), MachPortError> {
+        let slot = self
+            .slots
+            .get(name.slot as usize)
+            .ok_or(MachPortError::InvalidPort)?;
+        let mut cur = slot.load(Ordering::Acquire);
+        loop {
+            let mut st = AtomicPortState::unpack(cur);
+            let pending = unpack_pending(cur);
+            if !st.live {
+                return Err(MachPortError::InvalidPort);
+            }
+            if st.generation != name.generation {
+                return Err(MachPortError::StaleGeneration);
+            }
+            if st.revoked {
+                return Err(MachPortError::Revoked);
+            }
+            if st.send_refs == 0 {
+                return Err(MachPortError::NoRightToTransfer);
+            }
+            if st
+                .send_refs
+                .checked_add(pending)
+                .and_then(|used| used.checked_add(1))
+                .is_none()
+            {
+                return Err(MachPortError::RefOverflow);
+            }
+            st.send_refs += 1;
+            match slot.compare_exchange_weak(
+                cur,
+                pack_with_pending(st, pending),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Transfers one `send` right (`MACH_MSG_TYPE_MOVE_SEND`) from `src` to `dst`
+    /// using lock-free CAS reservation with exact rollback on failure.
+    pub fn move_send_into(
+        &self,
+        src: MachPortName,
+        dst: MachPortName,
+    ) -> Result<(), MachPortError> {
+        if src.slot == dst.slot {
+            if src.generation != dst.generation {
+                return Err(MachPortError::StaleGeneration);
+            }
+            let slot = self
+                .slots
+                .get(src.slot as usize)
+                .ok_or(MachPortError::InvalidPort)?;
+            let st = AtomicPortState::unpack(slot.load(Ordering::Acquire));
+            if !st.live {
+                return Err(MachPortError::InvalidPort);
+            }
+            if st.generation != src.generation {
+                return Err(MachPortError::StaleGeneration);
+            }
+            if st.revoked {
+                return Err(MachPortError::Revoked);
+            }
+            if st.send_refs == 0 {
+                return Err(MachPortError::NoRightToTransfer);
+            }
+            return Ok(());
+        }
+
+        let src_slot = self
+            .slots
+            .get(src.slot as usize)
+            .ok_or(MachPortError::InvalidPort)?;
+        let dst_slot = self
+            .slots
+            .get(dst.slot as usize)
+            .ok_or(MachPortError::InvalidPort)?;
+
+        // Fast fail-closed validation on `src` before reserving on `dst`.
+        let src_snap = AtomicPortState::unpack(src_slot.load(Ordering::Acquire));
+        if !src_snap.live {
+            return Err(MachPortError::InvalidPort);
+        }
+        if src_snap.generation != src.generation {
+            return Err(MachPortError::StaleGeneration);
+        }
+        if src_snap.revoked {
+            return Err(MachPortError::Revoked);
+        }
+        if src_snap.send_refs == 0 {
+            return Err(MachPortError::NoRightToTransfer);
+        }
+
+        // Step 1: Reserve an internal pending-move slot on `dst` without
+        // exposing an uncommitted `send_ref` to concurrent `copy_send` or
+        // `dealloc_send`. The pending counter also pins `dst` live so its
+        // generation cannot recycle before rollback or commit completes.
+        let mut dcur = dst_slot.load(Ordering::Acquire);
+        loop {
+            let dst_st = AtomicPortState::unpack(dcur);
+            let pending = unpack_pending(dcur);
+            if !dst_st.live {
+                return Err(MachPortError::InvalidPort);
+            }
+            if dst_st.generation != dst.generation {
+                return Err(MachPortError::StaleGeneration);
+            }
+            if dst_st.revoked {
+                return Err(MachPortError::Revoked);
+            }
+            if pending >= PORT_PENDING_MAX
+                || dst_st
+                    .send_refs
+                    .checked_add(pending)
+                    .and_then(|used| used.checked_add(1))
+                    .is_none()
+            {
+                return Err(MachPortError::RefOverflow);
+            }
+            match dst_slot.compare_exchange_weak(
+                dcur,
+                pack_with_pending(dst_st, pending + 1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => dcur = actual,
+            }
+        }
+
+        // Step 2: Consume -1 send_ref from `src`.
+        let mut scur = src_slot.load(Ordering::Acquire);
+        let src_err = loop {
+            let mut src_st = AtomicPortState::unpack(scur);
+            let src_pending = unpack_pending(scur);
+            if !src_st.live {
+                break Some(MachPortError::InvalidPort);
+            }
+            if src_st.generation != src.generation {
+                break Some(MachPortError::StaleGeneration);
+            }
+            if src_st.revoked {
+                break Some(MachPortError::Revoked);
+            }
+            if src_st.send_refs == 0 {
+                break Some(MachPortError::NoRightToTransfer);
+            }
+            src_st.send_refs -= 1;
+            if is_slot_idle(src_st, src_pending) {
+                src_st.live = false;
+                src_st.revoked = false;
+            }
+            match src_slot.compare_exchange_weak(
+                scur,
+                pack_with_pending(src_st, src_pending),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break None,
+                Err(actual) => scur = actual,
+            }
+        };
+
+        // Step 3: Either release the pending reservation on failure or commit
+        // it into a real `send_ref` on success. Commits proceed even if `revoke`
+        // raced after Step 1 because the move already reserved capacity and
+        // consumed `src`.
+        let mut dcur = dst_slot.load(Ordering::Acquire);
+        loop {
+            let mut dst_st = AtomicPortState::unpack(dcur);
+            let pending = unpack_pending(dcur);
+            debug_assert!(dst_st.live && dst_st.generation == dst.generation && pending > 0);
+            let next_pending = pending - 1;
+            if src_err.is_none() {
+                dst_st.send_refs += 1;
+            } else if is_slot_idle(dst_st, next_pending) {
+                dst_st.live = false;
+                dst_st.revoked = false;
+            }
+            match dst_slot.compare_exchange_weak(
+                dcur,
+                pack_with_pending(dst_st, next_pending),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => dcur = actual,
+            }
+        }
+
+        if let Some(err) = src_err {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Permanently revokes a live port name so future `make_send`, `copy_send`,
+    /// and `move_send_into` operations fail closed with [`MachPortError::Revoked`].
+    /// Existing holders may still call `dealloc_send` / `destroy_receive` to drain.
+    pub fn revoke(&self, name: MachPortName) -> Result<(), MachPortError> {
+        let slot = self
+            .slots
+            .get(name.slot as usize)
+            .ok_or(MachPortError::InvalidPort)?;
+        let mut cur = slot.load(Ordering::Acquire);
+        loop {
+            let mut st = AtomicPortState::unpack(cur);
+            let pending = unpack_pending(cur);
+            if !st.live {
+                return Err(MachPortError::InvalidPort);
+            }
+            if st.generation != name.generation {
+                return Err(MachPortError::StaleGeneration);
+            }
+            if st.revoked {
+                return Ok(());
+            }
+            st.revoked = true;
+            match slot.compare_exchange_weak(
+                cur,
+                pack_with_pending(st, pending),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Releases one `send` right; clears `live`/`revoked` once `total_refs == 0`
+    /// while preserving `generation` so future allocations receive a new token.
+    pub fn dealloc_send(&self, name: MachPortName) -> Result<bool, MachPortError> {
+        let slot = self
+            .slots
+            .get(name.slot as usize)
+            .ok_or(MachPortError::InvalidPort)?;
+        let mut cur = slot.load(Ordering::Acquire);
+        loop {
+            let mut st = AtomicPortState::unpack(cur);
+            let pending = unpack_pending(cur);
+            if !st.live {
+                return Err(MachPortError::InvalidPort);
+            }
+            if st.generation != name.generation {
+                return Err(MachPortError::StaleGeneration);
+            }
+            if st.send_refs == 0 {
+                return Err(MachPortError::RefUnderflow);
+            }
+            st.send_refs -= 1;
+            let still_live = !is_slot_idle(st, pending);
+            if !still_live {
+                st.live = false;
+                st.revoked = false;
+            }
+            match slot.compare_exchange_weak(
+                cur,
+                pack_with_pending(st, pending),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(still_live),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Releases the `receive` right; clears `live`/`revoked` once `total_refs == 0`.
+    pub fn destroy_receive(&self, name: MachPortName) -> Result<bool, MachPortError> {
+        let slot = self
+            .slots
+            .get(name.slot as usize)
+            .ok_or(MachPortError::InvalidPort)?;
+        let mut cur = slot.load(Ordering::Acquire);
+        loop {
+            let mut st = AtomicPortState::unpack(cur);
+            let pending = unpack_pending(cur);
+            if !st.live {
+                return Err(MachPortError::InvalidPort);
+            }
+            if st.generation != name.generation {
+                return Err(MachPortError::StaleGeneration);
+            }
+            if !st.receive_live {
+                return Err(MachPortError::InvalidPort);
+            }
+            st.receive_live = false;
+            let still_live = !is_slot_idle(st, pending);
+            if !still_live {
+                st.live = false;
+                st.revoked = false;
+            }
+            match slot.compare_exchange_weak(
+                cur,
+                pack_with_pending(st, pending),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(still_live),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Reads the current unpacked state of `slot` if in bounds.
+    #[must_use]
+    pub fn snapshot(&self, slot: usize) -> Option<AtomicPortState> {
+        self.slots
+            .get(slot)
+            .map(|a| AtomicPortState::unpack(a.load(Ordering::Acquire)))
+    }
+
+    /// Returns total live rights observed across the namespace.
+    #[must_use]
+    pub fn total_live_refs(&self) -> u64 {
+        let mut sum = 0u64;
+        for s in &self.slots {
+            sum += AtomicPortState::unpack(s.load(Ordering::Acquire)).total_refs();
         }
         sum
     }

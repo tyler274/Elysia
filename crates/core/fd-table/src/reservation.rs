@@ -76,6 +76,12 @@ impl Reservations {
         self.indices.iter().copied().min()
     }
 
+    /// Borrowed view of currently reserved indices (used when cloning tables).
+    #[inline]
+    pub(crate) fn indices(&self) -> &[usize] {
+        &self.indices
+    }
+
     /// Records `idx` as reserved under this table's generation.
     pub fn insert(&mut self, idx: usize) -> ReservationToken {
         self.indices.push(idx);

@@ -1,0 +1,19 @@
+[[entry]]
+proof = "formal/verus/rdma_core_abi_invariants.rs"
+targets = [
+  "crates/net/rdma/src/rdma_core_abi.rs",
+]
+symbols = [
+  "QpTransportType",
+  "QpAbiState",
+  "AtomicQpStateWord",
+  "RdmaCmPhase",
+  "RdmaNlResSummary",
+  "is_valid_qp_transition",
+  "validate_qp_capabilities",
+  "validate_cm_lifecycle_step",
+  "decode_nldev_query_header",
+  "encode_nldev_res_get_reply",
+  "encode_nldev_sys_get_reply",
+]
+binding = "model-bound"
