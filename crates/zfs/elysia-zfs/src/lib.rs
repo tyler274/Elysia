@@ -25,6 +25,7 @@ extern crate std;
 pub mod accel;
 pub mod acl_xattr;
 pub mod arc_pressure;
+pub mod bcachefs_xpoll;
 pub mod blkptr;
 pub mod block_arc;
 pub mod bookmark;
