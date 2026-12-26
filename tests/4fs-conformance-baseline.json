@@ -1,0 +1,133 @@
+{
+  "schema": "4fs-conformance-baseline/v1",
+  "filesystems": {
+    "elysia-zfs": {
+      "profiles": {
+        "host_pt_chaos": {
+          "status": "executed",
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0,
+          "test": "crates/zfs/elysia-zfs/tests/pt_w79c_zfs_chaos.rs::pt_zfs_asymmetric_label_torn_uberblock_survives_via_l2_l3"
+        },
+        "dm_flakey_replay": {
+          "status": "executed",
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0,
+          "test": "crates/zfs/elysia-zfs/tests/pt_w79c_zfs_chaos.rs::{pt_zfs_fault_engine_drives_label_and_dva_dm_flakey_decisions,pt_zfs_raidz1_single_disk_fault_survives_and_double_fault_fails_closed}"
+        },
+        "concurrent_mt_pt": {
+          "status": "executed",
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0,
+          "test": "crates/zfs/elysia-zfs/tests/pt_w79c_zfs_chaos.rs::pt_zfs_concurrent_multi_thread_open_scrub_and_fault_containment"
+        },
+        "kvm_xfstests": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "unverified_reason": "KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        }
+      }
+    },
+    "fs-xfs": {
+      "profiles": {
+        "host_pt_chaos": {
+          "status": "executed",
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0,
+          "test": "crates/fs/fs-xfs/tests/pt_w79c_xfs_chaos.rs::{pt_xfs_corrupt_bio_byte_rejects_superblock_and_ag_headers,pt_xfs_rename_edge_cases_panic_free}"
+        },
+        "dm_flakey_replay": {
+          "status": "executed",
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0,
+          "test": "crates/fs/fs-xfs/tests/pt_w79c_xfs_chaos.rs::{pt_xfs_dm_flakey_prefix_and_torn_write_replay_sweep,pt_xfs_dm_flakey_drop_writes_and_error_writes_containment}"
+        },
+        "concurrent_mt_pt": {
+          "status": "executed",
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0,
+          "test": "crates/fs/fs-xfs/tests/pt_w79c_xfs_chaos.rs::pt_xfs_concurrent_multi_thread_snapshot_chaos_no_panic"
+        },
+        "kvm_xfstests": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "unverified_reason": "KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        }
+      }
+    },
+    "fs-f2fs": {
+      "profiles": {
+        "host_pt_chaos": {
+          "status": "pending_pr_merge",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "unverified_reason": "Awaiting merge of tyler274/Elysia#175 (Track 77A)"
+        },
+        "dm_flakey_replay": {
+          "status": "pending_pr_merge",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "unverified_reason": "Awaiting merge of tyler274/Elysia#175 (Track 77A)"
+        },
+        "concurrent_mt_pt": {
+          "status": "pending_pr_merge",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "unverified_reason": "Awaiting merge of tyler274/Elysia#175 (Track 77A)"
+        },
+        "kvm_xfstests": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "unverified_reason": "KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        }
+      }
+    },
+    "fs-bcachefs": {
+      "profiles": {
+        "host_pt_chaos": {
+          "status": "pending_track",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "unverified_reason": "Awaiting Track 78A (crates/fs/fs-bcachefs)"
+        },
+        "dm_flakey_replay": {
+          "status": "pending_track",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "unverified_reason": "Awaiting Track 78A (crates/fs/fs-bcachefs)"
+        },
+        "concurrent_mt_pt": {
+          "status": "pending_track",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "unverified_reason": "Awaiting Track 78A (crates/fs/fs-bcachefs)"
+        },
+        "kvm_xfstests": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "unverified_reason": "KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        }
+      }
+    }
+  }
+}

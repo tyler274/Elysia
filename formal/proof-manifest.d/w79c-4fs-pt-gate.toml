@@ -1,0 +1,17 @@
+# Drop-in proof manifest entry for Wave 79 Track 79C (DAB-1399, DAB-1213):
+# 4-filesystem Purple-Team crash-chaos, dm-flakey replay, and conformance gate invariants.
+
+[[entry]]
+proof = "formal/verus/w79c_4fs_pt_gate_invariants.rs"
+targets = [
+    "crates/fs/fs-xfs/tests/pt_w79c_xfs_chaos.rs",
+    "crates/zfs/elysia-zfs/tests/pt_w79c_zfs_chaos.rs",
+    "scripts/run-4fs-pt-gate.py",
+]
+symbols = [
+    "FlakeyBlockDevice",
+    "FlakeyReadDevice",
+    "replay_prefix",
+    "replay_torn_write",
+]
+binding = "model-bound"
