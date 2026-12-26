@@ -36,7 +36,11 @@ use fs_xfs::{
 };
 use log::warn;
 
-use crate::{drivers::Driver, fs::FilesystemDriver, sync::SpinLock};
+use crate::{
+    drivers::Driver,
+    fs::FilesystemDriver,
+    sync::{Mutex, SpinLock},
+};
 
 /// Maximum backing device size mirrored synchronously for RW XFS v5 mounts (`64 MiB`).
 const MAX_RW_XFS_MIRROR_BYTES: u64 = 64 * 1024 * 1024;
@@ -121,6 +125,10 @@ impl DirtyMirrorDev {
         }
         out
     }
+
+    fn requeue_dirty_block(&mut self, blk: u64) {
+        self.dirty_blocks.push(blk);
+    }
 }
 
 impl XfsBlockDevice for DirtyMirrorDev {
@@ -168,24 +176,53 @@ impl XfsBlockDevice for DirtyMirrorDev {
     }
 }
 
-/// Shared RW XFS v5 backend state guarded by a short-lived [`SpinLock`].
+/// Shared RW XFS v5 backend state guarded by an async flush mutex and a short-lived [`SpinLock`].
+///
+/// Lock order: `flush_lock` (outer async mutex) -> `inner` (inner short-lived `SpinLock`).
 struct RwXfsBackend {
     dev: Arc<dyn BlockDevice>,
     fs_id: u64,
     root_ino: u64,
     block_size: u32,
+    flush_lock: Mutex<()>,
     inner: SpinLock<DiskXfs<DirtyMirrorDev>>,
 }
 
 impl RwXfsBackend {
-    async fn flush_chunks(&self, chunks: Vec<(u64, Vec<u8>)>) -> Result<()> {
+    /// Serializes dirty-chunk extraction, block-device writes, and sync under `flush_lock`.
+    ///
+    /// Draining strictly after acquiring `flush_lock` prevents stale-block overwrites
+    /// between concurrent writers. On write or sync error, any unpersisted block numbers
+    /// are re-queued so a later `sync()` retries them.
+    async fn flush_dirty(&self) -> Result<()> {
+        let _flush_guard = self.flush_lock.lock().await;
+        let chunks = {
+            let mut guard = self.inner.lock_save_irq();
+            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
+            guard.dirty_drain_mut().drain_dirty_chunks()
+        };
         if chunks.is_empty() {
             return Ok(());
         }
-        for (blk, buf) in chunks {
-            self.dev.write(blk, &buf).await?;
+        for (idx, (blk, buf)) in chunks.iter().enumerate() {
+            if let Err(err) = self.dev.write(*blk, buf).await {
+                let mut guard = self.inner.lock_save_irq();
+                let dev = guard.dirty_drain_mut();
+                for (rem_blk, _) in &chunks[idx..] {
+                    dev.requeue_dirty_block(*rem_blk);
+                }
+                return Err(err);
+            }
         }
-        self.dev.sync().await
+        if let Err(err) = self.dev.sync().await {
+            let mut guard = self.inner.lock_save_irq();
+            let dev = guard.dirty_drain_mut();
+            for (blk, _) in &chunks {
+                dev.requeue_dirty_block(*blk);
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 }
 
@@ -260,15 +297,16 @@ impl FilesystemDriver for XfsFsDriver {
                 let mirror = DirtyMirrorDev::new(img, blk_sz);
                 if let Ok(disk_fs) = DiskXfs::mount(mirror)
                     && !disk_fs.is_read_only()
+                    && disk_fs.fsck_invariants().is_ok()
                 {
                     let root_ino = disk_fs.superblock().rootino;
                     let block_size = disk_fs.superblock().blocksize;
-                    let _ = disk_fs.fsck_invariants();
                     let backend = Arc::new(RwXfsBackend {
                         dev: dev.clone(),
                         fs_id,
                         root_ino,
                         block_size,
+                        flush_lock: Mutex::new(()),
                         inner: SpinLock::new(disk_fs),
                     });
                     return Ok(Arc::new(XfsRwFilesystem { backend }));
@@ -801,25 +839,23 @@ impl Inode for XfsRwInode {
     }
 
     async fn write_at(&self, offset: u64, buf: &[u8]) -> Result<usize> {
-        let (written, chunks) = {
-            let mut guard = self.backend.inner.lock_save_irq();
-            let n = guard.write(self.ino, offset, buf).map_err(map_rw_xfs_err)?;
-            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
-            let dirty = guard.dirty_drain_mut().drain_dirty_chunks();
-            (n, dirty)
-        };
-        self.backend.flush_chunks(chunks).await?;
+        let written = self
+            .backend
+            .inner
+            .lock_save_irq()
+            .write(self.ino, offset, buf)
+            .map_err(map_rw_xfs_err)?;
+        self.backend.flush_dirty().await?;
         Ok(written)
     }
 
     async fn truncate(&self, size: u64) -> Result<()> {
-        let chunks = {
-            let mut guard = self.backend.inner.lock_save_irq();
-            guard.truncate(self.ino, size).map_err(map_rw_xfs_err)?;
-            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
-            guard.dirty_drain_mut().drain_dirty_chunks()
-        };
-        self.backend.flush_chunks(chunks).await
+        self.backend
+            .inner
+            .lock_save_irq()
+            .truncate(self.ino, size)
+            .map_err(map_rw_xfs_err)?;
+        self.backend.flush_dirty().await
     }
 
     async fn getattr(&self) -> Result<FileAttr> {
@@ -837,20 +873,17 @@ impl Inode for XfsRwInode {
     }
 
     async fn setattr(&self, attr: FileAttr) -> Result<()> {
-        let chunks = {
-            let mut guard = self.backend.inner.lock_save_irq();
-            guard
-                .setattr(
-                    self.ino,
-                    Some(attr.permissions.bits()),
-                    Some(attr.uid.into()),
-                    Some(attr.gid.into()),
-                )
-                .map_err(map_rw_xfs_err)?;
-            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
-            guard.dirty_drain_mut().drain_dirty_chunks()
-        };
-        self.backend.flush_chunks(chunks).await
+        self.backend
+            .inner
+            .lock_save_irq()
+            .setattr(
+                self.ino,
+                Some(attr.permissions.bits()),
+                Some(attr.uid.into()),
+                Some(attr.gid.into()),
+            )
+            .map_err(map_rw_xfs_err)?;
+        self.backend.flush_dirty().await
     }
 
     async fn getxattr(&self, name: &str) -> Result<Vec<u8>> {
@@ -862,25 +895,21 @@ impl Inode for XfsRwInode {
     }
 
     async fn setxattr(&self, name: &str, buf: &[u8], create: bool, replace: bool) -> Result<()> {
-        let chunks = {
-            let mut guard = self.backend.inner.lock_save_irq();
-            guard
-                .setxattr(self.ino, name, buf, create, replace)
-                .map_err(map_rw_xfs_err)?;
-            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
-            guard.dirty_drain_mut().drain_dirty_chunks()
-        };
-        self.backend.flush_chunks(chunks).await
+        self.backend
+            .inner
+            .lock_save_irq()
+            .setxattr(self.ino, name, buf, create, replace)
+            .map_err(map_rw_xfs_err)?;
+        self.backend.flush_dirty().await
     }
 
     async fn removexattr(&self, name: &str) -> Result<()> {
-        let chunks = {
-            let mut guard = self.backend.inner.lock_save_irq();
-            guard.removexattr(self.ino, name).map_err(map_rw_xfs_err)?;
-            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
-            guard.dirty_drain_mut().drain_dirty_chunks()
-        };
-        self.backend.flush_chunks(chunks).await
+        self.backend
+            .inner
+            .lock_save_irq()
+            .removexattr(self.ino, name)
+            .map_err(map_rw_xfs_err)?;
+        self.backend.flush_dirty().await
     }
 
     async fn listxattr(&self) -> Result<Vec<String>> {
@@ -911,9 +940,9 @@ impl Inode for XfsRwInode {
         permissions: FilePermissions,
         _time: Option<Duration>,
     ) -> Result<Arc<dyn Inode>> {
-        let (child_ino, chunks) = {
+        let child_ino = {
             let mut guard = self.backend.inner.lock_save_irq();
-            let ino = match file_type {
+            match file_type {
                 FileType::Directory => guard
                     .mkdir(self.ino, name, permissions.bits())
                     .map_err(map_rw_xfs_err)?,
@@ -921,11 +950,9 @@ impl Inode for XfsRwInode {
                     .create(self.ino, name, permissions.bits())
                     .map_err(map_rw_xfs_err)?,
                 _ => return Err(KernelError::NotSupported),
-            };
-            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
-            (ino, guard.dirty_drain_mut().drain_dirty_chunks())
+            }
         };
-        self.backend.flush_chunks(chunks).await?;
+        self.backend.flush_dirty().await?;
         Ok(Arc::new(XfsRwInode {
             backend: self.backend.clone(),
             ino: child_ino,
@@ -933,26 +960,22 @@ impl Inode for XfsRwInode {
     }
 
     async fn unlink(&self, name: &str) -> Result<()> {
-        let chunks = {
-            let mut guard = self.backend.inner.lock_save_irq();
-            guard.unlink(self.ino, name).map_err(map_rw_xfs_err)?;
-            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
-            guard.dirty_drain_mut().drain_dirty_chunks()
-        };
-        self.backend.flush_chunks(chunks).await
+        self.backend
+            .inner
+            .lock_save_irq()
+            .unlink(self.ino, name)
+            .map_err(map_rw_xfs_err)?;
+        self.backend.flush_dirty().await
     }
 
     async fn symlink(&self, name: &str, target: &Path) -> Result<()> {
         let target_str = target.as_str();
-        let chunks = {
-            let mut guard = self.backend.inner.lock_save_irq();
-            let _ = guard
-                .symlink(self.ino, name, target_str)
-                .map_err(map_rw_xfs_err)?;
-            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
-            guard.dirty_drain_mut().drain_dirty_chunks()
-        };
-        self.backend.flush_chunks(chunks).await
+        self.backend
+            .inner
+            .lock_save_irq()
+            .symlink(self.ino, name, target_str)
+            .map_err(map_rw_xfs_err)?;
+        self.backend.flush_dirty().await
     }
 
     async fn rename_from(
@@ -962,16 +985,20 @@ impl Inode for XfsRwInode {
         new_name: &str,
         no_replace: bool,
     ) -> Result<()> {
-        let old_ino = old_parent.id().inode_id();
-        let chunks = {
-            let mut guard = self.backend.inner.lock_save_irq();
-            guard
-                .rename(old_ino, old_name, self.ino, new_name, no_replace)
-                .map_err(map_rw_xfs_err)?;
-            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
-            guard.dirty_drain_mut().drain_dirty_chunks()
-        };
-        self.backend.flush_chunks(chunks).await
+        let old_xfs = old_parent
+            .as_any()
+            .downcast_ref::<XfsRwInode>()
+            .ok_or(KernelError::Fs(FsError::InvalidInput))?;
+        if self.backend.fs_id != old_xfs.backend.fs_id {
+            return Err(FsError::InvalidInput.into());
+        }
+        let old_ino = old_xfs.ino;
+        self.backend
+            .inner
+            .lock_save_irq()
+            .rename(old_ino, old_name, self.ino, new_name, no_replace)
+            .map_err(map_rw_xfs_err)?;
+        self.backend.flush_dirty().await
     }
 
     async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
@@ -1013,12 +1040,7 @@ impl Inode for XfsRwInode {
     }
 
     async fn sync(&self) -> Result<()> {
-        let chunks = {
-            let mut guard = self.backend.inner.lock_save_irq();
-            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
-            guard.dirty_drain_mut().drain_dirty_chunks()
-        };
-        self.backend.flush_chunks(chunks).await
+        self.backend.flush_dirty().await
     }
 
     async fn datasync(&self) -> Result<()> {
