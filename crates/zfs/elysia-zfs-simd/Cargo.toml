@@ -12,7 +12,7 @@ default = []
 std = ["elysia-zfs/std"]
 
 [dependencies]
-elysia-zfs = { path = "../elysia-zfs", default-features = false }
+elysia-zfs = { version = "0.1.1", path = "../elysia-zfs", default-features = false }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

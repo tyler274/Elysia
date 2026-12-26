@@ -1,10 +1,12 @@
 [package]
-name = "proc"
+name = "elysia-proc"
 version = "0.2.2"
 edition = "2024"
 description = "Process identity (UID/GID) and Linux-compatible capability sets"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 bitflags = { workspace = true }
 elysia-core = { workspace = true }

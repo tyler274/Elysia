@@ -1,10 +1,12 @@
 [package]
-name = "drm"
+name = "elysia-drm"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std Elysia DRM core: gpuvm, sched, exec WW-mutex, GEM lifecycle, dma-buf export/import, and Linux v7.4 timeline drm_syncobj"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 
 [target.'cfg(loom)'.dependencies]

@@ -1,10 +1,12 @@
 [package]
-name = "fs-dev"
+name = "elysia-fs-dev"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std device virtual filesystem (devfs) built on vfs and sync"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 async-trait = { workspace = true }
 elysia-core = { workspace = true }

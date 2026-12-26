@@ -1,10 +1,12 @@
 [package]
-name = "stat"
+name = "elysia-stat"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std statx(2) and statfs(2) masks, attributes, fsid encoding, and field helpers"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 bitflags = { workspace = true }
 

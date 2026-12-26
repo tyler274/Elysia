@@ -1,13 +1,15 @@
 [package]
-name = "fd-table"
+name = "elysia-fd-table"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std POSIX file-descriptor table and generation-tagged reservation guards"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 bitflags = { workspace = true }
-security = { path = "../../security/security" }
+security = { package = "elysia-security", version = "0.2.2", path = "../../security/security" }
 
 [lints]
 workspace = true

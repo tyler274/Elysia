@@ -1,8 +1,12 @@
 [package]
-name = "iov"
+name = "elysia-iov"
 version = "0.1.0"
 edition = "2024"
 
+license = "MIT OR Apache-2.0"
+description = "POSIX iovec scatter/gather slice validation helpers for Elysia"
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 
 [lints]

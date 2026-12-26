@@ -9,7 +9,7 @@ description = "Pure-safe no_std multi-VM 2oo3/TMR and Byzantine fault-injection 
 unsafe_audit = "pure-safe"
 
 [dependencies]
-ftmr = { path = "../ftmr" }
+ftmr = { package = "elysia-ftmr", version = "0.2.2", path = "../ftmr" }
 
 [target.'cfg(loom)'.dev-dependencies]
 loom = { workspace = true }

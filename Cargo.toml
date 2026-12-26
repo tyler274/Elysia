@@ -160,83 +160,83 @@ thiserror = { version = "2.0.12", default-features = false }
 tock-registers = "0.10.1"
 tokio = { version = "1.47.1", features = ["full"] }
 
-caps = { path = "crates/security/caps" }
-clone = { path = "crates/core/clone" }
-copy-range = { path = "crates/fs/copy-range" }
-elysia-core = { path = "crates/core/elysia-core" }
-cpu = { path = "crates/core/cpu" }
-epoll = { path = "crates/core/epoll" }
-exit-state = { path = "crates/core/exit-state" }
-fd-table = { path = "crates/core/fd-table" }
-flock = { path = "crates/fs/flock" }
-futex = { path = "crates/core/futex" }
-input = { path = "crates/drivers/input" }
-iov = { path = "crates/core/iov" }
-irq-core = { path = "crates/core/irq-core" }
-itimer = { path = "crates/core/itimer" }
-linuxkpi = { path = "crates/drivers/linuxkpi" }
-mount = { path = "crates/fs/mount" }
-net-msg = { path = "crates/net/net-msg" }
-net-sockopt = { path = "crates/net/net-sockopt" }
-nested-svm = { path = "crates/virt/nested-svm" }
-open-flags = { path = "crates/fs/open-flags" }
-pipe = { path = "crates/fs/pipe" }
-prctl = { path = "crates/core/prctl" }
-proc-dir = { path = "crates/core/proc-dir" }
-pvclock = { path = "crates/virt/pvclock" }
-sched-policy = { path = "crates/sched/sched-policy" }
-sched-state = { path = "crates/sched/sched-state" }
-seek = { path = "crates/fs/seek" }
-socket-desc = { path = "crates/net/socket-desc" }
-stat = { path = "crates/fs/stat" }
-stat-abi = { path = "crates/fs/stat-abi" }
-statfs-abi = { path = "crates/fs/statfs-abi" }
-tty = { path = "crates/drivers/tty" }
-uts = { path = "crates/core/uts" }
-wait = { path = "crates/core/wait" }
-xattr = { path = "crates/fs/xattr" }
-inotify = { path = "crates/fs/inotify" }
-net-unix = { path = "crates/net/net-unix" }
-partition = { path = "crates/sched/partition" }
-timerfd = { path = "crates/core/timerfd" }
-userfaultfd = { path = "crates/core/userfaultfd" }
-pci = { path = "crates/drivers/pci" }
-proc = { path = "crates/core/proc" }
-sync = { path = "crates/core/sync" }
-memory = { path = "crates/core/memory" }
-nvme-core = { path = "crates/drivers/nvme-core" }
-arch = { path = "crates/core/arch" }
-vfs = { path = "crates/fs/vfs" }
-fs-ext4 = { path = "crates/fs/fs-ext4" }
-fs-f2fs = { path = "crates/fs/fs-f2fs", default-features = false }
-fs-anon = { path = "crates/fs/fs-anon" }
-fs-ceph = { path = "crates/fs/fs-ceph" }
-fs-cgroup = { path = "crates/fs/fs-cgroup" }
-fs-dev = { path = "crates/fs/fs-dev" }
-fs-exfat = { path = "crates/fs/fs-exfat" }
-fs-fat32 = { path = "crates/fs/fs-fat32" }
-fs-nfs = { path = "crates/fs/fs-nfs" }
-fs-ntfs = { path = "crates/fs/fs-ntfs" }
-fs-overlay = { path = "crates/fs/fs-overlay" }
-fs-bcachefs = { path = "crates/fs/fs-bcachefs", default-features = false }
-fs-squashfs = { path = "crates/fs/fs-squashfs" }
-fs-sys = { path = "crates/fs/fs-sys" }
-fs-tmpfs = { path = "crates/fs/fs-tmpfs" }
-fs-xfs = { path = "crates/fs/fs-xfs", default-features = false }
-nvme = { path = "crates/drivers/nvme" }
-iommu = { path = "crates/drivers/iommu" }
-proc-vm = { path = "crates/core/proc-vm" }
-proc-fmt = { path = "crates/core/proc-fmt" }
-ptrace = { path = "crates/core/ptrace" }
-rtl8126 = { path = "crates/net/rtl8126" }
-usb = { path = "crates/drivers/usb" }
-vmm = { path = "crates/virt/vmm" }
-zswap = { path = "crates/core/zswap" }
-elysia-fw-tables = { path = "crates/core/elysia-fw-tables" }
-elysia-partition = { path = "crates/core/elysia-partition" }
-elysia-hotplug-bus = { path = "crates/drivers/elysia-hotplug-bus" }
-elysia-nv-shim = { path = "crates/drivers/elysia-nv-shim" }
-elysia-ostd = { path = "crates/core/elysia-ostd" }
+caps = { package = "elysia-caps", version = "0.1.0", path = "crates/security/caps" }
+clone = { package = "elysia-clone", version = "0.1.0", path = "crates/core/clone" }
+copy-range = { package = "elysia-copy-range", version = "0.1.0", path = "crates/fs/copy-range" }
+elysia-core = { version = "0.2.2", path = "crates/core/elysia-core" }
+cpu = { package = "elysia-cpu", version = "0.2.2", path = "crates/core/cpu" }
+epoll = { package = "elysia-epoll", version = "0.1.0", path = "crates/core/epoll" }
+exit-state = { package = "elysia-exit-state", version = "0.1.0", path = "crates/core/exit-state" }
+fd-table = { package = "elysia-fd-table", version = "0.1.0", path = "crates/core/fd-table" }
+flock = { package = "elysia-flock", version = "0.1.0", path = "crates/fs/flock" }
+futex = { package = "elysia-futex", version = "0.1.0", path = "crates/core/futex" }
+input = { package = "elysia-input", version = "0.1.0", path = "crates/drivers/input" }
+iov = { package = "elysia-iov", version = "0.1.0", path = "crates/core/iov" }
+irq-core = { package = "elysia-irq-core", version = "0.1.0", path = "crates/core/irq-core" }
+itimer = { package = "elysia-itimer", version = "0.1.0", path = "crates/core/itimer" }
+linuxkpi = { package = "elysia-linuxkpi", version = "0.1.0", path = "crates/drivers/linuxkpi" }
+mount = { package = "elysia-mount", version = "0.1.0", path = "crates/fs/mount" }
+net-msg = { package = "elysia-net-msg", version = "0.1.0", path = "crates/net/net-msg" }
+net-sockopt = { package = "elysia-net-sockopt", version = "0.1.0", path = "crates/net/net-sockopt" }
+nested-svm = { package = "elysia-nested-svm", version = "0.1.0", path = "crates/virt/nested-svm" }
+open-flags = { package = "elysia-open-flags", version = "0.1.0", path = "crates/fs/open-flags" }
+pipe = { package = "elysia-pipe", version = "0.1.0", path = "crates/fs/pipe" }
+prctl = { package = "elysia-prctl", version = "0.1.0", path = "crates/core/prctl" }
+proc-dir = { package = "elysia-proc-dir", version = "0.1.0", path = "crates/core/proc-dir" }
+pvclock = { package = "elysia-pvclock", version = "0.1.0", path = "crates/virt/pvclock" }
+sched-policy = { package = "elysia-sched-policy", version = "0.1.0", path = "crates/sched/sched-policy" }
+sched-state = { package = "elysia-sched-state", version = "0.1.0", path = "crates/sched/sched-state" }
+seek = { package = "elysia-seek", version = "0.1.0", path = "crates/fs/seek" }
+socket-desc = { package = "elysia-socket-desc", version = "0.1.0", path = "crates/net/socket-desc" }
+stat = { package = "elysia-stat", version = "0.1.0", path = "crates/fs/stat" }
+stat-abi = { package = "elysia-stat-abi", version = "0.1.0", path = "crates/fs/stat-abi" }
+statfs-abi = { package = "elysia-statfs-abi", version = "0.1.0", path = "crates/fs/statfs-abi" }
+tty = { package = "elysia-tty", version = "0.1.0", path = "crates/drivers/tty" }
+uts = { package = "elysia-uts", version = "0.1.0", path = "crates/core/uts" }
+wait = { package = "elysia-wait", version = "0.1.0", path = "crates/core/wait" }
+xattr = { package = "elysia-xattr", version = "0.1.0", path = "crates/fs/xattr" }
+inotify = { package = "elysia-inotify", version = "0.1.0", path = "crates/fs/inotify" }
+net-unix = { package = "elysia-net-unix", version = "0.1.0", path = "crates/net/net-unix" }
+partition = { package = "elysia-sched-partition", version = "0.1.0", path = "crates/sched/partition" }
+timerfd = { package = "elysia-timerfd", version = "0.1.0", path = "crates/core/timerfd" }
+userfaultfd = { package = "elysia-userfaultfd", version = "0.1.0", path = "crates/core/userfaultfd" }
+pci = { package = "elysia-pci", version = "0.2.2", path = "crates/drivers/pci" }
+proc = { package = "elysia-proc", version = "0.2.2", path = "crates/core/proc" }
+sync = { package = "elysia-sync", version = "0.2.2", path = "crates/core/sync" }
+memory = { package = "elysia-memory", version = "0.2.2", path = "crates/core/memory" }
+nvme-core = { package = "elysia-nvme-core", version = "0.1.0", path = "crates/drivers/nvme-core" }
+arch = { package = "elysia-arch", version = "0.2.2", path = "crates/core/arch" }
+vfs = { package = "elysia-vfs", version = "0.2.2", path = "crates/fs/vfs" }
+fs-ext4 = { package = "elysia-fs-ext4", version = "0.2.2", path = "crates/fs/fs-ext4" }
+fs-f2fs = { package = "elysia-fs-f2fs", version = "0.1.0", path = "crates/fs/fs-f2fs", default-features = false }
+fs-anon = { package = "elysia-fs-anon", version = "0.1.0", path = "crates/fs/fs-anon" }
+fs-ceph = { package = "elysia-fs-ceph", version = "0.1.0", path = "crates/fs/fs-ceph" }
+fs-cgroup = { package = "elysia-fs-cgroup", version = "0.1.0", path = "crates/fs/fs-cgroup" }
+fs-dev = { package = "elysia-fs-dev", version = "0.1.0", path = "crates/fs/fs-dev" }
+fs-exfat = { package = "elysia-fs-exfat", version = "0.1.0", path = "crates/fs/fs-exfat" }
+fs-fat32 = { package = "elysia-fs-fat32", version = "0.2.2", path = "crates/fs/fs-fat32" }
+fs-nfs = { package = "elysia-fs-nfs", version = "0.1.0", path = "crates/fs/fs-nfs" }
+fs-ntfs = { package = "elysia-fs-ntfs", version = "0.1.0", path = "crates/fs/fs-ntfs" }
+fs-overlay = { package = "elysia-fs-overlay", version = "0.1.0", path = "crates/fs/fs-overlay" }
+fs-bcachefs = { package = "elysia-fs-bcachefs", version = "0.1.0", path = "crates/fs/fs-bcachefs", default-features = false }
+fs-squashfs = { package = "elysia-fs-squashfs", version = "0.2.2", path = "crates/fs/fs-squashfs" }
+fs-sys = { package = "elysia-fs-sys", version = "0.1.0", path = "crates/fs/fs-sys" }
+fs-tmpfs = { package = "elysia-fs-tmpfs", version = "0.2.2", path = "crates/fs/fs-tmpfs" }
+fs-xfs = { package = "elysia-fs-xfs", version = "0.1.0", path = "crates/fs/fs-xfs", default-features = false }
+nvme = { package = "elysia-nvme", version = "0.1.0", path = "crates/drivers/nvme" }
+iommu = { package = "elysia-iommu", version = "0.1.0", path = "crates/drivers/iommu" }
+proc-vm = { package = "elysia-proc-vm", version = "0.2.2", path = "crates/core/proc-vm" }
+proc-fmt = { package = "elysia-proc-fmt", version = "0.1.0", path = "crates/core/proc-fmt" }
+ptrace = { package = "elysia-ptrace", version = "0.1.0", path = "crates/core/ptrace" }
+rtl8126 = { package = "elysia-rtl8126", version = "0.1.0", path = "crates/net/rtl8126" }
+usb = { package = "elysia-usb", version = "0.1.0", path = "crates/drivers/usb" }
+vmm = { package = "elysia-vmm", version = "0.2.2", path = "crates/virt/vmm" }
+zswap = { package = "elysia-zswap", version = "0.2.2", path = "crates/core/zswap" }
+elysia-fw-tables = { version = "0.1.0", path = "crates/core/elysia-fw-tables" }
+elysia-partition = { version = "0.1.0", path = "crates/core/elysia-partition" }
+elysia-hotplug-bus = { version = "0.1.0", path = "crates/drivers/elysia-hotplug-bus" }
+elysia-nv-shim = { version = "0.1.0", path = "crates/drivers/elysia-nv-shim" }
+elysia-ostd = { version = "0.1.0", path = "crates/core/elysia-ostd" }
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)', 'cfg(elysia_zfs_host)', 'cfg(verus_keep_ghost)'] }

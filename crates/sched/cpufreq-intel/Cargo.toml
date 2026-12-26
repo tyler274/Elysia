@@ -1,10 +1,12 @@
 [package]
-name = "cpufreq-intel"
+name = "elysia-cpufreq-intel"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std Intel HWP, ITMT, Thread Director HFI parser, thermal APIC IRQ, and lock-free double-buffered snapshot primitives for Elysia"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 
 [target.'cfg(loom)'.dependencies]

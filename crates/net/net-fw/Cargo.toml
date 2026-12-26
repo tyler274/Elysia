@@ -1,10 +1,12 @@
 [package]
-name = "net-fw"
+name = "elysia-net-fw"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std stateful nftables firewall, conntrack, NAT, rpfilter, and netlink codec for Elysia"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 
 [lints]

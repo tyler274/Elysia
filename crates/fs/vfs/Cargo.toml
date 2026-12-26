@@ -1,10 +1,12 @@
 [package]
-name = "vfs"
+name = "elysia-vfs"
 version = "0.2.2"
 edition = "2024"
 description = "Architecture-independent VFS traits, paths, attributes, stats, and block I/O helpers"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [features]
 default = []
 ramdisk = ["dep:memory", "dep:sync"]

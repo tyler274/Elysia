@@ -1,10 +1,12 @@
 [package]
-name = "proc-vm"
+name = "elysia-proc-vm"
 version = "0.2.2"
 edition = "2024"
 description = "Process virtual-memory management (VMAs, memory maps, CoW, ELF loading)"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 bitflags = { workspace = true }
 elysia-core = { workspace = true }

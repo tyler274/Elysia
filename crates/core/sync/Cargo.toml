@@ -1,10 +1,12 @@
 [package]
-name = "sync"
+name = "elysia-sync"
 version = "0.2.2"
 edition = "2024"
 description = "Async-aware spinlocks, mutexes, rwlocks, condvars, channels, and per-CPU storage"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 elysia-core = { workspace = true }
 log = { workspace = true }

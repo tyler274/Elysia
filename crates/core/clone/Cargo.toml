@@ -1,10 +1,12 @@
 [package]
-name = "clone"
+name = "elysia-clone"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std Linux clone(2) and unshare(2) flag definitions and validation planner"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 bitflags = { workspace = true }
 

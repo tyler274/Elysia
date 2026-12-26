@@ -17,14 +17,14 @@ _SPEC.loader.exec_module(_MOD)
 class CiAffectedCratesTest(unittest.TestCase):
     def setUp(self) -> None:
         self.pkg_dirs = {
-            "sync": "crates/core/sync",
-            "memory": "crates/core/memory",
-            "vfs": "crates/fs/vfs",
-            "rdma": "crates/net/rdma",
+            "elysia-sync": "crates/core/sync",
+            "elysia-memory": "crates/core/memory",
+            "elysia-vfs": "crates/fs/vfs",
+            "elysia-rdma": "crates/net/rdma",
         }
         self.reverse_deps = {
-            "sync": {"memory"},
-            "memory": {"vfs"},
+            "elysia-sync": {"elysia-memory"},
+            "elysia-memory": {"elysia-vfs"},
         }
 
     def test_transitive_reverse_closure(self) -> None:
@@ -34,7 +34,7 @@ class CiAffectedCratesTest(unittest.TestCase):
             ["crates/core/sync/src/lib.rs"],
         )
         self.assertFalse(full)
-        self.assertEqual(ws, {"sync", "memory", "vfs"})
+        self.assertEqual(ws, {"elysia-sync", "elysia-memory", "elysia-vfs"})
         self.assertEqual(standalone, set())
 
     def test_global_trigger_forces_full_matrix(self) -> None:
@@ -70,7 +70,7 @@ class CiAffectedCratesTest(unittest.TestCase):
         outputs = _MOD.build_outputs(True, set(), set())
         self.assertEqual(outputs["full"], "true")
         self.assertIn("elysia-core", outputs["kani_core_mem_arch"])
-        self.assertEqual(outputs["kani_all_core_mem_arch"], "memory")
+        self.assertEqual(outputs["kani_all_core_mem_arch"], "elysia-memory")
         self.assertEqual(outputs["run_cve_loom"], "true")
         self.assertEqual(outputs["standalone_dmabuf_nvme"], "true")
 

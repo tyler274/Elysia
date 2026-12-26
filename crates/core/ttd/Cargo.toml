@@ -1,10 +1,12 @@
 [package]
-name = "ttd"
+name = "elysia-ttd-core"
 version = "0.2.2"
 edition = "2024"
 description = "Pure-safe no_std elysia-wire COBS/CRC32 framing, GDB RSP reverse-debug codec, and .elysiatrace WriteIndex for Elysia"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]

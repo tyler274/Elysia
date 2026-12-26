@@ -1,10 +1,12 @@
 [package]
-name = "oci-sandbox"
+name = "elysia-oci-sandbox"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std Elysia rootless OCI sandbox core (zero-SUID SubIdGrant, pod.sock peer/pidfd auth, 3-tier containment)"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [target.'cfg(loom)'.dependencies]
 loom = { workspace = true }
 

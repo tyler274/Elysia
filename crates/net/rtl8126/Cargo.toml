@@ -1,5 +1,5 @@
 [package]
-name = "rtl8126"
+name = "elysia-rtl8126"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std Realtek RTL8126 5GbE register model, PHY, firmware validation, and descriptor ring state machines"

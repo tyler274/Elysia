@@ -1,16 +1,18 @@
 [package]
-name = "security-wire"
+name = "elysia-security-wire"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std dispatch state and self-tests wiring oci-sandbox, zfs-container-lease, eac-lockdown, vmm-nested-multi, and cve-proofs"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
-cve-proofs = { path = "../cve-proofs" }
-eac-lockdown = { path = "../eac-lockdown" }
-oci-sandbox = { path = "../oci-sandbox" }
-vmm-nested-multi = { path = "../../virt/vmm-nested-multi" }
-zfs-container-lease = { path = "../../zfs/zfs-container-lease" }
+cve-proofs = { package = "elysia-cve-proofs", version = "0.1.0", path = "../cve-proofs" }
+eac-lockdown = { package = "elysia-eac-lockdown", version = "0.1.0", path = "../eac-lockdown" }
+oci-sandbox = { package = "elysia-oci-sandbox", version = "0.1.0", path = "../oci-sandbox" }
+vmm-nested-multi = { package = "elysia-vmm-nested-multi", version = "0.1.0", path = "../../virt/vmm-nested-multi" }
+zfs-container-lease = { package = "elysia-zfs-container-lease", version = "0.1.0", path = "../../zfs/zfs-container-lease" }
 
 [lints]
 workspace = true

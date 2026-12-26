@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 description = "Pure-safe no_std ATG-assisted asymmetric scheduler and governor integration for Elysia"
 
 [dependencies]
-asym-sched = { path = "../asym-sched" }
+asym-sched = { package = "elysia-asym-sched", version = "0.1.0", path = "../asym-sched" }
 atg = { path = "../atg" }
 cpufreq = { path = "../cpufreq" }
 

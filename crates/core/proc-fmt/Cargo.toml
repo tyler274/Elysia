@@ -1,9 +1,11 @@
 [package]
-name = "proc-fmt"
+name = "elysia-proc-fmt"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std /proc/<pid> text formatters and user-namespace id_map/setgroups parsers"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [lints]
 workspace = true

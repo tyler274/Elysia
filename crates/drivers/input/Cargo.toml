@@ -1,9 +1,11 @@
 [package]
-name = "input"
+name = "elysia-input"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std Linux evdev and uinput ioctl decoding, capability bitsets, and bounded event queue"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [lints]
 workspace = true

@@ -1,10 +1,12 @@
 [package]
-name = "nested-svm"
+name = "elysia-nested-svm"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std nested AMD SVM NPT walk, intercept routing, snapshot, and VMEXIT reflection policy"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 vmm = { workspace = true }
 

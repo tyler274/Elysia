@@ -7,8 +7,8 @@ license = "MIT"
 
 [dependencies]
 libc = "0.2"
-security = { path = "../../security/security" }
-vmm = { path = "../vmm" }
+security = { package = "elysia-security", version = "0.2.2", path = "../../security/security" }
+vmm = { package = "elysia-vmm", version = "0.2.2", path = "../vmm" }
 
 [[bin]]
 name = "elysia-bhyve"

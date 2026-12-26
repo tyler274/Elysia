@@ -5,6 +5,8 @@ edition = "2024"
 description = "Pure-safe no_std PCIe SHPC/Native Hotplug, Thunderbolt/USB4 tunnel teardown, NVMe surprise-pull abort, CXL memory hot-swap, and IOMMU revocation state machines"
 license = "MIT OR Apache-2.0"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 elysia-core = { workspace = true }
 iommu = { workspace = true }

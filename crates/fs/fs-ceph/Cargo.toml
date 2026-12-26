@@ -1,11 +1,12 @@
 [package]
-name = "fs-ceph"
+name = "elysia-fs-ceph"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Pure-safe no_std CephFS/RADOS client and MON/OSD/MDS server daemons for Elysia"
 readme = "README.md"
 
+repository = "https://github.com/tyler274/Elysia"
 [lib]
 path = "src/lib.rs"
 
