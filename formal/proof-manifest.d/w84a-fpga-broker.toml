@@ -1,0 +1,19 @@
+# Drop-in proof manifest entry for Wave 84 Track 84A (DAB-1434).
+
+[[entry]]
+proof = "formal/verus/w84a_fpga_broker.rs"
+targets = [
+  "crates/drivers/elysia-fpga-transport/src/transport.rs",
+  "crates/drivers/elysia-fpga-transport/src/broker_link.rs",
+  "crates/drivers/elysia-fpga-transport/src/latch.rs",
+]
+symbols = [
+  "validate_pcie_config",
+  "validate_usb_jtag_config",
+  "FpgaSlotCoordinator",
+  "AtomicTransportLatch",
+  "pack_transport_word",
+  "unpack_transport_word",
+]
+constants = { MAX_TRANSPORT_BAR_LEN = 68719476736, MAX_JTAG_CHUNK_BYTES = 65536, TRANSPORT_MMIO_POISON_32 = 4294967295, TRANSPORT_MMIO_POISON_64 = 18446744073709551615, MAX_PR_SLOTS = 8, MAX_LEASE_TICKS = 60000, MAX_LEASE_COUNT = 31, TRANSPORT_STATE_MASK = 7, TRANSPORT_LEASE_MASK = 31, TRANSPORT_LEASE_SHIFT = 3, TRANSPORT_EPOCH_SHIFT = 8, MAX_TRANSPORT_EPOCH = 72057594037927935 }
+binding = "model-bound"

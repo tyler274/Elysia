@@ -698,6 +698,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "elysia-fpga-transport"
+version = "0.1.0"
+dependencies = [
+ "elysia-fpga-mgr",
+ "elysia-hotplug-bus",
+ "loom",
+]
+
+[[package]]
 name = "elysia-fw-tables"
 version = "0.1.0"
 
