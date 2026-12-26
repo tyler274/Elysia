@@ -13,6 +13,13 @@ pub const ALC408X_VID: u16 = 0x26ce;
 /// Cyrene ALC408x product ID (`26ce:0a0b`).
 pub const ALC408X_PID: u16 = 0x0a0b;
 
+/// Sentinel value returned by faulty/unplugged UAC2 clock queries (`DAB-1213`).
+pub const UAC2_CLOCK_POISON_U32: u32 = 0xFFFF_FFFF;
+/// Maximum architectural clock-selector input pin count validated here.
+pub const UAC2_MAX_CLOCK_SELECTOR_PINS: u8 = 8;
+/// USB 2.0 High-Speed maximum isochronous payload size per microframe in bytes.
+pub const UAC2_MAX_ISOCH_PACKET_BYTES: usize = 1024;
+
 /// Recognized Cyrene USB Audio Class 2.0 device families.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Uac2DeviceProfile {
@@ -74,6 +81,22 @@ pub enum Uac2Error {
     UnsupportedBitDepth,
     /// Channel count is zero or exceeds device cap.
     InvalidChannels,
+    /// Clock selector pin count or 1-based selected pin was out of bounds.
+    InvalidClockSelector,
+    /// Isochronous packet byte size was zero, overflowed, or exceeded USB HS ceiling.
+    PacketOverflow,
+}
+
+/// Validates a 1-based UAC2 clock-selector pin against `num_pins`.
+pub const fn validate_clock_selector(num_pins: u8, selected_pin: u8) -> Result<u8, Uac2Error> {
+    if num_pins == 0
+        || num_pins > UAC2_MAX_CLOCK_SELECTOR_PINS
+        || selected_pin == 0
+        || selected_pin > num_pins
+    {
+        return Err(Uac2Error::InvalidClockSelector);
+    }
+    Ok(selected_pin)
 }
 
 impl Uac2ClockDomain {
@@ -105,6 +128,24 @@ impl Uac2ClockDomain {
             _ => 0usize,
         };
         (self.channels as usize) * bps
+    }
+
+    /// Computes checked byte size for `frames` PCM frames in one isochronous packet,
+    /// enforcing domain validity and [`UAC2_MAX_ISOCH_PACKET_BYTES`].
+    pub const fn checked_isoch_packet_bytes(self, frames: usize) -> Result<usize, Uac2Error> {
+        if let Err(err) = self.validate() {
+            return Err(err);
+        }
+        if frames == 0 {
+            return Err(Uac2Error::PacketOverflow);
+        }
+        let Some(total) = self.frame_bytes().checked_mul(frames) else {
+            return Err(Uac2Error::PacketOverflow);
+        };
+        if total == 0 || total > UAC2_MAX_ISOCH_PACKET_BYTES {
+            return Err(Uac2Error::PacketOverflow);
+        }
+        Ok(total)
     }
 }
 
@@ -224,10 +265,46 @@ mod tests {
         assert_eq!(ring.try_produce(), None);
         assert_eq!(ring.try_consume(), Some(0));
         assert_eq!(ring.len(), 2);
+
+        // Clock selector and checked isochronous packet bounds.
+        assert_eq!(validate_clock_selector(2, 1), Ok(1));
+        assert_eq!(
+            validate_clock_selector(2, 0),
+            Err(Uac2Error::InvalidClockSelector)
+        );
+        assert_eq!(
+            validate_clock_selector(2, 3),
+            Err(Uac2Error::InvalidClockSelector)
+        );
+        assert_eq!(
+            validate_clock_selector(0, 1),
+            Err(Uac2Error::InvalidClockSelector)
+        );
+        assert_eq!(scarlett_ok.checked_isoch_packet_bytes(48), Ok(576));
+        assert_eq!(
+            scarlett_ok.checked_isoch_packet_bytes(0),
+            Err(Uac2Error::PacketOverflow)
+        );
+        assert_eq!(
+            scarlett_ok.checked_isoch_packet_bytes(100),
+            Err(Uac2Error::PacketOverflow)
+        );
+        assert_eq!(
+            scarlett_ok.checked_isoch_packet_bytes(usize::MAX),
+            Err(Uac2Error::PacketOverflow)
+        );
+        assert_eq!(
+            (Uac2ClockDomain {
+                sample_rate_hz: UAC2_CLOCK_POISON_U32,
+                ..scarlett_ok
+            })
+            .validate(),
+            Err(Uac2Error::UnsupportedSampleRate)
+        );
     }
 }
 
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 mod loom_tests {
     use super::*;
     use loom::sync::Arc;

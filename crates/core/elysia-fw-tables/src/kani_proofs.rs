@@ -193,3 +193,20 @@ fn proof_fdt_token_single_step() {
     let mut it = FdtStructIter::new(&struct_blk, &strings);
     let _ = it.next();
 }
+
+#[kani::proof]
+fn proof_fdt_ranges_overlap_symmetric_and_empty_disjoint() {
+    use crate::fdt::ranges_overlap;
+
+    let a0: usize = kani::any();
+    let a1: usize = kani::any();
+    let b0: usize = kani::any();
+    let b1: usize = kani::any();
+    assert_eq!(
+        ranges_overlap(a0, a1, b0, b1),
+        ranges_overlap(b0, b1, a0, a1)
+    );
+    if a0 >= a1 || b0 >= b1 {
+        assert!(!ranges_overlap(a0, a1, b0, b1));
+    }
+}

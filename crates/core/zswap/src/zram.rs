@@ -1996,7 +1996,7 @@ mod tests {
             .backing_store_mut()
             .expect("backing")
             .slots
-            .get_mut(0)
+            .first_mut()
             .and_then(|s| s.as_mut())
             .expect("slot 0 occupied");
         slot0[5] ^= 0x01;

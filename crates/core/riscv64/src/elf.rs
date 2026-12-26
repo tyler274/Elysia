@@ -57,9 +57,15 @@ impl Segment {
         self.vaddr & !(PAGE - 1)
     }
 
-    /// Page-aligned end of the segment (exclusive).
+    /// Page-aligned end of the segment (exclusive), saturating at `u64::MAX` on overflow.
     pub const fn page_end(&self) -> u64 {
-        (self.vaddr + self.mem_len).next_multiple_of(PAGE)
+        match self.vaddr.checked_add(self.mem_len) {
+            Some(end) => match end.checked_next_multiple_of(PAGE) {
+                Some(aligned) => aligned,
+                None => u64::MAX,
+            },
+            None => u64::MAX,
+        }
     }
 }
 
@@ -153,6 +159,9 @@ pub fn parse_exec(image: &[u8], user_lo: u64, user_hi: u64) -> Result<ExecImage,
     if phentsize != PHDR_SIZE {
         return Err(ElfError::NotRiscvExec);
     }
+    if phnum > 0 && phoff < EHDR_SIZE {
+        return Err(ElfError::Truncated);
+    }
     let table_end = phnum
         .checked_mul(PHDR_SIZE)
         .and_then(|n| n.checked_add(phoff))
@@ -173,7 +182,13 @@ pub fn parse_exec(image: &[u8], user_lo: u64, user_hi: u64) -> Result<ExecImage,
         let vaddr = u64_at(image, ph + 16)?;
         let filesz = u64_at(image, ph + 32)?;
         let memsz = u64_at(image, ph + 40)?;
+        let align = u64_at(image, ph + 48)?;
 
+        if align != 0
+            && (!align.is_power_of_two() || (vaddr & (align - 1)) != (offset & (align - 1)))
+        {
+            return Err(ElfError::BadSegmentSize);
+        }
         if memsz == 0 || filesz > memsz {
             return Err(ElfError::BadSegmentSize);
         }
@@ -348,5 +363,38 @@ pub(crate) mod tests {
         let mut huge_phnum = build(0x1_0000, &[text]);
         huge_phnum[56..58].copy_from_slice(&u16::MAX.to_le_bytes());
         assert_eq!(parse_exec(&huge_phnum, LO, HI), Err(ElfError::Truncated));
+
+        // Program header table overlapping ELF header must fail closed.
+        let mut overlap_phoff = build(0x1_0000, &[text]);
+        overlap_phoff[32..40].copy_from_slice(&16u64.to_le_bytes());
+        assert_eq!(parse_exec(&overlap_phoff, LO, HI), Err(ElfError::Truncated));
+
+        // Non-power-of-two p_align and incongruent (vaddr % align != offset % align).
+        let mut bad_align = build(0x1_0000, &[text]);
+        bad_align[EHDR_SIZE + 48..EHDR_SIZE + 56].copy_from_slice(&3u64.to_le_bytes());
+        assert_eq!(
+            parse_exec(&bad_align, LO, HI),
+            Err(ElfError::BadSegmentSize)
+        );
+        let mut misaligned = build(0x1_0000, &[text]);
+        misaligned[EHDR_SIZE + 48..EHDR_SIZE + 56].copy_from_slice(&4096u64.to_le_bytes());
+        assert_eq!(
+            parse_exec(&misaligned, LO, HI),
+            Err(ElfError::BadSegmentSize)
+        );
+
+        // Segment::page_end must saturate without panicking near u64::MAX.
+        let near_max = Segment {
+            vaddr: u64::MAX - 16,
+            mem_len: 32,
+            file_offset: 0,
+            file_len: 0,
+            perms: SegmentPerms {
+                read: true,
+                write: false,
+                exec: false,
+            },
+        };
+        assert_eq!(near_max.page_end(), u64::MAX);
     }
 }

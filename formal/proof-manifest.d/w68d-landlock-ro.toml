@@ -1,0 +1,14 @@
+[[entry]]
+proof = "formal/verus/w68d_landlock_ro_invariants.rs"
+targets = [
+    "crates/security/security/src/landlock.rs",
+]
+symbols = [
+    "is_read_only_grant",
+    "open_flags_access",
+    "add_read_only",
+    "LandlockRoOracleReport",
+    "run_guest_landlock_ro_oracle",
+]
+constants = { O_CREAT_FLAG = 64, O_TRUNC_FLAG = 512, O_APPEND_FLAG = 1024, WRITE_FILE = 2, MAKE_REG = 256 }
+binding = "model-bound"

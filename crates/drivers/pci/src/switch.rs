@@ -548,6 +548,10 @@ where
         visited[slot] = true;
 
         let id = read_u8(ptr as u16);
+        // Reject all-ones hot-unplug / bus-fault read immediately (`DAB-1213`).
+        if id == u8::MAX {
+            break;
+        }
         if id == PCI_CAP_ID_PCIE {
             return Some(ptr);
         }
@@ -648,6 +652,13 @@ where
     } else {
         None
     };
+    // Reject all-ones surprise-removal / bus-fault reads (`DAB-1213`).
+    if uncorrectable_status == u32::MAX
+        || correctable_status == u32::MAX
+        || root_error_status == Some(u32::MAX)
+    {
+        return None;
+    }
 
     Some(AerSummary {
         cap_offset: aer_offset,
@@ -1673,6 +1684,30 @@ mod tests {
             }),
             None
         );
+
+        // Hot-unplug poison read on AER status returns None instead of 0xFFFF_FFFF.
+        let mut aer_reads = 0usize;
+        assert_eq!(
+            read_aer_summary(0x100, true, |off| {
+                aer_reads += 1;
+                if off == 0x100 {
+                    (2 << 16) | (PCIE_EXT_CAP_ID_AER as u32)
+                } else {
+                    u32::MAX
+                }
+            }),
+            None
+        );
+        // Hot-unplug 0xFF cap ID exits immediately on first read.
+        let mut cap_reads = 0usize;
+        assert_eq!(
+            find_pcie_cap_offset(PCI_STATUS_CAP_LIST, 0x40, |_| {
+                cap_reads += 1;
+                u8::MAX
+            }),
+            None
+        );
+        assert_eq!(cap_reads, 1);
     }
 
     #[test]

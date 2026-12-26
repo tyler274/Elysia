@@ -9,6 +9,8 @@ use crate::cursor::{TableCursor, TableError};
 pub const FDT_MAGIC: u32 = 0xD00D_FEED;
 /// Length of the fixed DTB header in bytes.
 pub const FDT_HEADER_LEN: usize = 40;
+/// Minimum size of the memory reservation map block (the terminating `(0, 0)` pair).
+pub const FDT_RSVMAP_MIN_BYTES: usize = 16;
 /// Structure block token: begin node.
 pub const FDT_BEGIN_NODE: u32 = 0x0000_0001;
 /// Structure block token: end node.
@@ -80,7 +82,10 @@ pub fn parse_fdt_header_fields(bytes: &[u8]) -> Result<FdtHeader, TableError> {
     if !rsv_off.is_multiple_of(8) {
         return Err(TableError::Misaligned);
     }
-    if rsv_off < FDT_HEADER_LEN || rsv_off > total {
+    let rsv_end = rsv_off
+        .checked_add(FDT_RSVMAP_MIN_BYTES)
+        .ok_or(TableError::Overflow)?;
+    if rsv_off < FDT_HEADER_LEN || rsv_end > total {
         return Err(TableError::InvalidField);
     }
 
@@ -103,6 +108,15 @@ pub fn parse_fdt_header_fields(bytes: &[u8]) -> Result<FdtHeader, TableError> {
         return Err(TableError::InvalidField);
     }
 
+    // Reject overlapping DTB regions (`CWE-787`/`CWE-125`) so a crafted header
+    // cannot alias `mem_rsvmap`, `dt_struct`, and `dt_strings` onto each other.
+    if ranges_overlap(rsv_off, rsv_end, struct_off, struct_end)
+        || ranges_overlap(rsv_off, rsv_end, str_off, str_end)
+        || ranges_overlap(struct_off, struct_end, str_off, str_end)
+    {
+        return Err(TableError::InvalidField);
+    }
+
     Ok(FdtHeader {
         magic,
         totalsize,
@@ -115,6 +129,17 @@ pub fn parse_fdt_header_fields(bytes: &[u8]) -> Result<FdtHeader, TableError> {
         size_dt_strings,
         size_dt_struct,
     })
+}
+
+/// Half-open interval overlap check (`[a_start, a_end)` vs `[b_start, b_end)`).
+///
+/// Empty intervals (`start == end`) never overlap another interval.
+#[inline]
+pub const fn ranges_overlap(a_start: usize, a_end: usize, b_start: usize, b_end: usize) -> bool {
+    if a_start >= a_end || b_start >= b_end {
+        return false;
+    }
+    a_start < b_end && b_start < a_end
 }
 
 /// Parses and validates a 40-byte big-endian DTB header against `bytes.len()`.
@@ -335,12 +360,20 @@ impl<'a> Fdt<'a> {
         &self.header
     }
 
-    /// Returns an iterator over the memory reservation map entries.
+    /// Returns an iterator over the memory reservation map entries, strictly
+    /// bounded before any subsequent structure or strings block.
     pub fn reserve_entries(&self) -> FdtReserveIter<'a> {
-        let tail = self
-            .blob
-            .get(self.header.off_mem_rsvmap as usize..)
-            .unwrap_or(&[]);
+        let rsv_off = self.header.off_mem_rsvmap as usize;
+        let mut rsv_end = self.blob.len();
+        let struct_off = self.header.off_dt_struct as usize;
+        if struct_off > rsv_off && struct_off < rsv_end {
+            rsv_end = struct_off;
+        }
+        let str_off = self.header.off_dt_strings as usize;
+        if str_off > rsv_off && str_off < rsv_end {
+            rsv_end = str_off;
+        }
+        let tail = self.blob.get(rsv_off..rsv_end).unwrap_or(&[]);
         FdtReserveIter {
             cursor: TableCursor::new(tail),
             done: false,

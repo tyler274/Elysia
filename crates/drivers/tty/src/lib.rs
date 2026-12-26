@@ -244,15 +244,23 @@ pub enum EditAction {
 #[derive(Clone, Debug)]
 pub struct LineEditor {
     buf: Vec<u8>,
+    max_cap: usize,
 }
 
 impl LineEditor {
-    /// Creates a new line editor with capacity `cap`.
+    /// Creates a new line editor with hard capacity ceiling `cap`.
     #[must_use]
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             buf: Vec::with_capacity(cap),
+            max_cap: cap,
         }
+    }
+
+    /// Returns the configured maximum canonical line buffer size in bytes.
+    #[must_use]
+    pub const fn max_capacity(&self) -> usize {
+        self.max_cap
     }
 
     /// Returns the currently buffered canonical line bytes.
@@ -307,7 +315,11 @@ impl LineEditor {
 
         match byte {
             b'\n' | b'\r' => {
-                self.buf.push(b'\n');
+                // Enforce the configured ceiling even on newline/CR so repeated
+                // flushes without clear() cannot trigger unbounded growth (CWE-400).
+                if self.buf.len() < self.max_cap {
+                    self.buf.push(b'\n');
+                }
                 EditAction::FlushLine {
                     echo_crlf: echo_enabled,
                 }
@@ -336,7 +348,7 @@ impl LineEditor {
                 }
             }
             _ => {
-                if self.buf.len() < self.buf.capacity() {
+                if self.buf.len() < self.max_cap {
                     self.buf.push(byte);
                     if echo_enabled {
                         return EditAction::EchoByte(byte);
@@ -471,5 +483,65 @@ mod tests {
         );
         assert_eq!(ed.process_byte(b'3', lflag, &cc), EditAction::None);
         assert_eq!(ed.pending(), b"12");
+    }
+
+    #[test]
+    fn newline_and_csi_flood_respect_max_cap_without_growth() {
+        let cc = default_termios_cc();
+        let lflag = TermiosLocalFlags::ICANON | TermiosLocalFlags::ECHO;
+        let mut ed = LineEditor::with_capacity(4);
+        assert_eq!(ed.max_capacity(), 4);
+
+        for b in *b"abcd" {
+            assert_eq!(ed.process_byte(b, lflag, &cc), EditAction::EchoByte(b));
+        }
+        // Repeated newlines/CRs without clear() must never grow beyond max_cap (CWE-400).
+        for _ in 0..16 {
+            assert_eq!(
+                ed.process_byte(b'\n', lflag, &cc),
+                EditAction::FlushLine { echo_crlf: true }
+            );
+            assert_eq!(
+                ed.process_byte(b'\r', lflag, &cc),
+                EditAction::FlushLine { echo_crlf: true }
+            );
+            assert_eq!(ed.pending().len(), 4);
+            assert_eq!(ed.pending(), b"abcd");
+        }
+        // CSI escape flood must also stay bounded.
+        for &b in b"\x1b[999999999;999999999H" {
+            let _ = ed.process_byte(b, lflag, &cc);
+            assert!(ed.pending().len() <= ed.max_capacity());
+        }
+
+        // Zero-capacity editor never stores bytes yet still emits FlushLine on Enter.
+        let mut zero = LineEditor::with_capacity(0);
+        assert_eq!(zero.process_byte(b'x', lflag, &cc), EditAction::None);
+        assert_eq!(
+            zero.process_byte(b'\n', lflag, &cc),
+            EditAction::FlushLine { echo_crlf: true }
+        );
+        assert!(zero.pending().is_empty());
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn kani_line_editor_never_exceeds_max_cap() {
+        let cap: usize = kani::any::<u8>() as usize % 5;
+        let cc = default_termios_cc();
+        let lflag = TermiosLocalFlags::ICANON | TermiosLocalFlags::ECHO;
+        let mut ed = LineEditor::with_capacity(cap);
+        let mut i = 0;
+        while i < 5 {
+            let b: u8 = kani::any();
+            let _ = ed.process_byte(b, lflag, &cc);
+            assert!(ed.pending().len() <= cap);
+            i += 1;
+        }
     }
 }
