@@ -148,6 +148,12 @@ impl FreeExtentTree {
         self.runs.iter().map(|(_, c)| *c).sum()
     }
 
+    /// Returns the sorted slice of disjoint `(start_block, count)` free runs.
+    #[must_use]
+    pub fn runs(&self) -> &[(u64, u64)] {
+        &self.runs
+    }
+
     /// Allocates `count` contiguous blocks (first-fit), returning the starting block.
     ///
     /// # Errors
