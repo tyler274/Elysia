@@ -1,4 +1,29 @@
-//! AMD SVM `VMEXIT` code and `EXITINFO1/2` decoder.
+//! AMD SVM `VMEXIT` code and `EXITINFO1/2` decoder, plus MMIO poison rejection (`DAB-1213`).
+
+use crate::VmmError;
+
+/// All-ones 32-bit MMIO read sentinel indicating PCIe bus fault / hot-unplug.
+pub const MMIO_POISON_U32: u32 = 0xFFFF_FFFF;
+/// All-ones 64-bit MMIO read sentinel indicating PCIe bus fault / hot-unplug.
+pub const MMIO_POISON_U64: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+
+/// Rejects an all-ones 32-bit MMIO poison read (`DAB-1213`).
+#[inline]
+pub const fn reject_mmio_poison_u32(val: u32) -> Result<u32, VmmError> {
+    if val == MMIO_POISON_U32 {
+        return Err(VmmError::InvalidKvmArg);
+    }
+    Ok(val)
+}
+
+/// Rejects an all-ones 64-bit MMIO poison read (`DAB-1213`).
+#[inline]
+pub const fn reject_mmio_poison_u64(val: u64) -> Result<u64, VmmError> {
+    if val == MMIO_POISON_U64 {
+        return Err(VmmError::InvalidKvmArg);
+    }
+    Ok(val)
+}
 
 /// `VMEXIT` codes defined by AMD APM Vol. 2 Appendix C.
 pub mod codes {

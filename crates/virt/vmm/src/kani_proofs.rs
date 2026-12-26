@@ -269,3 +269,25 @@ fn kani_passthrough_revoke_before_free_and_bar_bounds() {
     assert!(latch.ack_epoch(epoch).is_ok());
     assert!(latch.is_safe_to_free());
 }
+
+#[kani::proof]
+fn kani_vmm_gpa_range_and_mmio_poison_sound() {
+    use crate::npt::{MAX_NPT_GPA_END, NPT_PAGE_MASK, validate_gpa_range};
+    use crate::vmexit::{
+        MMIO_POISON_U32, MMIO_POISON_U64, reject_mmio_poison_u32, reject_mmio_poison_u64,
+    };
+
+    let base: u64 = kani::any();
+    let len: u64 = kani::any();
+    if let Ok(end) = validate_gpa_range(base, len) {
+        assert!(len > 0);
+        assert_eq!(base & NPT_PAGE_MASK, 0);
+        assert_eq!(len & NPT_PAGE_MASK, 0);
+        assert!(end > base && end <= MAX_NPT_GPA_END);
+    }
+
+    let r32: u32 = kani::any();
+    assert_eq!(reject_mmio_poison_u32(r32).is_ok(), r32 != MMIO_POISON_U32);
+    let r64: u64 = kani::any();
+    assert_eq!(reject_mmio_poison_u64(r64).is_ok(), r64 != MMIO_POISON_U64);
+}

@@ -148,10 +148,85 @@ impl<const N: usize> SgTable<N> {
         }
     }
 
+    /// Appends a validated segment while unmapped, rejecting any DMA overlap
+    /// with existing entries (`DAB-1281`).
+    pub fn push_disjoint(
+        &mut self,
+        entry: SgEntry,
+        require_page_aligned: bool,
+    ) -> Result<(), LinuxErrno> {
+        if self.mapped_dir.is_some() {
+            return Err(LinuxErrno::new(EBUSY).unwrap());
+        }
+        let valid = entry.validate(require_page_aligned)?;
+        let new_end = valid
+            .end()
+            .ok_or_else(|| LinuxErrno::new(EINVAL).unwrap())?;
+        for existing in &self.entries[..self.len] {
+            let ex_end = existing
+                .end()
+                .ok_or_else(|| LinuxErrno::new(EINVAL).unwrap())?;
+            if valid.dma_addr < ex_end && existing.dma_addr < new_end {
+                return Err(LinuxErrno::new(EINVAL).unwrap());
+            }
+        }
+        self.push(valid, require_page_aligned)
+    }
+
     /// Returns a slice of stored segments.
     #[must_use]
     pub fn as_slice(&self) -> &[SgEntry] {
         &self.entries[..self.len]
+    }
+}
+
+/// Pure-safe Linux `struct kref` reference-count model guarding against
+/// overflow, use-after-free resurrection, and double-free release (`DAB-1281`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kref {
+    count: u32,
+}
+
+impl Default for Kref {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Kref {
+    /// Initializes a new reference count to `1` (`kref_init`).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { count: 1 }
+    }
+
+    /// Returns the live reference count.
+    #[must_use]
+    pub const fn count(self) -> u32 {
+        self.count
+    }
+
+    /// Increments the reference count (`kref_get`), rejecting resurrection from
+    /// `0` (`EINVAL`) and `u32::MAX` overflow (`EBUSY`).
+    pub fn get(&mut self) -> Result<u32, LinuxErrno> {
+        if self.count == 0 {
+            return Err(LinuxErrno::new(EINVAL).unwrap());
+        }
+        self.count = self
+            .count
+            .checked_add(1)
+            .ok_or_else(|| LinuxErrno::new(EBUSY).unwrap())?;
+        Ok(self.count)
+    }
+
+    /// Decrements the reference count (`kref_put`), returning `Ok(true)` on the
+    /// exact `1 -> 0` release transition and `Err(EINVAL)` on double-free (`0`).
+    pub fn put(&mut self) -> Result<bool, LinuxErrno> {
+        if self.count == 0 {
+            return Err(LinuxErrno::new(EINVAL).unwrap());
+        }
+        self.count -= 1;
+        Ok(self.count == 0)
     }
 }
 
@@ -223,5 +298,44 @@ mod tests {
             Err(LinuxErrno::new(EINVAL).unwrap())
         );
         assert_eq!(sg.unmap(DmaDirection::Bidirectional), Ok(()));
+    }
+
+    #[test]
+    fn sg_disjoint_and_kref_prevent_overlap_uaf_and_double_free() {
+        let mut sg: SgTable<4> = SgTable::new();
+        sg.push_disjoint(
+            SgEntry {
+                dma_addr: 0x1000,
+                length: 0x2000,
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            sg.push_disjoint(
+                SgEntry {
+                    dma_addr: 0x2000,
+                    length: 0x1000,
+                },
+                true
+            ),
+            Err(LinuxErrno::new(EINVAL).unwrap())
+        );
+        sg.push_disjoint(
+            SgEntry {
+                dma_addr: 0x3000,
+                length: 0x1000,
+            },
+            true,
+        )
+        .unwrap();
+
+        let mut k = Kref::new();
+        assert_eq!(k.get(), Ok(2));
+        assert_eq!(k.put(), Ok(false));
+        assert_eq!(k.put(), Ok(true));
+        // Double-free and resurrection both fail closed.
+        assert_eq!(k.put(), Err(LinuxErrno::new(EINVAL).unwrap()));
+        assert_eq!(k.get(), Err(LinuxErrno::new(EINVAL).unwrap()));
     }
 }
