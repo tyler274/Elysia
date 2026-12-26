@@ -11,11 +11,17 @@ pub const ROOT_INODE: u64 = 1;
 /// Maximum inodes permitted in one `MdsServer` instance.
 pub const MAX_INODES: usize = 4096;
 
+/// All-ones 32-bit bus/media poison marker (`DAB-1213`).
+pub const CEPH_POISON_U32: u32 = 0xFFFF_FFFF;
+/// All-ones 64-bit bus/media poison marker (`DAB-1213`).
+pub const CEPH_POISON_U64: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+
 /// CephFS capability lease bit flags.
 pub mod cap_bits {
     pub const READ: u8 = 0x01;
     pub const WRITE: u8 = 0x02;
     pub const CACHE: u8 = 0x04;
+    pub const VALID_MASK: u8 = READ | WRITE | CACHE;
 }
 
 /// POSIX inode type.
@@ -81,7 +87,11 @@ pub fn apply_cap_grant(
     client_id: u64,
     requested: u8,
 ) -> Result<(), CephError> {
-    if client_id == 0 || requested == 0 {
+    if client_id == 0
+        || client_id == CEPH_POISON_U64
+        || requested == 0
+        || (requested & !cap_bits::VALID_MASK) != 0
+    {
         return Err(CephError::InvalidArgument);
     }
     let want_write = (requested & cap_bits::WRITE) != 0;
@@ -136,13 +146,14 @@ pub fn caps_are_coherent(slots: &[CapLeaseSlot]) -> bool {
     writers == 0 || (writers == 1 && active_clients == 1)
 }
 
-/// Validate a single POSIX path component (no slashes, empty, `.`, or `..`).
+/// Validate a single POSIX path component (no slashes, backslashes, empty, `.`, or `..`).
 pub fn validate_name(name: &str) -> Result<(), CephError> {
     if name.is_empty()
         || name == "."
         || name == ".."
         || name.len() > 255
         || name.contains('/')
+        || name.contains('\\')
         || name.contains('\0')
     {
         return Err(CephError::InvalidArgument);
@@ -188,6 +199,9 @@ impl MdsServer {
     }
 
     pub fn advance_epoch(&mut self, epoch: u64) -> Result<(), CephError> {
+        if epoch == CEPH_POISON_U64 {
+            return Err(CephError::InvalidArgument);
+        }
         if epoch < self.epoch {
             return Err(CephError::StaleEpoch);
         }
@@ -381,7 +395,11 @@ impl MdsServer {
         requested: u8,
     ) -> Result<(CapGrant, Vec<RevokeNotice>), CephError> {
         self.check_epoch(req_epoch)?;
-        if client_id == 0 || requested == 0 {
+        if client_id == 0
+            || client_id == CEPH_POISON_U64
+            || requested == 0
+            || (requested & !cap_bits::VALID_MASK) != 0
+        {
             return Err(CephError::InvalidArgument);
         }
         if !self.inodes.contains_key(&ino) {

@@ -60,12 +60,18 @@ impl Read3Args {
         Ok(())
     }
 
-    /// Decodes `READ3args`.
+    /// Decodes `READ3args`, rejecting `offset + count` overflow (`CWE-190`).
     pub fn decode(dec: &mut XdrDecoder<'_>) -> Result<Self, NfsError> {
+        let file = Nfs3FileHandle::decode(dec)?;
+        let offset = dec.read_u64()?;
+        let count = dec.read_u32()?;
+        if offset.checked_add(u64::from(count)).is_none() {
+            return Err(NfsError::LengthOverflow);
+        }
         Ok(Self {
-            file: Nfs3FileHandle::decode(dec)?,
-            offset: dec.read_u64()?,
-            count: dec.read_u32()?,
+            file,
+            offset,
+            count,
         })
     }
 }
@@ -86,22 +92,29 @@ pub struct Write3Args {
 impl Write3Args {
     /// Encodes `WRITE3args`.
     pub fn encode(&self, enc: &mut XdrEncoder) -> Result<(), NfsError> {
+        let len = u32::try_from(self.data.len()).map_err(|_| NfsError::LengthOverflow)?;
+        if self.stable > 2 || self.offset.checked_add(u64::from(len)).is_none() {
+            return Err(NfsError::InvalidArgument);
+        }
         self.file.encode(enc)?;
         enc.write_u64(self.offset);
-        enc.write_u32(self.data.len() as u32);
+        enc.write_u32(len);
         enc.write_u32(self.stable);
         enc.write_opaque(&self.data)
     }
 
-    /// Decodes `WRITE3args`, rejecting mismatched count/data lengths.
+    /// Decodes `WRITE3args`, rejecting mismatched count/data lengths, invalid `stable`, and overflow.
     pub fn decode(dec: &mut XdrDecoder<'_>) -> Result<Self, NfsError> {
         let file = Nfs3FileHandle::decode(dec)?;
         let offset = dec.read_u64()?;
         let count = dec.read_u32()? as usize;
         let stable = dec.read_u32()?;
         let data = dec.read_opaque()?.to_vec();
-        if count != data.len() {
+        if count != data.len() || stable > 2 {
             return Err(NfsError::InvalidArgument);
+        }
+        if offset.checked_add(data.len() as u64).is_none() {
+            return Err(NfsError::LengthOverflow);
         }
         Ok(Self {
             file,
@@ -128,12 +141,20 @@ impl Lookup3Args {
         enc.write_str(&self.name)
     }
 
-    /// Decodes `LOOKUP3args`.
+    /// Decodes `LOOKUP3args`, rejecting empty, `.`, `..`, `/`, `\`, and NUL path traversal names.
     pub fn decode(dec: &mut XdrDecoder<'_>) -> Result<Self, NfsError> {
-        Ok(Self {
-            dir: Nfs3FileHandle::decode(dec)?,
-            name: dec.read_string()?,
-        })
+        let dir = Nfs3FileHandle::decode(dec)?;
+        let name = dec.read_string()?;
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains('\0')
+        {
+            return Err(NfsError::PathTraversal);
+        }
+        Ok(Self { dir, name })
     }
 }
 
@@ -177,5 +198,48 @@ impl Read3Res {
             return Err(NfsError::InvalidArgument);
         }
         Ok(Self { status, eof, data })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nfs3_rejects_offset_overflow_invalid_stable_and_traversal() {
+        let fh = Nfs3FileHandle(alloc::vec![1, 2, 3, 4]);
+
+        // READ3 offset + count wraparound (CWE-190).
+        let mut enc = XdrEncoder::new();
+        fh.encode(&mut enc).unwrap();
+        enc.write_u64(u64::MAX - 4);
+        enc.write_u32(16);
+        assert_eq!(
+            Read3Args::decode(&mut XdrDecoder::new(enc.as_bytes())),
+            Err(NfsError::LengthOverflow)
+        );
+
+        // WRITE3 invalid stable flag (> 2).
+        let mut enc2 = XdrEncoder::new();
+        fh.encode(&mut enc2).unwrap();
+        enc2.write_u64(0);
+        enc2.write_u32(2);
+        enc2.write_u32(99);
+        enc2.write_opaque(&[1, 2]).unwrap();
+        assert_eq!(
+            Write3Args::decode(&mut XdrDecoder::new(enc2.as_bytes())),
+            Err(NfsError::InvalidArgument)
+        );
+
+        // LOOKUP3 traversal names rejected.
+        for bad in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
+            let mut enc3 = XdrEncoder::new();
+            fh.encode(&mut enc3).unwrap();
+            enc3.write_str(bad).unwrap();
+            assert_eq!(
+                Lookup3Args::decode(&mut XdrDecoder::new(enc3.as_bytes())),
+                Err(NfsError::PathTraversal)
+            );
+        }
     }
 }
