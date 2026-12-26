@@ -505,6 +505,9 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for OverlayInode<C> {
             .as_any()
             .downcast_ref::<OverlayInode<C>>()
             .ok_or(FsError::CrossDevice)?;
+        if old_ovl.id().fs_id() != self.id().fs_id() {
+            return Err(FsError::CrossDevice.into());
+        }
 
         if no_replace && self.lookup(new_name).await.is_ok() {
             return Err(FsError::AlreadyExists.into());

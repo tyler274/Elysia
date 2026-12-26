@@ -442,6 +442,9 @@ where
     }
 
     async fn link(&self, name: &str, inode: Arc<dyn Inode>) -> Result<()> {
+        if inode.id().fs_id() != self.id().fs_id() {
+            return Err(FsError::CrossDevice.into());
+        }
         let case_mode = *self.case_sensitivity.lock_save_irq();
         {
             let entries = self.entries.lock_save_irq();
@@ -514,7 +517,10 @@ where
         new_name: &str,
         no_replace: bool,
     ) -> Result<()> {
-        if old_name == new_name && old_parent.id().inode_id() == self.id().inode_id() {
+        if old_parent.id().fs_id() != self.id().fs_id() {
+            return Err(FsError::CrossDevice.into());
+        }
+        if old_name == new_name && old_parent.id() == self.id() {
             return Ok(());
         }
 
@@ -522,7 +528,7 @@ where
             .map_err(|_| FsError::CrossDevice)?;
 
         let new_name = new_name.to_owned();
-        if old_parent.id().inode_id() == self.id().inode_id() {
+        if old_parent.id() == self.id() {
             let case_mode = *self.case_sensitivity.lock_save_irq();
             let mut entries = self.entries.lock_save_irq();
             let target_idx = find_dir_entry_idx(case_mode, &entries, &new_name)?;

@@ -1,0 +1,18 @@
+[[entry]]
+proof = "formal/verus/w78c_pt_bcachefs_multifs_invariants.rs"
+targets = [
+    "crates/fs/fs-bcachefs/tests/pt_w78c_corrupt_bcachefs.rs",
+    "crates/fs/fs-bcachefs/src/sb.rs",
+    "crates/fs/fs-bcachefs/src/journal.rs",
+    "crates/fs/fs-bcachefs/src/btree.rs",
+    "crates/fs/fs-bcachefs/src/bkey.rs",
+    "crates/fs/fs-bcachefs/src/fs.rs",
+]
+symbols = [
+    "pt_bcachefs_superblock_poison_tlv_overflow_and_dual_fallback",
+    "pt_bcachefs_journal_corruption_non_monotonic_and_replay_bounds",
+    "pt_bcachefs_btree_node_and_bkey_bounds_fail_closed",
+    "pt_bcachefs_alloc_bucket_invariants_faulty_dev_and_rename_guards",
+]
+constants = { BCH_BLKSIZE = 4096, BCH_SB_FIXED_HEADER_SIZE = 752, BCH_SB_LAYOUT_MAX_SLOTS = 61, BCH_SB_MAX_FIELDS = 64, JSET_HDR_SIZE = 56, BSET_HDR_SIZE = 80, MAX_BKEY_PAYLOAD_BYTES = 2048, MAX_JOURNAL_REPLAY_ENTRIES = 8192, MAX_BTREE_LEVELS = 8, MAX_RENAME_DEPTH = 256 }
+binding = "model-bound"
