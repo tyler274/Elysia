@@ -11,6 +11,9 @@ pub const NTFS_OEM_ID: &[u8; 8] = b"NTFS    ";
 /// Size of an NTFS boot sector on disk.
 pub const NTFS_BOOT_SECTOR_SIZE: usize = 512;
 
+/// All-ones 64-bit bus/media poison marker (`DAB-1213`).
+pub const NTFS_POISON_U64: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+
 /// Parsed NTFS Volume Boot Record (BPB).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NtfsBootSector {
@@ -45,7 +48,13 @@ impl NtfsBootSector {
         let valid_spc = sectors_per_cluster.is_power_of_two() && sectors_per_cluster <= 128;
         let valid_rec =
             mft_record_size.is_power_of_two() && (512..=65536).contains(&mft_record_size);
-        if !valid_bps || !valid_spc || !valid_rec || total_sectors == 0 {
+        if !valid_bps
+            || !valid_spc
+            || !valid_rec
+            || total_sectors == 0
+            || total_sectors == NTFS_POISON_U64
+            || mft_lcn == NTFS_POISON_U64
+        {
             return Err(NtfsError::InvalidBootSector);
         }
         let total_clusters = total_sectors / u64::from(sectors_per_cluster);
@@ -126,6 +135,9 @@ impl NtfsBootSector {
             mft_record_size,
             serial_number,
         )?;
+        if mft_mirror_lcn == NTFS_POISON_U64 || mft_mirror_lcn >= parsed.total_clusters() {
+            return Err(NtfsError::InvalidBootSector);
+        }
         parsed.mft_mirror_lcn = mft_mirror_lcn;
         Ok(parsed)
     }
@@ -134,6 +146,15 @@ impl NtfsBootSector {
     pub fn encode(&self, out: &mut [u8]) -> Result<(), NtfsError> {
         if out.len() < NTFS_BOOT_SECTOR_SIZE {
             return Err(NtfsError::BufferTooShort);
+        }
+        if !self.mft_record_size.is_power_of_two()
+            || !(512..=65536).contains(&self.mft_record_size)
+            || !self.bytes_per_sector.is_power_of_two()
+            || !(512..=4096).contains(&self.bytes_per_sector)
+            || !self.sectors_per_cluster.is_power_of_two()
+            || self.sectors_per_cluster > 128
+        {
+            return Err(NtfsError::InvalidBootSector);
         }
         out[..NTFS_BOOT_SECTOR_SIZE].fill(0);
         // Standard x86 jump instruction + NOP.
@@ -155,5 +176,42 @@ impl NtfsBootSector {
         out[510] = 0x55;
         out[511] = 0xAA;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boot_rejects_poison_and_oob_mft_mirror_lcn() {
+        let mut bpb = NtfsBootSector::new(512, 8, 1024, 2, 1024, 0xCAFE).unwrap();
+        let mut raw = [0u8; NTFS_BOOT_SECTOR_SIZE];
+        bpb.encode(&mut raw).unwrap();
+        assert!(NtfsBootSector::parse(&raw).is_ok());
+
+        // Poison mft_mirror_lcn must fail closed.
+        raw[56..64].copy_from_slice(&NTFS_POISON_U64.to_le_bytes());
+        assert_eq!(
+            NtfsBootSector::parse(&raw),
+            Err(NtfsError::InvalidBootSector)
+        );
+
+        // Out-of-bounds mft_mirror_lcn must fail closed.
+        raw[56..64].copy_from_slice(&999u64.to_le_bytes());
+        assert_eq!(
+            NtfsBootSector::parse(&raw),
+            Err(NtfsError::InvalidBootSector)
+        );
+
+        // Poison total_sectors rejected by constructor.
+        assert_eq!(
+            NtfsBootSector::new(512, 8, NTFS_POISON_U64, 2, 1024, 1),
+            Err(NtfsError::InvalidBootSector)
+        );
+
+        // Zero mft_record_size rejected by encode().
+        bpb.mft_record_size = 0;
+        assert_eq!(bpb.encode(&mut raw), Err(NtfsError::InvalidBootSector));
     }
 }

@@ -112,7 +112,7 @@ pub const fn validate_cmd_and_prdt(
         return Err(StorageProtoError::InvalidGeometry);
     }
     let ctba = (hdr.ctba as u64) | ((hdr.ctba_hi as u64) << 32);
-    if !ctba.is_multiple_of(128) {
+    if ctba == 0 || !ctba.is_multiple_of(128) {
         return Err(StorageProtoError::InvalidGeometry);
     }
     if (hdr.prdtl as usize) != prdt.len() {
@@ -122,8 +122,13 @@ pub const fn validate_cmd_and_prdt(
     let mut i = 0;
     while i < prdt.len() {
         let e = prdt[i];
-        // AHCI §4.2.3.3: DBA bit 0 must be 0 (word-aligned); DBC bit 0 must be 1 (even byte count).
-        if (e.dba & 1) != 0 || (e.dbc & 1) == 0 {
+        // AHCI §4.2.3.3: DBA bit 0 must be 0 (word-aligned); DBC bit 0 must be 1
+        // (even byte count); reserved DBC bits 30:22 must be zero; DMA base non-zero.
+        if e.base_addr() == 0
+            || (e.dba & 1) != 0
+            || (e.dbc & 1) == 0
+            || (e.dbc & 0x7FC0_0000) != 0
+        {
             return Err(StorageProtoError::InvalidGeometry);
         }
         let len = e.byte_len();

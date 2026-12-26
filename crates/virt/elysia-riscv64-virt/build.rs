@@ -7,6 +7,13 @@ fn main() {
     println!("cargo:rerun-if-changed=user/init.rs");
     println!("cargo:rerun-if-changed=user/init.ld");
 
+    // Only the riscv64 kernel binary embeds `user/init.rs`; host library tests
+    // and formal-verification runs (e.g. Kani) may use a toolchain without the
+    // `riscv64gc-unknown-none-elf` target sysroot installed.
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("riscv64") {
+        return;
+    }
+
     // Build PID 1 as a standalone static U-mode executable; the kernel embeds
     // it with `include_bytes!` and loads it through `riscv64::elf`.
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("init");

@@ -1,0 +1,16 @@
+[[entry]]
+proof = "formal/verus/w77b_xfs_followups_invariants.rs"
+targets = [
+  "crates/fs/fs-xfs/src/disk_fs.rs",
+  "crates/fs/fs-xfs/src/sb.rs",
+  "crates/fs/fs-xfs/src/extent.rs",
+  "crates/fs/fs-xfs/src/crc32c.rs",
+]
+symbols = [
+  "DiskXfs",
+  "Superblock",
+  "FreeExtentTree",
+  "crc32c_update",
+]
+constants = { CRC32C_POLY = 0x82f63b78, XFS_SB_SECTOR_SIZE = 512, XFS_SB_CRC_OFFSET = 224 }
+binding = "model-bound"

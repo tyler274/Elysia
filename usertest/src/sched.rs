@@ -178,8 +178,12 @@ fn test_cbs_runtime_contention() {
                             "early refill: {elapsed:?}"
                         );
                     }
-                    // The refill can race the pre-snapshot counter read.
+                    // The refill can race the pre-snapshot counter read. On UP,
+                    // the observer can also miss the intermediate `repl == base`
+                    // sample if the sibling ran while FIFO was throttled and FIFO
+                    // already consumed its next grant before the observer woke.
                     let fifo = work[1].load(SeqCst);
+                    peer_ran |= peer > sibling;
                     assert!(fifo > before, "no FIFO work after refill");
                     assert!(peer_ran, "sibling stalled while FIFO throttled");
                     cycles += 1;
