@@ -1,0 +1,17 @@
+[package]
+name = "elysia-fpga-transport"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-safe no_std discrete PCIe/CXL/USB-JTAG FPGA transport, PR/DFX slot reservation, IOMMU region binding, preemption/rollback, and mock-fabric harness for Elysia"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+
+[dependencies]
+elysia-fpga-mgr = { path = "../elysia-fpga-mgr" }
+elysia-hotplug-bus = { workspace = true }
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
+
+[lints]
+workspace = true
