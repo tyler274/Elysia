@@ -432,17 +432,21 @@ pub fn read_fs_base() -> u64 {
 }
 
 /// Writes the user TLS `FS` base, with `WRFSBASE` once `CR4.FSGSBASE` is set
-/// and the `IA32_FS_BASE` MSR otherwise. `val` must be canonical.
+/// and the `IA32_FS_BASE` MSR otherwise. Non-canonical, poisoned, and
+/// kernel-space addresses fail closed without issuing `WRFSBASE`/`WRMSR`.
 #[inline]
 pub fn write_fs_base(val: u64) {
+    if elysia_lib::hybrid_abi::validate_user_fs_base(val).is_err() {
+        return;
+    }
     if (active_cr4_features() & CR4_FSGSBASE) != 0 {
-        // SAFETY: `CR4.FSGSBASE` is active and caller supplies a canonical `val`.
+        // SAFETY: `CR4.FSGSBASE` is active and `val` passed canonical user VA validation.
         unsafe {
             asm!("wrfsbase {}", in(reg) val, options(nomem, nostack, preserves_flags));
         }
     } else {
         // SAFETY: Ring-0 kernel context; `IA32_FS_BASE` is architectural and
-        // caller supplies a canonical `val`.
+        // `val` passed canonical user VA validation.
         let msr = unsafe { msr_backend() };
         let _ = Msr::<IA32_FS_BASE, Wo>::new().write(&msr, val);
     }

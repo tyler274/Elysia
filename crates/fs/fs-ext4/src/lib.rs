@@ -9,6 +9,7 @@
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use alloc::{
@@ -36,6 +37,8 @@ use ext4plus::prelude::{
 use log::error;
 use proc::ids::{Gid, Uid};
 use sync::mutex::Mutex;
+use sync::spinlock::SpinLockIrq;
+use vfs::casefold::{CaseSensitivity, CasefoldLookupResult, lookup_entry_casefold};
 use vfs::path::Path;
 use vfs::pathbuf::PathBuf;
 use vfs::{DirStream, Dirent};
@@ -372,10 +375,21 @@ where
         let _namespace = fs.namespace.lock().await;
         let inner = self.inner.lock().await;
         let child_inode = match &*inner {
-            InodeInner::Directory(d) => d
-                .get_entry(DirEntryName::try_from(name.as_bytes()).unwrap())
-                .await
-                .map_err(ext4_err)?,
+            InodeInner::Directory(d) => {
+                let mode = fs.case_mode(self.id);
+                let resolved = if mode != CaseSensitivity::Sensitive && !matches!(name, "." | "..")
+                {
+                    match fs.resolve_casefold_entry(d, self.id, mode, name).await? {
+                        Some(actual) => actual,
+                        None => return Err(FsError::NotFound.into()),
+                    }
+                } else {
+                    name.to_string()
+                };
+                let entry_name = DirEntryName::try_from(resolved.as_bytes())
+                    .map_err(|_| FsError::InvalidInput)?;
+                d.get_entry(entry_name).await.map_err(ext4_err)?
+            }
             _ => return Err(KernelError::NotSupported),
         };
         let child_path = self.path.join(name);
@@ -405,6 +419,16 @@ where
             InodeInner::Directory(d) => d,
             _ => return Err(KernelError::NotSupported),
         };
+        let mode = fs.case_mode(self.id);
+        let entry_name = Ext4Filesystem::<CPU>::entry_name(name)?;
+        if mode != CaseSensitivity::Sensitive
+            && fs
+                .resolve_casefold_entry(inner_dir, self.id, mode, name)
+                .await?
+                .is_some()
+        {
+            return Err(FsError::AlreadyExists.into());
+        }
         let mut new_inode = if matches!(file_type, FileType::File) {
             let inode = fs
                 .inner
@@ -441,12 +465,13 @@ where
             return Err(KernelError::NotSupported);
         };
         inner_dir
-            .link(
-                DirEntryName::try_from(name.as_bytes()).unwrap(),
-                new_inode.deref_mut(),
-            )
+            .link(entry_name, new_inode.deref_mut())
             .await
             .map_err(ext4_err)?;
+        fs.set_dir_empty(self.id, false);
+        if matches!(file_type, FileType::Directory) {
+            fs.init_dir_case_state(new_inode.index, mode, true);
+        }
         let new_path = self.path.join(name);
         let new_inode_id = new_inode.index;
         let new_inode_inner = fs.shared_inode_inner(new_inode).await?;
@@ -482,13 +507,21 @@ where
         if other_inode.file_type() == ext4plus::FileType::Directory {
             return Err(KernelError::Fs(FsError::IsADirectory));
         }
+        let mode = fs.case_mode(self.id);
+        let entry_name = Ext4Filesystem::<CPU>::entry_name(name)?;
+        if mode != CaseSensitivity::Sensitive
+            && fs
+                .resolve_casefold_entry(inner_dir, self.id, mode, name)
+                .await?
+                .is_some()
+        {
+            return Err(FsError::AlreadyExists.into());
+        }
         inner_dir
-            .link(
-                DirEntryName::try_from(name.as_bytes()).unwrap(),
-                &mut other_inode,
-            )
+            .link(entry_name, &mut other_inode)
             .await
             .map_err(ext4_err)?;
+        fs.set_dir_empty(self.id, false);
         Ok(())
     }
 
@@ -576,10 +609,21 @@ where
             _ => return Err(KernelError::NotSupported),
         };
         let entry = Ext4Filesystem::<CPU>::entry_name(name)?;
-        match inner_dir.get_entry(entry).await {
-            Ok(_) => return Err(FsError::AlreadyExists.into()),
-            Err(Ext4Error::NotFound) => (),
-            Err(error) => return Err(ext4_err(error)),
+        let mode = fs.case_mode(self.id);
+        if mode != CaseSensitivity::Sensitive {
+            if fs
+                .resolve_casefold_entry(inner_dir, self.id, mode, name)
+                .await?
+                .is_some()
+            {
+                return Err(FsError::AlreadyExists.into());
+            }
+        } else {
+            match inner_dir.get_entry(entry).await {
+                Ok(_) => return Err(FsError::AlreadyExists.into()),
+                Err(Ext4Error::NotFound) => (),
+                Err(error) => return Err(ext4_err(error)),
+            }
         }
         if target.as_str().len() == 60 {
             // ext4 fast symlinks must leave a byte for the terminator. The
@@ -608,6 +652,7 @@ where
                 .map_err(ext4_err)?;
             inode.write(&fs.inner).await.map_err(ext4_err)?;
             inner_dir.link(entry, &mut inode).await.map_err(ext4_err)?;
+            fs.set_dir_empty(self.id, false);
             return Ok(());
         }
         fs.inner
@@ -621,6 +666,7 @@ where
             )
             .await
             .map_err(ext4_err)?;
+        fs.set_dir_empty(self.id, false);
         Ok(())
     }
 
@@ -629,6 +675,39 @@ where
         let fs = self.fs_ref.upgrade().ok_or(FsError::InvalidFs)?;
         inner.write(&fs.inner).await.map_err(ext4_err)?;
         Ok(())
+    }
+
+    fn case_sensitivity(&self) -> CaseSensitivity {
+        self.fs_ref
+            .upgrade()
+            .map(|fs| fs.case_mode(self.id))
+            .unwrap_or(CaseSensitivity::Sensitive)
+    }
+
+    fn set_case_sensitivity(&self, mode: CaseSensitivity) -> Result<()> {
+        let fs = self.fs_ref.upgrade().ok_or(FsError::InvalidFs)?;
+        let mut states = fs.case_states.lock_save_irq();
+        let entry = states
+            .entry(self.id)
+            .or_insert((CaseSensitivity::Sensitive, None));
+        if entry.0 == mode {
+            return Ok(());
+        }
+        // Match Linux ext4/f2fs: toggling casefold requires a verified empty directory.
+        if entry.1 != Some(true) {
+            return Err(FsError::DirectoryNotEmpty.into());
+        }
+        entry.0 = mode;
+        Ok(())
+    }
+
+    fn dir_is_empty(&self) -> Result<bool> {
+        let fs = self.fs_ref.upgrade().ok_or(FsError::InvalidFs)?;
+        let states = fs.case_states.lock_save_irq();
+        match states.get(&self.id).and_then(|s| s.1) {
+            Some(empty) => Ok(empty),
+            None => Err(KernelError::NotSupported),
+        }
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -704,6 +783,7 @@ pub struct Ext4Filesystem<CPU: CpuOps> {
     inode_cache: Mutex<InodeCache<Mutex<InodeInner, CPU>>, CPU>,
     dev: Arc<Ext4Device<CPU>>,
     disk: DiskLayout,
+    case_states: SpinLockIrq<BTreeMap<NonZeroU32, (CaseSensitivity, Option<bool>)>, CPU>,
     _phantom_data: PhantomData<CPU>,
 }
 
@@ -711,6 +791,55 @@ impl<CPU> Ext4Filesystem<CPU>
 where
     CPU: CpuOps + Send + Sync,
 {
+    fn case_mode(&self, dir_id: NonZeroU32) -> CaseSensitivity {
+        self.case_states
+            .lock_save_irq()
+            .get(&dir_id)
+            .map(|s| s.0)
+            .unwrap_or(CaseSensitivity::Sensitive)
+    }
+
+    fn set_dir_empty(&self, dir_id: NonZeroU32, empty: bool) {
+        let mut states = self.case_states.lock_save_irq();
+        let entry = states
+            .entry(dir_id)
+            .or_insert((CaseSensitivity::Sensitive, Some(empty)));
+        entry.1 = Some(empty);
+    }
+
+    fn init_dir_case_state(&self, dir_id: NonZeroU32, mode: CaseSensitivity, empty: bool) {
+        self.case_states
+            .lock_save_irq()
+            .insert(dir_id, (mode, Some(empty)));
+    }
+
+    async fn resolve_casefold_entry(
+        &self,
+        dir: &Dir,
+        dir_id: NonZeroU32,
+        mode: CaseSensitivity,
+        target: &str,
+    ) -> Result<Option<String>> {
+        let mut iter = dir.read_dir().map_err(ext4_err)?;
+        let mut names = Vec::new();
+        while let Some(entry) = iter.next().await {
+            let entry = entry.map_err(ext4_err)?;
+            let entry_name = entry.file_name();
+            let s = entry_name.as_str().map_err(|_| FsError::InvalidInput)?;
+            if !matches!(s, "." | "..") {
+                names.push(s.to_string());
+            }
+        }
+        self.set_dir_empty(dir_id, names.is_empty());
+        let refs: Vec<&[u8]> = names.iter().map(|s| s.as_bytes()).collect();
+        match lookup_entry_casefold(mode, target.as_bytes(), &refs) {
+            CasefoldLookupResult::Exact(idx) | CasefoldLookupResult::FoldedMatch(idx) => {
+                Ok(Some(names.swap_remove(idx)))
+            }
+            CasefoldLookupResult::NotFound => Ok(None),
+            CasefoldLookupResult::AmbiguousCollision => Err(FsError::AlreadyExists.into()),
+        }
+    }
     // Caller holds namespace. On a cache miss, refresh the inode after checking
     // the cache: a writer could have closed the last handle since the parent's
     // get_entry read its snapshot. No new writer can open it during this reload.
@@ -733,7 +862,21 @@ where
     // Caller holds namespace and parent. Keep the child locked from selecting
     // its authoritative inode through disk mutation and cache publication.
     async fn unlink_locked(&self, parent: &mut Dir, name: &str) -> Result<()> {
-        let entry = Self::entry_name(name)?;
+        let _ = Self::entry_name(name)?;
+        let parent_id = parent.inode().index;
+        let mode = self.case_mode(parent_id);
+        let resolved = if mode != CaseSensitivity::Sensitive {
+            match self
+                .resolve_casefold_entry(parent, parent_id, mode, name)
+                .await?
+            {
+                Some(actual) => actual,
+                None => return Err(FsError::NotFound.into()),
+            }
+        } else {
+            name.to_string()
+        };
+        let entry = Self::entry_name(&resolved)?;
         let snapshot = parent.get_entry(entry).await.map_err(ext4_err)?;
         if snapshot.index == parent.inode().index {
             return Err(FsError::InvalidInput.into());
@@ -806,6 +949,9 @@ where
             *child = InodeInner::new(inode, &self.inner).await;
         } else {
             child.set_links_count(0);
+            if is_dir {
+                self.case_states.lock_save_irq().remove(&id);
+            }
             // Evict before releasing namespace: a reused inode number must not
             // be associated with an older, still-open wrapper.
             self.inode_cache.lock().await.remove(id);
@@ -829,18 +975,51 @@ where
         new_name: &str,
         no_replace: bool,
     ) -> Result<()> {
-        let old_entry = Self::entry_name(old_name)?;
+        let _ = Self::entry_name(old_name)?;
         let new_entry = Self::entry_name(new_name)?;
+        let new_dir_id = new_dir.inode().index;
+        let old_dir_id = old_dir
+            .as_deref()
+            .map(|d| d.inode().index)
+            .unwrap_or(new_dir_id);
+        let old_mode = self.case_mode(old_dir_id);
+        let new_mode = self.case_mode(new_dir_id);
+
+        let resolved_old = if old_mode != CaseSensitivity::Sensitive {
+            let src_dir = old_dir.as_deref().unwrap_or(new_dir);
+            match self
+                .resolve_casefold_entry(src_dir, old_dir_id, old_mode, old_name)
+                .await?
+            {
+                Some(actual) => actual,
+                None => return Err(FsError::NotFound.into()),
+            }
+        } else {
+            old_name.to_string()
+        };
+        let old_entry = Self::entry_name(&resolved_old)?;
         let source = old_dir
             .as_deref()
             .unwrap_or(new_dir)
             .get_entry(old_entry)
             .await
             .map_err(ext4_err)?;
-        let target = match new_dir.get_entry(new_entry).await {
-            Ok(inode) => Some(inode),
-            Err(Ext4Error::NotFound) => None,
-            Err(e) => return Err(ext4_err(e)),
+        let resolved_target = if new_mode != CaseSensitivity::Sensitive {
+            self.resolve_casefold_entry(new_dir, new_dir_id, new_mode, new_name)
+                .await?
+        } else {
+            match new_dir.get_entry(new_entry).await {
+                Ok(_) => Some(new_name.to_string()),
+                Err(Ext4Error::NotFound) => None,
+                Err(e) => return Err(ext4_err(e)),
+            }
+        };
+        let target = match resolved_target.as_deref() {
+            Some(tname) => {
+                let tent = Self::entry_name(tname)?;
+                Some(new_dir.get_entry(tent).await.map_err(ext4_err)?)
+            }
+            None => None,
         };
         if no_replace && target.is_some() {
             return Err(FsError::AlreadyExists.into());
@@ -894,7 +1073,8 @@ where
                     }
                 }
             }
-            self.unlink_locked(new_dir, new_name).await?;
+            self.unlink_locked(new_dir, resolved_target.as_deref().unwrap_or(new_name))
+                .await?;
         }
         let child = self
             .shared_inode_inner(InodeInner::new(source, &self.inner).await)
@@ -964,6 +1144,7 @@ where
                     .await?;
             }
         }
+        self.set_dir_empty(new_dir_id, false);
         Ok(())
     }
 
@@ -988,6 +1169,7 @@ where
             inode_cache: Mutex::new(InodeCache::new()),
             dev: dev_arc,
             disk,
+            case_states: SpinLockIrq::new(BTreeMap::new()),
             _phantom_data: PhantomData,
         }))
     }

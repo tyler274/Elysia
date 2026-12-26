@@ -210,7 +210,7 @@ pub fn init_for_current_cpu() {
 async fn sys_arch_prctl(ctx: &mut ProcessCtx, code: u64, addr: u64) -> Result<usize> {
     match code {
         ARCH_SET_FS => {
-            if !elysia_lib::arch::x86_64::memory::is_canonical_va(addr as usize)
+            if elysia_lib::hybrid_abi::validate_user_fs_base(addr).is_err()
                 || (addr as usize) >= crate::arch::x86_64::memory::uaccess::USER_VA_LIMIT
             {
                 return Err(KernelError::InvalidValue);

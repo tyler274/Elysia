@@ -292,6 +292,33 @@ impl<'a, D: BlockDevice> ZplFilesystem<'a, D> {
         })
     }
 
+    /// Look up a single direct child `name` inside directory `dir_ino` using
+    /// OpenZFS `casesensitivity` semantics (`sensitive`, `insensitive`, `mixed`).
+    ///
+    /// Preserves the on-disk casing in the returned [`ZplDirEntry`]. In
+    /// `insensitive` and `mixed` modes, ambiguous folded collisions fail closed
+    /// with [`ZfsError::InvalidDmuObject`] to prevent shadowing.
+    pub fn lookup_with_casefold(
+        &self,
+        dir_ino: u64,
+        name: &str,
+        mode: crate::casefold::ZfsCaseSensitivity,
+    ) -> Result<ZplDirEntry, ZfsError> {
+        use crate::casefold::{ZfsCaseLookup, ZfsCaseSensitivity, resolve_zpl_dirent_casefold};
+
+        if mode == ZfsCaseSensitivity::Sensitive || name == "." || name == ".." {
+            return self.lookup(dir_ino, name);
+        }
+        let entries = self.readdir(dir_ino)?;
+        match resolve_zpl_dirent_casefold(mode, name, &entries) {
+            ZfsCaseLookup::Exact(entry) | ZfsCaseLookup::FoldedMatch(entry) => Ok(entry.clone()),
+            ZfsCaseLookup::AmbiguousCollision => Err(ZfsError::InvalidDmuObject(
+                "ambiguous casefold directory collision",
+            )),
+            ZfsCaseLookup::NotFound => Err(ZfsError::PathNotFound),
+        }
+    }
+
     /// Resolve a POSIX path relative to this dataset's root (`"/"` or `"dir/file"`).
     ///
     /// Follows intermediate symlinks; follows the final component iff `follow_last_symlink`

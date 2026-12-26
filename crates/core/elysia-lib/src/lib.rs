@@ -23,7 +23,9 @@
 
 #[cfg(feature = "paging")]
 pub use arch;
-pub use cpu::{arm64_sigframe, cpu_features, fault_recovery, fpu_state, partition, pkru};
+pub use cpu::{
+    arm64_sigframe, cpu_features, fault_recovery, fpu_state, hybrid_abi, partition, pkru,
+};
 pub use elysia_core::{CpuOps, error};
 #[cfg(feature = "fs")]
 pub use elysia_core::{driver, pod};

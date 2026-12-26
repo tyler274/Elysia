@@ -523,6 +523,11 @@ where
             return Ok(());
         }
 
+        // Snapshot casefold modes before taking nested entry locks to preserve
+        // strict lock ordering (case_sensitivity -> entries never inverted).
+        let old_case_mode = *old_parent.case_sensitivity.lock_save_irq();
+        let new_case_mode = *self.case_sensitivity.lock_save_irq();
+
         // prevent deadlocks
         let (mut lock1, mut lock2) = if old_parent.id().inode_id() > self.id().inode_id() {
             (
@@ -542,20 +547,18 @@ where
             (&mut lock2, &mut lock1)
         };
 
-        if no_replace && new_parent.iter().any(|e| e.name == new_name) {
+        let target_idx = find_dir_entry_idx(new_case_mode, new_parent, &new_name)?;
+        if no_replace && target_idx.is_some() {
             return Err(FsError::AlreadyExists.into());
-        } else if let Some(target_idx) = new_parent.iter().position(|e| e.name == new_name)
-            && let Some(source_idx) = old_parent.iter().position(|e| e.name == old_name)
-        {
+        }
+        let source_idx =
+            find_dir_entry_idx(old_case_mode, old_parent, old_name)?.ok_or(FsError::NotFound)?;
+        if let Some(target_idx) = target_idx {
             validate_rename_replace(old_parent[source_idx].kind, &new_parent[target_idx])?;
             new_parent.remove(target_idx);
         }
 
-        let idx = old_parent
-            .iter()
-            .position(|e| e.name == old_name)
-            .ok_or(FsError::NotFound)?;
-        let mut entry = old_parent.remove(idx);
+        let mut entry = old_parent.remove(source_idx);
         entry.name = new_name;
         new_parent.push(entry);
 
@@ -576,19 +579,25 @@ where
             .map_err(|_| FsError::CrossDevice)?;
 
         if self.id().inode_id() == second_parent.id().inode_id() {
+            let case_mode = *self.case_sensitivity.lock_save_irq();
             let mut entries = self.entries.lock_save_irq();
-            let first = entries.iter().position(|e| e.name == first_name);
-            let second = entries.iter().position(|e| e.name == second_name);
+            let first = find_dir_entry_idx(case_mode, &entries, first_name)?;
+            let second = find_dir_entry_idx(case_mode, &entries, second_name)?;
             if let Some(first) = first
                 && let Some(second) = second
             {
-                entries[first].name = second_name.to_owned();
-                entries[second].name = first_name.to_owned();
+                if first != second {
+                    entries[first].name = second_name.to_owned();
+                    entries[second].name = first_name.to_owned();
+                }
                 return Ok(());
             } else {
                 return Err(FsError::NotFound.into());
             }
         }
+
+        let first_case_mode = *self.case_sensitivity.lock_save_irq();
+        let second_case_mode = *second_parent.case_sensitivity.lock_save_irq();
 
         // prevent deadlocks
         let (mut lock1, mut lock2) = if self.id().inode_id() > second_parent.id().inode_id() {
@@ -610,8 +619,10 @@ where
             (&mut lock2, &mut lock1)
         };
 
-        if let Some(first) = first_parent.iter().position(|e| e.name == first_name)
-            && let Some(second) = second_parent.iter().position(|e| e.name == second_name)
+        let first = find_dir_entry_idx(first_case_mode, first_parent, first_name)?;
+        let second = find_dir_entry_idx(second_case_mode, second_parent, second_name)?;
+        if let Some(first) = first
+            && let Some(second) = second
         {
             let first = first_parent.remove(first);
             let second = second_parent.remove(second);
@@ -1279,6 +1290,55 @@ mod tests {
         reg.truncate(0).await.unwrap();
         assert!(reg.inner.lock_save_irq().blocks.is_empty());
         assert_eq!(reg.read_at(0, &mut tail).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_casefold_cross_dir_rename_and_exchange() {
+        let (fs, _) = setup_env();
+        let root = fs.root_inode().await.unwrap();
+        let src = root
+            .create("src", FileType::Directory, FilePermissions::all(), None)
+            .await
+            .unwrap();
+        let dst = root
+            .create("dst", FileType::Directory, FilePermissions::all(), None)
+            .await
+            .unwrap();
+        src.set_case_sensitivity(CaseSensitivity::Insensitive)
+            .unwrap();
+        dst.set_case_sensitivity(CaseSensitivity::Mixed).unwrap();
+
+        src.create("Config.Ini", FileType::File, FilePermissions::all(), None)
+            .await
+            .unwrap();
+        dst.create("config.ini", FileType::File, FilePermissions::all(), None)
+            .await
+            .unwrap();
+
+        // Cross-dir RENAME_NOREPLACE must detect folded collision in dst.
+        assert!(matches!(
+            dst.rename_from(Arc::clone(&src), "CONFIG.INI", "CONFIG.INI", true)
+                .await,
+            Err(KernelError::Fs(FsError::AlreadyExists))
+        ));
+
+        // Cross-dir rename resolves source via src's casefold mode and replaces
+        // dst's unique folded match without creating duplicates.
+        dst.rename_from(Arc::clone(&src), "config.ini", "CONFIG.INI", false)
+            .await
+            .unwrap();
+        assert!(src.lookup("Config.Ini").await.is_err());
+        assert!(dst.lookup("config.ini").await.is_ok());
+
+        // Same-dir exchange respects casefold and treats same-entry fold as no-op.
+        dst.create("Other.Txt", FileType::File, FilePermissions::all(), None)
+            .await
+            .unwrap();
+        dst.exchange("CONFIG.INI", Arc::clone(&dst), "other.txt")
+            .await
+            .unwrap();
+        assert!(dst.lookup("config.ini").await.is_ok());
+        assert!(dst.lookup("other.txt").await.is_ok());
     }
 
     #[tokio::test]
