@@ -31,7 +31,10 @@ pub use blake3::{
     zio_checksum_blake3_byteswap_simd, zio_checksum_blake3_native_simd,
 };
 pub use cpuid::{CpuSimdCaps, XCR0_AVX_MASK, XCR0_AVX512_MASK};
-pub use fletcher4::{fletcher4_byteswap_simd, fletcher4_native_simd, reduce_fletcher4_8lanes};
+pub use fletcher4::{
+    MAX_RAIDZ_COLS, fletcher4_byteswap_simd, fletcher4_native_simd, reduce_fletcher4_8lanes,
+    validate_raidz_stripe_bounds,
+};
 #[cfg(any(test, feature = "std"))]
 pub use fpu_guard::with_host_fpu;
 pub use fpu_guard::{FpuGuardToken, GuardedSimdAccel, with_active_kernel_fpu};

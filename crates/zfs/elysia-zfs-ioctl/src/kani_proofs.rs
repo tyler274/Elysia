@@ -334,3 +334,26 @@ fn kani_nvlist_header_fail_closed() {
         Err(IoctlError::Truncated)
     );
 }
+
+#[kani::proof]
+#[kani::unwind(8)]
+fn kani_validate_zfs_name_rejects_reserved_and_traversal() {
+    let raw: [u8; 4] = kani::any();
+    if let Ok(s) = core::str::from_utf8(&raw)
+        && crate::validate_zfs_name(s).is_ok()
+    {
+        assert!(raw != *b".zfs");
+        assert!(raw[0] != 0 && raw[1] != 0 && raw[2] != 0 && raw[3] != 0);
+        assert!(raw[0] != b'/' && raw[3] != b'/');
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(8)]
+fn kani_validate_zfs_name_concrete_reserved_cases() {
+    assert!(crate::validate_zfs_name("a/.zfs").is_err());
+    assert!(crate::validate_zfs_name("a/..").is_err());
+    assert!(crate::validate_zfs_name("a/b\0c").is_err());
+    assert!(crate::validate_zfs_name("a@.zfs").is_err());
+    assert!(crate::pool_vdev::validate_vdev_path("a/../b").is_err());
+}

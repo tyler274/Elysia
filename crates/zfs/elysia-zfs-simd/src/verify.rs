@@ -120,6 +120,21 @@ mod kani_proofs {
         assert!(vaes_rem <= len);
         assert!(len - vaes_rem < 64);
     }
+
+    #[kani::proof]
+    fn kani_raidz_stripe_bounds_overflow_free() {
+        let data_cols: usize = kani::any();
+        let parity_cols: usize = kani::any();
+        let col_len: usize = kani::any();
+        let res = crate::fletcher4::validate_raidz_stripe_bounds(data_cols, parity_cols, col_len);
+        if let Ok(total) = res {
+            assert!(data_cols >= 1);
+            assert!((1..=3).contains(&parity_cols));
+            assert!(data_cols + parity_cols <= crate::fletcher4::MAX_RAIDZ_COLS);
+            assert!(col_len > 0 && col_len.is_multiple_of(8));
+            assert_eq!(total, (data_cols + parity_cols) * col_len);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -401,5 +416,19 @@ mod host_twins {
                 .unwrap();
             assert_eq!(&pt[..], &data[..]);
         });
+    }
+
+    #[test]
+    fn twin_raidz_stripe_bounds_and_fletcher4_alignment() {
+        use crate::{MAX_RAIDZ_COLS, validate_raidz_stripe_bounds};
+        assert_eq!(validate_raidz_stripe_bounds(4, 2, 4096), Ok(6 * 4096));
+        assert!(validate_raidz_stripe_bounds(0, 1, 4096).is_err());
+        assert!(validate_raidz_stripe_bounds(4, 0, 4096).is_err());
+        assert!(validate_raidz_stripe_bounds(4, 4, 4096).is_err());
+        assert!(validate_raidz_stripe_bounds(4, 1, 4095).is_err());
+        assert!(validate_raidz_stripe_bounds(MAX_RAIDZ_COLS, 1, 8).is_err());
+        assert!(validate_raidz_stripe_bounds(4, 2, usize::MAX & !7).is_err());
+        assert!(fletcher4_native_simd(&[1u8, 2, 3], CpuSimdCaps::scalar()).is_err());
+        assert!(fletcher4_byteswap_simd(&[1u8, 2, 3], CpuSimdCaps::scalar()).is_err());
     }
 }

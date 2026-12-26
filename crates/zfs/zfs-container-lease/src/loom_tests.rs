@@ -74,3 +74,33 @@ fn loom_reaped_lease_rejects_stale_ref_acquire_and_resurrection() {
         assert_eq!(slot.snapshot().refcount, 0);
     });
 }
+
+#[test]
+fn loom_lease_epoch_monotonic_and_absorbing_revoke() {
+    use crate::lease::LeaseEpochGuard;
+
+    loom::model(|| {
+        let guard = Arc::new(LeaseEpochGuard::new());
+        let g1 = Arc::clone(&guard);
+        let g2 = Arc::clone(&guard);
+
+        let t_adv = thread::spawn(move || g1.advance_epoch());
+        let t_rev = thread::spawn(move || {
+            g2.revoke();
+        });
+
+        let adv = t_adv.join().unwrap();
+        t_rev.join().unwrap();
+        match adv {
+            Ok(e) => assert_eq!(e, 2),
+            Err(err) => assert_eq!(err, LeaseError::AlreadyDestroyed),
+        }
+        assert!(guard.is_revoked());
+        assert!(guard.current_epoch() >= 1);
+        assert_eq!(guard.advance_epoch(), Err(LeaseError::AlreadyDestroyed));
+        assert_eq!(
+            guard.validate_lease_epoch(guard.current_epoch()),
+            Err(LeaseError::AlreadyDestroyed)
+        );
+    });
+}

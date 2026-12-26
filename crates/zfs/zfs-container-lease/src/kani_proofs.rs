@@ -132,3 +132,23 @@ fn kani_atomic_lease_word_pack_unpack_roundtrip() {
         }
     }
 }
+
+#[kani::proof]
+fn kani_lease_epoch_pack_and_revoke_fail_closed() {
+    use crate::lease::{LEASE_REVOKED_BIT, MAX_LEASE_EPOCH, check_lease_epoch_word};
+    use crate::lease_fsm::LeaseError;
+
+    let raw_state: u64 = kani::any();
+    let expected: u64 = kani::any();
+    let res = check_lease_epoch_word(raw_state, expected);
+
+    if expected == 0 || expected > MAX_LEASE_EPOCH {
+        assert_eq!(res, Err(LeaseError::StaleGeneration));
+    } else if (raw_state & LEASE_REVOKED_BIT) != 0 {
+        assert_eq!(res, Err(LeaseError::AlreadyDestroyed));
+    } else if (raw_state & MAX_LEASE_EPOCH) != expected {
+        assert_eq!(res, Err(LeaseError::StaleGeneration));
+    } else {
+        assert_eq!(res, Ok(()));
+    }
+}

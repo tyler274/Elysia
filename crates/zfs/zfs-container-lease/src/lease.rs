@@ -15,6 +15,104 @@ pub const MAX_ATOMIC_LEASE_REFS: u32 = (1 << 26) - 1;
 /// Maximum generation counter stored inside a packed [`AtomicLeaseSlot`] word (32 bits).
 pub const MAX_ATOMIC_LEASE_GEN: u32 = u32::MAX;
 
+/// Bit 63 marks a permanently revoked [`LeaseEpochGuard`] (absorbing kill-switch).
+pub const LEASE_REVOKED_BIT: u64 = 1u64 << 63;
+/// Maximum monotonic epoch value representable in the lower 63 bits of [`LeaseEpochGuard`].
+pub const MAX_LEASE_EPOCH: u64 = (1u64 << 63) - 1;
+
+/// Lock-free monotonic lease-epoch guard with absorbing revocation bit (`AtomicU64`).
+///
+/// Layout:
+/// - bit `63`: absorbing `revoked` flag (`LEASE_REVOKED_BIT`)
+/// - bits `[0..63)`: strictly monotonic epoch (`1..=MAX_LEASE_EPOCH`)
+pub struct LeaseEpochGuard {
+    state: AtomicU64,
+}
+
+impl Default for LeaseEpochGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LeaseEpochGuard {
+    /// Creates an active guard starting at epoch `1` with revocation clear.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            state: AtomicU64::new(1),
+        }
+    }
+
+    /// Returns the current 63-bit epoch value.
+    #[must_use]
+    pub fn current_epoch(&self) -> u64 {
+        self.state.load(Ordering::Acquire) & MAX_LEASE_EPOCH
+    }
+
+    /// Returns `true` iff the absorbing revocation bit has been latched.
+    #[must_use]
+    pub fn is_revoked(&self) -> bool {
+        (self.state.load(Ordering::Acquire) & LEASE_REVOKED_BIT) != 0
+    }
+
+    /// Atomically advances the epoch by `1`, failing closed if revoked or exhausted.
+    pub fn advance_epoch(&self) -> Result<u64, LeaseError> {
+        let mut cur = self.state.load(Ordering::Acquire);
+        loop {
+            if (cur & LEASE_REVOKED_BIT) != 0 {
+                return Err(LeaseError::AlreadyDestroyed);
+            }
+            let epoch = cur & MAX_LEASE_EPOCH;
+            if epoch == 0 || epoch >= MAX_LEASE_EPOCH {
+                return Err(LeaseError::CapacityExceeded);
+            }
+            let next = epoch + 1;
+            match self
+                .state
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Ok(next),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Permanently latches the absorbing revocation bit while preserving the epoch.
+    pub fn revoke(&self) {
+        let _ = self.state.fetch_or(LEASE_REVOKED_BIT, Ordering::AcqRel);
+    }
+
+    /// Validates that the guard is unrevoked and matches `expected_epoch` exactly.
+    pub fn validate_lease_epoch(&self, expected_epoch: u64) -> Result<(), LeaseError> {
+        if expected_epoch == 0 || expected_epoch > MAX_LEASE_EPOCH {
+            return Err(LeaseError::StaleGeneration);
+        }
+        let raw = self.state.load(Ordering::Acquire);
+        if (raw & LEASE_REVOKED_BIT) != 0 {
+            return Err(LeaseError::AlreadyDestroyed);
+        }
+        if (raw & MAX_LEASE_EPOCH) != expected_epoch {
+            return Err(LeaseError::StaleGeneration);
+        }
+        Ok(())
+    }
+}
+
+/// Pure helper evaluating a packed [`LeaseEpochGuard`] word for formal proof alignment.
+pub const fn check_lease_epoch_word(raw_state: u64, expected_epoch: u64) -> Result<(), LeaseError> {
+    if expected_epoch == 0 || expected_epoch > MAX_LEASE_EPOCH {
+        return Err(LeaseError::StaleGeneration);
+    }
+    if (raw_state & LEASE_REVOKED_BIT) != 0 {
+        return Err(LeaseError::AlreadyDestroyed);
+    }
+    if (raw_state & MAX_LEASE_EPOCH) != expected_epoch {
+        return Err(LeaseError::StaleGeneration);
+    }
+    Ok(())
+}
+
 /// Owner identity of a live `DatasetLease`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeaseOwner {
@@ -621,5 +719,38 @@ mod tests {
         );
         // Invalid state encoding fails closed.
         assert_eq!(AtomicLeaseWord::unpack(0x0F), None);
+    }
+
+    #[test]
+    fn lease_epoch_guard_monotonic_and_absorbing_revoke() {
+        let guard = LeaseEpochGuard::new();
+        assert_eq!(guard.current_epoch(), 1);
+        assert!(!guard.is_revoked());
+        assert_eq!(guard.validate_lease_epoch(1), Ok(()));
+        assert_eq!(
+            guard.validate_lease_epoch(0),
+            Err(LeaseError::StaleGeneration)
+        );
+        assert_eq!(
+            guard.validate_lease_epoch(MAX_LEASE_EPOCH + 1),
+            Err(LeaseError::StaleGeneration)
+        );
+
+        let e2 = guard.advance_epoch().expect("advance to 2");
+        assert_eq!(e2, 2);
+        assert_eq!(
+            guard.validate_lease_epoch(1),
+            Err(LeaseError::StaleGeneration)
+        );
+        assert_eq!(guard.validate_lease_epoch(2), Ok(()));
+
+        guard.revoke();
+        assert!(guard.is_revoked());
+        assert_eq!(guard.current_epoch(), 2);
+        assert_eq!(guard.advance_epoch(), Err(LeaseError::AlreadyDestroyed));
+        assert_eq!(
+            guard.validate_lease_epoch(2),
+            Err(LeaseError::AlreadyDestroyed)
+        );
     }
 }

@@ -414,13 +414,16 @@ impl VdevSpec {
     }
 }
 
-/// Validates a non-empty device path without NUL or ASCII control characters.
+/// Validates a non-empty device path without NUL, ASCII control characters, or `..` traversal.
 pub fn validate_vdev_path(path: &str) -> Result<(), IoctlError> {
     let bytes = path.as_bytes();
     if bytes.is_empty() || bytes.len() >= ZFS_MAX_NAME_LEN {
         return Err(IoctlError::InvalidName);
     }
     if bytes.iter().any(|&b| b == 0 || b.is_ascii_control()) {
+        return Err(IoctlError::InvalidName);
+    }
+    if bytes.split(|&b| b == b'/').any(|c| c == b"..") {
         return Err(IoctlError::InvalidName);
     }
     Ok(())
@@ -934,7 +937,8 @@ pub fn encode_nvlist_le(pairs: &[NvPair]) -> Result<Vec<u8>, IoctlError> {
                 out.extend_from_slice(&v.to_le_bytes());
             }
             NvValue::String(s) => {
-                if s.len() >= ZFS_MAX_NAME_LEN || s.bytes().any(|b| b == 0) {
+                if s.len() >= ZFS_MAX_NAME_LEN || s.bytes().any(|b| b == 0 || b.is_ascii_control())
+                {
                     return Err(IoctlError::InvalidName);
                 }
                 out.push(3);
@@ -990,7 +994,8 @@ pub fn decode_nvlist_le(buf: &[u8]) -> Result<Vec<NvPair>, IoctlError> {
             2 => NvValue::Uint64(take_u64(&mut cursor)?),
             3 => {
                 let s = take_str(&mut cursor)?;
-                if s.len() >= ZFS_MAX_NAME_LEN || s.bytes().any(|b| b == 0) {
+                if s.len() >= ZFS_MAX_NAME_LEN || s.bytes().any(|b| b == 0 || b.is_ascii_control())
+                {
                     return Err(IoctlError::InvalidName);
                 }
                 NvValue::String(s)
@@ -1240,5 +1245,30 @@ mod tests {
             },
         ];
         assert_eq!(encode_nvlist_le(&dup), Err(IoctlError::InvalidName));
+    }
+
+    #[test]
+    fn rejects_reserved_zfs_component_traversal_and_nvlist_control_bytes() {
+        assert_eq!(
+            crate::validate_zfs_name("rpool/.zfs"),
+            Err(IoctlError::InvalidName)
+        );
+        assert_eq!(
+            crate::validate_zfs_name("rpool/data/.zfs/snapshot/s1"),
+            Err(IoctlError::InvalidName)
+        );
+        assert_eq!(
+            crate::validate_zfs_name("rpool@.zfs"),
+            Err(IoctlError::InvalidName)
+        );
+        assert_eq!(
+            validate_vdev_path("/dev/disk/by-id/../nvme0"),
+            Err(IoctlError::InvalidName)
+        );
+        let ctrl_pair = vec![NvPair {
+            key: String::from("label"),
+            value: NvValue::String(String::from("bad\x1b[31m")),
+        }];
+        assert_eq!(encode_nvlist_le(&ctrl_pair), Err(IoctlError::InvalidName));
     }
 }

@@ -1,0 +1,16 @@
+[[entry]]
+proof = "formal/verus/w73e_zfs_cli_ioctl_zcp_invariants.rs"
+targets = [
+    "crates/zfs/elysia-zfs-ioctl/src/lib.rs",
+    "crates/zfs/zcp/src/limits.rs",
+    "crates/zfs/elysia-zfs-simd/src/fletcher4.rs",
+    "crates/zfs/zfs-container-lease/src/lease.rs",
+]
+symbols = [
+    "validate_zfs_name",
+    "validate_raidz_stripe_bounds",
+    "LeaseEpochGuard",
+    "check_lease_epoch_word",
+]
+constants = { ZFS_MAX_NAME_LEN = 256, ZCP_MAX_FUNCTIONS = 256, ZCP_CLOSURE_BASE_BYTES = 128, MAX_RAIDZ_COLS = 255, LEASE_REVOKED_BIT = 9223372036854775808, MAX_LEASE_EPOCH = 9223372036854775807 }
+binding = "model-bound"

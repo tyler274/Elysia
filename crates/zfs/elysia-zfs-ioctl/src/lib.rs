@@ -366,7 +366,7 @@ impl ZfsIoctlHeader {
 }
 
 /// Validates a ZFS pool/dataset/snapshot name (non-empty, `<= 255` bytes, allowed OpenZFS
-/// name bytes only, no `.` or `..` components, no control/whitespace, valid `@` snap).
+/// name bytes only, no `.`, `..`, or reserved `.zfs` components, no control/whitespace, valid `@` snap).
 pub fn validate_zfs_name(name: &str) -> Result<(), IoctlError> {
     let bytes = name.as_bytes();
     if bytes.is_empty() || bytes.len() >= ZFS_MAX_NAME_LEN {
@@ -389,6 +389,7 @@ pub fn validate_zfs_name(name: &str) -> Result<(), IoctlError> {
             || snap.is_empty()
             || snap == b"."
             || snap == b".."
+            || snap == b".zfs"
             || snap.iter().any(|&b| b == b'@' || b == b'/')
         {
             return Err(IoctlError::InvalidName);
@@ -397,7 +398,10 @@ pub fn validate_zfs_name(name: &str) -> Result<(), IoctlError> {
     } else {
         bytes
     };
-    if ds.split(|&b| b == b'/').any(|c| c == b"." || c == b"..") {
+    if ds
+        .split(|&b| b == b'/')
+        .any(|c| c == b"." || c == b".." || c == b".zfs")
+    {
         return Err(IoctlError::InvalidName);
     }
     Ok(())

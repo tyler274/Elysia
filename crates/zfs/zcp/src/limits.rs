@@ -24,6 +24,10 @@ pub const ZCP_MAX_ERROR_BYTES: usize = 4096;
 pub const ZCP_MAX_LOG_LINES: usize = 256;
 /// Maximum token count accepted during lexing.
 pub const ZCP_MAX_TOKENS: usize = 65_536;
+/// Hard maximum number of closure objects allocated during a single ZCP run (`CWE-400`).
+pub const ZCP_MAX_FUNCTIONS: usize = 256;
+/// Base memory charge in bytes per allocated closure object (`CWE-400`).
+pub const ZCP_CLOSURE_BASE_BYTES: usize = 128;
 
 /// Execution budget and mode governing a single ZCP invocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
