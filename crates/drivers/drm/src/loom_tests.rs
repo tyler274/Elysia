@@ -310,3 +310,30 @@ fn loom_dma_resv_export_import_monotonic_write_fence() {
         assert_eq!(end, 5);
     });
 }
+
+#[test]
+fn loom_syncobj_timeline_transfer_monotonic() {
+    loom::model(|| {
+        let src_pt = Arc::new(AtomicU64::new(0));
+        let dst_pt = Arc::new(AtomicU64::new(0));
+        let s1 = Arc::clone(&src_pt);
+        let d1 = Arc::clone(&dst_pt);
+        let s2 = Arc::clone(&src_pt);
+        let d2 = Arc::clone(&dst_pt);
+
+        let producer = thread::spawn(move || {
+            let _ = s1.fetch_max(4, Ordering::AcqRel);
+            let _ = d1.fetch_max(6, Ordering::AcqRel);
+        });
+        let consumer = thread::spawn(move || {
+            let observed_dst = d2.load(Ordering::Acquire);
+            if observed_dst >= 6 {
+                assert!(s2.load(Ordering::Acquire) >= 4);
+            }
+        });
+        producer.join().unwrap();
+        consumer.join().unwrap();
+        assert_eq!(src_pt.load(Ordering::Acquire), 4);
+        assert_eq!(dst_pt.load(Ordering::Acquire), 6);
+    });
+}

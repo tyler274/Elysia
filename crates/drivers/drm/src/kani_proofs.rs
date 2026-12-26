@@ -500,3 +500,85 @@ fn drm_kms_register_fb_overflow_safe() {
         );
     }
 }
+
+#[kani::proof]
+fn drm_vrr_config_bounds_sound() {
+    use crate::kms::{MAX_VRR_REFRESH_HZ, VrrConfig, VrrRange, validate_vrr_config};
+
+    let enabled: bool = kani::any();
+    let target_hz: u16 = kani::any();
+    let min_hz: u16 = kani::any();
+    let max_hz: u16 = kani::any();
+    if validate_vrr_config(
+        VrrConfig {
+            enabled,
+            target_refresh_hz: target_hz,
+        },
+        VrrRange {
+            min_refresh_hz: min_hz,
+            max_refresh_hz: max_hz,
+        },
+    )
+    .is_ok()
+    {
+        assert!(min_hz >= 1 && max_hz >= min_hz && max_hz <= MAX_VRR_REFRESH_HZ);
+        assert!(!enabled || (target_hz >= min_hz && target_hz <= max_hz));
+    }
+}
+
+#[kani::proof]
+fn drm_hdr_metadata_bounds_sound() {
+    use crate::kms::{
+        HdrEotf, HdrOutputMetadata, MAX_HDR_LUMINANCE_NITS, MAX_HDR_PRIMARY_COORD,
+        validate_hdr_output_metadata,
+    };
+
+    let max_lum: u16 = kani::any();
+    let min_millinits: u32 = kani::any();
+    let max_cll: u16 = kani::any();
+    let max_fall: u16 = kani::any();
+    let max_prim: u16 = kani::any();
+    let meta = HdrOutputMetadata {
+        eotf: HdrEotf::Smpte2084Pq,
+        max_display_mastering_luminance_nits: max_lum,
+        min_display_mastering_luminance_millinits: min_millinits,
+        max_cll_nits: max_cll,
+        max_fall_nits: max_fall,
+        max_primary_coord: max_prim,
+    };
+    if validate_hdr_output_metadata(&meta).is_ok() {
+        assert!(max_prim <= MAX_HDR_PRIMARY_COORD);
+        assert!(max_lum >= 1 && max_lum <= MAX_HDR_LUMINANCE_NITS);
+        assert!(min_millinits <= (max_lum as u32) * 1_000);
+        assert!(max_cll <= max_lum && max_fall <= max_cll);
+    }
+}
+
+#[kani::proof]
+fn drm_syncobj_monotonic_signal_transfer_sound() {
+    use crate::syncobj::validate_timeline_transfer_req;
+
+    let mut src: TimelineSyncobj<1> = TimelineSyncobj::new(false);
+    let mut dst: TimelineSyncobj<1> = TimelineSyncobj::new(false);
+    let p1: u64 = kani::any();
+    let p2: u64 = kani::any();
+    let flags: u32 = kani::any();
+    if validate_timeline_transfer_req(p1, p2, flags).is_ok() {
+        assert!(flags == 0 && p1 > 0 && p2 > 0);
+    }
+    if src.signal_monotonic_checked(p1).is_ok() {
+        assert!(p1 > 0);
+        assert_eq!(src.query(0), Ok(p1));
+        if src.signal_monotonic_checked(p2).is_ok() {
+            assert!(p2 > p1);
+            assert_eq!(src.query(0), Ok(p2));
+        } else {
+            assert!(p2 == 0 || p2 <= p1);
+        }
+        if src.transfer_monotonic_checked(&mut dst, p1, p2).is_ok() {
+            assert_eq!(dst.query(0), Ok(p2));
+        }
+    } else {
+        assert!(p1 == 0);
+    }
+}

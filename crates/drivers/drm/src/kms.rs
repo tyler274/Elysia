@@ -968,6 +968,121 @@ impl<const NC: usize, const NCONN: usize, const NP: usize, const NFB: usize>
     }
 }
 
+/// Maximum supported panel refresh rate (Hz) for VRR validation.
+pub const MAX_VRR_REFRESH_HZ: u16 = 1_000;
+/// Maximum CTA-861.3 normalized CIE chromaticity coordinate (`1.0` = `50_000`).
+pub const MAX_HDR_PRIMARY_COORD: u16 = 50_000;
+/// Maximum CTA-861.3 display mastering luminance (`10_000` nits).
+pub const MAX_HDR_LUMINANCE_NITS: u16 = 10_000;
+
+/// Supported Variable Refresh Rate (`VRR_ENABLED`) frequency bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VrrRange {
+    /// Minimum supported panel refresh rate in Hz (`>= 1`).
+    pub min_refresh_hz: u16,
+    /// Maximum supported panel refresh rate in Hz (`>= min_refresh_hz`).
+    pub max_refresh_hz: u16,
+}
+
+/// Per-CRTC `VRR_ENABLED` configuration request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VrrConfig {
+    /// True when adaptive sync / VRR is enabled.
+    pub enabled: bool,
+    /// Requested target refresh rate in Hz (ignored when `enabled == false`).
+    pub target_refresh_hz: u16,
+}
+
+/// Electro-Optical Transfer Function values aligned with CTA-861.3 / DRM `HDR_OUTPUT_METADATA`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HdrEotf {
+    /// Traditional gamma SDR (`0`).
+    TraditionalGammaSdr = 0,
+    /// Traditional gamma HDR (`1`).
+    TraditionalGammaHdr = 1,
+    /// SMPTE ST 2084 PQ (`2`).
+    Smpte2084Pq = 2,
+    /// Hybrid Log-Gamma / BT.2100 HLG (`3`).
+    Hlg = 3,
+}
+
+/// Validated `HDR_OUTPUT_METADATA` static metadata type-1 descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HdrOutputMetadata {
+    /// Transfer function (`EOTF`).
+    pub eotf: HdrEotf,
+    /// Display mastering peak luminance in nits (`0..=10_000`).
+    pub max_display_mastering_luminance_nits: u16,
+    /// Display mastering minimum luminance in 0.001 nits (millinits).
+    pub min_display_mastering_luminance_millinits: u32,
+    /// Maximum Content Light Level (`MaxCLL`) in nits.
+    pub max_cll_nits: u16,
+    /// Maximum Frame-Average Light Level (`MaxFALL`) in nits.
+    pub max_fall_nits: u16,
+    /// Largest CIE chromaticity primary coordinate (must be `<= 50_000`).
+    pub max_primary_coord: u16,
+}
+
+/// Validates a `VRR_ENABLED` configuration against panel `range` fail-closed.
+pub const fn validate_vrr_config(cfg: VrrConfig, range: VrrRange) -> Result<(), KmsError> {
+    if range.min_refresh_hz == 0
+        || range.max_refresh_hz < range.min_refresh_hz
+        || range.max_refresh_hz > MAX_VRR_REFRESH_HZ
+    {
+        return Err(KmsError::InvalidMode);
+    }
+    if cfg.enabled
+        && (cfg.target_refresh_hz < range.min_refresh_hz
+            || cfg.target_refresh_hz > range.max_refresh_hz)
+    {
+        return Err(KmsError::InvalidMode);
+    }
+    Ok(())
+}
+
+/// Validates `HDR_OUTPUT_METADATA` static metadata type-1 bounds fail-closed.
+pub const fn validate_hdr_output_metadata(meta: &HdrOutputMetadata) -> Result<(), KmsError> {
+    if meta.max_primary_coord > MAX_HDR_PRIMARY_COORD {
+        return Err(KmsError::InvalidMode);
+    }
+    if meta.max_display_mastering_luminance_nits == 0
+        || meta.max_display_mastering_luminance_nits > MAX_HDR_LUMINANCE_NITS
+    {
+        return Err(KmsError::InvalidMode);
+    }
+    let max_millinits = (meta.max_display_mastering_luminance_nits as u32) * 1_000;
+    if meta.min_display_mastering_luminance_millinits > max_millinits {
+        return Err(KmsError::InvalidMode);
+    }
+    if meta.max_cll_nits > meta.max_display_mastering_luminance_nits {
+        return Err(KmsError::InvalidMode);
+    }
+    if meta.max_fall_nits > meta.max_cll_nits {
+        return Err(KmsError::InvalidMode);
+    }
+    Ok(())
+}
+
+/// Validates a staged atomic modesetting commit together with optional VRR and
+/// HDR metadata constraints without mutating `kms`.
+pub fn validate_atomic_vrr_hdr_commit<const NC: usize, const NP: usize>(
+    kms: &KmsTable<NC, MAX_CONNECTORS, NP, MAX_FBS>,
+    req: &AtomicCommitRequest<NC, NP>,
+    vrr: Option<(VrrConfig, VrrRange)>,
+    hdr: Option<&HdrOutputMetadata>,
+) -> Result<CommitSummary, KmsError> {
+    if let Some((cfg, range)) = vrr {
+        validate_vrr_config(cfg, range)?;
+    }
+    if let Some(meta) = hdr {
+        validate_hdr_output_metadata(meta)?;
+    }
+    let mut staged = *req;
+    staged.test_only = true;
+    let mut shadow = *kms;
+    shadow.commit(&staged)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1248,5 +1363,130 @@ mod tests {
             Ok(())
         );
         assert!(kms.check_invariants());
+    }
+
+    #[test]
+    fn vrr_and_hdr_metadata_validation_and_atomic_commit() {
+        let range = VrrRange {
+            min_refresh_hz: 48,
+            max_refresh_hz: 240,
+        };
+        assert_eq!(
+            validate_vrr_config(
+                VrrConfig {
+                    enabled: true,
+                    target_refresh_hz: 120,
+                },
+                range,
+            ),
+            Ok(())
+        );
+        assert!(
+            validate_vrr_config(
+                VrrConfig {
+                    enabled: true,
+                    target_refresh_hz: 30,
+                },
+                range,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_vrr_config(
+                VrrConfig {
+                    enabled: true,
+                    target_refresh_hz: 300,
+                },
+                range,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_vrr_config(
+                VrrConfig {
+                    enabled: true,
+                    target_refresh_hz: 120,
+                },
+                VrrRange {
+                    min_refresh_hz: 144,
+                    max_refresh_hz: 60,
+                },
+            )
+            .is_err()
+        );
+
+        let valid_hdr = HdrOutputMetadata {
+            eotf: HdrEotf::Smpte2084Pq,
+            max_display_mastering_luminance_nits: 1000,
+            min_display_mastering_luminance_millinits: 50,
+            max_cll_nits: 1000,
+            max_fall_nits: 400,
+            max_primary_coord: 35_400,
+        };
+        assert_eq!(validate_hdr_output_metadata(&valid_hdr), Ok(()));
+        assert!(
+            validate_hdr_output_metadata(&HdrOutputMetadata {
+                max_fall_nits: 1200,
+                ..valid_hdr
+            })
+            .is_err()
+        );
+        assert!(
+            validate_hdr_output_metadata(&HdrOutputMetadata {
+                max_cll_nits: 2000,
+                ..valid_hdr
+            })
+            .is_err()
+        );
+        assert!(
+            validate_hdr_output_metadata(&HdrOutputMetadata {
+                max_primary_coord: 60_000,
+                ..valid_hdr
+            })
+            .is_err()
+        );
+
+        let mut kms = KmsState::new();
+        kms.hotplug_connect(0, MODE_1280X800).unwrap();
+        let mut req = AtomicCommitRequest::empty(false, true);
+        req.crtcs[0] = Some(CrtcUpdate {
+            enabled: true,
+            mode: Some(MODE_1280X800),
+            dpms: DpmsState::On,
+            scale_permille: 1_000,
+            connector_id: Some(0),
+            layout_x: 0,
+            layout_y: 0,
+        });
+        assert!(
+            validate_atomic_vrr_hdr_commit(
+                &kms,
+                &req,
+                Some((
+                    VrrConfig {
+                        enabled: true,
+                        target_refresh_hz: 120,
+                    },
+                    range,
+                )),
+                Some(&valid_hdr),
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_atomic_vrr_hdr_commit(
+                &kms,
+                &req,
+                Some((
+                    VrrConfig {
+                        enabled: true,
+                        target_refresh_hz: 10,
+                    },
+                    range,
+                )),
+                Some(&valid_hdr),
+            )
+            .is_err()
+        );
     }
 }

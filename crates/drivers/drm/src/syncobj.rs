@@ -446,6 +446,44 @@ impl<const MAX_EVENTFDS: usize> TimelineSyncobj<MAX_EVENTFDS> {
     }
 }
 
+/// Validates a `DRM_IOCTL_SYNCOBJ_TRANSFER` timeline request fail-closed.
+pub const fn validate_timeline_transfer_req(
+    src_point: u64,
+    dst_point: u64,
+    flags: u32,
+) -> Result<(), SyncobjError> {
+    if flags != 0 || src_point == 0 || dst_point == 0 {
+        return Err(SyncobjError::InvalidArgument);
+    }
+    Ok(())
+}
+
+impl<const MAX_EVENTFDS: usize> TimelineSyncobj<MAX_EVENTFDS> {
+    /// Signals `point` strictly monotonically, rejecting `0` or non-advancing
+    /// points (`<= current signaled_point`) fail-closed.
+    pub fn signal_monotonic_checked(&mut self, point: u64) -> Result<usize, SyncobjError> {
+        if point == 0 || point <= self.signaled_point {
+            return Err(SyncobjError::InvalidArgument);
+        }
+        Ok(self.signal(point))
+    }
+
+    /// Validates and monotonically transfers a signaled timeline point from
+    /// `self` (`src_point`) to `dst` (`dst_point`), rejecting regressions.
+    pub fn transfer_monotonic_checked(
+        &self,
+        dst: &mut Self,
+        src_point: u64,
+        dst_point: u64,
+    ) -> Result<usize, SyncobjError> {
+        validate_timeline_transfer_req(src_point, dst_point, 0)?;
+        if self.signaled_point < src_point || dst_point <= dst.signaled_point {
+            return Err(SyncobjError::InvalidArgument);
+        }
+        Ok(dst.signal(dst_point))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,6 +532,39 @@ mod tests {
         );
         assert_eq!(
             validate_handle_fd_flags(DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_TIMELINE, 4),
+            Err(SyncobjError::InvalidArgument)
+        );
+    }
+
+    #[test]
+    fn monotonic_checked_signal_and_transfer_reject_regressions() {
+        let mut src: TimelineSyncobj<4> = TimelineSyncobj::new(false);
+        let mut dst: TimelineSyncobj<4> = TimelineSyncobj::new(false);
+        assert_eq!(
+            src.signal_monotonic_checked(0),
+            Err(SyncobjError::InvalidArgument)
+        );
+        assert_eq!(src.signal_monotonic_checked(4), Ok(0));
+        assert_eq!(
+            src.signal_monotonic_checked(4),
+            Err(SyncobjError::InvalidArgument)
+        );
+        assert_eq!(
+            src.signal_monotonic_checked(2),
+            Err(SyncobjError::InvalidArgument)
+        );
+        assert_eq!(
+            validate_timeline_transfer_req(4, 0, 0),
+            Err(SyncobjError::InvalidArgument)
+        );
+        assert_eq!(
+            validate_timeline_transfer_req(4, 6, 1),
+            Err(SyncobjError::InvalidArgument)
+        );
+        assert_eq!(src.transfer_monotonic_checked(&mut dst, 4, 6), Ok(0));
+        assert_eq!(dst.query(0), Ok(6));
+        assert_eq!(
+            src.transfer_monotonic_checked(&mut dst, 4, 3),
             Err(SyncobjError::InvalidArgument)
         );
     }
