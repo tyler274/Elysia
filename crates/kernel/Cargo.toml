@@ -95,6 +95,7 @@ ttd = { path = "../core/ttd" }
 userfaultfd = { workspace = true }
 wireless = { path = "../net/wireless" }
 zswap = { workspace = true }
+elysia-cpu-hotplug = { path = "../core/elysia-cpu-hotplug" }
 elysia-macros = { path = "../macros" }
 elysia-zfs = { path = "../zfs/elysia-zfs" }
 elysia-zfs-ioctl = { path = "../zfs/elysia-zfs-ioctl" }

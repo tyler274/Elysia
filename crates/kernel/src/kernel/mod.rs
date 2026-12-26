@@ -1,4 +1,6 @@
 pub mod bpf;
+#[forbid(unsafe_code)]
+pub mod cpu_hotplug;
 pub mod cpu_id;
 pub mod getcpu;
 pub mod hostname;

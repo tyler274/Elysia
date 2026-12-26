@@ -565,6 +565,7 @@ dependencies = [
  "drm-intel",
  "drm-msm",
  "elymalloc",
+ "elysia-cpu-hotplug",
  "elysia-fw-tables",
  "elysia-lib",
  "elysia-macros",
@@ -672,6 +673,13 @@ version = "0.2.2"
 dependencies = [
  "elysia-macros",
  "thiserror",
+]
+
+[[package]]
+name = "elysia-cpu-hotplug"
+version = "0.1.0"
+dependencies = [
+ "loom",
 ]
 
 [[package]]

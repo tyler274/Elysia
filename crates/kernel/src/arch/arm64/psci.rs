@@ -16,6 +16,9 @@ pub enum PSCIMethod {
 }
 
 const CPU_ON_ID: u32 = 0xc400_0003;
+/// PSCI 1.0+ `CPU_OFF` function identifier (32-bit SMC/HVC calling convention).
+#[allow(dead_code)]
+pub const PSCI_CPU_OFF_ID: u32 = 0x8400_0002;
 
 static PSCI: crate::sync::OnceLock<PSCIEntry> = crate::sync::OnceLock::new();
 
@@ -47,16 +50,33 @@ impl PSCIEntry {
         Ok(Self { method, cpu_on_id })
     }
 
+    /// Issues a firmware-advertised PSCI call (`HVC` or `SMC`) with zero extra args.
+    fn call_no_args(&self, id: u32) -> i64 {
+        // SAFETY: Uses the firmware-advertised conduit; callers ensure hardware
+        // preconditions for zero-arg lifecycle calls (`SYSTEM_OFF`/`CPU_OFF`).
+        unsafe {
+            match self.method {
+                PSCIMethod::Hvc => do_psci_hyp_call(id, 0, 0, 0),
+                PSCIMethod::Smc => do_psci_smc_call(id, 0, 0, 0),
+            }
+        }
+    }
+
     pub fn system_off(&self) {
         const SYSTEM_OFF: u32 = 0x8400_0008;
-        // SAFETY: use the firmware-advertised conduit; SYSTEM_OFF takes no arguments.
-        let status = unsafe {
-            match self.method {
-                PSCIMethod::Hvc => do_psci_hyp_call(SYSTEM_OFF, 0, 0, 0),
-                PSCIMethod::Smc => do_psci_smc_call(SYSTEM_OFF, 0, 0, 0),
-            }
-        };
+        let status = self.call_no_args(SYSTEM_OFF);
         log::error!("PSCI SYSTEM_OFF returned {status}");
+    }
+
+    /// Powers down the calling secondary CPU via PSCI `CPU_OFF`.
+    ///
+    /// On success this call does not return. If firmware refuses (for example
+    /// on the boot CPU or an active target), returns the signed PSCI error code.
+    #[allow(dead_code)]
+    pub fn cpu_off(&self) -> i64 {
+        let status = self.call_no_args(PSCI_CPU_OFF_ID);
+        log::error!("PSCI CPU_OFF unexpectedly returned {status}");
+        status
     }
 }
 

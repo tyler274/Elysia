@@ -118,7 +118,8 @@ extern "C" fn ap_rust_entry(cpu_id: usize, apic_id: u64, stack_top: u64) -> ! {
     // 4. Enable maskable interrupts so this AP handles timer IRQs and `cpu_messenger` IPIs.
     X86_64::enable_interrupts();
 
-    // 5. Signal BSP that this AP is fully online.
+    // 5. Signal BSP that this AP is fully online and publish in hotplug registry.
+    let _ = crate::kernel::cpu_hotplug::mark_cpu_online(cpu_id);
     ONLINE_CPUS.fetch_add(1, Ordering::AcqRel);
     AP_ONLINE_ACK.store(true, Ordering::Release);
 
@@ -189,6 +190,7 @@ pub fn boot_secondaries(kernel_pml4_pa: usize) -> usize {
         .expect("PAGE_ALLOC must be initialized before SMP bring-up");
 
     for (cpu_id, &apic_id) in topo.apic_ids().iter().enumerate().skip(1) {
+        let _ = crate::kernel::cpu_hotplug::register_present_cpu(cpu_id);
         let stack_phys = page_alloc
             .alloc_frames(AP_STACK_ORDER)
             .expect("Failed to allocate secondary AP kernel stack")
@@ -650,4 +652,22 @@ pub fn enter_scheduler_on_aps() {
     HEAP_STRESS_PHASE.store(3, Ordering::Release);
     wake_all_aps_for_stress(online);
     wait_for_barrier(&AP_SCHED_READY, online - 1, "AP scheduler init");
+}
+
+/// Quiesces the calling secondary AP's local timer/PMU LVTs, masks interrupts,
+/// records offline completion in the hotplug registry, and halts permanently
+/// until a subsequent `INIT-SIPI-SIPI` hot-add sequence.
+#[allow(dead_code)]
+pub fn quiesce_and_park_current_ap(cpu_id: usize) -> ! {
+    X86_64::disable_interrupts();
+    apic::mask_timer();
+    apic::mask_perf_lvt();
+    if let Err(err) = crate::kernel::cpu_hotplug::mark_cpu_offline(cpu_id) {
+        warn!("CPU {cpu_id} offline commit rejected: {err:?}");
+    } else {
+        ONLINE_CPUS.fetch_sub(1, Ordering::AcqRel);
+    }
+    loop {
+        cpu_ops::halt_once();
+    }
 }
