@@ -3,7 +3,7 @@
 //! Architecture-independent kernel building blocks for operating systems.
 //!
 //! `elysia_lib` is a thin compatibility facade re-exporting the modular
-//! `libkernel-*` workspace crates behind the traditional feature gates:
+//! Elysia workspace crates behind the traditional feature gates:
 //!
 //! - [`error`] — Unified kernel error types and POSIX errno mapping (`elysia-core`).
 //! - [`memory`] — Typed addresses, memory regions, page allocators,
