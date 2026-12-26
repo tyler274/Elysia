@@ -47,6 +47,18 @@ impl<T> WakerSet<T> {
         self.waiters.contains_key(&token)
     }
 
+    /// Removes a waker using its token and returns it so callers can drop it
+    /// after releasing any enclosing spinlock.
+    pub fn take_token(&mut self, token: u64) -> Option<(Waker, T)> {
+        self.waiters.remove(&token)
+    }
+
+    /// Removes and returns all registered wakers so callers can wake or drop
+    /// them after releasing any enclosing spinlock.
+    pub fn take_all(&mut self) -> BTreeMap<u64, (Waker, T)> {
+        core::mem::take(&mut self.waiters)
+    }
+
     /// Removes a waker using its token.
     pub fn remove(&mut self, token: u64) {
         self.waiters.remove(&token);
@@ -195,9 +207,12 @@ where
 
         // Check the condition first.
         if let Some(result) = (this.predicate)(&mut inner) {
-            if let Some(id) = this.token.take() {
-                (this.get_waker_set)(&mut inner).remove(id);
-            }
+            let removed = this
+                .token
+                .take()
+                .and_then(|id| (this.get_waker_set)(&mut inner).take_token(id));
+            drop(inner);
+            drop(removed);
             return Poll::Ready(result);
         }
 
@@ -206,10 +221,10 @@ where
         // (spurious/shared-condvar wakeup). Leaving `this.token = Some(old_id)`
         // without an entry in `waker_set` would strand the sleeping task forever.
         let waker_set = (this.get_waker_set)(&mut inner);
-        if let Some(old_id) = this.token {
-            waker_set.remove(old_id);
-        }
+        let old = this.token.and_then(|old_id| waker_set.take_token(old_id));
         this.token = Some(waker_set.register(cx.waker()));
+        drop(inner);
+        drop(old);
 
         Poll::Pending
     }
@@ -223,11 +238,15 @@ where
 {
     fn drop(&mut self) {
         // If we have a token, it means we're registered in the waker set.
-        // We must acquire the lock and remove ourselves.
+        // Remove it under the lock, then drop the waker after releasing the lock
+        // so dropping the last task `Arc` cannot re-enter the same spinlock.
         if let Some(token) = self.token {
-            let mut inner = self.lock.lock_save_irq();
-            let waker_set = (self.get_waker_set)(&mut inner);
-            waker_set.remove(token);
+            let removed = {
+                let mut inner = self.lock.lock_save_irq();
+                let waker_set = (self.get_waker_set)(&mut inner);
+                waker_set.take_token(token)
+            };
+            drop(removed);
         }
     }
 }

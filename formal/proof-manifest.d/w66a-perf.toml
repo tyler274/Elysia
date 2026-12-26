@@ -1,0 +1,11 @@
+[[entry]]
+proof = "formal/verus/sched_fd_perf_invariants.rs"
+targets = [
+  "crates/core/fd-table/src/lib.rs",
+  "crates/sched/rt/src/rt_exec/executor.rs",
+]
+symbols = [
+  "FdTable",
+  "RtExecutor",
+]
+binding = "model-bound"
