@@ -4,26 +4,38 @@
     flake-utils.url = "github:numtide/flake-utils";
     fenix.url = "github:nix-community/fenix";
     fenix.inputs.nixpkgs.follows = "nixpkgs";
+    # Pinned dated nightly manifest matching rust-toolchain.toml components/targets.
+    # Date 2026-12-15 ships rustc 1.102.0-nightly (995a63205 2026-12-14).
+    # Using a flake=false file input avoids IFD from fenix.fromToolchainFile.
+    rust-manifest = {
+      url = "file+https://static.rust-lang.org/dist/2026-12-15/channel-rust-nightly.toml";
+      flake = false;
+    };
     elyos-formal.url = "github:tyler274/elysian-realm?dir=nix/formal-toolchain";
   };
 
-  outputs = { self, nixpkgs, fenix, flake-utils, elyos-formal }:
+  outputs = { self, nixpkgs, fenix, rust-manifest, elyos-formal, flake-utils }:
     flake-utils.lib.eachDefaultSystem(system:
       let
         pkgs = import nixpkgs { inherit system; };
-        # Pin the unpinned `channel = "nightly"` in rust-toolchain.toml to a dated
-        # nightly manifest so the flake stays reproducible across daily rotations.
-        # Date 2026-12-15 ships rustc 1.102.0-nightly (995a63205 2026-12-14).
-        pinnedToolchainFile = builtins.toFile "rust-toolchain-pinned.toml" (
-          builtins.replaceStrings
-            [ ''channel = "nightly"'' ]
-            [ ''channel = "nightly-2026-12-15"'' ]
-            (builtins.readFile ./rust-toolchain.toml)
-        );
-        toolchain = fenix.packages.${system}.fromToolchainFile {
-          file = pinnedToolchainFile;
-          sha256 = "sha256-qHMEwlvlWvp7eM8rZ1W3xIBgqG/EGUdh/nGIB2h6BYk=";
-        };
+        fenixPkgs = fenix.packages.${system};
+        manifest = fenixPkgs.fromManifestFile rust-manifest;
+        toolchain = fenixPkgs.combine [
+          manifest.rustc
+          manifest.cargo
+          manifest.rust-std
+          manifest.rust-src
+          manifest.llvm-tools-preview
+          manifest.rustfmt
+          manifest.clippy
+          manifest.rust-analyzer
+          (fenixPkgs.targets.aarch64-unknown-none-softfloat.fromManifestFile rust-manifest).rust-std
+          (fenixPkgs.targets.aarch64-unknown-linux-musl.fromManifestFile rust-manifest).rust-std
+          (fenixPkgs.targets.x86_64-unknown-none.fromManifestFile rust-manifest).rust-std
+          (fenixPkgs.targets.x86_64-unknown-linux-musl.fromManifestFile rust-manifest).rust-std
+          (fenixPkgs.targets.x86_64-unknown-uefi.fromManifestFile rust-manifest).rust-std
+          (fenixPkgs.targets.riscv64gc-unknown-none-elf.fromManifestFile rust-manifest).rust-std
+        ];
         shell = pkgs.mkShell ({
           buildInputs = (with pkgs; [
             binutils
@@ -56,9 +68,6 @@
 
         elysiaCargoDeps = pkgs.rustPlatform.importCargoLock {
           lockFile = ./Cargo.lock;
-          outputHashes = {
-            "elymalloc-core-3.7.2" = "sha256-vo5O2PSQxbOvdcDhO0X2fF30kTM7Emr5ziMy+NRFG0Y=";
-          };
         };
 
         elysiaSrc = pkgs.lib.cleanSourceWith {
