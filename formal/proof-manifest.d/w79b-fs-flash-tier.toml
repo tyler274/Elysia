@@ -1,0 +1,17 @@
+[[entry]]
+proof = "formal/verus/w79b_fs_flash_tier_invariants.rs"
+targets = [
+  "crates/fs/fs-flash-tier/src/flash_geometry.rs",
+  "crates/fs/fs-flash-tier/src/arc_mglru.rs",
+  "crates/fs/fs-flash-tier/src/p2p_stream.rs",
+]
+symbols = [
+  "NvmeFlashGeometry",
+  "ArcMglruCache",
+  "AtomicPressureBudget",
+  "AtomicP2pEpochFence",
+  "plan_p2p_extent",
+  "validate_cow_extent",
+]
+constants = { FLASH_ASHIFT_MIN = 9, FLASH_ASHIFT_FLOOR = 12, FLASH_ASHIFT_MAX = 16, MAX_NPWG_BLOCKS = 128, MGLRU_NUM_GENS = 4, P2P_PAGE_SIZE = 4096 }
+binding = "model-bound"
