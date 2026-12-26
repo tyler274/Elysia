@@ -335,3 +335,61 @@ fn kani_non_vacuity_inversion_and_overrun_detected() {
     assert!(cbs.is_throttled(150));
     assert!(!cbs.is_throttled(out.next_release_ns));
 }
+
+struct NoopBenchTask;
+
+impl RtFuture for NoopBenchTask {
+    type Output = ();
+    fn poll(&mut self, _cx: &mut RtContext<'_>) -> Poll<Self::Output> {
+        Poll::Pending
+    }
+}
+
+/// Zero-assume proof: `RtExecutor`'s bitmask-backed `spawn` and `select_next`
+/// keep `ready_mask` a subset of `occupied_mask`, match `active_count`, and
+/// pick the exact same slot as `select_next_ready_index`.
+#[kani::proof]
+#[kani::unwind(6)]
+fn kani_rt_executor_bitmask_matches_linear_selector() {
+    let mut exec = RtExecutor::<NoopBenchTask, 4>::new(0);
+    let cbs = CbsParams::new(1000, 2000).unwrap();
+
+    let mut cands = [DispatchCandidate {
+        ready: false,
+        throttled: false,
+        effective_priority: 0,
+        cbs_deadline_ns: 0,
+        deadline_ns: 0,
+    }; 4];
+
+    let mut i = 0;
+    while i < 4 {
+        let prio: u8 = kani::any();
+        let dl: u64 = kani::any();
+        let cfg = TaskConfig {
+            priority: prio,
+            deadline_ns: dl,
+            cbs,
+        };
+        let id = exec.spawn(NoopBenchTask, cfg, 0).unwrap();
+        assert_eq!(id.slot_index(), i);
+        cands[i] = DispatchCandidate {
+            ready: true,
+            throttled: false,
+            effective_priority: prio,
+            cbs_deadline_ns: cbs.period_ns,
+            deadline_ns: dl,
+        };
+        i += 1;
+    }
+
+    assert_eq!(exec.occupied_mask(), 0b1111);
+    assert_eq!(exec.ready_mask(), 0b1111);
+    assert_eq!(exec.active_count(), 4);
+    assert_eq!(exec.ready_mask() & !exec.occupied_mask(), 0);
+    assert_eq!(
+        exec.occupied_mask().count_ones() as usize,
+        exec.active_count()
+    );
+    assert_eq!(exec.select_next(0), select_next_ready_index(&cands));
+}

@@ -13,7 +13,10 @@ concurrency:
 
 jobs:
   build-test:
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
+    # Pure aarch64 QEMU TCG software emulation (no KVM); run on ubuntu-latest
+    # so it never wedges the single self-hosted cyrene-kvm runner.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -26,10 +29,11 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           rustflags: ""
+          cache: false
       - name: Cache Cargo dependencies and target artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "test-${{ matrix.smp-feature || 'up' }}"
+          shared-key: "${{ runner.os }}-gh-v2-test-${{ matrix.smp-feature || 'up' }}"
           cache-on-failure: false
       - name: Install dependencies
         if: runner.environment == 'github-hosted'
@@ -39,14 +43,17 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.cache/arm-toolchain
-          key: arm-toolchain-${{ hashFiles('scripts/download-arm-toolchain.sh') }}
-      - name: Install arm toolchain (if not cached)
-        if: steps.arm-cache.outputs.cache-hit != 'true'
+          key: ${{ runner.os }}-gh-v2-arm-toolchain-${{ hashFiles('scripts/download-arm-toolchain.sh') }}
+      - name: Install arm toolchain (if missing or unusable)
         run: |
-          ./scripts/download-arm-toolchain.sh /tmp/arm-toolchain.tar.xz
-          mkdir -p "${HOME}/.cache/arm-toolchain"
-          tar -xf /tmp/arm-toolchain.tar.xz -C "${HOME}/.cache/arm-toolchain" --strip-components=1
-          rm /tmp/arm-toolchain.tar.xz
+          if ! "${HOME}/.cache/arm-toolchain/bin/aarch64-none-elf-objcopy" --version >/dev/null 2>&1; then
+            echo "arm-toolchain missing or unusable in cache; downloading fresh copy"
+            rm -rf "${HOME}/.cache/arm-toolchain"
+            ./scripts/download-arm-toolchain.sh /tmp/arm-toolchain.tar.xz
+            mkdir -p "${HOME}/.cache/arm-toolchain"
+            tar -xf /tmp/arm-toolchain.tar.xz -C "${HOME}/.cache/arm-toolchain" --strip-components=1
+            rm /tmp/arm-toolchain.tar.xz
+          fi
       - name: Update PATH for arm toolchain
         run: echo "${HOME}/.cache/arm-toolchain/bin" >> "$GITHUB_PATH"
       - name: Create Image
@@ -54,34 +61,44 @@ jobs:
       # If all features are disabled
       - name: Run tests
         if: ${{ matrix.smp-feature == '' }}
+        env:
+          ELYSIA_QEMU_TIMEOUT: "300"
         run: |
           cargo run -r --no-default-features -- --init /bin/usertest >> usertest.log
           cargo test -r --bin elysia --no-default-features >> unittest.log
       # If any feature is enabled
       - name: Run tests
         if: ${{ matrix.smp-feature == 'smp' }}
+        env:
+          ELYSIA_QEMU_TIMEOUT: "300"
         run: |
           cargo run -r --no-default-features --features "${{ matrix.smp-feature }}" -- --init /bin/usertest >> usertest.log
           cargo test -r --bin elysia --no-default-features --features "${{ matrix.smp-feature }}" >> unittest.log
       - name: Display usertest output
-        run: cat usertest.log
+        if: always()
+        run: cat usertest.log || true
       - name: Display unit test output
-        run: cat unittest.log
+        if: always()
+        run: cat unittest.log || true
       - name: Check for usertest success line
         run: grep -q "All tests passed in " usertest.log || (echo "Usertests failed" && exit 1)
       - name: Check for unit test success line
         run: |
           grep -q "test result: .*ok.*\..*passed" unittest.log || (echo "Unit tests failed" && exit 1)
       - name: Upload usertest output as artifact
+        if: always()
         uses: actions/upload-artifact@v6
         with:
           name: usertest-output-${{ matrix.smp-feature || 'up' }}
           path: usertest.log
+          if-no-files-found: ignore
       - name: Upload unittest output as artifact
+        if: always()
         uses: actions/upload-artifact@v6
         with:
           name: unittest-output-${{ matrix.smp-feature || 'up' }}
           path: unittest.log
+          if-no-files-found: ignore
       # Reuse the already-built image instead of running a duplicate upload-image job.
       - name: Upload image as artifact
         if: ${{ matrix.smp-feature == 'smp' }}
