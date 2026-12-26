@@ -30,8 +30,13 @@ use media::{
     SNDRV_PCM_IOCTL_RESET, SNDRV_PCM_IOCTL_START, SNDRV_PCM_IOCTL_STATUS,
     SNDRV_PCM_IOCTL_SW_PARAMS, SNDRV_PCM_STREAM_CAPTURE, SNDRV_PCM_STREAM_PLAYBACK,
     SNDRV_PCM_VERSION, StreamFormat, UacDescriptor, UacDescriptorIter, UacQuirks, UacVersion,
-    UsbAudioProfile, UsbId, lookup_cyrene_usb_audio, nominal_feedback_q16_16,
-    profile_supports_rate,
+    UsbAudioProfile, UsbId,
+    iso_ring::{AtomicAlsaReadiness, alsa_crossed_period, alsa_is_poll_ready},
+    lookup_cyrene_usb_audio, nominal_feedback_q16_16, profile_supports_rate,
+    uapi::{
+        AlsaMmapRingLayout, AlsaSyncPtr, SND_PCM_SYNC_PTR_SIZE, SNDRV_PCM_IOCTL_SYNC_PTR,
+        SNDRV_PCM_SYNC_PTR_APPL, SNDRV_PCM_SYNC_PTR_AVAIL_MIN,
+    },
 };
 
 use crate::{
@@ -164,6 +169,9 @@ struct SerializedPcmRing {
     appl_ptr: AtomicU64,
     hw_ptr: AtomicU64,
     avail_max: AtomicU64,
+    period_frames: AtomicU64,
+    avail_min: AtomicU64,
+    readiness: AtomicAlsaReadiness,
 }
 
 impl SerializedPcmRing {
@@ -176,16 +184,32 @@ impl SerializedPcmRing {
             appl_ptr: AtomicU64::new(0),
             hw_ptr: AtomicU64::new(0),
             avail_max: AtomicU64::new(0),
+            period_frames: AtomicU64::new(64),
+            avail_min: AtomicU64::new(64),
+            readiness: AtomicAlsaReadiness::new(),
         }
+    }
+
+    fn mmap_boundary(&self) -> u64 {
+        let period = self.period_frames.load(Ordering::Acquire).max(1);
+        AlsaMmapRingLayout::new(48_000, 2, 4, period, PCM_RING_FRAMES as u64)
+            .map(|l| l.boundary)
+            .unwrap_or((PCM_RING_FRAMES as u64) * 1024)
     }
 
     fn write_frames(&self, frames: &[u32], sof: u16) -> (usize, usize) {
         let _guard = self.producer_lock.lock_save_irq();
         let (accepted, dropped) = self.ring.write_frames(frames, sof);
         if accepted > 0 {
-            self.appl_ptr.fetch_add(accepted as u64, Ordering::Relaxed);
+            let prev = self.appl_ptr.fetch_add(accepted as u64, Ordering::Relaxed);
+            let next = prev.saturating_add(accepted as u64);
             let avail = self.ring.len() as u64;
             let _ = self.avail_max.fetch_max(avail, Ordering::Relaxed);
+            let period = self.period_frames.load(Ordering::Acquire).max(1);
+            let boundary = self.mmap_boundary();
+            if alsa_crossed_period(prev % boundary, next % boundary, period, boundary) {
+                let _ = self.readiness.mark_period_crossed();
+            }
         }
         (accepted, dropped)
     }
@@ -194,7 +218,13 @@ impl SerializedPcmRing {
         let _guard = self.consumer_lock.lock_save_irq();
         let (taken, silence) = self.ring.read_frames(dst);
         if taken > 0 {
-            self.hw_ptr.fetch_add(taken as u64, Ordering::Relaxed);
+            let prev = self.hw_ptr.fetch_add(taken as u64, Ordering::Relaxed);
+            let next = prev.saturating_add(taken as u64);
+            let period = self.period_frames.load(Ordering::Acquire).max(1);
+            let boundary = self.mmap_boundary();
+            if alsa_crossed_period(prev % boundary, next % boundary, period, boundary) {
+                let _ = self.readiness.mark_period_crossed();
+            }
         }
         (taken, silence)
     }
@@ -228,6 +258,7 @@ impl SerializedPcmRing {
         self.appl_ptr.store(0, Ordering::Release);
         self.hw_ptr.store(0, Ordering::Release);
         self.avail_max.store(0, Ordering::Release);
+        let _ = self.readiness.take_ready();
     }
 
     fn status(&self, direction: PcmDirection) -> AlsaPcmStatus {
@@ -612,6 +643,36 @@ impl FileOps for SndPcmFileOps {
                 copy_to_user_slice(&encoded, dst).await?;
                 Ok(0)
             }
+            SNDRV_PCM_IOCTL_SYNC_PTR => {
+                validate_user_buf(dst, SND_PCM_SYNC_PTR_SIZE).map_err(|_| KernelError::Fault)?;
+                let mut raw = [0u8; SND_PCM_SYNC_PTR_SIZE];
+                copy_from_user_slice(dst, &mut raw).await?;
+                let sp = AlsaSyncPtr::decode(&raw).map_err(map_uapi_err)?;
+                let boundary = self.ring.mmap_boundary();
+                if (sp.flags & SNDRV_PCM_SYNC_PTR_APPL) != 0 {
+                    if sp.appl_ptr >= boundary {
+                        return Err(KernelError::InvalidValue);
+                    }
+                    self.ring.appl_ptr.store(sp.appl_ptr, Ordering::Release);
+                }
+                if (sp.flags & SNDRV_PCM_SYNC_PTR_AVAIL_MIN) != 0 {
+                    if sp.avail_min > PCM_RING_FRAMES as u64 {
+                        return Err(KernelError::InvalidValue);
+                    }
+                    self.ring.avail_min.store(sp.avail_min, Ordering::Release);
+                }
+                let status = self.ring.status(self.direction);
+                let out = AlsaSyncPtr {
+                    flags: sp.flags,
+                    state: status.state,
+                    hw_ptr: status.hw_ptr % boundary,
+                    appl_ptr: status.appl_ptr % boundary,
+                    avail_min: self.ring.avail_min.load(Ordering::Acquire),
+                }
+                .encode();
+                copy_to_user_slice(&out, dst).await?;
+                Ok(0)
+            }
             SNDRV_PCM_IOCTL_STATUS => {
                 let status = self.ring.status(self.direction).encode();
                 validate_user_buf(dst, status.len()).map_err(|_| KernelError::Fault)?;
@@ -687,6 +748,32 @@ impl FileOps for SndPcmFileOps {
             }
             _ => Err(KernelError::NotATty),
         }
+    }
+
+    fn poll_read_ready(
+        &self,
+    ) -> core::pin::Pin<Box<dyn core::future::Future<Output = Result<()>> + Send>> {
+        let boundary = self.ring.mmap_boundary();
+        let hw = self.ring.hw_ptr.load(Ordering::Acquire) % boundary;
+        let appl = self.ring.appl_ptr.load(Ordering::Acquire) % boundary;
+        let avail_min = self.ring.avail_min.load(Ordering::Acquire);
+        let is_playback = matches!(self.direction, PcmDirection::Playback);
+        let ready = self.ring.readiness.is_ready()
+            || alsa_is_poll_ready(
+                is_playback,
+                hw,
+                appl,
+                avail_min,
+                PCM_RING_FRAMES as u64,
+                boundary,
+            );
+        Box::pin(async move {
+            if ready {
+                Ok(())
+            } else {
+                Err(KernelError::TryAgain)
+            }
+        })
     }
 
     async fn release(&mut self, _ctx: &FileCtx) -> Result<()> {

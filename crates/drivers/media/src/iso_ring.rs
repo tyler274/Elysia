@@ -4,7 +4,11 @@
 //! Uses only `core::sync::atomic` with `Acquire`/`Release` ordering so the
 //! entire crate stays `#![forbid(unsafe_code)]`.
 
+#[cfg(not(all(test, loom)))]
+use core::sync::atomic::AtomicU64 as ReadyAtomicU64;
 use core::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+#[cfg(all(test, loom))]
+use loom::sync::atomic::AtomicU64 as ReadyAtomicU64;
 
 /// USB Start-of-Frame (SOF) modulus (11-bit frame counter `0..2048`).
 pub const USB_SOF_MODULUS: u16 = 2048;
@@ -409,6 +413,166 @@ impl<const FRAMES: usize> Default for IsoPcmRing<FRAMES> {
     }
 }
 
+/// Validates ALSA ring pointer arithmetic bounds (`boundary` multiple of `buffer_frames`).
+pub const fn alsa_valid_boundary(buffer_frames: u64, boundary: u64) -> bool {
+    buffer_frames > 0
+        && boundary >= buffer_frames
+        && boundary <= (i64::MAX as u64)
+        && boundary.is_multiple_of(buffer_frames)
+}
+
+/// Advances a monotonic ALSA pointer modulo `boundary` without overflow.
+pub const fn alsa_advance_ptr(ptr: u64, delta: u64, boundary: u64) -> Result<u64, IsoRingError> {
+    if boundary == 0 || ptr >= boundary || delta >= boundary {
+        return Err(IsoRingError::InvalidCapacity);
+    }
+    let rem = boundary - ptr;
+    if delta < rem {
+        Ok(ptr + delta)
+    } else {
+        Ok(delta - rem)
+    }
+}
+
+/// Wraparound-safe frame count currently queued for capture (`hw_ptr - appl_ptr`).
+pub const fn alsa_capture_avail(
+    hw_ptr: u64,
+    appl_ptr: u64,
+    buffer_frames: u64,
+    boundary: u64,
+) -> Result<u64, IsoRingError> {
+    if !alsa_valid_boundary(buffer_frames, boundary) || hw_ptr >= boundary || appl_ptr >= boundary {
+        return Err(IsoRingError::InvalidCapacity);
+    }
+    let diff = if hw_ptr >= appl_ptr {
+        hw_ptr - appl_ptr
+    } else {
+        boundary - appl_ptr + hw_ptr
+    };
+    if diff > buffer_frames {
+        Ok(buffer_frames)
+    } else {
+        Ok(diff)
+    }
+}
+
+/// Wraparound-safe free frame count available for playback (`buffer_frames - (appl_ptr - hw_ptr)`).
+pub const fn alsa_playback_avail(
+    hw_ptr: u64,
+    appl_ptr: u64,
+    buffer_frames: u64,
+    boundary: u64,
+) -> Result<u64, IsoRingError> {
+    if !alsa_valid_boundary(buffer_frames, boundary) || hw_ptr >= boundary || appl_ptr >= boundary {
+        return Err(IsoRingError::InvalidCapacity);
+    }
+    let queued = if appl_ptr >= hw_ptr {
+        appl_ptr - hw_ptr
+    } else {
+        boundary - hw_ptr + appl_ptr
+    };
+    if queued >= buffer_frames {
+        Ok(0)
+    } else {
+        Ok(buffer_frames - queued)
+    }
+}
+
+/// Returns `true` when moving from `prev_hw_ptr` to `new_hw_ptr` crossed a `period_frames` boundary.
+pub const fn alsa_crossed_period(
+    prev_hw_ptr: u64,
+    new_hw_ptr: u64,
+    period_frames: u64,
+    boundary: u64,
+) -> bool {
+    if period_frames == 0 || boundary == 0 || prev_hw_ptr >= boundary || new_hw_ptr >= boundary {
+        return false;
+    }
+    if new_hw_ptr < prev_hw_ptr {
+        return true;
+    }
+    (prev_hw_ptr / period_frames) != (new_hw_ptr / period_frames)
+}
+
+/// Evaluates ALSA `poll`/`epoll` readiness against `avail_min`.
+pub const fn alsa_is_poll_ready(
+    is_playback: bool,
+    hw_ptr: u64,
+    appl_ptr: u64,
+    avail_min: u64,
+    buffer_frames: u64,
+    boundary: u64,
+) -> bool {
+    let min_req = if avail_min == 0 { 1 } else { avail_min };
+    let avail = if is_playback {
+        alsa_playback_avail(hw_ptr, appl_ptr, buffer_frames, boundary)
+    } else {
+        alsa_capture_avail(hw_ptr, appl_ptr, buffer_frames, boundary)
+    };
+    match avail {
+        Ok(v) => v >= min_req,
+        Err(_) => false,
+    }
+}
+
+const READY_BIT: u64 = 1 << 0;
+const READY_EPOCH_STEP: u64 = 1 << 1;
+
+/// Single-word lock-free period-crossing readiness latch for ALSA `poll`/`epoll`.
+pub struct AtomicAlsaReadiness {
+    word: ReadyAtomicU64,
+}
+
+impl Default for AtomicAlsaReadiness {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AtomicAlsaReadiness {
+    /// Creates a readiness latch with no pending period wakeup.
+    #[cfg(not(all(test, loom)))]
+    pub const fn new() -> Self {
+        Self {
+            word: ReadyAtomicU64::new(0),
+        }
+    }
+
+    /// Creates a readiness latch (Loom runtime constructor).
+    #[cfg(all(test, loom))]
+    pub fn new() -> Self {
+        Self {
+            word: ReadyAtomicU64::new(0),
+        }
+    }
+
+    /// Marks a period boundary crossed and increments the monotonic epoch.
+    pub fn mark_period_crossed(&self) -> u64 {
+        let mut cur = self.word.load(Ordering::Acquire);
+        loop {
+            let next = cur.saturating_add(READY_EPOCH_STEP) | READY_BIT;
+            match self
+                .word
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return next >> 1,
+                Err(obs) => cur = obs,
+            }
+        }
+    }
+
+    /// Returns `true` if a period wakeup is currently latched.
+    pub fn is_ready(&self) -> bool {
+        (self.word.load(Ordering::Acquire) & READY_BIT) != 0
+    }
+
+    /// Clears and returns the pending readiness bit.
+    pub fn take_ready(&self) -> bool {
+        let prev = self.word.fetch_and(!READY_BIT, Ordering::AcqRel);
+        (prev & READY_BIT) != 0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,5 +638,80 @@ mod tests {
         assert_eq!(st.underrun_events, 1);
         assert_eq!(st.underrun_frames, 2);
         assert_eq!(st.sof_discontinuities, 1);
+    }
+
+    #[test]
+    fn alsa_boundary_ptr_wrap_and_period_crossing() {
+        let boundary = 1024u64;
+        let buf = 256u64;
+        let p = 64u64;
+        assert_eq!(alsa_advance_ptr(1000, 40, boundary), Ok(16));
+        assert_eq!(alsa_playback_avail(1000, 1000, buf, boundary), Ok(buf));
+        assert_eq!(alsa_playback_avail(1000, 10, buf, boundary), Ok(buf - 34));
+        assert_eq!(alsa_capture_avail(10, 1000, buf, boundary), Ok(34));
+        assert!(alsa_crossed_period(60, 64, p, boundary));
+        assert!(alsa_crossed_period(1020, 4, p, boundary));
+        assert!(!alsa_crossed_period(10, 20, p, boundary));
+        assert!(alsa_is_poll_ready(false, 64, 0, 64, buf, boundary));
+        assert!(!alsa_is_poll_ready(false, 63, 0, 64, buf, boundary));
+
+        let ready = AtomicAlsaReadiness::new();
+        assert!(!ready.take_ready());
+        assert_eq!(ready.mark_period_crossed(), 1);
+        assert!(ready.take_ready());
+        assert!(!ready.take_ready());
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_alsa_advance_ptr_in_bounds() {
+        let boundary: u64 = 1024;
+        let ptr: u64 = kani::any();
+        let delta: u64 = kani::any();
+        if let Ok(next) = alsa_advance_ptr(ptr, delta, boundary) {
+            assert!(next < boundary);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_alsa_avail_bounded_by_buffer() {
+        let buf: u64 = 256;
+        let boundary: u64 = 1024;
+        let hw: u64 = kani::any();
+        let appl: u64 = kani::any();
+        if let Ok(pb) = alsa_playback_avail(hw, appl, buf, boundary) {
+            assert!(pb <= buf);
+        }
+        if let Ok(cap) = alsa_capture_avail(hw, appl, buf, boundary) {
+            assert!(cap <= buf);
+        }
+    }
+}
+
+#[cfg(all(test, loom))]
+mod loom_tests {
+    use super::*;
+    use loom::sync::Arc;
+    use loom::thread;
+
+    #[test]
+    fn loom_alsa_readiness_no_lost_wakeup() {
+        loom::model(|| {
+            let ready = Arc::new(AtomicAlsaReadiness::new());
+            let r1 = ready.clone();
+            let t1 = thread::spawn(move || {
+                let _ = r1.mark_period_crossed();
+            });
+            let r2 = ready.clone();
+            let t2 = thread::spawn(move || r2.take_ready());
+            t1.join().unwrap();
+            let saw_in_t2 = t2.join().unwrap();
+            let saw_after = ready.take_ready();
+            assert!(saw_in_t2 || saw_after);
+        });
     }
 }
