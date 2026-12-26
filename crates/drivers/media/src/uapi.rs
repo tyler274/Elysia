@@ -50,6 +50,31 @@ pub const SNDRV_PCM_IOCTL_DROP: u32 = 0x0000_4143;
 pub const SNDRV_PCM_IOCTL_DRAIN: u32 = 0x0000_4144;
 /// `SNDRV_PCM_IOCTL_PAUSE` (`_IOW('A', 0x45, int)`).
 pub const SNDRV_PCM_IOCTL_PAUSE: u32 = 0x4004_4145;
+/// `SNDRV_PCM_IOCTL_SYNC_PTR` (`_IOWR('A', 0x23, struct snd_pcm_sync_ptr)`).
+pub const SNDRV_PCM_IOCTL_SYNC_PTR: u32 = 0xc088_4123;
+/// Linux `sizeof(struct snd_pcm_sync_ptr)` on x86_64/aarch64.
+pub const SND_PCM_SYNC_PTR_SIZE: usize = 136;
+/// `SNDRV_PCM_MMAP_OFFSET_DATA` page offset.
+pub const SNDRV_PCM_MMAP_OFFSET_DATA: u64 = 0x0000_0000;
+/// `SNDRV_PCM_MMAP_OFFSET_STATUS` page offset.
+pub const SNDRV_PCM_MMAP_OFFSET_STATUS: u64 = 0x8000_0000;
+/// `SNDRV_PCM_MMAP_OFFSET_CONTROL` page offset.
+pub const SNDRV_PCM_MMAP_OFFSET_CONTROL: u64 = 0x8100_0000;
+/// `SNDRV_PCM_SYNC_PTR_HWSYNC` flag.
+pub const SNDRV_PCM_SYNC_PTR_HWSYNC: u32 = 1 << 0;
+/// `SNDRV_PCM_SYNC_PTR_APPL` flag.
+pub const SNDRV_PCM_SYNC_PTR_APPL: u32 = 1 << 1;
+/// `SNDRV_PCM_SYNC_PTR_AVAIL_MIN` flag.
+pub const SNDRV_PCM_SYNC_PTR_AVAIL_MIN: u32 = 1 << 2;
+/// Mask of all supported `SNDRV_PCM_SYNC_PTR_*` flags.
+pub const SNDRV_PCM_SYNC_PTR_ALLOWED_FLAGS: u32 =
+    SNDRV_PCM_SYNC_PTR_HWSYNC | SNDRV_PCM_SYNC_PTR_APPL | SNDRV_PCM_SYNC_PTR_AVAIL_MIN;
+/// Maximum allowed channels in an ALSA mmap ring layout.
+pub const ALSA_MMAP_MAX_CHANNELS: u16 = 32;
+/// Maximum allowed bytes per sample in an ALSA mmap ring layout.
+pub const ALSA_MMAP_MAX_SAMPLE_BYTES: u16 = 8;
+/// Maximum allowed buffer frames in an ALSA mmap ring layout.
+pub const ALSA_MMAP_MAX_BUFFER_FRAMES: u64 = 1 << 20;
 
 /// `SNDRV_PCM_STREAM_PLAYBACK`.
 pub const SNDRV_PCM_STREAM_PLAYBACK: u32 = 0;
@@ -1384,6 +1409,138 @@ impl V4l2FmtDesc {
     }
 }
 
+/// Zero-copy ALSA PCM `mmap` ring descriptor aligned with `elysian-rt-audio`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlsaMmapRingLayout {
+    /// Sample rate in Hz.
+    pub sample_rate_hz: u32,
+    /// Interleaved channel count (`1..=32`).
+    pub channels: u16,
+    /// Bytes per individual sample (`1..=8`).
+    pub sample_bytes: u16,
+    /// Frames per wakeup period.
+    pub period_frames: u64,
+    /// Total ring buffer frames (exact multiple of `period_frames`).
+    pub buffer_frames: u64,
+    /// Wraparound boundary (exact multiple of `buffer_frames`, `<= i64::MAX`).
+    pub boundary: u64,
+    /// `mmap` offset for PCM data ring.
+    pub data_offset: u64,
+    /// `mmap` offset for read-only status page.
+    pub status_offset: u64,
+    /// `mmap` offset for writable control page.
+    pub control_offset: u64,
+}
+
+impl AlsaMmapRingLayout {
+    /// Validates geometry and computes checked `boundary` and mmap offsets.
+    pub fn new(
+        sample_rate_hz: u32,
+        channels: u16,
+        sample_bytes: u16,
+        period_frames: u64,
+        buffer_frames: u64,
+    ) -> Result<Self, MediaUapiError> {
+        if sample_rate_hz == 0
+            || channels == 0
+            || channels > ALSA_MMAP_MAX_CHANNELS
+            || sample_bytes == 0
+            || sample_bytes > ALSA_MMAP_MAX_SAMPLE_BYTES
+            || period_frames == 0
+            || buffer_frames < period_frames
+            || buffer_frames > ALSA_MMAP_MAX_BUFFER_FRAMES
+            || !buffer_frames.is_multiple_of(period_frames)
+        {
+            return Err(MediaUapiError::InvalidArgument);
+        }
+        let max_boundary = i64::MAX as u64;
+        let mult = max_boundary / buffer_frames;
+        if mult == 0 {
+            return Err(MediaUapiError::InvalidArgument);
+        }
+        let boundary = buffer_frames.saturating_mul(mult);
+        Ok(Self {
+            sample_rate_hz,
+            channels,
+            sample_bytes,
+            period_frames,
+            buffer_frames,
+            boundary,
+            data_offset: SNDRV_PCM_MMAP_OFFSET_DATA,
+            status_offset: SNDRV_PCM_MMAP_OFFSET_STATUS,
+            control_offset: SNDRV_PCM_MMAP_OFFSET_CONTROL,
+        })
+    }
+
+    /// Bytes per interleaved PCM frame.
+    pub const fn frame_bytes(&self) -> u64 {
+        (self.channels as u64) * (self.sample_bytes as u64)
+    }
+
+    /// Total PCM ring size in bytes.
+    pub const fn buffer_bytes(&self) -> u64 {
+        self.buffer_frames.saturating_mul(self.frame_bytes())
+    }
+}
+
+/// Decoded Linux `struct snd_pcm_sync_ptr` (136 bytes on x86_64/aarch64).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlsaSyncPtr {
+    /// `SNDRV_PCM_SYNC_PTR_*` flags.
+    pub flags: u32,
+    /// Current substream state.
+    pub state: AlsaPcmState,
+    /// Hardware pointer in frames.
+    pub hw_ptr: u64,
+    /// Application pointer in frames.
+    pub appl_ptr: u64,
+    /// Minimum frames required before wakeup.
+    pub avail_min: u64,
+}
+
+impl AlsaSyncPtr {
+    /// Encodes `struct snd_pcm_sync_ptr` into a 136-byte little-endian frame.
+    pub fn encode(&self) -> [u8; SND_PCM_SYNC_PTR_SIZE] {
+        let mut out = [0u8; SND_PCM_SYNC_PTR_SIZE];
+        write_u32_le(&mut out, 0, self.flags);
+        write_u32_le(&mut out, 8, self.state as u32);
+        write_u64_le(&mut out, 16, self.hw_ptr);
+        write_u64_le(&mut out, 72, self.appl_ptr);
+        write_u64_le(&mut out, 80, self.avail_min);
+        out
+    }
+
+    /// Decodes and validates a 136-byte little-endian `struct snd_pcm_sync_ptr`.
+    pub fn decode(buf: &[u8]) -> Result<Self, MediaUapiError> {
+        if buf.len() < SND_PCM_SYNC_PTR_SIZE {
+            return Err(MediaUapiError::Truncated);
+        }
+        let flags = read_u32_le(buf, 0);
+        if (flags & !SNDRV_PCM_SYNC_PTR_ALLOWED_FLAGS) != 0 {
+            return Err(MediaUapiError::InvalidArgument);
+        }
+        let raw_state = read_u32_le(buf, 8);
+        let state = match raw_state {
+            0 => AlsaPcmState::Open,
+            1 => AlsaPcmState::Setup,
+            2 => AlsaPcmState::Prepared,
+            3 => AlsaPcmState::Running,
+            4 => AlsaPcmState::Xrun,
+            5 => AlsaPcmState::Draining,
+            6 => AlsaPcmState::Paused,
+            7 => AlsaPcmState::Suspended,
+            _ => return Err(MediaUapiError::InvalidArgument),
+        };
+        Ok(Self {
+            flags,
+            state,
+            hw_ptr: read_u64_le(buf, 16),
+            appl_ptr: read_u64_le(buf, 72),
+            avail_min: read_u64_le(buf, 80),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1637,6 +1794,37 @@ mod tests {
         assert_eq!(
             desc.pixelformat,
             pixel_format_to_fourcc_le(V4l2PixelFormat::Mjpeg)
+        );
+    }
+
+    #[test]
+    fn alsa_sync_ptr_and_mmap_layout_roundtrip() {
+        let sp = AlsaSyncPtr {
+            flags: SNDRV_PCM_SYNC_PTR_APPL | SNDRV_PCM_SYNC_PTR_AVAIL_MIN,
+            state: AlsaPcmState::Running,
+            hw_ptr: 128,
+            appl_ptr: 256,
+            avail_min: 64,
+        };
+        let wire = sp.encode();
+        assert_eq!(wire.len(), SND_PCM_SYNC_PTR_SIZE);
+        assert_eq!(AlsaSyncPtr::decode(&wire), Ok(sp));
+
+        let mut bad = wire;
+        bad[0] = 0x80;
+        assert_eq!(
+            AlsaSyncPtr::decode(&bad),
+            Err(MediaUapiError::InvalidArgument)
+        );
+
+        let layout = AlsaMmapRingLayout::new(48_000, 2, 4, 64, 1024).unwrap();
+        assert_eq!(layout.frame_bytes(), 8);
+        assert_eq!(layout.buffer_bytes(), 8192);
+        assert_eq!(layout.status_offset, SNDRV_PCM_MMAP_OFFSET_STATUS);
+        assert_eq!(layout.control_offset, SNDRV_PCM_MMAP_OFFSET_CONTROL);
+        assert_eq!(
+            AlsaMmapRingLayout::new(48_000, 2, 4, 64, 100),
+            Err(MediaUapiError::InvalidArgument)
         );
     }
 }

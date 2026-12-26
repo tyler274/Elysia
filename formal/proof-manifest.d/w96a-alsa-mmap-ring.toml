@@ -1,0 +1,15 @@
+[[entry]]
+proof = "formal/verus/w96a_alsa_mmap_ring.rs"
+targets = [
+    "crates/drivers/media/src/uapi.rs",
+    "crates/drivers/media/src/iso_ring.rs",
+    "crates/kernel/src/drivers/media/audio.rs",
+]
+symbols = [
+    "ALSA_MMAP_MAX_CHANNELS",
+    "ALSA_MMAP_MAX_SAMPLE_BYTES",
+    "ALSA_MMAP_MAX_BUFFER_FRAMES",
+    "SND_PCM_SYNC_PTR_SIZE",
+]
+constants = { ALSA_MMAP_MAX_CHANNELS = 32, ALSA_MMAP_MAX_SAMPLE_BYTES = 8, ALSA_MMAP_MAX_BUFFER_FRAMES = 1048576, SND_PCM_SYNC_PTR_SIZE = 136 }
+binding = "model-bound"
