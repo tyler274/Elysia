@@ -185,6 +185,14 @@ pub struct CppcPerfCtrls {
 }
 
 impl CppcPerfCtrls {
+    /// Validates `caps` before clamping `min_perf`, `max_perf`, and `desired_perf`.
+    pub const fn clamp_checked(self, caps: CppcPerfCaps) -> Result<Self, CppcError> {
+        if let Err(err) = caps.validate() {
+            return Err(err);
+        }
+        Ok(self.clamp_to(caps))
+    }
+
     /// Clamps controls against validated [`CppcPerfCaps`].
     #[must_use]
     pub const fn clamp_to(self, caps: CppcPerfCaps) -> Self {
@@ -274,13 +282,17 @@ impl CppcPccHeader {
             return Err(CppcError::InvalidPccHeader);
         }
         let signature = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
-        if (signature & 0xFFFF_FF00) != PCC_SIGNATURE_BASE {
+        let status = u16::from_le_bytes([buf[6], buf[7]]);
+        if signature == u32::MAX
+            || status == u16::MAX
+            || (signature & 0xFFFF_FF00) != PCC_SIGNATURE_BASE
+        {
             return Err(CppcError::InvalidPccHeader);
         }
         Ok(Self {
             signature,
             command: u16::from_le_bytes([buf[4], buf[5]]),
-            status: u16::from_le_bytes([buf[6], buf[7]]),
+            status,
         })
     }
 
@@ -349,5 +361,34 @@ mod tests {
         assert_eq!(hdr.subspace_id(), 2);
         assert!(hdr.is_complete());
         assert!(!hdr.has_error());
+
+        // Poison PCC status word must be rejected (DAB-1213).
+        raw[6..8].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert_eq!(
+            CppcPccHeader::decode(&raw),
+            Err(CppcError::InvalidPccHeader)
+        );
+
+        // Checked clamping rejects inverted capability bounds.
+        let bad_caps = CppcPerfCaps {
+            lowest_perf: 200,
+            highest_perf: 100,
+            ..caps
+        };
+        assert_eq!(
+            CppcPerfCtrls::default().clamp_checked(bad_caps),
+            Err(CppcError::InvalidCaps)
+        );
+        let ok = CppcPerfCtrls {
+            min_perf: 10,
+            max_perf: 500,
+            desired_perf: 999,
+            ..CppcPerfCtrls::default()
+        }
+        .clamp_checked(caps)
+        .unwrap();
+        assert_eq!(ok.min_perf, 40);
+        assert_eq!(ok.max_perf, 200);
+        assert_eq!(ok.desired_perf, 200);
     }
 }

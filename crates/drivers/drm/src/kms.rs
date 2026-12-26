@@ -36,6 +36,9 @@ pub const UNIT_SCALE_PERMILLE: u16 = 1_000;
 /// Maximum allowed fractional scale factor in permille (`4.0x`).
 pub const MAX_SCALE_PERMILLE: u16 = 4_000;
 
+/// Maximum permitted framebuffer dimension along either axis in pixels.
+pub const MAX_FB_DIMENSION: u32 = 16_384;
+
 /// DPMS power state for a CRTC output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DpmsState {
@@ -455,6 +458,8 @@ pub enum KmsError {
     RefcountOverflow,
     /// Framebuffer refcount underflowed below `0`.
     RefcountUnderflow,
+    /// Framebuffer dimensions or stride exceed bounds, are inconsistent, or overflow `u32`.
+    InvalidFramebuffer,
 }
 
 /// Default-sized Atomic KMS device state (`8` CRTCs, `8` connectors, `16` planes, `32` FBs).
@@ -533,6 +538,28 @@ impl<const NC: usize, const NCONN: usize, const NP: usize, const NFB: usize>
             .find(|fb| fb.fb_id == fb_id)
     }
 
+    /// Validates framebuffer dimensions and byte stride, returning total byte size
+    /// on success without integer overflow (`CWE-190`).
+    pub const fn validate_framebuffer_dims(
+        width: u32,
+        height: u32,
+        pitch_bytes: u32,
+    ) -> Result<u32, KmsError> {
+        if width == 0
+            || height == 0
+            || pitch_bytes == 0
+            || width > MAX_FB_DIMENSION
+            || height > MAX_FB_DIMENSION
+            || pitch_bytes < width
+        {
+            return Err(KmsError::InvalidFramebuffer);
+        }
+        match pitch_bytes.checked_mul(height) {
+            Some(total) => Ok(total),
+            None => Err(KmsError::InvalidFramebuffer),
+        }
+    }
+
     /// Registers a new scanout framebuffer with initial `refcount = 0`.
     pub fn register_fb(
         &mut self,
@@ -541,9 +568,10 @@ impl<const NC: usize, const NCONN: usize, const NP: usize, const NFB: usize>
         height: u32,
         pitch_bytes: u32,
     ) -> Result<(), KmsError> {
-        if fb_id == 0 || width == 0 || height == 0 || pitch_bytes == 0 {
+        if fb_id == 0 {
             return Err(KmsError::UnknownFramebuffer);
         }
+        let _total_bytes = Self::validate_framebuffer_dims(width, height, pitch_bytes)?;
         if self.find_fb_idx(fb_id).is_some() {
             return Err(KmsError::DuplicateFramebuffer);
         }
@@ -1172,6 +1200,53 @@ mod tests {
             layout_y: 0,
         });
         assert_eq!(kms.commit(&no_modeset), Err(KmsError::ModesetRequired));
+        assert!(kms.check_invariants());
+    }
+
+    #[test]
+    fn register_fb_rejects_overflow_and_invalid_stride() {
+        let mut kms = KmsState::new();
+        // Zero dimensions or stride.
+        assert_eq!(
+            kms.register_fb(1, 0, 100, 400),
+            Err(KmsError::InvalidFramebuffer)
+        );
+        assert_eq!(
+            kms.register_fb(1, 100, 0, 400),
+            Err(KmsError::InvalidFramebuffer)
+        );
+        assert_eq!(
+            kms.register_fb(1, 100, 100, 0),
+            Err(KmsError::InvalidFramebuffer)
+        );
+        // Pitch smaller than width.
+        assert_eq!(
+            kms.register_fb(1, 1280, 720, 1279),
+            Err(KmsError::InvalidFramebuffer)
+        );
+        // Dimensions beyond MAX_FB_DIMENSION.
+        assert_eq!(
+            kms.register_fb(1, MAX_FB_DIMENSION + 1, 10, (MAX_FB_DIMENSION + 1) * 4),
+            Err(KmsError::InvalidFramebuffer)
+        );
+        assert_eq!(
+            kms.register_fb(1, 10, MAX_FB_DIMENSION + 1, 40),
+            Err(KmsError::InvalidFramebuffer)
+        );
+        // pitch * height overflow (CWE-190).
+        assert_eq!(
+            kms.register_fb(1, 16_384, 16_384, u32::MAX),
+            Err(KmsError::InvalidFramebuffer)
+        );
+        assert_eq!(
+            kms.register_fb(1, 16_384, 16_384, 262_144),
+            Err(KmsError::InvalidFramebuffer)
+        );
+        // Exact boundary acceptance: 16384 x 16384 x 4 = 1 GiB.
+        assert_eq!(
+            kms.register_fb(1, MAX_FB_DIMENSION, MAX_FB_DIMENSION, MAX_FB_DIMENSION * 4),
+            Ok(())
+        );
         assert!(kms.check_invariants());
     }
 }

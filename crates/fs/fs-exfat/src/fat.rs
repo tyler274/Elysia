@@ -51,7 +51,10 @@ impl FatTable {
     }
 
     fn validate_cluster(&self, cluster: u32) -> Result<usize, ExfatError> {
-        if cluster < FIRST_DATA_CLUSTER || cluster >= FIRST_DATA_CLUSTER + self.cluster_count {
+        let limit = FIRST_DATA_CLUSTER
+            .checked_add(self.cluster_count)
+            .ok_or(ExfatError::Overflow)?;
+        if cluster < FIRST_DATA_CLUSTER || cluster >= limit {
             return Err(ExfatError::InvalidFatChain);
         }
         Ok(cluster as usize)

@@ -107,7 +107,7 @@ pub fn set_ev_bit(ev_bits: &mut u32, bit: usize) -> Result<(), InputError> {
 
 /// Sets a key capability bit in `key_bits`.
 pub fn set_key_bit(key_bits: &mut [u64], bit: usize) -> Result<(), InputError> {
-    if bit >= key_bits.len() * 64 {
+    if bit / 64 >= key_bits.len() {
         return Err(InputError::InvalidValue);
     }
     key_bits[bit / 64] |= 1u64 << (bit % 64);
@@ -225,14 +225,26 @@ impl<T> BoundedEventQueue<T> {
         if self.destroyed {
             return false;
         }
-        for &ev in incoming {
-            if self.capacity > 0 && self.events.len() >= self.capacity {
-                self.events.pop_front();
-            }
-            if self.capacity > 0 {
-                self.events.push_back(ev);
-            }
+        if self.capacity == 0 || incoming.is_empty() {
+            return true;
         }
+        if incoming.len() >= self.capacity {
+            // Slice directly to the tail to avoid O(N) pop/push storm churn on evdev floods.
+            self.events.clear();
+            let tail = &incoming[incoming.len() - self.capacity..];
+            self.events.extend(tail.iter().copied());
+            return true;
+        }
+        let overflow = self
+            .events
+            .len()
+            .saturating_add(incoming.len())
+            .saturating_sub(self.capacity);
+        if overflow > 0 {
+            let drop_n = overflow.min(self.events.len());
+            let _ = self.events.drain(..drop_n);
+        }
+        self.events.extend(incoming.iter().copied());
         true
     }
 
@@ -300,5 +312,46 @@ mod tests {
         assert!(!q.push_batch(&[5]));
         assert_eq!(q.drain_up_to(10), vec![4]);
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn set_key_bit_max_and_push_batch_flood_bounded() {
+        let mut keys = usb_keyboard_key_bits();
+        assert_eq!(
+            set_key_bit(&mut keys, usize::MAX),
+            Err(InputError::InvalidValue)
+        );
+
+        let mut q = BoundedEventQueue::new(4);
+        let flood: Vec<u32> = (0..1024).collect();
+        assert!(q.push_batch(&flood));
+        assert_eq!(q.drain_up_to(10), vec![1020, 1021, 1022, 1023]);
+
+        // Partial overflow keeps exact drop-oldest order.
+        assert!(q.push_batch(&[1, 2, 3]));
+        assert!(q.push_batch(&[4, 5]));
+        assert_eq!(q.drain_up_to(10), vec![2, 3, 4, 5]);
+
+        // Zero-capacity queue accepts batch without retaining events.
+        let mut zero = BoundedEventQueue::new(0);
+        assert!(zero.push_batch(&[1, 2, 3]));
+        assert!(zero.is_empty());
+
+        // Destroyed queue rejects batches.
+        q.destroy();
+        assert!(!q.push_batch(&[9]));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_set_key_bit_no_overflow_and_exact_bounds() {
+        let mut words = [0u64; 2];
+        let bit: usize = kani::any();
+        let res = set_key_bit(&mut words, bit);
+        assert_eq!(res.is_ok(), bit < 128);
     }
 }

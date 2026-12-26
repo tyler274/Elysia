@@ -210,6 +210,31 @@ pub const fn qp_allows_post_send(state: u8) -> bool {
     state == IB_QPS_RTS
 }
 
+/// Validates that a software-loopback target QP accepts frames from a sender QP:
+/// supported matching transport type (`RC`, `UC`, or `UD`), target state allowing
+/// receive (`INIT`, `RTR`, `RTS`, `SQD`, or `SQE`), and matching `qkey` for `UD`.
+pub const fn validate_loopback_peer(
+    sender_type: u8,
+    sender_qkey: u32,
+    target_type: u8,
+    target_state: u8,
+    target_qkey: u32,
+) -> bool {
+    if !matches!(sender_type, IB_QPT_RC | IB_QPT_UC | IB_QPT_UD) {
+        return false;
+    }
+    if sender_type != target_type {
+        return false;
+    }
+    if !qp_allows_post_recv(target_state) {
+        return false;
+    }
+    if sender_type == IB_QPT_UD && sender_qkey != target_qkey {
+        return false;
+    }
+    true
+}
+
 /// InfiniBand transport opcode carried in a RoCEv2 `BTH`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
