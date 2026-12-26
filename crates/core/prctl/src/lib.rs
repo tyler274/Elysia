@@ -160,6 +160,54 @@ pub const fn validate_no_new_privs(arg1: u64, arg2: u64) -> Result<(), PrctlErro
     Ok(())
 }
 
+/// Pure transition for the irreversible `PR_SET_NO_NEW_PRIVS` absorbing latch.
+///
+/// Once `current` is `true`, no valid or invalid request can ever transition it back
+/// to `false`.
+pub const fn nnp_latch_transition(current: bool, arg1: u64, arg2: u64) -> Result<bool, PrctlError> {
+    if let Err(e) = validate_no_new_privs(arg1, arg2) {
+        return Err(e);
+    }
+    let _ = current;
+    Ok(true)
+}
+
+/// Irreversible lock-free `PR_SET_NO_NEW_PRIVS` absorbing latch.
+pub struct AtomicNoNewPrivsLatch {
+    latched: core::sync::atomic::AtomicBool,
+}
+
+impl Default for AtomicNoNewPrivsLatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AtomicNoNewPrivsLatch {
+    /// Creates an unlatched `no_new_privs` state.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            latched: core::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Reads whether `no_new_privs` has been irreversibly set (`Acquire`).
+    #[must_use]
+    pub fn is_set(&self) -> bool {
+        self.latched.load(core::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Validates `(arg1, arg2)` and irreversibly sets the latch (`Release`).
+    /// No method exists to clear it.
+    pub fn set_no_new_privs(&self, arg1: u64, arg2: u64) -> Result<(), PrctlError> {
+        validate_no_new_privs(arg1, arg2)?;
+        self.latched
+            .store(true, core::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+}
+
 /// Size in bytes of Linux's 64-bit `struct prctl_mm_map` (13 `u64` fields).
 pub const PR_SET_MM_MAP_SIZE_BYTES: u32 = 104;
 
@@ -305,6 +353,15 @@ mod tests {
             validate_pr_set_mm_addr(0xffff_8000_0000_0000, 0x0000_8000_0000_0000),
             Err(PrctlError::InvalidValue)
         );
+
+        let latch = AtomicNoNewPrivsLatch::new();
+        assert!(!latch.is_set());
+        assert_eq!(latch.set_no_new_privs(0, 0), Err(PrctlError::InvalidValue));
+        assert!(!latch.is_set());
+        assert_eq!(latch.set_no_new_privs(1, 0), Ok(()));
+        assert!(latch.is_set());
+        assert_eq!(latch.set_no_new_privs(0, 0), Err(PrctlError::InvalidValue));
+        assert!(latch.is_set());
     }
 }
 
@@ -320,5 +377,26 @@ mod kani_proofs {
         let addr: u64 = kani::any();
         let limit: u64 = kani::any();
         assert_eq!(validate_pr_set_mm_addr(addr, limit).is_ok(), addr < limit);
+    }
+
+    #[kani::proof]
+    fn kani_no_new_privs_absorbing_latch() {
+        let cur: bool = kani::any();
+        let arg1: u64 = kani::any();
+        let arg2: u64 = kani::any();
+        match nnp_latch_transition(cur, arg1, arg2) {
+            Ok(next) => {
+                assert_eq!(arg1, 1);
+                assert_eq!(arg2, 0);
+                assert!(next);
+            }
+            Err(PrctlError::InvalidValue) => {
+                assert!(arg1 != 1 || arg2 != 0);
+            }
+        }
+        let latch = AtomicNoNewPrivsLatch::new();
+        assert_eq!(latch.set_no_new_privs(1, 0), Ok(()));
+        let _ = latch.set_no_new_privs(arg1, arg2);
+        assert!(latch.is_set());
     }
 }

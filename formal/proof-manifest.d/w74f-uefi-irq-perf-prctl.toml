@@ -1,0 +1,17 @@
+[[entry]]
+proof = "formal/verus/w74f_uefi_irq_perf_prctl_invariants.rs"
+targets = [
+    "crates/boot/elysia-uefi/src/hw_safeguards.rs",
+    "crates/core/irq-core/src/safeguards.rs",
+    "crates/core/perf/src/safeguards.rs",
+    "crates/core/prctl/src/lib.rs",
+    "crates/core/uts/src/lib.rs",
+    "crates/net/socket-desc/src/lib.rs",
+]
+symbols = [
+    "validate_uefi_phys_range",
+    "classify_irq_vector",
+    "redact_sample_ip",
+]
+constants = { UEFI_PAGE_SIZE = 4096, IRQ_MAX_VECTOR = 255, IRQ_STORM_THRESHOLD = 1000, PERF_MIN_SAMPLE_PERIOD = 1000, PERF_MAX_SAMPLE_PERIOD = 1000000000000, UTS_FIELD_LEN = 65, MAX_VALID_FD = 1048576 }
+binding = "model-bound"

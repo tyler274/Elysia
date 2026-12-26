@@ -13,6 +13,7 @@ pub mod abi;
 pub mod hist;
 pub mod pmu;
 pub mod ring;
+pub mod safeguards;
 
 #[cfg(kani)]
 mod kani_proofs;

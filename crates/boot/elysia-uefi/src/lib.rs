@@ -7,7 +7,11 @@
 
 #![no_std]
 
+pub mod hw_safeguards;
 pub mod uefi_abi;
+
+#[cfg(kani)]
+mod kani_hw_safeguards;
 
 use core::mem::{offset_of, size_of};
 
@@ -506,6 +510,9 @@ pub fn build_coalesced_memmap(
             continue;
         }
         let addr = desc.physical_start;
+        if addr == hw_safeguards::UEFI_MMIO_POISON_U64 || addr.checked_add(size).is_none() {
+            continue;
+        }
         let entry_type = uefi_mem_type_to_e820(desc.ty);
 
         // Coalesce with the immediately preceding entry when contiguous and same type.

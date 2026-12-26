@@ -178,3 +178,34 @@ fn kani_latency_hist_rank_monotone() {
     let r999 = rank_for_ppm(total, 999_000);
     assert!(r50 >= 1 && r50 <= r95 && r95 <= r99 && r99 <= r999 && r999 <= total);
 }
+
+#[kani::proof]
+fn kani_perf_period_redaction_and_ring_offset_zero_assume() {
+    let period: u64 = kani::any();
+    let floor: u64 = kani::any();
+    if let Ok(p) = crate::safeguards::validate_sample_period(period, floor) {
+        assert_ne!(p, crate::safeguards::PERF_POISON_MSR_U64);
+        assert!(p >= crate::safeguards::PERF_MIN_SAMPLE_PERIOD);
+        assert!(p <= crate::safeguards::PERF_MAX_SAMPLE_PERIOD);
+    }
+
+    let ip: u64 = kani::any();
+    let paranoid: i32 = kani::any();
+    let cap: bool = kani::any();
+    let out = crate::safeguards::redact_sample_ip(ip, paranoid, cap);
+    if !cap
+        && paranoid >= crate::safeguards::PERF_PARANOID_KERNEL_REDACT_LEVEL
+        && ip >= crate::safeguards::PERF_KERNEL_ADDR_MIN
+    {
+        assert_eq!(out, 0);
+    }
+
+    let head: u64 = kani::any();
+    let tail: u64 = kani::any();
+    let capacity: u64 = kani::any();
+    if let Ok(off) = crate::safeguards::checked_ring_offset(head, tail, capacity) {
+        assert!(capacity > 0 && capacity.is_power_of_two());
+        assert!(head.wrapping_sub(tail) <= capacity);
+        assert!(off < capacity);
+    }
+}
