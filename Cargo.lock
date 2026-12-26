@@ -777,6 +777,14 @@ name = "elysia-uefi"
 version = "0.1.0"
 
 [[package]]
+name = "elysia-ultra96v2"
+version = "0.1.0"
+dependencies = [
+ "elysia-fw-tables",
+ "loom",
+]
+
+[[package]]
 name = "elysia-zfs"
 version = "0.1.1"
 

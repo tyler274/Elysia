@@ -1,0 +1,20 @@
+[[entry]]
+proof = "formal/verus/w83f_ultra96v2_bsp.rs"
+targets = [
+    "crates/drivers/elysia-ultra96v2/src/board.rs",
+    "crates/drivers/elysia-ultra96v2/src/pcap.rs",
+    "crates/drivers/elysia-ultra96v2/src/axi_dma.rs",
+]
+symbols = [
+    "is_valid_ddr_dma_range",
+    "validate_pcap_request_scalars",
+    "pack_fence",
+    "unpack_fence",
+    "can_reclaim_buffers",
+    "validate_axi_dma_desc_scalars",
+    "PcapLoader",
+    "AtomicRingFence",
+    "AxiDmaRing",
+]
+constants = { ZU3EG_DDR_END = 2147483648, ZU3EG_CSU_BASE = 4291428352, ZU3EG_CSU_SIZE = 65536, ZU3EG_DMA_ALIGN = 64, ZU3EG_MAX_BITSTREAM_BYTES = 8388608, MAX_RING_EPOCH = 268435455, MAX_RING_IN_FLIGHT = 64 }
+binding = "model-bound"
