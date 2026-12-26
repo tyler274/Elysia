@@ -150,7 +150,22 @@ fn do_boot_secondary(cpu_node: fdt_parser::Node<'static>) -> Result<()> {
 
     // Skip boot core.
     if id == 0 {
+        let _ = crate::kernel::cpu_hotplug::register_present_cpu(0);
         return Ok(());
+    }
+
+    let status = cpu_node.find_property("status").map(|p| p.str());
+    match crate::kernel::cpu_hotplug::classify_fdt_cpu_status(status) {
+        crate::kernel::cpu_hotplug::FirmwareCpuKind::BootEnabled => {
+            let _ = crate::kernel::cpu_hotplug::register_present_cpu(id as usize);
+        }
+        crate::kernel::cpu_hotplug::FirmwareCpuKind::HotAddCandidate => {
+            let _ = crate::kernel::cpu_hotplug::register_present_cpu(id as usize);
+            return Ok(());
+        }
+        crate::kernel::cpu_hotplug::FirmwareCpuKind::Unusable => {
+            return Ok(());
+        }
     }
 
     let mode = find_enable_method(&cpu_node)?;
@@ -213,6 +228,7 @@ pub fn save_idmap(addr: PA) {
 
 pub fn secondary_booted() {
     let id = ArchImpl::id();
+    let _ = crate::kernel::cpu_hotplug::mark_cpu_online(id);
 
     info!("CPU {id} online.");
 

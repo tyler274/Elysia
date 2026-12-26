@@ -118,6 +118,7 @@ members = [
     "crates/net/rdma",
     "crates/core/zswap",
     "crates/virt/elysia-bhyve",
+    "crates/core/elysia-cpu-hotplug",
     "crates/core/elysia-fw-tables",
     "crates/core/elysia-partition",
     "crates/core/elysia-tmr-oracle",

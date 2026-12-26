@@ -371,3 +371,46 @@ pub fn current_work() -> Arc<Work> {
 pub fn current_work_waker() -> Waker {
     create_waker(current_work())
 }
+
+/// Returns `true` iff `cpu_id` is online and eligible for scheduler placement.
+#[allow(dead_code)]
+#[inline]
+pub fn cpu_is_online_for_sched(cpu_id: usize) -> bool {
+    crate::kernel::cpu_hotplug::is_cpu_online(cpu_id)
+}
+
+/// Drains all non-running queued tasks from the calling CPU's runqueue and
+/// forwards them to `target_cpu` during CPU hot-remove quiesce.
+#[allow(dead_code)]
+#[cfg(feature = "smp")]
+pub fn drain_current_runqueue_to(target_cpu: usize) -> usize {
+    let this_cpu = CpuId::this().value();
+    if target_cpu == this_cpu || !crate::kernel::cpu_hotplug::is_cpu_online(target_cpu) {
+        return 0;
+    }
+    let drained = {
+        let mut state = SCHED_STATE.borrow_mut();
+        let tasks = state.run_q.drain_pending_work();
+        state.update_global_least_tasked_cpu_info();
+        tasks
+    };
+    let count = drained.len();
+    let dst = CpuId::from_value(target_cpu);
+    for task in drained {
+        let work = task.work.clone();
+        // Drop `task` strictly before forwarding `work` so `RunnableTask::drop`
+        // restores `sched_data` before `target_cpu` calls `into_runnable()`.
+        drop(task);
+        if let Err(err) = message_cpu(dst, Message::EnqueueWork(work)) {
+            warn!("CPU {this_cpu} offline migration to CPU {target_cpu} failed: {err:?}");
+            break;
+        }
+    }
+    count
+}
+
+/// Non-SMP stub returning `0` migrated tasks.
+#[cfg(not(feature = "smp"))]
+pub fn drain_current_runqueue_to(_target_cpu: usize) -> usize {
+    0
+}

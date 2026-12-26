@@ -342,6 +342,34 @@ impl RunQueue {
         self.enqueue(new_task);
     }
 
+    /// Drains all queued (`eligible`, `ineligible`, and `throttled`) tasks for
+    /// CPU hot-remove migration, leaving only the currently executing task.
+    ///
+    /// Callers must drop each returned `RunnableTask` (which restores its
+    /// `sched_data` into `Work`) after releasing `SCHED_STATE` and strictly
+    /// before forwarding the `Arc<Work>` to the destination CPU.
+    #[allow(dead_code)]
+    pub fn drain_pending_work(&mut self) -> Vec<RunnableTask> {
+        let mut drained =
+            Vec::with_capacity(self.eligible.len() + self.ineligible.len() + self.throttled.len());
+        while let Some(entry) = self.eligible.pop() {
+            drained.push(entry.0);
+        }
+        while let Some(entry) = self.ineligible.pop() {
+            drained.push(entry.0);
+        }
+        for (_when, task) in self.throttled.drain(..) {
+            drained.push(task);
+        }
+        self.next_refill = None;
+        self.total_weight = self
+            .running_task
+            .as_ref()
+            .map(|t| t.weight() as u64)
+            .unwrap_or(0);
+        drained
+    }
+
     pub fn weight(&self) -> u64 {
         self.total_weight
     }

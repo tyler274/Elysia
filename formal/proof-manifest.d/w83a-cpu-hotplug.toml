@@ -1,0 +1,24 @@
+[[entry]]
+proof = "formal/verus/w83a_cpu_hotplug.rs"
+targets = [
+    "crates/core/elysia-cpu-hotplug/src/state.rs",
+    "crates/core/elysia-cpu-hotplug/src/registry.rs",
+    "crates/core/elysia-cpu-hotplug/src/plan.rs",
+]
+symbols = [
+    "MAX_HOTPLUG_CPUS",
+    "BOOT_CPU_ID",
+    "MADT_CPU_ENABLED",
+    "MADT_CPU_ONLINE_CAPABLE",
+    "MPIDR_AFFINITY_MASK",
+    "CpuState",
+    "is_valid_transition",
+    "masks_invariant_ok",
+    "can_begin_offline",
+    "can_begin_online",
+    "mask_mpidr_affinity",
+    "pick_migration_target",
+    "CpuHotplugRegistry",
+]
+constants = { MAX_HOTPLUG_CPUS = 64, BOOT_CPU_ID = 0, MADT_CPU_ENABLED = 1, MADT_CPU_ONLINE_CAPABLE = 2 }
+binding = "model-bound"

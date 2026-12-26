@@ -194,6 +194,16 @@ impl GicDist {
         let _ = self.mmio.write::<u64>(off, val);
     }
 
+    #[allow(dead_code)]
+    #[inline]
+    fn read_u64_idx(&self, base: usize, count: usize, idx: usize) -> Option<u64> {
+        if idx >= count {
+            return None;
+        }
+        let off = idx.checked_mul(8).and_then(|o| base.checked_add(o))?;
+        self.mmio.read::<u64>(off).ok()
+    }
+
     #[inline]
     fn wait_rwp(&self) {
         while (self.regs.read_ctlr().unwrap_or(0) & (1 << 31)) != 0 {}
@@ -305,6 +315,66 @@ impl ArmGicV3 {
 
         info!("GICv3: CPU interface for core {core_id} enabled.");
         Ok(())
+    }
+
+    /// Quiesces the GICv3 Redistributor for `mpidr` prior to PSCI `CPU_OFF`.
+    ///
+    /// Disables all local SGIs/PPIs, sets `GICR_WAKER.ProcessorSleep`, and
+    /// performs a bounded poll for `ChildrenAsleep`.
+    #[allow(dead_code)]
+    pub fn quiesce_redistributor_for_offline(&mut self, mpidr: u64) -> Result<()> {
+        const WAKER_PROCESSOR_SLEEP: u32 = 1 << 1;
+        const WAKER_CHILDREN_ASLEEP: u32 = 1 << 2;
+        const MAX_POLL_ITERS: usize = 100_000;
+
+        let (rdist, sgi_ppi) = self.rdist_frames_for_cpu(mpidr)?;
+        let _ = sgi_ppi.write_icenabler0(0xFFFF_FFFF);
+        let _ = sgi_ppi.write_icpendr0(0xFFFF_FFFF);
+        set_icc_igrpen1_el1(0);
+
+        let _ = rdist.modify_waker(|w| w | WAKER_PROCESSOR_SLEEP);
+        for _ in 0..MAX_POLL_ITERS {
+            if (rdist.read_waker().unwrap_or(0) & WAKER_CHILDREN_ASLEEP) != 0 {
+                return Ok(());
+            }
+            core::hint::spin_loop();
+        }
+        Err(KernelError::TimedOut)
+    }
+
+    /// Migrates all directly routed SPIs targeting `victim_mpidr` to `target_mpidr`.
+    ///
+    /// Returns the number of `GICD_IROUTER` entries updated. Skips 1-of-N
+    /// (`IRM == 1`, bit 31) SPIs which hardware may route to any awake core.
+    #[allow(dead_code)]
+    pub fn migrate_spis_from_cpu(&mut self, victim_mpidr: u64, target_mpidr: u64) -> Result<usize> {
+        const IROUTER_IRM_BIT: u64 = 1 << 31;
+        let victim_aff = crate::kernel::cpu_hotplug::mask_mpidr_affinity(victim_mpidr);
+        let target_aff = crate::kernel::cpu_hotplug::mask_mpidr_affinity(target_mpidr);
+        if victim_aff == target_aff {
+            return Err(KernelError::InvalidValue);
+        }
+        let it_lines = (self.dist.regs.read_typer().unwrap_or(0) & 0x1F) + 1;
+        let num_spis = ((it_lines * 32).saturating_sub(32) as usize).min(GICD_IROUTER_COUNT);
+        let mut migrated = 0usize;
+        for idx in 0..num_spis {
+            let Some(cur) = self
+                .dist
+                .read_u64_idx(GICD_IROUTER_OFFSET, GICD_IROUTER_COUNT, idx)
+            else {
+                continue;
+            };
+            if (cur & IROUTER_IRM_BIT) != 0 {
+                continue;
+            }
+            if crate::kernel::cpu_hotplug::mask_mpidr_affinity(cur) == victim_aff {
+                self.dist
+                    .write_u64_idx(GICD_IROUTER_OFFSET, GICD_IROUTER_COUNT, idx, target_aff);
+                migrated += 1;
+            }
+        }
+        self.dist.wait_rwp();
+        Ok(migrated)
     }
 
     /// Returns typed handles for a CPU's `RD_base` and `SGI_base` frames.
