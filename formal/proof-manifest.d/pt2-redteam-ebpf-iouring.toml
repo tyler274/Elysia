@@ -1,0 +1,13 @@
+# Drop-in proof manifest entry for PT-2 (DAB-1161, DAB-1159).
+
+[[entry]]
+proof = "formal/verus/pt2_redteam_ebpf_iouring_invariants.rs"
+targets = [
+  "crates/security/bpf/src/verifier.rs",
+  "crates/security/bpf/src/ebpf74/callx.rs",
+  "crates/security/bpf/src/ebpf74/loader.rs",
+  "crates/security/oci-sandbox/src/oci_containment/dataset.rs",
+]
+symbols = ["validate_callx_target_words", "LoaderSlotTable", "DatasetPool"]
+constants = { SLOT_VERIFYING = 1, SLOT_VERIFIED = 2, SLOT_REJECTED = 4, DATASET_ALLOCATING = 1, DATASET_MOUNTED = 2, DATASET_REAPING = 3, BPF_INSN_BYTES = 8 }
+binding = "model-bound"

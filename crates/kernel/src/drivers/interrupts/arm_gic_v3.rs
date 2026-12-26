@@ -461,10 +461,10 @@ impl InterruptController for ArmGicV3 {
             });
         }
 
-        // Also enable the timer PPI.
+        // Also enable the timer PPI (ARMv8 Generic Timer is level-sensitive, matching FDT).
         self.enable_interrupt(InterruptConfig {
             descriptor: InterruptDescriptor::Ppi(14),
-            trigger: TriggerMode::EdgeRising,
+            trigger: TriggerMode::LevelHigh,
         });
     }
 

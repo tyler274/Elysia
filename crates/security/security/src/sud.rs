@@ -160,6 +160,24 @@ impl SudConfig {
             Some(self.selector)
         }
     }
+
+    /// Evaluates whether a syscall issued at instruction pointer `ip` runs
+    /// directly, dispatches `SIGSYS`, or kills the process on an undefined
+    /// selector byte.
+    ///
+    /// Matches Linux `syscall_user_dispatch`: bypass-range checks take
+    /// precedence and do not read the selector byte; outside the bypass range,
+    /// an unset selector (`None`) always dispatches and any selector byte
+    /// outside `{0, 1}` fails closed with [`SelectorVerdict::Kill`].
+    pub const fn evaluate_syscall(self, ip: u64, selector_state: Option<u8>) -> SelectorVerdict {
+        if self.bypasses(ip) {
+            return SelectorVerdict::Run;
+        }
+        match selector_state {
+            None => SelectorVerdict::Dispatch,
+            Some(state) => selector_verdict(state),
+        }
+    }
 }
 
 /// Maps a selector byte read from userspace to a verdict.
@@ -354,6 +372,35 @@ mod tests {
                 len: 2,
             }),
             Err(SecurityError::Einval)
+        );
+    }
+
+    #[test]
+    fn evaluate_syscall_respects_bypass_precedence_and_fails_closed() {
+        let exc = on(PR_SYS_DISPATCH_EXCLUSIVE_ON, 0x4000, 0x100);
+        // Inside bypass range, selector byte is never consulted (even if invalid).
+        assert_eq!(
+            exc.evaluate_syscall(0x4020, Some(0xff)),
+            SelectorVerdict::Run
+        );
+        assert_eq!(exc.evaluate_syscall(0x4020, None), SelectorVerdict::Run);
+        // Outside bypass range, selector controls verdict.
+        assert_eq!(
+            exc.evaluate_syscall(0x3000, Some(SYSCALL_DISPATCH_FILTER_ALLOW)),
+            SelectorVerdict::Run
+        );
+        assert_eq!(
+            exc.evaluate_syscall(0x3000, Some(SYSCALL_DISPATCH_FILTER_BLOCK)),
+            SelectorVerdict::Dispatch
+        );
+        assert_eq!(
+            exc.evaluate_syscall(0x3000, None),
+            SelectorVerdict::Dispatch
+        );
+        assert_eq!(exc.evaluate_syscall(0x3000, Some(2)), SelectorVerdict::Kill);
+        assert_eq!(
+            exc.evaluate_syscall(0x3000, Some(u8::MAX)),
+            SelectorVerdict::Kill
         );
     }
 }

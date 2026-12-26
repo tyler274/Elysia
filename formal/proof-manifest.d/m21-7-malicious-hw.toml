@@ -1,0 +1,13 @@
+[[entry]]
+proof = "formal/verus/m21_7_malicious_hw_invariants.rs"
+targets = [
+  "crates/drivers/iommu/src/hw_safeguards.rs",
+]
+symbols = [
+  "range_contained_in",
+  "validate_pcie_ecam_access",
+  "validate_pcie_bar_range",
+  "AtomicIrqStormGuard",
+  "PoisonPageQuarantine",
+]
+binding = "model-bound"

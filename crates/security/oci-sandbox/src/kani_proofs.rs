@@ -3,6 +3,11 @@
 use crate::containment::{
     ContainmentTier, HardwareFeatures, SandboxInstance, SandboxState, TierPolicy,
 };
+use crate::nested_containment::{
+    GuestQuota, MAX_GUEST_MEM_MIB, MAX_GUEST_VCPUS, MAX_NESTED_DEPTH, MIN_GUEST_VSOCK_CID,
+    NptFrameRange, VMADDR_CID_ANY, VMADDR_CID_HOST, VsockCidBinding, authorize_vsock_route,
+    upgrade_nested_tier, validate_l1_l2_npt_disjoint,
+};
 use crate::pod_sock::{
     POD_SOCK_HEADER_LEN, POD_SOCK_MAGIC, POD_SOCK_MAX_FRAME_BYTES, POD_SOCK_VERSION, PeerCred,
     PidfdCred, PodSockHeader, PodSockMsgKind, PodSockOptions, PodSockPathPolicy, authenticate_peer,
@@ -177,5 +182,116 @@ fn kani_containment_no_downgrade_and_fail_closed_hw() {
             assert_eq!(sb.state, SandboxState::Created);
             assert!(t2.check_hardware(&hw).is_ok());
         }
+    }
+}
+
+#[kani::proof]
+fn kani_nested_depth_and_quota_soundness() {
+    let p_mem: u64 = kani::any();
+    let p_cpu: u16 = kani::any();
+    let p_depth: u8 = kani::any();
+    let c_mem: u64 = kani::any();
+    let c_cpu: u16 = kani::any();
+    let c_depth: u8 = kani::any();
+
+    if let (Ok(parent), Ok(child)) = (
+        GuestQuota::new(p_mem, p_cpu, p_depth),
+        GuestQuota::new(c_mem, c_cpu, c_depth),
+    ) {
+        if child.validate_child_of(&parent).is_ok() {
+            assert!(parent.nested_depth < MAX_NESTED_DEPTH);
+            assert!(child.nested_depth == parent.nested_depth + 1);
+            assert!(child.nested_depth <= MAX_NESTED_DEPTH);
+            assert!(child.memory_mib >= 1 && child.memory_mib <= parent.memory_mib);
+            assert!(parent.memory_mib <= MAX_GUEST_MEM_MIB);
+            assert!(child.vcpus >= 1 && child.vcpus <= parent.vcpus);
+            assert!(parent.vcpus <= MAX_GUEST_VCPUS);
+        }
+    }
+}
+
+#[kani::proof]
+fn kani_nested_npt_frame_disjointness_sound() {
+    let b1: u64 = kani::any();
+    let c1: u64 = kani::any();
+    let b2: u64 = kani::any();
+    let c2: u64 = kani::any();
+
+    let (Ok(r1), Ok(r2)) = (NptFrameRange::new(b1, c1, 1), NptFrameRange::new(b2, c2, 2)) else {
+        return;
+    };
+    let e1 = r1.end_exclusive().unwrap();
+    let e2 = r2.end_exclusive().unwrap();
+    assert!(
+        e1.checked_mul(crate::nested_containment::NPT_FRAME_SIZE)
+            .is_some()
+    );
+    assert!(
+        e2.checked_mul(crate::nested_containment::NPT_FRAME_SIZE)
+            .is_some()
+    );
+    assert_eq!(r1.overlaps(&r2).unwrap(), r2.overlaps(&r1).unwrap());
+    if validate_l1_l2_npt_disjoint(&[r1], &[r2]).is_ok() {
+        assert!(e1 <= b2 || e2 <= b1);
+    }
+}
+
+#[kani::proof]
+fn kani_nested_vsock_cid_isolation_no_spoof_no_g2g() {
+    let bound_cid: u32 = kani::any();
+    let owner_uid: u32 = kani::any();
+    let sandbox_id: u64 = kani::any();
+    let level: u8 = kani::any();
+    let src_cid: u32 = kani::any();
+    let dst_cid: u32 = kani::any();
+    let from_guest: bool = kani::any();
+
+    let Ok(binding) = VsockCidBinding::new(bound_cid, owner_uid, sandbox_id, level) else {
+        return;
+    };
+    assert!(bound_cid >= MIN_GUEST_VSOCK_CID && bound_cid != VMADDR_CID_ANY);
+    assert!(owner_uid != 0 && owner_uid != u32::MAX && sandbox_id != 0);
+    assert!(level >= 1 && level <= MAX_NESTED_DEPTH);
+
+    if authorize_vsock_route(&binding, src_cid, dst_cid, from_guest).is_ok() {
+        if from_guest {
+            assert_eq!(src_cid, bound_cid);
+            assert_ne!(src_cid, VMADDR_CID_HOST);
+            assert_eq!(dst_cid, VMADDR_CID_HOST);
+        } else {
+            assert_eq!(src_cid, VMADDR_CID_HOST);
+            assert_eq!(dst_cid, bound_cid);
+        }
+    }
+}
+
+#[kani::proof]
+fn kani_nested_tier_upgrade_strictly_monotonic() {
+    let t1 = match kani::any::<u8>() % 3 {
+        0 => ContainmentTier::ElysianNs,
+        1 => ContainmentTier::ElysianMicroVm,
+        _ => ContainmentTier::ElysianVtl1,
+    };
+    let t2 = match kani::any::<u8>() % 3 {
+        0 => ContainmentTier::ElysianNs,
+        1 => ContainmentTier::ElysianMicroVm,
+        _ => ContainmentTier::ElysianVtl1,
+    };
+    let hw = HardwareFeatures {
+        has_userns: kani::any(),
+        has_seccomp: kani::any(),
+        has_landlock: kani::any(),
+        has_kvm_hw_virt: kani::any(),
+        has_vbs_vtl1: kani::any(),
+        has_tpm_attestation: kani::any(),
+    };
+    let mut cur = t1;
+    let res = upgrade_nested_tier(&mut cur, t2, &hw);
+    if res.is_ok() {
+        assert!((t2 as u8) > (t1 as u8));
+        assert_eq!(cur, t2);
+        assert!(t2.check_hardware(&hw).is_ok());
+    } else {
+        assert_eq!(cur, t1);
     }
 }
