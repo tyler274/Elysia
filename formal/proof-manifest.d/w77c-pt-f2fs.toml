@@ -1,0 +1,18 @@
+[[entry]]
+proof = "formal/verus/w77c_pt_f2fs_invariants.rs"
+targets = [
+    "crates/fs/fs-f2fs/tests/pt_w77c_corrupt_f2fs.rs",
+    "crates/fs/fs-f2fs/src/sb.rs",
+    "crates/fs/fs-f2fs/src/cp.rs",
+    "crates/fs/fs-f2fs/src/meta.rs",
+    "crates/fs/fs-f2fs/src/xattr.rs",
+    "crates/kernel/src/memory/memfd_secret.rs",
+]
+symbols = [
+    "pt_f2fs_superblock_poison_truncation_overflow_and_dual_fallback",
+    "pt_f2fs_checkpoint_torn_mismatch_bitmap_overflow_and_rollback",
+    "pt_f2fs_nat_sit_dentry_xattr_and_node_bounds_fail_closed",
+    "pt_f2fs_faulty_block_device_and_rename_cycle_fail_closed",
+]
+constants = { F2FS_BLKSIZE = 4096, F2FS_SB_SIZE = 3072, F2FS_BLOCKS_PER_SEG = 512, CP_OFF_BITMAP = 192, MAX_XATTR_ENTRIES = 256, SIT_ENTRY_SIZE = 74 }
+binding = "model-bound"
