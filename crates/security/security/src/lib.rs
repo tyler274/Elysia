@@ -27,6 +27,7 @@ pub mod mitigations;
 pub mod pinsyscalls;
 pub mod pke_cet;
 pub mod ptrace;
+pub mod redteam_iso;
 pub mod seccomp;
 pub mod secret_directmap;
 pub mod sud;
@@ -69,6 +70,10 @@ pub use pke_cet::{
     CR4_CET, CR4_PKE, MSR_S_CET_ENDBR_EN, MSR_S_CET_SH_STK_EN, MSR_U_CET_ENDBR_EN,
     MSR_U_CET_SH_STK_EN, PkruWord, XCR0_PKRU, validate_pku_hw_enable,
     validate_supervisor_cet_update,
+};
+pub use redteam_iso::{
+    IsoAuditCounters, KPTR_BARE_HEX_LEN, KPTR_MAX_HEX_DIGITS, KPTR_PREFIX_F_COUNT,
+    can_ptrace_strict_partition, scrub_kmsg_pointers_in_place,
 };
 pub use secret_directmap::{DirectMapState, DirectMapTeardownTracker};
 

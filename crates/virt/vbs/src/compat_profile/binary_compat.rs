@@ -1,11 +1,13 @@
 //! Bounded, overflow-safe cross-OS/cross-arch binary header parsers
-//! (ELF64, PE32/PE32+, Mach-O 64/Fat) and compatibility matrix evaluator.
+//! (ELF32/ia32, ELF64, PE32/PE32+, Mach-O 64/Fat) and compatibility matrix evaluator.
 
 use crate::compat_profile::vbs_profile::VbsProfile;
 
 /// Recognized executable container format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinaryFormat {
+    /// Linux/POSIX ELF32 little-endian binary (e.g. `ia32` / `i386`).
+    Elf32,
     /// Linux/POSIX ELF64 little-endian binary.
     Elf64,
     /// Windows PE32 (32-bit, e.g. WoW64 `i386`).
@@ -49,6 +51,8 @@ pub enum HostArch {
 pub enum TranslationPath {
     /// Native direct execution on matching host ISA.
     Native,
+    /// 32-bit x86 `ia32` ELF compatibility mode on `x86_64`.
+    Ia32Compat,
     /// 32-bit x86 WoW64 compatibility thunking on `x86_64`.
     Wow64,
     /// Hybrid `ARM64EC` execution on `aarch64`.
@@ -149,25 +153,109 @@ const fn read_u64_le(buf: &[u8], off: usize) -> Option<u64> {
     None
 }
 
-/// Parses and bounds-checks a little-endian ELF64 header (`x86_64`, `aarch64`, `riscv64`).
-pub const fn parse_elf64_header(buf: &[u8]) -> Result<ParsedBinary, BinaryError> {
-    if buf.len() < 64 {
+const ELF_EHDR32_SIZE: usize = 52;
+const ELF_PHDR32_SIZE: u16 = 32;
+const ELF_EHDR64_SIZE: usize = 64;
+const ELF_PHDR64_SIZE: u16 = 56;
+const ELF_ET_EXEC: u16 = 2;
+const ELF_ET_DYN: u16 = 3;
+const ELF_EV_CURRENT: u32 = 1;
+const ELF_EM_386: u16 = 0x0003;
+const ELF_EM_X86_64: u16 = 0x003E;
+const ELF_EM_AARCH64: u16 = 0x00B7;
+const ELF_EM_RISCV: u16 = 0x00F3;
+
+/// Parses and bounds-checks a little-endian ELF32 header (`ia32` / `i386`).
+pub const fn parse_elf32_header(buf: &[u8]) -> Result<ParsedBinary, BinaryError> {
+    if buf.len() < ELF_EHDR32_SIZE {
         return Err(BinaryError::Truncated);
     }
     if buf[0] != 0x7F || buf[1] != b'E' || buf[2] != b'L' || buf[3] != b'F' {
         return Err(BinaryError::BadMagic);
     }
-    // ELFCLASS64 == 2, ELFDATA2LSB == 1.
-    if buf[4] != 2 || buf[5] != 1 {
+    // ELFCLASS32 == 1, ELFDATA2LSB == 1, EI_VERSION == EV_CURRENT (1).
+    if buf[4] != 1 || buf[5] != 1 || buf[6] != 1 {
         return Err(BinaryError::UnsupportedVariant);
     }
-    let Some(machine) = read_u16_le(buf, 18) else {
+    let (Some(e_type), Some(machine), Some(version), Some(ehsize)) = (
+        read_u16_le(buf, 16),
+        read_u16_le(buf, 18),
+        read_u32_le(buf, 20),
+        read_u16_le(buf, 40),
+    ) else {
         return Err(BinaryError::Truncated);
     };
+    if (e_type != ELF_ET_EXEC && e_type != ELF_ET_DYN)
+        || version != ELF_EV_CURRENT
+        || ehsize as usize != ELF_EHDR32_SIZE
+    {
+        return Err(BinaryError::UnsupportedVariant);
+    }
     let arch = match machine {
-        0x003E => BinaryArch::X86_64,
-        0x00B7 => BinaryArch::Aarch64,
-        0x00F3 => BinaryArch::Riscv64,
+        ELF_EM_386 => BinaryArch::X86,
+        _ => return Err(BinaryError::UnsupportedArch),
+    };
+    let (Some(phoff), Some(phentsize), Some(phnum)) = (
+        read_u32_le(buf, 28),
+        read_u16_le(buf, 42),
+        read_u16_le(buf, 44),
+    ) else {
+        return Err(BinaryError::Truncated);
+    };
+    if phnum > 0 {
+        if phentsize != ELF_PHDR32_SIZE {
+            return Err(BinaryError::UnsupportedVariant);
+        }
+        if (phoff as usize) < ELF_EHDR32_SIZE {
+            return Err(BinaryError::BoundsOverflow);
+        }
+        let Some(table_bytes) = (phentsize as u64).checked_mul(phnum as u64) else {
+            return Err(BinaryError::BoundsOverflow);
+        };
+        let Some(end) = (phoff as u64).checked_add(table_bytes) else {
+            return Err(BinaryError::BoundsOverflow);
+        };
+        if end > buf.len() as u64 {
+            return Err(BinaryError::Truncated);
+        }
+    }
+    Ok(ParsedBinary {
+        format: BinaryFormat::Elf32,
+        arch,
+        entry_count: phnum as u32,
+    })
+}
+
+/// Parses and bounds-checks a little-endian ELF64 header (`x86_64`, `aarch64`, `riscv64`).
+pub const fn parse_elf64_header(buf: &[u8]) -> Result<ParsedBinary, BinaryError> {
+    if buf.len() < ELF_EHDR64_SIZE {
+        return Err(BinaryError::Truncated);
+    }
+    if buf[0] != 0x7F || buf[1] != b'E' || buf[2] != b'L' || buf[3] != b'F' {
+        return Err(BinaryError::BadMagic);
+    }
+    // ELFCLASS64 == 2, ELFDATA2LSB == 1, EI_VERSION == EV_CURRENT (1).
+    if buf[4] != 2 || buf[5] != 1 || buf[6] != 1 {
+        return Err(BinaryError::UnsupportedVariant);
+    }
+    let (Some(e_type), Some(machine), Some(version), Some(ehsize)) = (
+        read_u16_le(buf, 16),
+        read_u16_le(buf, 18),
+        read_u32_le(buf, 20),
+        read_u16_le(buf, 52),
+    ) else {
+        return Err(BinaryError::Truncated);
+    };
+    if (e_type != ELF_ET_EXEC && e_type != ELF_ET_DYN)
+        || version != ELF_EV_CURRENT
+        || ehsize as usize != ELF_EHDR64_SIZE
+    {
+        return Err(BinaryError::UnsupportedVariant);
+    }
+    let arch = match machine {
+        ELF_EM_X86_64 => BinaryArch::X86_64,
+        ELF_EM_AARCH64 => BinaryArch::Aarch64,
+        ELF_EM_RISCV => BinaryArch::Riscv64,
         _ => return Err(BinaryError::UnsupportedArch),
     };
     let (Some(phoff), Some(phentsize), Some(phnum)) = (
@@ -178,6 +266,12 @@ pub const fn parse_elf64_header(buf: &[u8]) -> Result<ParsedBinary, BinaryError>
         return Err(BinaryError::Truncated);
     };
     if phnum > 0 {
+        if phentsize != ELF_PHDR64_SIZE {
+            return Err(BinaryError::UnsupportedVariant);
+        }
+        if phoff < ELF_EHDR64_SIZE as u64 {
+            return Err(BinaryError::BoundsOverflow);
+        }
         let Some(table_bytes) = (phentsize as u64).checked_mul(phnum as u64) else {
             return Err(BinaryError::BoundsOverflow);
         };
@@ -193,6 +287,21 @@ pub const fn parse_elf64_header(buf: &[u8]) -> Result<ParsedBinary, BinaryError>
         arch,
         entry_count: phnum as u32,
     })
+}
+
+/// Dispatches ELF32 (`ia32`) or ELF64 header parsing based on `EI_CLASS`.
+pub const fn parse_elf_header(buf: &[u8]) -> Result<ParsedBinary, BinaryError> {
+    if buf.len() < 5 {
+        return Err(BinaryError::Truncated);
+    }
+    if buf[0] != 0x7F || buf[1] != b'E' || buf[2] != b'L' || buf[3] != b'F' {
+        return Err(BinaryError::BadMagic);
+    }
+    match buf[4] {
+        1 => parse_elf32_header(buf),
+        2 => parse_elf64_header(buf),
+        _ => Err(BinaryError::UnsupportedVariant),
+    }
 }
 
 /// Parses and bounds-checks a PE32 or PE32+ header (`i386` WoW64, `AMD64`, `ARM64`, `ARM64EC`).
@@ -336,7 +445,7 @@ pub const fn parse_macho_header(buf: &[u8]) -> Result<ParsedBinary, BinaryError>
 /// Auto-detects container format and parses its header.
 pub const fn parse_binary_header(buf: &[u8]) -> Result<ParsedBinary, BinaryError> {
     if buf.len() >= 4 && buf[0] == 0x7F && buf[1] == b'E' && buf[2] == b'L' && buf[3] == b'F' {
-        parse_elf64_header(buf)
+        parse_elf_header(buf)
     } else if buf.len() >= 2 && buf[0] == b'M' && buf[1] == b'Z' {
         parse_pe_header(buf)
     } else {
@@ -357,11 +466,13 @@ pub const fn evaluate_compat(
         (HostArch::X86_64, _, BinaryArch::X86_64) => TranslationPath::Native,
         (HostArch::Aarch64, _, BinaryArch::Aarch64) => TranslationPath::Native,
         (HostArch::Riscv64, _, BinaryArch::Riscv64) => TranslationPath::Native,
+        (HostArch::X86_64, BinaryFormat::Elf32, BinaryArch::X86) => TranslationPath::Ia32Compat,
         (HostArch::X86_64, BinaryFormat::Pe32, BinaryArch::X86) => TranslationPath::Wow64,
         (HostArch::Aarch64, BinaryFormat::Pe32Plus, BinaryArch::Arm64Ec) => {
             TranslationPath::Arm64EcHybrid
         }
         (HostArch::Aarch64, _, BinaryArch::X86_64)
+        | (HostArch::Aarch64, BinaryFormat::Elf32, BinaryArch::X86)
         | (HostArch::Aarch64, BinaryFormat::Pe32, BinaryArch::X86)
         | (HostArch::X86_64, _, BinaryArch::Aarch64)
         | (HostArch::Riscv64, _, BinaryArch::X86_64) => TranslationPath::DynamicBinaryTranslate,
@@ -372,9 +483,10 @@ pub const fn evaluate_compat(
         TranslationPath::DynamicBinaryTranslate => {
             cfg.allow_user_jit_transitions && (!cfg.require_signed_kernel_modules || signed)
         }
-        TranslationPath::Native | TranslationPath::Wow64 | TranslationPath::Arm64EcHybrid => {
-            !cfg.require_signed_kernel_modules || signed
-        }
+        TranslationPath::Native
+        | TranslationPath::Ia32Compat
+        | TranslationPath::Wow64
+        | TranslationPath::Arm64EcHybrid => !cfg.require_signed_kernel_modules || signed,
     };
     CompatDecision { path, vbs_allowed }
 }
@@ -390,7 +502,11 @@ mod tests {
         elf[0..4].copy_from_slice(&[0x7F, b'E', b'L', b'F']);
         elf[4] = 2;
         elf[5] = 1;
-        elf[18..20].copy_from_slice(&0x003Eu16.to_le_bytes());
+        elf[6] = 1;
+        elf[16..18].copy_from_slice(&ELF_ET_EXEC.to_le_bytes());
+        elf[18..20].copy_from_slice(&ELF_EM_X86_64.to_le_bytes());
+        elf[20..24].copy_from_slice(&ELF_EV_CURRENT.to_le_bytes());
+        elf[52..54].copy_from_slice(&(ELF_EHDR64_SIZE as u16).to_le_bytes());
         let parsed_elf = parse_binary_header(&elf).unwrap();
         assert_eq!(parsed_elf.format, BinaryFormat::Elf64);
         assert_eq!(parsed_elf.arch, BinaryArch::X86_64);
@@ -435,5 +551,110 @@ mod tests {
         assert_eq!(parsed_fat.format, BinaryFormat::MachOFat);
         assert_eq!(parsed_fat.arch, BinaryArch::Aarch64);
         assert_eq!(parsed_fat.entry_count, 1);
+    }
+
+    #[test]
+    fn parses_elf32_ia32_and_rejects_malformed_elf_headers() {
+        let mut elf32 = [0u8; 52 + 32];
+        elf32[0..4].copy_from_slice(&[0x7F, b'E', b'L', b'F']);
+        elf32[4] = 1; // ELFCLASS32
+        elf32[5] = 1; // ELFDATA2LSB
+        elf32[6] = 1; // EV_CURRENT
+        elf32[16..18].copy_from_slice(&ELF_ET_DYN.to_le_bytes());
+        elf32[18..20].copy_from_slice(&ELF_EM_386.to_le_bytes());
+        elf32[20..24].copy_from_slice(&ELF_EV_CURRENT.to_le_bytes());
+        elf32[28..32].copy_from_slice(&(ELF_EHDR32_SIZE as u32).to_le_bytes());
+        elf32[40..42].copy_from_slice(&(ELF_EHDR32_SIZE as u16).to_le_bytes());
+        elf32[42..44].copy_from_slice(&ELF_PHDR32_SIZE.to_le_bytes());
+        elf32[44..46].copy_from_slice(&1u16.to_le_bytes());
+
+        let parsed = parse_binary_header(&elf32).unwrap();
+        assert_eq!(parsed.format, BinaryFormat::Elf32);
+        assert_eq!(parsed.arch, BinaryArch::X86);
+        assert_eq!(parsed.entry_count, 1);
+        assert_eq!(
+            evaluate_compat(parsed, HostArch::X86_64, VbsProfile::Strict, true),
+            CompatDecision {
+                path: TranslationPath::Ia32Compat,
+                vbs_allowed: true,
+            }
+        );
+        assert!(!evaluate_compat(parsed, HostArch::X86_64, VbsProfile::Strict, false).vbs_allowed);
+        assert_eq!(
+            evaluate_compat(parsed, HostArch::Aarch64, VbsProfile::Strict, true),
+            CompatDecision {
+                path: TranslationPath::DynamicBinaryTranslate,
+                vbs_allowed: false,
+            }
+        );
+
+        // Overlapping phoff (< ELF_EHDR32_SIZE) must fail closed.
+        let mut overlap = elf32;
+        overlap[28..32].copy_from_slice(&16u32.to_le_bytes());
+        assert_eq!(
+            parse_elf32_header(&overlap),
+            Err(BinaryError::BoundsOverflow)
+        );
+
+        // Zero phentsize with phnum > 0 must fail closed.
+        let mut zero_ent = elf32;
+        zero_ent[42..44].copy_from_slice(&0u16.to_le_bytes());
+        assert_eq!(
+            parse_elf32_header(&zero_ent),
+            Err(BinaryError::UnsupportedVariant)
+        );
+
+        // Invalid e_type and wrong EI_CLASS must fail closed.
+        let mut bad_type = elf32;
+        bad_type[16..18].copy_from_slice(&0u16.to_le_bytes());
+        assert_eq!(
+            parse_elf32_header(&bad_type),
+            Err(BinaryError::UnsupportedVariant)
+        );
+        let mut bad_class = elf32;
+        bad_class[4] = 3;
+        assert_eq!(
+            parse_elf_header(&bad_class),
+            Err(BinaryError::UnsupportedVariant)
+        );
+
+        // Multi-arch ELF64: aarch64 and riscv64 native checks + bad phoff/phentsize.
+        for (machine, arch, host) in [
+            (ELF_EM_AARCH64, BinaryArch::Aarch64, HostArch::Aarch64),
+            (ELF_EM_RISCV, BinaryArch::Riscv64, HostArch::Riscv64),
+        ] {
+            let mut elf64 = [0u8; 64 + 56];
+            elf64[0..4].copy_from_slice(&[0x7F, b'E', b'L', b'F']);
+            elf64[4] = 2;
+            elf64[5] = 1;
+            elf64[6] = 1;
+            elf64[16..18].copy_from_slice(&ELF_ET_EXEC.to_le_bytes());
+            elf64[18..20].copy_from_slice(&machine.to_le_bytes());
+            elf64[20..24].copy_from_slice(&ELF_EV_CURRENT.to_le_bytes());
+            elf64[32..40].copy_from_slice(&(ELF_EHDR64_SIZE as u64).to_le_bytes());
+            elf64[52..54].copy_from_slice(&(ELF_EHDR64_SIZE as u16).to_le_bytes());
+            elf64[54..56].copy_from_slice(&ELF_PHDR64_SIZE.to_le_bytes());
+            elf64[56..58].copy_from_slice(&1u16.to_le_bytes());
+            let p = parse_binary_header(&elf64).unwrap();
+            assert_eq!(p.format, BinaryFormat::Elf64);
+            assert_eq!(p.arch, arch);
+            assert_eq!(
+                evaluate_compat(p, host, VbsProfile::Strict, true).path,
+                TranslationPath::Native
+            );
+
+            let mut bad_phoff = elf64;
+            bad_phoff[32..40].copy_from_slice(&32u64.to_le_bytes());
+            assert_eq!(
+                parse_elf64_header(&bad_phoff),
+                Err(BinaryError::BoundsOverflow)
+            );
+            let mut bad_phent = elf64;
+            bad_phent[54..56].copy_from_slice(&8u16.to_le_bytes());
+            assert_eq!(
+                parse_elf64_header(&bad_phent),
+                Err(BinaryError::UnsupportedVariant)
+            );
+        }
     }
 }

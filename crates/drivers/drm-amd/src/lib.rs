@@ -13,6 +13,7 @@ use drm::gem::{GemError, GemObject, GemTable};
 use drm::gpuvm::{GpuVaMapping, GpuVm, GpuVmError, GpuVmFlags};
 use drm::sched::{GpuScheduler, SchedError, SchedPriority};
 
+pub mod igpu_guard;
 pub mod rings;
 
 /// `DRM_AMDGPU_GEM_CREATE` command ordinal.
@@ -368,6 +369,8 @@ impl<const BO_MAX: usize, const VM_MAX: usize, const JOB_MAX: usize>
     }
 }
 
+#[cfg(kani)]
+mod kani_igpu_guard;
 #[cfg(kani)]
 mod kani_proofs;
 

@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod ad102_prime_export;
 pub mod bar_pat;
 pub mod dmabuf_pool;
 pub mod firmware;
@@ -30,7 +31,11 @@ pub mod procfs;
 pub mod uvm;
 
 #[cfg(kani)]
+mod kani_ad102_export;
+#[cfg(kani)]
 mod kani_proofs;
 
+#[cfg(all(test, loom))]
+mod loom_ad102_export;
 #[cfg(all(test, loom))]
 mod loom_tests;

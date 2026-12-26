@@ -192,7 +192,9 @@ impl<const Q: usize> MsixIrqBridge<Q> {
         };
         pending.store(false, Ordering::Release);
         let total = events.load(Ordering::Acquire);
-        let prev = drained.swap(total, Ordering::AcqRel);
+        // Use monotonic fetch_max so concurrent drain() callers never regress
+        // the drained watermark and double-count events (CWE-362).
+        let prev = drained.fetch_max(total, Ordering::AcqRel);
         Ok(total.saturating_sub(prev))
     }
 

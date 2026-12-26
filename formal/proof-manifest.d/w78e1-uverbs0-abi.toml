@@ -1,0 +1,16 @@
+# Drop-in proof manifest entry for Wave 78 Track 78E-1 (DAB-375, DAB-1213).
+
+[[entry]]
+proof = "formal/verus/w78e1_uverbs0_abi_invariants.rs"
+targets = [
+  "crates/net/rdma/src/rdma_core.rs",
+  "crates/kernel/src/drivers/chrdev/uverbs.rs",
+]
+symbols = [
+  "nl_reply_queue_has_room",
+  "validate_ioctl_out_attr_len",
+  "validate_ioctl_port_num",
+  "validate_dmabuf_size",
+]
+constants = { MAX_NL_REPLIES = 64 }
+binding = "model-bound"

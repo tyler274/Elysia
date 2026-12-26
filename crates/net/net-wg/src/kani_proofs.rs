@@ -360,3 +360,42 @@ fn kani_nlmsg_header_decode_bounds_safe() {
         Err(_) => unreachable!("unexpected error variant"),
     }
 }
+
+/// Proves IPv6 two-`u64` `IpPrefix::new` masking across all `cidr` values
+/// `0..=128` and rejection of `cidr > 128` without `kani::assume`.
+#[kani::proof]
+fn kani_ipv6_mask_prefix_boundaries() {
+    use crate::allowed_ips::{IpAddr, IpPrefix};
+
+    let bytes: [u8; 16] = kani::any();
+    let cidr: u8 = kani::any();
+    match IpPrefix::new(IpAddr::V6(bytes), cidr) {
+        Ok(prefix) => {
+            assert!(cidr <= 128);
+            let IpAddr::V6(out) = prefix.addr() else {
+                unreachable!();
+            };
+            let hi = u64::from_be_bytes([
+                out[0], out[1], out[2], out[3], out[4], out[5], out[6], out[7],
+            ]);
+            let lo = u64::from_be_bytes([
+                out[8], out[9], out[10], out[11], out[12], out[13], out[14], out[15],
+            ]);
+            if cidr == 0 {
+                assert_eq!(hi, 0);
+                assert_eq!(lo, 0);
+            } else if cidr == 64 {
+                assert_eq!(lo, 0);
+            } else if cidr == 128 {
+                assert_eq!(out, bytes);
+            } else if cidr < 64 {
+                assert_eq!(lo, 0);
+                assert_eq!(hi & ((1u64 << (64 - cidr)) - 1), 0);
+            } else {
+                assert_eq!(lo & ((1u64 << (128 - cidr)) - 1), 0);
+            }
+        }
+        Err(WgError::InvalidPrefix) => assert!(cidr > 128),
+        Err(_) => unreachable!("unexpected error variant"),
+    }
+}

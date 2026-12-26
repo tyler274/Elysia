@@ -112,6 +112,25 @@ pub const CAP_VALID_MASK: u64 = (1u64 << (CAP_LAST_CAP + 1)) - 1;
 /// EXECUTE, WRITE_FILE and READ_FILE.
 const FILE_RIGHTS: u64 = EXECUTE | WRITE_FILE | READ_FILE;
 
+/// Read-only filesystem rights (`EXECUTE | READ_FILE | READ_DIR`).
+pub const READ_ONLY_FS_RIGHTS: u64 = EXECUTE | READ_FILE | READ_DIR;
+/// All mutating/cross-dir/device Landlock filesystem rights (`FS_V9 & !READ_ONLY_FS_RIGHTS`).
+pub const MUTATING_FS_RIGHTS: u64 = FS_V9 & !READ_ONLY_FS_RIGHTS;
+
+/// Linux `O_CREAT` flag (`0o100`).
+pub const O_CREAT_FLAG: u32 = 0o100;
+/// Linux `O_TRUNC` flag (`0o1000`).
+pub const O_TRUNC_FLAG: u32 = 0o1000;
+/// Linux `O_APPEND` flag (`0o2000`).
+pub const O_APPEND_FLAG: u32 = 0o2000;
+
+/// Returns `true` iff `mask` is non-empty and grants strictly read-only rights
+/// (forbidding `WRITE_FILE`, `TRUNCATE`, `MAKE_*`, `REMOVE_*`, `REFER`,
+/// `IOCTL_DEV`, `RESOLVE_UNIX`, and unknown high bits).
+pub const fn is_read_only_grant(mask: u64) -> bool {
+    mask != 0 && (mask & !READ_ONLY_FS_RIGHTS) == 0
+}
+
 /// Rights an open(2) access mode needs: `O_RDONLY` 0, `O_WRONLY` 1, `O_RDWR` 2.
 /// Access mode 3 needs both file rights. A directory opened for writing needs
 /// `WRITE_FILE` as well as `READ_DIR`, so the check never depends on the VFS
@@ -124,6 +143,30 @@ pub fn open_access(access_mode: u32, directory: bool) -> u64 {
         (1, false) => WRITE_FILE,
         _ => READ_FILE | WRITE_FILE,
     }
+}
+
+/// Hardened open(2) access-right mapping incorporating `O_CREAT`, `O_TRUNC`, and
+/// `O_APPEND` so `O_RDONLY | O_TRUNC`, `O_RDONLY | O_CREAT`, or `O_RDONLY | O_APPEND`
+/// can never slip past a read-only Landlock grant. Output stays within `FS_V2`.
+pub const fn open_flags_access(open_flags: u32, directory: bool) -> u64 {
+    let base = match (open_flags & 3, directory) {
+        (0, true) => READ_DIR,
+        (_, true) => READ_DIR | WRITE_FILE,
+        (0, false) => READ_FILE,
+        (1, false) => WRITE_FILE,
+        _ => READ_FILE | WRITE_FILE,
+    };
+    if directory {
+        return base;
+    }
+    let mut req = base;
+    if (open_flags & (O_TRUNC_FLAG | O_APPEND_FLAG)) != 0 {
+        req |= WRITE_FILE;
+    }
+    if (open_flags & O_CREAT_FLAG) != 0 {
+        req |= MAKE_REG;
+    }
+    req
 }
 /// Linux limit on stacked restriction layers.
 pub const MAX_LAYERS: usize = 16;
@@ -366,6 +409,18 @@ impl<T: Eq, const N: usize> Ruleset<T, N> {
             }
         }
         Err(Error::Full)
+    }
+
+    /// Insert a strictly read-only grant (`READ_FILE`, `READ_DIR`, `EXECUTE`).
+    /// Fails closed with [`Error::Permission`] if any mutating or unknown right bit is set.
+    pub fn add_read_only(&mut self, object: Object<T>, allowed: u64) -> Result<(), Error> {
+        if allowed == 0 {
+            return Err(Error::Empty);
+        }
+        if !is_read_only_grant(allowed) {
+            return Err(Error::Permission);
+        }
+        self.add(object, allowed)
     }
 
     /// Adds a validated `LANDLOCK_RULE_NAMESPACE` rule to this ruleset.
@@ -995,5 +1050,163 @@ fn landlock_refer_no_right_escalation_and_eacces_precedence() {
     } else if handled != 0 && !same_parent && res.is_ok() {
         assert!((src_rights & REFER) != 0 && (dst_rights & REFER) != 0);
         assert_eq!((dst_rights & handled) & !(src_rights & handled), 0);
+    }
+}
+
+/// Summary produced by [`run_guest_landlock_ro_oracle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LandlockRoOracleReport {
+    /// Total read-only Landlock oracle checks executed and passed.
+    pub checks_passed: u32,
+}
+
+/// Runs the 7-check guest capability oracle verifying read-only Landlock grants
+/// allow read/exec while strictly denying writes, `O_TRUNC`/`O_CREAT`/`O_APPEND`,
+/// directory mutations, cross-directory `REFER`, and stacking escalation (`DAB-172`).
+pub fn run_guest_landlock_ro_oracle() -> Result<LandlockRoOracleReport, &'static str> {
+    let mut rules =
+        Ruleset::<u8, 4>::create_v74(FS_V2, 0, 0).map_err(|_| "failed to create v2 ruleset")?;
+    // 1. Read-only helper rejects mutating rights and empty masks.
+    if rules.add_read_only(Object::Directory(1), 0) != Err(Error::Empty) {
+        return Err("empty read-only grant must fail");
+    }
+    if rules.add_read_only(Object::Directory(1), READ_FILE | WRITE_FILE) != Err(Error::Permission) {
+        return Err("write right accepted by add_read_only");
+    }
+    if rules.add_read_only(Object::Directory(1), READ_FILE | REFER) != Err(Error::Permission) {
+        return Err("REFER right accepted by add_read_only");
+    }
+    if rules.add_read_only(Object::Directory(1), READ_FILE | TRUNCATE) != Err(Error::Permission) {
+        return Err("TRUNCATE right accepted by add_read_only");
+    }
+    rules
+        .add_read_only(Object::Directory(1), READ_ONLY_FS_RIGHTS)
+        .map_err(|_| "failed to install read-only directory grant")?;
+    let mut domain = Domain::UNRESTRICTED;
+    domain
+        .restrict_self(rules, true, 0)
+        .map_err(|_| "failed to restrict domain")?;
+
+    // 2. Read-only requests on granted subtree succeed.
+    if !domain.allows(&Object::File(2), &[1], READ_FILE)
+        || !domain.allows(&Object::File(2), &[1], EXECUTE | READ_FILE)
+        || !domain.allows(&Object::Directory(3), &[1], READ_DIR)
+    {
+        return Err("read-only grant denied allowed read/exec");
+    }
+    // 3. All FS_V2 mutating rights are strictly denied under read-only grant.
+    let mutating_v2 = FS_V2 & !READ_ONLY_FS_RIGHTS;
+    let mut bit = 0u32;
+    while bit < 14 {
+        let right = 1u64 << bit;
+        if (mutating_v2 & right) != 0 && domain.allows(&Object::File(2), &[1], right) {
+            return Err("read-only grant permitted mutating right");
+        }
+        bit += 1;
+    }
+    // 4. Hardened open_flags_access blocks O_RDONLY combined with O_TRUNC/O_CREAT/O_APPEND.
+    for flags in [
+        1u32,
+        2,
+        O_TRUNC_FLAG,
+        O_CREAT_FLAG,
+        O_APPEND_FLAG,
+        O_TRUNC_FLAG | O_CREAT_FLAG,
+    ] {
+        let req = open_flags_access(flags, false);
+        if domain.allows(&Object::File(2), &[1], req) {
+            return Err("mutating open flags bypassed read-only grant");
+        }
+    }
+    // 5. Cross-directory REFER fails closed under read-only grant.
+    if domain
+        .allows_refer(ReferKind::Rename, false, &[1], &[1], false)
+        .is_ok()
+    {
+        return Err("cross-dir REFER allowed under read-only grant");
+    }
+    // 6. Unrelated path without grant fails closed even for READ_FILE.
+    if domain.allows(&Object::File(9), &[8], READ_FILE) {
+        return Err("unrelated path allowed under read-only grant");
+    }
+    // 7. Stacking a second layer that grants WRITE_FILE never restores write access.
+    let mut layer2 =
+        Ruleset::<u8, 4>::create_v74(FS_V2, 0, 0).map_err(|_| "failed to create layer2")?;
+    layer2
+        .add(Object::Directory(1), READ_FILE | WRITE_FILE)
+        .map_err(|_| "failed to add layer2 grant")?;
+    domain
+        .restrict_self(layer2, true, 0)
+        .map_err(|_| "failed to stack layer2")?;
+    if domain.allows(&Object::File(2), &[1], WRITE_FILE)
+        || !domain.allows(&Object::File(2), &[1], READ_FILE)
+    {
+        return Err("stacking violated read-only monotonicity");
+    }
+
+    Ok(LandlockRoOracleReport { checks_passed: 7 })
+}
+
+#[cfg(test)]
+#[test]
+fn guest_landlock_ro_oracle_enforces_strict_read_only_grants() {
+    assert_eq!(
+        run_guest_landlock_ro_oracle(),
+        Ok(LandlockRoOracleReport { checks_passed: 7 })
+    );
+    assert!(is_read_only_grant(READ_FILE));
+    assert!(is_read_only_grant(READ_ONLY_FS_RIGHTS));
+    assert!(!is_read_only_grant(0));
+    assert!(!is_read_only_grant(READ_FILE | WRITE_FILE));
+    assert!(!is_read_only_grant(READ_FILE | TRUNCATE));
+    assert_eq!(open_flags_access(0, false), READ_FILE);
+    assert_eq!(
+        open_flags_access(O_TRUNC_FLAG, false),
+        READ_FILE | WRITE_FILE
+    );
+    assert_eq!(
+        open_flags_access(O_APPEND_FLAG, false),
+        READ_FILE | WRITE_FILE
+    );
+    assert_eq!(open_flags_access(O_CREAT_FLAG, false), READ_FILE | MAKE_REG);
+    assert_eq!(open_flags_access(O_TRUNC_FLAG, true), READ_DIR);
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(4)]
+fn landlock_ro_grant_denies_all_mutating_ops() {
+    let allowed: u64 = kani::any();
+    let mut rules = Ruleset::<u8, 1>::create_v74(FS_V2, 0, 0).unwrap();
+    let res = rules.add_read_only(Object::Directory(1), allowed);
+    if res.is_ok() {
+        assert!(is_read_only_grant(allowed));
+        assert_eq!(allowed & MUTATING_FS_RIGHTS, 0);
+        let mut dom = Domain::UNRESTRICTED;
+        dom.restrict_self(rules, true, 0).unwrap();
+        let req = kani::any::<u64>() & (FS_V2 & !READ_ONLY_FS_RIGHTS);
+        if req != 0 {
+            assert!(!dom.allows(&Object::File(2), &[1], req));
+        }
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn landlock_open_flags_access_requires_write_or_make_on_mutation() {
+    let flags: u32 = kani::any();
+    let req = open_flags_access(flags, false);
+    assert_eq!(req & !FS_V2, 0);
+    if (flags & (O_TRUNC_FLAG | O_APPEND_FLAG)) != 0 {
+        assert!((req & WRITE_FILE) != 0);
+        assert!(!is_read_only_grant(req));
+    }
+    if (flags & O_CREAT_FLAG) != 0 {
+        assert!((req & MAKE_REG) != 0);
+        assert!(!is_read_only_grant(req));
+    }
+    if (flags & 3) != 0 {
+        assert!((req & WRITE_FILE) != 0);
+        assert!(!is_read_only_grant(req));
     }
 }
