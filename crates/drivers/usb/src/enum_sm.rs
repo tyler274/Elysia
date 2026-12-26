@@ -124,7 +124,8 @@ pub fn reset_root_port<M: PortMmio>(
         return Err(EnumError::InvalidPort);
     }
     let initial = mmio.read_portsc(port_id);
-    if (initial & XHCI_PORTSC_CCS) == 0 {
+    // Reject all-ones MMIO bus-fault / surprise-removal poison read (`DAB-1213`).
+    if initial == u32::MAX || (initial & XHCI_PORTSC_CCS) == 0 {
         return Err(EnumError::NoDevice);
     }
 
@@ -134,6 +135,9 @@ pub fn reset_root_port<M: PortMmio>(
     let mut i = 0u32;
     while i < max_iters {
         let cur = mmio.read_portsc(port_id);
+        if cur == u32::MAX {
+            return Err(EnumError::NoDevice);
+        }
         if portsc_reset_done(cur) {
             settled = Some(cur);
             break;
@@ -152,7 +156,7 @@ pub fn reset_root_port<M: PortMmio>(
     );
 
     let final_portsc = mmio.read_portsc(port_id);
-    if (final_portsc & XHCI_PORTSC_CCS) == 0 {
+    if final_portsc == u32::MAX || (final_portsc & XHCI_PORTSC_CCS) == 0 {
         return Err(EnumError::NoDevice);
     }
     if (final_portsc & XHCI_PORTSC_PED) == 0 {
@@ -924,5 +928,50 @@ mod tests {
             s2,
             XhciEnumState::Fault(EnumError::CommandFailed(CompletionCode::NoSlotsAvailable))
         );
+    }
+
+    #[test]
+    fn redteam_w69g_reset_root_port_rejects_hot_unplug_poison() {
+        struct ScriptedMmio {
+            reads: &'static [u32],
+            idx: usize,
+            writes: usize,
+        }
+        impl PortMmio for ScriptedMmio {
+            fn read_portsc(&mut self, _port: u8) -> u32 {
+                let v = self.reads.get(self.idx).copied().unwrap_or(u32::MAX);
+                self.idx += 1;
+                v
+            }
+            fn write_portsc(&mut self, _port: u8, _val: u32) {
+                self.writes += 1;
+            }
+        }
+
+        // Initial all-ones poison read aborts immediately with zero writes.
+        let mut m1 = ScriptedMmio {
+            reads: &[u32::MAX],
+            idx: 0,
+            writes: 0,
+        };
+        assert_eq!(reset_root_port(&mut m1, 1, 100), Err(EnumError::NoDevice));
+        assert_eq!(m1.writes, 0);
+
+        // Mid-poll surprise removal aborts on the poisoned read without spinning max_iters.
+        let mut m2 = ScriptedMmio {
+            reads: &[XHCI_PORTSC_CCS, u32::MAX],
+            idx: 0,
+            writes: 0,
+        };
+        assert_eq!(reset_root_port(&mut m2, 1, 100), Err(EnumError::NoDevice));
+        assert_eq!(m2.idx, 2);
+
+        // Post-clear surprise removal fails closed with NoDevice.
+        let mut m3 = ScriptedMmio {
+            reads: &[XHCI_PORTSC_CCS, XHCI_PORTSC_PRC, u32::MAX],
+            idx: 0,
+            writes: 0,
+        };
+        assert_eq!(reset_root_port(&mut m3, 1, 100), Err(EnumError::NoDevice));
     }
 }

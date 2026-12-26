@@ -455,17 +455,39 @@ impl Iterator for FatArchIter<'_> {
     }
 }
 
-/// Select and return the validated Mach-O slice matching `preferred_cputype`
-/// from a Universal/Fat binary.
-pub fn select_fat_slice(data: &[u8], preferred_cputype: u32) -> Result<&[u8], MachOError> {
-    let mut found: Option<FatArch> = None;
+/// Check whether two validated fat architecture slices overlap as half-open
+/// byte ranges `[offset, offset + size)`.
+#[inline]
+pub(crate) fn fat_slices_overlap(a: &FatArch, b: &FatArch) -> Result<bool, MachOError> {
+    let a_end = a.offset.checked_add(a.size).ok_or(MachOError::Overflow)?;
+    let b_end = b.offset.checked_add(b.size).ok_or(MachOError::Overflow)?;
+    Ok(a.offset < b_end && b.offset < a_end)
+}
+
+/// Parse and validate all architecture entries in a Universal/Fat binary,
+/// rejecting out-of-bounds, misaligned, overflowing, or overlapping slices.
+pub fn parse_fat_slices(data: &[u8]) -> Result<alloc::vec::Vec<FatArch>, MachOError> {
+    let mut slices = alloc::vec::Vec::new();
     for item in iter_fat_arches(data)? {
         let arch = item?;
-        if arch.cputype.raw() == preferred_cputype && found.is_none() {
-            found = Some(arch);
+        for prev in &slices {
+            if fat_slices_overlap(prev, &arch)? {
+                return Err(MachOError::InvalidFatSlice);
+            }
         }
+        slices.push(arch);
     }
-    let arch = found.ok_or(MachOError::ArchNotFound)?;
+    Ok(slices)
+}
+
+/// Select and return the validated Mach-O slice matching `preferred_cputype`
+/// from a Universal/Fat binary, rejecting any binary with overlapping slices.
+pub fn select_fat_slice(data: &[u8], preferred_cputype: u32) -> Result<&[u8], MachOError> {
+    let slices = parse_fat_slices(data)?;
+    let arch = slices
+        .into_iter()
+        .find(|a| a.cputype.raw() == preferred_cputype)
+        .ok_or(MachOError::ArchNotFound)?;
     let start = usize::try_from(arch.offset).map_err(|_| MachOError::Overflow)?;
     let len = usize::try_from(arch.size).map_err(|_| MachOError::Overflow)?;
     let end = start.checked_add(len).ok_or(MachOError::Overflow)?;

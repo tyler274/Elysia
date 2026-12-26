@@ -28,6 +28,8 @@ pub enum BarError {
         offset: usize,
         width: usize,
     },
+    /// All-ones MMIO poison read (`0xFF` / `0xFFFF_FFFF`) indicating hot-unplug or bus fault.
+    BusPoisoned,
 }
 
 /// Checked PCIe BAR MMIO aperture enforcing alignment and non-overflowing bounds.
@@ -315,6 +317,9 @@ impl Rtl8126Mmio {
             let cmd = bus
                 .read_u8(regs::CHIP_CMD)
                 .map_err(|_| Rtl8126Error::InvalidDmaAddress)?;
+            if cmd == u8::MAX {
+                return Err(Rtl8126Error::BusPoisoned);
+            }
             if (cmd & regs::CR_RST) == 0 {
                 return Ok(polls);
             }
@@ -378,8 +383,13 @@ impl Rtl8126Mmio {
     }
 
     /// Reads and write-1-clears the interrupt status register (`ISR0_8125`).
+    ///
+    /// Fails closed on all-ones poison reads without writing back `0xFFFF_FFFF`.
     pub fn ack_isr(bus: &mut impl MmioBus) -> Result<u32, BarError> {
         let pending = bus.read_u32(regs::ISR0_8125)?;
+        if pending == u32::MAX {
+            return Err(BarError::BusPoisoned);
+        }
         if pending != 0 {
             bus.write_u32(regs::ISR0_8125, pending)?;
         }
@@ -412,6 +422,9 @@ impl Rtl8126Mmio {
             let raw = bus
                 .read_u32(regs::PHYAR)
                 .map_err(|_| Rtl8126Error::InvalidMdioRegister { reg })?;
+            if raw == u32::MAX {
+                return Err(Rtl8126Error::BusPoisoned);
+            }
             if let Some(val) = decode_phyar_read(raw) {
                 return Ok(val);
             }
@@ -430,6 +443,9 @@ impl Rtl8126Mmio {
             let raw = bus
                 .read_u32(regs::PHYAR)
                 .map_err(|_| Rtl8126Error::InvalidMdioRegister { reg })?;
+            if raw == u32::MAX {
+                return Err(Rtl8126Error::BusPoisoned);
+            }
             if phyar_write_complete(raw) {
                 return Ok(());
             }

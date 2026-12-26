@@ -14,7 +14,11 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![warn(missing_docs)]
 
+pub mod exit_guard;
 pub mod guest;
 pub mod policy;
 pub mod probe;
 pub mod serial;
+
+#[cfg(kani)]
+mod kani_proofs;

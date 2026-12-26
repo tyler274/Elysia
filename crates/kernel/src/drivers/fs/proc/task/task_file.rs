@@ -63,6 +63,16 @@ impl ProcTaskFileInode {
         let Some(task) = find_task_by_tid(self.tid) else {
             return Ok(b"State:\tGone\n".to_vec());
         };
+        if matches!(
+            self.file_type,
+            TaskFileType::Maps | TaskFileType::Exe | TaskFileType::Cwd | TaskFileType::Root
+        ) {
+            crate::process::ptrace::check_ptrace_or_vm_access(
+                &current_work(),
+                &task,
+                security::ptrace::PtraceMode::Read,
+            )?;
+        }
         let state = task.state.load(Ordering::Relaxed);
         let name = task.comm.lock_save_irq();
         let text = match self.file_type {

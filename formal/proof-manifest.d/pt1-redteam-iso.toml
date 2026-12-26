@@ -1,0 +1,12 @@
+[[entry]]
+proof = "formal/verus/pt1_syscall_iso_invariants.rs"
+targets = [
+  "crates/security/security/src/redteam_iso.rs",
+]
+symbols = [
+  "scrub_kmsg_pointers_in_place",
+  "can_ptrace_strict_partition",
+  "IsoAuditCounters",
+]
+constants = { KPTR_PREFIX_F_COUNT = 4, KPTR_BARE_HEX_LEN = 16, KPTR_MAX_HEX_DIGITS = 16 }
+binding = "model-bound"
