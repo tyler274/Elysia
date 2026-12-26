@@ -1344,6 +1344,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "elysia-virtio-fs"
+version = "0.1.0"
+dependencies = [
+ "loom",
+]
+
+[[package]]
+name = "elysia-virtio-vsock"
+version = "0.1.0"
+dependencies = [
+ "loom",
+]
+
+[[package]]
 name = "elysia-vmm"
 version = "0.2.2"
 dependencies = [
