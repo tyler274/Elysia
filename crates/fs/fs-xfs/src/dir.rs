@@ -40,7 +40,7 @@ pub fn validate_name(name: &str) -> Result<(), XfsError> {
     if name == "." || name == ".." {
         return Err(XfsError::InvalidName);
     }
-    if name.contains('/') || name.as_bytes().contains(&0) {
+    if name.contains('/') || name.contains('\\') || name.as_bytes().contains(&0) {
         return Err(XfsError::InvalidName);
     }
     Ok(())
