@@ -137,20 +137,24 @@ pub const fn decode_memory_bar(
     mask_lo: u32,
     mask_hi: u32,
 ) -> Option<PciBar> {
-    if (orig_lo & BAR_IO_SPACE) != 0 {
+    if (orig_lo & BAR_IO_SPACE) != 0 || orig_lo == u32::MAX {
         return None;
     }
     let bar_type = orig_lo & BAR_MEM_TYPE_MASK;
     let prefetchable = (orig_lo & BAR_MEM_PREFETCHABLE) != 0;
 
     if bar_type == BAR_MEM_TYPE_64 {
+        // Reject all-ones hot-unplug / bus-fault BAR probe reads (`DAB-1213`).
+        if mask_lo == u32::MAX && mask_hi == u32::MAX {
+            return None;
+        }
         let base = ((orig_hi as u64) << 32) | ((orig_lo & !0xFu32) as u64);
         let mask = ((mask_hi as u64) << 32) | ((mask_lo & !0xFu32) as u64);
         if mask == 0 {
             return None;
         }
         let size = (!mask).wrapping_add(1);
-        if size == 0 || !size.is_power_of_two() {
+        if size == 0 || !size.is_power_of_two() || base.checked_add(size - 1).is_none() {
             return None;
         }
         Some(PciBar::Memory {
@@ -160,6 +164,9 @@ pub const fn decode_memory_bar(
             prefetchable,
         })
     } else if bar_type == 0 {
+        if mask_lo == u32::MAX {
+            return None;
+        }
         let base = (orig_lo & !0xFu32) as u64;
         let mask = mask_lo & !0xFu32;
         if mask == 0 {
@@ -357,6 +364,21 @@ mod tests {
         assert_eq!(dma_page_count(0x1800, 4096), Some(2));
         assert_eq!(dma_page_count(0x1000, 0), None);
         assert_eq!(dma_page_count(u64::MAX - 10, 32), None);
+    }
+
+    #[test]
+    fn redteam_w69g_decode_memory_bar_rejects_hot_unplug_poison() {
+        // All-ones 32-bit BAR probe read must fail closed (`None`), not fabricate a 16B BAR.
+        assert_eq!(decode_memory_bar(0xFFFF_FFF0, 0, u32::MAX, 0), None);
+        assert_eq!(
+            decode_memory_bar(u32::MAX, u32::MAX, u32::MAX, u32::MAX),
+            None
+        );
+        // All-ones 64-bit BAR probe read must fail closed.
+        assert_eq!(
+            decode_memory_bar(0x0000_000C, 0xFFFF_FFFF, u32::MAX, u32::MAX),
+            None
+        );
     }
 }
 

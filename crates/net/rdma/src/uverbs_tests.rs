@@ -1773,3 +1773,587 @@ fn query_qp_modify_srq_query_srq_and_abort_post_send_requeue() {
     assert!(gate.try_begin_dma().is_err());
     assert!(file.check_invariants());
 }
+
+fn reg_dmabuf_mr_ex_cmd(
+    pd: u32,
+    offset: u64,
+    length: u64,
+    iova: u64,
+    fd: i32,
+    access: u32,
+) -> Vec<u8> {
+    use crate::uapi::CMD_EX_REG_DMABUF_MR;
+    let mut ex_buf = Vec::new();
+    ex_buf.extend_from_slice(&CMD_EX_REG_DMABUF_MR.to_le_bytes());
+    ex_buf.extend_from_slice(&5u16.to_le_bytes());
+    ex_buf.extend_from_slice(&2u16.to_le_bytes());
+    ex_buf.extend_from_slice(&RESP.to_le_bytes());
+    ex_buf.extend_from_slice(&0u16.to_le_bytes());
+    ex_buf.extend_from_slice(&0u16.to_le_bytes());
+    ex_buf.extend_from_slice(&0u32.to_le_bytes());
+    ex_buf.extend_from_slice(&offset.to_le_bytes());
+    ex_buf.extend_from_slice(&length.to_le_bytes());
+    ex_buf.extend_from_slice(&iova.to_le_bytes());
+    ex_buf.extend_from_slice(&pd.to_le_bytes());
+    ex_buf.extend_from_slice(&fd.to_le_bytes());
+    ex_buf.extend_from_slice(&access.to_le_bytes());
+    ex_buf.extend_from_slice(&0u32.to_le_bytes());
+    ex_buf
+}
+
+fn modify_qp_qkey_cmd(qp: u32, qkey: u32) -> Vec<u8> {
+    use crate::loopback::IB_QP_QKEY;
+    let mut body = alloc::vec![0u8; 112];
+    body[64..68].copy_from_slice(&qp.to_le_bytes());
+    body[68..72].copy_from_slice(&IB_QP_QKEY.to_le_bytes());
+    body[72..76].copy_from_slice(&qkey.to_le_bytes());
+    write(CMD_MODIFY_QP, 0, &body)
+}
+
+#[test]
+fn uc_loopback_e2e_send_write_imm_and_rejects_rdma_read() {
+    use crate::access::Access;
+    use crate::loopback::{
+        IB_QP_STATE, IB_QPS_RESET, IB_QPT_UC, IB_QPT_UD, IB_SEND_SIGNALED, IB_WC_RDMA_WRITE,
+        IB_WC_RECV, IB_WC_RECV_RDMA_WITH_IMM, IB_WC_SEND, IB_WC_WITH_IMM, IB_WR_RDMA_READ,
+        IB_WR_RDMA_WRITE, IB_WR_RDMA_WRITE_WITH_IMM, IB_WR_SEND, IB_WR_SEND_WITH_IMM,
+        LoopbackCopyOp, RoceOpcode,
+    };
+    use crate::quota::{MemlockAccount, PAGE_SIZE, PinLimits};
+    use elymalloc_core::{ArenaConfig, ArenaQuota};
+
+    let memlock = Arc::new(MemlockAccount::new());
+    let partition = Arc::new(ArenaQuota::new(ArenaConfig::partition(
+        4 * PAGE_SIZE as usize,
+    )));
+    let mut file = UverbsFile::with_pin_quota(
+        Arc::new(PdBudget::new(16)),
+        Arc::new(ArenaQuota::new(ArenaConfig::partition(16))),
+        Arc::clone(&memlock),
+        Arc::clone(&partition),
+        PinLimits {
+            memlock_bytes: Some(4 * PAGE_SIZE),
+            cap_ipc_lock: false,
+        },
+    )
+    .unwrap();
+    get_context(&mut file).unwrap();
+    let pd = alloc_pd(&mut file);
+    let Outcome::Reply { reply, .. } = run(&mut file, &create_cq_cmd(8, -1)).unwrap() else {
+        panic!();
+    };
+    let send_cq = u32_le(&reply.bytes, 0);
+    let Outcome::Reply { reply, .. } = run(&mut file, &create_cq_cmd(8, -1)).unwrap() else {
+        panic!();
+    };
+    let recv_cq = u32_le(&reply.bytes, 0);
+    let rw = (Access::LOCAL_WRITE | Access::REMOTE_READ | Access::REMOTE_WRITE).bits();
+    let Outcome::Reply { reply, .. } =
+        run(&mut file, &reg_mr_cmd(pd, 0x10_0000, PAGE_SIZE, 0, rw)).unwrap()
+    else {
+        panic!();
+    };
+    let mr_tx = u32_le(&reply.bytes, 0);
+
+    // Register receiver MR through Command::RegDmabufMr via execute_with_dmabuf.
+    let dmabuf_buf = reg_dmabuf_mr_ex_cmd(pd, 0, PAGE_SIZE, 0x20_0000, 7, rw);
+    let dmabuf_cmd = decode_write(&dmabuf_buf).unwrap();
+    let Outcome::Reply { reply, undo } = file
+        .execute_with_dmabuf(&SoftDevice::elysia(16), dmabuf_cmd, |fd| {
+            assert_eq!(fd, 7);
+            Ok((9001, PAGE_SIZE))
+        })
+        .unwrap()
+    else {
+        panic!("expected RegDmabufMr reply");
+    };
+    let mr_rx = u32_le(&reply.bytes, 0);
+    assert_eq!(undo, Some(UndoObject::Mr(mr_rx)));
+    assert!(file.is_dmabuf_mr(mr_rx));
+
+    let Outcome::Reply { reply, .. } = run(
+        &mut file,
+        &create_qp_cmd(pd, send_cq, send_cq, IB_QPT_UC, 0),
+    )
+    .unwrap() else {
+        panic!();
+    };
+    let qp1 = u32_le(&reply.bytes, 0);
+    let Outcome::Reply { reply, .. } = run(
+        &mut file,
+        &create_qp_cmd(pd, recv_cq, recv_cq, IB_QPT_UC, 0),
+    )
+    .unwrap() else {
+        panic!();
+    };
+    let qp2 = u32_le(&reply.bytes, 0);
+    let qpn2 = u32_le(&reply.bytes, 4);
+
+    // UC -> RESET peer fails closed even on RDMA_WRITE_WITH_IMM.
+    transition_to_rts(&mut file, qp1, qpn2);
+    assert_eq!(
+        run(
+            &mut file,
+            &post_send_cmd(
+                qp1,
+                0x11,
+                IB_WR_RDMA_WRITE_WITH_IMM,
+                IB_SEND_SIGNALED,
+                0xdead_0001,
+                (0x20_0000, mr_rx),
+                &[(0x10_0000, 32, mr_tx)],
+            ),
+        )
+        .unwrap_err(),
+        UverbsError::Inval
+    );
+
+    transition_to_rts(&mut file, qp2, 0);
+
+    // IB_QPT_UC forbids RDMA_READ.
+    assert_eq!(
+        run(
+            &mut file,
+            &post_send_cmd(
+                qp1,
+                0x12,
+                IB_WR_RDMA_READ,
+                IB_SEND_SIGNALED,
+                0,
+                (0x20_0000, mr_rx),
+                &[(0x10_0000, 32, mr_tx)],
+            ),
+        )
+        .unwrap_err(),
+        UverbsError::Inval
+    );
+
+    // Cross-transport UC -> UD peer is rejected.
+    let Outcome::Reply { reply, .. } = run(
+        &mut file,
+        &create_qp_cmd(pd, recv_cq, recv_cq, IB_QPT_UD, 0),
+    )
+    .unwrap() else {
+        panic!();
+    };
+    let qp_ud = u32_le(&reply.bytes, 0);
+    let qpn_ud = u32_le(&reply.bytes, 4);
+    transition_to_rts(&mut file, qp_ud, 0);
+    run(
+        &mut file,
+        &modify_qp_cmd(qp1, IB_QP_STATE, IB_QPS_RESET, 0, 0),
+    )
+    .unwrap();
+    transition_to_rts(&mut file, qp1, qpn_ud);
+    assert_eq!(
+        run(
+            &mut file,
+            &post_send_cmd(
+                qp1,
+                0x13,
+                IB_WR_SEND,
+                IB_SEND_SIGNALED,
+                0,
+                (0, 0),
+                &[(0x10_0000, 32, mr_tx)],
+            ),
+        )
+        .unwrap_err(),
+        UverbsError::Inval
+    );
+    let _ = run(
+        &mut file,
+        &modify_qp_cmd(qp1, IB_QP_STATE, IB_QPS_RESET, 0, 0),
+    )
+    .unwrap();
+    transition_to_rts(&mut file, qp1, qpn2);
+
+    // Post two receives on qp2 for SEND and SEND_WITH_IMM.
+    run(
+        &mut file,
+        &post_recv_cmd(CMD_POST_RECV, qp2, 0x201, &[(0x20_0000, 128, mr_rx)]),
+    )
+    .unwrap();
+    run(
+        &mut file,
+        &post_recv_cmd(CMD_POST_RECV, qp2, 0x202, &[(0x20_0000, 128, mr_rx)]),
+    )
+    .unwrap();
+
+    // UC SEND_WITH_IMM: abort requeues recv WR so the next SEND consumes it.
+    let Outcome::PostSend(prep_abort) = run(
+        &mut file,
+        &post_send_cmd(
+            qp1,
+            0x100,
+            IB_WR_SEND_WITH_IMM,
+            IB_SEND_SIGNALED,
+            0xaaaa_bbbb,
+            (0, 0),
+            &[(0x10_0000, 48, mr_tx)],
+        ),
+    )
+    .unwrap() else {
+        panic!("expected PreparedSend");
+    };
+    assert_eq!(
+        prep_abort.wrs[0].frame.bth.opcode,
+        RoceOpcode::UcSendOnlyWithImm
+    );
+    assert!(matches!(
+        prep_abort.wrs[0].copy_op,
+        LoopbackCopyOp::SendRecv { .. }
+    ));
+    file.abort_post_send(prep_abort);
+
+    // UC SEND, SEND_WITH_IMM, RDMA_WRITE, and RDMA_WRITE_WITH_IMM all succeed end-to-end.
+    for (wr_id, op, expected_roce, imm, remote) in [
+        (0x101u64, IB_WR_SEND, RoceOpcode::UcSendOnly, 0u32, (0, 0)),
+        (
+            0x102,
+            IB_WR_SEND_WITH_IMM,
+            RoceOpcode::UcSendOnlyWithImm,
+            0x1234_5678,
+            (0, 0),
+        ),
+        (
+            0x103,
+            IB_WR_RDMA_WRITE,
+            RoceOpcode::UcRdmaWriteOnly,
+            0,
+            (0x20_0000, mr_rx),
+        ),
+        (
+            0x104,
+            IB_WR_RDMA_WRITE_WITH_IMM,
+            RoceOpcode::UcRdmaWriteOnlyWithImm,
+            0x8765_4321,
+            (0x20_0000, mr_rx),
+        ),
+    ] {
+        let Outcome::PostSend(prep) = run(
+            &mut file,
+            &post_send_cmd(
+                qp1,
+                wr_id,
+                op,
+                IB_SEND_SIGNALED,
+                imm,
+                remote,
+                &[(0x10_0000, 32, mr_tx)],
+            ),
+        )
+        .unwrap() else {
+            panic!("expected PreparedSend");
+        };
+        assert_eq!(prep.wrs[0].frame.bth.opcode, expected_roce);
+        assert_eq!(prep.wrs[0].frame.bth.dest_qp, qpn2);
+        file.complete_post_send(prep).unwrap();
+    }
+
+    // Revoking mr_rx while a UC RDMA_WRITE holds its DmaTicket returns Busy until abort.
+    let Outcome::PostSend(prep_busy) = run(
+        &mut file,
+        &post_send_cmd(
+            qp1,
+            0x105,
+            IB_WR_RDMA_WRITE,
+            IB_SEND_SIGNALED,
+            0,
+            (0x20_0000, mr_rx),
+            &[(0x10_0000, 32, mr_tx)],
+        ),
+    )
+    .unwrap() else {
+        panic!("expected PreparedSend");
+    };
+    assert_eq!(
+        run(&mut file, &write(CMD_DEREG_MR, 0, &mr_rx.to_le_bytes())).unwrap_err(),
+        UverbsError::Busy
+    );
+    file.abort_post_send(prep_busy);
+    assert!(file.dereg_mr(mr_rx).is_ok());
+
+    let (_, send_wcs) = file.poll_cq(send_cq, 4, RESP, 256).unwrap();
+    assert_eq!(send_wcs.len(), 4);
+    assert_eq!(send_wcs[0].opcode, IB_WC_SEND);
+    assert_eq!(send_wcs[1].opcode, IB_WC_SEND);
+    assert_eq!(send_wcs[2].opcode, IB_WC_RDMA_WRITE);
+    assert_eq!(send_wcs[3].opcode, IB_WC_RDMA_WRITE);
+
+    let (_, recv_wcs) = file.poll_cq(recv_cq, 4, RESP, 256).unwrap();
+    assert_eq!(recv_wcs.len(), 3);
+    assert_eq!(recv_wcs[0].wr_id, 0x201);
+    assert_eq!(recv_wcs[0].opcode, IB_WC_RECV);
+    assert_eq!(recv_wcs[1].wr_id, 0x202);
+    assert_eq!(recv_wcs[1].opcode, IB_WC_RECV);
+    assert_eq!(recv_wcs[1].wc_flags, IB_WC_WITH_IMM);
+    assert_eq!(recv_wcs[1].ex, 0x1234_5678);
+    assert_eq!(recv_wcs[2].opcode, IB_WC_RECV_RDMA_WITH_IMM);
+    assert_eq!(recv_wcs[2].wc_flags, IB_WC_WITH_IMM);
+    assert_eq!(recv_wcs[2].ex, 0x8765_4321);
+
+    let _ = qp_ud;
+    assert!(file.check_invariants());
+    file.teardown();
+    assert!(!file.is_dmabuf_mr(mr_rx));
+    assert_eq!(memlock.pinned_pages(), 0);
+    assert_eq!(partition.stats().live_bytes, 0);
+}
+
+#[test]
+fn ud_loopback_e2e_send_imm_qkey_and_rejects_rdma_ops() {
+    use crate::access::Access;
+    use crate::loopback::{
+        IB_QP_QKEY, IB_QPT_UD, IB_SEND_SIGNALED, IB_WC_RECV, IB_WC_SEND, IB_WC_WITH_IMM,
+        IB_WR_RDMA_READ, IB_WR_RDMA_WRITE, IB_WR_RDMA_WRITE_WITH_IMM, IB_WR_SEND,
+        IB_WR_SEND_WITH_IMM, RoceOpcode,
+    };
+    use crate::uapi::CMD_QUERY_QP;
+
+    let mut file = new_file();
+    get_context(&mut file).unwrap();
+    let pd = alloc_pd(&mut file);
+    let Outcome::Reply { reply, .. } = run(&mut file, &create_cq_cmd(8, -1)).unwrap() else {
+        panic!();
+    };
+    let send_cq = u32_le(&reply.bytes, 0);
+    let Outcome::Reply { reply, .. } = run(&mut file, &create_cq_cmd(8, -1)).unwrap() else {
+        panic!();
+    };
+    let recv_cq = u32_le(&reply.bytes, 0);
+    let rw = (Access::LOCAL_WRITE | Access::REMOTE_WRITE | Access::REMOTE_READ).bits();
+    let Outcome::Reply { reply, .. } =
+        run(&mut file, &reg_mr_cmd(pd, 0x10_0000, 4096, 0, rw)).unwrap()
+    else {
+        panic!();
+    };
+    let mr_tx = u32_le(&reply.bytes, 0);
+    let Outcome::Reply { reply, .. } =
+        run(&mut file, &reg_mr_cmd(pd, 0x20_0000, 4096, 0, rw)).unwrap()
+    else {
+        panic!();
+    };
+    let mr_rx = u32_le(&reply.bytes, 0);
+
+    let Outcome::Reply { reply, .. } = run(
+        &mut file,
+        &create_qp_cmd(pd, send_cq, send_cq, IB_QPT_UD, 0),
+    )
+    .unwrap() else {
+        panic!();
+    };
+    let qp1 = u32_le(&reply.bytes, 0);
+    let Outcome::Reply { reply, .. } = run(
+        &mut file,
+        &create_qp_cmd(pd, recv_cq, recv_cq, IB_QPT_UD, 0),
+    )
+    .unwrap() else {
+        panic!();
+    };
+    let qp2 = u32_le(&reply.bytes, 0);
+    let qpn2 = u32_le(&reply.bytes, 4);
+
+    transition_to_rts(&mut file, qp1, qpn2);
+    transition_to_rts(&mut file, qp2, 0);
+
+    // Configure matching qkey on qp1 and qp2; verify QUERY_QP reports it.
+    run(&mut file, &modify_qp_qkey_cmd(qp1, 0x1122_3344)).unwrap();
+    run(&mut file, &modify_qp_qkey_cmd(qp2, 0x9999_0000)).unwrap();
+
+    let mut qreq = Vec::new();
+    qreq.extend_from_slice(&RESP.to_le_bytes());
+    qreq.extend_from_slice(&qp1.to_le_bytes());
+    qreq.extend_from_slice(&IB_QP_QKEY.to_le_bytes());
+    let Outcome::Reply { reply, .. } = run(&mut file, &write(CMD_QUERY_QP, 32, &qreq)).unwrap()
+    else {
+        panic!();
+    };
+    assert_eq!(u32_le(&reply.bytes, 84), 0x1122_3344);
+
+    // Mismatched qkey fails closed.
+    run(
+        &mut file,
+        &post_recv_cmd(CMD_POST_RECV, qp2, 0x301, &[(0x20_0000, 128, mr_rx)]),
+    )
+    .unwrap();
+    assert_eq!(
+        run(
+            &mut file,
+            &post_send_cmd(
+                qp1,
+                0x21,
+                IB_WR_SEND,
+                IB_SEND_SIGNALED,
+                0,
+                (0, 0),
+                &[(0x10_0000, 32, mr_tx)],
+            ),
+        )
+        .unwrap_err(),
+        UverbsError::Inval
+    );
+
+    // Align qkey on qp2.
+    run(&mut file, &modify_qp_qkey_cmd(qp2, 0x1122_3344)).unwrap();
+
+    // IB_QPT_UD rejects all RDMA_* opcodes.
+    for bad_op in [IB_WR_RDMA_WRITE, IB_WR_RDMA_WRITE_WITH_IMM, IB_WR_RDMA_READ] {
+        assert_eq!(
+            run(
+                &mut file,
+                &post_send_cmd(
+                    qp1,
+                    0x22,
+                    bad_op,
+                    IB_SEND_SIGNALED,
+                    0,
+                    (0x20_0000, mr_rx),
+                    &[(0x10_0000, 32, mr_tx)],
+                ),
+            )
+            .unwrap_err(),
+            UverbsError::Inval
+        );
+    }
+
+    // Post second recv and verify UD SEND + SEND_WITH_IMM end-to-end.
+    run(
+        &mut file,
+        &post_recv_cmd(CMD_POST_RECV, qp2, 0x302, &[(0x20_0000, 128, mr_rx)]),
+    )
+    .unwrap();
+
+    let Outcome::PostSend(prep1) = run(
+        &mut file,
+        &post_send_cmd(
+            qp1,
+            0x401,
+            IB_WR_SEND,
+            IB_SEND_SIGNALED,
+            0,
+            (0, 0),
+            &[(0x10_0000, 24, mr_tx)],
+        ),
+    )
+    .unwrap() else {
+        panic!("expected PreparedSend");
+    };
+    assert_eq!(prep1.wrs[0].frame.bth.opcode, RoceOpcode::UdSendOnly);
+    assert_eq!(prep1.wrs[0].frame.bth.dest_qp, qpn2);
+    file.complete_post_send(prep1).unwrap();
+
+    let Outcome::PostSend(prep2) = run(
+        &mut file,
+        &post_send_cmd(
+            qp1,
+            0x402,
+            IB_WR_SEND_WITH_IMM,
+            IB_SEND_SIGNALED,
+            0x0fed_cba9,
+            (0, 0),
+            &[(0x10_0000, 40, mr_tx)],
+        ),
+    )
+    .unwrap() else {
+        panic!("expected PreparedSend");
+    };
+    assert_eq!(prep2.wrs[0].frame.bth.opcode, RoceOpcode::UdSendOnlyWithImm);
+    file.complete_post_send(prep2).unwrap();
+
+    let (_, send_wcs) = file.poll_cq(send_cq, 4, RESP, 256).unwrap();
+    assert_eq!(send_wcs.len(), 2);
+    assert_eq!(send_wcs[0].opcode, IB_WC_SEND);
+    assert_eq!(send_wcs[1].opcode, IB_WC_SEND);
+
+    let (_, recv_wcs) = file.poll_cq(recv_cq, 4, RESP, 256).unwrap();
+    assert_eq!(recv_wcs.len(), 2);
+    assert_eq!(recv_wcs[0].wr_id, 0x301);
+    assert_eq!(recv_wcs[0].opcode, IB_WC_RECV);
+    assert_eq!(recv_wcs[0].byte_len, 24);
+    assert_eq!(recv_wcs[1].wr_id, 0x302);
+    assert_eq!(recv_wcs[1].wc_flags, IB_WC_WITH_IMM);
+    assert_eq!(recv_wcs[1].ex, 0x0fed_cba9);
+    assert_eq!(recv_wcs[1].byte_len, 40);
+    assert!(file.check_invariants());
+}
+
+#[test]
+fn execute_with_dmabuf_dispatches_and_revokes_safely() {
+    use crate::access::Access;
+    use crate::loopback::{IB_QPT_UC, IB_SEND_SIGNALED, IB_WR_SEND};
+    use crate::pin::PinPhase;
+    use crate::quota::PAGE_SIZE;
+
+    let mut file = new_file();
+    let dev = SoftDevice::elysia(16);
+    get_context(&mut file).unwrap();
+    let pd = alloc_pd(&mut file);
+    let rw = (Access::LOCAL_WRITE | Access::REMOTE_WRITE).bits();
+
+    // Resolver error propagates unchanged.
+    let buf = reg_dmabuf_mr_ex_cmd(pd, 0, PAGE_SIZE, 0x50_0000, 9, rw);
+    let cmd = decode_write(&buf).unwrap();
+    assert_eq!(
+        file.execute_with_dmabuf(&dev, cmd, |_| Err(UverbsError::NoEnt))
+            .unwrap_err(),
+        UverbsError::NoEnt
+    );
+
+    // Regular execute() keeps rejecting Command::RegDmabufMr with OpNotSupp.
+    assert_eq!(run(&mut file, &buf).unwrap_err(), UverbsError::OpNotSupp);
+
+    // execute_with_dmabuf delegates non-dmabuf commands cleanly.
+    let cq_buf = create_cq_cmd(4, -1);
+    let cq_cmd = decode_write(&cq_buf).unwrap();
+    let Outcome::Reply { reply, .. } = file
+        .execute_with_dmabuf(&dev, cq_cmd, |_| panic!("must not call resolver"))
+        .unwrap()
+    else {
+        panic!("expected cq reply");
+    };
+    let cq = u32_le(&reply.bytes, 0);
+
+    // Register via execute_with_dmabuf and verify revocation blocks POST_SEND admission.
+    let cmd = decode_write(&buf).unwrap();
+    let Outcome::Reply { reply, undo } = file
+        .execute_with_dmabuf(&dev, cmd, |fd| {
+            assert_eq!(fd, 9);
+            Ok((555, PAGE_SIZE))
+        })
+        .unwrap()
+    else {
+        panic!("expected dmabuf reply");
+    };
+    let dmr = u32_le(&reply.bytes, 0);
+    assert_eq!(undo, Some(UndoObject::Mr(dmr)));
+    assert_eq!(reply.bytes.len(), 16);
+
+    let Outcome::Reply { reply, .. } =
+        run(&mut file, &create_qp_cmd(pd, cq, cq, IB_QPT_UC, 0)).unwrap()
+    else {
+        panic!();
+    };
+    let qp = u32_le(&reply.bytes, 0);
+    transition_to_rts(&mut file, qp, 0);
+
+    let gate = file.dmabuf_mr_gate(dmr).unwrap();
+    assert_eq!(gate.phase(), PinPhase::Mapped);
+    assert!(gate.revoke());
+    assert!(
+        run(
+            &mut file,
+            &post_send_cmd(
+                qp,
+                0x77,
+                IB_WR_SEND,
+                IB_SEND_SIGNALED,
+                0,
+                (0, 0),
+                &[(0x50_0000, 16, dmr)],
+            ),
+        )
+        .is_err()
+    );
+    assert!(file.check_invariants());
+}
