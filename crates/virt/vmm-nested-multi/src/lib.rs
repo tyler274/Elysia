@@ -26,9 +26,11 @@ pub use arm64_nv2::{
 pub use hyperv::{
     CHANNELMSG_CLOSECHANNEL, CHANNELMSG_INITIATE_CONTACT, CHANNELMSG_OFFERCHANNEL,
     CHANNELMSG_OPENCHANNEL, CHANNELMSG_OPENCHANNEL_RESULT, CHANNELMSG_VERSION_RESPONSE,
-    HVSOCK_GUID_SUFFIX, HypervError, VMBUS_CHANNEL_TLNPI_PROVIDER_OFFER, VMBUS_OFFER_MSG_SIZE,
+    HVSOCK_GUID_SUFFIX, HypervError, MAX_NESTED_DEPTH, MIN_GUEST_VSOCK_CID, VMADDR_CID_ANY,
+    VMADDR_CID_HOST, VMBUS_CHANNEL_TLNPI_PROVIDER_OFFER, VMBUS_OFFER_MSG_SIZE,
     VMBUS_RING_HEADER_SIZE, VmbusChannelFsm, VmbusChannelState, VmbusOfferMsg, VmbusRingHeader,
-    hvsock_guid_to_vsock_port, vsock_port_to_hvsock_guid,
+    hvsock_guid_to_vsock_port, validate_hvsock_cid_isolation, validate_nested_depth,
+    vsock_port_to_hvsock_guid,
 };
 pub use riscv_h::{
     DecodedHgatp, HGATP64_MODE_SHIFT, HGATP64_PPN_MASK, HGATP64_VMID_MASK, HGATP64_VMID_SHIFT,
@@ -191,6 +193,29 @@ mod tests {
         assert_eq!(
             ring.bytes_to_read(1000),
             Err(HypervError::InvalidRingCapacity)
+        );
+    }
+
+    #[test]
+    fn hvsock_cid_isolation_and_nested_depth_cap() {
+        assert_eq!(validate_nested_depth(2), Ok(()));
+        assert_eq!(
+            validate_nested_depth(3),
+            Err(HypervError::NestedDepthExceeded)
+        );
+        assert_eq!(validate_hvsock_cid_isolation(12, 12, 2, true), Ok(()));
+        assert_eq!(validate_hvsock_cid_isolation(12, 2, 12, false), Ok(()));
+        assert_eq!(
+            validate_hvsock_cid_isolation(12, 2, 2, true),
+            Err(HypervError::VsockIsolationViolation)
+        );
+        assert_eq!(
+            validate_hvsock_cid_isolation(12, 12, 13, true),
+            Err(HypervError::VsockIsolationViolation)
+        );
+        assert_eq!(
+            validate_hvsock_cid_isolation(2, 2, 2, true),
+            Err(HypervError::VsockIsolationViolation)
         );
     }
 }

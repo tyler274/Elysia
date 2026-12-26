@@ -71,3 +71,48 @@ fn kani_metal_cmdbuf_phase_monotonic() {
     cb.mark_completed().unwrap();
     assert_eq!(cb.phase(), CmdBufPhase::Completed);
 }
+
+#[kani::proof]
+fn kani_atomic_port_state_pack_unpack_roundtrip() {
+    let st = crate::darwin_abi::AtomicPortState {
+        generation: kani::any(),
+        send_refs: kani::any(),
+        send_once_refs: kani::any(),
+        live: kani::any(),
+        receive_live: kani::any(),
+        revoked: kani::any(),
+    };
+    let rt = crate::darwin_abi::AtomicPortState::unpack(st.pack());
+    assert_eq!(rt, st);
+    assert_eq!(rt.total_refs(), st.total_refs());
+}
+
+#[kani::proof]
+fn kani_metal_compute_and_blit_bounds_safe() {
+    let comp = crate::metal_bridge::MetalComputePipelineDesc {
+        compute_shader: MetalShaderDesc {
+            spirv_magic: kani::any(),
+            word_count: kani::any(),
+            binding_count: kani::any(),
+        },
+        threads_per_threadgroup: [kani::any(), kani::any(), kani::any()],
+    };
+    if let Ok(lowered) = comp.validate_and_lower() {
+        assert!(lowered.total_threads >= 1);
+        assert!(lowered.total_threads <= crate::metal_bridge::MAX_METAL_THREADS_PER_GROUP);
+        assert!(lowered.binding_count <= crate::metal_bridge::MAX_METAL_BINDINGS);
+    }
+
+    let copy = crate::metal_bridge::MetalBufferCopyDesc {
+        src_offset: kani::any(),
+        dst_offset: kani::any(),
+        size: kani::any(),
+        src_len: kani::any(),
+        dst_len: kani::any(),
+    };
+    if copy.validate().is_ok() {
+        assert!(copy.size > 0);
+        assert!(copy.src_offset.checked_add(copy.size).unwrap() <= copy.src_len);
+        assert!(copy.dst_offset.checked_add(copy.size).unwrap() <= copy.dst_len);
+    }
+}

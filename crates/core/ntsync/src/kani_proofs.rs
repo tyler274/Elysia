@@ -293,3 +293,46 @@ fn wrong_type_ops_never_mutate_state() {
     assert!(ev.mutex_read() == Err(NtsyncError::InvalidArgument));
     assert!(ev == ev_before);
 }
+
+/// Semaphore release never partially mutates `count` on overflow and strictly
+/// preserves `count <= max` across all valid inputs (zero `kani::assume`).
+#[kani::proof]
+fn sem_release_overflow_is_atomic() {
+    let count: u32 = kani::any();
+    let max: u32 = kani::any();
+    let add: u32 = kani::any();
+    if let Ok(mut sem) = ObjState::new_sem(crate::uapi::NtsyncSemArgs { count, max }) {
+        let before = sem;
+        match sem.sem_release(add) {
+            Ok(prev) => {
+                assert!(prev == count);
+                let after = sem.sem_read().unwrap();
+                assert!(after.max == max);
+                assert!(after.count <= max);
+                assert!(count.checked_add(add) == Some(after.count));
+            }
+            Err(err) => {
+                assert!(err == NtsyncError::Overflow);
+                assert!(sem == before);
+                assert!(count.checked_add(add).is_none_or(|sum| sum > max));
+            }
+        }
+    }
+}
+
+/// Modeling `event_pulse` (`set(true)` then `set(false)`): always reports the
+/// previous signaled state and always finishes unsignaled (zero `kani::assume`).
+#[kani::proof]
+fn event_pulse_sequence_always_ends_unsignaled() {
+    let manual: bool = kani::any();
+    let signaled: bool = kani::any();
+    let mut ev = ObjState::Event { manual, signaled };
+    let prev = ev.event_store(true).unwrap();
+    assert!(prev == signaled);
+    assert!(ev.event_read().unwrap().signaled == 1);
+    let mid = ev.event_store(false).unwrap();
+    assert!(mid);
+    let final_args = ev.event_read().unwrap();
+    assert!(final_args.signaled == 0);
+    assert!(final_args.manual == u32::from(manual));
+}

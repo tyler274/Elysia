@@ -664,6 +664,9 @@ pub fn parse_mcfg_entry(bytes: &[u8]) -> Result<McfgEntry, TableError> {
     let start_bus = c.read_u8()?;
     let end_bus = c.read_u8()?;
     let _reserved = c.read_u32_le()?;
+    if start_bus > end_bus {
+        return Err(TableError::InvalidField);
+    }
     Ok(McfgEntry {
         base_phys,
         segment,
@@ -982,6 +985,10 @@ impl<'a> Iterator for DmarEntryIter<'a> {
                     self.done = true;
                     return Some(Err(TableError::Truncated));
                 };
+                if base_addr > limit_addr {
+                    self.done = true;
+                    return Some(Err(TableError::InvalidField));
+                }
                 DmarEntry::Rmrr {
                     segment,
                     base_addr,
@@ -1278,6 +1285,10 @@ impl<'a> Iterator for IvrsBlockIter<'a> {
                     self.done = true;
                     return Some(Err(TableError::Truncated));
                 };
+                if start_addr.checked_add(memory_length).is_none() {
+                    self.done = true;
+                    return Some(Err(TableError::Overflow));
+                }
                 IvrsBlock::Ivmd {
                     block_type,
                     flags,

@@ -21,6 +21,7 @@ pub mod cat0;
 pub mod convex_hull;
 pub mod cut_rank;
 pub mod error_bound;
+pub mod tensor_eval;
 
 #[cfg(kani)]
 mod kani_proofs;
@@ -38,6 +39,9 @@ pub use cut_rank::{
     verify_gf2_cut_rank_symmetry, verify_subadditivity, verify_submodularity,
 };
 pub use error_bound::TwoErrorBound;
+pub use tensor_eval::{
+    cat0_placement_cost, cut_rank_bound, evaluate_mean_width_price_from_hull, mean_width_price,
+};
 
 /// Unified error type returned by checked ATG geometry operations.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

@@ -1,0 +1,16 @@
+# Drop-in proof manifest entry for Wave 70 Track 70C (DAB-551).
+
+[[entry]]
+proof = "formal/verus/w70c_tensor_geom_eval_invariants.rs"
+targets = [
+  "crates/sched/atg/src/tensor_eval.rs",
+  "crates/sched/atg-sched/src/eval.rs",
+]
+symbols = [
+  "mean_width_price",
+  "cut_rank_bound",
+  "cat0_placement_cost",
+  "compare_greedy_vs_atg",
+]
+constants = {}
+binding = "model-bound"
