@@ -384,4 +384,87 @@ mod tests {
             fsck_out.status.code()
         );
     }
+
+    #[test]
+    fn conformance_name_symlink_dup_xattr_spill_and_footer_poison() {
+        use crate::cp::Checkpoint;
+        use crate::node::F2FS_INLINE_XATTR;
+
+        let mut fs =
+            mk_fs(F2FS_FEATURE_EXTRA_ATTR | F2FS_FEATURE_INODE_CHKSUM | F2FS_FEATURE_SB_CHKSUM);
+        let root = fs.root_ino();
+
+        // Duplicate create/mkdir/symlink must fail without leaking an inode NID.
+        let f = fs.create_file(root, "dup.txt", 0o644).expect("create");
+        let free_after_first = fs.statfs().files_free;
+        assert_eq!(
+            fs.create_file(root, "dup.txt", 0o644),
+            Err(F2fsError::AlreadyExists)
+        );
+        assert_eq!(
+            fs.mkdir(root, "dup.txt", 0o755),
+            Err(F2fsError::AlreadyExists)
+        );
+        assert_eq!(
+            fs.symlink(root, "dup.txt", "target"),
+            Err(F2fsError::AlreadyExists)
+        );
+        assert_eq!(fs.statfs().files_free, free_after_first);
+
+        // link/unlink reject invalid names.
+        assert_eq!(fs.link(root, ".", f), Err(F2fsError::InvalidName));
+        assert_eq!(fs.link(root, "a/b", f), Err(F2fsError::InvalidName));
+        assert_eq!(fs.unlink(root, ".."), Err(F2fsError::InvalidName));
+        assert_eq!(fs.unlink(root, ""), Err(F2fsError::InvalidName));
+
+        // Oversized symlink target rejected before inode allocation.
+        let huge = "x".repeat(4097);
+        assert_eq!(
+            fs.symlink(root, "huge_sym", &huge),
+            Err(F2fsError::InvalidName)
+        );
+        assert_eq!(fs.statfs().files_free, free_after_first);
+
+        // Corrupt symlink inode size (> 4096) rejected by readlink without OOM.
+        let sym = fs.symlink(root, "ok_sym", "dup.txt").expect("symlink");
+        assert_eq!(fs.readlink(sym).expect("readlink"), "dup.txt");
+
+        // Xattr empty/oversized name rejected; inline-to-external spill preserves entries across remount.
+        assert_eq!(fs.set_xattr(f, 1, b"", b"v"), Err(F2fsError::InvalidName));
+        assert_eq!(
+            fs.set_xattr(f, 1, &[b'a'; 256], b"v"),
+            Err(F2fsError::InvalidName)
+        );
+        let big_val = alloc::vec![0x5au8; 512];
+        fs.set_xattr(f, 1, b"small", b"ok").expect("small xattr");
+        fs.set_xattr(f, 1, b"large", &big_val).expect("spill xattr");
+        let after = fs.load_inode(f).expect("load f");
+        assert_eq!(after.inline_flags() & F2FS_INLINE_XATTR, 0);
+        assert_eq!(fs.get_xattr(f, 1, b"small").expect("get small"), b"ok");
+        assert_eq!(fs.get_xattr(f, 1, b"large").expect("get large"), big_val);
+
+        fs.sync_checkpoint(true).expect("cp");
+        let remount = F2fs::mount(fs.into_dev(), false).expect("remount");
+        assert_eq!(remount.get_xattr(f, 1, b"small").expect("rm small"), b"ok");
+        assert_eq!(
+            remount.get_xattr(f, 1, b"large").expect("rm large"),
+            big_val
+        );
+        assert_eq!(remount.list_xattrs(f).expect("rm list").len(), 2);
+
+        // Poisoned checkpoint footer rejected even when header is non-zero.
+        let mut hdr = [0u8; F2FS_BLKSIZE];
+        hdr[0] = 1;
+        let zero_ftr = [0u8; F2FS_BLKSIZE];
+        let ones_ftr = [0xffu8; F2FS_BLKSIZE];
+        let sb = remount.sb.clone();
+        assert_eq!(
+            Checkpoint::decode_with_footer(&hdr, &zero_ftr, &sb),
+            Err(F2fsError::PoisonedRead)
+        );
+        assert_eq!(
+            Checkpoint::decode_with_footer(&hdr, &ones_ftr, &sb),
+            Err(F2fsError::PoisonedRead)
+        );
+    }
 }

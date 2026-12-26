@@ -1,0 +1,14 @@
+[[entry]]
+proof = "formal/verus/w78b_f2fs_conformance_invariants.rs"
+targets = [
+  "crates/fs/fs-f2fs/src/fs.rs",
+  "crates/fs/fs-f2fs/src/cp.rs",
+  "crates/fs/fs-f2fs/src/sb.rs",
+  "crates/fs/fs-f2fs/src/node.rs",
+]
+symbols = [
+  "F2fs",
+  "Checkpoint",
+]
+constants = { F2FS_BLKSIZE = 4096, F2FS_INLINE_XATTR = 0x01 }
+binding = "model-bound"
