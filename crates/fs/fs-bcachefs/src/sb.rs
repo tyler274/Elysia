@@ -290,11 +290,17 @@ impl Superblock {
             *slot = rd_u64(buf, 144 + i * 8);
         }
         let csum_type_raw = ((flags[0] >> 40) & 0x0F) as u8;
-        if matches!(csum_type_raw, 1 | 4) && !csum.matches_crc32c(&buf[16..total]) {
-            return Err(BchError::ChecksumMismatch);
-        }
-        if BchCsumType::from_raw(csum_type_raw).is_none() {
-            return Err(BchError::InvalidSuperblock);
+        match BchCsumType::from_raw(csum_type_raw) {
+            Some(BchCsumType::Crc32c | BchCsumType::Crc32cNonzero) => {
+                if !csum.matches_crc32c(&buf[16..total]) {
+                    return Err(BchError::ChecksumMismatch);
+                }
+            }
+            // Reject unverified checksum modes (`None`, `Crc64`, `Xxhash`) to prevent downgrade bypass.
+            Some(BchCsumType::None | BchCsumType::Crc64 | BchCsumType::Xxhash) => {
+                return Err(BchError::Unsupported);
+            }
+            None => return Err(BchError::InvalidSuperblock),
         }
 
         let block_size_sectors = rd_u16(buf, 120);

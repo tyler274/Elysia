@@ -311,4 +311,62 @@ mod tests {
             String::from_utf8_lossy(&fsck_out.stderr)
         );
     }
+
+    #[test]
+    fn rejects_checksum_downgrade_and_corrupt_meta_anchor_overflow() {
+        // 1. Flipping meta_csum_type to None/Crc64/Xxhash must fail closed with Unsupported.
+        let mut sb = Superblock::build_new(TEST_BLOCKS, "downgrade", [0x11; 16]).expect("sb");
+        for bad_type in [0u64, 2u64, 3u64] {
+            sb.flags[0] = bad_type << 40;
+            let raw = sb.encode().expect("encode");
+            assert_eq!(Superblock::decode(&raw).err(), Some(BchError::Unsupported));
+        }
+
+        // 2. Valid-CRC superblock with meta_blk = u64::MAX must return BoundsOverflow, not panic.
+        let mut fs = mk_fs();
+        let mut bad_sb = fs.sb.clone();
+        bad_sb.seq = bad_sb.seq.saturating_add(10);
+        for f in &mut bad_sb.fields {
+            if f.field_type == 0x8000_0001 {
+                f.payload[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+            }
+        }
+        let encoded = bad_sb.encode().expect("encode overflow sb");
+        for (i, chunk) in encoded.as_chunks::<BCH_BLKSIZE>().0.iter().enumerate() {
+            fs.dev_mut()
+                .write_block(1 + i as u64, chunk)
+                .expect("write sb0");
+            fs.dev_mut()
+                .write_block(257 + i as u64, chunk)
+                .expect("write sb1");
+        }
+        assert_eq!(
+            Bcachefs::mount(fs.into_dev(), false).err(),
+            Some(BchError::BoundsOverflow)
+        );
+
+        // 3. Large fsync (> 4 KiB pending journal records) splits across ring blocks without dropping.
+        let mut fs2 = mk_fs();
+        let root = fs2.root_ino();
+        let ino = fs2.create_file(root, "many.dat", 0o644).expect("create");
+        fs2.sync_checkpoint(false).expect("cp");
+        for i in 0..10u8 {
+            let key = alloc::format!("k{i}");
+            let val = alloc::vec![i; 600];
+            fs2.set_xattr(ino, 1, key.as_bytes(), &val).expect("xattr");
+        }
+        fs2.fsync(ino).expect("multi-block fsync");
+        let reopened = Bcachefs::mount(fs2.into_dev(), false).expect("replay multi-block");
+        assert!(reopened.replayed_entries >= 2);
+        for i in 0..10u8 {
+            let key = alloc::format!("k{i}");
+            assert_eq!(
+                reopened
+                    .get_xattr(ino, 1, key.as_bytes())
+                    .expect("get xattr")
+                    .len(),
+                600
+            );
+        }
+    }
 }

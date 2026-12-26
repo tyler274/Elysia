@@ -248,18 +248,18 @@ struct MetaAnchor {
 }
 
 impl MetaAnchor {
-    fn encode(self) -> [u8; 32] {
-        let mut out = [0u8; 32];
+    fn encode(self) -> [u8; 40] {
+        let mut out = [0u8; 40];
         out[0..8].copy_from_slice(&ELYSIA_META_MAGIC.to_le_bytes());
         out[8..16].copy_from_slice(&self.meta_blk.to_le_bytes());
         out[16..24].copy_from_slice(&self.meta_len.to_le_bytes());
         out[24..28].copy_from_slice(&self.meta_bucket.to_le_bytes());
-        out[28..32].copy_from_slice(&(self.journal_seq as u32).to_le_bytes());
+        out[32..40].copy_from_slice(&self.journal_seq.to_le_bytes());
         out
     }
 
     fn decode(src: &[u8]) -> Result<Self> {
-        if src.len() < 32 {
+        if src.len() < 40 {
             return Err(BchError::InvalidField);
         }
         let magic = u64::from_le_bytes(src[0..8].try_into().map_err(|_| BchError::InvalidField)?);
@@ -276,9 +276,9 @@ impl MetaAnchor {
             meta_bucket: u32::from_le_bytes(
                 src[24..28].try_into().map_err(|_| BchError::InvalidField)?,
             ),
-            journal_seq: u64::from(u32::from_le_bytes(
-                src[28..32].try_into().map_err(|_| BchError::InvalidField)?,
-            )),
+            journal_seq: u64::from_le_bytes(
+                src[32..40].try_into().map_err(|_| BchError::InvalidField)?,
+            ),
         })
     }
 }
@@ -400,13 +400,21 @@ impl<D: BlockDev> Bcachefs<D> {
 
         // Load and CRC32C-verify the metadata snapshot BtreeNode.
         let meta_blocks = anchor.meta_len.div_ceil(BCH_BLKSIZE as u64);
-        if meta_blocks == 0 || anchor.meta_blk + meta_blocks > blk_cnt {
+        let meta_end = anchor
+            .meta_blk
+            .checked_add(meta_blocks)
+            .ok_or(BchError::BoundsOverflow)?;
+        if meta_blocks == 0 || meta_end > blk_cnt {
             return Err(BchError::InvalidBtree);
         }
         let mut meta_bytes = Vec::with_capacity((meta_blocks as usize) * BCH_BLKSIZE);
         let mut tmp = [0u8; BCH_BLKSIZE];
         for i in 0..meta_blocks {
-            dev.read_block(anchor.meta_blk + i, &mut tmp)?;
+            let blk = anchor
+                .meta_blk
+                .checked_add(i)
+                .ok_or(BchError::BoundsOverflow)?;
+            dev.read_block(blk, &mut tmp)?;
             meta_bytes.extend_from_slice(&tmp);
         }
         let node = BtreeNode::decode(&meta_bytes[..anchor.meta_len as usize])?;
@@ -451,8 +459,7 @@ impl<D: BlockDev> Bcachefs<D> {
             }
         }
         journal_entries.sort_by_key(|e| e.seq);
-        let to_replay =
-            filter_replay_entries(anchor.journal_seq, &journal_entries).unwrap_or_default();
+        let to_replay = filter_replay_entries(anchor.journal_seq, &journal_entries)?;
         let mut max_seq = anchor.journal_seq;
         let mut replayed = 0usize;
         for entry in to_replay {
@@ -1263,32 +1270,58 @@ impl<D: BlockDev> Bcachefs<D> {
         Ok(())
     }
 
-    /// Appends pending mutations as a CRC32C-verified journal entry and flushes storage.
+    /// Appends pending mutations as CRC32C-verified 4 KiB journal entries and flushes storage.
     pub fn fsync(&mut self, _ino: u64) -> Result<()> {
         self.ensure_writable()?;
         if !self.pending_journal.is_empty() {
-            let records = core::mem::take(&mut self.pending_journal);
+            let records = self.pending_journal.clone();
             let mut offset = 0usize;
+            let mut next_seq = self.journal_seq;
             while offset < records.len() {
-                let end = (offset + MAX_JOURNAL_REPLAY_ENTRIES).min(records.len());
-                self.journal_seq = self.journal_seq.saturating_add(1);
+                let mut batch = Vec::new();
+                let mut bytes_used = crate::journal::JSET_HDR_SIZE;
+                while offset < records.len() && batch.len() < MAX_JOURNAL_REPLAY_ENTRIES {
+                    let key_len = records[offset]
+                        .key
+                        .encoded_len()
+                        .ok_or(BchError::BoundsOverflow)?;
+                    let rec_len = 4usize
+                        .checked_add(key_len)
+                        .ok_or(BchError::BoundsOverflow)?;
+                    if bytes_used
+                        .checked_add(rec_len)
+                        .is_none_or(|n| n > BCH_BLKSIZE)
+                    {
+                        if batch.is_empty() {
+                            return Err(BchError::InvalidJournal);
+                        }
+                        break;
+                    }
+                    bytes_used += rec_len;
+                    batch.push(records[offset].clone());
+                    offset += 1;
+                }
+                next_seq = next_seq.checked_add(1).ok_or(BchError::BoundsOverflow)?;
                 let entry = JsetEntry {
-                    seq: self.journal_seq,
+                    seq: next_seq,
                     last_seq: self.meta_anchor.journal_seq,
                     version: 1,
                     flags: 0,
-                    records: records[offset..end].to_vec(),
+                    records: batch,
                 };
-                if let Ok(encoded) = entry.encode()
-                    && encoded.len() == BCH_BLKSIZE
-                {
-                    let slot = self.journal_seq % JOURNAL_RING_BLOCKS;
-                    let blk: [u8; BCH_BLKSIZE] =
-                        encoded.try_into().map_err(|_| BchError::InvalidJournal)?;
-                    self.dev.write_block(JOURNAL_START_BLK + slot, &blk)?;
+                let encoded = entry.encode()?;
+                if encoded.len() != BCH_BLKSIZE {
+                    return Err(BchError::InvalidJournal);
                 }
-                offset = end;
+                let slot = next_seq % JOURNAL_RING_BLOCKS;
+                let blk: [u8; BCH_BLKSIZE] =
+                    encoded.try_into().map_err(|_| BchError::InvalidJournal)?;
+                self.dev.write_block(JOURNAL_START_BLK + slot, &blk)?;
             }
+            self.dev.flush()?;
+            self.journal_seq = next_seq;
+            self.pending_journal.clear();
+            return Ok(());
         }
         self.dev.flush()
     }
@@ -1297,10 +1330,12 @@ impl<D: BlockDev> Bcachefs<D> {
     /// copies with bumped `seq` and CRC32C, flushes storage, and issues bucket discards.
     pub fn sync_checkpoint(&mut self, _clean_umount: bool) -> Result<()> {
         self.ensure_writable()?;
-        self.journal_seq = self.journal_seq.saturating_add(1);
-        self.pending_journal.clear();
+        let next_seq = self
+            .journal_seq
+            .checked_add(1)
+            .ok_or(BchError::BoundsOverflow)?;
 
-        let mut node = BtreeNode::new_leaf(BtreeId::Inodes as u8, self.journal_seq);
+        let mut node = BtreeNode::new_leaf(BtreeId::Inodes as u8, next_seq);
         let mut synthetic_off = 0u64;
         for rec in self.inodes.values() {
             node.upsert(BchBkey::new(
@@ -1311,7 +1346,7 @@ impl<D: BlockDev> Bcachefs<D> {
                 },
                 BchKeyType::InodeV3 as u8,
                 0,
-                self.journal_seq,
+                next_seq,
                 rec.encode(),
             )?)?;
             synthetic_off = synthetic_off.saturating_add(1);
@@ -1331,7 +1366,7 @@ impl<D: BlockDev> Bcachefs<D> {
                     },
                     BchKeyType::Dirent as u8,
                     0,
-                    self.journal_seq,
+                    next_seq,
                     payload,
                 )?)?;
                 synthetic_off = synthetic_off.saturating_add(1);
@@ -1352,7 +1387,7 @@ impl<D: BlockDev> Bcachefs<D> {
                 },
                 BchKeyType::Xattr as u8,
                 0,
-                self.journal_seq,
+                next_seq,
                 payload,
             )?)?;
             synthetic_off = synthetic_off.saturating_add(1);
@@ -1368,7 +1403,10 @@ impl<D: BlockDev> Bcachefs<D> {
         for i in 0..blocks_needed {
             let off = (i as usize) * BCH_BLKSIZE;
             blk.copy_from_slice(&encoded[off..off + BCH_BLKSIZE]);
-            self.dev.write_block(start_blk + i, &blk)?;
+            if let Err(err) = self.dev.write_block(start_blk + i, &blk) {
+                let _ = self.alloc.free_bucket(new_bucket);
+                return Err(err);
+            }
         }
 
         let old_bucket = self.meta_anchor.meta_bucket;
@@ -1376,31 +1414,42 @@ impl<D: BlockDev> Bcachefs<D> {
             meta_blk: start_blk,
             meta_len: encoded.len() as u64,
             meta_bucket: new_bucket,
-            journal_seq: self.journal_seq,
+            journal_seq: next_seq,
         };
         let payload = anchor.encode().to_vec();
-        self.sb
+        let mut next_sb = self.sb.clone();
+        next_sb
             .fields
             .retain(|f| f.field_type != SB_FIELD_ELYSIA_META);
-        self.sb.fields.push(SbField {
+        next_sb.fields.push(SbField {
             field_type: SB_FIELD_ELYSIA_META,
             u64s: 1 + (payload.len() as u32) / 8,
             payload,
         });
-        self.sb.seq = self.sb.seq.saturating_add(1);
+        next_sb.seq = next_sb.seq.saturating_add(1);
 
-        self.sb.offset = BCH_SB_SECTOR;
-        let primary = self.sb.encode()?;
+        next_sb.offset = BCH_SB_SECTOR;
+        let primary = next_sb.encode()?;
         for (i, chunk) in primary.as_chunks::<BCH_BLKSIZE>().0.iter().enumerate() {
-            self.dev.write_block(SB_PRIMARY_BLK + i as u64, chunk)?;
+            if let Err(err) = self.dev.write_block(SB_PRIMARY_BLK + i as u64, chunk) {
+                let _ = self.alloc.free_bucket(new_bucket);
+                return Err(err);
+            }
         }
-        self.sb.offset = BCH_SB_BACKUP_SECTOR;
-        let backup = self.sb.encode()?;
+        next_sb.offset = BCH_SB_BACKUP_SECTOR;
+        let backup = next_sb.encode()?;
         for (i, chunk) in backup.as_chunks::<BCH_BLKSIZE>().0.iter().enumerate() {
-            self.dev.write_block(SB_BACKUP_BLK + i as u64, chunk)?;
+            if let Err(err) = self.dev.write_block(SB_BACKUP_BLK + i as u64, chunk) {
+                let _ = self.alloc.free_bucket(new_bucket);
+                return Err(err);
+            }
         }
-        self.sb.offset = BCH_SB_SECTOR;
+        next_sb.offset = BCH_SB_SECTOR;
 
+        self.dev.flush()?;
+        self.sb = next_sb;
+        self.journal_seq = next_seq;
+        self.pending_journal.clear();
         self.allocated_buckets.insert(new_bucket);
         if old_bucket >= FIRST_ALLOC_BUCKET && self.allocated_buckets.remove(&old_bucket) {
             let _ = self.alloc.free_bucket(old_bucket);
@@ -1408,7 +1457,6 @@ impl<D: BlockDev> Bcachefs<D> {
         self.meta_anchor = anchor;
 
         let discards = self.alloc.take_discards();
-        self.dev.flush()?;
         for range in discards {
             let _ = self.dev.discard(range.start_blk, range.len_blks);
         }
