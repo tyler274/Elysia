@@ -6,7 +6,7 @@ description = "Pure-safe no_std INTEGRITY-style partition registry, checkpoint q
 license = "MIT"
 
 [dependencies]
-elymalloc-core = { git = "https://github.com/tyler274/ElyMalloc.git", branch = "main3", default-features = false, features = ["kernel"] }
+elymalloc-core = { package = "elymalloc", version = "3.8.3", default-features = false, features = ["kernel"] }
 cpu = { workspace = true }
 rt = { path = "../rt" }
 
