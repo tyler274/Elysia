@@ -307,7 +307,12 @@ impl BlockArcCache {
                 ArcTier::T1 | ArcTier::T2 => {
                     self.unlink(slot, tier);
                     if let Some(n) = self.nodes[slot].as_mut() {
-                        n.data = Some(Box::new(data));
+                        // Reuse the existing 4 KiB heap buffer in-place to avoid
+                        // allocator churn on hot block overwrites.
+                        match n.data.as_mut() {
+                            Some(existing) => **existing = data,
+                            None => n.data = Some(Box::new(data)),
+                        }
                     }
                     self.push_front(slot, ArcTier::T2);
                     return;
@@ -324,7 +329,10 @@ impl BlockArcCache {
                     self.replace_if_full(false);
                     self.unlink(slot, ArcTier::B1);
                     if let Some(n) = self.nodes[slot].as_mut() {
-                        n.data = Some(Box::new(data));
+                        match n.data.as_mut() {
+                            Some(existing) => **existing = data,
+                            None => n.data = Some(Box::new(data)),
+                        }
                     }
                     self.push_front(slot, ArcTier::T2);
                     return;
@@ -341,7 +349,10 @@ impl BlockArcCache {
                     self.replace_if_full(true);
                     self.unlink(slot, ArcTier::B2);
                     if let Some(n) = self.nodes[slot].as_mut() {
-                        n.data = Some(Box::new(data));
+                        match n.data.as_mut() {
+                            Some(existing) => **existing = data,
+                            None => n.data = Some(Box::new(data)),
+                        }
                     }
                     self.push_front(slot, ArcTier::T2);
                     return;
@@ -367,6 +378,10 @@ impl BlockArcCache {
         let Some((start_blk, end_blk)) = block_range_for_io(offset, len) else {
             return 0;
         };
+        // Fast-path: avoid allocating a `Vec<u64>` when no cached blocks overlap.
+        if self.index.range(start_blk..=end_blk).next().is_none() {
+            return 0;
+        }
         let keys: Vec<u64> = self
             .index
             .range(start_blk..=end_blk)
