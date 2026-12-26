@@ -30,6 +30,18 @@ pub const VMBUS_OFFER_MSG_SIZE: usize = 44;
 /// Encoded byte length of [`VmbusRingHeader`].
 pub const VMBUS_RING_HEADER_SIZE: usize = 16;
 
+/// Maximum supported multi-arch nested virtualization depth (`L0 = 0`, `L1 = 1`, `L2 = 2`).
+pub const MAX_NESTED_DEPTH: u8 = 2;
+
+/// Reserved `AF_VSOCK` host CID (`VMADDR_CID_HOST`).
+pub const VMADDR_CID_HOST: u32 = 2;
+
+/// Wildcard `AF_VSOCK` CID (`VMADDR_CID_ANY`).
+pub const VMADDR_CID_ANY: u32 = u32::MAX;
+
+/// Minimum assignable unprivileged guest `AF_VSOCK` CID.
+pub const MIN_GUEST_VSOCK_CID: u32 = 3;
+
 /// Errors returned by `hv_vmbus` / `hv_sock` validation and codec operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HypervError {
@@ -45,6 +57,42 @@ pub enum HypervError {
     InvalidRingCapacity,
     /// Ring buffer index exceeds capacity.
     RingIndexOutOfBounds,
+    /// `AF_VSOCK` / `hv_sock` route violated host-only mediation or CID binding.
+    VsockIsolationViolation,
+    /// Requested nesting depth exceeds [`MAX_NESTED_DEPTH`].
+    NestedDepthExceeded,
+}
+
+/// Validates that `hv_sock` / `AF_VSOCK` traffic only flows between the host
+/// CID (`2`) and the authenticated guest CID (`3..=u32::MAX - 1`), rejecting
+/// host CID spoofing and direct guest-to-guest routing.
+#[inline]
+pub const fn validate_hvsock_cid_isolation(
+    bound_guest_cid: u32,
+    src_cid: u32,
+    dst_cid: u32,
+    from_guest: bool,
+) -> Result<(), HypervError> {
+    if bound_guest_cid < MIN_GUEST_VSOCK_CID || bound_guest_cid == VMADDR_CID_ANY {
+        return Err(HypervError::VsockIsolationViolation);
+    }
+    if from_guest {
+        if src_cid != bound_guest_cid || dst_cid != VMADDR_CID_HOST {
+            return Err(HypervError::VsockIsolationViolation);
+        }
+    } else if src_cid != VMADDR_CID_HOST || dst_cid != bound_guest_cid {
+        return Err(HypervError::VsockIsolationViolation);
+    }
+    Ok(())
+}
+
+/// Validates that a multi-arch nested guest depth stays within `0..=MAX_NESTED_DEPTH`.
+#[inline]
+pub const fn validate_nested_depth(depth: u8) -> Result<(), HypervError> {
+    if depth > MAX_NESTED_DEPTH {
+        return Err(HypervError::NestedDepthExceeded);
+    }
+    Ok(())
 }
 
 /// Convert a 32-bit `AF_VSOCK` port into its Hyper-V `hv_sock` service GUID (mixed-endian).

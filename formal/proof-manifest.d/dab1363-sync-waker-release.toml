@@ -1,0 +1,19 @@
+[[entry]]
+proof = "formal/verus/dab1363_sync_waker_release_invariants.rs"
+targets = [
+  "crates/core/sync/src/mutex.rs",
+  "crates/core/sync/src/condvar.rs",
+  "crates/core/sync/src/waker_set.rs",
+  "crates/core/memory/src/kbuf.rs",
+]
+symbols = [
+  "CancelAction",
+  "MutexState",
+  "cancel_waiter",
+  "unlock",
+  "poll_lock",
+  "take_token",
+  "take_all",
+]
+constants = {}
+binding = "model-bound"

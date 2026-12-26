@@ -11,7 +11,7 @@
 //!   unless `emergency` is set.
 //! - Strictly bounded per-pass scan budgets.
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::ZswapError;
@@ -245,6 +245,44 @@ pub const fn is_ttl_protected(
     now_ms.saturating_sub(gen_birth_ms) < min_ttl_ms
 }
 
+/// Sentinel indicating the end of an arena-indexed intrusive list.
+const NONE_SLOT: usize = usize::MAX;
+
+/// Arena-indexed FIFO doubly-linked list metadata (`O(1)` unlink/append, zero `unsafe`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ArenaList {
+    head: usize,
+    tail: usize,
+    len: usize,
+}
+
+impl Default for ArenaList {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ArenaList {
+    #[inline]
+    const fn new() -> Self {
+        Self {
+            head: NONE_SLOT,
+            tail: NONE_SLOT,
+            len: 0,
+        }
+    }
+
+    #[inline]
+    const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    const fn len(&self) -> usize {
+        self.len
+    }
+}
+
 /// Internal per-entry record tracked by [`MglruReclaimer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MglruEntry {
@@ -255,6 +293,8 @@ struct MglruEntry {
     accessed: bool,
     refs: u32,
     last_access_ms: u64,
+    prev: usize,
+    next: usize,
 }
 
 impl MglruEntry {
@@ -271,14 +311,17 @@ impl MglruEntry {
 
 /// Pure-safe generational LRU reclaimer modeling Linux MGLRU with:
 /// - `MIN_NR_GENS..=MAX_NR_GENS` generation ring buckets,
+/// - `O(1)` arena-indexed intrusive doubly-linked lists (zero `VecDeque` shifts),
 /// - accessed-bit aging walks with bounded scan budget,
 /// - second-chance promotion at the oldest generation during eviction,
 /// - `min_ttl_ms` thrash protection against evicting young generations.
 pub struct MglruReclaimer {
     config: ReclaimConfig,
-    entries: BTreeMap<SwapOffset, MglruEntry>,
-    /// Per-ring-slot FIFO queues of logical offsets for each live generation.
-    rings: [VecDeque<SwapOffset>; MAX_NR_GENS],
+    entries: BTreeMap<SwapOffset, usize>,
+    slots: Vec<Option<MglruEntry>>,
+    free_slots: Vec<usize>,
+    /// Per-ring-slot intrusive FIFO lists of arena slot indices.
+    rings: [ArenaList; MAX_NR_GENS],
     /// Birth timestamp (ms) of the generation currently occupying each ring slot.
     gen_birth_ms: [u64; MAX_NR_GENS],
     min_seq: u64,
@@ -293,7 +336,9 @@ impl MglruReclaimer {
         Ok(Self {
             config,
             entries: BTreeMap::new(),
-            rings: core::array::from_fn(|_| VecDeque::new()),
+            slots: Vec::new(),
+            free_slots: Vec::new(),
+            rings: [ArenaList::new(); MAX_NR_GENS],
             gen_birth_ms: [0; MAX_NR_GENS],
             min_seq: 0,
             max_seq: 0,
@@ -331,7 +376,81 @@ impl MglruReclaimer {
 
     /// Returns the generation sequence currently holding `offset`, if tracked.
     pub fn generation_of(&self, offset: SwapOffset) -> Option<u64> {
-        self.entries.get(&offset).map(|e| e.gen_seq)
+        let &slot = self.entries.get(&offset)?;
+        self.slots.get(slot)?.as_ref().map(|e| e.gen_seq)
+    }
+
+    fn alloc_slot(&mut self, entry: MglruEntry) -> usize {
+        if let Some(slot) = self.free_slots.pop() {
+            self.slots[slot] = Some(entry);
+            slot
+        } else {
+            let slot = self.slots.len();
+            self.slots.push(Some(entry));
+            slot
+        }
+    }
+
+    fn free_slot(&mut self, slot: usize) -> Option<MglruEntry> {
+        let entry = self.slots[slot].take()?;
+        self.free_slots.push(slot);
+        Some(entry)
+    }
+
+    #[inline]
+    fn ring_push_back(&mut self, idx: usize, slot: usize) {
+        let old_tail = self.rings[idx].tail;
+        if let Some(entry) = self.slots[slot].as_mut() {
+            entry.prev = old_tail;
+            entry.next = NONE_SLOT;
+        }
+        if old_tail != NONE_SLOT {
+            if let Some(te) = self.slots[old_tail].as_mut() {
+                te.next = slot;
+            }
+        } else {
+            self.rings[idx].head = slot;
+        }
+        self.rings[idx].tail = slot;
+        self.rings[idx].len += 1;
+    }
+
+    #[inline]
+    fn ring_unlink(&mut self, idx: usize, slot: usize) {
+        let (prev, next) = match self.slots[slot].as_mut() {
+            Some(entry) => {
+                let links = (entry.prev, entry.next);
+                entry.prev = NONE_SLOT;
+                entry.next = NONE_SLOT;
+                links
+            }
+            None => return,
+        };
+        if prev != NONE_SLOT {
+            if let Some(pe) = self.slots[prev].as_mut() {
+                pe.next = next;
+            }
+        } else {
+            self.rings[idx].head = next;
+        }
+        if next != NONE_SLOT {
+            if let Some(ne) = self.slots[next].as_mut() {
+                ne.prev = prev;
+            }
+        } else {
+            self.rings[idx].tail = prev;
+        }
+        self.rings[idx].len = self.rings[idx].len.saturating_sub(1);
+    }
+
+    #[inline]
+    fn ring_pop_front(&mut self, idx: usize) -> Option<usize> {
+        let head = self.rings[idx].head;
+        if head == NONE_SLOT {
+            return None;
+        }
+        self.ring_unlink(idx, head);
+        Some(head)
     }
 
     /// Advances `min_seq` over any empty oldest generations while preserving
@@ -345,28 +464,6 @@ impl MglruReclaimer {
                 break;
             }
         }
-    }
-
-    /// Moves an entry from its current ring bucket into `target_seq` (assumed
-    /// valid and strictly within `min_seq..=max_seq`).
-    fn relocate_to_gen(&mut self, offset: SwapOffset, target_seq: u64) {
-        let Some(entry) = self.entries.get(&offset) else {
-            return;
-        };
-        let old_seq = entry.gen_seq;
-        if old_seq == target_seq {
-            return;
-        }
-        let old_idx = gen_ring_index(old_seq, self.config.nr_gens);
-        let new_idx = gen_ring_index(target_seq, self.config.nr_gens);
-        if let Some(pos) = self.rings[old_idx].iter().position(|&off| off == offset) {
-            self.rings[old_idx].remove(pos);
-        }
-        self.rings[new_idx].push_back(offset);
-        if let Some(entry_mut) = self.entries.get_mut(&offset) {
-            entry_mut.gen_seq = target_seq;
-        }
-        self.stats.promotions += 1;
     }
 
     /// Attempts to rotate `max_seq` forward by one generation when the ring
@@ -424,26 +521,32 @@ impl ReclaimPolicy for MglruReclaimer {
             accessed: false,
             refs: 0,
             last_access_ms: now_ms,
+            prev: NONE_SLOT,
+            next: NONE_SLOT,
         };
-        self.entries.insert(offset, entry);
-        self.rings[idx].push_back(offset);
+        let slot = self.alloc_slot(entry);
+        self.entries.insert(offset, slot);
+        self.ring_push_back(idx, slot);
         self.stats.inserts += 1;
         Ok(())
     }
 
     fn remove(&mut self, offset: SwapOffset) -> Option<ReclaimCandidate> {
-        let entry = self.entries.remove(&offset)?;
+        let slot = self.entries.remove(&offset)?;
+        let entry = self.slots[slot].as_ref()?;
         let idx = gen_ring_index(entry.gen_seq, self.config.nr_gens);
-        if let Some(pos) = self.rings[idx].iter().position(|&off| off == offset) {
-            self.rings[idx].remove(pos);
-        }
+        self.ring_unlink(idx, slot);
+        let removed = self.free_slot(slot)?;
         self.prune_empty_oldest_gens();
         self.stats.removals += 1;
-        Some(entry.to_candidate())
+        Some(removed.to_candidate())
     }
 
     fn record_access(&mut self, offset: SwapOffset, now_ms: u64) -> bool {
-        let Some(entry) = self.entries.get_mut(&offset) else {
+        let Some(&slot) = self.entries.get(&offset) else {
+            return false;
+        };
+        let Some(entry) = self.slots[slot].as_mut() else {
             return false;
         };
         entry.accessed = true;
@@ -468,39 +571,50 @@ impl ReclaimPolicy for MglruReclaimer {
 
         let mut scanned = 0usize;
         let mut promoted = 0usize;
-        let mut to_promote = Vec::new();
 
-        // Walk oldest-to-youngest so cold generations are inspected first.
+        // Walk oldest-to-youngest using O(1) arena links (zero Vec allocation,
+        // zero BTreeMap lookups during the walk).
         let mut gen_seq = self.min_seq;
+        let target_idx = gen_ring_index(target_seq, self.config.nr_gens);
         while gen_seq <= self.max_seq && scanned < budget {
             let idx = gen_ring_index(gen_seq, self.config.nr_gens);
-            for &off in &self.rings[idx] {
-                if scanned >= budget {
-                    break;
-                }
+            let gen_limit = self.rings[idx].len();
+            let mut cursor = self.rings[idx].head;
+            let mut inspected_in_gen = 0usize;
+            while cursor != NONE_SLOT && scanned < budget && inspected_in_gen < gen_limit {
                 scanned += 1;
-                if let Some(entry) = self.entries.get_mut(&off) {
-                    if entry.accessed {
-                        entry.accessed = false;
-                        if entry.gen_seq < target_seq {
-                            to_promote.push(off);
+                inspected_in_gen += 1;
+                let slot = cursor;
+                let (next_slot, should_promote) = match self.slots[slot].as_mut() {
+                    Some(entry) => {
+                        let next_slot = entry.next;
+                        if entry.accessed {
+                            entry.accessed = false;
+                            (next_slot, entry.gen_seq < target_seq)
+                        } else {
+                            // Silent entries decay in reference tier so retired hot
+                            // sets eventually become reclaimable on a working-set shift.
+                            entry.refs = entry.refs.saturating_sub(1);
+                            (next_slot, false)
                         }
-                    } else {
-                        // Silent entries decay in reference tier so retired hot
-                        // sets eventually become reclaimable on a working-set shift.
-                        entry.refs = entry.refs.saturating_sub(1);
                     }
+                    None => break,
+                };
+                if should_promote && target_idx != idx {
+                    self.ring_unlink(idx, slot);
+                    self.ring_push_back(target_idx, slot);
+                    if let Some(entry_mut) = self.slots[slot].as_mut() {
+                        entry_mut.gen_seq = target_seq;
+                    }
+                    self.stats.promotions += 1;
+                    promoted += 1;
                 }
+                cursor = next_slot;
             }
             if gen_seq == self.max_seq {
                 break;
             }
             gen_seq += 1;
-        }
-
-        for off in to_promote {
-            self.relocate_to_gen(off, target_seq);
-            promoted += 1;
         }
 
         self.prune_empty_oldest_gens();
@@ -546,13 +660,13 @@ impl ReclaimPolicy for MglruReclaimer {
             let mut inspected_in_gen = 0usize;
 
             while inspected_in_gen < ring_len && evicted.len() < max_count && scanned < budget {
-                let Some(off) = self.rings[idx].pop_front() else {
+                let Some(slot) = self.ring_pop_front(idx) else {
                     break;
                 };
                 inspected_in_gen += 1;
                 scanned += 1;
 
-                let Some(entry) = self.entries.get(&off).copied() else {
+                let Some(entry) = self.slots[slot] else {
                     continue;
                 };
 
@@ -562,7 +676,7 @@ impl ReclaimPolicy for MglruReclaimer {
                 let protect_hot_tier = !emergency && ref_tier_from_hits(entry.refs) >= 2;
 
                 if promote_for_access || protect_hot_tier {
-                    if let Some(entry_mut) = self.entries.get_mut(&off) {
+                    if let Some(entry_mut) = self.slots[slot].as_mut() {
                         if promote_for_access {
                             entry_mut.accessed = false;
                         } else {
@@ -576,13 +690,13 @@ impl ReclaimPolicy for MglruReclaimer {
                         // Ring is collapsed to a single generation; keep hot
                         // entries for fallback eviction if emergency runs dry.
                         if emergency {
-                            deferred_emergency.push(off);
+                            deferred_emergency.push(slot);
                         } else {
-                            self.rings[idx].push_back(off);
+                            self.ring_push_back(idx, slot);
                         }
                     } else {
-                        self.rings[target_idx].push_back(off);
-                        if let Some(entry_mut) = self.entries.get_mut(&off) {
+                        self.ring_push_back(target_idx, slot);
+                        if let Some(entry_mut) = self.slots[slot].as_mut() {
                             entry_mut.gen_seq = self.max_seq;
                         }
                         self.stats.promotions += 1;
@@ -590,7 +704,8 @@ impl ReclaimPolicy for MglruReclaimer {
                     continue;
                 }
 
-                if let Some(removed) = self.entries.remove(&off) {
+                if let Some(removed) = self.free_slot(slot) {
+                    self.entries.remove(&removed.offset);
                     evicted.push(removed.to_candidate());
                 }
             }
@@ -599,13 +714,14 @@ impl ReclaimPolicy for MglruReclaimer {
             // emergency pass, put them back and fall back to FIFO eviction so
             // emergency reclaim still makes bounded progress.
             if emergency && !deferred_emergency.is_empty() {
-                for off in deferred_emergency.drain(..) {
+                for slot in deferred_emergency.drain(..) {
                     if evicted.len() < max_count {
-                        if let Some(removed) = self.entries.remove(&off) {
+                        if let Some(removed) = self.free_slot(slot) {
+                            self.entries.remove(&removed.offset);
                             evicted.push(removed.to_candidate());
                         }
                     } else {
-                        self.rings[idx].push_back(off);
+                        self.ring_push_back(idx, slot);
                     }
                 }
             }
@@ -652,8 +768,13 @@ impl ReclaimPolicy for MglruReclaimer {
                 return false;
             }
             ring_total += self.rings[slot].len();
-            for &off in &self.rings[slot] {
-                let Some(entry) = self.entries.get(&off) else {
+            let mut cursor = self.rings[slot].head;
+            let mut walked = 0usize;
+            while cursor != NONE_SLOT {
+                if walked >= self.rings[slot].len() {
+                    return false;
+                }
+                let Some(entry) = self.slots.get(cursor).and_then(|e| e.as_ref()) else {
                     return false;
                 };
                 if entry.gen_seq < self.min_seq || entry.gen_seq > self.max_seq {
@@ -662,6 +783,14 @@ impl ReclaimPolicy for MglruReclaimer {
                 if gen_ring_index(entry.gen_seq, self.config.nr_gens) != slot {
                     return false;
                 }
+                if self.entries.get(&entry.offset) != Some(&cursor) {
+                    return false;
+                }
+                cursor = entry.next;
+                walked += 1;
+            }
+            if walked != self.rings[slot].len() {
+                return false;
             }
         }
 
@@ -678,6 +807,8 @@ struct ClassicEntry {
     active: bool,
     last_access_ms: u64,
     refs: u32,
+    prev: usize,
+    next: usize,
 }
 
 impl ClassicEntry {
@@ -695,14 +826,14 @@ impl ClassicEntry {
 /// Classic active/inactive 2-list LRU reclaimer implementing [`ReclaimPolicy`]
 /// as a baseline fallback for comparative testing and tuning.
 ///
-/// Matches traditional single-reference promotion: any access promotes an
-/// inactive entry directly to the MRU end of `active`, and overflowing
-/// `active` demotes its LRU tail back to `inactive`.
+/// Uses `O(1)` arena-indexed intrusive doubly-linked lists with zero `unsafe`.
 pub struct ClassicLruReclaimer {
     config: ReclaimConfig,
-    entries: BTreeMap<SwapOffset, ClassicEntry>,
-    active: VecDeque<SwapOffset>,
-    inactive: VecDeque<SwapOffset>,
+    entries: BTreeMap<SwapOffset, usize>,
+    slots: Vec<Option<ClassicEntry>>,
+    free_slots: Vec<usize>,
+    active: ArenaList,
+    inactive: ArenaList,
     stats: ReclaimPolicyStats,
 }
 
@@ -713,22 +844,120 @@ impl ClassicLruReclaimer {
         Ok(Self {
             config,
             entries: BTreeMap::new(),
-            active: VecDeque::new(),
-            inactive: VecDeque::new(),
+            slots: Vec::new(),
+            free_slots: Vec::new(),
+            active: ArenaList::new(),
+            inactive: ArenaList::new(),
             stats: ReclaimPolicyStats::default(),
         })
     }
 
     /// Number of entries currently in the active list.
     #[inline]
-    pub fn active_len(&self) -> usize {
+    pub const fn active_len(&self) -> usize {
         self.active.len()
     }
 
     /// Number of entries currently in the inactive list.
     #[inline]
-    pub fn inactive_len(&self) -> usize {
+    pub const fn inactive_len(&self) -> usize {
         self.inactive.len()
+    }
+
+    fn alloc_slot(&mut self, entry: ClassicEntry) -> usize {
+        if let Some(slot) = self.free_slots.pop() {
+            self.slots[slot] = Some(entry);
+            slot
+        } else {
+            let slot = self.slots.len();
+            self.slots.push(Some(entry));
+            slot
+        }
+    }
+
+    fn free_slot(&mut self, slot: usize) -> Option<ClassicEntry> {
+        let entry = self.slots[slot].take()?;
+        self.free_slots.push(slot);
+        Some(entry)
+    }
+
+    #[inline]
+    fn push_back(&mut self, to_active: bool, slot: usize) {
+        let old_tail = if to_active {
+            self.active.tail
+        } else {
+            self.inactive.tail
+        };
+        if let Some(entry) = self.slots[slot].as_mut() {
+            entry.prev = old_tail;
+            entry.next = NONE_SLOT;
+        }
+        if old_tail != NONE_SLOT {
+            if let Some(te) = self.slots[old_tail].as_mut() {
+                te.next = slot;
+            }
+        } else if to_active {
+            self.active.head = slot;
+        } else {
+            self.inactive.head = slot;
+        }
+        if to_active {
+            self.active.tail = slot;
+            self.active.len += 1;
+        } else {
+            self.inactive.tail = slot;
+            self.inactive.len += 1;
+        }
+    }
+
+    #[inline]
+    fn unlink(&mut self, from_active: bool, slot: usize) {
+        let (prev, next) = match self.slots[slot].as_mut() {
+            Some(entry) => {
+                let links = (entry.prev, entry.next);
+                entry.prev = NONE_SLOT;
+                entry.next = NONE_SLOT;
+                links
+            }
+            None => return,
+        };
+        if prev != NONE_SLOT {
+            if let Some(pe) = self.slots[prev].as_mut() {
+                pe.next = next;
+            }
+        } else if from_active {
+            self.active.head = next;
+        } else {
+            self.inactive.head = next;
+        }
+        if next != NONE_SLOT {
+            if let Some(ne) = self.slots[next].as_mut() {
+                ne.prev = prev;
+            }
+        } else if from_active {
+            self.active.tail = prev;
+        } else {
+            self.inactive.tail = prev;
+        }
+        if from_active {
+            self.active.len = self.active.len.saturating_sub(1);
+        } else {
+            self.inactive.len = self.inactive.len.saturating_sub(1);
+        }
+    }
+
+    #[inline]
+    fn pop_front(&mut self, from_active: bool) -> Option<usize> {
+        let head = if from_active {
+            self.active.head
+        } else {
+            self.inactive.head
+        };
+        if head == NONE_SLOT {
+            return None;
+        }
+        self.unlink(from_active, head);
+        Some(head)
     }
 
     fn active_target(&self) -> usize {
@@ -739,19 +968,13 @@ impl ClassicLruReclaimer {
     fn rebalance_active(&mut self) {
         let target = self.active_target();
         while self.active.len() > target {
-            let Some(off) = self.active.pop_front() else {
+            let Some(slot) = self.pop_front(true) else {
                 break;
             };
-            if let Some(entry) = self.entries.get_mut(&off) {
+            if let Some(entry) = self.slots[slot].as_mut() {
                 entry.active = false;
             }
-            self.inactive.push_back(off);
-        }
-    }
-
-    fn remove_from_list(list: &mut VecDeque<SwapOffset>, offset: SwapOffset) {
-        if let Some(pos) = list.iter().position(|&off| off == offset) {
-            list.remove(pos);
+            self.push_back(false, slot);
         }
     }
 }
@@ -788,26 +1011,30 @@ impl ReclaimPolicy for ClassicLruReclaimer {
             active: false,
             last_access_ms: now_ms,
             refs: 0,
+            prev: NONE_SLOT,
+            next: NONE_SLOT,
         };
-        self.entries.insert(offset, entry);
-        self.inactive.push_back(offset);
+        let slot = self.alloc_slot(entry);
+        self.entries.insert(offset, slot);
+        self.push_back(false, slot);
         self.stats.inserts += 1;
         Ok(())
     }
 
     fn remove(&mut self, offset: SwapOffset) -> Option<ReclaimCandidate> {
-        let entry = self.entries.remove(&offset)?;
-        if entry.active {
-            Self::remove_from_list(&mut self.active, offset);
-        } else {
-            Self::remove_from_list(&mut self.inactive, offset);
-        }
+        let slot = self.entries.remove(&offset)?;
+        let active = self.slots[slot].as_ref()?.active;
+        self.unlink(active, slot);
+        let removed = self.free_slot(slot)?;
         self.stats.removals += 1;
-        Some(entry.to_candidate())
+        Some(removed.to_candidate())
     }
 
     fn record_access(&mut self, offset: SwapOffset, now_ms: u64) -> bool {
-        let Some(entry) = self.entries.get_mut(&offset) else {
+        let Some(&slot) = self.entries.get(&offset) else {
+            return false;
+        };
+        let Some(entry) = self.slots[slot].as_mut() else {
             return false;
         };
         let was_active = entry.active;
@@ -816,13 +1043,11 @@ impl ReclaimPolicy for ClassicLruReclaimer {
         entry.active = true;
         self.stats.accesses += 1;
 
-        if was_active {
-            Self::remove_from_list(&mut self.active, offset);
-        } else {
-            Self::remove_from_list(&mut self.inactive, offset);
+        self.unlink(was_active, slot);
+        if !was_active {
             self.stats.promotions += 1;
         }
-        self.active.push_back(offset);
+        self.push_back(true, slot);
         self.rebalance_active();
         true
     }
@@ -852,15 +1077,13 @@ impl ReclaimPolicy for ClassicLruReclaimer {
         let mut evicted = Vec::with_capacity(max_count.min(budget));
 
         while evicted.len() < max_count && scanned < budget {
-            let next = self
-                .inactive
-                .pop_front()
-                .or_else(|| self.active.pop_front());
-            let Some(off) = next else {
+            let next = self.pop_front(false).or_else(|| self.pop_front(true));
+            let Some(slot) = next else {
                 break;
             };
             scanned += 1;
-            if let Some(entry) = self.entries.remove(&off) {
+            if let Some(entry) = self.free_slot(slot) {
+                self.entries.remove(&entry.offset);
                 evicted.push(entry.to_candidate());
             }
         }
@@ -883,13 +1106,23 @@ impl ReclaimPolicy for ClassicLruReclaimer {
         if self.active.len() + self.inactive.len() != self.entries.len() {
             return false;
         }
-        for &off in &self.active {
-            if !matches!(self.entries.get(&off), Some(e) if e.active) {
-                return false;
+        for (list, expect_active) in [(&self.active, true), (&self.inactive, false)] {
+            let mut cursor = list.head;
+            let mut walked = 0usize;
+            while cursor != NONE_SLOT {
+                if walked >= list.len() {
+                    return false;
+                }
+                let Some(e) = self.slots.get(cursor).and_then(|s| s.as_ref()) else {
+                    return false;
+                };
+                if e.active != expect_active || self.entries.get(&e.offset) != Some(&cursor) {
+                    return false;
+                }
+                cursor = e.next;
+                walked += 1;
             }
-        }
-        for &off in &self.inactive {
-            if !matches!(self.entries.get(&off), Some(e) if !e.active) {
+            if walked != list.len() {
                 return false;
             }
         }

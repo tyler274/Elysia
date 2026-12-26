@@ -271,6 +271,10 @@ pub struct RtExecutor<T, const N: usize = MAX_TASKS> {
     meta: [TaskMeta; N],
     base_priorities: [u8; MAX_TASKS],
     effective_priorities: [u8; MAX_TASKS],
+    /// Bit `i` is `1` iff slot `i` is occupied (`meta[i].state != TaskState::Free`).
+    occupied_mask: u64,
+    /// Bit `i` is `1` iff slot `i` is runnable (`meta[i].state == TaskState::Ready`).
+    ready_mask: u64,
     active_count: usize,
     total_deadline_misses: u64,
     total_throttles: u64,
@@ -296,6 +300,8 @@ impl<T: RtFuture, const N: usize> RtExecutor<T, N> {
             meta: [TaskMeta::empty(); N],
             base_priorities: [0; MAX_TASKS],
             effective_priorities: [0; MAX_TASKS],
+            occupied_mask: 0,
+            ready_mask: 0,
             active_count: 0,
             total_deadline_misses: 0,
             total_throttles: 0,
@@ -318,12 +324,26 @@ impl<T: RtFuture, const N: usize> RtExecutor<T, N> {
             meta: [TaskMeta::empty(); N],
             base_priorities: [0; MAX_TASKS],
             effective_priorities: [0; MAX_TASKS],
+            occupied_mask: 0,
+            ready_mask: 0,
             active_count: 0,
             total_deadline_misses: 0,
             total_throttles: 0,
             waker_ring: WakerRing::new(),
             pip: PipLockTable::new(),
         }
+    }
+
+    /// Returns the bitmask of currently occupied slab slots.
+    #[inline]
+    pub const fn occupied_mask(&self) -> u64 {
+        self.occupied_mask
+    }
+
+    /// Returns the bitmask of currently runnable (`TaskState::Ready`) slab slots.
+    #[inline]
+    pub const fn ready_mask(&self) -> u64 {
+        self.ready_mask
     }
 
     /// Returns the logical core ID this executor is pinned to.
@@ -377,34 +397,36 @@ impl<T: RtFuture, const N: usize> RtExecutor<T, N> {
         Some(RtWaker::new(id, &self.waker_ring))
     }
 
-    /// Spawns `task` into the first free slab slot without allocating.
+    /// Spawns `task` into the first free slab slot in `O(1)` without allocating.
     pub fn spawn(&mut self, task: T, cfg: TaskConfig, now_ns: u64) -> Result<TaskId, ExecError> {
         // Validate CBS parameters before mutating slab state.
         let _ = cfg.cbs.utilization_ppm().map_err(ExecError::InvalidCbs)?;
 
-        let mut i = 0;
-        while i < N {
-            if self.meta[i].state == TaskState::Free {
-                let generation = self.meta[i].generation.wrapping_add(1).max(1);
-                let mut m = TaskMeta::empty();
-                m.state = TaskState::Ready;
-                m.generation = generation;
-                m.base_priority = cfg.priority;
-                m.effective_priority = cfg.priority;
-                m.deadline_ns = cfg.deadline_ns;
-                m.cbs = CbsState::new(cfg.cbs, now_ns);
-                self.meta[i] = m;
-                self.base_priorities[i] = cfg.priority;
-                self.effective_priorities[i] = cfg.priority;
-                self.slots[i] = Some(task);
-                self.active_count += 1;
-                // Ensure no stale wake bit lingers from a prior generation.
-                let _ = self.waker_ring.take_slot_wake(i);
-                return Ok(TaskId::new(i as u16, generation));
-            }
-            i += 1;
+        let valid_mask = if N == 64 { u64::MAX } else { (1u64 << N) - 1 };
+        let free_mask = (!self.occupied_mask) & valid_mask;
+        if free_mask == 0 {
+            return Err(ExecError::SlabFull);
         }
-        Err(ExecError::SlabFull)
+        let i = free_mask.trailing_zeros() as usize;
+        let bit = 1u64 << i;
+        let generation = self.meta[i].generation.wrapping_add(1).max(1);
+        let mut m = TaskMeta::empty();
+        m.state = TaskState::Ready;
+        m.generation = generation;
+        m.base_priority = cfg.priority;
+        m.effective_priority = cfg.priority;
+        m.deadline_ns = cfg.deadline_ns;
+        m.cbs = CbsState::new(cfg.cbs, now_ns);
+        self.meta[i] = m;
+        self.base_priorities[i] = cfg.priority;
+        self.effective_priorities[i] = cfg.priority;
+        self.slots[i] = Some(task);
+        self.occupied_mask |= bit;
+        self.ready_mask |= bit;
+        self.active_count += 1;
+        // Ensure no stale wake bit lingers from a prior generation.
+        let _ = self.waker_ring.take_slot_wake(i);
+        Ok(TaskId::new(i as u16, generation))
     }
 
     /// Marks `id` runnable via the wait-free waker ring.
@@ -448,6 +470,9 @@ impl<T: RtFuture, const N: usize> RtExecutor<T, N> {
         self.meta[slot].generation = saved_gen;
         self.base_priorities[slot] = 0;
         self.effective_priorities[slot] = 0;
+        let bit = 1u64 << slot;
+        self.occupied_mask &= !bit;
+        self.ready_mask &= !bit;
         let _ = self.waker_ring.take_slot_wake(slot);
         self.active_count = self.active_count.saturating_sub(1);
         Ok(())
@@ -463,34 +488,44 @@ impl<T: RtFuture, const N: usize> RtExecutor<T, N> {
             if slot < N && self.meta[slot].state == TaskState::Waiting {
                 self.meta[slot].cbs.on_arrival(now_ns);
                 self.meta[slot].state = TaskState::Ready;
+                self.ready_mask |= 1u64 << slot;
             }
         }
     }
 
     /// Selects the highest-priority / earliest-deadline eligible task slot at
     /// `now_ns` after ingesting any pending wakes.
+    ///
+    /// Scans only set bits in [`Self::ready_mask`] with zero intermediate
+    /// `[DispatchCandidate; N]` stack copy, preserving the exact total order
+    /// of [`select_next_ready_index`].
     pub fn select_next(&mut self, now_ns: u64) -> Option<usize> {
         self.ingest_wakes(now_ns);
-        let mut cands = [DispatchCandidate {
-            ready: false,
-            throttled: false,
-            effective_priority: 0,
-            cbs_deadline_ns: u64::MAX,
-            deadline_ns: u64::MAX,
-        }; N];
-        let mut i = 0;
-        while i < N {
-            let m = self.meta[i];
-            cands[i] = DispatchCandidate {
-                ready: m.state == TaskState::Ready,
-                throttled: m.cbs.is_throttled(now_ns),
-                effective_priority: self.effective_priorities[i],
-                cbs_deadline_ns: m.cbs.virtual_deadline_ns,
-                deadline_ns: m.deadline_ns,
-            };
-            i += 1;
+        let mut mask = self.ready_mask;
+        let mut best: Option<(usize, u8, u64, u64)> = None;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let m = &self.meta[i];
+            if m.cbs.is_throttled(now_ns) {
+                continue;
+            }
+            let eff = self.effective_priorities[i];
+            let cbs_dl = m.cbs.virtual_deadline_ns;
+            let dl = m.deadline_ns;
+            match best {
+                None => best = Some((i, eff, cbs_dl, dl)),
+                Some((_, b_eff, b_cbs_dl, b_dl)) => {
+                    let better = eff > b_eff
+                        || (eff == b_eff
+                            && (cbs_dl < b_cbs_dl || (cbs_dl == b_cbs_dl && dl < b_dl)));
+                    if better {
+                        best = Some((i, eff, cbs_dl, dl));
+                    }
+                }
+            }
         }
-        select_next_ready_index(&cands)
+        best.map(|(idx, _, _, _)| idx)
     }
 
     /// Executes one deterministic scheduling step at timestamp `now_ns`,
@@ -511,6 +546,8 @@ impl<T: RtFuture, const N: usize> RtExecutor<T, N> {
         // occurring during `poll()` is unambiguously observed afterwards.
         let _ = self.waker_ring.take_slot_wake(slot);
         self.meta[slot].state = TaskState::Running;
+        let bit = 1u64 << slot;
+        self.ready_mask &= !bit;
         let eff_prio = self.effective_priorities[slot];
         let mut next_deadline = self.meta[slot].deadline_ns;
 
@@ -559,6 +596,8 @@ impl<T: RtFuture, const N: usize> RtExecutor<T, N> {
                 self.meta[slot].generation = generation;
                 self.base_priorities[slot] = 0;
                 self.effective_priorities[slot] = 0;
+                self.occupied_mask &= !bit;
+                self.ready_mask &= !bit;
                 let _ = self.waker_ring.take_slot_wake(slot);
                 self.active_count = self.active_count.saturating_sub(1);
                 StepOutcome::Completed {
@@ -577,6 +616,7 @@ impl<T: RtFuture, const N: usize> RtExecutor<T, N> {
                 // Preserve any wakeup issued while `poll()` ran.
                 let rewoken = self.waker_ring.take_slot_wake(slot);
                 self.meta[slot].state = if rewoken {
+                    self.ready_mask |= bit;
                     TaskState::Ready
                 } else {
                     TaskState::Waiting

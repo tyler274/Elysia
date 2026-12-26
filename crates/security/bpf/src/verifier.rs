@@ -441,8 +441,9 @@ struct AbstractState {
     pc: usize,
     regs: [RegSnapshot; NUM_REGS],
     /// Sparse byte-offset stack map supporting 32 KB+ frames without dense per-state arrays.
-    /// Keys are negative offsets from `R10` (e.g., `-8`, `-32768`).
-    stack: BTreeMap<i64, StackCell>,
+    /// Keys are negative offsets from `R10` (e.g., `-8`, `-32768`), storing `(width_bytes, cell)`
+    /// so partial overlapping writes always invalidate corrupted slots.
+    stack: BTreeMap<i64, (usize, StackCell)>,
     call_stack: Vec<(usize, [RegSnapshot; NUM_REGS])>,
     held_resources: Vec<HeldResource>,
     next_res_id: u32,
@@ -577,22 +578,24 @@ impl AbstractState {
         if depth > stats.max_stack_used {
             stats.max_stack_used = depth;
         }
-        // Clear any overlapping entries and write the new slot anchor.
+        let end = off.saturating_add(size as i64);
+        // Clear EVERY existing entry whose [k, k + k_size) byte span overlaps [off, end),
+        // including entries starting before `off` (prevents partial pointer smashing).
         let remove_keys: Vec<i64> = self
             .stack
-            .range((off - 7)..(off + size as i64))
-            .map(|(k, _)| *k)
+            .range((off.saturating_sub(7))..end)
+            .filter_map(|(&k, &(k_size, _))| {
+                let k_end = k.saturating_add(k_size as i64);
+                (k < end && k_end > off).then_some(k)
+            })
             .collect();
         for k in remove_keys {
-            // Only remove if strictly inside our written range or same start.
-            if k >= off && k < off + size as i64 {
-                self.stack.remove(&k);
-            }
+            self.stack.remove(&k);
         }
-        self.stack.insert(off, cell);
+        self.stack.insert(off, (size, cell));
     }
 
-    fn read_stack(&self, off: i64) -> Result<StackCell, VerifyError> {
+    fn read_stack(&self, off: i64) -> Result<(usize, StackCell), VerifyError> {
         self.stack.get(&off).copied().ok_or_else(|| {
             self.err(
                 VerifyErrorKind::UninitializedStackRead { off },
@@ -733,7 +736,7 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
                         })?;
                         state.check_stack_range(slot_off, size, cfg)?;
                         match state.read_stack(slot_off)? {
-                            StackCell::Scalar(b) => {
+                            (_, StackCell::Scalar(b)) => {
                                 let bounds = if sign_extend {
                                     RegBounds::from_tnum(b.var_off.movsx((size * 8) as u16))
                                 } else {
@@ -744,7 +747,16 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
                                     bounds,
                                 };
                             }
-                            StackCell::Ptr(pt) => {
+                            (slot_size, StackCell::Ptr(pt)) => {
+                                // Only full 8-byte zero-extended loads may recover a spilled pointer.
+                                if size != 8 || slot_size != 8 || sign_extend {
+                                    return Err(state.err(
+                                        VerifyErrorKind::InvalidPointerOp,
+                                        String::from(
+                                            "partial or sign-extended load of spilled pointer",
+                                        ),
+                                    ));
+                                }
                                 let bounds = if matches!(pt, RegType::PtrToArena { .. }) {
                                     match pt {
                                         RegType::PtrToArena { off, .. } => off,
@@ -832,7 +844,27 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
                         })?;
                         state.check_stack_range(slot_off, size, cfg)?;
                         if insn.mode() == BPF_ATOMIC {
-                            let _ = state.read_stack(slot_off)?;
+                            if val.ty != RegType::Scalar {
+                                return Err(state.err(
+                                    VerifyErrorKind::InvalidPointerOp,
+                                    String::from("atomic stack op requires scalar operand"),
+                                ));
+                            }
+                            match state.read_stack(slot_off)? {
+                                (_, StackCell::Scalar(_)) => {}
+                                (_, StackCell::Ptr(_)) => {
+                                    return Err(state.err(
+                                        VerifyErrorKind::InvalidPointerOp,
+                                        String::from("atomic stack op on spilled pointer slot"),
+                                    ));
+                                }
+                            }
+                            state.write_stack(
+                                slot_off,
+                                size,
+                                StackCell::Scalar(load_width_bounds(size, false)),
+                                &mut stats,
+                            );
                             if (insn.imm & BPF_ATOMIC_FETCH) != 0 {
                                 state.regs[src] = RegSnapshot {
                                     ty: RegType::Scalar,
@@ -848,7 +880,15 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
                         } else {
                             let cell = match val.ty {
                                 RegType::Scalar => StackCell::Scalar(val.bounds),
-                                pt => StackCell::Ptr(pt),
+                                pt => {
+                                    if size != 8 {
+                                        return Err(state.err(
+                                            VerifyErrorKind::InvalidPointerOp,
+                                            String::from("partial spill of pointer to stack"),
+                                        ));
+                                    }
+                                    StackCell::Ptr(pt)
+                                }
                             };
                             state.write_stack(slot_off, size, cell, &mut stats);
                         }
@@ -1292,7 +1332,24 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
                                     || meta.flags.contains(KfuncFlags::KF_LOCK_RELEASE)
                                 {
                                     let rel_idx = meta.release_arg_idx.unwrap_or(0) as usize;
-                                    let rel_reg = state.regs[1 + rel_idx];
+                                    if rel_idx >= 5 {
+                                        return Err(state.err(
+                                            VerifyErrorKind::DoubleOrInvalidRelease { btf_id },
+                                            format!(
+                                                "release_arg_idx={rel_idx} out of BPF arg range R1..R5 for kfunc '{}'",
+                                                meta.name
+                                            ),
+                                        ));
+                                    }
+                                    let Some(&rel_reg) = state.regs.get(1 + rel_idx) else {
+                                        return Err(state.err(
+                                            VerifyErrorKind::DoubleOrInvalidRelease { btf_id },
+                                            format!(
+                                                "release_arg_idx={rel_idx} out of bounds for kfunc '{}'",
+                                                meta.name
+                                            ),
+                                        ));
+                                    };
                                     let target_id = match rel_reg.ty {
                                         RegType::PtrToRef {
                                             ref_id,

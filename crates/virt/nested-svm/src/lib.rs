@@ -10,8 +10,9 @@ pub mod shadow_asid;
 mod kani_proofs;
 
 pub use shadow_asid::{
-    AsidSlot, NestedAsidPool, ShadowError, compose_2d_npt_perm, verify_vmcb02_isolation,
-    walk_2d_npt,
+    AsidSlot, IOPM_SIZE_BYTES, MAX_NESTED_DEPTH, MSRPM_SIZE_BYTES, NestedAsidPool, ShadowError,
+    compose_2d_npt_perm, validate_nested_depth, validate_npt_frame_disjointness,
+    verify_vmcb02_isolation, walk_2d_npt,
 };
 
 use vmm::{
@@ -321,5 +322,74 @@ mod tests {
         let exported = snapshot(&raw, &active);
         assert_eq!(exported.control, raw.control);
         assert_eq!(exported.save.rax, 0xaa);
+    }
+
+    #[test]
+    fn nested_svm_l1_to_l2_smoke_harness() {
+        assert_eq!(validate_nested_depth(1), Ok(()));
+        assert_eq!(validate_nested_depth(2), Ok(()));
+        assert_eq!(
+            validate_nested_depth(3),
+            Err(ShadowError::NestedDepthExceeded)
+        );
+        assert_eq!(
+            validate_npt_frame_disjointness(0x10_0000, 64, 0x20_0000, 64),
+            Ok(())
+        );
+
+        let mut pool = NestedAsidPool::<4>::new(16);
+        let l1_asid = pool.allocate(1, false).unwrap();
+        let l2_asid = pool.allocate(2, true).unwrap();
+        assert_ne!(l1_asid.asid, l2_asid.asid);
+
+        let mut l1 = Vmcb::default();
+        l1.control.guest_asid = l1_asid.asid;
+        l1.control.intercept_misc1 = 1 << 24;
+        l1.control.iopm_base_pa = 0x10_0000;
+        l1.control.msrpm_base_pa = 0x10_4000;
+
+        let mut raw12 = Vmcb::default();
+        raw12.control.intercept_misc1 = 0;
+        raw12.control.intercept_misc2 = INTERCEPT_VMRUN;
+        raw12.control.ncr3 = 0x20_0000;
+        raw12.control.iopm_base_pa = 0x20_8000;
+        raw12.control.msrpm_base_pa = 0x20_c000;
+
+        let mut state = NestedSvmState::new(SvmFeatures::zen5_baseline(64));
+        let v12 = Vmcb12::new(0x21_0000, raw12, state.features).unwrap();
+        let mut active = state
+            .enter_l2(&l1, &v12, 0x30_0000, l2_asid.asid, 1)
+            .unwrap();
+        assert_eq!(
+            verify_vmcb02_isolation(0, 16, &l1, &v12.raw, &active),
+            Ok(())
+        );
+
+        let (hpa, perm) = walk_2d_npt(
+            &v12.raw,
+            0x5123,
+            2,
+            |addr| match addr {
+                0x20_0000 => Some(0x20_1007),
+                0x20_1000 => Some(0x20_2007),
+                0x20_2000 => Some(0x20_3007),
+                0x20_3028 => Some(0x20_9007),
+                _ => None,
+            },
+            |_, _, _| true,
+            |l1_gpa| Some((l1_gpa + 0x100_0000, NptPerm::RW)),
+        )
+        .unwrap();
+        assert_eq!(hpa, 0x120_9123);
+        assert_eq!(perm, NptPerm::RW);
+
+        active.control.exit_code = 0x78;
+        let _resumed = reflect(&mut state, &v12.raw, &active, "state", |_, _| Ok(())).unwrap();
+        assert!(!state.in_guest_mode);
+
+        let old_epoch = pool.flush_epoch();
+        let new_epoch = pool.release_and_flush(l2_asid.asid).unwrap();
+        assert!(new_epoch > old_epoch);
+        assert!(pool.invariants_hold());
     }
 }

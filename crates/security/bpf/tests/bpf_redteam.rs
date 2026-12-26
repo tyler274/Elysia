@@ -1194,3 +1194,102 @@ fn redteam_verifier_rejects_fallthrough_without_exit() {
         VerifyErrorKind::Isa(IsaError::InvalidJumpTarget { pc: 2, target: 2 })
     );
 }
+
+#[test]
+fn redteam_pt2_partial_stack_overwrite_invalidates_spilled_pointer() {
+    // Spill 8-byte ctx pointer at FP-8, then overwrite upper 4 bytes at FP-4 with scalar.
+    // Reloading FP-8 must fail closed as UninitializedStackRead (never return corrupted PtrToCtx).
+    let partial_overwrite = [
+        BpfInsn::new(0x7b, BPF_REG_FP, BPF_REG_1, -8, 0), // STX DW [FP-8] = R1 (PtrToCtx)
+        BpfInsn::new(BPF_ST | BPF_MEM | BPF_W, BPF_REG_FP, 0, -4, 0x4141), // ST W [FP-4] = scalar
+        BpfInsn::new(BPF_LDX | BPF_MEM | BPF_DW, BPF_REG_0, BPF_REG_FP, -8, 0),
+        BpfInsn::exit(),
+    ];
+    let err = verify(&partial_overwrite, &VerifierConfig::default()).unwrap_err();
+    assert_eq!(
+        err.kind,
+        VerifyErrorKind::UninitializedStackRead { off: -8 }
+    );
+}
+
+#[test]
+fn redteam_pt2_rejects_partial_pointer_spill_and_load() {
+    use bpf::isa::BPF_B;
+    // Partial 1-byte spill of PtrToCtx to stack must be rejected.
+    let partial_spill = [
+        BpfInsn::new(0x73, BPF_REG_FP, BPF_REG_1, -8, 0), // STX B [FP-8] = R1
+        BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_0, 0, 0, 0),
+        BpfInsn::exit(),
+    ];
+    let err = verify(&partial_spill, &VerifierConfig::default()).unwrap_err();
+    assert_eq!(err.kind, VerifyErrorKind::InvalidPointerOp);
+
+    // Full 8-byte spill followed by 1-byte load must be rejected (no partial pointer read).
+    let partial_load = [
+        BpfInsn::new(0x7b, BPF_REG_FP, BPF_REG_1, -8, 0), // STX DW [FP-8] = R1
+        BpfInsn::new(BPF_LDX | BPF_MEM | BPF_B, BPF_REG_0, BPF_REG_FP, -8, 0),
+        BpfInsn::exit(),
+    ];
+    let err = verify(&partial_load, &VerifierConfig::default()).unwrap_err();
+    assert_eq!(err.kind, VerifyErrorKind::InvalidPointerOp);
+}
+
+#[test]
+fn redteam_pt2_rejects_atomic_op_on_spilled_pointer_slot() {
+    use bpf::isa::{BPF_ATOMIC, BPF_ATOMIC_ADD, BPF_STX};
+    let atomic_on_ptr = [
+        BpfInsn::new(BPF_STX | BPF_MEM | BPF_DW, BPF_REG_FP, BPF_REG_1, -8, 0),
+        BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_2, 0, 0, 1),
+        BpfInsn::new(
+            BPF_STX | BPF_ATOMIC | BPF_DW,
+            BPF_REG_FP,
+            BPF_REG_2,
+            -8,
+            BPF_ATOMIC_ADD,
+        ),
+        BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_0, 0, 0, 0),
+        BpfInsn::exit(),
+    ];
+    let err = verify(&atomic_on_ptr, &VerifierConfig::default()).unwrap_err();
+    assert_eq!(err.kind, VerifyErrorKind::InvalidPointerOp);
+}
+
+#[test]
+fn redteam_pt2_release_arg_idx_oob_fails_closed_without_panic() {
+    use bpf::{KfuncFlags, KfuncMeta};
+    let mut cfg = VerifierConfig::default();
+    cfg.kfuncs.push(
+        KfuncMeta::new(9001, "bad_release", KfuncFlags::KF_RELEASE, Vec::new())
+            .with_release_arg(12), // >= NUM_REGS (11) previously panicked
+    );
+    let prog = [
+        BpfInsn::new(BPF_JMP | BPF_CALL, 0, BPF_PSEUDO_KFUNC_CALL, 0, 9001),
+        BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_0, 0, 0, 0),
+        BpfInsn::exit(),
+    ];
+    let err = verify(&prog, &cfg).unwrap_err();
+    assert_eq!(
+        err.kind,
+        VerifyErrorKind::DoubleOrInvalidRelease { btf_id: 9001 }
+    );
+}
+
+#[test]
+fn redteam_pt2_callx_multiword_bitmap_blocks_above_64() {
+    use bpf::ebpf74::{BPF_INSN_BYTES, VerifyError, validate_callx_target_words};
+    // Mark instruction 65 (bit 1 of word 1) as upper half of ld_imm64.
+    let words = [0u64, 1u64 << 1];
+    assert_eq!(
+        validate_callx_target_words(65 * BPF_INSN_BYTES, 80, &words),
+        Err(VerifyError::CallxTargetWideSlot)
+    );
+    assert_eq!(
+        validate_callx_target_words(64 * BPF_INSN_BYTES, 80, &words),
+        Ok(64)
+    );
+    // Short bitmap must fail closed instead of silently skipping slots >= 64.
+    assert_eq!(
+        validate_callx_target_words(65 * BPF_INSN_BYTES, 80, &[0u64]),
+        Err(VerifyError::CallxTargetInvalid)
+    );
+}
