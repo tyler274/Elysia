@@ -4,6 +4,10 @@
 pub const CORB_ENTRY_BYTES: usize = 4;
 /// Standard RIRB entry size in bytes.
 pub const RIRB_ENTRY_BYTES: usize = 8;
+/// All-ones poison value returned by faulty/hot-unplugged 32-bit HDA MMIO reads (`DAB-1213`).
+pub const HDA_MMIO_POISON_U32: u32 = 0xFFFF_FFFF;
+/// Intel HDA specification alignment for CORB/RIRB DMA base addresses (128 bytes).
+pub const HDA_DMA_ALIGN_BYTES: u64 = 128;
 
 /// Cyrene PCIe HDA controller IDs: NVIDIA (`10de:22ba`), AMD dGPU/iGPU (`1002:1640`),
 /// and AMD chipset/CPU HDA (`1022:15e3`).
@@ -85,6 +89,67 @@ pub enum HdaError {
     RirbEmpty,
     /// Ring size is not one of the HDA-mandated sizes (`2`, `16`, or `256`).
     InvalidRingSize,
+    /// Controller MMIO or DMA response returned an all-ones poison value (`DAB-1213`).
+    HardwarePoison,
+    /// DMA ring base address was zero, unaligned, poisoned, or overflowed.
+    InvalidDmaRing,
+}
+
+/// Returns `true` if a 32-bit HDA MMIO register read returned the poison sentinel.
+#[inline]
+#[must_use]
+pub const fn is_poison_mmio_u32(val: u32) -> bool {
+    val == HDA_MMIO_POISON_U32
+}
+
+/// Validates a CORB/RIRB DMA ring base address, alignment, spec ring size, and end overflow.
+pub const fn validate_hda_dma_ring_base(
+    phys_addr: u64,
+    entries: usize,
+    entry_bytes: usize,
+) -> Result<u64, HdaError> {
+    if phys_addr == 0 || phys_addr == u64::MAX || phys_addr == HDA_MMIO_POISON_U32 as u64 {
+        return Err(HdaError::HardwarePoison);
+    }
+    if !phys_addr.is_multiple_of(HDA_DMA_ALIGN_BYTES) {
+        return Err(HdaError::InvalidDmaRing);
+    }
+    if !is_valid_hda_ring_size(entries) {
+        return Err(HdaError::InvalidRingSize);
+    }
+    if entry_bytes == 0 {
+        return Err(HdaError::InvalidDmaRing);
+    }
+    let Some(bytes) = (entries as u64).checked_mul(entry_bytes as u64) else {
+        return Err(HdaError::InvalidDmaRing);
+    };
+    if phys_addr.checked_add(bytes).is_none() {
+        return Err(HdaError::InvalidDmaRing);
+    }
+    Ok(phys_addr)
+}
+
+/// Validates a hardware CORB/RIRB read/write pointer register value.
+pub const fn validate_ring_ptr(raw_ptr: u32, entries: usize) -> Result<usize, HdaError> {
+    if is_poison_mmio_u32(raw_ptr) {
+        return Err(HdaError::HardwarePoison);
+    }
+    if !is_valid_hda_ring_size(entries) {
+        return Err(HdaError::InvalidRingSize);
+    }
+    let idx = raw_ptr as usize;
+    if idx >= entries {
+        return Err(HdaError::InvalidDmaRing);
+    }
+    Ok(idx)
+}
+
+/// Rejects an all-ones poisoned RIRB response entry (`DAB-1213`).
+pub const fn validate_hda_response(resp: HdaResponse) -> Result<HdaResponse, HdaError> {
+    if resp.data == HDA_MMIO_POISON_U32 && resp.resp_ex == HDA_MMIO_POISON_U32 {
+        return Err(HdaError::HardwarePoison);
+    }
+    Ok(resp)
 }
 
 /// Validate HDA-spec CORB/RIRB entry counts (`2`, `16`, or `256`).
@@ -198,5 +263,40 @@ mod tests {
         assert_eq!(resp.data, 0x10ec_1220);
         assert!(!resp.is_unsolicited());
         assert_eq!(hda.poll_response(), Err(HdaError::RirbEmpty));
+
+        // DAB-1213 DMA ring bounds and poison checks.
+        assert_eq!(
+            validate_hda_dma_ring_base(0x1000_0000, 256, RIRB_ENTRY_BYTES),
+            Ok(0x1000_0000)
+        );
+        assert_eq!(
+            validate_hda_dma_ring_base(HDA_MMIO_POISON_U32 as u64, 256, CORB_ENTRY_BYTES),
+            Err(HdaError::HardwarePoison)
+        );
+        assert_eq!(
+            validate_hda_dma_ring_base(u64::MAX, 256, CORB_ENTRY_BYTES),
+            Err(HdaError::HardwarePoison)
+        );
+        assert_eq!(
+            validate_hda_dma_ring_base(0x1000_0040, 256, CORB_ENTRY_BYTES),
+            Err(HdaError::InvalidDmaRing)
+        );
+        assert_eq!(
+            validate_hda_dma_ring_base(0x1000_0000, 32, CORB_ENTRY_BYTES),
+            Err(HdaError::InvalidRingSize)
+        );
+        assert_eq!(
+            validate_ring_ptr(HDA_MMIO_POISON_U32, 256),
+            Err(HdaError::HardwarePoison)
+        );
+        assert_eq!(validate_ring_ptr(256, 256), Err(HdaError::InvalidDmaRing));
+        assert_eq!(validate_ring_ptr(15, 16), Ok(15));
+        assert_eq!(
+            validate_hda_response(HdaResponse {
+                data: HDA_MMIO_POISON_U32,
+                resp_ex: HDA_MMIO_POISON_U32,
+            }),
+            Err(HdaError::HardwarePoison)
+        );
     }
 }

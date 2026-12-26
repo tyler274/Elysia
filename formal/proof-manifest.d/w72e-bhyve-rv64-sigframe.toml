@@ -1,0 +1,19 @@
+# Drop-in proof manifest entry for Wave 72 Track 72E (DAB-114, DAB-1213).
+
+[[entry]]
+proof = "formal/verus/w72e_bhyve_rv64_sigframe_invariants.rs"
+targets = [
+  "crates/virt/elysia-bhyve/src/exit_guard.rs",
+  "crates/virt/elysia-riscv64-virt/src/sigframe.rs",
+]
+symbols = [
+  "validate_io_exit",
+  "validate_mmio_exit",
+  "check_mmio_read_u32",
+  "check_mmio_read_u64",
+  "validate_rt_sigframe",
+  "validate_sv39_gpa_window",
+  "validate_plic_mmio_offset",
+]
+constants = {}
+binding = "model-bound"

@@ -11,6 +11,9 @@
 
 extern crate alloc;
 
+#[cfg(kani)]
+mod kani_proofs;
+
 pub mod reservation;
 
 use alloc::vec::Vec;
@@ -60,10 +63,15 @@ pub struct FdSlot<F> {
     pub rights: FdRights,
 }
 
-/// Generic POSIX file-descriptor table with `RLIMIT_NOFILE` enforcement and
-/// generation-tagged reservations.
+/// Generic POSIX file-descriptor table with `RLIMIT_NOFILE` enforcement,
+/// compact occupied/reserved bitmap allocation (`O(N/64)` scans), `O(1)`
+/// open-descriptor counting, and generation-tagged reservations.
 pub struct FdTable<F> {
     entries: Vec<Option<FdSlot<F>>>,
+    /// Bit `i` is `1` iff slot `i` is installed or reserved.
+    used_bits: Vec<u64>,
+    /// Number of currently installed (non-reserved) descriptors.
+    open_count: usize,
     reservations: Reservations,
     next_fd_hint: usize,
     nofile_limit: usize,
@@ -73,8 +81,16 @@ impl<F: Clone> Clone for FdTable<F> {
     /// Copies installed descriptors into a fresh table generation without
     /// inheriting in-flight reservations.
     fn clone(&self) -> Self {
+        let mut used_bits = self.used_bits.clone();
+        for &idx in self.reservations.indices() {
+            if let Some(w) = used_bits.get_mut(idx >> 6) {
+                *w &= !(1u64 << (idx & 63));
+            }
+        }
         Self {
             entries: self.entries.clone(),
+            used_bits,
+            open_count: self.open_count,
             next_fd_hint: self
                 .reservations
                 .min_index()
@@ -97,10 +113,77 @@ impl<F> FdTable<F> {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
+            used_bits: Vec::new(),
+            open_count: 0,
             reservations: Reservations::new(),
             next_fd_hint: 0,
             nofile_limit: DEFAULT_NOFILE_LIMIT,
         }
+    }
+
+    #[inline]
+    fn ensure_bit_len(&mut self, slot_len: usize) {
+        let needed = slot_len.div_ceil(64);
+        if self.used_bits.len() < needed {
+            self.used_bits.resize(needed, 0);
+        }
+    }
+
+    #[inline]
+    fn set_used(&mut self, idx: usize) {
+        self.ensure_bit_len(idx + 1);
+        self.used_bits[idx >> 6] |= 1u64 << (idx & 63);
+    }
+
+    #[inline]
+    fn clear_used(&mut self, idx: usize) {
+        if let Some(w) = self.used_bits.get_mut(idx >> 6) {
+            *w &= !(1u64 << (idx & 63));
+        }
+    }
+
+    #[inline]
+    fn is_used(&self, idx: usize) -> bool {
+        self.used_bits
+            .get(idx >> 6)
+            .is_some_and(|&w| (w & (1u64 << (idx & 63))) != 0)
+    }
+
+    #[inline]
+    fn find_free_in_words(words: &[u64], start_idx: usize, limit: usize) -> Option<usize> {
+        let mut word_idx = start_idx >> 6;
+        if word_idx >= words.len() {
+            return None;
+        }
+        let bit_offset = start_idx & 63;
+        let first_mask = (1u64 << bit_offset) - 1;
+        let masked = words[word_idx] | first_mask;
+        if masked != u64::MAX {
+            let idx = (word_idx << 6) + (masked.trailing_ones() as usize);
+            return (idx < limit).then_some(idx);
+        }
+        word_idx += 1;
+        while word_idx < words.len() {
+            let w = words[word_idx];
+            if w != u64::MAX {
+                let idx = (word_idx << 6) + (w.trailing_ones() as usize);
+                return (idx < limit).then_some(idx);
+            }
+            word_idx += 1;
+        }
+        None
+    }
+
+    #[inline]
+    fn find_free_from(&self, start_idx: usize, limit: usize) -> Option<usize> {
+        if start_idx >= limit {
+            return None;
+        }
+        if let Some(idx) = Self::find_free_in_words(&self.used_bits, start_idx, limit) {
+            return Some(idx);
+        }
+        let next = self.entries.len().max(start_idx);
+        (next < limit).then_some(next)
     }
 
     #[inline]
@@ -160,27 +243,19 @@ impl<F> FdTable<F> {
 
     /// Returns whether `idx` is neither installed nor reserved.
     #[must_use]
+    #[inline]
     pub fn is_free(&self, idx: usize) -> bool {
-        self.entries[idx].is_none() && !self.reservations.contains(idx)
+        !self.is_used(idx)
     }
 
     /// Finds the lowest free descriptor number within `RLIMIT_NOFILE`.
     pub fn find_free_fd(&mut self) -> Result<i32, FdTableError> {
         let limit = self.effective_limit();
-        let scan_end = self.entries.len().min(limit);
-        for i in self.next_fd_hint..scan_end {
-            if self.is_free(i) {
-                self.next_fd_hint = i + 1;
-                return Ok(i as i32);
-            }
-        }
-        let next = self.entries.len();
-        if next >= limit {
-            Err(FdTableError::TooManyFiles)
-        } else {
-            self.next_fd_hint = next + 1;
-            Ok(next as i32)
-        }
+        let idx = self
+            .find_free_from(self.next_fd_hint, limit)
+            .ok_or(FdTableError::TooManyFiles)?;
+        self.next_fd_hint = idx + 1;
+        Ok(idx as i32)
     }
 
     /// Inserts `slot` at an exact descriptor number `fd`.
@@ -193,13 +268,19 @@ impl<F> FdTable<F> {
         if idx >= self.effective_limit() {
             return Err(FdTableError::BadFd);
         }
-        if self.reservations.contains(idx) {
+        if idx < self.entries.len() && self.entries[idx].is_none() && self.is_used(idx) {
             return Err(FdTableError::InUse);
         }
         if idx >= self.entries.len() {
             self.entries.resize_with(idx + 1, || None);
+            self.ensure_bit_len(idx + 1);
         }
-        Ok(self.entries[idx].replace(slot))
+        let old = self.entries[idx].replace(slot);
+        if old.is_none() {
+            self.open_count += 1;
+            self.set_used(idx);
+        }
+        Ok(old)
     }
 
     /// Inserts a file at the lowest free slot with explicit flags and rights.
@@ -210,14 +291,17 @@ impl<F> FdTable<F> {
         rights: FdRights,
     ) -> Result<i32, FdTableError> {
         let fd = self.find_free_fd()?;
-        let _ = self.try_insert_at(
-            fd,
-            FdSlot {
-                file,
-                flags,
-                rights,
-            },
-        )?;
+        let idx = fd as usize;
+        if idx >= self.entries.len() {
+            self.entries.resize_with(idx + 1, || None);
+        }
+        self.entries[idx] = Some(FdSlot {
+            file,
+            flags,
+            rights,
+        });
+        self.open_count += 1;
+        self.set_used(idx);
         Ok(fd)
     }
 
@@ -233,26 +317,20 @@ impl<F> FdTable<F> {
         if start_idx >= limit {
             return Err(FdTableError::InvalidValue);
         }
-        let slot = FdSlot {
+        let idx = self
+            .find_free_from(start_idx, limit)
+            .ok_or(FdTableError::TooManyFiles)?;
+        if idx >= self.entries.len() {
+            self.entries.resize_with(idx + 1, || None);
+        }
+        self.entries[idx] = Some(FdSlot {
             file,
             flags: FdFlags::default(),
             rights,
-        };
-        let scan_end = self.entries.len().min(limit);
-        for i in start_idx..scan_end {
-            if self.is_free(i) {
-                let fd = i as i32;
-                let _ = self.try_insert_at(fd, slot)?;
-                return Ok(fd);
-            }
-        }
-        let next = self.entries.len().max(start_idx);
-        if next >= limit {
-            return Err(FdTableError::TooManyFiles);
-        }
-        let fd = next as i32;
-        let _ = self.try_insert_at(fd, slot)?;
-        Ok(fd)
+        });
+        self.open_count += 1;
+        self.set_used(idx);
+        Ok(idx as i32)
     }
 
     /// Inserts `flags` on `fd`.
@@ -355,6 +433,8 @@ impl<F> FdTable<F> {
         if let Some(slot) = self.entries.get_mut(idx)
             && let Some(old) = slot.take()
         {
+            self.open_count -= 1;
+            self.clear_used(idx);
             self.next_fd_hint = self.next_fd_hint.min(idx);
             return Some(old.file);
         }
@@ -363,17 +443,22 @@ impl<F> FdTable<F> {
 
     /// Collects and removes all installed descriptors marked `CLOEXEC`.
     pub fn take_cloexec_entries(&mut self) -> Vec<F> {
-        let fds: Vec<i32> = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| {
-                s.as_ref()
-                    .filter(|e| e.flags.contains(FdFlags::CLOEXEC))
-                    .map(|_| i as i32)
-            })
-            .collect();
-        fds.into_iter().filter_map(|fd| self.remove(fd)).collect()
+        let mut removed = Vec::new();
+        for (idx, entry) in self.entries.iter_mut().enumerate() {
+            if entry
+                .as_ref()
+                .is_some_and(|e| e.flags.contains(FdFlags::CLOEXEC))
+                && let Some(old) = entry.take()
+            {
+                self.open_count -= 1;
+                if let Some(w) = self.used_bits.get_mut(idx >> 6) {
+                    *w &= !(1u64 << (idx & 63));
+                }
+                self.next_fd_hint = self.next_fd_hint.min(idx);
+                removed.push(old.file);
+            }
+        }
+        removed
     }
 
     /// Reserves the lowest free descriptor number under this table's generation.
@@ -383,6 +468,7 @@ impl<F> FdTable<F> {
         if idx >= self.entries.len() {
             self.entries.resize_with(idx + 1, || None);
         }
+        self.set_used(idx);
         Ok(self.reservations.insert(idx))
     }
 
@@ -401,20 +487,23 @@ impl<F> FdTable<F> {
             flags,
             rights: FdRights::UNLIMITED,
         });
+        self.open_count += 1;
         Ok(())
     }
 
     /// Releases `token` without installing a file if the generation still matches.
     pub fn unreserve(&mut self, token: ReservationToken) {
         if let Some(idx) = self.reservations.take(token) {
+            self.clear_used(idx);
             self.next_fd_hint = self.next_fd_hint.min(idx);
         }
     }
 
-    /// Returns the number of currently installed descriptors.
+    /// Returns the number of currently installed descriptors (`O(1)`).
     #[must_use]
+    #[inline]
     pub fn len(&self) -> usize {
-        self.entries.iter().filter(|e| e.is_some()).count()
+        self.open_count
     }
 
     /// Returns whether no descriptors are installed.
@@ -537,5 +626,74 @@ mod tests {
             alloc::vec![2]
         );
         assert!(t.is_empty());
+    }
+
+    #[test]
+    fn bitmap_word_boundaries_insert_above_replace_and_clone() {
+        let mut t = FdTable::new();
+        t.set_nofile_limit(200);
+        // Fill slots 0..=130 crossing two 64-bit word boundaries (64, 128).
+        for fd in 0..=130 {
+            assert_eq!(
+                t.insert_with_flags_and_rights(fd as u32, FdFlags::empty(), FdRights::UNLIMITED),
+                Ok(fd)
+            );
+        }
+        assert_eq!(t.len(), 131);
+
+        // Replace an already-occupied slot without inflating open_count.
+        let prev = t
+            .try_insert_at(
+                64,
+                FdSlot {
+                    file: 999,
+                    flags: FdFlags::empty(),
+                    rights: FdRights::UNLIMITED,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(prev.file, 64);
+        assert_eq!(t.len(), 131);
+
+        // Punch holes at 63, 64, 127, 128 and verify insert_above finds exact lowest free fd.
+        for fd in [63, 64, 127, 128] {
+            assert!(t.remove(fd).is_some());
+            assert!(t.is_free(fd as usize));
+        }
+        assert_eq!(t.len(), 127);
+        assert_eq!(t.insert_above(62, 1001, FdRights::UNLIMITED), Ok(63));
+        assert_eq!(t.insert_above(63, 1002, FdRights::UNLIMITED), Ok(64));
+        assert_eq!(t.insert_above(65, 1003, FdRights::UNLIMITED), Ok(127));
+        assert_eq!(t.insert_above(128, 1004, FdRights::UNLIMITED), Ok(128));
+        assert_eq!(t.len(), 131);
+
+        // Reserve at boundary slot 64 after removing it; clone clears reservation bit cleanly.
+        assert!(t.remove(64).is_some());
+        let tok = t.reserve().unwrap();
+        assert_eq!(tok.idx(), 64);
+        assert!(!t.is_free(64));
+        assert_eq!(t.len(), 130);
+        assert!(matches!(
+            t.try_insert_at(
+                64,
+                FdSlot {
+                    file: 7,
+                    flags: FdFlags::empty(),
+                    rights: FdRights::UNLIMITED,
+                },
+            ),
+            Err(FdTableError::InUse)
+        ));
+
+        let mut forked = t.clone();
+        assert!(forked.is_free(64));
+        assert_eq!(forked.len(), 130);
+        assert_eq!(forked.find_free_fd(), Ok(64));
+
+        t.unreserve(tok);
+        assert!(t.is_free(64));
+        assert_eq!(t.insert_above(60, 1005, FdRights::UNLIMITED), Ok(64));
+        assert_eq!(t.len(), 131);
     }
 }

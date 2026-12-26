@@ -1,0 +1,17 @@
+# Drop-in proof manifest entry for Wave 70 Track 70D (DAB-207).
+
+[[entry]]
+proof = "formal/verus/w70d_rdma_uc_ud_dmabuf_invariants.rs"
+targets = [
+  "crates/net/rdma/src/loopback.rs",
+  "crates/net/rdma/src/uverbs.rs",
+  "crates/net/rdma/src/uapi.rs",
+]
+symbols = [
+  "validate_loopback_peer",
+  "RoceOpcode",
+  "UverbsFile",
+  "validate_dmabuf_range",
+]
+constants = { IB_QPT_RC = 2, IB_QPT_UC = 3, IB_QPT_UD = 4, IB_WR_RDMA_READ = 4 }
+binding = "model-bound"

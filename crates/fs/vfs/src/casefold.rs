@@ -159,24 +159,37 @@ fn decode_next_utf8(bytes: &[u8]) -> Result<(char, usize), CasefoldError> {
     Ok((ch, len))
 }
 
+/// Branchless ASCII uppercase-to-lowercase fold (`b < 0x80`).
+#[inline]
+const fn fold_ascii(b: u8) -> u8 {
+    if b >= b'A' && b <= b'Z' { b + 32 } else { b }
+}
+
 fn folded_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() > MAX_CASEFOLD_LEN || b.len() > MAX_CASEFOLD_LEN {
+    if a.len() != b.len() || a.len() > MAX_CASEFOLD_LEN {
         return false;
     }
-    let mut ia = 0usize;
-    let mut ib = 0usize;
-    while ia < a.len() && ib < b.len() {
-        let (Ok((ca, na)), Ok((cb, nb))) = (decode_next_utf8_cp(a, ia), decode_next_utf8_cp(b, ib))
+    let mut i = 0usize;
+    while i < a.len() {
+        let ba = a[i];
+        let bb = b[i];
+        if ba < 0x80 && bb < 0x80 {
+            if fold_ascii(ba) != fold_ascii(bb) {
+                return false;
+            }
+            i += 1;
+            continue;
+        }
+        let (Ok((ca, na)), Ok((cb, nb))) = (decode_next_utf8_cp(a, i), decode_next_utf8_cp(b, i))
         else {
             return false;
         };
-        if fold_codepoint(ca) != fold_codepoint(cb) {
+        if na != nb || fold_codepoint(ca) != fold_codepoint(cb) {
             return false;
         }
-        ia += na;
-        ib += nb;
+        i += na;
     }
-    ia == a.len() && ib == b.len()
+    true
 }
 
 fn is_valid_foldable(input: &[u8]) -> bool {
@@ -185,6 +198,10 @@ fn is_valid_foldable(input: &[u8]) -> bool {
     }
     let mut idx = 0usize;
     while idx < input.len() {
+        if input[idx] < 0x80 {
+            idx += 1;
+            continue;
+        }
         let Ok((_, n)) = decode_next_utf8_cp(input, idx) else {
             return false;
         };
@@ -205,6 +222,17 @@ pub fn fold_component_into(input: &[u8], out: &mut [u8]) -> Result<usize, Casefo
     let mut read = 0usize;
     let mut written = 0usize;
     while read < input.len() {
+        let b0 = input[read];
+        if b0 < 0x80 {
+            let next = written + 1;
+            if next > out.len() {
+                return Err(CasefoldError::BufferTooSmall);
+            }
+            out[written] = fold_ascii(b0);
+            read += 1;
+            written = next;
+            continue;
+        }
         let (cp, consumed) = decode_next_utf8_cp(input, read)?;
         let folded = char::from_u32(fold_codepoint(cp)).ok_or(CasefoldError::InvalidUtf8)?;
         let need = folded.len_utf8();
@@ -316,6 +344,89 @@ pub fn lookup_entry_casefold(
     } else {
         CasefoldLookupResult::NotFound
     }
+}
+
+/// Validate a relative Wine/Proton PE/DLL lookup path (accepting `/` or `\`
+/// separators) without heap allocation.
+///
+/// Rejects empty paths, leading separators, NUL bytes, `.` / `..` traversal
+/// segments, empty segments (consecutive separators or trailing separator),
+/// drive prefixes (`C:...`), invalid UTF-8, and any component exceeding
+/// [`MAX_CASEFOLD_LEN`] bytes.
+#[must_use]
+pub fn is_safe_wine_rel_path(path: &[u8]) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    if path[0] == b'/' || path[0] == b'\\' {
+        return false;
+    }
+    if path.contains(&0) {
+        return false;
+    }
+    // Reject Windows drive-letter prefix such as "C:..."
+    if path.len() >= 2 && path[0].is_ascii_alphabetic() && path[1] == b':' {
+        return false;
+    }
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i <= path.len() {
+        let is_sep = i == path.len() || path[i] == b'/' || path[i] == b'\\';
+        if is_sep {
+            let seg = &path[start..i];
+            if seg.is_empty() || seg == b"." || seg == b".." || !is_valid_foldable(seg) {
+                return false;
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Casefold a multi-component relative Wine/Proton path into `out`, normalizing
+/// `\` separators to `/`.
+///
+/// Fails closed with [`CasefoldError::InvalidUtf8`] on empty, absolute,
+/// traversal (`..`/`.`), drive-letter, NUL-containing, or malformed UTF-8
+/// paths, [`CasefoldError::NameTooLong`] if any component exceeds
+/// [`MAX_CASEFOLD_LEN`], and [`CasefoldError::BufferTooSmall`] if `out` is too
+/// small.
+pub fn fold_rel_path_into(input: &[u8], out: &mut [u8]) -> Result<usize, CasefoldError> {
+    if !is_safe_wine_rel_path(input) {
+        // Distinguish oversized component from malformed/unsafe path.
+        let mut start = 0usize;
+        for i in 0..=input.len() {
+            if i == input.len() || input[i] == b'/' || input[i] == b'\\' {
+                if i - start > MAX_CASEFOLD_LEN {
+                    return Err(CasefoldError::NameTooLong);
+                }
+                start = i + 1;
+            }
+        }
+        return Err(CasefoldError::InvalidUtf8);
+    }
+    if input.len() > out.len() {
+        return Err(CasefoldError::BufferTooSmall);
+    }
+    let mut start = 0usize;
+    let mut written = 0usize;
+    for i in 0..=input.len() {
+        if i == input.len() || input[i] == b'/' || input[i] == b'\\' {
+            let seg = &input[start..i];
+            let n = fold_component_into(seg, &mut out[written..])?;
+            written += n;
+            if i < input.len() {
+                if written >= out.len() {
+                    return Err(CasefoldError::BufferTooSmall);
+                }
+                out[written] = b'/';
+                written += 1;
+            }
+            start = i + 1;
+        }
+    }
+    Ok(written)
 }
 
 #[cfg(test)]
@@ -538,5 +649,46 @@ mod tests {
             let expected = s.chars().next().unwrap();
             assert_eq!(decode_next_utf8(s.as_bytes()), Ok((expected, s.len())));
         }
+    }
+
+    #[test]
+    fn fold_wine_rel_path_normalizes_and_rejects_traversal() {
+        let mut out = [0u8; 128];
+        let n = fold_rel_path_into(br"Windows\System32\Kernel32.DLL", &mut out).unwrap();
+        assert_eq!(&out[..n], b"windows/system32/kernel32.dll");
+
+        let n2 = fold_rel_path_into(b"drive_c/Games/DXGI.dll", &mut out).unwrap();
+        assert_eq!(&out[..n2], b"drive_c/games/dxgi.dll");
+
+        let unsafe_paths: &[&[u8]] = &[
+            b"",
+            b"/etc/passwd",
+            br"\Windows\System32",
+            br"C:\Windows\System32",
+            br"a\..\b",
+            b"a/./b",
+            b"a//b",
+            b"a/b/",
+            b"a\0b/c",
+            &[b'a', b'/', 0xFF, b'b'],
+        ];
+        for bad in unsafe_paths {
+            assert!(!is_safe_wine_rel_path(bad), "expected unsafe: {bad:?}");
+            assert_eq!(
+                fold_rel_path_into(bad, &mut out),
+                Err(CasefoldError::InvalidUtf8)
+            );
+        }
+
+        let long_seg = [b'A'; MAX_CASEFOLD_LEN + 1];
+        assert_eq!(
+            fold_rel_path_into(&long_seg, &mut out),
+            Err(CasefoldError::NameTooLong)
+        );
+        let mut tiny = [0u8; 4];
+        assert_eq!(
+            fold_rel_path_into(b"System32/ntdll.dll", &mut tiny),
+            Err(CasefoldError::BufferTooSmall)
+        );
     }
 }
