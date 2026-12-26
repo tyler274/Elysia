@@ -1,0 +1,23 @@
+[[entry]]
+proof = "formal/verus/w71e_pt_nic_drm_tty_invariants.rs"
+targets = [
+    "crates/net/rtl8126/src/lib.rs",
+    "crates/net/rtl8126/src/mmio.rs",
+    "crates/net/rtl8126/src/msix_bridge.rs",
+    "crates/drivers/drm/src/kms.rs",
+    "crates/drivers/tty/src/lib.rs",
+    "crates/drivers/input/src/lib.rs",
+]
+symbols = [
+    "decode_phy_status",
+    "decode_phyar_read",
+    "ack_isr",
+    "poll_reset",
+    "MsixIrqBridge",
+    "validate_framebuffer_dims",
+    "LineEditor",
+    "set_key_bit",
+    "BoundedEventQueue",
+]
+constants = { MAX_FB_DIMENSION = 16384 }
+binding = "model-bound"
