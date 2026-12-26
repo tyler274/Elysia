@@ -53,3 +53,23 @@ fn loom_commit_vs_reject_mutual_exclusion() {
         }
     });
 }
+
+#[test]
+fn loom_reject_vs_mark_verified_never_drops_rejection() {
+    loom::model(|| {
+        let table = Arc::new(LoaderSlotTable::<1>::new());
+        assert!(table.try_begin_verify(0));
+
+        let t1_tbl = Arc::clone(&table);
+        let t2_tbl = Arc::clone(&table);
+        let h1 = thread::spawn(move || t1_tbl.mark_verified(0));
+        let h2 = thread::spawn(move || t2_tbl.try_reject(0));
+
+        let _marked = h1.join().expect("verify thread");
+        let rejected = h2.join().expect("reject thread");
+        // No commit_load ran, so try_reject from VERIFYING/VERIFIED must ALWAYS succeed.
+        assert!(rejected, "try_reject missed concurrent VERIFYING->VERIFIED");
+        assert_eq!(table.raw(0), Some(SLOT_REJECTED));
+        assert!(!table.try_commit_load(0));
+    });
+}

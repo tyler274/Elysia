@@ -32,7 +32,6 @@ ALLOWLIST_PATH_SUBSTRINGS: tuple[str, ...] = (
     "docs/M10_ELYSIA_RENAME_PLAN.md",
     "scripts/rename-to-elysia.py",
     "scripts/test_rename_to_elysia.py",
-    "scripts/check-no-moss-refs.sh",
     ".git/",
     "target/",
 )
