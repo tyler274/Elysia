@@ -93,3 +93,25 @@ fn loom_disjoint_spawn_reap_zero_leaks() {
         assert_eq!(s.total_reaped, 2);
     });
 }
+
+#[test]
+fn loom_begin_reap_vs_mark_mounted_never_skips_reap() {
+    loom::model(|| {
+        let pool = Arc::new(DatasetPool::<1>::new());
+        assert!(pool.acquire(0));
+
+        let p1 = Arc::clone(&pool);
+        let p2 = Arc::clone(&pool);
+        let t1 = thread::spawn(move || p1.mark_mounted(0));
+        let t2 = thread::spawn(move || p2.begin_reap(0));
+
+        let _mounted = t1.join().expect("mount thread");
+        let reaped = t2.join().expect("reap thread");
+        // Slot started in Allocating and only mark_mounted raced, so begin_reap must ALWAYS win.
+        assert!(
+            reaped,
+            "begin_reap missed concurrent ALLOCATING->MOUNTED transition"
+        );
+        assert_eq!(pool.state(0), Some(DatasetState::Reaping));
+    });
+}

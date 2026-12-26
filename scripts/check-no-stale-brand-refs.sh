@@ -6,7 +6,7 @@
 #   scripts/check-no-stale-brand-refs.sh --self-test # offline unit tests
 set -euo pipefail
 
-MAX_ALLOWLIST_ENTRIES=3
+MAX_ALLOWLIST_ENTRIES=2
 PATTERN='\bmoss\b|\bcurie\b|\bsprout\b|CURIE_|SPROUT_|MOSS_'
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"

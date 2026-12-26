@@ -1,6 +1,6 @@
 //! Bounded Kani model-checking harnesses (zero `kani::assume`).
 
-use crate::ebpf74::callx::{BPF_INSN_BYTES, validate_callx_target};
+use crate::ebpf74::callx::{BPF_INSN_BYTES, validate_callx_target, validate_callx_target_words};
 use crate::ebpf74::loader::{LoaderSlotTable, SLOT_LOADED, SLOT_REJECTED};
 use crate::ebpf74::mldsa::{
     MlDsaLevel, PQ_BPF_HEADER_LEN, PqBpfEnvelopeHeader, validate_pq_envelope,
@@ -59,6 +59,22 @@ fn kani_callx_target_aligned_in_bounds_no_wide_slot() {
 }
 
 #[kani::proof]
+fn kani_callx_target_words_covers_above_64() {
+    let off: u32 = kani::any();
+    let prog_insns: u32 = kani::any();
+    let w0: u64 = kani::any();
+    let w1: u64 = kani::any();
+    let words = [w0, w1];
+    if let Ok(idx) = validate_callx_target_words(off, prog_insns, &words) {
+        assert!(off % BPF_INSN_BYTES == 0);
+        assert!(idx < prog_insns);
+        assert!(prog_insns <= 128);
+        let bit = (words[(idx / 64) as usize] >> (idx % 64)) & 1;
+        assert_eq!(bit, 0);
+    }
+}
+
+#[kani::proof]
 fn kani_unwind_balance_checks_sound() {
     let frame = FrameState {
         depth: kani::any(),
@@ -107,6 +123,7 @@ fn kani_pq_envelope_length_and_epoch_sound() {
 }
 
 #[kani::proof]
+#[kani::unwind(3)]
 fn kani_loader_table_terminal_states_absorbing() {
     let table: LoaderSlotTable<2> = LoaderSlotTable::new();
     let idx: usize = kani::any();

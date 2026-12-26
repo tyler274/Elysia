@@ -163,7 +163,9 @@ fn do_boot_secondary(cpu_node: fdt_parser::Node<'static>) -> Result<()> {
         EntryMethod::Psci(pscientry) => boot_secondary_psci(pscientry, id as _, entry_fn, ctx),
     }
 
-    let timeout = now().map(|x| x + Duration::from_millis(100));
+    // Allow generous headroom for TCG / loaded CI runners; a core that misses a
+    // short window can still be executing `do_secondary_start` on `__boot_stack`.
+    let timeout = now().map(|x| x + Duration::from_millis(5000));
 
     while !SECONDARY_BOOT_FLAG.load(Ordering::Acquire) {
         spin_loop();
@@ -192,6 +194,9 @@ pub fn boot_secondaries() {
     for cpu_node in cpu_node_iter() {
         if let Err(e) = do_boot_secondary(cpu_node) {
             log::warn!("Failed to boot secondary: {e}");
+            // Stop booting further cores so we never reuse `__boot_stack` or
+            // overwrite `SECONDARY_BOOT_CTX` while the previous core is live.
+            break;
         }
     }
 }
