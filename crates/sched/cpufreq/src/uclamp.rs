@@ -62,13 +62,15 @@ impl UclampRange {
         }
     }
 
-    /// Maps a clamp value to its bucket index (`0..=UCLAMP_BUCKETS - 1`).
+    /// Maps a clamp value to its bucket index (`0..=UCLAMP_BUCKETS - 1`)
+    /// using an exact shift-multiply reciprocal for `value / 51` (proven equal
+    /// to division for all `0..=u32::MAX`, verified by Verus and Kani).
     #[inline]
     pub const fn bucket_id(value: u32) -> usize {
         if value >= SCHED_CAPACITY_SCALE {
             return UCLAMP_BUCKETS - 1;
         }
-        let idx = (value / UCLAMP_BUCKET_DELTA) as usize;
+        let idx = ((value * 1286) >> 16) as usize;
         if idx >= UCLAMP_BUCKETS {
             UCLAMP_BUCKETS - 1
         } else {

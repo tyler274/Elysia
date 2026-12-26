@@ -120,14 +120,15 @@ pub enum GovernorKind {
 }
 
 impl GovernorKind {
-    /// Parses a Linux sysfs `scaling_governor` string.
+    /// Parses a Linux sysfs `scaling_governor` string (length-dispatched fast path).
     pub fn parse_name(name: &str) -> Result<Self, CpufreqError> {
-        match name {
-            "schedutil" => Ok(Self::Schedutil),
-            "performance" => Ok(Self::Performance),
-            "powersave" => Ok(Self::Powersave),
-            "conservative" => Ok(Self::Conservative),
-            "userspace" => Ok(Self::Userspace),
+        let bytes = name.as_bytes();
+        match bytes.len() {
+            9 if bytes == b"schedutil" => Ok(Self::Schedutil),
+            9 if bytes == b"powersave" => Ok(Self::Powersave),
+            9 if bytes == b"userspace" => Ok(Self::Userspace),
+            11 if bytes == b"performance" => Ok(Self::Performance),
+            12 if bytes == b"conservative" => Ok(Self::Conservative),
             _ => Err(CpufreqError::UnknownGovernor),
         }
     }
@@ -161,6 +162,69 @@ pub const fn resolve_freq(
     } else {
         Ok(target_khz)
     }
+}
+
+/// Resolves `target_khz` against an ascending-sorted P-state frequency table,
+/// strictly clamped to `[limits.min_khz, limits.max_khz]`.
+///
+/// Uses a cache-line-friendly linear scan for small tables (`<= 32` entries)
+/// and binary search (`partition_point`) for larger tables (`> 32` entries).
+/// Falls back to the clamped target frequency when `table_sorted_khz` is empty.
+#[inline]
+pub fn resolve_pstate_khz(
+    table_sorted_khz: &[u32],
+    target_khz: u32,
+    limits: PolicyLimits,
+    relation: FreqRelation,
+) -> Result<u32, CpufreqError> {
+    limits.validate()?;
+    let clamped = target_khz.clamp(limits.min_khz, limits.max_khz);
+    if table_sorted_khz.is_empty() {
+        return Ok(clamped);
+    }
+    let idx = if table_sorted_khz.len() <= 32 {
+        let mut i = 0;
+        while i < table_sorted_khz.len() && table_sorted_khz[i] < clamped {
+            i += 1;
+        }
+        i
+    } else {
+        table_sorted_khz.partition_point(|&f| f < clamped)
+    };
+    let candidate = match relation {
+        FreqRelation::Low => {
+            if idx < table_sorted_khz.len() {
+                table_sorted_khz[idx]
+            } else {
+                table_sorted_khz[table_sorted_khz.len() - 1]
+            }
+        }
+        FreqRelation::High => {
+            if idx < table_sorted_khz.len() && table_sorted_khz[idx] == clamped {
+                clamped
+            } else if idx > 0 {
+                table_sorted_khz[idx - 1]
+            } else {
+                table_sorted_khz[0]
+            }
+        }
+        FreqRelation::Closest => {
+            if idx == 0 {
+                table_sorted_khz[0]
+            } else if idx >= table_sorted_khz.len() {
+                table_sorted_khz[table_sorted_khz.len() - 1]
+            } else {
+                let lo = table_sorted_khz[idx - 1];
+                let hi = table_sorted_khz[idx];
+                if clamped.saturating_sub(lo) <= hi.saturating_sub(clamped) {
+                    lo
+                } else {
+                    hi
+                }
+            }
+        }
+    };
+    Ok(candidate.clamp(limits.min_khz, limits.max_khz))
 }
 
 #[cfg(test)]

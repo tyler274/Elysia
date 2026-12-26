@@ -84,14 +84,12 @@ pub const fn fsid_words(value: u64) -> [i32; 2] {
     [value as u32 as i32, (value >> 32) as u32 as i32]
 }
 
-/// Returns `fragment_size`, falling back to `block_size` when zero.
+/// Returns `fragment_size`, falling back to `block_size` when zero (branchless).
 #[must_use]
 pub const fn effective_frsize(block_size: u64, fragment_size: u64) -> u64 {
-    if fragment_size == 0 {
-        block_size
-    } else {
-        fragment_size
-    }
+    let is_zero = (fragment_size == 0) as u64;
+    let sel = 0u64.wrapping_sub(is_zero);
+    (block_size & sel) | (fragment_size & !sel)
 }
 
 /// Converts a [`Duration`] into `(tv_sec, tv_nsec)` matching `struct statx_timestamp`.
@@ -100,23 +98,20 @@ pub const fn duration_to_statx_ts(duration: Duration) -> (i64, u32) {
     (duration.as_secs() as i64, duration.subsec_nanos())
 }
 
-/// Combines `stx_mode` file-type and permission bits according to `mask`.
+/// Combines `stx_mode` file-type and permission bits according to `mask` (branchless).
 #[must_use]
 pub const fn statx_mode_for_mask(
     mask: StatXMask,
     file_type_bits: u32,
     perm_bits: u32,
 ) -> (u32, u16) {
-    let mut out_mask = 0u32;
-    let mut out_mode = 0u16;
-    if mask.contains(StatXMask::STATX_TYPE) {
-        out_mask |= StatXMask::STATX_TYPE.bits();
-        out_mode = file_type_bits as u16;
-    }
-    if mask.contains(StatXMask::STATX_MODE) {
-        out_mask |= StatXMask::STATX_MODE.bits();
-        out_mode |= perm_bits as u16;
-    }
+    let bits = mask.bits();
+    let has_type = (bits & StatXMask::STATX_TYPE.bits()) != 0;
+    let has_mode = (bits & StatXMask::STATX_MODE.bits()) != 0;
+    let type_sel = 0u16.wrapping_sub(has_type as u16);
+    let mode_sel = 0u16.wrapping_sub(has_mode as u16);
+    let out_mask = bits & (StatXMask::STATX_TYPE.bits() | StatXMask::STATX_MODE.bits());
+    let out_mode = ((file_type_bits as u16) & type_sel) | ((perm_bits as u16) & mode_sel);
     (out_mask, out_mode)
 }
 
@@ -173,5 +168,24 @@ mod kani_proofs {
         } else {
             assert_eq!(eff, fs);
         }
+    }
+
+    #[kani::proof]
+    fn kani_statx_mode_for_mask_equiv_reference() {
+        let raw_mask: u32 = kani::any();
+        let mask = StatXMask::from_bits_truncate(raw_mask);
+        let ftype: u32 = kani::any();
+        let perm: u32 = kani::any();
+        let mut ref_mask = 0u32;
+        let mut ref_mode = 0u16;
+        if mask.contains(StatXMask::STATX_TYPE) {
+            ref_mask |= StatXMask::STATX_TYPE.bits();
+            ref_mode = ftype as u16;
+        }
+        if mask.contains(StatXMask::STATX_MODE) {
+            ref_mask |= StatXMask::STATX_MODE.bits();
+            ref_mode |= perm as u16;
+        }
+        assert_eq!(statx_mode_for_mask(mask, ftype, perm), (ref_mask, ref_mode));
     }
 }
