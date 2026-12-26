@@ -7,5 +7,10 @@ license = "Apache-2.0 OR MIT"
 description = "Endpoint access-control lockdown policy engine for Elysia"
 repository = "https://github.com/tyler274/Elysia"
 readme = "README.md"
+
+[lib]
+name = "eac_lockdown"
+path = "src/lib.rs"
+
 [lints]
 workspace = true

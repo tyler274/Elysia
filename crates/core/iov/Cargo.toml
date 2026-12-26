@@ -7,6 +7,11 @@ license = "MIT OR Apache-2.0"
 description = "POSIX iovec scatter/gather slice validation helpers for Elysia"
 repository = "https://github.com/tyler274/Elysia"
 readme = "README.md"
+
+[lib]
+name = "iov"
+path = "src/lib.rs"
+
 [dependencies]
 
 [lints]

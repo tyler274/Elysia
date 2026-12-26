@@ -7,6 +7,10 @@ license = "MIT"
 readme = "README.md"
 repository = "https://github.com/tyler274/Elysia"
 
+[lib]
+name = "ftmr"
+path = "src/lib.rs"
+
 [dependencies]
 blake3 = { workspace = true }
 

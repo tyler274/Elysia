@@ -7,6 +7,11 @@ description = "Clean-room pure-safe no_std read/write bcachefs filesystem implem
 repository = "https://github.com/tyler274/Elysia"
 
 readme = "README.md"
+
+[lib]
+name = "fs_bcachefs"
+path = "src/lib.rs"
+
 [features]
 default = ["std"]
 std = []

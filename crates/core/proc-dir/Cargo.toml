@@ -7,5 +7,10 @@ license = "MIT"
 
 repository = "https://github.com/tyler274/Elysia"
 readme = "README.md"
+
+[lib]
+name = "proc_dir"
+path = "src/lib.rs"
+
 [lints]
 workspace = true

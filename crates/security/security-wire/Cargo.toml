@@ -7,6 +7,11 @@ license = "MIT"
 
 repository = "https://github.com/tyler274/Elysia"
 readme = "README.md"
+
+[lib]
+name = "security_wire"
+path = "src/lib.rs"
+
 [dependencies]
 cve-proofs = { package = "elysia-cve-proofs", version = "0.1.0", path = "../cve-proofs" }
 eac-lockdown = { package = "elysia-eac-lockdown", version = "0.1.0", path = "../eac-lockdown" }

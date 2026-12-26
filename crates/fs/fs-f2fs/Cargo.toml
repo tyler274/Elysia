@@ -8,6 +8,10 @@ description = "Clean-room pure-safe no_std RW F2FS filesystem with dual superblo
 readme = "README.md"
 rust-version = "1.85"
 
+[lib]
+name = "fs_f2fs"
+path = "src/lib.rs"
+
 [features]
 default = ["std"]
 std = []

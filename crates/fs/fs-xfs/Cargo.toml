@@ -8,6 +8,10 @@ description = "Pure-safe no_std-compatible RW XFS v5 filesystem with CRC32C, AG 
 readme = "README.md"
 rust-version = "1.85"
 
+[lib]
+name = "fs_xfs"
+path = "src/lib.rs"
+
 [features]
 default = ["std"]
 std = []
