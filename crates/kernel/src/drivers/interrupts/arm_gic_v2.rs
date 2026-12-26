@@ -294,7 +294,7 @@ impl InterruptController for ArmGicV2 {
         // Enable the per-CPU system timer (PPI 14) so this core starts receiving ticks.
         self.enable_interrupt(InterruptConfig {
             descriptor: InterruptDescriptor::Ppi(14),
-            trigger: TriggerMode::EdgeRising,
+            trigger: TriggerMode::LevelHigh,
         });
 
         info!("GICv2: CPU interface enabled for core {cpu_id}");

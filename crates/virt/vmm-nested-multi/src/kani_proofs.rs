@@ -5,8 +5,9 @@ use crate::arm64_nv2::{
     validate_nv2_state,
 };
 use crate::hyperv::{
-    VMBUS_OFFER_MSG_SIZE, VmbusChannelFsm, VmbusOfferMsg, VmbusRingHeader,
-    hvsock_guid_to_vsock_port, vsock_port_to_hvsock_guid,
+    MAX_NESTED_DEPTH, MIN_GUEST_VSOCK_CID, VMADDR_CID_ANY, VMADDR_CID_HOST, VMBUS_OFFER_MSG_SIZE,
+    VmbusChannelFsm, VmbusOfferMsg, VmbusRingHeader, hvsock_guid_to_vsock_port,
+    validate_hvsock_cid_isolation, validate_nested_depth, vsock_port_to_hvsock_guid,
 };
 use crate::riscv_h::{HgatpMode, decode_guest_fault_gpa, decode_hgatp};
 use crate::vmcs12::{EVMCS_CLEAN_ALL, EvmcsHeader, Vmcs12State, VmxMode, validate_vmcs12_entry};
@@ -113,5 +114,30 @@ fn kani_vmbus_ring_conservation() {
     };
     if let (Ok(used), Ok(free)) = (hdr.bytes_to_read(cap), hdr.bytes_to_write(cap)) {
         assert_eq!(used + free + 1, cap);
+    }
+}
+
+#[kani::proof]
+fn kani_hvsock_cid_isolation_and_depth_cap() {
+    let depth: u8 = kani::any();
+    assert_eq!(
+        validate_nested_depth(depth).is_ok(),
+        depth <= MAX_NESTED_DEPTH
+    );
+
+    let bound: u32 = kani::any();
+    let src: u32 = kani::any();
+    let dst: u32 = kani::any();
+    let from_guest: bool = kani::any();
+    if validate_hvsock_cid_isolation(bound, src, dst, from_guest).is_ok() {
+        assert!(bound >= MIN_GUEST_VSOCK_CID && bound != VMADDR_CID_ANY);
+        if from_guest {
+            assert_eq!(src, bound);
+            assert_ne!(src, VMADDR_CID_HOST);
+            assert_eq!(dst, VMADDR_CID_HOST);
+        } else {
+            assert_eq!(src, VMADDR_CID_HOST);
+            assert_eq!(dst, bound);
+        }
     }
 }

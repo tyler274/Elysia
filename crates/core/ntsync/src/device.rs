@@ -285,6 +285,17 @@ impl NtsyncDevice {
         self.waiters.len()
     }
 
+    /// Reference count for live object `id` (1 for the object's fd plus one
+    /// per queued wait reference, including alert slots), or `None` if freed.
+    pub fn obj_refcount(&self, id: ObjId) -> Option<usize> {
+        self.objs.get(&id).map(|e| e.refs)
+    }
+
+    /// Whether wait `wid` is currently queued in this device.
+    pub fn is_waiter_queued(&self, wid: WaitId) -> bool {
+        self.waiters.contains_key(&wid)
+    }
+
     /// Hands object `id` to its queued waiters after a state change.
     fn wake_obj(&mut self, id: ObjId) -> bool {
         let mut woke = false;
