@@ -567,6 +567,7 @@ dependencies = [
  "elymalloc",
  "elysia-cpu-hotplug",
  "elysia-fw-tables",
+ "elysia-hotplug-bus",
  "elysia-lib",
  "elysia-macros",
  "elysia-nv-shim",
@@ -685,6 +686,16 @@ dependencies = [
 [[package]]
 name = "elysia-fw-tables"
 version = "0.1.0"
+
+[[package]]
+name = "elysia-hotplug-bus"
+version = "0.1.0"
+dependencies = [
+ "elysia-core",
+ "iommu",
+ "loom",
+ "pci",
+]
 
 [[package]]
 name = "elysia-hotswap-ctrl"

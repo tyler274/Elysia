@@ -125,6 +125,7 @@ members = [
     "crates/drivers/elysia-nv-shim",
     "crates/drivers/elysia-hotswap-ctrl",
     "crates/drivers/elysia-nv-uabi",
+    "crates/drivers/elysia-hotplug-bus",
     "crates/drivers/elysia-mlx5",
     "crates/drivers/elysia-ultra96v2",
     "crates/core/elysia-recover",
@@ -230,6 +231,7 @@ vmm = { path = "crates/virt/vmm" }
 zswap = { path = "crates/core/zswap" }
 elysia-fw-tables = { path = "crates/core/elysia-fw-tables" }
 elysia-partition = { path = "crates/core/elysia-partition" }
+elysia-hotplug-bus = { path = "crates/drivers/elysia-hotplug-bus" }
 elysia-nv-shim = { path = "crates/drivers/elysia-nv-shim" }
 elysia-ostd = { path = "crates/core/elysia-ostd" }
 

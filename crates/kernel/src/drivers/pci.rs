@@ -2,6 +2,7 @@
 //! recursive multi-level switch fabric traversal, 32/64-bit BAR decoding &
 //! assignment, PAT `WC`/`UC` MMIO mapping, and MSI/MSI-X interrupt wiring.
 
+pub mod hotplug;
 pub mod switch;
 
 use alloc::vec::Vec;
