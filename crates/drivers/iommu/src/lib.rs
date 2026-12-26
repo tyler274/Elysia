@@ -12,6 +12,7 @@
 extern crate alloc;
 
 pub mod amd_vi;
+pub mod hw_safeguards;
 pub mod quarantine;
 pub mod vm_domain;
 
