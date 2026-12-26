@@ -1895,7 +1895,7 @@ impl FileOps for KvmVcpuFileOps {
                         .ok_or(KernelError::Fault)?;
                     let mut raw = vec![0u8; nent * KVM_CPUID_ENTRY2_SIZE];
                     copy_from_user_slice(UA::from_value(data_ua), &mut raw).await?;
-                    for chunk in raw.chunks_exact(KVM_CPUID_ENTRY2_SIZE) {
+                    for chunk in raw.as_chunks::<KVM_CPUID_ENTRY2_SIZE>().0 {
                         entries.push(KvmCpuidEntry2::from_bytes(chunk));
                     }
                 }
@@ -1947,7 +1947,7 @@ impl FileOps for KvmVcpuFileOps {
                 let handled = {
                     let st = self.vcpu.state.lock_save_irq();
                     let mut count = 0usize;
-                    for chunk in raw.chunks_exact_mut(KVM_MSR_ENTRY_SIZE) {
+                    for chunk in raw.as_chunks_mut::<KVM_MSR_ENTRY_SIZE>().0 {
                         let index = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                         let reserved = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
                         if reserved != 0 {
@@ -1994,7 +1994,7 @@ impl FileOps for KvmVcpuFileOps {
                 copy_from_user_slice(UA::from_value(data_ua), &mut raw).await?;
                 let mut st = self.vcpu.state.lock_save_irq();
                 let mut handled = 0usize;
-                for chunk in raw.chunks_exact(KVM_MSR_ENTRY_SIZE) {
+                for chunk in raw.as_chunks::<KVM_MSR_ENTRY_SIZE>().0 {
                     let index = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                     let reserved = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
                     let val = u64::from_le_bytes([
