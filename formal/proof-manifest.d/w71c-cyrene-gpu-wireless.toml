@@ -1,0 +1,16 @@
+[[entry]]
+proof = "formal/verus/w71c_cyrene_gpu_wireless_invariants.rs"
+targets = [
+    "crates/drivers/elysia-nv-shim/src/ad102_prime_export.rs",
+    "crates/drivers/drm-amd/src/igpu_guard.rs",
+    "crates/drivers/elysia-nv-uabi/src/prime_uabi.rs",
+    "crates/net/wireless/src/frame_guard.rs",
+]
+symbols = [
+    "Ad102ExportPhase",
+    "validate_prime_export_ioctl",
+    "validate_amd_doorbell",
+    "validate_wifi7_6ghz_mlo_frame",
+]
+constants = { AD102_MAX_GSP_INIT_POLLS = 1024, MAX_AMD_DOORBELL_OFFSET = 4096, MAX_NV_MINOR = 7, WIFI7_MAX_MLO_LINKS = 3, WIFI7_MAX_FRAME_BYTES = 2304, WIFI7_6GHZ_MIN_FREQ_MHZ = 5955, WIFI7_6GHZ_MAX_FREQ_MHZ = 7115 }
+binding = "model-bound"

@@ -122,3 +122,32 @@ fn loom_concurrent_mask_unmask_and_raise_preserves_pending() {
         assert!(bridge.conservation_holds(MsixVector::LinkChange).unwrap());
     });
 }
+
+#[test]
+fn loom_concurrent_dual_drain_monotonic() {
+    loom::model(|| {
+        let bridge = Arc::new(MsixIrqBridge::<1>::new());
+        bridge.set_masked(MsixVector::RxQueue(0), false).unwrap();
+
+        let b_irq = Arc::clone(&bridge);
+        let b_d1 = Arc::clone(&bridge);
+        let b_d2 = Arc::clone(&bridge);
+
+        let t_irq = thread::spawn(move || {
+            assert!(b_irq.raise(MsixVector::RxQueue(0)).unwrap());
+            assert!(b_irq.raise(MsixVector::RxQueue(0)).unwrap());
+        });
+        let t_d1 = thread::spawn(move || b_d1.drain(MsixVector::RxQueue(0)).unwrap());
+        let t_d2 = thread::spawn(move || b_d2.drain(MsixVector::RxQueue(0)).unwrap());
+
+        t_irq.join().unwrap();
+        let d1 = t_d1.join().unwrap();
+        let d2 = t_d2.join().unwrap();
+        let d_final = bridge.drain(MsixVector::RxQueue(0)).unwrap();
+
+        // With monotonic fetch_max, drained never regresses and no event is double-counted.
+        assert_eq!(d1 + d2 + d_final, 2);
+        assert!(!bridge.is_pending(MsixVector::RxQueue(0)).unwrap());
+        assert!(bridge.conservation_holds(MsixVector::RxQueue(0)).unwrap());
+    });
+}
