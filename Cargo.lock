@@ -684,6 +684,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "elysia-fpga-accel"
+version = "0.1.0"
+dependencies = [
+ "loom",
+]
+
+[[package]]
 name = "elysia-fpga-mgr"
 version = "0.1.0"
 dependencies = [

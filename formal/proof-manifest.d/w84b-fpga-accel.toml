@@ -1,0 +1,26 @@
+[[entry]]
+proof = "formal/verus/w84b_fpga_accel.rs"
+targets = [
+    "crates/drivers/elysia-fpga-accel/src/common.rs",
+    "crates/drivers/elysia-fpga-accel/src/vision_isp.rs",
+    "crates/drivers/elysia-fpga-accel/src/net_fw.rs",
+    "crates/drivers/elysia-fpga-accel/src/zfs_crypto.rs",
+]
+symbols = [
+    "DMA_ALIGN_BYTES",
+    "MAX_OFFLOAD_BYTES",
+    "MAX_KEY_SLOTS",
+    "AES_GCM_TAG_BYTES",
+    "BLAKE3_DIGEST_BYTES",
+    "ISP_STAGE_VALID_MASK",
+    "MAX_VLAN_ID",
+    "POISON_U32",
+    "POISON_U64",
+    "AccelKind",
+    "AccelBackend",
+    "AccelHealth",
+    "resolve_dispatch_backend",
+    "AtomicAccelGate",
+]
+constants = { DMA_ALIGN_BYTES = 64, MAX_OFFLOAD_BYTES = 67108864, MAX_KEY_SLOTS = 64, AES_GCM_TAG_BYTES = 16, BLAKE3_DIGEST_BYTES = 32, MAX_VLAN_ID = 4095 }
+binding = "model-bound"

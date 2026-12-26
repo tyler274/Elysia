@@ -1,0 +1,17 @@
+[package]
+name = "elysia-fpga-accel"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pure-safe no_std dynamic FPGA accelerator descriptors, ring protocol, clean-room RTL templates, and fail-closed CPU/GPU fallback runtime for Elysia"
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[package.metadata.elysia]
+unsafe_audit = "pure-safe"
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
+
+[lints]
+workspace = true
