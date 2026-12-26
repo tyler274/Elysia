@@ -29,7 +29,7 @@ use crate::loopback::{
     PreparedSend, PreparedWr, QpState, RecvWr, RethHeader, RoceFrame, RoceOpcode, SrqState,
     WC_SIZE, WorkCompletion, decode_recv_wrs, decode_send_wrs, is_valid_qp_transition,
     poll_cq_max_wc, qp_allows_post_recv, qp_allows_post_send, required_remote_access,
-    validate_modify_srq,
+    validate_loopback_peer, validate_modify_srq,
 };
 use crate::pin::{DmaGate, PinSource, PinnedRegion};
 use crate::quota::{MemlockAccount, PAGE_SIZE, PinCharge, PinLimits};
@@ -1106,13 +1106,14 @@ impl UverbsFile {
         let qp_key = self.require_kind(req.qp_handle, ObjectKind::Qp)?;
         let qp_handle = Handle::<kind::Qp>::from_key(qp_key);
         let decoded = decode_send_wrs(payload, req.wr_count, req.sge_count, req.wqe_size)?;
-        let (qpn, qp_type, qp_state, dest_qpn, sq_sig_all, max_send_sge, send_cq, recv_cq) = {
+        let (qpn, qp_type, qp_state, dest_qpn, qkey, sq_sig_all, max_send_sge, send_cq, recv_cq) = {
             let qp = self.qps.get(&req.qp_handle).ok_or(UverbsError::NoEnt)?;
             (
                 qp.qpn,
                 qp.qp_type,
                 qp.state,
                 qp.dest_qpn,
+                qp.qkey,
                 qp.sq_sig_all,
                 qp.max_send_sge,
                 qp.send_cq,
@@ -1150,14 +1151,22 @@ impl UverbsFile {
             let (wc_opcode, copy_op, reth, out_recv_cq, recv_wc) = match wr.opcode {
                 IB_WR_SEND | IB_WR_SEND_WITH_IMM => {
                     let matched = if let Some(tk) = target_key {
-                        let (t_qpn, t_recv_cq, t_srq_key, t_state) = match self.qps.get(&tk) {
-                            Some(t) => (t.qpn, t.recv_cq, t.srq.map(|s| s.key().0), t.state),
-                            None => {
-                                self.restore_recvs(popped_recvs);
-                                return Err(UverbsError::NoEnt);
-                            }
-                        };
-                        if !qp_allows_post_recv(t_state) {
+                        let (t_qpn, t_qp_type, t_qkey, t_recv_cq, t_srq_key, t_state) =
+                            match self.qps.get(&tk) {
+                                Some(t) => (
+                                    t.qpn,
+                                    t.qp_type,
+                                    t.qkey,
+                                    t.recv_cq,
+                                    t.srq.map(|s| s.key().0),
+                                    t.state,
+                                ),
+                                None => {
+                                    self.restore_recvs(popped_recvs);
+                                    return Err(UverbsError::NoEnt);
+                                }
+                            };
+                        if !validate_loopback_peer(qp_type, qkey, t_qp_type, t_state, t_qkey) {
                             self.restore_recvs(popped_recvs);
                             return Err(UverbsError::Inval);
                         }
@@ -1248,11 +1257,25 @@ impl UverbsFile {
                     };
                     let (out_rcq, recv_wc) = if wr.opcode == IB_WR_RDMA_WRITE_WITH_IMM {
                         let (r_wr_id, r_qpn, r_cq) = if let Some(tk) = target_key {
-                            let (t_qpn, t_rcq, t_srq_key) = self
-                                .qps
-                                .get(&tk)
-                                .map(|t| (t.qpn, t.recv_cq, t.srq.map(|s| s.key().0)))
-                                .unwrap_or((qpn, recv_cq, None));
+                            let (t_qpn, t_qp_type, t_qkey, t_rcq, t_srq_key, t_state) =
+                                match self.qps.get(&tk) {
+                                    Some(t) => (
+                                        t.qpn,
+                                        t.qp_type,
+                                        t.qkey,
+                                        t.recv_cq,
+                                        t.srq.map(|s| s.key().0),
+                                        t.state,
+                                    ),
+                                    None => {
+                                        self.restore_recvs(popped_recvs);
+                                        return Err(UverbsError::NoEnt);
+                                    }
+                                };
+                            if !validate_loopback_peer(qp_type, qkey, t_qp_type, t_state, t_qkey) {
+                                self.restore_recvs(popped_recvs);
+                                return Err(UverbsError::Inval);
+                            }
                             let rwr_opt = if let Some(sk) = t_srq_key {
                                 self.srqs.get_mut(&sk).and_then(SrqState::pop_recv)
                             } else {
@@ -1674,6 +1697,33 @@ impl UverbsFile {
             // Requires kernel fd-table lookup to resolve the dma-buf handle.
             Command::RegDmabufMr { .. } => return Err(UverbsError::OpNotSupp),
         })
+    }
+
+    /// Applies one decoded command, resolving `Command::RegDmabufMr` file descriptors
+    /// through `resolve_dmabuf` (`fd -> (dmabuf_id, dmabuf_size)`).
+    ///
+    /// All other commands delegate directly to [`Self::execute`]. Returning
+    /// `UndoObject::Mr` lets the caller roll back the registered region if copying the
+    /// response back to userspace faults.
+    pub fn execute_with_dmabuf<F>(
+        &mut self,
+        dev: &SoftDevice,
+        cmd: WriteCmd<'_>,
+        resolve_dmabuf: F,
+    ) -> Result<Outcome, UverbsError>
+    where
+        F: FnOnce(i32) -> Result<(u64, u64), UverbsError>,
+    {
+        if let Command::RegDmabufMr { response, req, .. } = cmd.command {
+            let core_out = cmd.core_out;
+            let (dmabuf_id, dmabuf_size) = resolve_dmabuf(req.fd)?;
+            let resp = self.reg_dmabuf_mr(&req, dmabuf_id, dmabuf_size)?;
+            return Ok(Outcome::Reply {
+                reply: Reply::new(response, &resp.encode(), core_out),
+                undo: Some(UndoObject::Mr(resp.mr_handle)),
+            });
+        }
+        self.execute(dev, cmd)
     }
 }
 

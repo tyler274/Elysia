@@ -1,0 +1,17 @@
+[[entry]]
+proof = "formal/verus/w76e_fs_perf_audit_invariants.rs"
+targets = [
+  "crates/fs/fs-ext4/src/cache.rs",
+  "crates/fs/fs-ext4/src/extent.rs",
+  "crates/fs/fs-xfs/src/crc32c.rs",
+  "crates/zfs/elysia-zfs/src/checksum/fletcher.rs",
+]
+symbols = [
+  "InodeCache",
+  "next_reap_threshold",
+  "fits",
+  "xfs_verify_crc_value",
+  "Fletcher4Hasher",
+]
+constants = {}
+binding = "model-bound"

@@ -384,6 +384,11 @@ impl DmCryptTable {
         if total_sectors == 0 || !is_valid_sector_size(params.sector_size) {
             return Err(DmIoctlError::InvalidParams);
         }
+        if params.start_sector.checked_add(total_sectors).is_none()
+            || params.iv_offset.checked_add(total_sectors).is_none()
+        {
+            return Err(DmIoctlError::Crypto(XtsError::SectorOverflow));
+        }
         Ok(Self {
             cipher,
             iv_offset: params.iv_offset,
@@ -776,6 +781,25 @@ mod tests {
         assert_eq!(
             parse_crypt_target_params(b"aes-cbc-essiv:sha256 00 0 /dev/null 0\0").unwrap_err(),
             DmIoctlError::UnsupportedCipher
+        );
+
+        // Wrapping start_sector or iv_offset rejected upfront at table construction (CWE-190).
+        let key_hex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\
+                       202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f";
+        let mut iv_wrap = [0u8; 256];
+        let mut pos = 0;
+        for chunk in [
+            b"aes-xts-plain64 ".as_slice(),
+            key_hex.as_bytes(),
+            b" 18446744073709551610 /dev/nvme0n1p2 0\0".as_slice(),
+        ] {
+            iv_wrap[pos..pos + chunk.len()].copy_from_slice(chunk);
+            pos += chunk.len();
+        }
+        let p = parse_crypt_target_params(&iv_wrap[..pos]).unwrap();
+        assert_eq!(
+            DmCryptTable::from_params(p, 16, false).unwrap_err(),
+            DmIoctlError::Crypto(XtsError::SectorOverflow)
         );
     }
 }
