@@ -36,15 +36,15 @@ pub open spec fn spec_can_ptrace(
     target: SpecCred,
     target_dumpable: nat,
 ) -> bool {
-    caller.cap_sys_ptrace
-        || (caller.partition_id == target.partition_id
-            && target_dumpable == 1
-            && caller.uid == target.uid
-            && caller.uid == target.euid
-            && caller.uid == target.suid
-            && caller.gid == target.gid
-            && caller.gid == target.egid
-            && caller.gid == target.sgid)
+    caller.partition_id == target.partition_id
+        && (caller.cap_sys_ptrace
+            || (target_dumpable == 1
+                && caller.uid == target.uid
+                && caller.uid == target.euid
+                && caller.uid == target.suid
+                && caller.gid == target.gid
+                && caller.gid == target.egid
+                && caller.gid == target.sgid))
 }
 
 pub proof fn lemma_ptrace_denies_non_dumpable_without_cap(
@@ -66,7 +66,6 @@ pub proof fn lemma_ptrace_denies_cross_partition_without_cap(
     target_dumpable: nat,
 )
     requires
-        !caller.cap_sys_ptrace,
         caller.partition_id != target.partition_id,
     ensures
         !spec_can_ptrace(caller, target, target_dumpable),

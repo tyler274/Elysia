@@ -95,7 +95,8 @@ proptest! {
         caller.cap_sys_ptrace = cap;
         let target = CredSnapshot::unprivileged(uid1, gid1, part1);
         let got = can_ptrace_or_vm_access(&caller, &target, dumpable, PtraceMode::Attach);
-        let expect_ok = cap || (part0 == part1 && dumpable == DumpableState::User && uid0 == uid1 && gid0 == gid1);
+        let expect_ok = part0 == part1
+            && (cap || (dumpable == DumpableState::User && uid0 == uid1 && gid0 == gid1));
         prop_assert_eq!(got.is_ok(), expect_ok);
     }
 

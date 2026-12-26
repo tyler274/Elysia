@@ -74,11 +74,45 @@ impl CredSnapshot {
     }
 }
 
+/// Access decision for reading `/proc/kdebug`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KdebugAccess {
+    /// Deny read with `EPERM` (unprivileged callers).
+    Deny,
+    /// Privileged caller inside a non-root partition: expose only its own partition row.
+    SelfPartitionOnly,
+    /// Privileged caller inside root partition (`partition_id == 0`): full telemetry.
+    Full,
+}
+
+/// Evaluates `/proc/kdebug` read authorization.
+///
+/// Fails closed with [`KdebugAccess::Deny`] unless the caller holds `CAP_SYSLOG`
+/// or `CAP_SYS_ADMIN`. Non-root partitions (`partition_id != 0`) are restricted to
+/// their own partition row so host heap, `kmsg`, debug, and peer-partition telemetry
+/// never leak across partition boundaries.
+#[inline]
+pub const fn evaluate_kdebug_access(
+    partition_id: u32,
+    has_cap_syslog: bool,
+    has_cap_sys_admin: bool,
+) -> KdebugAccess {
+    if !(has_cap_syslog || has_cap_sys_admin) {
+        return KdebugAccess::Deny;
+    }
+    if partition_id == 0 {
+        KdebugAccess::Full
+    } else {
+        KdebugAccess::SelfPartitionOnly
+    }
+}
+
 /// Evaluates whether `caller` may inspect or attach to `target` (`ptrace` /
 /// `process_vm_readv` / `process_vm_writev`).
 ///
-/// Fails closed with [`SecurityError::Eperm`] when:
-/// - `caller` and `target` are in different `INTEGRITY` partitions without `CAP_SYS_PTRACE`;
+/// Enforces strict partition-first isolation (`CWE-863`):
+/// - `caller` and `target` in different `INTEGRITY` partitions are always denied
+///   with [`SecurityError::Eperm`], even when `caller` holds `CAP_SYS_PTRACE`;
 /// - `target_dumpable != DumpableState::User` (e.g. `PR_SET_DUMPABLE=0`) without `CAP_SYS_PTRACE`;
 /// - caller's real UID/GID do not match target's real/effective/saved UID/GID without `CAP_SYS_PTRACE`.
 #[inline]
@@ -88,11 +122,11 @@ pub const fn can_ptrace_or_vm_access(
     target_dumpable: DumpableState,
     _mode: PtraceMode,
 ) -> Result<(), SecurityError> {
-    if caller.cap_sys_ptrace {
-        return Ok(());
-    }
     if caller.partition_id != target.partition_id {
         return Err(SecurityError::Eperm);
+    }
+    if caller.cap_sys_ptrace {
+        return Ok(());
     }
     if !matches!(target_dumpable, DumpableState::User) {
         return Err(SecurityError::Eperm);
