@@ -59,11 +59,22 @@ pub const UFFDIO_ZEROPAGE: usize = 0xC020_AA04;
 /// `ioctl` request: negotiate API version and features.
 pub const UFFDIO_API: usize = 0xC018_AA3F;
 
+/// Maximum number of virtual address range segments tracked per `userfaultfd`.
+/// Prevents unbounded allocation growth via repeated register/split cycles (`CWE-400`/`CWE-770`).
+pub const MAX_REGISTERED_RANGES: usize = 4096;
+/// Maximum number of queued fault events buffered in [`UffdReadQueue`].
+/// Prevents unbounded OOM allocation during page-fault storms (`CWE-400`/`CWE-770`).
+pub const MAX_UFFD_QUEUE_EVENTS: usize = 4096;
+
 /// Errors returned by pure-safe `userfaultfd` validation helpers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UffdError {
     /// Invalid flags, API version, alignment, overflow, or mode.
     InvalidValue,
+    /// Range set or event queue reached its hard capacity ceiling.
+    CapacityExceeded,
+    /// Operation attempted on a closed `userfaultfd` event queue.
+    Closed,
 }
 
 /// Validates flags passed to `userfaultfd(2)`.
@@ -78,8 +89,8 @@ pub const fn validate_api_handshake(api: u64, features: u64) -> bool {
     api == UFFD_API && features == 0
 }
 
-/// Validates that `[start, start + len)` is non-empty, `page_size`-aligned,
-/// fits in `usize`, and does not overflow.
+/// Validates that `[start, start + len)` is non-empty, `page_size`-aligned
+/// with power-of-two `page_size`, fits in `usize`, and does not overflow.
 pub fn validate_page_range(
     start: u64,
     len: u64,
@@ -88,6 +99,7 @@ pub fn validate_page_range(
     let start = usize::try_from(start).map_err(|_| UffdError::InvalidValue)?;
     let len = usize::try_from(len).map_err(|_| UffdError::InvalidValue)?;
     if page_size == 0
+        || !page_size.is_power_of_two()
         || len == 0
         || !start.is_multiple_of(page_size)
         || !len.is_multiple_of(page_size)
@@ -134,9 +146,22 @@ impl RegisteredRangeSet {
         self.ranges.iter().any(|r| r.contains(page_addr))
     }
 
-    /// Adds `[start, end)` to the registered range set.
-    pub fn push(&mut self, start: usize, end: usize) {
+    /// Adds a non-empty `[start, end)` range if within [`MAX_REGISTERED_RANGES`].
+    pub fn try_push(&mut self, start: usize, end: usize) -> Result<(), UffdError> {
+        if start >= end {
+            return Err(UffdError::InvalidValue);
+        }
+        if self.ranges.len() >= MAX_REGISTERED_RANGES {
+            return Err(UffdError::CapacityExceeded);
+        }
         self.ranges.push(RegisteredRange { start, end });
+        Ok(())
+    }
+
+    /// Adds `[start, end)` to the registered range set, ignoring empty/inverted
+    /// intervals or entries beyond [`MAX_REGISTERED_RANGES`].
+    pub fn push(&mut self, start: usize, end: usize) {
+        let _ = self.try_push(start, end);
     }
 
     /// Clears all registered ranges.
@@ -145,8 +170,14 @@ impl RegisteredRangeSet {
     }
 
     /// Removes `[start, end)`, splitting any partially overlapping range.
+    /// Rejects empty/inverted intervals (`start >= end`) to prevent duplicate
+    /// overlapping segments (`CWE-20`/`CWE-835`) and enforces
+    /// [`MAX_REGISTERED_RANGES`] on splits (`CWE-400`).
     /// Returns `true` if at least one range was modified or removed.
     pub fn unregister_range(&mut self, start: usize, end: usize) -> bool {
+        if start >= end {
+            return false;
+        }
         let mut changed = false;
         let mut next = Vec::with_capacity(self.ranges.len());
         for r in self.ranges.iter().copied() {
@@ -154,14 +185,19 @@ impl RegisteredRangeSet {
                 next.push(r);
                 continue;
             }
+            let has_left = r.start < start;
+            let has_right = r.end > end;
+            if has_left && has_right && next.len().saturating_add(2) > MAX_REGISTERED_RANGES {
+                return false;
+            }
             changed = true;
-            if r.start < start {
+            if has_left {
                 next.push(RegisteredRange {
                     start: r.start,
                     end: start,
                 });
             }
-            if r.end > end {
+            if has_right {
                 next.push(RegisteredRange {
                     start: end,
                     end: r.end,
@@ -267,9 +303,27 @@ impl<T> UffdReadQueue<T> {
         }
     }
 
-    /// Enqueues an event at the tail.
-    pub fn push(&mut self, msg: T) {
+    /// Enqueues an event at the tail if open and below [`MAX_UFFD_QUEUE_EVENTS`].
+    pub fn try_push(&mut self, msg: T) -> Result<(), UffdError> {
+        if self.closed {
+            return Err(UffdError::Closed);
+        }
+        if self.events.len() >= MAX_UFFD_QUEUE_EVENTS {
+            return Err(UffdError::CapacityExceeded);
+        }
         self.events.push_back(msg);
+        Ok(())
+    }
+
+    /// Enqueues an event at the tail, dropping it if closed or at capacity.
+    pub fn push(&mut self, msg: T) {
+        let _ = self.try_push(msg);
+    }
+
+    /// Returns the number of pending queued events.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.events.len()
     }
 
     /// Dequeues the oldest event, if any.
@@ -447,5 +501,83 @@ mod tests {
         assert_eq!(reg.collect_live(10, |x| *x), alloc::vec![1]);
         reg.prune(10, |x| x.is_none());
         assert_eq!(reg.vm_count(), 0);
+    }
+
+    #[test]
+    fn security_non_pow2_inverted_unregister_and_queue_caps() {
+        // CWE-190/CWE-20: non-power-of-two page_size must be rejected.
+        assert_eq!(
+            validate_page_range(0x1000, 0x1000, 6000),
+            Err(UffdError::InvalidValue)
+        );
+        assert_eq!(
+            validate_page_range(0x1000, 0x1000, 3),
+            Err(UffdError::InvalidValue)
+        );
+
+        // CWE-20: inverted unregister must NOT split a range into overlapping duplicates.
+        let mut set = RegisteredRangeSet::new();
+        assert_eq!(set.try_push(0x4000, 0x2000), Err(UffdError::InvalidValue));
+        assert_eq!(set.try_push(0x2000, 0x2000), Err(UffdError::InvalidValue));
+        assert_eq!(set.try_push(0x1000, 0x5000), Ok(()));
+        assert!(!set.unregister_range(0x4000, 0x2000));
+        assert_eq!(set.len(), 1);
+
+        // CWE-400/CWE-770: range set enforces MAX_REGISTERED_RANGES.
+        set.clear();
+        for i in 0..MAX_REGISTERED_RANGES {
+            let start = (i + 1) * 0x1000;
+            assert_eq!(set.try_push(start, start + 0x1000), Ok(()));
+        }
+        assert_eq!(
+            set.try_push(0xFFFF_0000, 0xFFFF_1000),
+            Err(UffdError::CapacityExceeded)
+        );
+        set.push(0xFFFF_0000, 0xFFFF_1000);
+        assert_eq!(set.len(), MAX_REGISTERED_RANGES);
+
+        // CWE-400: read queue enforces MAX_UFFD_QUEUE_EVENTS and rejects post-close push.
+        let mut q = UffdReadQueue::new();
+        for i in 0..MAX_UFFD_QUEUE_EVENTS {
+            assert_eq!(q.try_push(i), Ok(()));
+        }
+        assert_eq!(q.len(), MAX_UFFD_QUEUE_EVENTS);
+        assert_eq!(q.try_push(999_999), Err(UffdError::CapacityExceeded));
+        q.push(999_999);
+        assert_eq!(q.len(), MAX_UFFD_QUEUE_EVENTS);
+        q.close();
+        assert_eq!(q.try_push(1), Err(UffdError::Closed));
+        q.push(1);
+        assert_eq!(q.len(), MAX_UFFD_QUEUE_EVENTS);
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_validate_page_range_pow2_and_overflow_free() {
+        let start: u64 = kani::any();
+        let len: u64 = kani::any();
+        let page_size: usize = kani::any();
+        if let Ok((s, e)) = validate_page_range(start, len, page_size) {
+            assert!(page_size > 0 && page_size.is_power_of_two());
+            assert!(s < e);
+            assert!(s % page_size == 0);
+            assert!(e % page_size == 0);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_unregister_rejects_inverted_and_empty_ranges() {
+        let start: usize = kani::any();
+        let end: usize = kani::any();
+        let mut set = RegisteredRangeSet::new();
+        set.push(0x1000, 0x5000);
+        if start >= end {
+            assert!(!set.unregister_range(start, end));
+            assert!(set.len() == 1);
+        }
     }
 }

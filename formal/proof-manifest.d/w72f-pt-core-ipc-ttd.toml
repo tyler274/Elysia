@@ -1,0 +1,31 @@
+[[entry]]
+proof = "formal/verus/w72f_pt_core_ipc_ttd_invariants.rs"
+targets = [
+  "crates/core/userfaultfd/src/lib.rs",
+  "crates/core/futex/src/lib.rs",
+  "crates/core/timerfd/src/lib.rs",
+  "crates/core/itimer/src/lib.rs",
+  "crates/core/elysia-ttd/src/replay.rs",
+  "crates/core/elysia-ttd/src/rsp_server.rs",
+  "crates/core/elysia-ttd/src/bridge.rs",
+  "crates/core/elysia-recover/src/flight_recorder.rs",
+  "crates/core/elysia-recover/src/partition_reset.rs",
+  "crates/core/elysia-recover/src/scope.rs",
+]
+symbols = [
+  "RegisteredRangeSet",
+  "UffdReadQueue",
+  "validate_page_range",
+  "decode_legacy_op",
+  "validate_futex2_uaddr",
+  "TimerFdCore",
+  "duration_to_timeval",
+  "validate_periodic_interval",
+  "TraceStream",
+  "ReplayCursor",
+  "FlightRecorder",
+  "ColdPartitionReset",
+  "RecoveryBudget",
+]
+constants = { MAX_REGISTERED_RANGES = 4096, MAX_UFFD_QUEUE_EVENTS = 4096, MIN_ITIMER_INTERVAL_NANOS = 1000, MAX_TRACE_RECORDS = 1000000, MAX_WATCHPOINTS = 1024 }
+binding = "model-bound"

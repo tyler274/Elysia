@@ -104,7 +104,7 @@ impl<W: Write> IncrementalTraceWriter<W> {
             {
                 TraceRecord::decode_le(chunk)?;
                 self.writer.write_all(chunk)?;
-                self.records_written += 1;
+                self.records_written = self.records_written.saturating_add(1);
             }
             self.pending.drain(..complete_len);
         }

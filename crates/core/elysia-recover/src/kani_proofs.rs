@@ -187,3 +187,40 @@ fn kani_cold_reset_pinned_fd_fails_closed_without_mutation() {
     assert!(reset.active_futex_bucket_count() == 1);
     assert!(reset.mapped_pages() == 3);
 }
+
+#[kani::proof]
+fn kani_recovery_budget_rejects_poison_timestamp() {
+    let max_faults: u32 = kani::any();
+    let window_ns: u64 = kani::any();
+    let mut budget = RecoveryBudget::new(max_faults, window_ns);
+    assert!(budget.try_consume(u64::MAX).is_none());
+    assert!(budget.count() == 0);
+}
+
+#[kani::proof]
+fn kani_cold_reset_rejects_overwriting_pinned_fd_slot() {
+    let mut reset: ColdPartitionReset<2, 1> = ColdPartitionReset::new(1);
+    let pinned_fd: u32 = kani::any();
+    let replacement_fd: u32 = kani::any();
+    assert!(
+        reset
+            .register_fd(
+                0,
+                FdResetEntry {
+                    fd: pinned_fd,
+                    pinned_kernel: true,
+                    close_on_reset: true,
+                },
+            )
+            .is_ok()
+    );
+    let res = reset.register_fd(
+        0,
+        FdResetEntry {
+            fd: replacement_fd,
+            pinned_kernel: false,
+            close_on_reset: true,
+        },
+    );
+    assert!(res == Err(ColdResetError::PinnedFdLeaked { fd: pinned_fd }));
+}

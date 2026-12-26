@@ -9,6 +9,9 @@ use core::time::Duration;
 
 /// Microseconds per second.
 pub const USECS_PER_SEC: i64 = 1_000_000;
+/// Minimum non-zero periodic interval in nanoseconds (1 us) to prevent
+/// sub-microsecond timer wakeup storms (`CWE-400`/`CWE-835`).
+pub const MIN_ITIMER_INTERVAL_NANOS: u64 = 1_000;
 /// Linux `RUSAGE_SELF` selector for `getrusage(2)`.
 pub const RUSAGE_SELF: i32 = 0;
 /// Linux `RUSAGE_CHILDREN` selector for `getrusage(2)`.
@@ -102,10 +105,29 @@ pub const fn timeval_to_duration(tv_sec: i64, tv_usec: i64) -> Result<Duration, 
     Ok(Duration::new(tv_sec as u64, (tv_usec as u32) * 1000))
 }
 
-/// Converts a [`Duration`] into a POSIX `(tv_sec, tv_usec)` pair.
+/// Converts a [`Duration`] into a POSIX `(tv_sec, tv_usec)` pair, clamping
+/// seconds at `i64::MAX` to avoid signed wraparound (`CWE-190`).
 #[must_use]
 pub const fn duration_to_timeval(d: Duration) -> (i64, i64) {
-    (d.as_secs() as i64, d.subsec_micros() as i64)
+    let secs = d.as_secs();
+    let tv_sec = if secs > i64::MAX as u64 {
+        i64::MAX
+    } else {
+        secs as i64
+    };
+    (tv_sec, d.subsec_micros() as i64)
+}
+
+/// Validates a periodic `it_interval` duration: `Duration::ZERO` (one-shot) is
+/// permitted, while sub-microsecond non-zero intervals are rejected (`CWE-835`).
+pub const fn validate_periodic_interval(interval: Duration) -> Result<Duration, ITimerError> {
+    if interval.is_zero() {
+        return Ok(interval);
+    }
+    if interval.as_nanos() < MIN_ITIMER_INTERVAL_NANOS as u128 {
+        return Err(ITimerError::InvalidValue);
+    }
+    Ok(interval)
 }
 
 /// Returns `true` when an `it_value` pair disables the timer.
@@ -207,11 +229,53 @@ mod tests {
         assert_eq!(ticks_to_timeval(1, 100), (0, 10_000));
         assert_eq!(ticks_to_timeval(u64::MAX, 1), (i64::MAX, 0));
     }
+
+    #[test]
+    fn security_duration_to_timeval_clamps_and_rejects_storm_interval() {
+        // CWE-190: Duration::MAX must clamp to i64::MAX instead of wrapping to -1.
+        assert_eq!(duration_to_timeval(Duration::MAX), (i64::MAX, 999_999));
+        assert_eq!(
+            duration_to_timeval(Duration::new(i64::MAX as u64 + 1, 0)),
+            (i64::MAX, 0)
+        );
+
+        // CWE-835: zero is one-shot (allowed), sub-microsecond non-zero rejected.
+        assert_eq!(
+            validate_periodic_interval(Duration::ZERO),
+            Ok(Duration::ZERO)
+        );
+        assert_eq!(
+            validate_periodic_interval(Duration::from_nanos(1)),
+            Err(ITimerError::InvalidValue)
+        );
+        assert_eq!(
+            validate_periodic_interval(Duration::from_nanos(999)),
+            Err(ITimerError::InvalidValue)
+        );
+        assert_eq!(
+            validate_periodic_interval(Duration::from_nanos(MIN_ITIMER_INTERVAL_NANOS)),
+            Ok(Duration::from_nanos(MIN_ITIMER_INTERVAL_NANOS))
+        );
+    }
 }
 
 #[cfg(kani)]
 mod kani_proofs {
     use super::*;
+
+    #[kani::proof]
+    fn kani_duration_to_timeval_non_negative_and_bounded() {
+        let secs: u64 = kani::any();
+        let subsec_ns: u32 = kani::any();
+        if subsec_ns < 1_000_000_000 {
+            let (tv_sec, tv_usec) = duration_to_timeval(Duration::new(secs, subsec_ns));
+            assert!(tv_sec >= 0);
+            assert!(tv_usec >= 0 && tv_usec < USECS_PER_SEC);
+            if secs > i64::MAX as u64 {
+                assert!(tv_sec == i64::MAX);
+            }
+        }
+    }
 
     #[kani::proof]
     fn kani_rusage_who_and_ticks_to_timeval() {

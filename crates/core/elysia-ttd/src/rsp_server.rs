@@ -72,7 +72,7 @@ impl<R: Read, W: Write> RspServer<R, W> {
                 self.writer.write_all(b"-")?;
                 self.writer.flush()?;
                 if let Some(pos) = self.rx_buf.iter().position(|&b| b == b'#') {
-                    let drop_end = (pos + 3).min(self.rx_buf.len());
+                    let drop_end = pos.saturating_add(3).min(self.rx_buf.len());
                     self.rx_buf.drain(..drop_end);
                 } else {
                     self.rx_buf.clear();
@@ -110,8 +110,11 @@ impl<R: Read, W: Write> RspServer<R, W> {
                 (Self::encode_mem_read(cursor, addr, len), false)
             }
             GdbCommand::InsertWatchpoint { kind, addr, len } => {
-                cursor.insert_watchpoint(kind, addr, len);
-                (encode_packet_alloc(b"OK"), false)
+                if cursor.insert_watchpoint(kind, addr, len) {
+                    (encode_packet_alloc(b"OK"), false)
+                } else {
+                    (encode_packet_alloc(b"E14"), false)
+                }
             }
             GdbCommand::RemoveWatchpoint { kind, addr, len } => {
                 cursor.remove_watchpoint(kind, addr, len);
