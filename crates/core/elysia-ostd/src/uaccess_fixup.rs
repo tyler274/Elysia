@@ -49,8 +49,28 @@ impl UAccessResult {
     }
 }
 
+/// Reconstructs a boxed deferred page-fault future from raw fat-pointer
+/// components while preserving caller provenance (strict-provenance clean).
+///
+/// # Safety
+///
+/// `(data, vtable)` must encode a live, uniquely owned
+/// `Box<DeferredFaultFuture>` fat pointer with valid provenance produced by a
+/// deferred fault handler. It must be reclaimed at most once.
+#[inline]
+pub unsafe fn reclaim_deferred_fault_ptrs(
+    data: *mut (),
+    vtable: *const (),
+) -> Pin<Box<DeferredFaultFuture>> {
+    // SAFETY: Caller guarantees `(data, vtable)` carries a live
+    // `Box<DeferredFaultFuture>` fat pointer with valid provenance.
+    let ptr: *mut DeferredFaultFuture = unsafe { transmute((data, vtable)) };
+    // SAFETY: Ownership transfers uniquely back from the fault fixup once.
+    unsafe { Box::into_pin(Box::from_raw(ptr)) }
+}
+
 /// Reconstructs a boxed deferred page-fault future returned by an assembly
-/// fault fixup in `(work_ptr, work_vtable)`.
+/// fault fixup in integer GPRs `(work_ptr, work_vtable)`.
 ///
 /// # Safety
 ///
@@ -65,11 +85,8 @@ pub unsafe fn reclaim_deferred_fault(
 ) -> Pin<Box<DeferredFaultFuture>> {
     let data = core::ptr::with_exposed_provenance_mut::<()>(work_ptr);
     let vtable = core::ptr::with_exposed_provenance::<()>(work_vtable);
-    // SAFETY: Caller guarantees `(work_ptr, work_vtable)` carries a live,
-    // exposed `Box<DeferredFaultFuture>` fat pointer from the fault handler.
-    let ptr: *mut DeferredFaultFuture = unsafe { transmute((data, vtable)) };
-    // SAFETY: Ownership transfers uniquely back from the fault fixup once.
-    unsafe { Box::into_pin(Box::from_raw(ptr)) }
+    // SAFETY: Forwarded directly from the caller's exposed fat-pointer contract.
+    unsafe { reclaim_deferred_fault_ptrs(data, vtable) }
 }
 
 /// Reclaims and drops a deferred fault future returned by a synchronous
@@ -170,11 +187,10 @@ mod tests {
         }
     }
 
-    fn box_to_raw_parts(fut: Box<DeferredFaultFuture>) -> (usize, usize) {
+    fn box_to_raw_ptrs(fut: Box<DeferredFaultFuture>) -> (*mut (), *const ()) {
         let raw: *mut DeferredFaultFuture = Box::into_raw(fut);
-        // SAFETY: Fat pointer decomposition into `(data, vtable)` mirrors `reclaim_deferred_fault`.
-        let (data, vtable): (*mut (), *const ()) = unsafe { transmute(raw) };
-        (data.expose_provenance(), vtable.expose_provenance())
+        // SAFETY: Fat pointer decomposition into `(data, vtable)` preserves provenance.
+        unsafe { transmute(raw) }
     }
 
     #[test]
@@ -208,10 +224,10 @@ mod tests {
                 Poll::Ready(Ok(()))
             }
         }
-        let (work_ptr, work_vtable) = box_to_raw_parts(Box::new(Guard(flag)));
+        let (data, vtable) = box_to_raw_ptrs(Box::new(Guard(flag)));
         assert!(!dropped.load(Ordering::Acquire));
-        // SAFETY: Parts came directly from `box_to_raw_parts` above and are reclaimed once.
-        unsafe { drop_deferred_fault(work_ptr, work_vtable) };
+        // SAFETY: Parts came directly from `box_to_raw_ptrs` above and are reclaimed once.
+        drop(unsafe { reclaim_deferred_fault_ptrs(data, vtable) });
         assert!(dropped.load(Ordering::Acquire));
     }
 
@@ -226,12 +242,12 @@ mod tests {
         let mut step = |offset: usize| match calls.fetch_add(1, Ordering::Relaxed) {
             0 => {
                 assert_eq!(offset, 0);
-                let (p, v) = box_to_raw_parts(Box::new(FlipFuture {
+                let (data, vtable) = box_to_raw_ptrs(Box::new(FlipFuture {
                     ready: false,
                     result: Ok(()),
                 }));
-                // SAFETY: Reclaiming the freshly created fat pointer once.
-                let fault = unsafe { reclaim_deferred_fault(p, v) };
+                // SAFETY: Reclaiming the freshly created fat pointer with live provenance once.
+                let fault = unsafe { reclaim_deferred_fault_ptrs(data, vtable) };
                 UAccessOutcome::AbortDeferred {
                     bytes_copied: 16,
                     fault,

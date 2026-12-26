@@ -7,6 +7,7 @@ symbols = [
     "UAccessResult",
     "UAccessOutcome",
     "from_status",
+    "reclaim_deferred_fault_ptrs",
     "reclaim_deferred_fault",
     "drop_deferred_fault",
     "poll_uaccess",

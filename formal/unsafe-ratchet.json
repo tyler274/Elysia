@@ -5,12 +5,12 @@
       "measured_commit": "bff8e6e7",
       "forbid_crates": 125,
       "totals": {
-        "max_unsafe_blocks": 1203,
-        "max_unsafe_fns": 166,
+        "max_unsafe_blocks": 1204,
+        "max_unsafe_fns": 167,
         "max_unsafe_impls": 115,
         "max_unsafe_traits": 2,
         "max_unsafe_externs": 21,
-        "max_unsafe_lines": 10326,
+        "max_unsafe_lines": 10332,
         "max_missing_safety": 801
       },
       "crates": {
@@ -86,12 +86,12 @@
         },
         "crates/core/elysia-ostd": {
           "require_forbid": false,
-          "max_unsafe_blocks": 23,
-          "max_unsafe_fns": 4,
+          "max_unsafe_blocks": 24,
+          "max_unsafe_fns": 5,
           "max_unsafe_impls": 4,
           "max_unsafe_traits": 0,
           "max_unsafe_externs": 1,
-          "max_unsafe_lines": 97,
+          "max_unsafe_lines": 103,
           "max_missing_safety": 0
         },
         "crates/core/elysia-partition": {
