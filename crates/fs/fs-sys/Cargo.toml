@@ -1,9 +1,16 @@
 [package]
-name = "fs-sys"
+name = "elysia-fs-sys"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std static sysfs virtual filesystem built on vfs"
 license = "MIT"
+
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "fs_sys"
+path = "src/lib.rs"
 
 [dependencies]
 async-trait = { workspace = true }

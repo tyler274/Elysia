@@ -1,9 +1,16 @@
 [package]
-name = "cpu"
+name = "elysia-cpu"
 version = "0.2.2"
 edition = "2024"
 description = "CPU feature masks, FPU/XSAVE state invariants, and fault recovery tables"
 license = "MIT"
+
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "cpu"
+path = "src/lib.rs"
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 proptest = "1.6"

@@ -1,11 +1,15 @@
 [package]
-name = "fs-nfs"
+name = "elysia-fs-nfs"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std NFSv3/v4.x client and server, Kerberos/RPCSEC_GSS verifier, and elysia-zfs export interop"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/tyler274/Elysia"
+
+[lib]
+name = "fs_nfs"
+path = "src/lib.rs"
 
 [dependencies]
 

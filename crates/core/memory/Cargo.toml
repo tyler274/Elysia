@@ -1,9 +1,16 @@
 [package]
-name = "memory"
+name = "elysia-memory"
 version = "0.2.2"
 edition = "2024"
 description = "Typed addresses, regions, page allocators, paging traits, address spaces, and kbuf"
 license = "MIT"
+
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "memory"
+path = "src/lib.rs"
 
 [features]
 default = []

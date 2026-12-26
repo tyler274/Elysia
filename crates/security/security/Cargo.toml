@@ -1,9 +1,16 @@
 [package]
-name = "security"
+name = "elysia-security"
 version = "0.2.2"
 edition = "2024"
 description = "Pure-safe no_std exploit mitigations: canonical uaccess validation, ptrace/partition confinement, and kptr/CPU policy for Elysia"
 license = "MIT"
+
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "security"
+path = "src/lib.rs"
 
 [dependencies]
 

@@ -1,9 +1,16 @@
 [package]
-name = "epoll"
+name = "elysia-epoll"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe Linux epoll interest table, ctl operations, and event wire layout"
 license = "MIT"
+
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "epoll"
+path = "src/lib.rs"
 
 [lints]
 workspace = true

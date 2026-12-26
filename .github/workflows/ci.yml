@@ -132,11 +132,11 @@ jobs:
       - name: Run clippy for elysia-lib workspace crates (all features & targets)
         run: |
           cargo clippy \
-            -p bpf -p bpf-jit -p elysia-core -p cpu -p dm-crypt -p pci -p proc \
-            -p sync -p memory -p arch \
-            -p vfs -p fs-cgroup -p fs-dev -p fs-ext4 -p fs-fat32 -p fs-overlay \
-            -p fs-squashfs -p fs-sys -p fs-tmpfs -p iommu -p macho -p media -p net-fw -p net-wg -p nvme -p proc-vm \
-            -p perf -p platform -p rdma -p zcp -p zswap -p riscv64 -p rtl8126 -p rt -p ftmr -p elysia-recover -p security -p ttd -p usb -p vbs -p nvme-core -p epoll -p fd-table -p fs-anon -p inotify -p net-unix -p partition -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p ntsync -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p linuxkpi -p elysia-nv-shim -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p wireless -p elysia-bhyve -p elysia-fw-tables -p elysia-ttd -p elysia-ostd -p elysia-lib \
+            -p elysia-bpf -p elysia-bpf-jit -p elysia-core -p elysia-cpu -p elysia-dm-crypt -p elysia-pci -p elysia-proc \
+            -p elysia-sync -p elysia-memory -p elysia-arch \
+            -p elysia-vfs -p elysia-fs-cgroup -p elysia-fs-dev -p elysia-fs-ext4 -p elysia-fs-fat32 -p elysia-fs-overlay \
+            -p elysia-fs-squashfs -p elysia-fs-sys -p elysia-fs-tmpfs -p elysia-iommu -p macho -p elysia-media -p elysia-net-fw -p elysia-net-wg -p elysia-nvme -p elysia-proc-vm \
+            -p elysia-perf -p elysia-platform -p elysia-rdma -p zcp -p elysia-zswap -p riscv64 -p elysia-rtl8126 -p elysia-rt -p elysia-ftmr -p elysia-recover -p elysia-security -p elysia-ttd-core -p elysia-usb -p vbs -p elysia-nvme-core -p elysia-epoll -p elysia-fd-table -p elysia-fs-anon -p elysia-inotify -p elysia-net-unix -p elysia-sched-partition -p elysia-proc-fmt -p elysia-ptrace -p elysia-timerfd -p elysia-userfaultfd -p elysia-clone -p elysia-futex -p elysia-input -p elysia-itimer -p elysia-net-msg -p elysia-nested-svm -p elysia-ntsync -p elysia-prctl -p elysia-sched-state -p elysia-tty -p elysia-wait -p elysia-copy-range -p elysia-flock -p elysia-mount -p elysia-net-sockopt -p elysia-pipe -p elysia-pvclock -p elysia-sched-policy -p elysia-stat -p elysia-irq-core -p elysia-open-flags -p elysia-proc-dir -p elysia-seek -p elysia-socket-desc -p elysia-stat-abi -p elysia-uts -p elysia-xattr -p elysia-caps -p elysia-exit-state -p elysia-iov -p elysia-statfs-abi -p elysia-linuxkpi -p elysia-nv-shim -p elysia-asym-sched -p atg -p cpufreq -p elysia-cpufreq-amd -p cpufreq-arm -p elysia-cpufreq-intel -p cpufreq-rv -p elysia-cve-proofs -p elysia-drm -p elysia-drm-amd -p elysia-drm-intel -p elysia-drm-msm -p elysia-eac-lockdown -p elysia-oci-sandbox -p elysia-vmm-nested-multi -p elysia-zfs-container-lease -p elysia-wireless -p elysia-bhyve -p elysia-fw-tables -p elysia-ttd -p elysia-ostd -p elysia-lib \
             --target x86_64-unknown-linux-gnu \
             --all-features --all-targets -- -D warnings
           cargo clippy -p elysia --lib --profile test --target x86_64-unknown-linux-gnu -- -D warnings
@@ -146,15 +146,15 @@ jobs:
           PROPTEST_CASES: "256"
         run: |
           cargo test \
-            -p bpf -p bpf-jit -p elysia-core -p cpu -p dm-crypt -p pci -p proc \
-            -p sync -p memory -p arch \
-            -p vfs -p fs-cgroup -p fs-dev -p fs-ext4 -p fs-fat32 -p fs-overlay \
-            -p fs-squashfs -p fs-sys -p fs-tmpfs -p iommu -p macho -p media -p net-fw -p net-wg -p nvme -p proc-vm \
-            -p perf -p platform -p rdma -p zcp -p zswap -p riscv64 -p rtl8126 -p rt -p ftmr -p elysia-recover -p security -p ttd -p usb -p vbs -p nvme-core -p epoll -p fd-table -p fs-anon -p inotify -p net-unix -p partition -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p ntsync -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p linuxkpi -p elysia-nv-shim -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p wireless -p elysia-bhyve -p elysia-fw-tables -p elysia-ttd -p elysia-ostd -p elysia-lib -p elysia-uefi \
+            -p elysia-bpf -p elysia-bpf-jit -p elysia-core -p elysia-cpu -p elysia-dm-crypt -p elysia-pci -p elysia-proc \
+            -p elysia-sync -p elysia-memory -p elysia-arch \
+            -p elysia-vfs -p elysia-fs-cgroup -p elysia-fs-dev -p elysia-fs-ext4 -p elysia-fs-fat32 -p elysia-fs-overlay \
+            -p elysia-fs-squashfs -p elysia-fs-sys -p elysia-fs-tmpfs -p elysia-iommu -p macho -p elysia-media -p elysia-net-fw -p elysia-net-wg -p elysia-nvme -p elysia-proc-vm \
+            -p elysia-perf -p elysia-platform -p elysia-rdma -p zcp -p elysia-zswap -p riscv64 -p elysia-rtl8126 -p elysia-rt -p elysia-ftmr -p elysia-recover -p elysia-security -p elysia-ttd-core -p elysia-usb -p vbs -p elysia-nvme-core -p elysia-epoll -p elysia-fd-table -p elysia-fs-anon -p elysia-inotify -p elysia-net-unix -p elysia-sched-partition -p elysia-proc-fmt -p elysia-ptrace -p elysia-timerfd -p elysia-userfaultfd -p elysia-clone -p elysia-futex -p elysia-input -p elysia-itimer -p elysia-net-msg -p elysia-nested-svm -p elysia-ntsync -p elysia-prctl -p elysia-sched-state -p elysia-tty -p elysia-wait -p elysia-copy-range -p elysia-flock -p elysia-mount -p elysia-net-sockopt -p elysia-pipe -p elysia-pvclock -p elysia-sched-policy -p elysia-stat -p elysia-irq-core -p elysia-open-flags -p elysia-proc-dir -p elysia-seek -p elysia-socket-desc -p elysia-stat-abi -p elysia-uts -p elysia-xattr -p elysia-caps -p elysia-exit-state -p elysia-iov -p elysia-statfs-abi -p elysia-linuxkpi -p elysia-nv-shim -p elysia-asym-sched -p atg -p cpufreq -p elysia-cpufreq-amd -p cpufreq-arm -p elysia-cpufreq-intel -p cpufreq-rv -p elysia-cve-proofs -p elysia-drm -p elysia-drm-amd -p elysia-drm-intel -p elysia-drm-msm -p elysia-eac-lockdown -p elysia-oci-sandbox -p elysia-vmm-nested-multi -p elysia-zfs-container-lease -p elysia-wireless -p elysia-bhyve -p elysia-fw-tables -p elysia-ttd -p elysia-ostd -p elysia-lib -p elysia-uefi \
             --all-features --target x86_64-unknown-linux-gnu
           cargo test -p elysia --lib --target x86_64-unknown-linux-gnu
-          cargo test -p arch --target x86_64-unknown-linux-gnu arm64
-          cargo test -p arch --target x86_64-unknown-linux-gnu x86_64
+          cargo test -p elysia-arch --target x86_64-unknown-linux-gnu arm64
+          cargo test -p elysia-arch --target x86_64-unknown-linux-gnu x86_64
 
       - name: Run clippy and unit tests (standalone atg-sched)
         working-directory: crates/sched/atg-sched
@@ -223,18 +223,18 @@ jobs:
       - name: Verify no_std builds across modular subcrates
         run: |
           cargo check \
-            -p elysia -p bpf -p bpf-jit -p elysia-core -p cpu -p dm-crypt -p pci -p proc \
-            -p sync -p memory -p arch \
-            -p vfs -p fs-cgroup -p fs-dev -p fs-ext4 -p fs-fat32 -p fs-overlay \
-            -p fs-squashfs -p fs-sys -p fs-tmpfs -p iommu -p macho -p media -p net-fw -p net-wg -p nvme -p proc-vm -p perf -p platform -p rdma -p zcp -p zswap -p elysia-recover \
-            -p riscv64 -p rtl8126 -p rt -p ftmr -p security -p ttd -p usb -p vbs -p nvme-core -p epoll -p fd-table -p fs-anon -p inotify -p net-unix -p partition -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p ntsync -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p linuxkpi -p elysia-nv-shim -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p wireless -p elysia-fw-tables -p elysia-ostd \
+            -p elysia -p elysia-bpf -p elysia-bpf-jit -p elysia-core -p elysia-cpu -p elysia-dm-crypt -p elysia-pci -p elysia-proc \
+            -p elysia-sync -p elysia-memory -p elysia-arch \
+            -p elysia-vfs -p elysia-fs-cgroup -p elysia-fs-dev -p elysia-fs-ext4 -p elysia-fs-fat32 -p elysia-fs-overlay \
+            -p elysia-fs-squashfs -p elysia-fs-sys -p elysia-fs-tmpfs -p elysia-iommu -p macho -p elysia-media -p elysia-net-fw -p elysia-net-wg -p elysia-nvme -p elysia-proc-vm -p elysia-perf -p elysia-platform -p elysia-rdma -p zcp -p elysia-zswap -p elysia-recover \
+            -p riscv64 -p elysia-rtl8126 -p elysia-rt -p elysia-ftmr -p elysia-security -p elysia-ttd-core -p elysia-usb -p vbs -p elysia-nvme-core -p elysia-epoll -p elysia-fd-table -p elysia-fs-anon -p elysia-inotify -p elysia-net-unix -p elysia-sched-partition -p elysia-proc-fmt -p elysia-ptrace -p elysia-timerfd -p elysia-userfaultfd -p elysia-clone -p elysia-futex -p elysia-input -p elysia-itimer -p elysia-net-msg -p elysia-nested-svm -p elysia-ntsync -p elysia-prctl -p elysia-sched-state -p elysia-tty -p elysia-wait -p elysia-copy-range -p elysia-flock -p elysia-mount -p elysia-net-sockopt -p elysia-pipe -p elysia-pvclock -p elysia-sched-policy -p elysia-stat -p elysia-irq-core -p elysia-open-flags -p elysia-proc-dir -p elysia-seek -p elysia-socket-desc -p elysia-stat-abi -p elysia-uts -p elysia-xattr -p elysia-caps -p elysia-exit-state -p elysia-iov -p elysia-statfs-abi -p elysia-linuxkpi -p elysia-nv-shim -p elysia-asym-sched -p atg -p cpufreq -p elysia-cpufreq-amd -p cpufreq-arm -p elysia-cpufreq-intel -p cpufreq-rv -p elysia-cve-proofs -p elysia-drm -p elysia-drm-amd -p elysia-drm-intel -p elysia-drm-msm -p elysia-eac-lockdown -p elysia-oci-sandbox -p elysia-vmm-nested-multi -p elysia-zfs-container-lease -p elysia-wireless -p elysia-fw-tables -p elysia-ostd \
             --no-default-features --target x86_64-unknown-none
           cargo check --manifest-path crates/sched/atg-sched/Cargo.toml --no-default-features --target x86_64-unknown-none
           cargo check --manifest-path crates/drivers/dmabuf-nvme/Cargo.toml --no-default-features --target x86_64-unknown-none
           cargo check --manifest-path crates/fs/storage-proto/Cargo.toml --no-default-features --target x86_64-unknown-none
           cargo check --manifest-path crates/zfs/elysia-zfs-simd/Cargo.toml --no-default-features --target x86_64-unknown-none
-          cargo check -p memory --all-features --target x86_64-unknown-none
-          cargo check -p vfs --all-features --target x86_64-unknown-none
+          cargo check -p elysia-memory --all-features --target x86_64-unknown-none
+          cargo check -p elysia-vfs --all-features --target x86_64-unknown-none
 
       - name: Verify elysia-lib facade feature slices
         run: |
@@ -247,9 +247,9 @@ jobs:
         run: |
           # Standard per-crate host tests already run batched in tier0-lint-and-unit.
           cargo test -p elysia --lib --target x86_64-unknown-linux-gnu
-          cargo test -p memory --no-default-features --target x86_64-unknown-linux-gnu
-          cargo test -p memory --all-features --target x86_64-unknown-linux-gnu
-          cargo test -p vfs --all-features --target x86_64-unknown-linux-gnu
+          cargo test -p elysia-memory --no-default-features --target x86_64-unknown-linux-gnu
+          cargo test -p elysia-memory --all-features --target x86_64-unknown-linux-gnu
+          cargo test -p elysia-vfs --all-features --target x86_64-unknown-linux-gnu
           cargo test -p elysia-lib --all-features --target x86_64-unknown-linux-gnu
 
   tier1-x86_64-firecracker:
@@ -751,7 +751,7 @@ jobs:
             cargo test --target x86_64-unknown-linux-gnu --release ${ARGS} --lib loom_tests
           fi
           if [ "${RUN_CVE_LOOM}" = "true" ]; then
-            cargo test --target x86_64-unknown-linux-gnu --release -p cve-proofs --test loom_cve_races
+            cargo test --target x86_64-unknown-linux-gnu --release -p elysia-cve-proofs --test loom_cve_races
           fi
 
       - name: Run Loom exhaustive concurrency models (standalone dmabuf-nvme)
@@ -803,10 +803,10 @@ jobs:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
         run: |
           cargo miri test --target x86_64-unknown-linux-gnu -p elysia-core --all-features
-          cargo miri test --target x86_64-unknown-linux-gnu -p vmm -- --skip proptest_tests
-          cargo miri test --target x86_64-unknown-linux-gnu -p arch
+          cargo miri test --target x86_64-unknown-linux-gnu -p elysia-vmm -- --skip proptest_tests
+          cargo miri test --target x86_64-unknown-linux-gnu -p elysia-arch
           cargo miri test --target x86_64-unknown-linux-gnu -p elysia-ostd
-          cargo miri test --target x86_64-unknown-linux-gnu -p memory --all-features -- --skip allocators::phys::tests --skip allocators::slab::
+          cargo miri test --target x86_64-unknown-linux-gnu -p elysia-memory --all-features -- --skip allocators::phys::tests --skip allocators::slab::
 
       - name: Run affected Miri Tree Borrows checks (core, vmm, arch, ostd, memory)
         if: needs.affected-crates.outputs.full != 'true' && needs.affected-crates.outputs.miri_core_packages != ''
@@ -817,10 +817,10 @@ jobs:
           for pkg in ${MIRI_PKGS}; do
             case "${pkg}" in
               elysia-core) cargo miri test --target x86_64-unknown-linux-gnu -p elysia-core --all-features ;;
-              vmm)         cargo miri test --target x86_64-unknown-linux-gnu -p vmm -- --skip proptest_tests ;;
-              arch)        cargo miri test --target x86_64-unknown-linux-gnu -p arch ;;
+              elysia-vmm)         cargo miri test --target x86_64-unknown-linux-gnu -p elysia-vmm -- --skip proptest_tests ;;
+              elysia-arch)        cargo miri test --target x86_64-unknown-linux-gnu -p elysia-arch ;;
               elysia-ostd) cargo miri test --target x86_64-unknown-linux-gnu -p elysia-ostd ;;
-              memory)      cargo miri test --target x86_64-unknown-linux-gnu -p memory --all-features -- --skip allocators::phys::tests --skip allocators::slab:: ;;
+              elysia-memory)      cargo miri test --target x86_64-unknown-linux-gnu -p elysia-memory --all-features -- --skip allocators::phys::tests --skip allocators::slab:: ;;
             esac
           done
 
@@ -864,7 +864,7 @@ jobs:
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
         run: |
-          cargo miri test --target x86_64-unknown-linux-gnu -p bpf -p bpf-jit -p sync -p cpu -p dm-crypt -p proc-vm -p pci -p riscv64 -p rt -p ftmr -p elysia-recover -p security -p ttd -p iommu -p media -p net-fw -p net-wg -p usb -p vbs -p elysia-ttd -p vfs -p fs-tmpfs -p fs-squashfs -p fs-fat32 -p fs-ext4 -p fs-anon -p fs-cgroup -p fs-dev -p fs-overlay -p fs-sys -p nvme -p epoll -p fd-table -p inotify -p net-unix -p partition -p asym-sched -p atg -p cpufreq -p cpufreq-amd -p cpufreq-arm -p cpufreq-intel -p cpufreq-rv
+          cargo miri test --target x86_64-unknown-linux-gnu -p elysia-bpf -p elysia-bpf-jit -p elysia-sync -p elysia-cpu -p elysia-dm-crypt -p elysia-proc-vm -p elysia-pci -p riscv64 -p elysia-rt -p elysia-ftmr -p elysia-recover -p elysia-security -p elysia-ttd-core -p elysia-iommu -p elysia-media -p elysia-net-fw -p elysia-net-wg -p elysia-usb -p vbs -p elysia-ttd -p elysia-vfs -p elysia-fs-tmpfs -p elysia-fs-squashfs -p elysia-fs-fat32 -p elysia-fs-ext4 -p elysia-fs-anon -p elysia-fs-cgroup -p elysia-fs-dev -p elysia-fs-overlay -p elysia-fs-sys -p elysia-nvme -p elysia-epoll -p elysia-fd-table -p elysia-inotify -p elysia-net-unix -p elysia-sched-partition -p elysia-asym-sched -p atg -p cpufreq -p elysia-cpufreq-amd -p cpufreq-arm -p elysia-cpufreq-intel -p cpufreq-rv
 
       - name: Run affected Miri Tree Borrows checks (crates shard A)
         if: needs.affected-crates.outputs.full != 'true' && needs.affected-crates.outputs.miri_a_packages != ''
@@ -922,8 +922,8 @@ jobs:
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
         run: |
-          cargo miri test --target x86_64-unknown-linux-gnu -p proc-fmt -p ptrace -p timerfd -p userfaultfd -p perf -p platform -p rdma -p zcp -p zswap -p clone -p futex -p input -p itimer -p net-msg -p nested-svm -p prctl -p sched-state -p tty -p wait -p copy-range -p flock -p mount -p net-sockopt -p pipe -p pvclock -p sched-policy -p stat -p irq-core -p open-flags -p proc-dir -p seek -p socket-desc -p stat-abi -p uts -p xattr -p caps -p exit-state -p iov -p statfs-abi -p macho -p linuxkpi -p elysia-nv-shim -p cve-proofs -p drm -p drm-amd -p drm-intel -p drm-msm -p eac-lockdown -p oci-sandbox -p vmm-nested-multi -p zfs-container-lease -p wireless -p elysia-bhyve -p elysia-fw-tables
-          cargo miri test --target x86_64-unknown-linux-gnu -p ntsync -- --skip model_tests
+          cargo miri test --target x86_64-unknown-linux-gnu -p elysia-proc-fmt -p elysia-ptrace -p elysia-timerfd -p elysia-userfaultfd -p elysia-perf -p elysia-platform -p elysia-rdma -p zcp -p elysia-zswap -p elysia-clone -p elysia-futex -p elysia-input -p elysia-itimer -p elysia-net-msg -p elysia-nested-svm -p elysia-prctl -p elysia-sched-state -p elysia-tty -p elysia-wait -p elysia-copy-range -p elysia-flock -p elysia-mount -p elysia-net-sockopt -p elysia-pipe -p elysia-pvclock -p elysia-sched-policy -p elysia-stat -p elysia-irq-core -p elysia-open-flags -p elysia-proc-dir -p elysia-seek -p elysia-socket-desc -p elysia-stat-abi -p elysia-uts -p elysia-xattr -p elysia-caps -p elysia-exit-state -p elysia-iov -p elysia-statfs-abi -p macho -p elysia-linuxkpi -p elysia-nv-shim -p elysia-cve-proofs -p elysia-drm -p elysia-drm-amd -p elysia-drm-intel -p elysia-drm-msm -p elysia-eac-lockdown -p elysia-oci-sandbox -p elysia-vmm-nested-multi -p elysia-zfs-container-lease -p elysia-wireless -p elysia-bhyve -p elysia-fw-tables
+          cargo miri test --target x86_64-unknown-linux-gnu -p elysia-ntsync -- --skip model_tests
 
       - name: Run affected Miri Tree Borrows checks (crates shard B)
         if: needs.affected-crates.outputs.full != 'true' && needs.affected-crates.outputs.miri_b_packages != ''
@@ -944,7 +944,7 @@ jobs:
             cargo miri test --target x86_64-unknown-linux-gnu ${ARGS}
           fi
           if [ "${RUN_NTSYNC}" = "1" ]; then
-            cargo miri test --target x86_64-unknown-linux-gnu -p ntsync -- --skip model_tests
+            cargo miri test --target x86_64-unknown-linux-gnu -p elysia-ntsync -- --skip model_tests
           fi
 
       - name: Run Miri Tree Borrows checks (atg-sched)
@@ -966,7 +966,7 @@ jobs:
         working-directory: crates/drivers/dmabuf-nvme
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance -Zmiri-ignore-leaks"
-        run: cargo miri test --target x86_64-unknown-linux-gnu
+        run: cargo miri test --target x86_64-unknown-linux-gnu -p elysia-dmabuf-nvme
 
       - name: Run Miri Tree Borrows checks (storage-proto)
         if: needs.affected-crates.outputs.standalone_storage_proto == 'true'

@@ -1,11 +1,15 @@
 [package]
-name = "ftmr"
+name = "elysia-ftmr"
 version = "0.2.2"
 edition = "2024"
 description = "Pure-safe no_std redundancy voters for Elysia: exact 2oo3/2oo2, mid-value select, monotone quorum degradation and OM(1)/SM(1) agreement"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/tyler274/Elysia"
+
+[lib]
+name = "ftmr"
+path = "src/lib.rs"
 
 [dependencies]
 blake3 = { workspace = true }

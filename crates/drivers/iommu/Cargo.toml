@@ -1,9 +1,16 @@
 [package]
-name = "iommu"
+name = "elysia-iommu"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std AMD-Vi IOMMU protocol, page-table, command-ring, and domain state machine"
 license = "MIT"
+
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "iommu"
+path = "src/lib.rs"
 
 [dependencies]
 elysia-core = { workspace = true }

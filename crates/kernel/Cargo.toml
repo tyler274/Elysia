@@ -21,18 +21,18 @@ test = true
 bench = false
 
 [dependencies]
-elysia-lib = { path = "../core/elysia-lib", features = ["all"] }
-asym-sched = { path = "../sched/asym-sched" }
-bpf = { path = "../security/bpf" }
-bpf-jit = { path = "../security/bpf-jit" }
+elysia-lib = { version = "0.2.3", path = "../core/elysia-lib", features = ["all"] }
+asym-sched = { package = "elysia-asym-sched", version = "0.1.0", path = "../sched/asym-sched" }
+bpf = { package = "elysia-bpf", version = "0.1.0", path = "../security/bpf" }
+bpf-jit = { package = "elysia-bpf-jit", version = "0.1.0", path = "../security/bpf-jit" }
 caps = { workspace = true }
 clone = { workspace = true }
 copy-range = { workspace = true }
-dm-crypt = { path = "../fs/dm-crypt" }
-drm = { path = "../drivers/drm" }
-drm-amd = { path = "../drivers/drm-amd" }
-drm-intel = { path = "../drivers/drm-intel" }
-drm-msm = { path = "../drivers/drm-msm" }
+dm-crypt = { package = "elysia-dm-crypt", version = "0.1.0", path = "../fs/dm-crypt" }
+drm = { package = "elysia-drm", version = "0.1.0", path = "../drivers/drm" }
+drm-amd = { package = "elysia-drm-amd", version = "0.1.0", path = "../drivers/drm-amd" }
+drm-intel = { package = "elysia-drm-intel", version = "0.1.0", path = "../drivers/drm-intel" }
+drm-msm = { package = "elysia-drm-msm", version = "0.1.0", path = "../drivers/drm-msm" }
 epoll = { workspace = true }
 exit-state = { workspace = true }
 fd-table = { workspace = true }
@@ -46,7 +46,7 @@ linuxkpi = { workspace = true }
 mount = { workspace = true }
 net-msg = { workspace = true }
 net-sockopt = { workspace = true }
-net-wg = { path = "../net/net-wg" }
+net-wg = { package = "elysia-net-wg", version = "0.1.0", path = "../net/net-wg" }
 open-flags = { workspace = true }
 pipe = { workspace = true }
 prctl = { workspace = true }
@@ -59,7 +59,7 @@ stat = { workspace = true }
 stat-abi = { workspace = true }
 statfs-abi = { workspace = true }
 tty = { workspace = true }
-security-wire = { path = "../security/security-wire" }
+security-wire = { package = "elysia-security-wire", version = "0.1.0", path = "../security/security-wire" }
 uts = { workspace = true }
 wait = { workspace = true }
 xattr = { workspace = true }
@@ -76,29 +76,29 @@ fs-overlay = { workspace = true }
 fs-sys = { workspace = true }
 fs-xfs = { workspace = true }
 inotify = { workspace = true }
-media = { path = "../drivers/media" }
-net-fw = { path = "../net/net-fw" }
+media = { package = "elysia-media", version = "0.1.0", path = "../drivers/media" }
+net-fw = { package = "elysia-net-fw", version = "0.1.0", path = "../net/net-fw" }
 net-unix = { workspace = true }
 elysia-partition = { workspace = true }
 partition = { workspace = true }
 proc-fmt = { workspace = true }
 ptrace = { workspace = true }
-perf = { path = "../core/perf" }
-platform = { path = "../drivers/platform" }
-ntsync = { path = "../core/ntsync" }
-rdma = { path = "../net/rdma" }
+perf = { package = "elysia-perf", version = "0.2.2", path = "../core/perf" }
+platform = { package = "elysia-platform", version = "0.1.0", path = "../drivers/platform" }
+ntsync = { package = "elysia-ntsync", version = "0.1.0", path = "../core/ntsync" }
+rdma = { package = "elysia-rdma", version = "0.2.2", path = "../net/rdma" }
 rtl8126 = { workspace = true }
-rt = { path = "../sched/rt" }
-security = { path = "../security/security" }
+rt = { package = "elysia-rt", version = "0.2.2", path = "../sched/rt" }
+security = { package = "elysia-security", version = "0.2.2", path = "../security/security" }
 timerfd = { workspace = true }
-ttd = { path = "../core/ttd" }
+ttd = { package = "elysia-ttd-core", version = "0.2.2", path = "../core/ttd" }
 userfaultfd = { workspace = true }
-wireless = { path = "../net/wireless" }
+wireless = { package = "elysia-wireless", version = "0.1.0", path = "../net/wireless" }
 zswap = { workspace = true }
-elysia-cpu-hotplug = { path = "../core/elysia-cpu-hotplug" }
-elysia-macros = { path = "../macros" }
-elysia-zfs = { path = "../zfs/elysia-zfs" }
-elysia-zfs-ioctl = { path = "../zfs/elysia-zfs-ioctl" }
+elysia-cpu-hotplug = { version = "0.1.0", path = "../core/elysia-cpu-hotplug" }
+elysia-macros = { version = "0.1.0", path = "../macros" }
+elysia-zfs = { version = "0.1.1", path = "../zfs/elysia-zfs" }
+elysia-zfs-ioctl = { version = "0.1.0", path = "../zfs/elysia-zfs-ioctl" }
 elymalloc-core = { package = "elymalloc", version = "3.8.3", default-features = false, features = ["kernel"] }
 
 async-trait = { workspace = true }
@@ -127,9 +127,9 @@ aarch64-cpu = "11.1.0"
 arm-pl011-uart = { version = "0.5.0", default-features = false }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
-cpufreq-amd = { path = "../sched/cpufreq-amd" }
-cpufreq-intel = { path = "../sched/cpufreq-intel" }
-dmabuf-nvme = { path = "../drivers/dmabuf-nvme" }
+cpufreq-amd = { package = "elysia-cpufreq-amd", version = "0.1.0", path = "../sched/cpufreq-amd" }
+cpufreq-intel = { package = "elysia-cpufreq-intel", version = "0.1.0", path = "../sched/cpufreq-intel" }
+dmabuf-nvme = { package = "elysia-dmabuf-nvme", version = "0.1.0", path = "../drivers/dmabuf-nvme" }
 elysia-hotplug-bus = { workspace = true }
 iommu = { workspace = true }
 nested-svm = { workspace = true }

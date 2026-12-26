@@ -1,9 +1,16 @@
 [package]
-name = "itimer"
+name = "elysia-itimer"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std POSIX interval timer types, TimeVal validation, and alarm rounding arithmetic"
 license = "MIT"
+
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "itimer"
+path = "src/lib.rs"
 
 [lints]
 workspace = true

@@ -1,9 +1,16 @@
 [package]
-name = "fs-squashfs"
+name = "elysia-fs-squashfs"
 version = "0.2.2"
 edition = "2024"
 description = "SquashFS filesystem driver built on vfs"
 license = "MIT"
+
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "fs_squashfs"
+path = "src/lib.rs"
 
 [dependencies]
 async-trait = { workspace = true }

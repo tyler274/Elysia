@@ -1,9 +1,16 @@
 [package]
-name = "fs-tmpfs"
+name = "elysia-fs-tmpfs"
 version = "0.2.2"
 edition = "2024"
 description = "In-memory temporary filesystem (tmpfs) built on vfs and memory"
 license = "MIT"
+
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "fs_tmpfs"
+path = "src/lib.rs"
 
 [dependencies]
 async-trait = { workspace = true }

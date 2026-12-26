@@ -1,14 +1,21 @@
 [package]
-name = "rdma"
+name = "elysia-rdma"
 version = "0.2.2"
 edition = "2024"
 description = "Pure-safe no_std RDMA control plane: acyclic verbs resource DAG, revoke-before-free DMA pin state machine, checked SGE bounds, and partition pin quotas for Elysia"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "rdma"
+path = "src/lib.rs"
+
 [dependencies]
 bitflags = { workspace = true }
 elymalloc-core = { package = "elymalloc", version = "3.8.3", default-features = false, features = ["kernel"] }
-security = { path = "../../security/security" }
+security = { package = "elysia-security", version = "0.2.2", path = "../../security/security" }
 
 [target.'cfg(loom)'.dependencies]
 loom = { workspace = true }

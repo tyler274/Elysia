@@ -5,6 +5,8 @@ edition = "2024"
 description = "Audited hardware-unsafe TCB for Elysia: safe APIs over DMA memory and other hardware resources"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 elysia-core = { workspace = true }
 memory = { workspace = true, features = ["alloc"] }

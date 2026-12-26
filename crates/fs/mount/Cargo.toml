@@ -1,9 +1,16 @@
 [package]
-name = "mount"
+name = "elysia-mount"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std Linux mount(2) flags, filesystem name normalization, and ZFS mount option formatting"
 license = "MIT"
+
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "mount"
+path = "src/lib.rs"
 
 [dependencies]
 bitflags = { workspace = true }

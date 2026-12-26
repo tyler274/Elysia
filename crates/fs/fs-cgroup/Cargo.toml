@@ -1,9 +1,16 @@
 [package]
-name = "fs-cgroup"
+name = "elysia-fs-cgroup"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std cgroup v2 hierarchy and control-file filesystem built on vfs and sync"
 license = "MIT"
+
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "fs_cgroup"
+path = "src/lib.rs"
 
 [dependencies]
 async-trait = { workspace = true }

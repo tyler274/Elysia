@@ -7,6 +7,8 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Pure-safe no_std /dev/zfs ioctl and DRR send-stream ABI envelopes"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [dependencies]
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]

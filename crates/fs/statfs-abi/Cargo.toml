@@ -1,7 +1,16 @@
 [package]
-name = "statfs-abi"
+name = "elysia-statfs-abi"
 version = "0.1.0"
 edition = "2024"
+
+license = "MIT OR Apache-2.0"
+description = "Linux statfs/statvfs ABI definitions for Elysia"
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "statfs_abi"
+path = "src/lib.rs"
 
 [dependencies]
 

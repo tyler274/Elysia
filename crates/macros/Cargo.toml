@@ -3,6 +3,10 @@ name = "elysia-macros"
 version = "0.1.0"
 edition = "2024"
 
+license = "MIT OR Apache-2.0"
+description = "Procedural macros for the Elysia kernel"
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
 [lib]
 proc-macro = true
 

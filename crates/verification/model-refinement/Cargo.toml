@@ -8,11 +8,11 @@ license = "MIT"
 [dependencies]
 
 [dev-dependencies]
-zswap = { path = "../../core/zswap" }
-bpf = { path = "../../security/bpf" }
+zswap = { package = "elysia-zswap", version = "0.2.2", path = "../../core/zswap" }
+bpf = { package = "elysia-bpf", version = "0.1.0", path = "../../security/bpf" }
 vbs = { path = "../../virt/vbs" }
-rdma = { path = "../../net/rdma" }
-elysia-zfs = { path = "../../zfs/elysia-zfs" }
+rdma = { package = "elysia-rdma", version = "0.2.2", path = "../../net/rdma" }
+elysia-zfs = { version = "0.1.1", path = "../../zfs/elysia-zfs" }
 
 [lints]
 workspace = true

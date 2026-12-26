@@ -1,9 +1,16 @@
 [package]
-name = "arch"
+name = "elysia-arch"
 version = "0.2.2"
 edition = "2024"
 description = "Architecture-specific paging implementations for arm64 and x86_64"
 license = "MIT"
+
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "arch"
+path = "src/lib.rs"
 
 [dependencies]
 elysia-core = { workspace = true }

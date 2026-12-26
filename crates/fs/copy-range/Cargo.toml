@@ -1,9 +1,16 @@
 [package]
-name = "copy-range"
+name = "elysia-copy-range"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std copy_file_range(2) validation, chunking, and partial-progress error policy"
 license = "MIT"
+
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "copy_range"
+path = "src/lib.rs"
 
 [lints]
 workspace = true

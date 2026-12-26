@@ -1,9 +1,16 @@
 [package]
-name = "fs-overlay"
+name = "elysia-fs-overlay"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std union/overlay filesystem (overlayfs) built on vfs and sync"
 license = "MIT"
+
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "fs_overlay"
+path = "src/lib.rs"
 
 [dependencies]
 async-trait = { workspace = true }

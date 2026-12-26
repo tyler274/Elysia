@@ -1,5 +1,5 @@
 [package]
-name = "fs-f2fs"
+name = "elysia-fs-f2fs"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -7,6 +7,10 @@ repository = "https://github.com/tyler274/Elysia"
 description = "Clean-room pure-safe no_std RW F2FS filesystem with dual superblocks, ping-pong checkpoints, SIT/NAT/SSA, 6-log allocator, inline data/dentry/xattr, fsync roll-forward recovery, TRIM/discard, and casefold"
 readme = "README.md"
 rust-version = "1.85"
+
+[lib]
+name = "fs_f2fs"
+path = "src/lib.rs"
 
 [features]
 default = ["std"]

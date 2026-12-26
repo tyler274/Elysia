@@ -1,13 +1,20 @@
 [package]
-name = "ptrace"
+name = "elysia-ptrace"
 version = "0.1.0"
 edition = "2024"
 description = "Pure-safe no_std ptrace options, trace points, request decoder, and trap state machine"
 license = "MIT"
 
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "ptrace"
+path = "src/lib.rs"
+
 [dependencies]
 bitflags = { workspace = true }
-security = { path = "../../security/security" }
+security = { package = "elysia-security", version = "0.2.2", path = "../../security/security" }
 
 [lints]
 workspace = true

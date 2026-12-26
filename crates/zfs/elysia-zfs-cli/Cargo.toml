@@ -9,8 +9,8 @@ description = "Pure-Rust OpenZFS multi-call CLI (zdb, zpool, zfs, ztest) backed 
 
 [dependencies]
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
-elysia-zfs = { path = "../elysia-zfs", features = ["std"] }
-elysia-zfs-ioctl = { path = "../elysia-zfs-ioctl" }
+elysia-zfs = { version = "0.1.1", path = "../elysia-zfs", features = ["std"] }
+elysia-zfs-ioctl = { version = "0.1.0", path = "../elysia-zfs-ioctl" }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 elysia-zfs-simd = { path = "../elysia-zfs-simd", features = ["std"] }
