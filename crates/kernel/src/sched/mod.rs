@@ -169,15 +169,22 @@ pub fn spawn_kernel_work(ctx: &mut ProcessCtx, fut: impl Future<Output = ()> + '
     ctx.task_mut().ctx.set_kernel_future(fut);
 }
 
+/// Bounds-checked test for whether `cpu` is set in `mask` (`CWE-125`).
+pub(crate) const fn cpu_mask_has_cpu(mask: &CpuMask, cpu: usize) -> bool {
+    if cpu >= CPU_MASK_SIZE * 8 {
+        return false;
+    }
+    (mask[cpu / 8] & (1 << (cpu % 8))) != 0
+}
+
 #[cfg(feature = "smp")]
 fn get_best_cpu(cpu_mask: CpuMask) -> CpuId {
     let rt_isolated = rt_isolated_cpu_mask();
+    let max_cpus = core::cmp::min(ArchImpl::cpu_count(), CPU_MASK_SIZE * 8);
     let pick = |skip_rt: bool| {
-        (0..ArchImpl::cpu_count())
+        (0..max_cpus)
             .filter(|&i| {
-                let byte_index = i / 8;
-                let bit_index = i % 8;
-                let in_mask = (cpu_mask[byte_index] & (1 << bit_index)) != 0;
+                let in_mask = cpu_mask_has_cpu(&cpu_mask, i);
                 let is_rt = i < 64 && (rt_isolated & (1u64 << i)) != 0;
                 in_mask && !(skip_rt && is_rt)
             })
@@ -222,9 +229,7 @@ pub fn insert_work_cross_cpu(work: Arc<Work>) {
         get_best_cpu(mask)
     } else {
         // Check if the last CPU is still in the affinity mask, and if so, prefer it to improve cache locality.
-        let byte_index = last_cpu / 8;
-        let bit_index = last_cpu % 8;
-        if (mask[byte_index] & (1 << bit_index)) != 0 {
+        if cpu_mask_has_cpu(&mask, last_cpu) {
             CpuId::from_value(last_cpu)
         } else {
             get_best_cpu(mask)
@@ -293,8 +298,9 @@ impl SchedState {
 /// Only the owning CPU may inspect its deferred queue. Publish the request
 /// before waking an idle CPU; IRQ return runs the dispatcher even with no mail.
 pub(crate) fn recheck_cbs(waiters: CpuMask) {
-    for cpu in 0..ArchImpl::cpu_count() {
-        if waiters[cpu / 8] & (1 << (cpu % 8)) == 0 {
+    let max_cpus = core::cmp::min(ArchImpl::cpu_count(), CPU_MASK_SIZE * 8);
+    for cpu in 0..max_cpus {
+        if !cpu_mask_has_cpu(&waiters, cpu) {
             continue;
         }
         SHARED_SCHED_STATE
