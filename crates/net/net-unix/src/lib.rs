@@ -20,6 +20,9 @@ use alloc::{
 pub const DEFAULT_UNIX_BACKLOG: usize = 4096;
 /// Default `SO_SNDBUF` / `SO_RCVBUF` size for Unix sockets.
 pub const DEFAULT_UNIX_BUF_SIZE: usize = 212_992;
+/// Maximum file descriptors permitted in a single `SCM_RIGHTS` control message
+/// (matches Linux `SCM_MAX_FD`).
+pub const MAX_SCM_RIGHTS_FDS: usize = 253;
 
 /// Unix domain socket flavor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,21 +62,34 @@ pub enum UnixError {
     NotSupported,
 }
 
+/// Returns the NUL-terminated path slice from a `sun_path` byte array without
+/// allocating. Returns `None` if the path starts with NUL or is empty.
+#[must_use]
+pub fn extract_unix_path_slice(sun_path: &[u8]) -> Option<&[u8]> {
+    let end = sun_path
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(sun_path.len());
+    if end == 0 {
+        None
+    } else {
+        Some(&sun_path[..end])
+    }
+}
+
 /// Extracts the NUL-terminated path slice from a `sun_path` byte array.
 /// Returns `None` if the path starts with NUL (empty).
 #[must_use]
 pub fn extract_unix_path(sun_path: &[u8]) -> Option<Vec<u8>> {
-    let mut end = sun_path.len();
-    for (i, b) in sun_path.iter().enumerate() {
-        if *b == 0 {
-            end = i;
-            break;
-        }
-    }
-    if end == 0 {
-        None
+    extract_unix_path_slice(sun_path).map(<[u8]>::to_vec)
+}
+
+/// Validates that an `SCM_RIGHTS` descriptor count stays within [`MAX_SCM_RIGHTS_FDS`].
+pub const fn validate_scm_rights_count(count: usize) -> Result<(), UnixError> {
+    if count > MAX_SCM_RIGHTS_FDS {
+        Err(UnixError::InvalidValue)
     } else {
-        Some(sun_path[..end].to_vec())
+        Ok(())
     }
 }
 
@@ -258,7 +274,11 @@ impl<I, S, W> UnixEndpointTable<I, S, W> {
             return Err(UnixError::TryAgain);
         }
         ep.pending.push_back(sock);
-        Ok(core::mem::take(&mut ep.waiters))
+        if ep.waiters.is_empty() {
+            Ok(Vec::new())
+        } else {
+            Ok(core::mem::take(&mut ep.waiters))
+        }
     }
 
     /// Dequeues the oldest pending connection in FIFO order.
@@ -300,11 +320,23 @@ mod tests {
     #[test]
     fn path_extraction_and_socket_type_rules() {
         assert_eq!(
+            extract_unix_path_slice(b"/tmp/s\0garbage"),
+            Some(b"/tmp/s".as_slice())
+        );
+        assert_eq!(extract_unix_path_slice(b"\0ignored"), None);
+        assert_eq!(extract_unix_path_slice(b""), None);
+        assert_eq!(
             extract_unix_path(b"/tmp/s\0garbage"),
             Some(b"/tmp/s".to_vec())
         );
         assert_eq!(extract_unix_path(b"\0ignored"), None);
         assert_eq!(extract_unix_path(b"no-nul"), Some(b"no-nul".to_vec()));
+        assert_eq!(validate_scm_rights_count(0), Ok(()));
+        assert_eq!(validate_scm_rights_count(MAX_SCM_RIGHTS_FDS), Ok(()));
+        assert_eq!(
+            validate_scm_rights_count(MAX_SCM_RIGHTS_FDS + 1),
+            Err(UnixError::InvalidValue)
+        );
         assert!(UnixSocketType::Stream.supports_listen());
         assert!(UnixSocketType::SeqPacket.supports_listen());
         assert!(!UnixSocketType::Datagram.supports_listen());
@@ -357,5 +389,85 @@ mod tests {
         assert!(sd.read && !sd.write);
         sd.shutdown_write();
         assert!(sd.read && sd.write);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_unix_path_and_endpoint() {
+        extern crate std;
+        let path = b"/run/elysian/wayland-display-0.sock\0trailing-garbage-bytes";
+        let t0 = std::time::Instant::now();
+        let mut len_sum = 0usize;
+        for _ in 0..200_000u32 {
+            if let Some(p) = extract_unix_path(path) {
+                len_sum += p.len();
+            }
+        }
+        let path_alloc_us = t0.elapsed().as_micros();
+
+        let t0a = std::time::Instant::now();
+        let mut alloc_bb_sum = 0usize;
+        for _ in 0..200_000u32 {
+            if let Some(p) = extract_unix_path(core::hint::black_box(path)) {
+                alloc_bb_sum += core::hint::black_box(p.len());
+            }
+        }
+        let path_alloc_bb_us = t0a.elapsed().as_micros();
+
+        let t0s = std::time::Instant::now();
+        let mut slice_sum = 0usize;
+        for _ in 0..200_000u32 {
+            if let Some(p) = extract_unix_path_slice(core::hint::black_box(path)) {
+                slice_sum += core::hint::black_box(p.len());
+            }
+        }
+        let path_slice_us = t0s.elapsed().as_micros();
+
+        let mut table: UnixEndpointTable<u32, u32, u32> = UnixEndpointTable::new();
+        table.bind(b"/run/elysian/wayland-0".to_vec(), 1).unwrap();
+        table.listen(b"/run/elysian/wayland-0", 64).unwrap();
+        let t1 = std::time::Instant::now();
+        let mut sock_sum = 0u32;
+        for i in 0..200_000u32 {
+            let w = table.enqueue_pending(b"/run/elysian/wayland-0", i).unwrap();
+            sock_sum = sock_sum.wrapping_add(w.len() as u32);
+            if let Some(s) = table.dequeue_pending(b"/run/elysian/wayland-0").unwrap() {
+                sock_sum = sock_sum.wrapping_add(s);
+            }
+        }
+        let ep_us = t1.elapsed().as_micros();
+        std::println!(
+            "BENCH unix_extract_path_x200k_us={path_alloc_us} unix_alloc_bb_x200k_us={path_alloc_bb_us} unix_slice_bb_x200k_us={path_slice_us} unix_ep_enq_deq_x200k_us={ep_us} len_sum={len_sum} alloc_bb_sum={alloc_bb_sum} slice_sum={slice_sum} sock_sum={sock_sum}"
+        );
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn kani_extract_unix_path_slice_bounded() {
+        let buf: [u8; 8] = kani::any();
+        if let Some(slice) = extract_unix_path_slice(&buf) {
+            assert!(!slice.is_empty());
+            assert!(slice.len() <= buf.len());
+            let mut i = 0;
+            while i < slice.len() {
+                assert!(slice[i] != 0);
+                i += 1;
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_scm_rights_cap_enforced() {
+        let count: usize = kani::any();
+        match validate_scm_rights_count(count) {
+            Ok(()) => assert!(count <= MAX_SCM_RIGHTS_FDS),
+            Err(UnixError::InvalidValue) => assert!(count > MAX_SCM_RIGHTS_FDS),
+            Err(_) => panic!("unexpected error variant"),
+        }
     }
 }

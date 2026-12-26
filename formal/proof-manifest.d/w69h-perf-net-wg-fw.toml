@@ -1,0 +1,15 @@
+[[entry]]
+proof = "formal/verus/w69h_perf_net_wg_fw_invariants.rs"
+targets = [
+    "crates/net/net-wg/src/allowed_ips.rs",
+    "crates/net/net-wg/src/rfc_crypto.rs",
+    "crates/net/net-fw/src/conntrack.rs",
+    "crates/net/net-fw/src/rules.rs",
+]
+symbols = [
+    "IpPrefix",
+    "AllowedIps",
+    "ConntrackTable",
+    "Table",
+]
+binding = "model-bound"

@@ -417,3 +417,95 @@ fn kani_vnet_veth_carrier_and_bridge_isolation() {
     let tun0 = tbl.open_tun_tap(b"tun0", IFF_TUN, 0, 0, true).unwrap();
     assert!(tbl.bridge_add_port(br0, tun0, true).is_err());
 }
+
+#[kani::proof]
+#[kani::solver(cadical)]
+#[kani::unwind(3)]
+fn kani_conntrack_hint_and_syn_count_sound() {
+    let mut ct: ConntrackTable<2> = ConntrackTable::new(CtQuota {
+        max_entries: 2,
+        max_per_src_ip: 2,
+        max_tcp_syn: 2,
+        ..CtQuota::default()
+    });
+    let sport1 = 1000 + (kani::any::<u8>() as u16);
+    let sport2 = 2000 + (kani::any::<u8>() as u16);
+    let is_tcp1: bool = kani::any();
+    let is_tcp2: bool = kani::any();
+
+    let pkt1 = ParsedPacket {
+        src_ip: IpAddr::v4(10, 0, 0, 1),
+        dst_ip: IpAddr::v4(198, 51, 100, 1),
+        proto: if is_tcp1 { L4Proto::Tcp } else { L4Proto::Udp },
+        src_port: sport1,
+        dst_port: 443,
+        icmp_type: 0,
+        icmp_code: 0,
+        tcp_flags: if is_tcp1 {
+            TcpFlags::SYN
+        } else {
+            TcpFlags::NONE
+        },
+        ttl_or_hlim: 64,
+        l4_offset: 20,
+        total_len: 40,
+        is_fragment: false,
+    };
+    let pkt2 = ParsedPacket {
+        src_ip: IpAddr::v4(10, 0, 0, 2),
+        dst_ip: IpAddr::v4(198, 51, 100, 1),
+        proto: if is_tcp2 { L4Proto::Tcp } else { L4Proto::Udp },
+        src_port: sport2,
+        dst_port: 443,
+        icmp_type: 0,
+        icmp_code: 0,
+        tcp_flags: if is_tcp2 {
+            TcpFlags::SYN
+        } else {
+            TcpFlags::NONE
+        },
+        ttl_or_hlim: 64,
+        l4_offset: 20,
+        total_len: 40,
+        is_fragment: false,
+    };
+
+    let _ = ct.track_accepted(&pkt1, 10, None, None);
+    let _ = ct.track_accepted(&pkt2, 10, None, None);
+    let expected_syn = (is_tcp1 as usize) + (is_tcp2 as usize);
+    assert_eq!(ct.count_half_open_syn(), expected_syn);
+    assert!(ct.lookup(pkt1.tuple(), 11).is_some());
+    assert!(ct.lookup(pkt1.tuple().reversed(), 11).is_some());
+    assert!(ct.lookup(pkt2.tuple(), 11).is_some());
+    assert!(ct.lookup(pkt2.tuple().reversed(), 11).is_some());
+
+    ct.flush();
+    assert_eq!(ct.len(), 0);
+    assert_eq!(ct.count_half_open_syn(), 0);
+    assert!(ct.lookup(pkt1.tuple(), 12).is_none());
+}
+
+#[kani::proof]
+#[kani::solver(cadical)]
+fn kani_conntrack_hint_record_bounds_safe() {
+    use crate::conntrack::{CT_HINT_BUCKETS, record_slot_hint};
+
+    let mut tbl = [u16::MAX; CT_HINT_BUCKETS];
+    let b: usize = (kani::any::<u16>() as usize) & (CT_HINT_BUCKETS - 1);
+    let idx1: usize = kani::any::<u16>() as usize;
+    let idx2: usize = kani::any::<u16>() as usize;
+
+    let ov1 = record_slot_hint(&mut tbl, b, idx1);
+    if idx1 < u16::MAX as usize {
+        assert!(!ov1);
+        assert_eq!(tbl[b], idx1 as u16);
+    } else {
+        assert!(ov1);
+    }
+    let ov2 = record_slot_hint(&mut tbl, b, idx2);
+    if idx1 < u16::MAX as usize && idx2 < u16::MAX as usize {
+        assert!(!ov2);
+        let next = (b + 1) & (CT_HINT_BUCKETS - 1);
+        assert!(tbl[b] == idx2 as u16 || tbl[next] == idx2 as u16);
+    }
+}
