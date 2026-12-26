@@ -7,13 +7,19 @@
 extern crate alloc;
 
 pub mod ag;
+pub mod block_dev;
+pub mod btree;
 pub mod crc32c;
 pub mod dir;
+pub mod dir2;
+pub mod disk_fs;
 pub mod extent;
 pub mod fs;
 pub mod inode;
 pub mod log;
 pub mod sb;
+pub mod xattr;
+pub mod xlog;
 
 #[cfg(kani)]
 mod kani_proofs;

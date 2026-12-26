@@ -1,10 +1,11 @@
-//! Pure-safe read-only XFS VFS driver backed by [`dm_crypt::xfs`].
+//! Pure-safe read/write XFS VFS driver backed by [`fs_xfs::disk_fs::DiskXfs`]
+//! (with read-only fallback to [`dm_crypt::xfs`] for XFS v4 or `rmapbt`/`reflink` images).
 //!
-//! Validates the XFS v4/v5 superblock (`XFSB`), loads inodes (`di_crc`,
-//! `di_ino`, `di_uuid` on v3), resolves data-fork extents (zero-filling
-//! unwritten preallocated extents and sparse holes), iterates shortform
-//! directories, and reads inline symlinks. All mutating operations fail closed
-//! with [`KernelError::ReadOnlyFilesystem`].
+//! For RW-compatible XFS v5 volumes, all mutating VFS operations (`write_at`,
+//! `truncate`, `create`, `unlink`, `symlink`, `rename_from`, `setattr`, `setxattr`,
+//! `removexattr`, `sync`) run through [`fs_xfs::disk_fs::DiskXfs`] over a
+//! dirty-tracking block mirror, drop the [`SpinLock`] before any `.await`, and
+//! persist modified block ranges back to the underlying [`BlockDevice`].
 
 #![forbid(unsafe_code)]
 
@@ -21,14 +22,172 @@ use elysia_lib::{
     fs::{
         BlockDevice, DirStream, Dirent, FileType, Filesystem, Inode, InodeId,
         attr::{FileAttr, FilePermissions},
+        path::Path,
         pathbuf::PathBuf,
         stats::FilesystemStats,
     },
     proc::ids::{Gid, Uid},
 };
+use fs_xfs::{
+    XfsError as RwXfsError,
+    block_dev::XfsBlockDevice,
+    dir::FileType as RwFileType,
+    disk_fs::{DiskInodeAttr, DiskXfs},
+};
 use log::warn;
 
-use crate::{drivers::Driver, fs::FilesystemDriver};
+use crate::{drivers::Driver, fs::FilesystemDriver, sync::SpinLock};
+
+/// Maximum backing device size mirrored synchronously for RW XFS v5 mounts (`64 MiB`).
+const MAX_RW_XFS_MIRROR_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Maps [`RwXfsError`] from `fs-xfs` into [`KernelError`].
+fn map_rw_xfs_err(err: RwXfsError) -> KernelError {
+    match err {
+        RwXfsError::NotFound => FsError::NotFound.into(),
+        RwXfsError::AlreadyExists => FsError::AlreadyExists.into(),
+        RwXfsError::NotEmpty => FsError::DirectoryNotEmpty.into(),
+        RwXfsError::InvalidFileType => FsError::NotADirectory.into(),
+        RwXfsError::NoSpace => KernelError::NoSpace,
+        RwXfsError::UnsupportedVersion => FsError::ReadOnlyFilesystem.into(),
+        RwXfsError::BufferTooShort
+        | RwXfsError::BadMagic
+        | RwXfsError::BadCrc
+        | RwXfsError::InvalidGeometry
+        | RwXfsError::ExtentOverlap
+        | RwXfsError::ConservationViolation
+        | RwXfsError::InvalidName
+        | RwXfsError::Overflow
+        | RwXfsError::InvalidLogRecord => KernelError::InvalidValue,
+    }
+}
+
+fn rw_ftype_to_vfs(ft: RwFileType) -> FileType {
+    match ft {
+        RwFileType::Regular => FileType::File,
+        RwFileType::Directory => FileType::Directory,
+        RwFileType::Symlink => FileType::Symlink,
+    }
+}
+
+fn rw_attr_to_vfs(fs_id: u64, block_size: u32, attr: DiskInodeAttr) -> FileAttr {
+    FileAttr {
+        id: InodeId::from_fsid_and_inodeid(fs_id, attr.ino),
+        size: attr.size,
+        blocks: attr.nblocks,
+        block_size,
+        permissions: FilePermissions::from_bits_retain(attr.mode & 0o7777),
+        file_type: rw_ftype_to_vfs(attr.ftype),
+        nlinks: attr.nlink,
+        uid: Uid::new(attr.uid),
+        gid: Gid::new(attr.gid),
+        atime: Duration::from_secs(u64::try_from(attr.atime_sec).unwrap_or(0)),
+        mtime: Duration::from_secs(u64::try_from(attr.mtime_sec).unwrap_or(0)),
+        ctime: Duration::from_secs(u64::try_from(attr.ctime_sec).unwrap_or(0)),
+        ..Default::default()
+    }
+}
+
+/// Dirty-tracking in-memory block mirror for synchronous `fs_xfs::DiskXfs` ops.
+struct DirtyMirrorDev {
+    data: Vec<u8>,
+    dev_blk_size: usize,
+    dirty_blocks: Vec<u64>,
+}
+
+impl DirtyMirrorDev {
+    fn new(data: Vec<u8>, dev_blk_size: usize) -> Self {
+        Self {
+            data,
+            dev_blk_size,
+            dirty_blocks: Vec::new(),
+        }
+    }
+
+    fn drain_dirty_chunks(&mut self) -> Vec<(u64, Vec<u8>)> {
+        if self.dirty_blocks.is_empty() {
+            return Vec::new();
+        }
+        self.dirty_blocks.sort_unstable();
+        self.dirty_blocks.dedup();
+        let bs = self.dev_blk_size;
+        let mut out = Vec::with_capacity(self.dirty_blocks.len());
+        for blk in self.dirty_blocks.drain(..) {
+            let start = match usize::try_from(blk.saturating_mul(bs as u64)) {
+                Ok(s) if s + bs <= self.data.len() => s,
+                _ => continue,
+            };
+            out.push((blk, self.data[start..start + bs].to_vec()));
+        }
+        out
+    }
+}
+
+impl XfsBlockDevice for DirtyMirrorDev {
+    fn size_bytes(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> core::result::Result<(), RwXfsError> {
+        let end = offset
+            .checked_add(out.len() as u64)
+            .ok_or(RwXfsError::Overflow)?;
+        if end > self.size_bytes() {
+            return Err(RwXfsError::InvalidGeometry);
+        }
+        let s = usize::try_from(offset).map_err(|_| RwXfsError::Overflow)?;
+        let e = usize::try_from(end).map_err(|_| RwXfsError::Overflow)?;
+        out.copy_from_slice(&self.data[s..e]);
+        Ok(())
+    }
+
+    fn write_bytes(&mut self, offset: u64, data: &[u8]) -> core::result::Result<(), RwXfsError> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let end = offset
+            .checked_add(data.len() as u64)
+            .ok_or(RwXfsError::Overflow)?;
+        if end > self.size_bytes() {
+            return Err(RwXfsError::InvalidGeometry);
+        }
+        let s = usize::try_from(offset).map_err(|_| RwXfsError::Overflow)?;
+        let e = usize::try_from(end).map_err(|_| RwXfsError::Overflow)?;
+        self.data[s..e].copy_from_slice(data);
+        let bs = self.dev_blk_size as u64;
+        let first_blk = offset / bs;
+        let last_blk = end.div_ceil(bs);
+        for blk in first_blk..last_blk {
+            self.dirty_blocks.push(blk);
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> core::result::Result<(), RwXfsError> {
+        Ok(())
+    }
+}
+
+/// Shared RW XFS v5 backend state guarded by a short-lived [`SpinLock`].
+struct RwXfsBackend {
+    dev: Arc<dyn BlockDevice>,
+    fs_id: u64,
+    root_ino: u64,
+    block_size: u32,
+    inner: SpinLock<DiskXfs<DirtyMirrorDev>>,
+}
+
+impl RwXfsBackend {
+    async fn flush_chunks(&self, chunks: Vec<(u64, Vec<u8>)>) -> Result<()> {
+        if chunks.is_empty() {
+            return Ok(());
+        }
+        for (blk, buf) in chunks {
+            self.dev.write(blk, &buf).await?;
+        }
+        self.dev.sync().await
+    }
+}
 
 /// Maps [`XfsError`] into [`KernelError`].
 fn map_xfs_err(err: XfsError) -> KernelError {
@@ -86,7 +245,37 @@ impl FilesystemDriver for XfsFsDriver {
             warn!("Could not mount xfs with no block device");
             return Err(KernelError::InvalidValue);
         };
-        let fs = XfsFilesystem::mount(dev, fs_id).await?;
+        let dev: Arc<dyn BlockDevice> = Arc::from(dev);
+        let blk_sz = dev.block_size();
+        if blk_sz == 0 {
+            return Err(KernelError::InvalidValue);
+        }
+        // Prefer RW XFS v5 mount via `fs-xfs::DiskXfs` when device size fits the mirror cap.
+        if let Some(size_bytes) = dev.size_bytes()
+            && (512..=MAX_RW_XFS_MIRROR_BYTES).contains(&size_bytes)
+            && size_bytes.is_multiple_of(blk_sz as u64)
+        {
+            let mut img = vec![0u8; size_bytes as usize];
+            if dev.read(0, &mut img).await.is_ok() {
+                let mirror = DirtyMirrorDev::new(img, blk_sz);
+                if let Ok(disk_fs) = DiskXfs::mount(mirror)
+                    && !disk_fs.is_read_only()
+                {
+                    let root_ino = disk_fs.superblock().rootino;
+                    let block_size = disk_fs.superblock().blocksize;
+                    let _ = disk_fs.fsck_invariants();
+                    let backend = Arc::new(RwXfsBackend {
+                        dev: dev.clone(),
+                        fs_id,
+                        root_ino,
+                        block_size,
+                        inner: SpinLock::new(disk_fs),
+                    });
+                    return Ok(Arc::new(XfsRwFilesystem { backend }));
+                }
+            }
+        }
+        let fs = XfsFilesystem::mount_arc(dev, fs_id).await?;
         Ok(Arc::new(fs))
     }
 }
@@ -100,8 +289,13 @@ pub struct XfsFilesystem {
 
 impl XfsFilesystem {
     /// Reads and validates the XFS superblock at byte offset `0`.
+    #[allow(dead_code)]
     pub async fn mount(dev: Box<dyn BlockDevice>, fs_id: u64) -> Result<Self> {
-        let dev: Arc<dyn BlockDevice> = Arc::from(dev);
+        Self::mount_arc(Arc::from(dev), fs_id).await
+    }
+
+    /// Reads and validates the XFS superblock from a shared [`BlockDevice`] handle.
+    pub async fn mount_arc(dev: Arc<dyn BlockDevice>, fs_id: u64) -> Result<Self> {
         let blk_sz = dev.block_size();
         if blk_sz == 0 {
             return Err(KernelError::InvalidValue);
@@ -540,5 +734,308 @@ impl Inode for XfsVfsInode {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+/// Mounted read/write XFS v5 filesystem wrapper implementing VFS [`Filesystem`].
+pub struct XfsRwFilesystem {
+    backend: Arc<RwXfsBackend>,
+}
+
+#[async_trait]
+impl Filesystem for XfsRwFilesystem {
+    async fn root_inode(&self) -> Result<Arc<dyn Inode>> {
+        Ok(Arc::new(XfsRwInode {
+            backend: self.backend.clone(),
+            ino: self.backend.root_ino,
+        }))
+    }
+
+    fn id(&self) -> u64 {
+        self.backend.fs_id
+    }
+
+    fn magic(&self) -> u64 {
+        u64::from(XFS_SB_MAGIC)
+    }
+
+    async fn statfs(&self) -> Result<FilesystemStats> {
+        let st = self.backend.inner.lock_save_irq().statfs();
+        Ok(FilesystemStats {
+            magic: u64::from(XFS_SB_MAGIC),
+            block_size: u64::from(st.blocksize),
+            blocks: st.dblocks,
+            blocks_free: st.fdblocks,
+            blocks_available: st.fdblocks,
+            files: st.icount,
+            files_free: st.ifree,
+            id: self.backend.fs_id,
+            name_length: 255,
+            fragment_size: u64::from(st.blocksize),
+            flags: 0,
+        })
+    }
+}
+
+/// Read/write VFS inode wrapper backed by [`fs_xfs::disk_fs::DiskXfs`].
+pub struct XfsRwInode {
+    backend: Arc<RwXfsBackend>,
+    ino: u64,
+}
+
+#[async_trait]
+impl Inode for XfsRwInode {
+    fn id(&self) -> InodeId {
+        InodeId::from_fsid_and_inodeid(self.backend.fs_id, self.ino)
+    }
+
+    async fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        let data = self
+            .backend
+            .inner
+            .lock_save_irq()
+            .read(self.ino, offset, buf.len())
+            .map_err(map_rw_xfs_err)?;
+        buf[..data.len()].copy_from_slice(&data);
+        Ok(data.len())
+    }
+
+    async fn write_at(&self, offset: u64, buf: &[u8]) -> Result<usize> {
+        let (written, chunks) = {
+            let mut guard = self.backend.inner.lock_save_irq();
+            let n = guard.write(self.ino, offset, buf).map_err(map_rw_xfs_err)?;
+            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
+            let dirty = guard.dirty_drain_mut().drain_dirty_chunks();
+            (n, dirty)
+        };
+        self.backend.flush_chunks(chunks).await?;
+        Ok(written)
+    }
+
+    async fn truncate(&self, size: u64) -> Result<()> {
+        let chunks = {
+            let mut guard = self.backend.inner.lock_save_irq();
+            guard.truncate(self.ino, size).map_err(map_rw_xfs_err)?;
+            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
+            guard.dirty_drain_mut().drain_dirty_chunks()
+        };
+        self.backend.flush_chunks(chunks).await
+    }
+
+    async fn getattr(&self) -> Result<FileAttr> {
+        let attr = self
+            .backend
+            .inner
+            .lock_save_irq()
+            .getattr(self.ino)
+            .map_err(map_rw_xfs_err)?;
+        Ok(rw_attr_to_vfs(
+            self.backend.fs_id,
+            self.backend.block_size,
+            attr,
+        ))
+    }
+
+    async fn setattr(&self, attr: FileAttr) -> Result<()> {
+        let chunks = {
+            let mut guard = self.backend.inner.lock_save_irq();
+            guard
+                .setattr(
+                    self.ino,
+                    Some(attr.permissions.bits()),
+                    Some(attr.uid.into()),
+                    Some(attr.gid.into()),
+                )
+                .map_err(map_rw_xfs_err)?;
+            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
+            guard.dirty_drain_mut().drain_dirty_chunks()
+        };
+        self.backend.flush_chunks(chunks).await
+    }
+
+    async fn getxattr(&self, name: &str) -> Result<Vec<u8>> {
+        self.backend
+            .inner
+            .lock_save_irq()
+            .getxattr(self.ino, name)
+            .map_err(map_rw_xfs_err)
+    }
+
+    async fn setxattr(&self, name: &str, buf: &[u8], create: bool, replace: bool) -> Result<()> {
+        let chunks = {
+            let mut guard = self.backend.inner.lock_save_irq();
+            guard
+                .setxattr(self.ino, name, buf, create, replace)
+                .map_err(map_rw_xfs_err)?;
+            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
+            guard.dirty_drain_mut().drain_dirty_chunks()
+        };
+        self.backend.flush_chunks(chunks).await
+    }
+
+    async fn removexattr(&self, name: &str) -> Result<()> {
+        let chunks = {
+            let mut guard = self.backend.inner.lock_save_irq();
+            guard.removexattr(self.ino, name).map_err(map_rw_xfs_err)?;
+            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
+            guard.dirty_drain_mut().drain_dirty_chunks()
+        };
+        self.backend.flush_chunks(chunks).await
+    }
+
+    async fn listxattr(&self) -> Result<Vec<String>> {
+        self.backend
+            .inner
+            .lock_save_irq()
+            .listxattr(self.ino)
+            .map_err(map_rw_xfs_err)
+    }
+
+    async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
+        let child_ino = self
+            .backend
+            .inner
+            .lock_save_irq()
+            .lookup(self.ino, name)
+            .map_err(map_rw_xfs_err)?;
+        Ok(Arc::new(XfsRwInode {
+            backend: self.backend.clone(),
+            ino: child_ino,
+        }))
+    }
+
+    async fn create(
+        &self,
+        name: &str,
+        file_type: FileType,
+        permissions: FilePermissions,
+        _time: Option<Duration>,
+    ) -> Result<Arc<dyn Inode>> {
+        let (child_ino, chunks) = {
+            let mut guard = self.backend.inner.lock_save_irq();
+            let ino = match file_type {
+                FileType::Directory => guard
+                    .mkdir(self.ino, name, permissions.bits())
+                    .map_err(map_rw_xfs_err)?,
+                FileType::File => guard
+                    .create(self.ino, name, permissions.bits())
+                    .map_err(map_rw_xfs_err)?,
+                _ => return Err(KernelError::NotSupported),
+            };
+            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
+            (ino, guard.dirty_drain_mut().drain_dirty_chunks())
+        };
+        self.backend.flush_chunks(chunks).await?;
+        Ok(Arc::new(XfsRwInode {
+            backend: self.backend.clone(),
+            ino: child_ino,
+        }))
+    }
+
+    async fn unlink(&self, name: &str) -> Result<()> {
+        let chunks = {
+            let mut guard = self.backend.inner.lock_save_irq();
+            guard.unlink(self.ino, name).map_err(map_rw_xfs_err)?;
+            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
+            guard.dirty_drain_mut().drain_dirty_chunks()
+        };
+        self.backend.flush_chunks(chunks).await
+    }
+
+    async fn symlink(&self, name: &str, target: &Path) -> Result<()> {
+        let target_str = target.as_str();
+        let chunks = {
+            let mut guard = self.backend.inner.lock_save_irq();
+            let _ = guard
+                .symlink(self.ino, name, target_str)
+                .map_err(map_rw_xfs_err)?;
+            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
+            guard.dirty_drain_mut().drain_dirty_chunks()
+        };
+        self.backend.flush_chunks(chunks).await
+    }
+
+    async fn rename_from(
+        &self,
+        old_parent: Arc<dyn Inode>,
+        old_name: &str,
+        new_name: &str,
+        no_replace: bool,
+    ) -> Result<()> {
+        let old_ino = old_parent.id().inode_id();
+        let chunks = {
+            let mut guard = self.backend.inner.lock_save_irq();
+            guard
+                .rename(old_ino, old_name, self.ino, new_name, no_replace)
+                .map_err(map_rw_xfs_err)?;
+            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
+            guard.dirty_drain_mut().drain_dirty_chunks()
+        };
+        self.backend.flush_chunks(chunks).await
+    }
+
+    async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
+        let raw_entries = self
+            .backend
+            .inner
+            .lock_save_irq()
+            .readdir(self.ino)
+            .map_err(map_rw_xfs_err)?;
+        let mut entries = Vec::with_capacity(raw_entries.len());
+        for (idx, e) in raw_entries.into_iter().enumerate() {
+            entries.push(Dirent::new(
+                e.name,
+                InodeId::from_fsid_and_inodeid(self.backend.fs_id, e.ino),
+                rw_ftype_to_vfs(e.ftype),
+                idx as u64,
+            ));
+        }
+        let start = usize::try_from(start_offset).unwrap_or(entries.len());
+        let slice = if start < entries.len() {
+            entries[start..].to_vec()
+        } else {
+            Vec::new()
+        };
+        Ok(Box::new(XfsDirStream {
+            entries: slice,
+            idx: 0,
+        }))
+    }
+
+    async fn readlink(&self) -> Result<PathBuf> {
+        let s = self
+            .backend
+            .inner
+            .lock_save_irq()
+            .readlink(self.ino)
+            .map_err(map_rw_xfs_err)?;
+        Ok(PathBuf::from(s.as_str()))
+    }
+
+    async fn sync(&self) -> Result<()> {
+        let chunks = {
+            let mut guard = self.backend.inner.lock_save_irq();
+            let _ = guard.fsync().map_err(map_rw_xfs_err)?;
+            guard.dirty_drain_mut().drain_dirty_chunks()
+        };
+        self.backend.flush_chunks(chunks).await
+    }
+
+    async fn datasync(&self) -> Result<()> {
+        self.sync().await
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+trait IntoDirtyDrain {
+    fn dirty_drain_mut(&mut self) -> &mut DirtyMirrorDev;
+}
+
+impl IntoDirtyDrain for DiskXfs<DirtyMirrorDev> {
+    fn dirty_drain_mut(&mut self) -> &mut DirtyMirrorDev {
+        self.device_mut()
     }
 }
