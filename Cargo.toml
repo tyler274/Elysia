@@ -3,6 +3,7 @@ resolver = "3"
 default-members = ["crates/kernel"]
 exclude = [
     "crates/drivers/dmabuf-nvme",
+    "crates/fs/fs-flash-tier",
     "crates/zfs/elysia-zfs",
     "crates/zfs/elysia-zfs-ioctl",
     "crates/zfs/elysia-zfs-simd",

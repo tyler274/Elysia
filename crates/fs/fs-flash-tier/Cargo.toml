@@ -1,0 +1,24 @@
+[workspace]
+
+[package]
+name = "fs-flash-tier"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tyler274/Elysia"
+description = "Shared pure-safe no_std NVMe flash-geometry, ARC-MGLRU hybrid cache, and GPUDirect NVMe P2P streaming core for elysia-zfs, fs-xfs, fs-f2fs, and fs-bcachefs"
+readme = "README.md"
+rust-version = "1.85"
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)'] }
+
+[lints.clippy]
+all = "warn"
+semicolon_if_nothing_returned = "warn"
+uninlined_format_args = "warn"
