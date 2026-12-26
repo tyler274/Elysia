@@ -88,6 +88,44 @@ fn process_prog_headers<E: Endian>(
     hdr_addr
 }
 
+const MAX_PH_TABLE_SIZE: usize = 64 * 1024;
+const MAX_INTERP_PATH: usize = 4096;
+
+#[cfg(target_arch = "x86_64")]
+const EXPECTED_MACHINE: u16 = elf::EM_X86_64;
+#[cfg(target_arch = "aarch64")]
+const EXPECTED_MACHINE: u16 = elf::EM_AARCH64;
+#[cfg(target_arch = "riscv64")]
+const EXPECTED_MACHINE: u16 = elf::EM_RISCV;
+
+/// Validates ELF64 program-header table bounds without integer overflow or
+/// unbounded allocation (`CWE-190`, `CWE-770`).
+fn checked_phdr_table_size<E: Endian>(elf: &elf::FileHeader64<E>, endian: E) -> Result<usize> {
+    let phnum = elf.e_phnum.get(endian) as usize;
+    if phnum == 0 {
+        return Ok(0);
+    }
+    let phentsize = elf.e_phentsize.get(endian) as usize;
+    if phentsize != core::mem::size_of::<ProgramHeader64<LittleEndian>>() {
+        return Err(ExecError::InvalidPHdrFormat.into());
+    }
+    let phoff =
+        usize::try_from(elf.e_phoff.get(endian)).map_err(|_| ExecError::InvalidPHdrFormat)?;
+    if phoff < core::mem::size_of::<elf::FileHeader64<LittleEndian>>() {
+        return Err(ExecError::InvalidPHdrFormat.into());
+    }
+    let table_bytes = phnum
+        .checked_mul(phentsize)
+        .ok_or(ExecError::InvalidPHdrFormat)?;
+    let total = phoff
+        .checked_add(table_bytes)
+        .ok_or(ExecError::InvalidPHdrFormat)?;
+    if total > MAX_PH_TABLE_SIZE {
+        return Err(ExecError::InvalidPHdrFormat.into());
+    }
+    Ok(total)
+}
+
 async fn exec_elf(
     ctx: &mut ProcessCtx,
     inode: Arc<dyn Inode>,
@@ -101,20 +139,14 @@ async fn exec_elf(
 
     let elf = elf::FileHeader64::<LittleEndian>::parse(buf.as_slice())
         .map_err(|_| ExecError::InvalidElfFormat)?;
-    let endian = elf.endian().unwrap();
-
-    #[cfg(target_arch = "x86_64")]
-    const EXPECTED_MACHINE: u16 = elf::EM_X86_64;
-    #[cfg(target_arch = "aarch64")]
-    const EXPECTED_MACHINE: u16 = elf::EM_AARCH64;
+    let endian = elf.endian().map_err(|_| ExecError::InvalidElfFormat)?;
 
     if elf.e_machine.get(endian) != EXPECTED_MACHINE {
         return Err(ExecError::InvalidElfFormat.into());
     }
 
-    // Read full program header table
-    let ph_table_size = elf.e_phnum.get(endian) as usize * elf.e_phentsize.get(endian) as usize
-        + elf.e_phoff.get(endian) as usize;
+    // Read full program header table (overflow-safe and capped).
+    let ph_table_size = checked_phdr_table_size(elf, endian)?;
     let mut ph_buf = vec![0u8; ph_table_size];
 
     inode.read_at(0, &mut ph_buf).await?;
@@ -127,14 +159,18 @@ async fn exec_elf(
     let mut interp_path: Option<String> = None;
     for hdr in hdrs.iter() {
         if hdr.p_type(endian) == elf::PT_INTERP {
-            let off = hdr.p_offset(endian) as usize;
-            let filesz = hdr.p_filesz(endian) as usize;
-            if filesz == 0 {
+            let off = hdr.p_offset(endian);
+            let filesz_u64 = hdr.p_filesz(endian);
+            if filesz_u64 == 0 {
                 break;
             }
+            if filesz_u64 > MAX_INTERP_PATH as u64 || off.checked_add(filesz_u64).is_none() {
+                return Err(ExecError::InvalidElfFormat.into());
+            }
+            let filesz = filesz_u64 as usize;
 
             let mut ibuf = vec![0u8; filesz];
-            inode.read_at(off as u64, &mut ibuf).await?;
+            inode.read_at(off, &mut ibuf).await?;
 
             let len = ibuf.iter().position(|&b| b == 0).unwrap_or(filesz);
             let s = core::str::from_utf8(&ibuf[..len]).map_err(|_| ExecError::InvalidElfFormat)?;
@@ -165,7 +201,15 @@ async fn exec_elf(
     let explicit_phdr = hdrs
         .iter()
         .find(|hdr| hdr.p_type(endian) == elf::PT_PHDR)
-        .map(|hdr| VA::from_value(hdr.p_vaddr(endian) as usize + main_bias.unwrap_or(0)));
+        .map(|hdr| {
+            let vaddr =
+                usize::try_from(hdr.p_vaddr(endian)).map_err(|_| ExecError::InvalidPHdrFormat)?;
+            vaddr
+                .checked_add(main_bias.unwrap_or(0))
+                .map(VA::from_value)
+                .ok_or(ExecError::InvalidPHdrFormat)
+        })
+        .transpose()?;
 
     let fallback_phdr =
         process_prog_headers(hdrs, &mut vmas, main_bias, inode.clone(), path, endian)
@@ -176,7 +220,13 @@ async fn exec_elf(
         auxv.push(phdr_va.value() as _);
     }
 
-    let main_entry = VA::from_value(elf.e_entry(endian) as usize + main_bias.unwrap_or(0));
+    let entry_raw =
+        usize::try_from(elf.e_entry(endian)).map_err(|_| ExecError::InvalidElfFormat)?;
+    let main_entry = VA::from_value(
+        entry_raw
+            .checked_add(main_bias.unwrap_or(0))
+            .ok_or(ExecError::InvalidElfFormat)?,
+    );
 
     // AT_ENTRY is the same in the static and interp case.
     auxv.push(AT_ENTRY);
@@ -478,12 +528,15 @@ async fn process_interp(
     interp_inode.read_at(0, &mut hdr_buf).await?;
     let interp_elf = elf::FileHeader64::<LittleEndian>::parse(&hdr_buf[..])
         .map_err(|_| ExecError::InvalidElfFormat)?;
-    let iendian = interp_elf.endian().unwrap();
+    let iendian = interp_elf
+        .endian()
+        .map_err(|_| ExecError::InvalidElfFormat)?;
+    if interp_elf.e_machine.get(iendian) != EXPECTED_MACHINE {
+        return Err(ExecError::InvalidElfFormat.into());
+    }
 
-    // Read interpreter program headers
-    let interp_ph_table_size = interp_elf.e_phnum.get(iendian) as usize
-        * interp_elf.e_phentsize.get(iendian) as usize
-        + interp_elf.e_phoff.get(iendian) as usize;
+    // Read interpreter program headers (overflow-safe and capped).
+    let interp_ph_table_size = checked_phdr_table_size(interp_elf, iendian)?;
     let mut interp_ph_buf = vec![0u8; interp_ph_table_size];
     interp_inode.read_at(0, &mut interp_ph_buf).await?;
     let interp_hdrs = interp_elf
@@ -500,7 +553,13 @@ async fn process_interp(
         iendian,
     );
 
-    let interp_entry = VA::from_value(LINKER_BIAS + interp_elf.e_entry(iendian) as usize);
+    let interp_entry_raw =
+        usize::try_from(interp_elf.e_entry(iendian)).map_err(|_| ExecError::InvalidElfFormat)?;
+    let interp_entry = VA::from_value(
+        LINKER_BIAS
+            .checked_add(interp_entry_raw)
+            .ok_or(ExecError::InvalidElfFormat)?,
+    );
 
     Ok(interp_entry)
 }

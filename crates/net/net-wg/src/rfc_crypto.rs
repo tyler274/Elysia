@@ -604,58 +604,173 @@ pub fn x25519_dh(private: &PrivateKey, public: &PublicKey) -> Result<SymmetricKe
 const CHACHA_CONST: [u32; 4] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
 
 #[inline]
-fn chacha_qr(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
-    s[a] = s[a].wrapping_add(s[b]);
-    s[d] = (s[d] ^ s[a]).rotate_left(16);
-    s[c] = s[c].wrapping_add(s[d]);
-    s[b] = (s[b] ^ s[c]).rotate_left(12);
-    s[a] = s[a].wrapping_add(s[b]);
-    s[d] = (s[d] ^ s[a]).rotate_left(8);
-    s[c] = s[c].wrapping_add(s[d]);
-    s[b] = (s[b] ^ s[c]).rotate_left(7);
+fn chacha_rounds(state: &mut [u32; 16]) {
+    let mut x0 = state[0];
+    let mut x1 = state[1];
+    let mut x2 = state[2];
+    let mut x3 = state[3];
+    let mut x4 = state[4];
+    let mut x5 = state[5];
+    let mut x6 = state[6];
+    let mut x7 = state[7];
+    let mut x8 = state[8];
+    let mut x9 = state[9];
+    let mut x10 = state[10];
+    let mut x11 = state[11];
+    let mut x12 = state[12];
+    let mut x13 = state[13];
+    let mut x14 = state[14];
+    let mut x15 = state[15];
+
+    macro_rules! qr {
+        ($a:ident, $b:ident, $c:ident, $d:ident) => {
+            $a = $a.wrapping_add($b);
+            $d = ($d ^ $a).rotate_left(16);
+            $c = $c.wrapping_add($d);
+            $b = ($b ^ $c).rotate_left(12);
+            $a = $a.wrapping_add($b);
+            $d = ($d ^ $a).rotate_left(8);
+            $c = $c.wrapping_add($d);
+            $b = ($b ^ $c).rotate_left(7);
+        };
+    }
+
+    for _ in 0..10 {
+        qr!(x0, x4, x8, x12);
+        qr!(x1, x5, x9, x13);
+        qr!(x2, x6, x10, x14);
+        qr!(x3, x7, x11, x15);
+        qr!(x0, x5, x10, x15);
+        qr!(x1, x6, x11, x12);
+        qr!(x2, x7, x8, x13);
+        qr!(x3, x4, x9, x14);
+    }
+
+    state[0] = x0;
+    state[1] = x1;
+    state[2] = x2;
+    state[3] = x3;
+    state[4] = x4;
+    state[5] = x5;
+    state[6] = x6;
+    state[7] = x7;
+    state[8] = x8;
+    state[9] = x9;
+    state[10] = x10;
+    state[11] = x11;
+    state[12] = x12;
+    state[13] = x13;
+    state[14] = x14;
+    state[15] = x15;
 }
 
 #[inline]
-fn chacha_rounds(state: &mut [u32; 16]) {
-    for _ in 0..10 {
-        chacha_qr(state, 0, 4, 8, 12);
-        chacha_qr(state, 1, 5, 9, 13);
-        chacha_qr(state, 2, 6, 10, 14);
-        chacha_qr(state, 3, 7, 11, 15);
-        chacha_qr(state, 0, 5, 10, 15);
-        chacha_qr(state, 1, 6, 11, 12);
-        chacha_qr(state, 2, 7, 8, 13);
-        chacha_qr(state, 3, 4, 9, 14);
-    }
+fn load_key_words(key: &[u8; KEY_LEN]) -> [u32; 8] {
+    [
+        u32::from_le_bytes([key[0], key[1], key[2], key[3]]),
+        u32::from_le_bytes([key[4], key[5], key[6], key[7]]),
+        u32::from_le_bytes([key[8], key[9], key[10], key[11]]),
+        u32::from_le_bytes([key[12], key[13], key[14], key[15]]),
+        u32::from_le_bytes([key[16], key[17], key[18], key[19]]),
+        u32::from_le_bytes([key[20], key[21], key[22], key[23]]),
+        u32::from_le_bytes([key[24], key[25], key[26], key[27]]),
+        u32::from_le_bytes([key[28], key[29], key[30], key[31]]),
+    ]
 }
 
-fn load_key_words(key: &[u8; KEY_LEN]) -> [u32; 8] {
-    let mut w = [0u32; 8];
-    for (i, slot) in w.iter_mut().enumerate() {
-        let o = i * 4;
-        *slot = u32::from_le_bytes([key[o], key[o + 1], key[o + 2], key[o + 3]]);
+#[inline]
+fn load_nonce_words(nonce: &[u8; 12]) -> [u32; 3] {
+    [
+        u32::from_le_bytes([nonce[0], nonce[1], nonce[2], nonce[3]]),
+        u32::from_le_bytes([nonce[4], nonce[5], nonce[6], nonce[7]]),
+        u32::from_le_bytes([nonce[8], nonce[9], nonce[10], nonce[11]]),
+    ]
+}
+
+#[inline]
+fn chacha20_block_words(key_words: &[u32; 8], counter: u32, nonce_words: &[u32; 3]) -> [u32; 16] {
+    let mut initial = [
+        CHACHA_CONST[0],
+        CHACHA_CONST[1],
+        CHACHA_CONST[2],
+        CHACHA_CONST[3],
+        key_words[0],
+        key_words[1],
+        key_words[2],
+        key_words[3],
+        key_words[4],
+        key_words[5],
+        key_words[6],
+        key_words[7],
+        counter,
+        nonce_words[0],
+        nonce_words[1],
+        nonce_words[2],
+    ];
+    let mut working = initial;
+    chacha_rounds(&mut working);
+    for i in 0..16 {
+        working[i] = working[i].wrapping_add(initial[i]);
     }
-    w
+    initial.fill(0);
+    working
+}
+
+#[inline]
+fn chacha20_xor_words(
+    key_words: &[u32; 8],
+    initial_counter: u32,
+    nonce_words: &[u32; 3],
+    data: &mut [u8],
+) {
+    let mut counter = initial_counter;
+    let mut rem = data;
+    let mut ks_words = [0u32; 16];
+    while rem.len() >= 64 {
+        let (head, tail) = rem.split_at_mut(64);
+        ks_words = chacha20_block_words(key_words, counter, nonce_words);
+        let (words, _) = head.as_chunks_mut::<4>();
+        for (dst, &kw) in words.iter_mut().zip(ks_words.iter()) {
+            *dst = (u32::from_le_bytes(*dst) ^ kw).to_le_bytes();
+        }
+        rem = tail;
+        counter = counter.wrapping_add(1);
+    }
+    if !rem.is_empty() {
+        ks_words = chacha20_block_words(key_words, counter, nonce_words);
+        let mut ks = [0u8; 64];
+        for (i, &kw) in ks_words.iter().enumerate() {
+            ks[i * 4..(i + 1) * 4].copy_from_slice(&kw.to_le_bytes());
+        }
+        for (dst, &k) in rem.iter_mut().zip(ks.iter()) {
+            *dst ^= k;
+        }
+        zeroize_bytes(&mut ks);
+    }
+    ks_words.fill(0);
+}
+
+#[inline]
+fn otk_from_words(key_words: &[u32; 8], nonce_words: &[u32; 3]) -> [u8; 32] {
+    let mut block0 = chacha20_block_words(key_words, 0, nonce_words);
+    let mut otk = [0u8; 32];
+    for i in 0..8 {
+        otk[i * 4..(i + 1) * 4].copy_from_slice(&block0[i].to_le_bytes());
+    }
+    block0.fill(0);
+    otk
 }
 
 /// Computes a single 64-byte RFC 8439 ChaCha20 keystream block.
 pub fn chacha20_block(key: &[u8; KEY_LEN], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
-    let mut initial = [0u32; 16];
-    initial[..4].copy_from_slice(&CHACHA_CONST);
-    initial[4..12].copy_from_slice(&load_key_words(key));
-    initial[12] = counter;
-    initial[13] = u32::from_le_bytes([nonce[0], nonce[1], nonce[2], nonce[3]]);
-    initial[14] = u32::from_le_bytes([nonce[4], nonce[5], nonce[6], nonce[7]]);
-    initial[15] = u32::from_le_bytes([nonce[8], nonce[9], nonce[10], nonce[11]]);
-
-    let mut working = initial;
-    chacha_rounds(&mut working);
+    let mut key_words = load_key_words(key);
+    let nonce_words = load_nonce_words(nonce);
+    let mut working = chacha20_block_words(&key_words, counter, &nonce_words);
     let mut out = [0u8; 64];
-    for i in 0..16 {
-        let word = working[i].wrapping_add(initial[i]);
+    for (i, &word) in working.iter().enumerate() {
         out[i * 4..(i + 1) * 4].copy_from_slice(&word.to_le_bytes());
     }
-    initial.fill(0);
+    key_words.fill(0);
     working.fill(0);
     out
 }
@@ -678,18 +793,6 @@ pub fn hchacha20(key: &[u8; KEY_LEN], nonce16: &[u8; 16]) -> [u8; KEY_LEN] {
     }
     state.fill(0);
     out
-}
-
-fn chacha20_xor(key: &[u8; KEY_LEN], initial_counter: u32, nonce: &[u8; 12], data: &mut [u8]) {
-    let mut counter = initial_counter;
-    for chunk in data.chunks_mut(64) {
-        let mut ks = chacha20_block(key, counter, nonce);
-        for (dst, &k) in chunk.iter_mut().zip(ks.iter()) {
-            *dst ^= k;
-        }
-        zeroize_bytes(&mut ks);
-        counter = counter.wrapping_add(1);
-    }
 }
 
 /// Streaming RFC 8439 Poly1305 authenticator in `5 × u64` 26-bit radix limbs.
@@ -743,7 +846,7 @@ impl Poly1305 {
         }
     }
 
-    fn process_block(&mut self, block: &[u8; 16], hibit: u64) {
+    fn process_block_bytes(&mut self, block: &[u8], hibit: u64) {
         let t0 = u32::from_le_bytes([block[0], block[1], block[2], block[3]]) as u64;
         let t1 = u32::from_le_bytes([block[4], block[5], block[6], block[7]]) as u64;
         let t2 = u32::from_le_bytes([block[8], block[9], block[10], block[11]]) as u64;
@@ -786,15 +889,58 @@ impl Poly1305 {
         self.h = [h0, h1, h2, h3, h4];
     }
 
+    fn process_block(&mut self, block: &[u8; 16], hibit: u64) {
+        self.process_block_bytes(block, hibit);
+    }
+
     fn update(&mut self, mut data: &[u8]) {
-        while !data.is_empty() {
-            if self.buf_len == 0 && data.len() >= 16 {
-                let mut blk = [0u8; 16];
-                blk.copy_from_slice(&data[..16]);
-                self.process_block(&blk, 1 << 24);
+        if self.buf_len == 0 && data.len() >= 16 {
+            let (r0, r1, r2, r3, r4) = (self.r[0], self.r[1], self.r[2], self.r[3], self.r[4]);
+            let (s1, s2, s3, s4) = (self.s[1], self.s[2], self.s[3], self.s[4]);
+            let (mut h0, mut h1, mut h2, mut h3, mut h4) =
+                (self.h[0], self.h[1], self.h[2], self.h[3], self.h[4]);
+            while data.len() >= 16 {
+                let t0 = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as u64;
+                let t1 = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as u64;
+                let t2 = u32::from_le_bytes([data[8], data[9], data[10], data[11]]) as u64;
+                let t3 = u32::from_le_bytes([data[12], data[13], data[14], data[15]]) as u64;
+
+                h0 += t0 & 0x03ff_ffff;
+                h1 += ((t0 >> 26) | (t1 << 6)) & 0x03ff_ffff;
+                h2 += ((t1 >> 20) | (t2 << 12)) & 0x03ff_ffff;
+                h3 += ((t2 >> 14) | (t3 << 18)) & 0x03ff_ffff;
+                h4 += (t3 >> 8) + (1 << 24);
+
+                let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1;
+                let mut d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2;
+                let mut d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3;
+                let mut d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4;
+                let mut d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0;
+
+                let mut c = d0 >> 26;
+                h0 = d0 & 0x03ff_ffff;
+                d1 += c;
+                c = d1 >> 26;
+                h1 = d1 & 0x03ff_ffff;
+                d2 += c;
+                c = d2 >> 26;
+                h2 = d2 & 0x03ff_ffff;
+                d3 += c;
+                c = d3 >> 26;
+                h3 = d3 & 0x03ff_ffff;
+                d4 += c;
+                c = d4 >> 26;
+                h4 = d4 & 0x03ff_ffff;
+                h0 += c * 5;
+                c = h0 >> 26;
+                h0 &= 0x03ff_ffff;
+                h1 += c;
+
                 data = &data[16..];
-                continue;
             }
+            self.h = [h0, h1, h2, h3, h4];
+        }
+        while !data.is_empty() {
             let take = (16 - self.buf_len).min(data.len());
             self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
             self.buf_len += take;
@@ -924,13 +1070,13 @@ pub fn chacha20_poly1305_seal(
     if out.len() < total {
         return Err(WgError::BufferTooSmall);
     }
-    let mut block0 = chacha20_block(key, 0, nonce);
-    let mut otk = [0u8; 32];
-    otk.copy_from_slice(&block0[..32]);
-    zeroize_bytes(&mut block0);
+    let mut key_words = load_key_words(key);
+    let nonce_words = load_nonce_words(nonce);
+    let mut otk = otk_from_words(&key_words, &nonce_words);
 
     out[..plaintext.len()].copy_from_slice(plaintext);
-    chacha20_xor(key, 1, nonce, &mut out[..plaintext.len()]);
+    chacha20_xor_words(&key_words, 1, &nonce_words, &mut out[..plaintext.len()]);
+    key_words.fill(0);
     let tag = poly1305_aead_tag(&otk, ad, &out[..plaintext.len()]);
     zeroize_bytes(&mut otk);
     out[plaintext.len()..total].copy_from_slice(&tag);
@@ -966,19 +1112,20 @@ pub fn chacha20_poly1305_open(
     let ct = &ciphertext_and_tag[..pt_len];
     let tag = &ciphertext_and_tag[pt_len..];
 
-    let mut block0 = chacha20_block(key, 0, nonce);
-    let mut otk = [0u8; 32];
-    otk.copy_from_slice(&block0[..32]);
-    zeroize_bytes(&mut block0);
+    let mut key_words = load_key_words(key);
+    let nonce_words = load_nonce_words(nonce);
+    let mut otk = otk_from_words(&key_words, &nonce_words);
 
     let expected = poly1305_aead_tag(&otk, ad, ct);
     zeroize_bytes(&mut otk);
     if !ct_eq(tag, &expected) {
+        key_words.fill(0);
         zeroize_bytes(out);
         return Err(WgError::AuthFailed);
     }
     out[..pt_len].copy_from_slice(ct);
-    chacha20_xor(key, 1, nonce, &mut out[..pt_len]);
+    chacha20_xor_words(&key_words, 1, &nonce_words, &mut out[..pt_len]);
+    key_words.fill(0);
     Ok(pt_len)
 }
 

@@ -567,3 +567,67 @@ fn kani_ioctl_hdr_decode_bounds_safe() {
         );
     }
 }
+
+/// Zero-`assume` proof: `validate_loopback_peer` matches the exact transport, state,
+/// and UD `qkey` specification across all possible inputs.
+#[kani::proof]
+fn kani_validate_loopback_peer_exact() {
+    use crate::loopback::{
+        IB_QPS_INIT, IB_QPS_RTR, IB_QPS_RTS, IB_QPS_SQD, IB_QPS_SQE, IB_QPT_RC, IB_QPT_UC,
+        IB_QPT_UD, validate_loopback_peer,
+    };
+    let sender_type: u8 = kani::any();
+    let sender_qkey: u32 = kani::any();
+    let target_type: u8 = kani::any();
+    let target_state: u8 = kani::any();
+    let target_qkey: u32 = kani::any();
+    let valid_type = matches!(sender_type, IB_QPT_RC | IB_QPT_UC | IB_QPT_UD);
+    let valid_state = matches!(
+        target_state,
+        IB_QPS_INIT | IB_QPS_RTR | IB_QPS_RTS | IB_QPS_SQD | IB_QPS_SQE
+    );
+    let qkey_ok = sender_type != IB_QPT_UD || sender_qkey == target_qkey;
+    let expected = valid_type && sender_type == target_type && valid_state && qkey_ok;
+    assert_eq!(
+        validate_loopback_peer(
+            sender_type,
+            sender_qkey,
+            target_type,
+            target_state,
+            target_qkey
+        ),
+        expected
+    );
+}
+
+/// Zero-`assume` proof: `RoceOpcode::for_wr` enforces `UC` (no `RDMA_READ`) and `UD`
+/// (`SEND` / `SEND_WITH_IMM` only) transport restrictions and rejects unknown QP types.
+#[kani::proof]
+fn kani_roce_opcode_uc_ud_restrictions() {
+    use crate::loopback::{
+        IB_QPT_RC, IB_QPT_UC, IB_QPT_UD, IB_WR_RDMA_READ, IB_WR_RDMA_WRITE,
+        IB_WR_RDMA_WRITE_WITH_IMM, IB_WR_SEND, IB_WR_SEND_WITH_IMM, RoceOpcode,
+    };
+    let qp_type: u8 = kani::any();
+    let wr_op: u32 = kani::any();
+    let res = RoceOpcode::for_wr(qp_type, wr_op);
+    if !matches!(qp_type, IB_QPT_RC | IB_QPT_UC | IB_QPT_UD) {
+        assert!(res.is_none());
+    }
+    if qp_type == IB_QPT_UC && wr_op == IB_WR_RDMA_READ {
+        assert!(res.is_none());
+    }
+    if qp_type == IB_QPT_UD {
+        let allowed = matches!(wr_op, IB_WR_SEND | IB_WR_SEND_WITH_IMM);
+        assert_eq!(res.is_some(), allowed);
+        if matches!(
+            wr_op,
+            IB_WR_RDMA_WRITE | IB_WR_RDMA_WRITE_WITH_IMM | IB_WR_RDMA_READ
+        ) {
+            assert!(res.is_none());
+        }
+    }
+    if let Some(op) = res {
+        assert_eq!(RoceOpcode::from_u8(op as u8), Some(op));
+    }
+}
