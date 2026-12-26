@@ -54,10 +54,11 @@ use rdma::{
         UVERBS_METHOD_QUERY_PORT, UVERBS_OBJECT_DEVICE, UcmaFile, decode_ioctl_attrs,
         decode_ioctl_hdr, decode_ucm_create_id, decode_ucm_destroy_id, decode_ucm_hdr,
         encode_nldev_get_reply, encode_nldev_port_get_reply, encode_nlmsg_done, encode_nlmsg_error,
-        parse_nlmsg_header, rdma_nl_client, rdma_nl_op,
+        nl_reply_queue_has_room, parse_nlmsg_header, rdma_nl_client, rdma_nl_op,
+        validate_dmabuf_size, validate_ioctl_out_attr_len, validate_ioctl_port_num,
     },
     sge::Sge,
-    uapi::{ABI_VERSION, CMD_HDR_SIZE, Command, UverbsError, decode_write, response_copy},
+    uapi::{ABI_VERSION, CMD_HDR_SIZE, Command, UverbsError, decode_write},
     uverbs::{
         AsyncFdSlot, DEFAULT_PARTITION_PIN_BYTES, Outcome, PdBudget, Reply, SoftDevice,
         USER_MAX_PD, UndoObject, UserPdQuotas, UserPinQuotas, UverbsFile,
@@ -140,6 +141,7 @@ fn user_addr(raw: u64, len: usize) -> Result<UA> {
 }
 
 async fn copy_reply(reply: &Reply) -> Result<()> {
+    static ZERO_CHUNK: [u8; LOOPBACK_CHUNK_SIZE] = [0u8; LOOPBACK_CHUNK_SIZE];
     let len = reply
         .bytes
         .len()
@@ -147,8 +149,13 @@ async fn copy_reply(reply: &Reply) -> Result<()> {
         .ok_or(KernelError::Fault)?;
     let dst = user_addr(reply.response, len)?;
     copy_to_user_slice(&reply.bytes, dst).await?;
-    if reply.zero != 0 {
-        copy_to_user_slice(&vec![0u8; reply.zero], dst.add_bytes(reply.bytes.len())).await?;
+    let mut off = reply.bytes.len();
+    let mut rem = reply.zero;
+    while rem > 0 {
+        let n = rem.min(ZERO_CHUNK.len());
+        copy_to_user_slice(&ZERO_CHUNK[..n], dst.add_bytes(off)).await?;
+        off = off.checked_add(n).ok_or(KernelError::Fault)?;
+        rem -= n;
     }
     Ok(())
 }
@@ -442,6 +449,7 @@ impl FileOps for UverbsFileOps {
 
         // RegDmabufMr binds a real dma-buf fd from the caller's fd table under RT-M3 quotas.
         if let Command::RegDmabufMr { response, req, .. } = cmd.command {
+            user_addr(response, cmd.core_out)?;
             let (dmabuf_id, dmabuf) = {
                 let task = current_work();
                 let open = task
@@ -453,34 +461,35 @@ impl FileOps for UverbsFileOps {
                 let dmabuf = dma_buf::lookup(&open).ok_or(KernelError::InvalidValue)?;
                 (id, dmabuf)
             };
-            let resp = self
+            let dmabuf_size = dmabuf.size();
+            validate_dmabuf_size(dmabuf_size).map_err(errno)?;
+            let outcome = self
                 .file
-                .reg_dmabuf_mr(&req, dmabuf_id, dmabuf.size())
+                .execute_with_dmabuf(&self.dev.soft, cmd, |_| Ok((dmabuf_id, dmabuf_size)))
                 .map_err(errno)?;
-            let gate = match self.file.dmabuf_mr_gate(resp.mr_handle) {
+            let Outcome::Reply {
+                reply,
+                undo: Some(UndoObject::Mr(mr_handle)),
+            } = outcome
+            else {
+                return Err(KernelError::InvalidValue);
+            };
+            let gate = match self.file.dmabuf_mr_gate(mr_handle) {
                 Ok(gate) => gate,
                 Err(err) => {
-                    self.file.undo(UndoObject::Mr(resp.mr_handle));
+                    self.file.undo(UndoObject::Mr(mr_handle));
                     return Err(errno(err));
                 }
             };
             let listener_id = dmabuf.register_move_notify(Arc::new(move || {
                 let _ = gate.revoke();
             }));
-            let encoded = resp.encode();
-            let plan = response_copy(encoded.len(), cmd.core_out);
-            let reply = Reply {
-                response,
-                bytes: encoded[..plan.copy].to_vec(),
-                zero: plan.zero,
-            };
             if let Err(err) = copy_reply(&reply).await {
                 dmabuf.unregister_move_notify(listener_id);
-                self.file.undo(UndoObject::Mr(resp.mr_handle));
+                self.file.undo(UndoObject::Mr(mr_handle));
                 return Err(err);
             }
-            self.dmabuf_refs
-                .insert(resp.mr_handle, (dmabuf, listener_id));
+            self.dmabuf_refs.insert(mr_handle, (dmabuf, listener_id));
             return Ok(count);
         }
 
@@ -541,12 +550,14 @@ impl FileOps for UverbsFileOps {
                     match attr.attr_id {
                         UVERBS_ATTR_NUM_COMP_VECTORS => {
                             let val = self.dev.soft.num_comp_vectors.to_le_bytes();
+                            validate_ioctl_out_attr_len(attr.len, val.len()).map_err(errno)?;
                             let dst = user_addr(attr.data, val.len())?;
                             copy_to_user_slice(&val, dst).await?;
                             attr.flags |= UVERBS_ATTR_F_VALID_OUTPUT;
                         }
                         UVERBS_ATTR_CORE_SUPPORT => {
                             let val = 0u64.to_le_bytes();
+                            validate_ioctl_out_attr_len(attr.len, val.len()).map_err(errno)?;
                             let dst = user_addr(attr.data, val.len())?;
                             copy_to_user_slice(&val, dst).await?;
                             attr.flags |= UVERBS_ATTR_F_VALID_OUTPUT;
@@ -559,13 +570,16 @@ impl FileOps for UverbsFileOps {
                 let mut port_num = 1u8;
                 for attr in &attrs {
                     if attr.attr_id == UVERBS_ATTR_QUERY_PORT_PORT_NUM {
-                        port_num = attr.data as u8;
+                        port_num =
+                            validate_ioctl_port_num(attr.data, self.dev.soft.device.phys_port_cnt)
+                                .map_err(errno)?;
                     }
                 }
                 let port = self.dev.soft.query_port(port_num).map_err(errno)?;
                 let enc = port.encode();
                 for attr in &mut attrs {
                     if attr.attr_id == UVERBS_ATTR_QUERY_PORT_RESP {
+                        validate_ioctl_out_attr_len(attr.len, 1).map_err(errno)?;
                         let out_len = usize::from(attr.len).min(enc.len());
                         let dst = user_addr(attr.data, out_len)?;
                         copy_to_user_slice(&enc[..out_len], dst).await?;
@@ -579,12 +593,14 @@ impl FileOps for UverbsFileOps {
                     match attr.attr_id {
                         UVERBS_ATTR_COMP_CNTR_MAX_COUNTERS => {
                             let val = 0u32.to_le_bytes();
+                            validate_ioctl_out_attr_len(attr.len, val.len()).map_err(errno)?;
                             let dst = user_addr(attr.data, val.len())?;
                             copy_to_user_slice(&val, dst).await?;
                             attr.flags |= UVERBS_ATTR_F_VALID_OUTPUT;
                         }
                         UVERBS_ATTR_COMP_CNTR_MAX_VALUE | UVERBS_ATTR_COMP_CNTR_QP_ATTACH_OPS => {
                             let val = 0u64.to_le_bytes();
+                            validate_ioctl_out_attr_len(attr.len, val.len()).map_err(errno)?;
                             let dst = user_addr(attr.data, val.len())?;
                             copy_to_user_slice(&val, dst).await?;
                             attr.flags |= UVERBS_ATTR_F_VALID_OUTPUT;
@@ -762,6 +778,9 @@ impl RdmaNetlinkSocket {
         if rdma_nl_client(msg_type) == RDMA_NL_NLDEV {
             match rdma_nl_op(msg_type) {
                 RDMA_NLDEV_CMD_GET => {
+                    if !nl_reply_queue_has_room(self.replies.len(), 2) {
+                        return Err(KernelError::TryAgain);
+                    }
                     let info = NldevInfo {
                         dev_index: 1,
                         dev_name: "elysia0",
@@ -776,6 +795,9 @@ impl RdmaNetlinkSocket {
                     self.replies.push_back(encode_nlmsg_done(seq, out_pid));
                 }
                 RDMA_NLDEV_CMD_PORT_GET => {
+                    if !nl_reply_queue_has_room(self.replies.len(), 2) {
+                        return Err(KernelError::TryAgain);
+                    }
                     self.replies.push_back(encode_nldev_port_get_reply(
                         seq,
                         out_pid,
@@ -787,6 +809,9 @@ impl RdmaNetlinkSocket {
                     self.replies.push_back(encode_nlmsg_done(seq, out_pid));
                 }
                 RDMA_NLDEV_CMD_GET_CHARDEV => {
+                    if !nl_reply_queue_has_room(self.replies.len(), 1) {
+                        return Err(KernelError::TryAgain);
+                    }
                     if let Ok(reply) = encode_nldev_chardev_reply(seq, out_pid, 1, "uverbs0") {
                         self.replies.push_back(reply);
                     } else {
@@ -795,11 +820,17 @@ impl RdmaNetlinkSocket {
                     }
                 }
                 _ => {
+                    if !nl_reply_queue_has_room(self.replies.len(), 1) {
+                        return Err(KernelError::TryAgain);
+                    }
                     self.replies
                         .push_back(encode_nlmsg_error(seq, out_pid, -95, &raw));
                 }
             }
         } else {
+            if !nl_reply_queue_has_room(self.replies.len(), 1) {
+                return Err(KernelError::TryAgain);
+            }
             self.replies
                 .push_back(encode_nlmsg_error(seq, out_pid, -95, &raw));
         }
@@ -928,8 +959,8 @@ impl FileOps for UcmaFileOps {
         match hdr.cmd {
             RDMA_USER_CM_CMD_CREATE_ID => {
                 let req = decode_ucm_create_id(body).map_err(errno)?;
-                let id = self.cm.create_id(&req).map_err(errno)?;
                 let dst = user_addr(req.response, 4)?;
+                let id = self.cm.create_id(&req).map_err(errno)?;
                 if let Err(err) = copy_to_user_slice(&id.to_le_bytes(), dst).await {
                     let _ = self.cm.destroy_id(id);
                     return Err(err);
@@ -937,9 +968,13 @@ impl FileOps for UcmaFileOps {
             }
             RDMA_USER_CM_CMD_DESTROY_ID => {
                 let req = decode_ucm_destroy_id(body).map_err(errno)?;
+                let dst = if req.response != 0 {
+                    Some(user_addr(req.response, 4)?)
+                } else {
+                    None
+                };
                 let events = self.cm.destroy_id(req.id).map_err(errno)?;
-                if req.response != 0 {
-                    let dst = user_addr(req.response, 4)?;
+                if let Some(dst) = dst {
                     copy_to_user_slice(&events.to_le_bytes(), dst).await?;
                 }
             }
