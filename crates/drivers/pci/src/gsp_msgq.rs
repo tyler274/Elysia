@@ -1355,8 +1355,13 @@ pub fn recv_rpc<'s>(
     queue.check_cursor(cursor)?;
     let mut next = *cursor;
     next.observe_write_ptr(peer_write_ptr)?;
-    // Each skip consumes at least one published entry, so this terminates.
+    // Explicitly bound loop iterations by `msg_count` so even a faulty peer
+    // mutating shared DMA memory cannot cause unbounded spinning (`DAB-1213`).
+    let mut skips = 0u32;
     let len = loop {
+        if skips >= next.msg_count {
+            return Err(MsgqError::BadElementCount);
+        }
         let available = next.used();
         if available == 0 {
             *cursor = next;
@@ -1366,11 +1371,17 @@ pub fn recv_rpc<'s>(
         let len = entries as usize * GSP_MSG_ENTRY_SIZE;
         let elem = scratch.get_mut(..len).ok_or(MsgqError::Truncated)?;
         queue.read_element(&next, next.read_ptr, elem)?;
+        // Copy-once verification (`CWE-367`): confirm `elemCount` in the owned
+        // snapshot still matches the peeked value before trusting `entries`.
+        if rd32(elem, 0x28)? != entries {
+            return Err(MsgqError::BadElementCount);
+        }
         match decode_element(elem, next.seq) {
             Err(MsgqError::Sequence { expected, found })
                 if (1..=MAX_RING_ENTRIES).contains(&expected.wrapping_sub(found)) =>
             {
                 next.skip_rx(entries);
+                skips = skips.saturating_add(entries);
             }
             Err(e) => return Err(e),
             Ok(_) => break len,

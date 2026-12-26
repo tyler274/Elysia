@@ -149,3 +149,53 @@ fn kani_atg_interference_penalty_bounded() {
     assert!(score.max_possible <= 2);
     assert_eq!(score.isolated, score.cut_rank == 0);
 }
+
+#[kani::proof]
+fn kani_compare_greedy_vs_atg_never_violates_rt_isolation() {
+    use crate::eval::{EvalWeights, compare_greedy_vs_atg};
+
+    let rt0: bool = kani::any();
+    let allow0: bool = kani::any();
+    let rt1: bool = kani::any();
+    let allow1: bool = kani::any();
+    let e0: u64 = kani::any();
+    let e1: u64 = kani::any();
+    let rk0: u64 = u64::from(kani::any::<u8>() % 3);
+    let rk1: u64 = u64::from(kani::any::<u8>() % 3);
+
+    let cands = [
+        CandidateSite {
+            candidate: ArbitrationCandidate {
+                core: CoreDescriptor::new(0, 0, 0, 0, CoreKind::VCache, 1024, 200, 100)
+                    .with_rt_isolated(rt0),
+                allowed: allow0,
+                current_util: 100,
+                delta_energy: e0,
+            },
+            position: Point2D { x: 0, y: 0 },
+            interference_penalty: rk0,
+        },
+        CandidateSite {
+            candidate: ArbitrationCandidate {
+                core: CoreDescriptor::new(1, 0, 1, 1, CoreKind::Frequency, 1024, 200, 100)
+                    .with_rt_isolated(rt1),
+                allowed: allow1,
+                current_util: 100,
+                delta_energy: e1,
+            },
+            position: Point2D { x: 8, y: 0 },
+            interference_penalty: rk1,
+        },
+    ];
+    let ok0 = allow0 && !rt0;
+    let ok1 = allow1 && !rt1;
+    let target = Point2D { x: 1, y: 0 };
+    match compare_greedy_vs_atg(target, &cands, EvalWeights::DEFAULT) {
+        Ok(cmp) => {
+            assert!(ok0 || ok1);
+            assert!(!cmp.rt_violation);
+            assert!(cmp.atg_cost_q16 <= cmp.greedy_cost_q16);
+        }
+        Err(_) => assert!(!ok0 && !ok1),
+    }
+}

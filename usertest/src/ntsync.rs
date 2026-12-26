@@ -185,30 +185,56 @@ fn test_ntsync_primitives_and_waits() {
         assert_eq!(libc::ioctl(efd, NTSYNC_IOC_EVENT_READ as _, &mut eread), 0);
         assert_eq!(eread.signaled, 0);
 
-        // EVENT_PULSE wakes an active waiter while keeping signaled == 0
-        let pulse_waiter = std::thread::spawn(move || {
-            let any_objs = [efd as u32];
-            let mut w = NtsyncWaitArgs {
-                timeout: u64::MAX,
-                objs: any_objs.as_ptr() as u64,
-                count: 1,
-                index: 99,
-                flags: 0,
-                owner: 8,
-                alert: 0,
-                pad: 0,
-            };
-            assert_eq!(libc::ioctl(dev, NTSYNC_IOC_WAIT_ANY as _, &mut w), 0);
-            assert_eq!(w.index, 0);
-        });
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let mut prev_pulse: u32 = 1;
-        assert_eq!(
-            libc::ioctl(efd, NTSYNC_IOC_EVENT_PULSE as _, &mut prev_pulse),
-            0
-        );
-        assert_eq!(prev_pulse, 0);
+        // EVENT_PULSE wakes an active waiter while keeping signaled == 0.
+        // Coordinate start and retry pulsing so heavy TCG scheduling jitter
+        // cannot lose a single pulse before `pulse_waiter` enters `WAIT_ANY`.
+        let waiter_started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waiter_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let pulse_waiter = {
+            let waiter_started = std::sync::Arc::clone(&waiter_started);
+            let waiter_done = std::sync::Arc::clone(&waiter_done);
+            std::thread::spawn(move || {
+                let any_objs = [efd as u32];
+                let mut w = NtsyncWaitArgs {
+                    timeout: u64::MAX,
+                    objs: any_objs.as_ptr() as u64,
+                    count: 1,
+                    index: 99,
+                    flags: 0,
+                    owner: 8,
+                    alert: 0,
+                    pad: 0,
+                };
+                waiter_started.store(true, std::sync::atomic::Ordering::Release);
+                assert_eq!(libc::ioctl(dev, NTSYNC_IOC_WAIT_ANY as _, &mut w), 0);
+                assert_eq!(w.index, 0);
+                waiter_done.store(true, std::sync::atomic::Ordering::Release);
+            })
+        };
+        while !waiter_started.load(std::sync::atomic::Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        let mut saw_pulse_zero = false;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !waiter_done.load(std::sync::atomic::Ordering::Acquire) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "EVENT_PULSE waiter timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            if waiter_done.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            let mut prev_pulse: u32 = 1;
+            assert_eq!(
+                libc::ioctl(efd, NTSYNC_IOC_EVENT_PULSE as _, &mut prev_pulse),
+                0
+            );
+            assert_eq!(prev_pulse, 0);
+            saw_pulse_zero = true;
+        }
         pulse_waiter.join().unwrap();
+        assert!(saw_pulse_zero);
         assert_eq!(libc::ioctl(efd, NTSYNC_IOC_EVENT_READ as _, &mut eread), 0);
         assert_eq!(eread.signaled, 0);
 

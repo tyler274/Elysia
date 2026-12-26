@@ -87,14 +87,19 @@ impl<T, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
 
     /// Attempts to push `obj` into the buffer without waiting. Returns `Err(obj)` if full.
     pub fn try_push(&self, obj: T) -> core::result::Result<(), T> {
-        let mut inner = self.inner.lock_save_irq();
-
-        let res = inner.buf.try_push(obj);
-
-        if res.is_ok() {
-            inner.read_waiters.wake_one();
+        let (res, wake_reader) = {
+            let mut inner = self.inner.lock_save_irq();
+            let res = inner.buf.try_push(obj);
+            let wake_reader = if res.is_ok() {
+                inner.read_waiters.take_first()
+            } else {
+                None
+            };
+            (res, wake_reader)
+        };
+        if let Some((waker, ())) = wake_reader {
+            waker.wake();
         }
-
         res
     }
 
@@ -111,14 +116,19 @@ impl<T, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
 
     /// Attempts to pop a value without blocking, returning `None` if the buffer is empty.
     pub fn try_pop(&self) -> Option<T> {
-        let mut inner = self.inner.lock_save_irq();
-
-        let res = inner.buf.try_pop();
-
-        if res.is_some() {
-            inner.write_waiters.wake_one();
+        let (res, wake_writer) = {
+            let mut inner = self.inner.lock_save_irq();
+            let res = inner.buf.try_pop();
+            let wake_writer = if res.is_some() {
+                inner.write_waiters.take_first()
+            } else {
+                None
+            };
+            (res, wake_writer)
+        };
+        if let Some((waker, ())) = wake_writer {
+            waker.wake();
         }
-
         res
     }
 
@@ -152,10 +162,18 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
 
     /// Attempts to pop up to `buf.len()` items without blocking.
     pub fn try_pop_slice(&self, buf: &mut [T]) -> usize {
-        let mut guard = self.inner.lock_save_irq();
-        let size = guard.buf.pop_slice(buf);
-        if size > 0 {
-            guard.write_waiters.wake_one();
+        let (size, wake_writer) = {
+            let mut guard = self.inner.lock_save_irq();
+            let size = guard.buf.pop_slice(buf);
+            let wake_writer = if size > 0 {
+                guard.write_waiters.take_first()
+            } else {
+                None
+            };
+            (size, wake_writer)
+        };
+        if let Some((waker, ())) = wake_writer {
+            waker.wake();
         }
         size
     }
@@ -189,10 +207,18 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
 
     /// Attempts to push items from `buf` without blocking.
     pub fn try_push_slice(&self, buf: &[T]) -> usize {
-        let mut guard = self.inner.lock_save_irq();
-        let size = guard.buf.push_slice(buf);
-        if size > 0 {
-            guard.read_waiters.wake_one();
+        let (size, wake_reader) = {
+            let mut guard = self.inner.lock_save_irq();
+            let size = guard.buf.push_slice(buf);
+            let wake_reader = if size > 0 {
+                guard.read_waiters.take_first()
+            } else {
+                None
+            };
+            (size, wake_reader)
+        };
+        if let Some((waker, ())) = wake_reader {
+            waker.wake();
         }
         size
     }
@@ -259,12 +285,18 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
                 drop(source_consumer);
                 drop(self_producer);
 
-                // Wake up anyone waiting for the opposite condition. A reader
-                // might be waiting for data in `self`.
-                self_guard.read_waiters.wake_one();
-
-                // A writer might be waiting for space in `source`.
-                source_guard.write_waiters.wake_one();
+                // Wake up anyone waiting for the opposite condition strictly after
+                // dropping both ring spinlocks.
+                let wake_reader = self_guard.read_waiters.take_first();
+                let wake_writer = source_guard.write_waiters.take_first();
+                drop(self_guard);
+                drop(source_guard);
+                if let Some((waker, ())) = wake_reader {
+                    waker.wake();
+                }
+                if let Some((waker, ())) = wake_writer {
+                    waker.wake();
+                }
 
                 Poll::Ready(copied)
             } else {
