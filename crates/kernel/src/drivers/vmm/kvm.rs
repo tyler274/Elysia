@@ -30,6 +30,10 @@ use elysia_lib::{
 };
 use log::info;
 use vmm::{
+    eventfd::{
+        GsiPendingBitmap, can_inject_extint, encode_extint_event_inj, ioeventfd_width_mask,
+        matches_ioeventfd,
+    },
     kvm_abi::{
         KVM_API_VERSION, KVM_CREATE_VCPU, KVM_CREATE_VM, KVM_EXIT_IO_IN, KVM_EXIT_IO_OUT,
         KVM_GET_API_VERSION, KVM_GET_REGS, KVM_GET_SREGS, KVM_RUN, KVM_SET_REGS, KVM_SET_SREGS,
@@ -60,6 +64,7 @@ use crate::{
         iommu::amd_vi,
     },
     fs::{
+        eventfd::EventFdHandle,
         fops::FileOps,
         open_file::{FileCtx, OpenFile},
     },
@@ -223,13 +228,22 @@ struct IoeventFdEntry {
     len: u32,
     datamatch: u64,
     flags: u32,
+    handle: EventFdHandle,
     _file: Arc<OpenFile>,
 }
 
 struct IrqFdEntry {
     gsi: u32,
+    handle: EventFdHandle,
+    hook_id: u64,
     _file: Arc<OpenFile>,
     _resample: Option<Arc<OpenFile>>,
+}
+
+impl Drop for IrqFdEntry {
+    fn drop(&mut self) {
+        self.handle.remove_hook(self.hook_id);
+    }
 }
 
 fn supported_cpuid_entries() -> Vec<KvmCpuidEntry2> {
@@ -501,7 +515,8 @@ pub struct KvmVm {
     vcpus: SpinLock<Vec<Weak<KvmVcpu>>>,
     irqchip: SpinLock<Option<Vec<u8>>>,
     pit2: SpinLock<Option<Vec<u8>>>,
-    gsi_levels: SpinLock<[u8; MAX_IRQCHIP_GSI]>,
+    gsi_levels: Arc<SpinLock<[u8; MAX_IRQCHIP_GSI]>>,
+    gsi_pending: Arc<GsiPendingBitmap>,
     ioeventfds: SpinLock<Vec<IoeventFdEntry>>,
     irqfds: SpinLock<Vec<IrqFdEntry>>,
 }
@@ -519,10 +534,31 @@ impl KvmVm {
             vcpus: SpinLock::new(Vec::new()),
             irqchip: SpinLock::new(None),
             pit2: SpinLock::new(None),
-            gsi_levels: SpinLock::new([0; MAX_IRQCHIP_GSI]),
+            gsi_levels: Arc::new(SpinLock::new([0; MAX_IRQCHIP_GSI])),
+            gsi_pending: Arc::new(GsiPendingBitmap::new()),
             ioeventfds: SpinLock::new(Vec::new()),
             irqfds: SpinLock::new(Vec::new()),
         })
+    }
+
+    fn dispatch_ioeventfd(&self, addr: u64, len: u32, val: u64, is_pio: bool) -> bool {
+        let matched: Vec<EventFdHandle> = {
+            let table = self.ioeventfds.lock_save_irq();
+            table
+                .iter()
+                .filter(|e| {
+                    matches_ioeventfd(e.addr, e.len, e.datamatch, e.flags, addr, len, val, is_pio)
+                })
+                .map(|e| e.handle.clone())
+                .collect()
+        };
+        if matched.is_empty() {
+            return false;
+        }
+        for handle in matched {
+            handle.signal(1);
+        }
+        true
     }
 
     fn register_vcpu(&self, vcpu: &Arc<KvmVcpu>) {
@@ -1120,6 +1156,19 @@ impl KvmVcpu {
                 break;
             }
 
+            // Inject one pending external interrupt (from KVM_IRQFD or KVM_IRQ_LINE)
+            // when the guest has an IRQ chip, RFLAGS.IF is set, and no event is pending.
+            if self.vm.irqchip.lock_save_irq().is_some()
+                && can_inject_extint(
+                    st.active_vmcb().save.rflags,
+                    st.active_vmcb().control.event_inj,
+                )
+                && let Some(gsi) = self.vm.gsi_pending.take_next_gsi()
+                && let Some(inj) = encode_extint_event_inj(gsi)
+            {
+                st.active_vmcb_mut().control.event_inj = inj;
+            }
+
             // ASIDs are not allocated uniquely per physical CPU. Flush on
             // every hardware entry, also covering migration and root changes.
             st.active_vmcb_mut().control.tlb_control = TLB_CONTROL_FLUSH_ALL_ASID;
@@ -1213,6 +1262,15 @@ impl KvmVcpu {
                             continue;
                         }
                         Ok(false) => {
+                            if is_write {
+                                let next = st.active_vmcb().control.next_rip;
+                                let rip = st.active_vmcb().save.rip;
+                                let matched = self.vm.dispatch_ioeventfd(gpa, 4, 0, false);
+                                if matched && next > rip {
+                                    st.active_vmcb_mut().save.rip = next;
+                                    continue;
+                                }
+                            }
                             let mut mmio = KvmRunMmio::default();
                             mmio.phys_addr = gpa;
                             mmio.len = 4;
@@ -1312,6 +1370,14 @@ impl KvmVcpu {
                     };
                     let sz = (size as usize).clamp(1, 4);
                     if is_out {
+                        let mask = ioeventfd_width_mask(sz as u32);
+                        let val = active.save.rax & mask;
+                        if self
+                            .vm
+                            .dispatch_ioeventfd(port as u64, sz as u32, val, true)
+                        {
+                            continue;
+                        }
                         let bytes = (active.save.rax as u32).to_le_bytes();
                         self.run_page.write_at(KVM_IO_DATA_OFFSET, &bytes[..sz])?;
                     } else {
@@ -1649,7 +1715,13 @@ impl FileOps for KvmVmFileOps {
                 if self.vm.irqchip.lock_save_irq().is_none() {
                     return Err(FsError::NoDevice.into());
                 }
-                self.vm.gsi_levels.lock_save_irq()[irq] = u8::from(level != 0);
+                let asserted = level != 0;
+                self.vm.gsi_levels.lock_save_irq()[irq] = u8::from(asserted);
+                if asserted {
+                    self.vm.gsi_pending.assert_gsi(irq as u32);
+                } else {
+                    self.vm.gsi_pending.deassert_gsi(irq as u32);
+                }
                 Ok(0)
             }
             KVM_CREATE_PIT2 => {
@@ -1715,30 +1787,37 @@ impl FileOps for KvmVmFileOps {
                 {
                     return Err(KernelError::InvalidValue);
                 }
-                let mut table = self.vm.ioeventfds.lock_save_irq();
-                if (flags & KVM_IOEVENTFD_FLAG_DEASSIGN) != 0 {
-                    let before = table.len();
-                    table.retain(|e| {
-                        !(e.addr == addr
-                            && e.len == len
-                            && e.datamatch == datamatch
-                            && (e.flags & KVM_IOEVENTFD_FLAG_PIO)
-                                == (flags & KVM_IOEVENTFD_FLAG_PIO))
-                    });
-                    if table.len() == before {
-                        return Err(FsError::NotFound.into());
+                {
+                    let mut table = self.vm.ioeventfds.lock_save_irq();
+                    if (flags & KVM_IOEVENTFD_FLAG_DEASSIGN) != 0 {
+                        let before = table.len();
+                        table.retain(|e| {
+                            !(e.addr == addr
+                                && e.len == len
+                                && e.datamatch == datamatch
+                                && (e.flags & KVM_IOEVENTFD_FLAG_PIO)
+                                    == (flags & KVM_IOEVENTFD_FLAG_PIO))
+                        });
+                        if table.len() == before {
+                            return Err(FsError::NotFound.into());
+                        }
+                        return Ok(0);
                     }
-                    return Ok(0);
+                    if table.len() >= MAX_IOEVENTFDS {
+                        return Err(KernelError::TooLarge);
+                    }
                 }
-                if table.len() >= MAX_IOEVENTFDS {
-                    return Err(KernelError::TooLarge);
-                }
-                drop(table);
                 let file = current_work()
                     .fd_table
                     .lock_save_irq()
                     .get(Fd(raw_fd))
                     .ok_or(KernelError::BadFd)?;
+                let handle = file
+                    .lock()
+                    .await
+                    .0
+                    .as_eventfd_handle()
+                    .ok_or(KernelError::InvalidValue)?;
                 let mut table = self.vm.ioeventfds.lock_save_irq();
                 if table.len() >= MAX_IOEVENTFDS {
                     return Err(KernelError::TooLarge);
@@ -1748,6 +1827,7 @@ impl FileOps for KvmVmFileOps {
                     len,
                     datamatch,
                     flags,
+                    handle,
                     _file: file,
                 });
                 Ok(0)
@@ -1765,37 +1845,55 @@ impl FileOps for KvmVmFileOps {
                 {
                     return Err(KernelError::InvalidValue);
                 }
-                let mut table = self.vm.irqfds.lock_save_irq();
-                if (flags & KVM_IRQFD_FLAG_DEASSIGN) != 0 {
-                    let before = table.len();
-                    table.retain(|e| e.gsi != gsi);
-                    if table.len() == before {
-                        return Err(FsError::NotFound.into());
+                {
+                    let mut table = self.vm.irqfds.lock_save_irq();
+                    if (flags & KVM_IRQFD_FLAG_DEASSIGN) != 0 {
+                        let before = table.len();
+                        table.retain(|e| e.gsi != gsi);
+                        if table.len() == before {
+                            return Err(FsError::NotFound.into());
+                        }
+                        return Ok(0);
                     }
-                    return Ok(0);
-                }
-                if table.len() >= MAX_IRQFDS {
-                    return Err(KernelError::TooLarge);
-                }
-                drop(table);
-                let cur = current_work();
-                let fd_tbl = cur.fd_table.lock_save_irq();
-                let file = fd_tbl.get(Fd(raw_fd)).ok_or(KernelError::BadFd)?;
-                let resample = if (flags & KVM_IRQFD_FLAG_RESAMPLE) != 0 {
-                    if resample_raw < 0 {
-                        return Err(KernelError::InvalidValue);
+                    if table.len() >= MAX_IRQFDS {
+                        return Err(KernelError::TooLarge);
                     }
-                    Some(fd_tbl.get(Fd(resample_raw)).ok_or(KernelError::BadFd)?)
-                } else {
-                    None
+                }
+                let (file, resample) = {
+                    let cur = current_work();
+                    let fd_tbl = cur.fd_table.lock_save_irq();
+                    let file = fd_tbl.get(Fd(raw_fd)).ok_or(KernelError::BadFd)?;
+                    let resample = if (flags & KVM_IRQFD_FLAG_RESAMPLE) != 0 {
+                        if resample_raw < 0 {
+                            return Err(KernelError::InvalidValue);
+                        }
+                        Some(fd_tbl.get(Fd(resample_raw)).ok_or(KernelError::BadFd)?)
+                    } else {
+                        None
+                    };
+                    (file, resample)
                 };
-                drop(fd_tbl);
+                let handle = file
+                    .lock()
+                    .await
+                    .0
+                    .as_eventfd_handle()
+                    .ok_or(KernelError::InvalidValue)?;
+                let levels = self.vm.gsi_levels.clone();
+                let pending = self.vm.gsi_pending.clone();
+                let hook_id = handle.add_hook(Arc::new(move || {
+                    levels.lock_save_irq()[gsi as usize] = 1;
+                    pending.assert_gsi(gsi);
+                }));
                 let mut table = self.vm.irqfds.lock_save_irq();
                 if table.len() >= MAX_IRQFDS {
+                    handle.remove_hook(hook_id);
                     return Err(KernelError::TooLarge);
                 }
                 table.push(IrqFdEntry {
                     gsi,
+                    handle,
+                    hook_id,
                     _file: file,
                     _resample: resample,
                 });

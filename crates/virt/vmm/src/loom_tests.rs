@@ -196,3 +196,27 @@ fn loom_pvclock_seqlock_and_monotonic_watermark() {
         assert!(watermark.load(Ordering::Acquire) >= 1000);
     });
 }
+
+#[test]
+fn loom_gsi_pending_no_lost_interrupt() {
+    use crate::eventfd::GsiPendingBitmap;
+
+    loom::model(|| {
+        let map = Arc::new(GsiPendingBitmap::new());
+        let m1 = Arc::clone(&map);
+        let m2 = Arc::clone(&map);
+        let t1 = thread::spawn(move || {
+            assert!(m1.assert_gsi(4));
+        });
+        let t2 = thread::spawn(move || {
+            assert!(m2.assert_gsi(11));
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+        let first = map.take_next_gsi();
+        let second = map.take_next_gsi();
+        assert_eq!(first, Some(4));
+        assert_eq!(second, Some(11));
+        assert_eq!(map.take_next_gsi(), None);
+    });
+}

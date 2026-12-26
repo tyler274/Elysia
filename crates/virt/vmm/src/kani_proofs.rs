@@ -291,3 +291,53 @@ fn kani_vmm_gpa_range_and_mmio_poison_sound() {
     let r64: u64 = kani::any();
     assert_eq!(reject_mmio_poison_u64(r64).is_ok(), r64 != MMIO_POISON_U64);
 }
+
+#[kani::proof]
+fn kani_ioeventfd_match_and_extint_bounds() {
+    use crate::eventfd::{
+        EVENT_INJ_VALID, KVM_IOEVENTFD_FLAG_PIO, KVM_IRQ_BASE_VECTOR, MAX_IRQCHIP_GSI,
+        can_inject_extint, encode_extint_event_inj, matches_ioeventfd,
+    };
+
+    let entry_addr: u64 = kani::any();
+    let access_addr: u64 = kani::any();
+    let entry_len: u32 = kani::any();
+    let access_len: u32 = kani::any();
+    let dm: u64 = kani::any();
+    let val: u64 = kani::any();
+    let flags: u32 = kani::any();
+    let is_pio: bool = kani::any();
+    if matches_ioeventfd(
+        entry_addr,
+        entry_len,
+        dm,
+        flags,
+        access_addr,
+        access_len,
+        val,
+        is_pio,
+    ) {
+        assert_eq!(entry_addr, access_addr);
+        assert_eq!((flags & KVM_IOEVENTFD_FLAG_PIO) != 0, is_pio);
+        assert!(entry_len == 0 || entry_len == access_len);
+    }
+
+    let gsi: u32 = kani::any();
+    match encode_extint_event_inj(gsi) {
+        Some(word) => {
+            assert!((gsi as usize) < MAX_IRQCHIP_GSI);
+            assert_eq!(word & EVENT_INJ_VALID, EVENT_INJ_VALID);
+            assert_eq!(word & 0xFF, (KVM_IRQ_BASE_VECTOR as u64) + (gsi as u64));
+        }
+        None => {
+            assert!((gsi as usize) >= MAX_IRQCHIP_GSI);
+        }
+    }
+
+    let rflags: u64 = kani::any();
+    let cur_inj: u64 = kani::any();
+    if can_inject_extint(rflags, cur_inj) {
+        assert_eq!(cur_inj & EVENT_INJ_VALID, 0);
+        assert_ne!(rflags & (1u64 << 9), 0);
+    }
+}
