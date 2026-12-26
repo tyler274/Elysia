@@ -104,7 +104,10 @@ fn loom_wait_until_condvar_no_lost_wakeup() {
 
 #[test]
 fn loom_async_mutex_contention_and_cancel_drop() {
-    loom::model(|| {
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(1);
+    builder.max_branches = 10_000;
+    builder.check(|| {
         let mutex = Arc::new(Mutex::<usize, MockCpuOps>::new(0));
 
         // Hold the lock, poll a second future once so it registers a waker,

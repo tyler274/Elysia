@@ -1,0 +1,20 @@
+# Drop-in proof manifest entry for Wave 68 Track 68E (DAB-293 / M7.10a).
+
+[[entry]]
+proof = "formal/verus/w68e_elf_multiarch_invariants.rs"
+targets = [
+  "crates/virt/vbs/src/compat_profile/binary_compat.rs",
+  "crates/core/riscv64/src/elf.rs",
+  "crates/kernel/src/process/exec.rs",
+]
+symbols = [
+  "parse_elf32_header",
+  "parse_elf64_header",
+  "parse_elf_header",
+  "BinaryFormat",
+  "TranslationPath",
+  "parse_exec",
+  "checked_phdr_table_size",
+]
+constants = {}
+binding = "model-bound"

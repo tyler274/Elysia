@@ -29,6 +29,9 @@ fn kani_ahci_prdt_bounds_and_no_overflow() {
     };
     if let Ok(total) = validate_cmd_and_prdt(&hdr, &[e0, e1]) {
         assert!(hdr.prdtl == 2);
+        assert!(((hdr.ctba as u64) | ((hdr.ctba_hi as u64) << 32)) != 0);
+        assert!(e0.base_addr() != 0 && e1.base_addr() != 0);
+        assert!((e0.dbc & 0x7FC0_0000) == 0 && (e1.dbc & 0x7FC0_0000) == 0);
         assert!(e0.byte_len() <= AHCI_PRDT_MAX_BYTES && e1.byte_len() <= AHCI_PRDT_MAX_BYTES);
         assert!(total == u64::from(e0.byte_len()) + u64::from(e1.byte_len()));
     }

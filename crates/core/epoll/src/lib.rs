@@ -10,6 +10,15 @@
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
+use alloc::collections::btree_map::Entry;
+use alloc::vec::Vec;
+
+/// Upper exclusive bound for the `O(1)` dense FD slab in [`EpollTable`].
+///
+/// Keeps memory strictly bounded (at most 512 bytes for the occupancy bitmap);
+/// negative FDs and FDs `>= DENSE_FD_LIMIT` fall through cleanly to the
+/// single-lookup `BTreeMap` overflow map.
+pub const DENSE_FD_LIMIT: i32 = 4096;
 
 /// Register a target file descriptor on the epoll instance.
 pub const EPOLL_CTL_ADD: i32 = 1;
@@ -79,8 +88,15 @@ impl EpollEventDesc {
 }
 
 /// Pure-safe interest table mapping raw file descriptors to `(event, handle)`.
+///
+/// Uses a bounded lazy dense slab + occupancy bitmap for `0 <= fd < DENSE_FD_LIMIT`
+/// (`O(1)` `add`/`modify`/`remove`/`contains` and bitmap-accelerated `iter`), and
+/// a single-lookup `BTreeMap` overflow map for sparse or negative descriptors.
 pub struct EpollTable<T> {
-    watches: BTreeMap<i32, (EpollEventDesc, T)>,
+    dense: Vec<Option<(EpollEventDesc, T)>>,
+    dense_used: Vec<u64>,
+    overflow: BTreeMap<i32, (EpollEventDesc, T)>,
+    count: usize,
 }
 
 impl<T> Default for EpollTable<T> {
@@ -94,53 +110,94 @@ impl<T> EpollTable<T> {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            watches: BTreeMap::new(),
+            dense: Vec::new(),
+            dense_used: Vec::new(),
+            overflow: BTreeMap::new(),
+            count: 0,
         }
+    }
+
+    #[inline]
+    fn dense_index(fd: i32) -> Option<usize> {
+        if (0..DENSE_FD_LIMIT).contains(&fd) {
+            Some(fd as usize)
+        } else {
+            None
+        }
+    }
+
+    fn ensure_dense(&mut self, idx: usize) {
+        if idx >= self.dense.len() {
+            let new_len = (idx + 1).next_multiple_of(64).min(DENSE_FD_LIMIT as usize);
+            self.dense.resize_with(new_len, || None);
+            let words = new_len / 64;
+            if words > self.dense_used.len() {
+                self.dense_used.resize(words, 0);
+            }
+        }
+    }
+
+    #[inline]
+    fn set_used(&mut self, idx: usize) {
+        self.dense_used[idx / 64] |= 1u64 << (idx % 64);
+    }
+
+    #[inline]
+    fn clear_used(&mut self, idx: usize) {
+        self.dense_used[idx / 64] &= !(1u64 << (idx % 64));
     }
 
     /// Returns the number of registered file descriptors.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.watches.len()
+        self.count
     }
 
     /// Returns whether no file descriptors are registered.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.watches.is_empty()
+        self.count == 0
     }
 
     /// Returns whether `fd` is currently registered.
     #[must_use]
     pub fn contains(&self, fd: i32) -> bool {
-        self.watches.contains_key(&fd)
+        if let Some(idx) = Self::dense_index(fd) {
+            self.dense_used
+                .get(idx / 64)
+                .is_some_and(|&w| (w & (1u64 << (idx % 64))) != 0)
+        } else {
+            self.overflow.contains_key(&fd)
+        }
     }
 
     /// Registers a new watch for `fd`.
     pub fn add(&mut self, fd: i32, event: EpollEventDesc, handle: T) -> Result<(), EpollError> {
-        if self.watches.contains_key(&fd) {
-            return Err(EpollError::AlreadyExists);
-        }
-        self.watches.insert(fd, (event, handle));
-        Ok(())
+        self.ctl(EPOLL_CTL_ADD, fd, || Ok((event, handle)))
     }
 
     /// Replaces the watch event and handle for an existing `fd`.
     pub fn modify(&mut self, fd: i32, event: EpollEventDesc, handle: T) -> Result<(), EpollError> {
-        if !self.watches.contains_key(&fd) {
-            return Err(EpollError::NotFound);
-        }
-        self.watches.insert(fd, (event, handle));
-        Ok(())
+        self.ctl(EPOLL_CTL_MOD, fd, || Ok((event, handle)))
     }
 
     /// Removes `fd` from the interest table.
     pub fn remove(&mut self, fd: i32) -> Result<(EpollEventDesc, T), EpollError> {
-        self.watches.remove(&fd).ok_or(EpollError::NotFound)
+        if let Some(idx) = Self::dense_index(fd) {
+            let slot = self.dense.get_mut(idx).ok_or(EpollError::NotFound)?;
+            let prev = slot.take().ok_or(EpollError::NotFound)?;
+            self.clear_used(idx);
+            self.count -= 1;
+            Ok(prev)
+        } else {
+            let prev = self.overflow.remove(&fd).ok_or(EpollError::NotFound)?;
+            self.count -= 1;
+            Ok(prev)
+        }
     }
 
     /// Applies an `EPOLL_CTL_{ADD,MOD,DEL}` operation, lazily invoking
-    /// `get_event` only for `ADD`/`MOD` after precondition checks pass.
+    /// `make_entry` only for `ADD`/`MOD` after precondition checks pass.
     pub fn ctl(
         &mut self,
         op: i32,
@@ -149,20 +206,47 @@ impl<T> EpollTable<T> {
     ) -> Result<(), EpollError> {
         match op {
             EPOLL_CTL_ADD => {
-                if self.watches.contains_key(&fd) {
-                    return Err(EpollError::AlreadyExists);
+                if let Some(idx) = Self::dense_index(fd) {
+                    if self.contains(fd) {
+                        return Err(EpollError::AlreadyExists);
+                    }
+                    let entry = make_entry()?;
+                    self.ensure_dense(idx);
+                    self.dense[idx] = Some(entry);
+                    self.set_used(idx);
+                    self.count += 1;
+                    Ok(())
+                } else {
+                    match self.overflow.entry(fd) {
+                        Entry::Occupied(_) => Err(EpollError::AlreadyExists),
+                        Entry::Vacant(v) => {
+                            let entry = make_entry()?;
+                            v.insert(entry);
+                            self.count += 1;
+                            Ok(())
+                        }
+                    }
                 }
-                let (ev, handle) = make_entry()?;
-                self.watches.insert(fd, (ev, handle));
-                Ok(())
             }
             EPOLL_CTL_MOD => {
-                if !self.watches.contains_key(&fd) {
-                    return Err(EpollError::NotFound);
+                if let Some(idx) = Self::dense_index(fd) {
+                    let Some(slot) = self.dense.get_mut(idx) else {
+                        return Err(EpollError::NotFound);
+                    };
+                    if slot.is_none() {
+                        return Err(EpollError::NotFound);
+                    }
+                    *slot = Some(make_entry()?);
+                    Ok(())
+                } else {
+                    match self.overflow.entry(fd) {
+                        Entry::Vacant(_) => Err(EpollError::NotFound),
+                        Entry::Occupied(mut o) => {
+                            o.insert(make_entry()?);
+                            Ok(())
+                        }
+                    }
                 }
-                let (ev, handle) = make_entry()?;
-                self.watches.insert(fd, (ev, handle));
-                Ok(())
             }
             EPOLL_CTL_DEL => {
                 self.remove(fd)?;
@@ -172,9 +256,47 @@ impl<T> EpollTable<T> {
         }
     }
 
-    /// Iterates over all registered `(fd, event, handle)` triples.
+    /// Iterates over all registered `(fd, event, handle)` triples in ascending `fd` order.
     pub fn iter(&self) -> impl Iterator<Item = (i32, EpollEventDesc, &T)> {
-        self.watches.iter().map(|(&fd, (ev, h))| (fd, *ev, h))
+        let neg = self.overflow.range(..0).map(|(&fd, (ev, h))| (fd, *ev, h));
+        let dense = DenseIter {
+            dense: &self.dense,
+            used: &self.dense_used,
+            word_idx: 0,
+            cur_word: self.dense_used.first().copied().unwrap_or(0),
+        };
+        let pos = self
+            .overflow
+            .range(DENSE_FD_LIMIT..)
+            .map(|(&fd, (ev, h))| (fd, *ev, h));
+        neg.chain(dense).chain(pos)
+    }
+}
+
+struct DenseIter<'a, T> {
+    dense: &'a [Option<(EpollEventDesc, T)>],
+    used: &'a [u64],
+    word_idx: usize,
+    cur_word: u64,
+}
+
+impl<'a, T> Iterator for DenseIter<'a, T> {
+    type Item = (i32, EpollEventDesc, &'a T);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.cur_word != 0 {
+                let bit = self.cur_word.trailing_zeros() as usize;
+                self.cur_word &= self.cur_word - 1;
+                let idx = self.word_idx * 64 + bit;
+                if let Some(Some((ev, h))) = self.dense.get(idx) {
+                    return Some((idx as i32, *ev, h));
+                }
+            } else {
+                self.word_idx += 1;
+                self.cur_word = *self.used.get(self.word_idx)?;
+            }
+        }
     }
 }
 
@@ -231,6 +353,80 @@ mod tests {
         assert_eq!(
             u64::from_le_bytes(a[8..16].try_into().unwrap()),
             0x0102_0304_0506_0708
+        );
+    }
+
+    #[test]
+    fn hybrid_dense_and_overflow_preserves_order_and_bounds() {
+        let mut tbl = EpollTable::new();
+        let ev = EpollEventDesc { events: 1, data: 9 };
+        let fds = [i32::MAX, DENSE_FD_LIMIT, DENSE_FD_LIMIT - 1, 64, 0, -5];
+        for (i, &fd) in fds.iter().enumerate() {
+            tbl.add(fd, ev, i as u32).unwrap();
+            assert!(tbl.contains(fd));
+        }
+        assert_eq!(tbl.len(), fds.len());
+        let seen: alloc::vec::Vec<i32> = tbl.iter().map(|(fd, _, _)| fd).collect();
+        assert_eq!(
+            seen,
+            [-5, 0, 64, DENSE_FD_LIMIT - 1, DENSE_FD_LIMIT, i32::MAX]
+        );
+        assert_eq!(tbl.add(0, ev, 99), Err(EpollError::AlreadyExists));
+        assert_eq!(
+            tbl.add(DENSE_FD_LIMIT, ev, 99),
+            Err(EpollError::AlreadyExists)
+        );
+        assert_eq!(tbl.modify(123, ev, 1), Err(EpollError::NotFound));
+        tbl.modify(DENSE_FD_LIMIT, EpollEventDesc { events: 2, data: 7 }, 42)
+            .unwrap();
+        assert_eq!(tbl.remove(64).unwrap().1, 3);
+        assert!(!tbl.contains(64));
+        assert_eq!(tbl.len(), fds.len() - 1);
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_epoll_dense_boundary_and_flags() {
+        let flags: u32 = kani::any();
+        assert_eq!(validate_create_flags(flags), (flags & !EPOLL_CLOEXEC) == 0);
+        let maxevents: i32 = kani::any();
+        assert_eq!(validate_maxevents(maxevents).is_some(), maxevents > 0);
+        let fd: i32 = kani::any();
+        let dense = EpollTable::<u32>::dense_index(fd);
+        assert_eq!(dense.is_some(), fd >= 0 && fd < DENSE_FD_LIMIT);
+        if let Some(idx) = dense {
+            let word = idx / 64;
+            let bit = idx % 64;
+            assert!(word < (DENSE_FD_LIMIT as usize) / 64);
+            assert!(bit < 64);
+            assert_eq!(word * 64 + bit, idx);
+            let aligned = (idx + 1).next_multiple_of(64).min(DENSE_FD_LIMIT as usize);
+            assert!(aligned > idx && aligned <= DENSE_FD_LIMIT as usize);
+            assert_eq!(aligned % 64, 0);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_epoll_wire_encoding_roundtrip() {
+        let events: u32 = kani::any();
+        let data: u64 = kani::any();
+        let ev = EpollEventDesc { events, data };
+        let x = ev.to_x86_64_bytes();
+        assert_eq!(u32::from_le_bytes([x[0], x[1], x[2], x[3]]), events);
+        assert_eq!(
+            u64::from_le_bytes([x[4], x[5], x[6], x[7], x[8], x[9], x[10], x[11]]),
+            data
+        );
+        let a = ev.to_aarch64_bytes();
+        assert_eq!(u32::from_le_bytes([a[0], a[1], a[2], a[3]]), events);
+        assert_eq!([a[4], a[5], a[6], a[7]], [0, 0, 0, 0]);
+        assert_eq!(
+            u64::from_le_bytes([a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]]),
+            data
         );
     }
 }

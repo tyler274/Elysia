@@ -1,12 +1,15 @@
 //! Zero-`kani::assume` Kani verification harnesses for `cpufreq-arm`.
 
-use crate::amu::{AmuFieState, AmuSample, SCHED_CAPACITY_SCALE};
+use crate::amu::{
+    AMU_POISON_COUNTER, AmuFieState, AmuSample, SCHED_CAPACITY_SCALE, wrap_safe_delta,
+};
 use crate::apple_dvfs::{APPLE_DVFS_CMD_SET, AppleDvfsProfile, AppleSocVariant};
-use crate::cppc::{CppcFbCounters, CppcPerfCaps, CppcPerfCtrls};
+use crate::cppc::{CppcFbCounters, CppcPccHeader, CppcPerfCaps, CppcPerfCtrls};
 use crate::em_eas::{EM_PERF_DOMAIN_SKIP_INEFFICIENCIES, EmPerfDomain};
 use crate::scmi::{
-    SCMI_MSG_TYPE_MAX, SCMI_TOKEN_MAX, SUPPORTS_SET_LIMITS, SUPPORTS_SET_PERF_LVL, ScmiDomainState,
-    ScmiMsgHeader, ScmiOpp, decode_describe_levels,
+    SCMI_MAX_MSG_BYTES, SCMI_MSG_TYPE_MAX, SCMI_MSG_TYPE_RESERVED, SCMI_PROTOCOL_PERF,
+    SCMI_TOKEN_MAX, SUPPORTS_SET_LIMITS, SUPPORTS_SET_PERF_LVL, ScmiDomainState, ScmiMsgHeader,
+    ScmiOpp, ScmiStatus, decode_describe_levels, validate_scmi_frame,
 };
 
 #[kani::proof]
@@ -167,5 +170,92 @@ fn apple_dvfs_cmd_and_status_roundtrip() {
         assert_eq!(prof.decode_cur_pstate(status), Some(pstate));
     } else {
         assert!(prof.encode_cmd(pstate).is_none());
+    }
+}
+
+#[kani::proof]
+fn scmi_frame_bounds_and_poison_fail_closed() {
+    let buf: [u8; 16] = kani::any();
+    let len: u8 = kani::any();
+    let max_payload: u16 = kani::any();
+    let slice_len = (len as usize) % (buf.len() + 1);
+    let res = validate_scmi_frame(&buf[..slice_len], max_payload as usize);
+    if let Ok((hdr, payload)) = res {
+        assert!((max_payload as usize) <= SCMI_MAX_MSG_BYTES);
+        assert!(slice_len >= 4);
+        assert!(payload.len() == slice_len - 4);
+        assert!(payload.len() <= max_payload as usize);
+        assert!(hdr.msg_type != SCMI_MSG_TYPE_RESERVED);
+        assert!(hdr.protocol_id == SCMI_PROTOCOL_PERF);
+    } else if slice_len >= 4 && (max_payload as usize) <= SCMI_MAX_MSG_BYTES {
+        let raw_hdr = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+        if raw_hdr == u32::MAX && slice_len - 4 <= max_payload as usize {
+            assert_eq!(res, Err(ScmiStatus::HardwareError));
+        }
+    }
+}
+
+#[kani::proof]
+fn cppc_clamp_checked_and_pcc_poison_rejected() {
+    let caps = CppcPerfCaps {
+        guaranteed_perf: kani::any(),
+        highest_perf: kani::any(),
+        nominal_perf: kani::any(),
+        reference_perf: kani::any(),
+        lowest_perf: kani::any(),
+        lowest_nonlinear_perf: kani::any(),
+        lowest_freq_mhz: kani::any(),
+        nominal_freq_mhz: kani::any(),
+    };
+    let ctrls = CppcPerfCtrls {
+        min_perf: kani::any(),
+        max_perf: kani::any(),
+        desired_perf: kani::any(),
+        energy_perf: kani::any(),
+        auto_sel: kani::any(),
+        min_perf_valid: kani::any(),
+    };
+    if let Ok(clamped) = ctrls.clamp_checked(caps) {
+        assert!(caps.lowest_perf > 0);
+        assert!(caps.lowest_perf <= clamped.min_perf);
+        assert!(clamped.min_perf <= clamped.desired_perf);
+        assert!(clamped.desired_perf <= clamped.max_perf);
+        assert!(clamped.max_perf <= caps.highest_perf);
+    }
+    let raw_pcc: [u8; 8] = kani::any();
+    if let Ok(hdr) = CppcPccHeader::decode(&raw_pcc) {
+        assert!(hdr.signature != u32::MAX);
+        assert!(hdr.status != u16::MAX);
+    }
+}
+
+#[kani::proof]
+fn amu_wrap_safe_delta_and_poison_rejected() {
+    let prev: u64 = kani::any();
+    let cur: u64 = kani::any();
+    match wrap_safe_delta(prev, cur) {
+        Some(delta) => {
+            assert!(prev != AMU_POISON_COUNTER && cur != AMU_POISON_COUNTER);
+            assert!(delta == cur.wrapping_sub(prev));
+        }
+        None => {
+            assert!(prev == AMU_POISON_COUNTER || cur == AMU_POISON_COUNTER);
+        }
+    }
+}
+
+#[kani::proof]
+fn em_eas_checked_energy_no_overflow() {
+    let max_util: u64 = kani::any();
+    let sum_util: u64 = kani::any();
+    let dom: EmPerfDomain<2> = EmPerfDomain::new(
+        0,
+        512,
+        EM_PERF_DOMAIN_SKIP_INEFFICIENCIES,
+        &[(1_000_000, 100_000), (2_000_000, 300_000)],
+    )
+    .unwrap();
+    if let Some(e) = dom.checked_energy(max_util, sum_util, 512) {
+        assert_eq!(e, dom.compute_energy(max_util, sum_util, 512));
     }
 }
