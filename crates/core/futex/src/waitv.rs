@@ -49,6 +49,37 @@ pub enum WaitvOutcome {
     TimedOut,
 }
 
+/// Validates a bounded `futex_waitv` batch (explicit non-zero `max_entries`,
+/// header, single-pass per-entry alignment/flags/reserved, and duplicate
+/// `(uaddr, private)` rejection).
+pub fn validate_waitv_batch_bounded(
+    entries: &[FutexWaitvEntry],
+    flags: u32,
+    max_entries: usize,
+) -> Result<usize, FutexError> {
+    if max_entries == 0 || max_entries > FUTEX_WAITV_MAX {
+        return Err(FutexError::InvalidValue);
+    }
+    let nr = u32::try_from(entries.len()).map_err(|_| FutexError::InvalidValue)?;
+    validate_futex2_waitv_header(nr, flags)?;
+    if entries.len() > max_entries {
+        return Err(FutexError::InvalidValue);
+    }
+    let mut seen = [(0u64, false); FUTEX_WAITV_MAX];
+    for (i, e) in entries.iter().enumerate() {
+        let priv_i = validate_futex2_waitv_entry(e.val, e.uaddr, e.flags, e.reserved)?;
+        let mut j = 0usize;
+        while j < i {
+            if seen[j].0 == e.uaddr && seen[j].1 == priv_i {
+                return Err(FutexError::InvalidValue);
+            }
+            j += 1;
+        }
+        seen[i] = (e.uaddr, priv_i);
+    }
+    Ok(entries.len())
+}
+
 /// Validates a full `futex_waitv` batch (header, per-entry alignment/flags/reserved,
 /// and duplicate `(uaddr, private)` rejection).
 pub fn decode_waitv_batch(
@@ -57,28 +88,7 @@ pub fn decode_waitv_batch(
     max_entries: usize,
 ) -> Result<usize, FutexError> {
     let cap = max_entries.min(FUTEX_WAITV_MAX);
-    let nr = u32::try_from(entries.len()).map_err(|_| FutexError::InvalidValue)?;
-    validate_futex2_waitv_header(nr, flags)?;
-    if entries.len() > cap {
-        return Err(FutexError::InvalidValue);
-    }
-    let mut i = 0usize;
-    while i < entries.len() {
-        let e = entries[i];
-        let private_i = validate_futex2_waitv_entry(e.val, e.uaddr, e.flags, e.reserved)?;
-        let mut j = 0usize;
-        while j < i {
-            let prev = entries[j];
-            let private_j =
-                validate_futex2_waitv_entry(prev.val, prev.uaddr, prev.flags, prev.reserved)?;
-            if prev.uaddr == e.uaddr && private_j == private_i {
-                return Err(FutexError::InvalidValue);
-            }
-            j += 1;
-        }
-        i += 1;
-    }
-    Ok(entries.len())
+    validate_waitv_batch_bounded(entries, flags, cap)
 }
 
 /// Lock-free terminal latch enforcing mutual exclusion between wakeup and timeout.
@@ -301,6 +311,15 @@ mod tests {
             decode_waitv_batch(&bad_res, 0, 8),
             Err(FutexError::InvalidValue)
         );
+        // Bounded helper rejects zero or oversized `max_entries`.
+        assert_eq!(
+            validate_waitv_batch_bounded(&ok, 0, 0),
+            Err(FutexError::InvalidValue)
+        );
+        assert_eq!(
+            validate_waitv_batch_bounded(&ok, 0, FUTEX_WAITV_MAX + 1),
+            Err(FutexError::InvalidValue)
+        );
     }
 
     #[test]
@@ -351,5 +370,12 @@ mod waitv_kani_proofs {
         assert_ne!(w_ok, t_ok);
         let final_state = latch.load();
         assert!(final_state == WAITV_WOKEN || final_state == WAITV_TIMED_OUT);
+    }
+
+    #[kani::proof]
+    fn kani_waitv_bounded_cap_rejects_invalid() {
+        let cap: usize = kani::any();
+        let res = validate_waitv_batch_bounded(&[], 0, cap);
+        assert!(res.is_err());
     }
 }
