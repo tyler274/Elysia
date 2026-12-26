@@ -112,6 +112,28 @@ impl PtePermissions {
         self.cow
     }
 
+    /// Returns `true` iff the mapping is not simultaneously writable and executable (W^X).
+    #[must_use]
+    pub const fn is_wx_safe(self) -> bool {
+        !(self.write && self.execute)
+    }
+
+    /// Returns `true` iff the mapping is not simultaneously writable and CoW.
+    #[must_use]
+    pub const fn is_cow_safe(self) -> bool {
+        !(self.write && self.cow)
+    }
+
+    /// Validates both W^X and CoW exclusivity invariants, returning `None` on violation.
+    #[must_use]
+    pub const fn checked_wx(self) -> Option<Self> {
+        if self.is_wx_safe() && self.is_cow_safe() {
+            Some(self)
+        } else {
+            None
+        }
+    }
+
     /// Converts a writable permission set into its Copy-on-Write equivalent.
     ///
     /// This method enforces the invariant that a mapping cannot be both
@@ -270,5 +292,14 @@ mod tests {
 
         let cow_exec_perms = PtePermissions::rwx(false).into_cow();
         assert_eq!(format!("{cow_exec_perms}"), "rcx k");
+    }
+
+    #[test]
+    fn test_checked_wx_rejects_rwx() {
+        assert!(PtePermissions::ro(true).checked_wx().is_some());
+        assert!(PtePermissions::rw(true).checked_wx().is_some());
+        assert!(PtePermissions::rx(true).checked_wx().is_some());
+        assert!(PtePermissions::rwx(true).checked_wx().is_none());
+        assert!(!PtePermissions::rwx(false).is_wx_safe());
     }
 }

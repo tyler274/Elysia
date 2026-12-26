@@ -178,3 +178,18 @@ fn kani_take_once_cell_single_consume() {
     assert!(cell.take().is_none());
     assert!(cell.try_init(v2).is_err());
 }
+
+#[kani::proof]
+fn kani_take_once_zeroed_single_consume() {
+    use crate::early_init::TakeOnceCell;
+
+    let v1: u32 = kani::any();
+    let v2: u32 = kani::any();
+    let cell: TakeOnceCell<u32> = TakeOnceCell::new();
+
+    assert!(cell.take_zeroed().is_none());
+    assert!(cell.try_init(v1).is_ok());
+    assert_eq!(cell.take_zeroed(), Some(v1));
+    assert!(cell.take_zeroed().is_none());
+    assert!(cell.try_init(v2).is_err());
+}

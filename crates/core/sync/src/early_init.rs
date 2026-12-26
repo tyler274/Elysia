@@ -391,4 +391,30 @@ mod loom_tests {
             assert!((r1 == Some(77) && r2.is_none()) || (r1.is_none() && r2 == Some(77)));
         });
     }
+
+    #[test]
+    fn loom_take_once_zeroed_single_consumer_and_init_race() {
+        loom::model(|| {
+            let cell = Arc::new(TakeOnceCell::<[u8; 4]>::new());
+            let c_init = cell.clone();
+            let c_take1 = cell.clone();
+            let c_take2 = cell.clone();
+
+            let t_init = thread::spawn(move || c_init.try_init([0xAB; 4]).is_ok());
+            let t_take1 = thread::spawn(move || c_take1.take_zeroed());
+            let t_take2 = thread::spawn(move || c_take2.take_zeroed());
+
+            assert!(t_init.join().unwrap());
+            let r1 = t_take1.join().unwrap();
+            let r2 = t_take2.join().unwrap();
+            assert!(!(r1.is_some() && r2.is_some()));
+            if let Some(v) = r1.or(r2) {
+                assert_eq!(v, [0xAB; 4]);
+            } else {
+                // Both consumers observed state before READY; final drain succeeds once.
+                assert_eq!(cell.take_zeroed(), Some([0xAB; 4]));
+            }
+            assert_eq!(cell.take_zeroed(), None);
+        });
+    }
 }

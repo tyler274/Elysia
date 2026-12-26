@@ -172,6 +172,48 @@ pub const fn siginfo_normal_exit(code: u32) -> (i32, i32) {
     (CLD_EXITED, code as i32)
 }
 
+/// Maximum valid POSIX/Linux signal number encoded in `wait4` `wstatus`.
+pub const MAX_WAIT_SIGNAL: i32 = 64;
+
+/// Poisoned PID/PGID/PIDFD identifier rejected in `waitid` selector validation.
+pub const WAIT_POISON_ID: u32 = u32::MAX;
+
+/// Checked `wait4(2)` signal-termination `wstatus` encoder rejecting out-of-range signals.
+pub const fn checked_status_signal_exit(signal_num: i32, core: bool) -> Result<i32, WaitError> {
+    if signal_num < 1 || signal_num > MAX_WAIT_SIGNAL {
+        return Err(WaitError::InvalidValue);
+    }
+    Ok(signal_num | if core { 0x80 } else { 0x0 })
+}
+
+/// Checked `wait4(2)` group-stop `wstatus` encoder rejecting out-of-range signals.
+pub const fn checked_status_stop(signal_num: i32) -> Result<i32, WaitError> {
+    if signal_num < 1 || signal_num > MAX_WAIT_SIGNAL {
+        return Err(WaitError::InvalidValue);
+    }
+    Ok((signal_num << 8) | 0x7f)
+}
+
+/// Validates a full `waitid(2)` selector tuple (`idtype`, `id`, `options`),
+/// requiring at least one event flag (`WEXITED | WSTOPPED | WCONTINUED`) and
+/// rejecting `WAIT_POISON_ID` on targeted selectors.
+pub fn validate_waitid_selector(
+    idtype: i32,
+    id: u32,
+    raw_flags: u32,
+) -> Result<(IdType, WaitFlags), WaitError> {
+    let kind = IdType::try_from(idtype)?;
+    let flags = validate_waitid_flags(raw_flags)?;
+    let event_mask = WaitFlags::WEXITED | WaitFlags::WSTOPPED | WaitFlags::WCONTINUED;
+    if !flags.intersects(event_mask) {
+        return Err(WaitError::InvalidValue);
+    }
+    if !matches!(kind, IdType::P_ALL) && id == WAIT_POISON_ID {
+        return Err(WaitError::InvalidValue);
+    }
+    Ok((kind, flags))
+}
+
 /// Encodes `(si_code, si_status)` for `waitid(2)` signal termination.
 #[must_use]
 pub const fn siginfo_signal_exit(signal_num: i32, core: bool) -> (i32, i32) {
@@ -230,5 +272,54 @@ mod tests {
         assert_eq!(siginfo_normal_exit(7), (CLD_EXITED, 7));
         assert_eq!(siginfo_signal_exit(11, true), (CLD_DUMPED, 11));
         assert_eq!(siginfo_signal_exit(15, false), (CLD_KILLED, 15));
+
+        assert_eq!(checked_status_signal_exit(9, false), Ok(9));
+        assert_eq!(
+            checked_status_signal_exit(0, false),
+            Err(WaitError::InvalidValue)
+        );
+        assert_eq!(
+            checked_status_signal_exit(65, true),
+            Err(WaitError::InvalidValue)
+        );
+        assert_eq!(checked_status_stop(19), Ok((19 << 8) | 0x7f));
+        assert_eq!(checked_status_stop(-1), Err(WaitError::InvalidValue));
+        assert!(validate_waitid_selector(1, 42, WaitFlags::WEXITED.bits()).is_ok());
+        assert_eq!(
+            validate_waitid_selector(1, 42, WaitFlags::WNOHANG.bits()),
+            Err(WaitError::InvalidValue)
+        );
+        assert_eq!(
+            validate_waitid_selector(1, WAIT_POISON_ID, WaitFlags::WEXITED.bits()),
+            Err(WaitError::InvalidValue)
+        );
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_checked_wait_status_and_selector_fail_closed() {
+        let sig: i32 = kani::any();
+        let core: bool = kani::any();
+        if checked_status_signal_exit(sig, core).is_ok() {
+            assert!(sig >= 1 && sig <= MAX_WAIT_SIGNAL);
+        }
+        if checked_status_stop(sig).is_ok() {
+            assert!(sig >= 1 && sig <= MAX_WAIT_SIGNAL);
+        }
+        let idtype: i32 = kani::any();
+        let id: u32 = kani::any();
+        let raw_flags: u32 = kani::any();
+        if let Ok((kind, flags)) = validate_waitid_selector(idtype, id, raw_flags) {
+            assert!(
+                flags.intersects(WaitFlags::WEXITED | WaitFlags::WSTOPPED | WaitFlags::WCONTINUED)
+            );
+            if !matches!(kind, IdType::P_ALL) {
+                assert!(id != WAIT_POISON_ID);
+            }
+        }
     }
 }

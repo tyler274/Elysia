@@ -1,0 +1,18 @@
+[[entry]]
+proof = "formal/verus/w73b_core_mem_clone_sync_invariants.rs"
+targets = [
+    "crates/core/memory/src/region.rs",
+    "crates/core/memory/src/paging/permissions.rs",
+    "crates/core/clone/src/lib.rs",
+    "crates/core/exit-state/src/lib.rs",
+    "crates/core/wait/src/lib.rs",
+]
+symbols = [
+    "checked_overlaps",
+    "checked_wx",
+    "validate_clone3_args",
+    "can_transition_lifecycle",
+    "checked_status_signal_exit",
+]
+constants = { CLONE3_MIN_ARGS_SIZE = 64, CLONE3_MAX_ARGS_SIZE = 4096, CLONE3_STACK_ALIGN = 16, CLONE3_MAX_SET_TID_DEPTH = 32, CLONE3_MAX_EXIT_SIGNAL = 64, MAX_WAIT_SIGNAL = 64 }
+binding = "model-bound"
