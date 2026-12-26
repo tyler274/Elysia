@@ -99,8 +99,12 @@ mod hw {
 
     use elysia_zfs::crypto::ct_eq_16;
 
+    /// # Safety
+    ///
+    /// Caller must verify runtime support for `aes,sse4.1,ssse3`.
     #[target_feature(enable = "aes,sse4.1,ssse3")]
     pub(super) unsafe fn expand_aes256_keys(key: &[u8; 32]) -> [__m128i; 15] {
+        // SAFETY: Internal helper called only from `expand_aes256_keys` (`aes,sse4.1,ssse3`).
         #[target_feature(enable = "aes,sse4.1,ssse3")]
         #[inline]
         unsafe fn assist1(a: __m128i, b: __m128i) -> __m128i {
@@ -114,6 +118,7 @@ mod hw {
             _mm_xor_si128(a, b)
         }
 
+        // SAFETY: Internal helper called only from `expand_aes256_keys` (`aes,sse4.1,ssse3`).
         #[target_feature(enable = "aes,sse4.1,ssse3")]
         #[inline]
         unsafe fn assist2(a: __m128i, b: __m128i) -> __m128i {
@@ -153,6 +158,7 @@ mod hw {
         rk
     }
 
+    // SAFETY: Caller must enable `aes,sse4.1,ssse3` before calling.
     #[target_feature(enable = "aes,sse4.1,ssse3")]
     #[inline]
     unsafe fn aes256_encrypt_block(rk: &[__m128i; 15], block: __m128i) -> __m128i {
@@ -167,6 +173,10 @@ mod hw {
     ///
     /// Exact Intel whitepaper ("Intel Carry-Less Multiplication Instruction and its Usage
     /// for Computing the GCM Mode", Gueron & Kounavis) reflected Karatsuba multiplication.
+    ///
+    /// # Safety
+    ///
+    /// Caller must verify runtime support for `pclmulqdq,sse4.1,ssse3`.
     #[target_feature(enable = "pclmulqdq,sse4.1,ssse3")]
     #[inline]
     unsafe fn ghash_mul(a: __m128i, b: __m128i) -> __m128i {
@@ -217,6 +227,7 @@ mod hw {
         _mm_xor_si128(tmp6, tmp3)
     }
 
+    // SAFETY: Caller must verify runtime support for `pclmulqdq,sse4.1,ssse3`.
     #[target_feature(enable = "pclmulqdq,sse4.1,ssse3")]
     unsafe fn compute_ghash(h_be: __m128i, aad: &[u8], ct: &[u8]) -> [u8; 16] {
         let bswap = _mm_setr_epi8(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
@@ -273,6 +284,7 @@ mod hw {
         out
     }
 
+    // SAFETY: Caller must verify runtime support for `aes,sse4.1,ssse3`.
     #[target_feature(enable = "aes,sse4.1,ssse3")]
     unsafe fn ctr_xor_aesni(
         rk: &[__m128i; 15],
@@ -317,6 +329,11 @@ mod hw {
     }
 
     /// 4-block parallel 512-bit `VAES` CTR XOR (`_mm512_aesenc_epi128` / `_mm512_aesenclast_epi128`).
+    ///
+    /// # Safety
+    ///
+    /// Caller must verify runtime support for `vaes,avx512f,avx512bw,avx512dq,avx512vl,aes,sse4.1,ssse3`
+    /// and OS XSAVE state.
     #[target_feature(enable = "vaes,avx512f,avx512bw,avx512dq,avx512vl,aes,sse4.1,ssse3")]
     unsafe fn ctr_xor_vaes(rk: &[__m128i; 15], iv: &[u8; 12], src: &[u8], dst: &mut [u8]) {
         use core::arch::x86_64::{
@@ -362,6 +379,9 @@ mod hw {
         }
     }
 
+    /// # Safety
+    ///
+    /// Caller must verify runtime support for `aes,pclmulqdq,sse4.1,ssse3`.
     #[target_feature(enable = "aes,pclmulqdq,sse4.1,ssse3")]
     pub(super) unsafe fn aes256_gcm_encrypt_aesni(
         key: &[u8; 32],
@@ -395,6 +415,9 @@ mod hw {
         tag
     }
 
+    /// # Safety
+    ///
+    /// Caller must verify runtime support for `aes,pclmulqdq,sse4.1,ssse3`.
     #[target_feature(enable = "aes,pclmulqdq,sse4.1,ssse3")]
     pub(super) unsafe fn aes256_gcm_decrypt_aesni(
         key: &[u8; 32],
@@ -430,6 +453,10 @@ mod hw {
         }
     }
 
+    /// # Safety
+    ///
+    /// Caller must verify runtime support for `vaes,vpclmulqdq,avx512f,avx512bw,avx512dq,avx512vl,aes,pclmulqdq,sse4.1,ssse3`
+    /// and OS XSAVE state.
     #[target_feature(
         enable = "vaes,vpclmulqdq,avx512f,avx512bw,avx512dq,avx512vl,aes,pclmulqdq,sse4.1,ssse3"
     )]
@@ -462,6 +489,10 @@ mod hw {
         }
     }
 
+    /// # Safety
+    ///
+    /// Caller must verify runtime support for `vaes,vpclmulqdq,avx512f,avx512bw,avx512dq,avx512vl,aes,pclmulqdq,sse4.1,ssse3`
+    /// and OS XSAVE state.
     #[target_feature(
         enable = "vaes,vpclmulqdq,avx512f,avx512bw,avx512dq,avx512vl,aes,pclmulqdq,sse4.1,ssse3"
     )]

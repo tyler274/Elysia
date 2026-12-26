@@ -17,6 +17,9 @@ use core::arch::asm;
 use cpu::fault_recovery::{ExTable, ExTableEntry};
 
 #[cfg(target_os = "none")]
+// SAFETY: These linker-script boundary symbols define the read-only
+// `.__elysia_ex_table` section on bare-metal targets and are only addressed via
+// `&raw const` to derive the slice bounds.
 unsafe extern "C" {
     static __start_elysia_ex_table: u8;
     static __stop_elysia_ex_table: u8;

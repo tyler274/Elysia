@@ -36,19 +36,18 @@ pub unsafe trait Pod: Sized {}
 // SAFETY: ZST has zero bytes, no padding, no invalid bit patterns, and no
 // interior mutability.
 unsafe impl Pod for () {}
-// SAFETY: Fixed-width integers have no padding, no interior mutability, and
-// every bit pattern is valid.
-unsafe impl Pod for u8 {}
-unsafe impl Pod for u16 {}
-unsafe impl Pod for u32 {}
-unsafe impl Pod for u64 {}
-unsafe impl Pod for u128 {}
-unsafe impl Pod for usize {}
-unsafe impl Pod for i8 {}
-unsafe impl Pod for i16 {}
-unsafe impl Pod for i32 {}
-unsafe impl Pod for i64 {}
-unsafe impl Pod for i128 {}
+
+macro_rules! impl_pod_prim {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            // SAFETY: Fixed-width integers have no padding, no interior
+            // mutability, and every bit pattern is valid.
+            unsafe impl Pod for $ty {}
+        )+
+    };
+}
+
+impl_pod_prim!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128);
 // SAFETY: `[T; N]` stores `N` contiguous `T` elements with no padding between
 // elements; since `T: Pod`, all bytes are initialized, every bit pattern is
 // valid, and there is no interior mutability.

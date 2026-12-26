@@ -47,6 +47,9 @@ pub fn zio_checksum_sha256_simd(data: &[u8], caps: CpuSimdCaps) -> ZioCksum {
     zio_checksum_sha256(data)
 }
 
+/// # Safety
+///
+/// Caller must verify runtime support for `sha,sse4.1,ssse3` before calling.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "sha,sse4.1,ssse3")]
 unsafe fn sha256_shani(data: &[u8]) -> [u8; 32] {
@@ -57,6 +60,7 @@ unsafe fn sha256_shani(data: &[u8]) -> [u8; 32] {
         _mm_unpacklo_epi64,
     };
 
+    // SAFETY: Internal helper called only from `sha256_shani` with `sha,sse4.1,ssse3` enabled.
     #[target_feature(enable = "sha,sse4.1,ssse3")]
     #[inline]
     unsafe fn compress_block(state0: &mut __m128i, state1: &mut __m128i, block: &[u8; 64]) {

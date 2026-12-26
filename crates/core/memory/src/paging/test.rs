@@ -56,6 +56,8 @@ pub struct PassthroughMapper {
 }
 
 impl PageTableMapper for PassthroughMapper {
+    // SAFETY: Implements `PageTableMapper::with_page_table` for identity-mapped
+    // host test tables; caller guarantees `pa` points to a valid live `PgTableArray<T>`.
     unsafe fn with_page_table<T: PgTable, R>(
         &mut self,
         pa: TPA<PgTableArray<T>>,

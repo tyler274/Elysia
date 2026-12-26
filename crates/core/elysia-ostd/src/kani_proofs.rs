@@ -62,3 +62,16 @@ fn kani_mmio_bar_window_and_poison_guards() {
         assert!(base.checked_add(len).is_some_and(|end| end <= limit));
     }
 }
+
+#[kani::proof]
+fn kani_uaccess_result_from_status_exact() {
+    use crate::uaccess_fixup::UAccessResult;
+
+    let raw: u64 = kani::any();
+    match UAccessResult::from_status(raw) {
+        Some(UAccessResult::Ok) => assert_eq!(raw, 0),
+        Some(UAccessResult::AbortDenied) => assert_eq!(raw, 1),
+        Some(UAccessResult::AbortDeferred) => assert_eq!(raw, 2),
+        None => assert!(raw > 2),
+    }
+}

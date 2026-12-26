@@ -1,0 +1,15 @@
+[[entry]]
+proof = "formal/verus/w79g_uaccess_fixup_invariants.rs"
+targets = [
+    "crates/core/elysia-ostd/src/uaccess_fixup.rs",
+]
+symbols = [
+    "UAccessResult",
+    "UAccessOutcome",
+    "from_status",
+    "reclaim_deferred_fault",
+    "drop_deferred_fault",
+    "poll_uaccess",
+]
+constants = {}
+binding = "model-bound"

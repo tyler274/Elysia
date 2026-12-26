@@ -265,6 +265,8 @@ impl<T: Send + Sync, CPU: CpuOps> PerCpu<T, CPU> {
 
 // Implement the type-erased initializer trait.
 impl<T: Send, CPU: CpuOps> PerCpuInitializer for PerCpu<T, CPU> {
+    // SAFETY: Caller guarantees single-threaded boot initialization before any
+    // core reads its per-CPU slot.
     unsafe fn init(&self, num_cpus: usize) {
         let mut values = Vec::with_capacity(num_cpus);
         for _ in 0..num_cpus {
@@ -306,6 +308,8 @@ unsafe impl<T: Send, CPU: CpuOps> Sync for PerCpu<T, CPU> {}
 /// pointers provided by the linker script. The caller must ensure that the
 /// `__percpu_start` and `__percpu_end` symbols from the linker are valid.
 pub unsafe fn setup_percpu(num_cpus: usize) {
+    // SAFETY: Linker-script boundary symbols for the `.percpu` section; only
+    // their addresses are read to iterate `PerCpuInitializer` entries.
     unsafe extern "C" {
         static __percpu_start: u8;
         static __percpu_end: u8;
