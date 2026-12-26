@@ -12,6 +12,10 @@
 //! - Loom-checked atomic pin-vs-TXG-commit fence lifecycle ([`P2pPinTxgCoordinator`]).
 //! - Fixed-point (`no_std`, zero-float) P2P vs host-bounce latency and bandwidth model.
 
+use crate::flash_geometry::{
+    FlashGeometryError, NVME_LEGACY_LBADS, NvmeNamespaceGeometry, physical_lba_ranges_overlap,
+    validate_lba_transfer,
+};
 use crate::sync_prim::{AtomicU64, Ordering};
 
 /// Required NVMe/GPU P2P DMA alignment unit in bytes (`4 KiB`).
@@ -168,8 +172,18 @@ pub struct P2pExtent {
 }
 
 impl P2pExtent {
-    /// Validates non-zero length, 4 KiB alignment, and overflow-free bounds.
+    /// Validates non-zero length, 4 KiB alignment, and overflow-free bounds using the
+    /// legacy 512-byte sector size (`lbads = 9`).
     pub const fn validate_bounds(&self) -> Result<(), P2pError> {
+        self.validate_bounds_with_geometry(NvmeNamespaceGeometry::LEGACY_512)
+    }
+
+    /// Validates non-zero length, 4 KiB and namespace `lbads` alignment, and overflow-free
+    /// LBA/offset bounds for `geom`.
+    pub const fn validate_bounds_with_geometry(
+        &self,
+        geom: NvmeNamespaceGeometry,
+    ) -> Result<(), P2pError> {
         if self.len_bytes == 0 {
             return Err(P2pError::EmptyExtent);
         }
@@ -178,13 +192,20 @@ impl P2pExtent {
         {
             return Err(P2pError::Unaligned);
         }
-        let sectors = self.len_bytes / NVME_P2P_SECTOR_SIZE;
-        if self.logical_offset.checked_add(self.len_bytes).is_none()
-            || self.physical_lba.checked_add(sectors).is_none()
-        {
+        if self.logical_offset.checked_add(self.len_bytes).is_none() {
             return Err(P2pError::Overflow);
         }
-        Ok(())
+        match validate_lba_transfer(self.physical_lba, self.len_bytes, geom.lbads) {
+            Ok(_) => Ok(()),
+            Err(FlashGeometryError::EmptyLength) => Err(P2pError::EmptyExtent),
+            Err(
+                FlashGeometryError::InvalidLbads(_)
+                | FlashGeometryError::InvalidAshift(_)
+                | FlashGeometryError::InvalidBlockSize(_)
+                | FlashGeometryError::UnalignedToLba { .. },
+            ) => Err(P2pError::Unaligned),
+            Err(FlashGeometryError::Overflow) => Err(P2pError::Overflow),
+        }
     }
 
     /// Returns `true` if in-place mutation of this extent is forbidden.
@@ -208,7 +229,7 @@ impl P2pExtent {
     }
 }
 
-/// Checks whether two physical LBA ranges on the same vdev overlap.
+/// Checks whether two physical LBA ranges on the same vdev overlap using 512-byte sectors.
 #[must_use]
 pub const fn physical_ranges_overlap(
     lba_a: u64,
@@ -216,15 +237,19 @@ pub const fn physical_ranges_overlap(
     lba_b: u64,
     len_bytes_b: u64,
 ) -> bool {
-    let sec_a = len_bytes_a / NVME_P2P_SECTOR_SIZE;
-    let sec_b = len_bytes_b / NVME_P2P_SECTOR_SIZE;
-    let Some(end_a) = lba_a.checked_add(sec_a) else {
-        return true;
-    };
-    let Some(end_b) = lba_b.checked_add(sec_b) else {
-        return true;
-    };
-    lba_a < end_b && lba_b < end_a
+    physical_lba_ranges_overlap(lba_a, len_bytes_a, lba_b, len_bytes_b, NVME_LEGACY_LBADS)
+}
+
+/// Checks whether two physical LBA ranges on the same vdev overlap using dynamic `lbads`.
+#[must_use]
+pub const fn physical_ranges_overlap_with_lbads(
+    lba_a: u64,
+    len_bytes_a: u64,
+    lba_b: u64,
+    len_bytes_b: u64,
+    lbads: u8,
+) -> bool {
+    physical_lba_ranges_overlap(lba_a, len_bytes_a, lba_b, len_bytes_b, lbads)
 }
 
 /// Fail-closed PCIe ACS / `AMD-Vi` eligibility evaluator.
@@ -256,7 +281,8 @@ pub const fn evaluate_p2p_route_eligibility(route: P2pRouteInput) -> P2pPlanOutc
     }
 }
 
-/// Plans a direct NVMe <-> GPU `dma-buf` P2P operation for `extent`.
+/// Plans a direct NVMe <-> GPU `dma-buf` P2P operation for `extent` using the
+/// legacy 512-byte sector size (`lbads = 9`).
 ///
 /// Enforces bounds checking, fail-closed ACS/IOMMU gating, CoW protection on
 /// `GpuToNvme` writes, transparent host-bounce fallback for compressed /
@@ -266,7 +292,18 @@ pub const fn plan_extent_io(
     dir: P2pDirection,
     route: P2pRouteInput,
 ) -> Result<P2pPlanOutcome, P2pError> {
-    if let Err(e) = extent.validate_bounds() {
+    plan_extent_io_with_geometry(extent, dir, route, NvmeNamespaceGeometry::LEGACY_512)
+}
+
+/// Plans a direct NVMe <-> GPU `dma-buf` P2P operation for `extent` using explicit
+/// namespace geometry (`lbads` / `NPWG`).
+pub const fn plan_extent_io_with_geometry(
+    extent: &P2pExtent,
+    dir: P2pDirection,
+    route: P2pRouteInput,
+    geom: NvmeNamespaceGeometry,
+) -> Result<P2pPlanOutcome, P2pError> {
+    if let Err(e) = extent.validate_bounds_with_geometry(geom) {
         return Err(e);
     }
     if matches!(dir, P2pDirection::GpuToNvme) && extent.is_cow_protected() {
@@ -312,7 +349,8 @@ pub struct CowWritePlan {
     pub checksum: u64,
 }
 
-/// Plans a CoW-preserving GPU -> NVMe write without mutating `active` in place.
+/// Plans a CoW-preserving GPU -> NVMe write without mutating `active` in place,
+/// using the legacy 512-byte sector size (`lbads = 9`).
 ///
 /// Always requires `new_txg > active.txg_born` and a physically non-overlapping
 /// destination LBA range `[new_lba, new_lba + len_bytes / 512)`.
@@ -323,21 +361,45 @@ pub const fn plan_cow_write_txg(
     payload_csum: u64,
     route: P2pRouteInput,
 ) -> Result<CowWritePlan, P2pError> {
-    if let Err(e) = active.validate_bounds() {
+    plan_cow_write_txg_with_geometry(
+        active,
+        new_lba,
+        new_txg,
+        payload_csum,
+        route,
+        NvmeNamespaceGeometry::LEGACY_512,
+    )
+}
+
+/// Plans a CoW-preserving GPU -> NVMe write without mutating `active` in place,
+/// using explicit namespace geometry (`lbads` / `NPWG`).
+pub const fn plan_cow_write_txg_with_geometry(
+    active: &P2pExtent,
+    new_lba: u64,
+    new_txg: u64,
+    payload_csum: u64,
+    route: P2pRouteInput,
+    geom: NvmeNamespaceGeometry,
+) -> Result<CowWritePlan, P2pError> {
+    if let Err(e) = active.validate_bounds_with_geometry(geom) {
         return Err(e);
     }
     if new_txg <= active.txg_born {
         return Err(P2pError::InvalidTxgOrder);
     }
-    let sectors = active.len_bytes / NVME_P2P_SECTOR_SIZE;
-    if new_lba.checked_add(sectors).is_none() {
-        return Err(P2pError::Overflow);
+    if let Err(e) = validate_lba_transfer(new_lba, active.len_bytes, geom.lbads) {
+        return match e {
+            FlashGeometryError::Overflow => Err(P2pError::Overflow),
+            FlashGeometryError::EmptyLength => Err(P2pError::EmptyExtent),
+            _ => Err(P2pError::Unaligned),
+        };
     }
-    if physical_ranges_overlap(
+    if physical_lba_ranges_overlap(
         active.physical_lba,
         active.len_bytes,
         new_lba,
         active.len_bytes,
+        geom.lbads,
     ) {
         return Err(P2pError::CowExtentOverlap);
     }
@@ -359,10 +421,11 @@ pub const fn plan_cow_write_txg(
             gpu_csum_capable: active.flags.gpu_csum_capable,
         },
     };
-    let chosen = match plan_extent_io(&candidate, P2pDirection::GpuToNvme, route) {
-        Ok(o) => o,
-        Err(e) => return Err(e),
-    };
+    let chosen =
+        match plan_extent_io_with_geometry(&candidate, P2pDirection::GpuToNvme, route, geom) {
+            Ok(o) => o,
+            Err(e) => return Err(e),
+        };
     Ok(CowWritePlan {
         old_lba: active.physical_lba,
         new_lba,
@@ -739,6 +802,36 @@ mod tests {
         assert!(perf.p2p_latency_ns < perf.bounce_latency_ns);
         assert!(perf.p2p_bandwidth_mib_s > perf.bounce_bandwidth_mib_s);
         assert!(perf.speedup_x100 > 100);
+    }
+
+    #[test]
+    fn dynamic_lba_geometry_validates_and_detects_cow_overlap() {
+        let r = clean_route();
+        let g4k = NvmeNamespaceGeometry::NATIVE_4K;
+        let g16k = NvmeNamespaceGeometry::new(14, 1).unwrap();
+        let snap = plain_extent(true); // 64 KiB = 16 * 4 KiB LBAs = 4 * 16 KiB LBAs.
+
+        // At 4 KiB LBAs, old range is [1024, 1040). LBA 1039 overlaps; 1040 is disjoint.
+        assert_eq!(
+            plan_cow_write_txg_with_geometry(&snap, 1039, 11, 0xaaaa, r, g4k),
+            Err(P2pError::CowExtentOverlap)
+        );
+        let plan = plan_cow_write_txg_with_geometry(&snap, 1040, 11, 0xbbbb, r, g4k).unwrap();
+        assert_eq!(plan.new_lba, 1040);
+
+        // At 16 KiB LBAs, 64 KiB is aligned; a 4 KiB extent must be rejected as Unaligned.
+        let mut small = plain_extent(false);
+        small.len_bytes = 4096;
+        assert_eq!(
+            plan_extent_io_with_geometry(&small, P2pDirection::NvmeToGpu, r, g16k),
+            Err(P2pError::Unaligned)
+        );
+        assert!(
+            plan_extent_io_with_geometry(&plain_extent(false), P2pDirection::NvmeToGpu, r, g16k)
+                .is_ok()
+        );
+        assert!(physical_ranges_overlap_with_lbads(10, 8192, 11, 4096, 12));
+        assert!(!physical_ranges_overlap_with_lbads(10, 4096, 11, 4096, 12));
     }
 }
 
