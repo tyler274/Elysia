@@ -1,0 +1,22 @@
+[[entry]]
+proof = "formal/verus/w69c_macho_darwin_invariants.rs"
+targets = [
+  "crates/core/macho/src/header.rs",
+  "crates/core/macho/src/chained_fixups.rs",
+  "crates/core/macho/src/darwin_abi.rs",
+  "crates/core/macho/src/metal_bridge.rs",
+]
+symbols = [
+  "fat_slices_overlap",
+  "parse_fat_slices",
+  "ChainedFixupsHeader",
+  "decode_chained_ptr_64",
+  "walk_chained_fixups_page",
+  "AtomicPortState",
+  "AtomicMachPortTable",
+  "MetalRenderPipelineDesc",
+  "MetalComputePipelineDesc",
+  "MetalBufferCopyDesc",
+]
+constants = { MAX_FAT_ALIGN_EXP = 30, DYLD_CHAINED_FIXUPS_HEADER_SIZE = 28, MAX_CHAINED_IMPORTS = 65_536, MAX_METAL_BINDINGS = 32, MAX_METAL_THREADS_PER_GROUP = 1024 }
+binding = "model-bound"
