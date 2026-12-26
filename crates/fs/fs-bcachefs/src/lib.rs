@@ -345,6 +345,32 @@ mod tests {
             Some(BchError::BoundsOverflow)
         );
 
+        // 2b. Oversized meta_len (> DEFAULT_BLOCKS_PER_BUCKET * BCH_BLKSIZE) must fail closed before alloc.
+        let mut fs_big = mk_fs();
+        let mut big_sb = fs_big.sb.clone();
+        big_sb.seq = big_sb.seq.saturating_add(10);
+        for f in &mut big_sb.fields {
+            if f.field_type == 0x8000_0001 {
+                let over = (u64::from(DEFAULT_BLOCKS_PER_BUCKET) + 1) * (BCH_BLKSIZE as u64);
+                f.payload[16..24].copy_from_slice(&over.to_le_bytes());
+            }
+        }
+        let big_enc = big_sb.encode().expect("encode oversized meta_len sb");
+        for (i, chunk) in big_enc.as_chunks::<BCH_BLKSIZE>().0.iter().enumerate() {
+            fs_big
+                .dev_mut()
+                .write_block(1 + i as u64, chunk)
+                .expect("write sb0");
+            fs_big
+                .dev_mut()
+                .write_block(257 + i as u64, chunk)
+                .expect("write sb1");
+        }
+        assert_eq!(
+            Bcachefs::mount(fs_big.into_dev(), false).err(),
+            Some(BchError::InvalidBtree)
+        );
+
         // 3. Large fsync (> 4 KiB pending journal records) splits across ring blocks without dropping.
         let mut fs2 = mk_fs();
         let root = fs2.root_ino();

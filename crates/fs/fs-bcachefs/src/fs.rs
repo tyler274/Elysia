@@ -400,14 +400,21 @@ impl<D: BlockDev> Bcachefs<D> {
 
         // Load and CRC32C-verify the metadata snapshot BtreeNode.
         let meta_blocks = anchor.meta_len.div_ceil(BCH_BLKSIZE as u64);
+        if meta_blocks == 0 || meta_blocks > u64::from(DEFAULT_BLOCKS_PER_BUCKET) {
+            return Err(BchError::InvalidBtree);
+        }
         let meta_end = anchor
             .meta_blk
             .checked_add(meta_blocks)
             .ok_or(BchError::BoundsOverflow)?;
-        if meta_blocks == 0 || meta_end > blk_cnt {
+        if meta_end > blk_cnt {
             return Err(BchError::InvalidBtree);
         }
-        let mut meta_bytes = Vec::with_capacity((meta_blocks as usize) * BCH_BLKSIZE);
+        let meta_cap = usize::try_from(meta_blocks)
+            .ok()
+            .and_then(|b| b.checked_mul(BCH_BLKSIZE))
+            .ok_or(BchError::BoundsOverflow)?;
+        let mut meta_bytes = Vec::with_capacity(meta_cap);
         let mut tmp = [0u8; BCH_BLKSIZE];
         for i in 0..meta_blocks {
             let blk = anchor
@@ -1446,7 +1453,10 @@ impl<D: BlockDev> Bcachefs<D> {
         }
         next_sb.offset = BCH_SB_SECTOR;
 
-        self.dev.flush()?;
+        if let Err(err) = self.dev.flush() {
+            let _ = self.alloc.free_bucket(new_bucket);
+            return Err(err);
+        }
         self.sb = next_sb;
         self.journal_seq = next_seq;
         self.pending_journal.clear();
