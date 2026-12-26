@@ -1028,6 +1028,9 @@ impl<D: BlockDev> F2fs<D> {
         if !parent.is_dir() {
             return Err(F2fsError::NotADirectory);
         }
+        if self.lookup(parent_ino, name).is_ok() {
+            return Err(F2fsError::AlreadyExists);
+        }
         let new_ino = self.alloc_nid()?;
         let mut inode = InodeBlock::new(new_ino, S_IFREG | (mode & 0o7777), self.cp.checkpoint_ver);
         let mut iflags = F2FS_INLINE_DATA;
@@ -1058,6 +1061,9 @@ impl<D: BlockDev> F2fs<D> {
         let mut parent = self.load_inode(parent_ino)?;
         if !parent.is_dir() {
             return Err(F2fsError::NotADirectory);
+        }
+        if self.lookup(parent_ino, name).is_ok() {
+            return Err(F2fsError::AlreadyExists);
         }
         let new_ino = self.alloc_nid()?;
         let mut inode = InodeBlock::new(new_ino, S_IFDIR | (mode & 0o7777), self.cp.checkpoint_ver);
@@ -1103,7 +1109,11 @@ impl<D: BlockDev> F2fs<D> {
 
     /// Creates a symbolic link in `parent_ino` pointing to `target`.
     pub fn symlink(&mut self, parent_ino: u32, name: &str, target: &str) -> Result<u32> {
+        const MAX_SYMLINK_LEN: usize = 4096;
         self.ensure_writable()?;
+        if target.len() > MAX_SYMLINK_LEN {
+            return Err(F2fsError::InvalidName);
+        }
         let ino = self.create_typed_inode(parent_ino, name, S_IFLNK | 0o777, F2FS_FT_SYMLINK)?;
         self.write_at(ino, 0, target.as_bytes())?;
         Ok(ino)
@@ -1122,6 +1132,9 @@ impl<D: BlockDev> F2fs<D> {
         let mut parent = self.load_inode(parent_ino)?;
         if !parent.is_dir() {
             return Err(F2fsError::NotADirectory);
+        }
+        if self.lookup(parent_ino, name).is_ok() {
+            return Err(F2fsError::AlreadyExists);
         }
         let new_ino = self.alloc_nid()?;
         let mut inode = InodeBlock::new(new_ino, mode, self.cp.checkpoint_ver);
@@ -1146,11 +1159,16 @@ impl<D: BlockDev> F2fs<D> {
 
     /// Reads the target string of a symbolic link.
     pub fn readlink(&self, ino: u32) -> Result<String> {
+        const MAX_SYMLINK_LEN: u64 = 4096;
         let inode = self.load_inode(ino)?;
         if !inode.is_symlink() {
             return Err(F2fsError::InvalidNode);
         }
-        let len = inode.size() as usize;
+        let raw_len = inode.size();
+        if raw_len > MAX_SYMLINK_LEN {
+            return Err(F2fsError::CorruptData);
+        }
+        let len = raw_len as usize;
         let mut buf = vec![0u8; len];
         let got = self.read_at(ino, 0, &mut buf)?;
         buf.truncate(got);
@@ -1160,6 +1178,9 @@ impl<D: BlockDev> F2fs<D> {
     /// Adds a hard link to an existing non-directory inode.
     pub fn link(&mut self, parent_ino: u32, name: &str, target_ino: u32) -> Result<()> {
         self.ensure_writable()?;
+        if !is_valid_name(name.as_bytes()) {
+            return Err(F2fsError::InvalidName);
+        }
         let mut target = self.load_inode(target_ino)?;
         if target.is_dir() {
             return Err(F2fsError::IsDirectory);
@@ -1178,6 +1199,9 @@ impl<D: BlockDev> F2fs<D> {
     /// Removes a non-directory entry from `parent_ino` and frees its storage if `links` reaches 0.
     pub fn unlink(&mut self, parent_ino: u32, name: &str) -> Result<()> {
         self.ensure_writable()?;
+        if !is_valid_name(name.as_bytes()) {
+            return Err(F2fsError::InvalidName);
+        }
         let mut parent = self.load_inode(parent_ino)?;
         if !parent.is_dir() {
             return Err(F2fsError::NotADirectory);
@@ -1239,17 +1263,26 @@ impl<D: BlockDev> F2fs<D> {
         }
         let (src_ino, src_ftype) = self.lookup(old_parent_ino, old_name)?;
         let mut src = self.load_inode(src_ino)?;
-        // Reject moving a directory into itself or any of its descendants.
+        // Reject moving a directory into itself or any of its descendants (fail closed on deep/cyclic chains).
         if src.is_dir() && old_parent_ino != new_parent_ino {
             let mut cursor = new_parent_ino;
+            let mut reached_root = false;
             for _ in 0..MAX_RENAME_DEPTH {
                 if cursor == src_ino {
                     return Err(F2fsError::InvalidName);
                 }
                 if cursor == self.sb.root_ino {
+                    reached_root = true;
                     break;
                 }
-                cursor = self.load_inode(cursor)?.pino();
+                let next = self.load_inode(cursor)?.pino();
+                if next == cursor {
+                    return Err(F2fsError::CorruptData);
+                }
+                cursor = next;
+            }
+            if !reached_root {
+                return Err(F2fsError::CorruptData);
             }
         }
         if old_parent_ino == new_parent_ino
@@ -1794,25 +1827,27 @@ impl<D: BlockDev> F2fs<D> {
     /// Lists all extended attributes attached to `ino`.
     pub fn list_xattrs(&self, ino: u32) -> Result<Vec<XattrEntry>> {
         let inode = self.load_inode(ino)?;
+        let xnid = inode.xattr_nid();
+        if xnid != NULL_ADDR {
+            let nat = self.get_nat_entry(xnid)?;
+            if nat.block_addr != NULL_ADDR && self.sb.is_valid_main_blkaddr(nat.block_addr) {
+                let mut blk = [0u8; F2FS_BLKSIZE];
+                self.dev.read_block(u64::from(nat.block_addr), &mut blk)?;
+                return parse_xattrs(&blk[..F2FS_BLKSIZE - 24]);
+            }
+        }
         if let Some(inline) = inode.inline_xattr_slice() {
             return parse_xattrs(inline);
         }
-        let xnid = inode.xattr_nid();
-        if xnid == NULL_ADDR {
-            return Ok(Vec::new());
-        }
-        let nat = self.get_nat_entry(xnid)?;
-        if nat.block_addr == NULL_ADDR || !self.sb.is_valid_main_blkaddr(nat.block_addr) {
-            return Ok(Vec::new());
-        }
-        let mut blk = [0u8; F2FS_BLKSIZE];
-        self.dev.read_block(u64::from(nat.block_addr), &mut blk)?;
-        parse_xattrs(&blk[..F2FS_BLKSIZE - 24])
+        Ok(Vec::new())
     }
 
     /// Sets or updates an extended attribute on `ino` (uses external xattr node when inline is unavailable).
     pub fn set_xattr(&mut self, ino: u32, name_index: u8, name: &[u8], value: &[u8]) -> Result<()> {
         self.ensure_writable()?;
+        if name.is_empty() || name.len() > 255 {
+            return Err(F2fsError::InvalidName);
+        }
         let mut entries = self.list_xattrs(ino)?;
         if let Some(existing) = entries
             .iter_mut()
@@ -1843,13 +1878,18 @@ impl<D: BlockDev> F2fs<D> {
 
     fn store_xattrs(&mut self, ino: u32, entries: &[XattrEntry]) -> Result<()> {
         let mut inode = self.load_inode(ino)?;
-        if (inode.inline_flags() & F2FS_INLINE_XATTR) != 0 {
+        if (inode.inline_flags() & F2FS_INLINE_XATTR) != 0 && inode.xattr_nid() == NULL_ADDR {
             if let Some(slice) = inode.inline_xattr_slice_mut() {
                 if encode_xattrs(entries, slice).is_ok() {
                     self.save_inode(&mut inode, CursegType::WarmNode, false)?;
                     return Ok(());
                 }
             }
+            // Spill cleanly to external xattr node without leaving stale inline entries.
+            if let Some(slice) = inode.inline_xattr_slice_mut() {
+                slice.fill(0);
+            }
+            inode.set_inline_flags(inode.inline_flags() & !F2FS_INLINE_XATTR);
         }
         let mut xnid = inode.xattr_nid();
         if xnid == NULL_ADDR {

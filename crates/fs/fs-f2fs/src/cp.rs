@@ -215,7 +215,11 @@ impl Checkpoint {
         footer: &[u8; F2FS_BLKSIZE],
         sb: &Superblock,
     ) -> Result<Self> {
-        if is_all_ones(header) || is_all_zeros(header) {
+        if is_all_ones(header)
+            || is_all_zeros(header)
+            || is_all_ones(footer)
+            || is_all_zeros(footer)
+        {
             return Err(F2fsError::PoisonedRead);
         }
         let cp_csum_off = rd_u32(header, 164) as usize;
