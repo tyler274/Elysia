@@ -1,0 +1,78 @@
+{
+  "schema": "elysian.upstream-watch-fixtures.v1",
+  "description": "Clean-room synthetic metadata-only fixtures validated against Elysia formal/security-ratchet.json (zero GPL/CDDL source code).",
+  "advisories": [
+    {
+      "family": "linux",
+      "advisory_id": "CVE-2026-89775",
+      "subsystem": "mm",
+      "severity": "HIGH",
+      "kind": "memory_safety",
+      "summary": "Linux KVM ARM64 walk level bounds check covered in Elysia formal/security-ratchet.json.",
+      "copied_source_lines": 0,
+      "subsystem_present": true,
+      "rust_forbid_unsafe": true,
+      "triage_ref": "CVE-2026-89775"
+    },
+    {
+      "family": "bcachefs",
+      "advisory_id": "BCACHEFS-2026-0001",
+      "subsystem": "btree",
+      "severity": "MEDIUM",
+      "kind": "concurrency_race",
+      "summary": "Synthetic metadata record for concurrent btree node split ordering review.",
+      "copied_source_lines": 0,
+      "subsystem_present": true,
+      "rust_forbid_unsafe": true,
+      "triage_ref": "EBPF-NETFILTER-IOURING-CLASS"
+    },
+    {
+      "family": "openzfs",
+      "advisory_id": "CVE-2026-79619",
+      "subsystem": "ioctl",
+      "severity": "CRITICAL",
+      "kind": "logic_defect",
+      "summary": "OpenZFS user-namespace authorization check covered in Elysia formal/security-ratchet.json.",
+      "copied_source_lines": 0,
+      "subsystem_present": true,
+      "rust_forbid_unsafe": true,
+      "triage_ref": "CVE-2026-79619"
+    },
+    {
+      "family": "freebsd",
+      "advisory_id": "FreeBSD-SA-26:40.zfs/CVE-2026-49429",
+      "subsystem": "zfs",
+      "severity": "HIGH",
+      "kind": "memory_safety",
+      "summary": "FreeBSD ZFS_IOC_USERSPACE_MANY checked multiplication covered in Elysia formal/security-ratchet.json.",
+      "copied_source_lines": 0,
+      "subsystem_present": true,
+      "rust_forbid_unsafe": true,
+      "triage_ref": "CVE-2026-49429"
+    },
+    {
+      "family": "openbsd",
+      "advisory_id": "OpenBSD-2026-0001",
+      "subsystem": "pinsyscalls",
+      "severity": "MEDIUM",
+      "kind": "out_of_scope",
+      "summary": "Synthetic metadata record for OpenBSD-specific syscall table layout outside scope.",
+      "copied_source_lines": 0,
+      "subsystem_present": false,
+      "rust_forbid_unsafe": true,
+      "triage_ref": ""
+    },
+    {
+      "family": "ecosystem",
+      "advisory_id": "RUSTSEC-2026-0001",
+      "subsystem": "linker",
+      "severity": "LOW",
+      "kind": "perf_improvement",
+      "summary": "Synthetic metadata record tracking relocation lookup optimization candidate.",
+      "copied_source_lines": 0,
+      "subsystem_present": true,
+      "rust_forbid_unsafe": true,
+      "triage_ref": ""
+    }
+  ]
+}
