@@ -631,3 +631,50 @@ fn kani_roce_opcode_uc_ud_restrictions() {
         assert_eq!(RoceOpcode::from_u8(op as u8), Some(op));
     }
 }
+
+/// Zero-`assume` proof: `validate_ioctl_port_num` rejects `0`, values above `u8::MAX`,
+/// and values above `phys_port_cnt` without silent truncation.
+#[kani::proof]
+fn kani_ioctl_port_num_no_truncation() {
+    use crate::rdma_core::validate_ioctl_port_num;
+    let raw_port: u64 = kani::any();
+    let phys_port_cnt: u8 = kani::any();
+    let res = validate_ioctl_port_num(raw_port, phys_port_cnt);
+    let expected_ok = raw_port >= 1 && raw_port <= u64::from(phys_port_cnt);
+    assert_eq!(res.is_ok(), expected_ok);
+    if let Ok(port) = res {
+        assert_eq!(u64::from(port), raw_port);
+        assert!(port >= 1 && port <= phys_port_cnt);
+    }
+}
+
+/// Zero-`assume` proof: `validate_ioctl_out_attr_len` and `validate_dmabuf_size` fail
+/// closed on short output buffers and empty/poison `dma-buf` sizes.
+#[kani::proof]
+fn kani_ioctl_attr_len_and_dmabuf_size_exact() {
+    use crate::rdma_core::{validate_dmabuf_size, validate_ioctl_out_attr_len};
+    let attr_len: u16 = kani::any();
+    let required: usize = kani::any();
+    assert_eq!(
+        validate_ioctl_out_attr_len(attr_len, required).is_ok(),
+        usize::from(attr_len) >= required
+    );
+    let size: u64 = kani::any();
+    assert_eq!(
+        validate_dmabuf_size(size).is_ok(),
+        size != 0 && size != u64::MAX
+    );
+}
+
+/// Zero-`assume` proof: `nl_reply_queue_has_room` never overflows and strictly enforces
+/// `MAX_NL_REPLIES`.
+#[kani::proof]
+fn kani_nl_reply_queue_cap_no_overflow() {
+    use crate::rdma_core::{MAX_NL_REPLIES, nl_reply_queue_has_room};
+    let cur_len: usize = kani::any();
+    let incoming: usize = kani::any();
+    let expected = cur_len
+        .checked_add(incoming)
+        .is_some_and(|t| t <= MAX_NL_REPLIES);
+    assert_eq!(nl_reply_queue_has_room(cur_len, incoming), expected);
+}
