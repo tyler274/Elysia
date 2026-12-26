@@ -1,0 +1,16 @@
+[[entry]]
+proof = "formal/verus/w79a_bcachefs_to_zfs_invariants.rs"
+targets = [
+    "crates/zfs/elysia-zfs/src/bcachefs_xpoll.rs",
+]
+symbols = [
+    "StorageTier",
+    "TierCapacity",
+    "classify_and_place_tier",
+    "CoalescingMetaBuffer",
+    "AtomicWriteBufferEpoch",
+    "evaluate_self_heal_scrub",
+    "ScrubStats",
+]
+constants = { MAX_META_WB_ENTRIES = 64, MAX_META_WB_BYTES = 16777216, MAX_SCRUB_REPLICAS = 8, MAX_SCRUB_REPAIRS = 4, XPOLL_POISON_U32 = 4294967295 }
+binding = "model-bound"
