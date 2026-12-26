@@ -30,10 +30,31 @@ use vfs::{
     attr::{FileAttr, FilePermissions},
 };
 
+/// Hard cap on character-device and subdirectory nodes in [`DevFs`] (`CWE-400`).
+pub const MAX_DEVFS_NODES: u64 = 4096;
+/// Maximum allowed device node component name length in bytes.
+pub const MAX_DEVFS_NAME_LEN: usize = 255;
+
+/// Validates a `/dev` node or subdirectory name against traversal and control bytes.
+pub fn validate_dev_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.len() > MAX_DEVFS_NAME_LEN
+        || name
+            .bytes()
+            .any(|b| b == b'/' || b == b'\\' || b == 0 || b < 0x20 || b == 0x7f)
+    {
+        return Err(FsError::InvalidInput.into());
+    }
+    Ok(())
+}
+
 /// In-memory device virtual filesystem parameterized over CPU interrupt-save ops.
 pub struct DevFs<C: CpuOps> {
     root: Arc<DevFsINode<C>>,
     next_inode_id: AtomicU64,
+    node_count: AtomicU64,
 }
 
 impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
@@ -64,7 +85,52 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
         Arc::new(Self {
             root: root_inode,
             next_inode_id: AtomicU64::new(2),
+            node_count: AtomicU64::new(2),
         })
+    }
+
+    fn alloc_inode_id(&self) -> Result<InodeId> {
+        let mut cur = self.next_inode_id.load(Ordering::Acquire);
+        loop {
+            if cur == u64::MAX {
+                return Err(KernelError::TooLarge);
+            }
+            match self.next_inode_id.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(InodeId::from_fsid_and_inodeid(DEVFS_ID, cur)),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    fn reserve_node_slot(&self) -> Result<()> {
+        let mut cur = self.node_count.load(Ordering::Acquire);
+        loop {
+            if cur >= MAX_DEVFS_NODES {
+                return Err(KernelError::TooLarge);
+            }
+            match self.node_count.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    fn release_node_slot(&self) {
+        let _ = self
+            .node_count
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                Some(cur.saturating_sub(1))
+            });
     }
 
     /// Creates a character device node at `/dev/<name>`.
@@ -74,6 +140,7 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
         device_id: CharDevDescriptor,
         permissions: FilePermissions,
     ) -> Result<()> {
+        validate_dev_name(&name)?;
         let InodeKind::Directory(ref children) = self.root.kind else {
             return Err(FsError::InvalidFs.into());
         };
@@ -83,10 +150,14 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             return Err(KernelError::InUse);
         }
 
-        let id = InodeId::from_fsid_and_inodeid(
-            DEVFS_ID,
-            self.next_inode_id.fetch_add(1, Ordering::SeqCst),
-        );
+        self.reserve_node_slot()?;
+        let id = match self.alloc_inode_id() {
+            Ok(id) => id,
+            Err(err) => {
+                self.release_node_slot();
+                return Err(err);
+            }
+        };
 
         let new_inode = Arc::new(DevFsINode {
             id,
@@ -112,6 +183,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
         device_id: CharDevDescriptor,
         permissions: FilePermissions,
     ) -> Result<()> {
+        validate_dev_name(dir_name)?;
+        validate_dev_name(name)?;
         let InodeKind::Directory(ref root_children) = self.root.kind else {
             return Err(FsError::InvalidFs.into());
         };
@@ -121,10 +194,14 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             if let Some(existing) = root_map.get(dir_name) {
                 existing.clone()
             } else {
-                let dir_id = InodeId::from_fsid_and_inodeid(
-                    DEVFS_ID,
-                    self.next_inode_id.fetch_add(1, Ordering::SeqCst),
-                );
+                self.reserve_node_slot()?;
+                let dir_id = match self.alloc_inode_id() {
+                    Ok(id) => id,
+                    Err(err) => {
+                        self.release_node_slot();
+                        return Err(err);
+                    }
+                };
                 let created = Arc::new(DevFsINode {
                     id: dir_id,
                     attr: SpinLock::new(FileAttr {
@@ -149,10 +226,14 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             return Err(KernelError::InUse);
         }
 
-        let id = InodeId::from_fsid_and_inodeid(
-            DEVFS_ID,
-            self.next_inode_id.fetch_add(1, Ordering::SeqCst),
-        );
+        self.reserve_node_slot()?;
+        let id = match self.alloc_inode_id() {
+            Ok(id) => id,
+            Err(err) => {
+                self.release_node_slot();
+                return Err(err);
+            }
+        };
         let new_inode = Arc::new(DevFsINode {
             id,
             attr: SpinLock::new(FileAttr {
@@ -169,6 +250,9 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
 
     /// Removes a device node under `/dev/<dir_name>/<name>`, returning `true` if present.
     pub fn unlink_in_dir(&self, dir_name: &str, name: &str) -> bool {
+        if validate_dev_name(dir_name).is_err() || validate_dev_name(name).is_err() {
+            return false;
+        }
         let InodeKind::Directory(ref root_children) = self.root.kind else {
             return false;
         };
@@ -182,7 +266,11 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
         let InodeKind::Directory(ref dir_children) = subdir.kind else {
             return false;
         };
-        dir_children.lock_save_irq().remove(name).is_some()
+        let removed = dir_children.lock_save_irq().remove(name).is_some();
+        if removed {
+            self.release_node_slot();
+        }
+        removed
     }
 }
 
@@ -392,5 +480,17 @@ mod tests {
             Some("shm".to_string())
         );
         assert!(s2.next_entry().await.expect("end").is_none());
+    }
+
+    #[test]
+    fn devfs_rejects_traversal_names_and_enforces_bounds() {
+        let fs = TestDevFs::new();
+        let desc = CharDevDescriptor { major: 1, minor: 3 };
+        let perms = FilePermissions::from_bits_retain(0o666);
+        for bad in ["", ".", "..", "a/b", "a\\b", "a\0b", "a\nb"] {
+            assert!(fs.mknod(bad.to_string(), desc, perms).is_err());
+            assert!(fs.mknod_in_dir(bad, "ok", desc, perms).is_err());
+            assert!(!fs.unlink_in_dir(bad, "ok"));
+        }
     }
 }

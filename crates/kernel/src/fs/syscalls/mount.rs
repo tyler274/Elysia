@@ -100,9 +100,13 @@ pub async fn sys_mount(
             in_user_ns,
         )
         .map_err(|err| match err {
-            MountError::PermissionDenied => elysia_lib::error::FsError::PermissionDenied.into(),
+            MountError::PermissionDenied | MountError::LockedFlagViolation => {
+                elysia_lib::error::FsError::PermissionDenied.into()
+            }
             MountError::InvalidValue => KernelError::InvalidValue,
             MountError::OpNotSupported => KernelError::OpNotSupported,
+            MountError::MountLimitExceeded => KernelError::NoSpace,
+            MountError::BindCycle => elysia_lib::error::FsError::Loop.into(),
         })?;
         zfs_options.as_deref()
     } else if data.is_null() {

@@ -40,6 +40,8 @@ pub mod memfd {
         | F_SEAL_WRITE
         | F_SEAL_FUTURE_WRITE
         | F_SEAL_EXEC;
+    /// Default hard ceiling for bounded `memfd` writes (1 GiB, `CWE-400`).
+    pub const MAX_MEMFD_SIZE: usize = 1 << 30;
 
     /// Errors returned by `memfd` validation and seal checks.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +111,21 @@ pub mod memfd {
             Ok(Some(end))
         } else {
             Ok(None)
+        }
+    }
+
+    /// Checks a write against seals and an explicit maximum file size ceiling.
+    pub const fn check_write_bounded(
+        seals: u32,
+        cur_size: usize,
+        offset: usize,
+        count: usize,
+        max_size: usize,
+    ) -> Result<Option<usize>, MemFdError> {
+        let res = check_write(seals, cur_size, offset, count);
+        match res {
+            Ok(Some(end)) if end > max_size => Err(MemFdError::InvalidValue),
+            other => other,
         }
     }
 
@@ -303,5 +320,46 @@ mod tests {
         assert_eq!(sem.try_write(EFD_MAX_COUNTER), Ok(true));
         assert!(!sem.is_writable());
         assert_eq!(sem.try_write(1), Ok(false));
+    }
+
+    #[test]
+    fn memfd_bounded_write_rejects_oversize() {
+        assert_eq!(check_write_bounded(0, 100, 50, 100, 200), Ok(Some(150)));
+        assert_eq!(
+            check_write_bounded(0, 100, 150, 100, 200),
+            Err(MemFdError::InvalidValue)
+        );
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::{eventfd::*, memfd::*};
+
+    #[kani::proof]
+    fn kani_memfd_merge_seals_monotonic_and_sealed_rejected() {
+        let cur: u32 = kani::any();
+        let add: u32 = kani::any();
+        if let Ok(merged) = merge_seals(cur, add) {
+            assert_eq!(cur & F_SEAL_SEAL, 0);
+            assert_eq!(add & !KNOWN_SEALS, 0);
+            assert_eq!(merged & cur, cur);
+            assert_eq!(merged & add, add);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_eventfd_counter_never_wraps_max() {
+        let init: u64 = kani::any();
+        let add: u64 = kani::any();
+        let sem: bool = kani::any();
+        let mut e = EventFdCore::new(init, sem);
+        if init <= EFD_MAX_COUNTER {
+            if let Ok(true) = e.try_write(add) {
+                assert!(e.counter() >= init);
+                assert!(e.counter() <= EFD_MAX_COUNTER);
+                assert!(add < u64::MAX);
+            }
+        }
     }
 }
