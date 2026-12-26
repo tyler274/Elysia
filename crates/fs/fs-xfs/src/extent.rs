@@ -133,13 +133,29 @@ pub struct FreeExtentTree {
 
 impl FreeExtentTree {
     /// Initializes a free-extent tree with a single contiguous free range.
+    ///
+    /// Wrapping ranges where `start_block + count` overflows `u64` are ignored
+    /// so the tree never stores an invalid interval.
     #[must_use]
     pub fn new(start_block: u64, count: u64) -> Self {
         let mut runs = Vec::new();
-        if count > 0 {
+        if count > 0 && start_block.checked_add(count).is_some() {
             runs.push((start_block, count));
         }
         Self { runs }
+    }
+
+    /// Initializes a free-extent tree, failing closed on wrapping ranges.
+    ///
+    /// # Errors
+    /// Returns [`XfsError::Overflow`] if `count > 0` and `start_block + count` overflows `u64`.
+    pub fn try_new(start_block: u64, count: u64) -> Result<Self, XfsError> {
+        let mut runs = Vec::new();
+        if count > 0 {
+            let _ = start_block.checked_add(count).ok_or(XfsError::Overflow)?;
+            runs.push((start_block, count));
+        }
+        Ok(Self { runs })
     }
 
     /// Returns total free blocks currently tracked.
@@ -246,5 +262,18 @@ mod tests {
         tree.free(b, 20).unwrap();
         assert_eq!(tree.free_blocks(), 100);
         assert_eq!(tree.runs, alloc::vec![(4, 100)]);
+
+        // Wrapping ranges fail closed.
+        assert_eq!(FreeExtentTree::new(u64::MAX - 2, 10).free_blocks(), 0);
+        assert_eq!(
+            FreeExtentTree::try_new(u64::MAX - 2, 10),
+            Err(XfsError::Overflow)
+        );
+        assert_eq!(
+            FreeExtentTree::try_new(u64::MAX - 2, 2)
+                .unwrap()
+                .free_blocks(),
+            2
+        );
     }
 }
