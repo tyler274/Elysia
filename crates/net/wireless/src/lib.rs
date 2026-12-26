@@ -18,11 +18,14 @@
 #![warn(missing_docs)]
 
 pub mod btmtk;
+pub mod frame_guard;
 pub mod mt7925;
 pub mod nl80211;
 pub mod rfkill;
 pub mod ring_bounds;
 
+#[cfg(kani)]
+mod kani_frame_guard;
 #[cfg(kani)]
 mod kani_proofs;
 

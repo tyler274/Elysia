@@ -4,6 +4,19 @@
 
 /// Default scheduler capacity scale (`SCHED_CAPACITY_SCALE = 1 << 10`).
 pub const SCHED_CAPACITY_SCALE: u64 = 1024;
+/// Sentinel returned by faulty or poisoned AMU counter reads (`DAB-1213`).
+pub const AMU_POISON_COUNTER: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+
+/// Computes a wrap-safe 64-bit AMU counter delta, returning `None` if either
+/// snapshot is the all-ones hardware poison sentinel (`DAB-1213`).
+#[inline]
+#[must_use]
+pub const fn wrap_safe_delta(prev: u64, cur: u64) -> Option<u64> {
+    if prev == AMU_POISON_COUNTER || cur == AMU_POISON_COUNTER {
+        return None;
+    }
+    Some(cur.wrapping_sub(prev))
+}
 
 /// Packs an AArch64 `MRS`/`MSR` system register coordinate `(op0, op1, CRn, CRm, op2)`.
 #[must_use]
@@ -87,6 +100,16 @@ impl AmuFieState {
         self.last_freq_scale
     }
 
+    /// Updates the FIE state only when neither AMU counter holds the poison
+    /// sentinel ([`AMU_POISON_COUNTER`]). Returns `None` without corrupting
+    /// `prev` on a poisoned read.
+    pub fn update_checked(&mut self, sample: AmuSample) -> Option<u64> {
+        if sample.core_cycles == AMU_POISON_COUNTER || sample.const_cycles == AMU_POISON_COUNTER {
+            return None;
+        }
+        Some(self.update(sample))
+    }
+
     /// Updates the FIE state with a new [`AmuSample`] and returns the new
     /// normalized frequency scale in `0..=SCHED_CAPACITY_SCALE`.
     pub fn update(&mut self, sample: AmuSample) -> u64 {
@@ -146,5 +169,17 @@ mod tests {
             }),
             1024
         );
+        // Poison reads fail closed without disturbing prior snapshot.
+        assert_eq!(wrap_safe_delta(10, AMU_POISON_COUNTER), None);
+        assert_eq!(wrap_safe_delta(AMU_POISON_COUNTER, 10), None);
+        assert_eq!(wrap_safe_delta(u64::MAX - 5, 4), Some(10));
+        assert_eq!(
+            fie.update_checked(AmuSample {
+                core_cycles: AMU_POISON_COUNTER,
+                const_cycles: 2200,
+            }),
+            None
+        );
+        assert_eq!(fie.last_freq_scale(), 1024);
     }
 }

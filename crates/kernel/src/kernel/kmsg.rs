@@ -131,41 +131,12 @@ pub fn snapshot() -> Vec<u8> {
 }
 
 pub fn scrub_kmsg_bytes(raw: &[u8], has_cap_syslog: bool) -> Vec<u8> {
-    if has_cap_syslog {
-        return raw.to_vec();
-    }
-    let mut out = Vec::with_capacity(raw.len());
-    let mut i = 0usize;
-    while i < raw.len() {
-        if i + 10 < raw.len()
-            && raw[i] == b'0'
-            && (raw[i + 1] == b'x' || raw[i + 1] == b'X')
-            && raw[i + 2..i + 6]
-                .iter()
-                .all(|b| b.eq_ignore_ascii_case(&b'f'))
-            && raw[i + 6].is_ascii_hexdigit()
-        {
-            let mut end = i + 2;
-            while end < raw.len() && raw[end].is_ascii_hexdigit() && end - (i + 2) < 16 {
-                end += 1;
-            }
-            if let Ok(hex) = core::str::from_utf8(&raw[i + 2..end])
-                && let Ok(val) = u64::from_str_radix(hex, 16)
-            {
-                let masked = security::mitigations::scrub_kptr(
-                    val,
-                    security::mitigations::KptrRestrict::CapSyslogOnly,
-                    false,
-                );
-                let formatted = alloc::format!("{masked:#018x}");
-                out.extend_from_slice(formatted.as_bytes());
-                i = end;
-                continue;
-            }
-        }
-        out.push(raw[i]);
-        i += 1;
-    }
+    let mut out = raw.to_vec();
+    let _ = security::redteam_iso::scrub_kmsg_pointers_in_place(
+        &mut out,
+        security::mitigations::KptrRestrict::CapSyslogOnly,
+        has_cap_syslog,
+    );
     out
 }
 

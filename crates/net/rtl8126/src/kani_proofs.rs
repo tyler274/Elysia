@@ -261,3 +261,26 @@ fn kani_phy_fw_loader_cannot_bypass_validation() {
     }
     assert!(!l2.is_ready());
 }
+
+#[kani::proof]
+fn kani_poison_reads_fail_closed() {
+    let raw: u32 = kani::any();
+    let phy = crate::decode_phy_status(raw);
+    let mdio = crate::decode_phyar_read(raw);
+    if raw == u32::MAX {
+        assert!(!phy.link_up);
+        assert_eq!(phy.speed, None);
+        assert_eq!(mdio, None);
+    }
+    // Non-vacuity witnesses for normal reads.
+    assert!(
+        crate::decode_phy_status(
+            crate::regs::PHY_STS_LINK | crate::regs::PHY_STS_FULL_DUP | crate::regs::PHY_STS_5000M
+        )
+        .link_up
+    );
+    assert_eq!(
+        crate::decode_phyar_read(crate::regs::PHYAR_FLAG | 0x1234),
+        Some(0x1234)
+    );
+}

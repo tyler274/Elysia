@@ -1,0 +1,173 @@
+{
+  "schema": "xfstests-baseline/v1",
+  "host_smoke": {
+    "mkfs_xfs_repair_clean": true,
+    "mkfs_ext4_e2fsck_clean": true,
+    "fs_xfs_host_passed": 8,
+    "fs_ext4_host_passed": 6,
+    "xfstests_version": "2026.09.22",
+    "xfsprogs_version": "7.2.1",
+    "e2fsprogs_version": "1.47.4",
+    "f2fs_tools_version": "1.16.0",
+    "bcachefs_tools_version": "1.39.7",
+    "notes": "Measured on host with sparse 320 MiB XFS v5 (crc=1) and 64 MiB ext4 images plus Elysia host unit tests (fs-xfs 8/8, fs-ext4 6/6 with 1 ignored)."
+  },
+  "filesystems": {
+    "xfs": {
+      "groups": {
+        "quick": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        },
+        "generic": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        },
+        "xfs": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        },
+        "f2fs": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        },
+        "bcachefs": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        },
+        "log": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        }
+      }
+    },
+    "elysia-zfs": {
+      "groups": {
+        "quick": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        },
+        "generic": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        },
+        "xfs": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        },
+        "f2fs": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        },
+        "bcachefs": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        },
+        "log": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        }
+      }
+    },
+    "ext4": {
+      "groups": {
+        "quick": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        },
+        "generic": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        },
+        "xfs": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        },
+        "f2fs": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        },
+        "bcachefs": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        },
+        "log": {
+          "status": "pending_kvm_rootfs",
+          "passed": 0,
+          "failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "xfstests KVM guest kernel + mounted rootfs image not executed in CI sandbox"
+        }
+      }
+    }
+  }
+}

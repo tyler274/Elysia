@@ -89,11 +89,23 @@ impl IpPrefix {
 }
 
 /// Returns the length of the longest common bit prefix between `a` and `b`.
+#[inline]
 const fn common_prefix_len<const N: usize>(a: &[u8; N], b: &[u8; N]) -> u8 {
     if N == 4 {
         let av = u32::from_be_bytes([a[0], a[1], a[2], a[3]]);
         let bv = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
         return (av ^ bv).leading_zeros() as u8;
+    }
+    if N == 16 {
+        let ahi = u64::from_be_bytes([a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]]);
+        let bhi = u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+        let dhi = ahi ^ bhi;
+        if dhi != 0 {
+            return dhi.leading_zeros() as u8;
+        }
+        let alo = u64::from_be_bytes([a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]]);
+        let blo = u64::from_be_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]);
+        return 64 + ((alo ^ blo).leading_zeros() as u8);
     }
     let mut i = 0usize;
     let mut bits = 0u8;
@@ -111,6 +123,7 @@ const fn common_prefix_len<const N: usize>(a: &[u8; N], b: &[u8; N]) -> u8 {
 }
 
 /// Returns the bit value (`0` or `1`) at MSB-first index `bit_idx`.
+#[inline]
 const fn bit_at<const N: usize>(bytes: &[u8; N], bit_idx: u8) -> usize {
     let byte_idx = (bit_idx / 8) as usize;
     let shift = 7 - (bit_idx % 8);
@@ -118,6 +131,7 @@ const fn bit_at<const N: usize>(bytes: &[u8; N], bit_idx: u8) -> usize {
 }
 
 /// Masks off all host bits after the leading `cidr` bits.
+#[inline]
 const fn mask_prefix<const N: usize>(bytes: &[u8; N], cidr: u8) -> [u8; N] {
     let mut out = *bytes;
     if N == 4 {
@@ -134,6 +148,44 @@ const fn mask_prefix<const N: usize>(bytes: &[u8; N], cidr: u8) -> [u8; N] {
         out[1] = b[1];
         out[2] = b[2];
         out[3] = b[3];
+        return out;
+    }
+    if N == 16 {
+        let hi = u64::from_be_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]);
+        let lo = u64::from_be_bytes([
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+        ]);
+        let (mhi, mlo) = if cidr == 0 {
+            (0, 0)
+        } else if cidr < 64 {
+            (hi & (u64::MAX << (64 - cidr)), 0)
+        } else if cidr == 64 {
+            (hi, 0)
+        } else if cidr >= 128 {
+            (hi, lo)
+        } else {
+            (hi, lo & (u64::MAX << (128 - cidr)))
+        };
+        let bh = mhi.to_be_bytes();
+        let bl = mlo.to_be_bytes();
+        out[0] = bh[0];
+        out[1] = bh[1];
+        out[2] = bh[2];
+        out[3] = bh[3];
+        out[4] = bh[4];
+        out[5] = bh[5];
+        out[6] = bh[6];
+        out[7] = bh[7];
+        out[8] = bl[0];
+        out[9] = bl[1];
+        out[10] = bl[2];
+        out[11] = bl[3];
+        out[12] = bl[4];
+        out[13] = bl[5];
+        out[14] = bl[6];
+        out[15] = bl[7];
         return out;
     }
     let full_bytes = (cidr / 8) as usize;
@@ -813,5 +865,46 @@ mod tests {
         );
         let p = IpPrefix::new(IpAddr::v4(192, 168, 1, 255), 24).unwrap();
         assert_eq!(p.addr(), IpAddr::v4(192, 168, 1, 0));
+    }
+
+    #[test]
+    fn ipv6_word_prefix_and_mask_boundaries() {
+        let all_ff = [0xffu8; 16];
+        for cidr in [0u8, 1, 31, 32, 63, 64, 65, 96, 127, 128] {
+            let p = IpPrefix::new(IpAddr::v6(all_ff), cidr).unwrap();
+            let IpAddr::V6(masked) = p.addr() else {
+                panic!("expected v6");
+            };
+            let hi = u64::from_be_bytes(masked[..8].try_into().unwrap());
+            let lo = u64::from_be_bytes(masked[8..].try_into().unwrap());
+            let exp_hi = if cidr == 0 {
+                0
+            } else if cidr < 64 {
+                u64::MAX << (64 - cidr)
+            } else {
+                u64::MAX
+            };
+            let exp_lo = if cidr <= 64 {
+                0
+            } else if cidr < 128 {
+                u64::MAX << (128 - cidr)
+            } else {
+                u64::MAX
+            };
+            assert_eq!((hi, lo), (exp_hi, exp_lo), "cidr={cidr}");
+        }
+
+        let a = [
+            0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01,
+        ];
+        let b = [
+            0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00,
+        ];
+        assert_eq!(common_prefix_len(&a, &b), 127);
+        assert_eq!(common_prefix_len(&a, &a), 128);
+        let c = [
+            0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        assert_eq!(common_prefix_len(&a, &c), 63);
     }
 }

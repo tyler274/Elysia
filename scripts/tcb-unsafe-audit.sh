@@ -37,6 +37,7 @@ PURE_SAFE_CRATES=(
     "crates/fs/fs-cgroup"
     "crates/fs/fs-dev"
     "crates/fs/fs-exfat"
+    "crates/fs/fs-f2fs"
     "crates/fs/fs-fat32"
     "crates/fs/fs-nfs"
     "crates/fs/fs-ntfs"

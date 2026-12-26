@@ -617,7 +617,9 @@ fn map_user_page(va: u64, perms: u64) -> u64 {
 /// Translates a user address through the live tables, requiring a valid
 /// `PTE_U` leaf with `need` permission bits, exactly as U-mode would see it.
 fn user_translate(va: u64, need: u64) -> Option<u64> {
-    if !is_canonical_va(SatpMode::Sv39, va) {
+    if !is_canonical_va(SatpMode::Sv39, va)
+        || !elysia_riscv64_virt::sigframe::is_canonical_sv39_user_va(va)
+    {
         return None;
     }
     let mut table = &ROOT;
