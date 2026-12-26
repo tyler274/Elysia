@@ -1,0 +1,16 @@
+# Drop-in proof manifest entry for Wave 83 Track 83D (DAB-1431, M23.4).
+
+[[entry]]
+proof = "formal/verus/w83d_hotswap_ctrl_perf.rs"
+targets = [
+  "crates/drivers/elysia-hotswap-ctrl/src/lib.rs",
+]
+symbols = [
+  "is_valid_hotswap_transition",
+  "HotswapEventQueue",
+  "AtomicHotswapFence",
+  "is_poison_mmio_u32",
+  "is_poison_mmio_u64",
+]
+constants = { MAX_HOTSWAP_EVENTS = 64, MAX_DEVPATH_LEN = 128, MAX_SUBSYSTEM_LEN = 32, POISON_U32 = 0xFFFFFFFF, POISON_U64 = 0xFFFFFFFFFFFFFFFF }
+binding = "model-bound"

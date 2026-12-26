@@ -122,6 +122,7 @@ members = [
     "crates/core/elysia-partition",
     "crates/core/elysia-tmr-oracle",
     "crates/drivers/elysia-nv-shim",
+    "crates/drivers/elysia-hotswap-ctrl",
     "crates/drivers/elysia-nv-uabi",
     "crates/drivers/elysia-mlx5",
     "crates/drivers/elysia-ultra96v2",

@@ -679,6 +679,13 @@ name = "elysia-fw-tables"
 version = "0.1.0"
 
 [[package]]
+name = "elysia-hotswap-ctrl"
+version = "0.1.0"
+dependencies = [
+ "loom",
+]
+
+[[package]]
 name = "elysia-lib"
 version = "0.2.3"
 dependencies = [

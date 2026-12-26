@@ -114,6 +114,7 @@ PURE_SAFE_CRATES=(
     "crates/core/elysia-lib"
     "crates/core/elysia-fw-tables"
     "crates/drivers/elysia-nv-shim"
+    "crates/drivers/elysia-hotswap-ctrl"
     "crates/core/elysia-recover"
     "crates/core/elysia-ttd"
     "crates/virt/vmm-nested-multi"
