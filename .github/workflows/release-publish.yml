@@ -54,6 +54,12 @@ jobs:
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
+      - name: Install nightly Rust toolchain for bare-metal no_std kernel checks
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # nightly
+        with:
+          toolchain: nightly
+          targets: x86_64-unknown-none
+
       - name: Verify SemVer 2.0.0 & release tag match
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -61,6 +67,8 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           python3 -W error -B scripts/check-semver.py --self-test
+          python3 -W error -B scripts/check-publish-tiers.py --self-test
+          python3 -W error -B scripts/check-publish-tiers.py
           if [[ "${EVENT_NAME}" == "release" ]]; then
             python3 -W error -B scripts/check-semver.py --manifest crates/kernel/Cargo.toml --tag "${RELEASE_TAG}"
           elif [[ -n "${INPUT_TAG}" ]]; then
@@ -115,18 +123,18 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings -D rustdoc::broken_intra_doc_links"
         run: |
-          cargo doc --no-deps --locked -p elysia --target x86_64-unknown-linux-gnu
+          cargo +nightly doc --no-deps --locked -p elysia --target x86_64-unknown-none
           cargo doc --no-deps --manifest-path crates/zfs/elysia-zfs/Cargo.toml --target x86_64-unknown-linux-gnu
 
-      - name: Run elysia and elysia-zfs crate tests
+      - name: Verify bare-metal elysia check and host-testable elysia-zfs tests
         run: |
-          cargo test --locked -p elysia --target x86_64-unknown-linux-gnu
+          cargo +nightly check --locked -p elysia --target x86_64-unknown-none
           cargo test --manifest-path crates/zfs/elysia-zfs/Cargo.toml --lib --target x86_64-unknown-linux-gnu
 
-      - name: Dry-run crate publish
+      - name: Dry-run standalone crate publish (elysia-zfs)
         run: |
-          cargo publish --dry-run --locked -p elysia --target x86_64-unknown-linux-gnu
           cargo publish --dry-run --manifest-path crates/zfs/elysia-zfs/Cargo.toml --target x86_64-unknown-linux-gnu
+          echo "Note: root elysia publish awaits Option B bottom-up Tier 0..6 crates.io OIDC publishing (docs/release/elysia-publish-tiers.toml)."
 
   publish:
     name: Publish elysia to crates.io
@@ -155,8 +163,11 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Install stable Rust toolchain
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Install nightly Rust toolchain for bare-metal no_std kernel publish
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # nightly
+        with:
+          toolchain: nightly
+          targets: x86_64-unknown-none
 
       - name: Detect static registry token fallback
         id: token-check
@@ -180,9 +191,9 @@ jobs:
           FALLBACK_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           if [[ -n "${OIDC_TOKEN}" ]]; then
-            CARGO_REGISTRY_TOKEN="${OIDC_TOKEN}" cargo publish --locked -p elysia --target x86_64-unknown-linux-gnu
+            CARGO_REGISTRY_TOKEN="${OIDC_TOKEN}" cargo +nightly publish --locked -p elysia --target x86_64-unknown-none
           elif [[ -n "${FALLBACK_TOKEN}" ]]; then
-            CARGO_REGISTRY_TOKEN="${FALLBACK_TOKEN}" cargo publish --locked -p elysia --target x86_64-unknown-linux-gnu
+            CARGO_REGISTRY_TOKEN="${FALLBACK_TOKEN}" cargo +nightly publish --locked -p elysia --target x86_64-unknown-none
           else
             echo "::error::Neither crates.io OIDC token nor CARGO_REGISTRY_TOKEN secret is available."
             exit 1
