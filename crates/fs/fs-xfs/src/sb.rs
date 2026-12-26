@@ -13,6 +13,18 @@ pub const XFS_SB_CRC_OFFSET: usize = 224;
 pub const XFS_SB_VERSION_NUMBITS: u16 = 0x000f;
 /// XFS v5 superblock version number.
 pub const XFS_SB_VERSION_5: u16 = 5;
+/// Minimum supported XFS v5 block size in bytes.
+pub const XFS_MIN_BLOCKSIZE: u32 = 1024;
+/// Maximum supported XFS v5 block size in bytes.
+pub const XFS_MAX_BLOCKSIZE: u32 = 65_536;
+/// Minimum supported XFS v5 sector size in bytes.
+pub const XFS_MIN_SECTSIZE: u16 = 512;
+/// Maximum supported XFS v5 on-disk inode size in bytes.
+pub const XFS_MAX_INODESIZE: u16 = 2048;
+/// All-ones 32-bit bus/media poison marker (`DAB-1213`).
+pub const XFS_POISON_U32: u32 = 0xFFFF_FFFF;
+/// All-ones 64-bit bus/media poison marker (`DAB-1213`).
+pub const XFS_POISON_U64: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 
 /// Parsed XFS v5 superblock fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,18 +77,27 @@ impl Superblock {
         agcount: u32,
         agblocks: u32,
     ) -> Result<Self, XfsError> {
-        if !blocksize.is_power_of_two() || blocksize < 1024 {
+        if !blocksize.is_power_of_two()
+            || !(XFS_MIN_BLOCKSIZE..=XFS_MAX_BLOCKSIZE).contains(&blocksize)
+        {
             return Err(XfsError::InvalidGeometry);
         }
-        if !sectsize.is_power_of_two() || sectsize < 512 {
+        if !sectsize.is_power_of_two()
+            || sectsize < XFS_MIN_SECTSIZE
+            || u32::from(sectsize) > blocksize
+        {
             return Err(XfsError::InvalidGeometry);
         }
-        if agcount == 0 || agblocks < 16 {
+        if agcount == 0 || agcount == XFS_POISON_U32 || agblocks < 16 || agblocks == XFS_POISON_U32
+        {
             return Err(XfsError::InvalidGeometry);
         }
         let dblocks = (agcount as u64)
             .checked_mul(agblocks as u64)
             .ok_or(XfsError::Overflow)?;
+        if dblocks == XFS_POISON_U64 {
+            return Err(XfsError::InvalidGeometry);
+        }
         // Reserve 4 metadata blocks per AG (SB, AGF, AGI, AGFL).
         let reserved = (agcount as u64).checked_mul(4).ok_or(XfsError::Overflow)?;
         let fdblocks = dblocks
@@ -161,14 +182,42 @@ impl Superblock {
             return Err(XfsError::BadCrc);
         }
         let blocksize = read_be_u32(buf, 4);
+        let dblocks = read_be_u64(buf, 8);
+        let rootino = read_be_u64(buf, 56);
         let agblocks = read_be_u32(buf, 84);
         let agcount = read_be_u32(buf, 88);
+        let logblocks = read_be_u32(buf, 96);
         let inodesize = read_be_u16(buf, 104);
+        let icount = read_be_u64(buf, 128);
+        let ifree = read_be_u64(buf, 136);
+        let fdblocks = read_be_u64(buf, 144);
         if !blocksize.is_power_of_two()
+            || !(XFS_MIN_BLOCKSIZE..=XFS_MAX_BLOCKSIZE).contains(&blocksize)
             || !sectsize.is_power_of_two()
+            || sectsize < XFS_MIN_SECTSIZE
+            || u32::from(sectsize) > blocksize
             || agcount == 0
-            || agblocks == 0
-            || inodesize < 512
+            || agcount == XFS_POISON_U32
+            || agblocks < 16
+            || agblocks == XFS_POISON_U32
+            || !inodesize.is_power_of_two()
+            || !(512..=XFS_MAX_INODESIZE).contains(&inodesize)
+            || u32::from(inodesize) > blocksize
+        {
+            return Err(XfsError::InvalidGeometry);
+        }
+        let max_dblocks = (agcount as u64)
+            .checked_mul(agblocks as u64)
+            .ok_or(XfsError::Overflow)?;
+        if dblocks == 0
+            || dblocks == XFS_POISON_U64
+            || dblocks > max_dblocks
+            || logblocks == XFS_POISON_U32
+            || u64::from(logblocks) >= dblocks
+            || rootino == 0
+            || rootino == XFS_POISON_U64
+            || fdblocks > dblocks
+            || ifree > icount
         {
             return Err(XfsError::InvalidGeometry);
         }
@@ -176,18 +225,18 @@ impl Superblock {
         uuid.copy_from_slice(&buf[32..48]);
         Ok(Self {
             blocksize,
-            dblocks: read_be_u64(buf, 8),
+            dblocks,
             uuid,
-            rootino: read_be_u64(buf, 56),
+            rootino,
             agblocks,
             agcount,
-            logblocks: read_be_u32(buf, 96),
+            logblocks,
             versionnum,
             sectsize,
             inodesize,
-            icount: read_be_u64(buf, 128),
-            ifree: read_be_u64(buf, 136),
-            fdblocks: read_be_u64(buf, 144),
+            icount,
+            ifree,
+            fdblocks,
             features_compat: read_be_u32(buf, 200),
             features_ro_compat: read_be_u32(buf, 204),
             features_incompat: read_be_u32(buf, 208),
@@ -236,5 +285,43 @@ mod tests {
 
         raw[84] ^= 0xff;
         assert_eq!(Superblock::decode(&raw), Err(XfsError::BadCrc));
+    }
+
+    #[test]
+    fn superblock_rejects_poison_zero_and_inconsistent_geometry() {
+        // Poison rootino and dblocks exceeding agcount * agblocks must fail closed.
+        let mut sb = Superblock::new(4096, 512, 2, 1024).unwrap();
+        sb.rootino = XFS_POISON_U64;
+        assert_eq!(
+            Superblock::decode(&sb.encode()),
+            Err(XfsError::InvalidGeometry)
+        );
+
+        let mut sb2 = Superblock::new(4096, 512, 2, 1024).unwrap();
+        sb2.dblocks = 4096;
+        assert_eq!(
+            Superblock::decode(&sb2.encode()),
+            Err(XfsError::InvalidGeometry)
+        );
+
+        // Zero/sub-1024 blocksize must fail closed even with a valid CRC32C.
+        let mut sb3 = Superblock::new(4096, 512, 2, 1024).unwrap();
+        let mut raw = sb3.encode();
+        raw[4..8].copy_from_slice(&0u32.to_be_bytes());
+        xfs_write_crc(&mut raw, XFS_SB_CRC_OFFSET);
+        assert_eq!(Superblock::decode(&raw), Err(XfsError::InvalidGeometry));
+
+        // Poison logblocks and inverted ifree/icount rejected.
+        sb3.logblocks = XFS_POISON_U32;
+        assert_eq!(
+            Superblock::decode(&sb3.encode()),
+            Err(XfsError::InvalidGeometry)
+        );
+        let mut sb4 = Superblock::new(4096, 512, 2, 1024).unwrap();
+        sb4.ifree = sb4.icount + 1;
+        assert_eq!(
+            Superblock::decode(&sb4.encode()),
+            Err(XfsError::InvalidGeometry)
+        );
     }
 }

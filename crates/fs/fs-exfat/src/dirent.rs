@@ -8,6 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::ExfatError;
+use crate::fat::FAT_BAD;
 
 /// Entry type: File directory entry.
 pub const ENTRY_FILE: u8 = 0x85;
@@ -90,7 +91,14 @@ pub fn encode_entry_set(
     data_length: u64,
 ) -> Result<Vec<[u8; 32]>, ExfatError> {
     let name_u16: Vec<u16> = name.encode_utf16().collect();
-    if name_u16.is_empty() || name_u16.len() > 255 {
+    if name_u16.is_empty()
+        || name_u16.len() > 255
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
         return Err(ExfatError::InvalidName);
     }
     let name_entries = name_u16.len().div_ceil(15);
@@ -161,6 +169,9 @@ pub fn decode_entry_set(entries: &[[u8; 32]]) -> Result<DecodedEntrySet, ExfatEr
     let name_len = usize::from(stream[3]);
     let stored_hash = u16::from_le_bytes([stream[4], stream[5]]);
     let first_cluster = u32::from_le_bytes([stream[20], stream[21], stream[22], stream[23]]);
+    if first_cluster == 1 || first_cluster >= FAT_BAD {
+        return Err(ExfatError::InvalidEntrySet);
+    }
     let data_length = u64::from_le_bytes([
         stream[24], stream[25], stream[26], stream[27], stream[28], stream[29], stream[30],
         stream[31],
