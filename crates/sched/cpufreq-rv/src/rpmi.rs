@@ -782,6 +782,19 @@ impl RpmiPerfDomainController {
         })
     }
 
+    /// Construct a controller rejecting poisoned all-ones RPMI OPP bounds (`DAB-1213`).
+    pub const fn new_checked(
+        domain_id: u32,
+        hw_min: u32,
+        hw_max: u32,
+        initial_level: u32,
+    ) -> Result<Self, RvCpufreqError> {
+        if hw_min == u32::MAX || hw_max == u32::MAX || initial_level == u32::MAX {
+            return Err(RvCpufreqError::InvalidParam);
+        }
+        Self::new(domain_id, hw_min, hw_max, initial_level)
+    }
+
     /// Return the current performance level index.
     #[must_use]
     pub const fn current_level(&self) -> u32 {

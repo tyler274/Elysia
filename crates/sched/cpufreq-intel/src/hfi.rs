@@ -36,6 +36,8 @@ pub enum HfiError {
     InvalidCpuIndex,
     /// Computing byte offsets or page count overflowed `usize`.
     OffsetOverflow,
+    /// CPUID or HFI table timestamp returned an all-ones poison sentinel (`DAB-1213`).
+    PoisonedTelemetry,
 }
 
 /// Decoded `CPUID.6.EDX` HFI capability metadata.
@@ -58,6 +60,9 @@ pub struct HfiFeatures {
 impl HfiFeatures {
     /// Parses `CPUID.6.EDX` using Linux `v7.4` `hfi_parse_features()` rules.
     pub const fn from_cpuid6_edx(edx: u32) -> Result<Self, HfiError> {
+        if edx == 0xFFFF_FFFF {
+            return Err(HfiError::PoisonedTelemetry);
+        }
         let caps_bits = (edx & 0x03) as u8;
         let perf_supported = (caps_bits & 0x01) != 0;
         let ee_supported = (caps_bits & 0x02) != 0;
@@ -168,6 +173,9 @@ pub fn parse_hfi_header(
     let mut ts_bytes = [0_u8; 8];
     ts_bytes.copy_from_slice(&table[..8]);
     let timestamp = u64::from_le_bytes(ts_bytes);
+    if timestamp == 0xFFFF_FFFF_FFFF_FFFF {
+        return Err(HfiError::PoisonedTelemetry);
+    }
     let perf_updated = table[HFI_TIMESTAMP_SIZE];
     let ee_updated = if features.ee_supported && features.hdr_size >= 2 {
         table[HFI_TIMESTAMP_SIZE + 1]
@@ -338,5 +346,16 @@ mod tests {
             Err(HfiError::UnalignedTablePtr)
         );
         assert_eq!(encode_hw_feedback_ptr(0x2000, true), Ok(0x2001));
+        assert_eq!(
+            HfiFeatures::from_cpuid6_edx(u32::MAX),
+            Err(HfiError::PoisonedTelemetry)
+        );
+        let feats = HfiFeatures::from_cpuid6_edx(0x03).unwrap();
+        let mut poisoned_table = [0_u8; 32];
+        poisoned_table[..8].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert_eq!(
+            parse_hfi_header(&poisoned_table, &feats),
+            Err(HfiError::PoisonedTelemetry)
+        );
     }
 }

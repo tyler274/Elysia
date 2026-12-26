@@ -114,3 +114,29 @@ fn kani_em_cpu_energy_zero_util_and_monotone_cap() {
     let e_high = em_cpu_energy(&states, max_util, sum_util, 1024).unwrap();
     assert!(e_low <= e_high);
 }
+
+#[kani::proof]
+fn kani_core_descriptor_checked_and_opp_bounds() {
+    use crate::descriptor::SCHED_CAPACITY_SCALE;
+    use crate::eas::validate_opp_table;
+
+    let cap: u32 = kani::any();
+    let prio: u16 = kani::any();
+    let cost: u32 = kani::any();
+    if let Some(d) = CoreDescriptor::new_checked(0, 0, 0, 0, CoreKind::Perf, cap, prio, cost) {
+        assert!(d.capacity_orig >= 1 && d.capacity_orig <= SCHED_CAPACITY_SCALE);
+        assert!(d.asym_priority < u16::MAX);
+        assert!(d.energy_cost_q8 < u32::MAX);
+    }
+
+    let s = OppState {
+        freq_khz: kani::any(),
+        perf: kani::any(),
+        cost: kani::any(),
+    };
+    if validate_opp_table(&[s]) {
+        assert!(s.freq_khz > 0 && s.freq_khz < u32::MAX);
+        assert!(s.perf > 0 && s.perf <= SCHED_CAPACITY_SCALE);
+        assert!(s.cost < u64::MAX);
+    }
+}

@@ -361,6 +361,23 @@ impl CpufreqPolicyState {
         }
     }
 
+    /// Creates a new valid cpufreq policy rejecting zero, poisoned `u32::MAX`,
+    /// or inverted hardware bounds (`DAB-1213`).
+    pub const fn try_new(
+        cpuinfo_min_freq: u32,
+        cpuinfo_max_freq: u32,
+    ) -> Result<Self, UclampError> {
+        if cpuinfo_min_freq == 0
+            || cpuinfo_max_freq == 0
+            || cpuinfo_min_freq == u32::MAX
+            || cpuinfo_max_freq == u32::MAX
+            || cpuinfo_min_freq > cpuinfo_max_freq
+        {
+            return Err(UclampError::InvalidValue);
+        }
+        Ok(Self::new(cpuinfo_min_freq, cpuinfo_max_freq))
+    }
+
     /// Updates `scaling_min_freq`, enforcing `cpuinfo_min <= min <= scaling_max`.
     #[inline]
     pub fn set_scaling_min_freq(&mut self, freq_khz: u32) -> Result<(), UclampError> {
@@ -531,6 +548,19 @@ mod tests {
         assert_eq!(p.epp(), "power");
         assert_eq!(p.set_governor("turbo"), Err(UclampError::InvalidValue));
         assert_eq!(p.set_epp("max"), Err(UclampError::InvalidValue));
+        assert_eq!(
+            CpufreqPolicyState::try_new(0, 1000),
+            Err(UclampError::InvalidValue)
+        );
+        assert_eq!(
+            CpufreqPolicyState::try_new(1000, u32::MAX),
+            Err(UclampError::InvalidValue)
+        );
+        assert_eq!(
+            CpufreqPolicyState::try_new(2000, 1000),
+            Err(UclampError::InvalidValue)
+        );
+        assert!(CpufreqPolicyState::try_new(600_000, 5_700_000).is_ok());
     }
 }
 

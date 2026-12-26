@@ -24,6 +24,30 @@ pub const VCLOCK_EPSILON: u128 = VT_ONE;
 /// Base scheduler weight added to a task's priority to obtain a strictly positive weight.
 pub const SCHED_WEIGHT_BASE: i32 = 1024;
 
+/// Minimum valid fair scheduler task weight (`> 0`).
+pub const MIN_SCHED_WEIGHT: u64 = 1;
+
+/// Maximum valid fair scheduler task weight (Linux nice `-20` weight `88_761`).
+pub const MAX_SCHED_WEIGHT: u64 = 88_761;
+
+/// Returns `true` when `weight` lies in `[MIN_SCHED_WEIGHT, MAX_SCHED_WEIGHT]`.
+#[must_use]
+pub const fn validate_sched_weight(weight: u64) -> bool {
+    weight >= MIN_SCHED_WEIGHT && weight <= MAX_SCHED_WEIGHT
+}
+
+/// Clamps `weight` into `[MIN_SCHED_WEIGHT, MAX_SCHED_WEIGHT]`.
+#[must_use]
+pub const fn clamp_sched_weight(weight: u64) -> u64 {
+    if weight < MIN_SCHED_WEIGHT {
+        MIN_SCHED_WEIGHT
+    } else if weight > MAX_SCHED_WEIGHT {
+        MAX_SCHED_WEIGHT
+    } else {
+        weight
+    }
+}
+
 /// Lifecycle state of a schedulable task.
 #[atomic_enum]
 #[derive(PartialEq, Eq)]
@@ -322,6 +346,17 @@ impl VClockCore {
             self.clk = self.clk.saturating_add(delta_vt);
         }
     }
+
+    /// Advances the virtual clock after enforcing [`validate_sched_weight`] and
+    /// rejecting poisoned `u128::MAX` time deltas (`DAB-1213`).
+    pub fn advance_by_delta_checked(&mut self, delta_nanos: u128, weight: u64) -> bool {
+        if !validate_sched_weight(weight) || delta_nanos == u128::MAX {
+            return false;
+        }
+        let delta_vt = virtual_time_delta(delta_nanos, weight);
+        self.clk = self.clk.saturating_add(delta_vt);
+        true
+    }
 }
 
 #[cfg(test)]
@@ -403,6 +438,14 @@ mod tests {
         assert_eq!(vc.now(), u128::MAX);
         vc.fast_forward(42);
         assert_eq!(vc.now(), 42);
+        assert!(!vc.advance_by_delta_checked(100, 0));
+        assert!(!vc.advance_by_delta_checked(100, MAX_SCHED_WEIGHT + 1));
+        assert!(!vc.advance_by_delta_checked(u128::MAX, 1024));
+        assert_eq!(vc.now(), 42);
+        assert!(vc.advance_by_delta_checked(1024, 1024));
+        assert_eq!(vc.now(), 42 + VT_ONE);
+        assert_eq!(clamp_sched_weight(0), MIN_SCHED_WEIGHT);
+        assert_eq!(clamp_sched_weight(u64::MAX), MAX_SCHED_WEIGHT);
     }
 
     #[test]

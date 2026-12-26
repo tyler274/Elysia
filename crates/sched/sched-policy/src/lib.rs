@@ -8,8 +8,37 @@
 
 pub mod uclamp;
 
+/// Maximum POSIX real-time priority (`SCHED_FIFO` / `SCHED_RR` `1..=99`).
+pub const MAX_RT_PRIO: u8 = 99;
+
 /// Synthetic `rt_priority` assigned to `SCHED_DEADLINE` tasks (above RT 1..=99).
 pub const DEADLINE_RT_PRIO: u8 = 100;
+
+/// Returns `true` when `prio` lies within the valid `[0, DEADLINE_RT_PRIO]` domain.
+#[must_use]
+pub const fn is_valid_rt_prio(prio: u8) -> bool {
+    prio <= DEADLINE_RT_PRIO
+}
+
+/// Checked variant of [`should_preempt_rt_or_dl`] rejecting out-of-range
+/// priorities (`> DEADLINE_RT_PRIO`) so forged values cannot preempt `SCHED_DEADLINE`.
+#[must_use]
+pub fn should_preempt_rt_or_dl_checked<D: Ord>(
+    candidate_rt_prio: u8,
+    candidate_dl: Option<D>,
+    current_rt_prio: u8,
+    current_dl: Option<D>,
+) -> Option<bool> {
+    if !is_valid_rt_prio(candidate_rt_prio) || !is_valid_rt_prio(current_rt_prio) {
+        return None;
+    }
+    Some(should_preempt_rt_or_dl(
+        candidate_rt_prio,
+        candidate_dl,
+        current_rt_prio,
+        current_dl,
+    ))
+}
 
 /// Returns `true` when a waiting runnable task `candidate` should preempt
 /// `current` based on RT priority or `SCHED_DEADLINE` earliest deadline first.
@@ -85,6 +114,18 @@ mod tests {
             DEADLINE_RT_PRIO,
             Some(10)
         ));
+        assert_eq!(
+            should_preempt_rt_or_dl_checked::<u64>(DEADLINE_RT_PRIO + 1, None, 50, None),
+            None
+        );
+        assert_eq!(
+            should_preempt_rt_or_dl_checked::<u64>(50, None, u8::MAX, None),
+            None
+        );
+        assert_eq!(
+            should_preempt_rt_or_dl_checked::<u64>(MAX_RT_PRIO, None, 10, None),
+            Some(true)
+        );
     }
 
     #[test]
@@ -114,6 +155,18 @@ mod kani_proofs {
         }
         if let (Some(y), Some(m)) = (b, merged) {
             assert!(m >= y);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_checked_rt_preempt_rejects_out_of_range_prio() {
+        let c: u8 = kani::any();
+        let cur: u8 = kani::any();
+        let res = should_preempt_rt_or_dl_checked::<u64>(c, None, cur, None);
+        if c > DEADLINE_RT_PRIO || cur > DEADLINE_RT_PRIO {
+            assert!(res.is_none());
+        } else {
+            assert!(res == Some(c > cur));
         }
     }
 }

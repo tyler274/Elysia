@@ -69,6 +69,11 @@ pub const HWP_INT_CHANGE_TO_GUARANTEED: u64 = 1 << 0;
 /// `IA32_HWP_INTERRUPT[1]`: enable excursion-to-minimum IRQ.
 pub const HWP_INT_EXCURSION_TO_MINIMUM: u64 = 1 << 1;
 
+/// Architectural all-ones sentinel returned by faulty/unmapped MSR reads (`DAB-1213`).
+pub const MSR_POISON_U64: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+/// Architectural all-ones sentinel returned by faulty/spoofed CPUID reads (`DAB-1213`).
+pub const CPUID_POISON_U32: u32 = 0xFFFF_FFFF;
+
 /// Errors returned when validating or encoding HWP parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HwpError {
@@ -82,6 +87,8 @@ pub enum HwpError {
     InvalidActivityWindow,
     /// Legacy `IA32_ENERGY_PERF_BIAS` value exceeds `15`.
     InvalidEpb,
+    /// Hardware MSR or CPUID returned an all-ones poison sentinel (`DAB-1213`).
+    MsrPoisoned,
 }
 
 /// Decoded `CPUID.6.EAX` HWP and HFI capability flags.
@@ -117,6 +124,14 @@ impl HwpFeatures {
             hfi: (eax & CPUID6_EAX_HFI) != 0,
         }
     }
+
+    /// Decodes HWP/HFI feature bits from `CPUID.6.EAX`, rejecting all-ones poison (`DAB-1213`).
+    pub const fn from_cpuid6_eax_checked(eax: u32) -> Result<Self, HwpError> {
+        if eax == CPUID_POISON_U32 {
+            return Err(HwpError::MsrPoisoned);
+        }
+        Ok(Self::from_cpuid6_eax(eax))
+    }
 }
 
 /// Decoded `IA32_HWP_CAPABILITIES` (`0x771`) register value.
@@ -142,6 +157,23 @@ impl HwpCapabilities {
             most_efficient: ((raw >> 16) & 0xFF) as u8,
             lowest: ((raw >> 24) & 0xFF) as u8,
         }
+    }
+
+    /// Decodes an `IA32_HWP_CAPABILITIES` MSR value, rejecting all-ones poison
+    /// and inverted/zero capability bounds (`DAB-1213`).
+    pub const fn from_msr_checked(raw: u64) -> Result<Self, HwpError> {
+        if raw == MSR_POISON_U64 {
+            return Err(HwpError::MsrPoisoned);
+        }
+        let caps = Self::from_msr(raw);
+        if caps.highest == 0
+            || caps.lowest > caps.highest
+            || caps.guaranteed > caps.highest
+            || caps.most_efficient > caps.highest
+        {
+            return Err(HwpError::OutOfCapabilityRange);
+        }
+        Ok(caps)
     }
 
     /// Encodes capabilities back into the `IA32_HWP_CAPABILITIES` MSR layout.
@@ -185,6 +217,14 @@ impl HwpRequest {
         }
     }
 
+    /// Decodes an `IA32_HWP_REQUEST` MSR value, rejecting all-ones poison (`DAB-1213`).
+    pub const fn from_msr_checked(raw: u64) -> Result<Self, HwpError> {
+        if raw == MSR_POISON_U64 {
+            return Err(HwpError::MsrPoisoned);
+        }
+        Ok(Self::from_msr(raw))
+    }
+
     /// Encodes this request into the `IA32_HWP_REQUEST` MSR layout.
     #[must_use]
     pub const fn to_msr(self) -> u64 {
@@ -209,6 +249,9 @@ impl HwpRequest {
 
     /// Validates this request against hardware `caps` (fail-closed).
     pub const fn validate_against(self, caps: HwpCapabilities) -> Result<(), HwpError> {
+        if caps.highest == 0 || caps.lowest > caps.highest {
+            return Err(HwpError::OutOfCapabilityRange);
+        }
         if self.activity_window > HWP_ACTIVITY_WINDOW_MASK {
             return Err(HwpError::InvalidActivityWindow);
         }
@@ -259,6 +302,14 @@ impl HwpStatus {
         }
     }
 
+    /// Decodes an `IA32_HWP_STATUS` MSR value, rejecting all-ones poison (`DAB-1213`).
+    pub const fn from_msr_checked(raw: u64) -> Result<Self, HwpError> {
+        if raw == MSR_POISON_U64 {
+            return Err(HwpError::MsrPoisoned);
+        }
+        Ok(Self::from_msr(raw))
+    }
+
     /// Encodes clear/status bits into `IA32_HWP_STATUS`.
     #[must_use]
     pub const fn to_msr(self) -> u64 {
@@ -290,6 +341,14 @@ impl HwpInterrupt {
             change_to_guaranteed: (raw & HWP_INT_CHANGE_TO_GUARANTEED) != 0,
             excursion_to_minimum: (raw & HWP_INT_EXCURSION_TO_MINIMUM) != 0,
         }
+    }
+
+    /// Decodes an `IA32_HWP_INTERRUPT` MSR value, rejecting all-ones poison (`DAB-1213`).
+    pub const fn from_msr_checked(raw: u64) -> Result<Self, HwpError> {
+        if raw == MSR_POISON_U64 {
+            return Err(HwpError::MsrPoisoned);
+        }
+        Ok(Self::from_msr(raw))
     }
 
     /// Encodes interrupt enable bits into `IA32_HWP_INTERRUPT`.
@@ -400,5 +459,41 @@ mod tests {
         );
         let pinned = HwpRequest::pinned_perf(30, HWP_EPP_PERFORMANCE);
         assert!(pinned.validate_against(caps).is_ok());
+
+        // DAB-1213: all-ones MSR/CPUID poison and inverted caps must fail closed.
+        assert_eq!(
+            HwpFeatures::from_cpuid6_eax_checked(CPUID_POISON_U32),
+            Err(HwpError::MsrPoisoned)
+        );
+        assert_eq!(
+            HwpCapabilities::from_msr_checked(MSR_POISON_U64),
+            Err(HwpError::MsrPoisoned)
+        );
+        let inverted_caps = HwpCapabilities {
+            highest: 10,
+            guaranteed: 10,
+            most_efficient: 10,
+            lowest: 20,
+        };
+        assert_eq!(
+            HwpCapabilities::from_msr_checked(inverted_caps.to_msr()),
+            Err(HwpError::OutOfCapabilityRange)
+        );
+        assert_eq!(
+            pinned.validate_against(inverted_caps),
+            Err(HwpError::OutOfCapabilityRange)
+        );
+        assert_eq!(
+            HwpRequest::from_msr_checked(MSR_POISON_U64),
+            Err(HwpError::MsrPoisoned)
+        );
+        assert_eq!(
+            HwpStatus::from_msr_checked(MSR_POISON_U64),
+            Err(HwpError::MsrPoisoned)
+        );
+        assert_eq!(
+            HwpInterrupt::from_msr_checked(MSR_POISON_U64),
+            Err(HwpError::MsrPoisoned)
+        );
     }
 }
