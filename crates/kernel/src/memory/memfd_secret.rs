@@ -77,14 +77,14 @@ fn scrub_backing_range_checked(backing: &SharedAnon, start: usize, end: usize) -
 /// backing-page scrub/truncate, and `GLOBAL_SECRET_QUOTA` updates.
 ///
 /// Lock order: `SecretSizeState` is always acquired before `SharedAnon::pages`.
-struct SecretSizeState {
-    size: usize,
-    reserved_pages: u32,
-    dropped: bool,
+pub(super) struct SecretSizeState {
+    pub(super) size: usize,
+    pub(super) reserved_pages: u32,
+    pub(super) dropped: bool,
 }
 
 impl SecretSizeState {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             size: 0,
             reserved_pages: 0,
@@ -93,7 +93,7 @@ impl SecretSizeState {
     }
 }
 
-fn apply_truncate_locked(
+pub(super) fn apply_truncate_locked(
     state: &mut SecretSizeState,
     backing: &SharedAnon,
     quota: &AtomicSecretQuota,
@@ -144,7 +144,7 @@ fn apply_truncate_locked(
     Ok(())
 }
 
-fn release_secret_inode_locked(
+pub(super) fn release_secret_inode_locked(
     state: &SpinLock<SecretSizeState>,
     backing: &SharedAnon,
     quota: &AtomicSecretQuota,
@@ -284,58 +284,4 @@ pub fn sys_memfd_secret(ctx: &ProcessCtx, flags: u32) -> Result<usize> {
         .lock_save_irq()
         .insert_with_flags(Arc::new(open_file), fd_flags)?
         .as_raw() as usize)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use elysia_macros::ktest;
-
-    #[ktest]
-    fn memfd_secret_truncate_and_drop_preserve_quota_invariant() {
-        let quota = AtomicSecretQuota::new(4);
-        let backing = SharedAnon::new();
-        let state = SpinLock::new(SecretSizeState::new());
-
-        {
-            let mut guard = state.lock_save_irq();
-            apply_truncate_locked(&mut guard, &backing, &quota, 2 * PAGE_SIZE).unwrap();
-            assert_eq!(guard.size, 2 * PAGE_SIZE);
-            assert_eq!(guard.reserved_pages, 2);
-            assert_eq!(quota.live_pages(), 2);
-
-            // Exceeding the quota must fail closed without mutating state.
-            assert_eq!(
-                apply_truncate_locked(&mut guard, &backing, &quota, 5 * PAGE_SIZE),
-                Err(KernelError::NoMemory)
-            );
-            assert_eq!(guard.size, 2 * PAGE_SIZE);
-            assert_eq!(guard.reserved_pages, 2);
-            assert_eq!(quota.live_pages(), 2);
-
-            // Shrinking releases only the delta.
-            apply_truncate_locked(&mut guard, &backing, &quota, PAGE_SIZE).unwrap();
-            assert_eq!(guard.size, PAGE_SIZE);
-            assert_eq!(guard.reserved_pages, 1);
-            assert_eq!(quota.live_pages(), 1);
-        }
-
-        // Dropping releases the exact remaining pages and marks the inode dropped.
-        release_secret_inode_locked(&state, &backing, &quota);
-        assert_eq!(quota.live_pages(), 0);
-        // Repeating drop must be idempotent (zero double-release).
-        release_secret_inode_locked(&state, &backing, &quota);
-        assert_eq!(quota.live_pages(), 0);
-
-        // Any late truncate serialized after drop must fail closed with zero quota drift.
-        let mut guard = state.lock_save_irq();
-        assert!(guard.dropped);
-        assert_eq!(
-            apply_truncate_locked(&mut guard, &backing, &quota, PAGE_SIZE),
-            Err(KernelError::InvalidValue)
-        );
-        assert_eq!(guard.size, 0);
-        assert_eq!(guard.reserved_pages, 0);
-        assert_eq!(quota.live_pages(), 0);
-    }
 }
