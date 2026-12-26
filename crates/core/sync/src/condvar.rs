@@ -52,14 +52,30 @@ impl<S, C: CpuOps> CondVar<S, C> {
     /// The `updater` closure should return the kind of wakeup to perform on the
     /// condvar after performing the update.
     pub fn update(&self, updater: impl FnOnce(&mut S) -> WakeupType) {
-        let mut inner = self.inner.lock_save_irq();
+        let mut one = None;
+        let mut all = None;
+        {
+            let mut inner = self.inner.lock_save_irq();
 
-        match updater(&mut inner.state) {
-            WakeupType::None => (),
-            WakeupType::One => {
-                inner.wakers.wake_one();
+            match updater(&mut inner.state) {
+                WakeupType::None => (),
+                WakeupType::One => {
+                    one = inner.wakers.take_first();
+                }
+                WakeupType::All => {
+                    all = Some(inner.wakers.take_all());
+                }
             }
-            WakeupType::All => inner.wakers.wake_all(),
+        }
+        // Wake strictly after dropping `SpinLockIrqGuard` so a waker drop that
+        // tears down a suspended future referencing this `CondVar` cannot deadlock.
+        if let Some((waker, _)) = one {
+            waker.wake();
+        }
+        if let Some(wakers) = all {
+            for (_, (waker, _)) in wakers {
+                waker.wake();
+            }
         }
     }
 
