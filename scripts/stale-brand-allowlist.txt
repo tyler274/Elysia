@@ -4,3 +4,4 @@
 # historical CHANGELOG entry, historical rename-plan doc.
 .github/workflows/upstream-sync.yml # upstream attribution
 docs/M10_ELYSIA_RENAME_PLAN.md # historical rename-plan doc
+README.md:hexagonal-sun/moss-kernel # upstream attribution
