@@ -66,6 +66,7 @@ members = [
     "crates/core/arch",
     "crates/fs/vfs",
     "crates/fs/fs-ext4",
+    "crates/fs/fs-f2fs",
     "crates/fs/fs-anon",
     "crates/fs/fs-ceph",
     "crates/fs/fs-cgroup",
@@ -198,6 +199,7 @@ nvme-core = { path = "crates/drivers/nvme-core" }
 arch = { path = "crates/core/arch" }
 vfs = { path = "crates/fs/vfs" }
 fs-ext4 = { path = "crates/fs/fs-ext4" }
+fs-f2fs = { path = "crates/fs/fs-f2fs", default-features = false }
 fs-anon = { path = "crates/fs/fs-anon" }
 fs-ceph = { path = "crates/fs/fs-ceph" }
 fs-cgroup = { path = "crates/fs/fs-cgroup" }

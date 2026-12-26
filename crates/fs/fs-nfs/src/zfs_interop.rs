@@ -190,11 +190,29 @@ impl ExportTable {
         }
     }
 
-    /// Registers an export entry, validating non-empty dataset and root-anchored path.
+    /// Registers an export entry, validating non-empty safe dataset and root-anchored traversal-free path.
     pub fn add_export(&mut self, entry: ExportEntry) -> Result<(), NfsError> {
         if entry.dataset.is_empty() || !entry.export_path.starts_with('/') {
             return Err(NfsError::InvalidArgument);
         }
+        // Reject path traversal, NUL bytes, or backslashes in dataset and export_path.
+        if entry.dataset.starts_with('/')
+            || entry.dataset.contains('\0')
+            || entry.dataset.contains('\\')
+            || entry
+                .dataset
+                .split('/')
+                .any(|s| s.is_empty() || s == "." || s == "..")
+        {
+            return Err(NfsError::PathTraversal);
+        }
+        if entry.export_path.contains('\0')
+            || entry.export_path.contains('\\')
+            || entry.export_path.split('/').any(|s| s == "." || s == "..")
+        {
+            return Err(NfsError::PathTraversal);
+        }
+        let _ = normalize_and_confine_path(&entry.export_path)?;
         if self
             .entries
             .iter()
@@ -284,5 +302,46 @@ pub fn zfs_ace_to_nfs4(ace: &ZfsAce) -> Nfs4Ace {
         flags: ace.flags,
         access_mask: ace.perms,
         who: ace.principal.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_export_rejects_dataset_and_path_traversal() {
+        let mut table = ExportTable::new();
+        assert!(
+            table
+                .add_export(ExportEntry::new(
+                    "tank/shared",
+                    "/shared",
+                    false,
+                    SquashMode::RootSquash,
+                    true,
+                ))
+                .is_ok()
+        );
+        for (ds, path) in [
+            ("tank/../secret", "/s1"),
+            ("/tank/abs", "/s2"),
+            ("tank//bad", "/s3"),
+            ("tank/a\\b", "/s4"),
+            ("tank/ok", "/../etc"),
+            ("tank/ok", "/bad\\path"),
+            ("tank/ok", "/bad\0path"),
+        ] {
+            assert_eq!(
+                table.add_export(ExportEntry::new(
+                    ds,
+                    path,
+                    true,
+                    SquashMode::AllSquash,
+                    false
+                )),
+                Err(NfsError::PathTraversal)
+            );
+        }
     }
 }

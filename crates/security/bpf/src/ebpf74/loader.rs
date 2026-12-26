@@ -72,9 +72,24 @@ impl<const N: usize> LoaderSlotTable<N> {
     }
 
     /// Reject a verifying or verified program into absorbing `SLOT_REJECTED`.
+    ///
+    /// Uses a single CAS loop so a concurrent `SLOT_VERIFYING -> SLOT_VERIFIED`
+    /// transition can never drop a rejection and allow a subsequent commit.
     #[must_use]
     pub fn try_reject(&self, idx: usize) -> bool {
-        self.cas(idx, SLOT_VERIFIED, SLOT_REJECTED) || self.cas(idx, SLOT_VERIFYING, SLOT_REJECTED)
+        let Some(slot) = self.slots.get(idx) else {
+            return false;
+        };
+        let mut cur = slot.load(Ordering::Acquire);
+        loop {
+            if cur != SLOT_VERIFYING && cur != SLOT_VERIFIED {
+                return false;
+            }
+            match slot.compare_exchange(cur, SLOT_REJECTED, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return true,
+                Err(actual) => cur = actual,
+            }
+        }
     }
 
     fn cas(&self, idx: usize, expected: u8, next: u8) -> bool {

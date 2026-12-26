@@ -160,22 +160,41 @@ pub const FW_MAX_PAYLOAD_LEN: usize = 256 * 1024;
 /// Errors returned by pure-safe RTL8126 state machines and validators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rtl8126Error {
-    InvalidRingCapacity { capacity: usize },
-    InvalidMtu { mtu: usize },
-    ResetTimeout { polls: u32 },
+    InvalidRingCapacity {
+        capacity: usize,
+    },
+    InvalidMtu {
+        mtu: usize,
+    },
+    ResetTimeout {
+        polls: u32,
+    },
     ResetNotPending,
     ResetInProgress,
-    InvalidMdioRegister { reg: u8 },
+    InvalidMdioRegister {
+        reg: u8,
+    },
     InvalidDmaAddress,
     EmptyFrame,
-    FrameTooLarge { len: usize, max_len: usize },
-    InvalidMss { mss: u16 },
+    FrameTooLarge {
+        len: usize,
+        max_len: usize,
+    },
+    InvalidMss {
+        mss: u16,
+    },
     InvalidOffload,
     RingFull,
     RingEmpty,
     DescriptorOwnedByHardware,
-    InvalidSlot { slot: usize },
-    InvalidMsixVector { vector: u8 },
+    InvalidSlot {
+        slot: usize,
+    },
+    InvalidMsixVector {
+        vector: u8,
+    },
+    /// All-ones MMIO poison read (`0xFF` / `0xFFFF_FFFF`) indicating hot-unplug or bus fault.
+    BusPoisoned,
     Firmware(FirmwareError),
 }
 
@@ -281,8 +300,18 @@ pub struct PhyStatus {
 }
 
 /// Decodes a raw `PHY_STATUS` register snapshot.
+///
+/// All-ones reads (`u32::MAX`) indicate a disconnected or poisoned PCIe bus and
+/// fail closed to link-down.
 #[must_use]
 pub const fn decode_phy_status(raw: u32) -> PhyStatus {
+    if raw == u32::MAX {
+        return PhyStatus {
+            link_up: false,
+            speed: None,
+            duplex: Duplex::Half,
+        };
+    }
     let link_up = raw & regs::PHY_STS_LINK != 0;
     let duplex = if raw & regs::PHY_STS_FULL_DUP != 0 {
         Duplex::Full
@@ -372,8 +401,14 @@ pub const fn encode_phyar_write(reg: u8, data: u16) -> Result<u32, Rtl8126Error>
 }
 
 /// Decodes a completed MDIO read from `PHYAR` (`Some` once `PHYAR_FLAG` sets).
+///
+/// All-ones reads (`u32::MAX`) indicate a poisoned PCIe bus and fail closed to
+/// `None`.
 #[must_use]
 pub const fn decode_phyar_read(raw: u32) -> Option<u16> {
+    if raw == u32::MAX {
+        return None;
+    }
     if raw & regs::PHYAR_FLAG != 0 {
         Some((raw & regs::PHYAR_DATA_MASK) as u16)
     } else {
@@ -1174,6 +1209,9 @@ impl<const N: usize> RxRing<N> {
         self.consumer = if slot == N - 1 { 0 } else { slot + 1 };
         self.in_flight -= 1;
 
+        if len == 0 {
+            return Err(Rtl8126Error::EmptyFrame);
+        }
         if len > max_len {
             return Err(Rtl8126Error::FrameTooLarge { len, max_len });
         }
@@ -1244,6 +1282,10 @@ impl<const TX_N: usize, const RX_N: usize, const Q: usize> Rtl8126Core<TX_N, RX_
         let ResetState::Pending { mut polls } = self.reset_state else {
             return Err(Rtl8126Error::ResetNotPending);
         };
+        if chip_cmd == u8::MAX {
+            self.reset_state = ResetState::Idle;
+            return Err(Rtl8126Error::BusPoisoned);
+        }
         polls = polls.saturating_add(1);
         if chip_cmd & regs::CR_RST != 0 {
             if polls >= MAX_RESET_POLLS {
@@ -2065,5 +2107,85 @@ mod tests {
             ov_loader.upload_chunk(&mut bus, &[0u8; 7]),
             Err(PhyFwError::ChunkOverflow { .. })
         ));
+    }
+
+    #[test]
+    fn poison_reads_and_zero_len_rx_fail_closed() {
+        use mmio::{BarError, FakeMmioBus, MmioBus, Rtl8126Mmio};
+
+        // All-ones PHY_STATUS and PHYAR reads must not fabricate 5G link or 0xFFFF data (DAB-1213).
+        let phy = decode_phy_status(u32::MAX);
+        assert!(!phy.link_up);
+        assert_eq!(phy.speed, None);
+        assert_eq!(phy.duplex, Duplex::Half);
+        assert_eq!(decode_phyar_read(u32::MAX), None);
+
+        // poll_reset on 0xFF must fail closed immediately without spinning MAX_RESET_POLLS.
+        let mut core = Rtl8126Core::<4, 4, 1>::new(DEFAULT_MTU).unwrap();
+        let _ = core.begin_reset();
+        assert_eq!(core.poll_reset(u8::MAX), Err(Rtl8126Error::BusPoisoned));
+        assert_eq!(core.reset_state(), ResetState::Idle);
+
+        // Zero-length RX completion must fail closed with EmptyFrame and reclaim the slot.
+        let mut rx = RxRing::<4>::new(DEFAULT_MTU).unwrap();
+        let slot = rx.post_buffer(0x2000, 1536).unwrap();
+        rx.descs[slot].opts1 = 0;
+        assert_eq!(rx.poll_one(), Err(Rtl8126Error::EmptyFrame));
+        assert_eq!(rx.in_flight(), 0);
+        assert_eq!(rx.total_received, 0);
+
+        // Simulated all-ones bus for MMIO helpers.
+        struct PoisonBus {
+            writes: u32,
+        }
+        impl MmioBus for PoisonBus {
+            fn bar_len(&self) -> usize {
+                mmio::RTL8126_BAR_SIZE
+            }
+            fn read_u8(&self, _offset: usize) -> Result<u8, BarError> {
+                Ok(u8::MAX)
+            }
+            fn read_u16(&self, _offset: usize) -> Result<u16, BarError> {
+                Ok(u16::MAX)
+            }
+            fn read_u32(&self, _offset: usize) -> Result<u32, BarError> {
+                Ok(u32::MAX)
+            }
+            fn write_u8(&mut self, _offset: usize, _val: u8) -> Result<(), BarError> {
+                self.writes += 1;
+                Ok(())
+            }
+            fn write_u16(&mut self, _offset: usize, _val: u16) -> Result<(), BarError> {
+                self.writes += 1;
+                Ok(())
+            }
+            fn write_u32(&mut self, _offset: usize, _val: u32) -> Result<(), BarError> {
+                self.writes += 1;
+                Ok(())
+            }
+        }
+
+        let mut pbus = PoisonBus { writes: 0 };
+        assert_eq!(
+            Rtl8126Mmio::soft_reset(&mut pbus),
+            Err(Rtl8126Error::BusPoisoned)
+        );
+        let writes_before_isr = pbus.writes;
+        assert_eq!(Rtl8126Mmio::ack_isr(&mut pbus), Err(BarError::BusPoisoned));
+        // Must NEVER write back 0xFFFF_FFFF to ISR0_8125.
+        assert_eq!(pbus.writes, writes_before_isr);
+        assert_eq!(
+            Rtl8126Mmio::phy_read(&mut pbus, 0x01),
+            Err(Rtl8126Error::BusPoisoned)
+        );
+        assert_eq!(
+            Rtl8126Mmio::phy_write(&mut pbus, 0x01, 0x1234),
+            Err(Rtl8126Error::BusPoisoned)
+        );
+
+        // Sanity: non-poison FakeMmioBus still acknowledges normal ISR bits.
+        let mut bus: FakeMmioBus<0x100> = FakeMmioBus::new();
+        bus.write_u32(regs::ISR0_8125, regs::INTR_TOK).unwrap();
+        assert_eq!(Rtl8126Mmio::ack_isr(&mut bus), Ok(regs::INTR_TOK));
     }
 }

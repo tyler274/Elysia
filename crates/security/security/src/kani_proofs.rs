@@ -1201,3 +1201,152 @@ fn kani_evaluate_pkey_mprotect_lockdown_strict_ordering() {
         assert!(!((prot & (PROT_READ | PROT_WRITE | PROT_EXEC)) == PROT_EXEC && pkey == 0));
     }
 }
+
+#[kani::proof]
+fn kani_eac_v2_handoff_enforcement_iff() {
+    use crate::eac_linux_v2::{
+        EacHandoffExpectation, EacHandoffObserved, EacProfileState, enforce_eac_uki_handoff,
+        karl_pair_well_formed,
+    };
+    let exp = EacHandoffExpectation::strict();
+    let obs = EacHandoffObserved {
+        secure_boot_enforcing: kani::any(),
+        tpm2_pcr_banks: kani::any(),
+        dma_locked: kani::any(),
+        karl_boot_gen: kani::any(),
+        karl_seed_commitment: kani::any(),
+        blocklist_loaded: kani::any(),
+        blocklist_epoch: kani::any(),
+    };
+    let res = enforce_eac_uki_handoff(EacProfileState::Enforcing, &exp, &obs);
+    let expected_ok = karl_pair_well_formed(obs.karl_boot_gen, obs.karl_seed_commitment)
+        && obs.secure_boot_enforcing
+        && obs.tpm2_pcr_banks != 0
+        && obs.dma_locked
+        && obs.karl_boot_gen != 0
+        && obs.blocklist_loaded
+        && obs.blocklist_epoch >= 1;
+    assert_eq!(res.is_ok(), expected_ok);
+}
+
+#[kani::proof]
+fn kani_eac_v2_gate_denies_unsigned_and_kmem_write() {
+    use crate::eac_linux_v2::{EacGateOp, EacLockdownLevel, EacProfileState, check_eac_v2_gate};
+    let level = match kani::any::<u8>() % 3 {
+        0 => EacLockdownLevel::None,
+        1 => EacLockdownLevel::Integrity,
+        _ => EacLockdownLevel::Confidentiality,
+    };
+    assert!(
+        check_eac_v2_gate(
+            EacProfileState::Enforcing,
+            level,
+            EacGateOp::LoadKernelModule { signed: false }
+        )
+        .is_err()
+    );
+    assert!(check_eac_v2_gate(EacProfileState::Enforcing, level, EacGateOp::WriteDevKmem).is_err());
+    assert!(check_eac_v2_gate(EacProfileState::Enforcing, level, EacGateOp::WriteDevMem).is_err());
+    assert!(
+        check_eac_v2_gate(
+            EacProfileState::Enforcing,
+            level,
+            EacGateOp::PtraceProtectedTarget {
+                subject_verified_eac: kani::any(),
+                subject_signed: false,
+            }
+        )
+        .is_err()
+    );
+    if level == EacLockdownLevel::Confidentiality {
+        assert!(
+            check_eac_v2_gate(EacProfileState::Enforcing, level, EacGateOp::ReadProcKcore).is_err()
+        );
+    }
+}
+
+#[kani::proof]
+fn kani_eac_v2_karl_pair_biconditional() {
+    use crate::eac_linux_v2::karl_pair_well_formed;
+    let boot_gen: u32 = kani::any();
+    let seed: u64 = kani::any();
+    assert_eq!(
+        karl_pair_well_formed(boot_gen, seed),
+        (boot_gen == 0) == (seed == 0)
+    );
+}
+
+#[kani::proof]
+fn kani_strict_partition_ptrace_never_crosses_partitions() {
+    use crate::redteam_iso::can_ptrace_strict_partition;
+
+    let caller = CredSnapshot {
+        uid: kani::any(),
+        euid: kani::any(),
+        suid: kani::any(),
+        gid: kani::any(),
+        egid: kani::any(),
+        sgid: kani::any(),
+        cap_sys_ptrace: kani::any(),
+        partition_id: kani::any(),
+    };
+    let target = CredSnapshot {
+        uid: kani::any(),
+        euid: kani::any(),
+        suid: kani::any(),
+        gid: kani::any(),
+        egid: kani::any(),
+        sgid: kani::any(),
+        cap_sys_ptrace: kani::any(),
+        partition_id: kani::any(),
+    };
+    let dump_raw: u32 = kani::any();
+    if let Some(dumpable) = DumpableState::from_raw(dump_raw) {
+        let res = can_ptrace_strict_partition(&caller, &target, dumpable, PtraceMode::Attach);
+        if caller.partition_id != target.partition_id {
+            assert_eq!(res, Err(crate::SecurityError::Eperm));
+        } else if !caller.cap_sys_ptrace && dumpable != DumpableState::User {
+            assert_eq!(res, Err(crate::SecurityError::Eperm));
+        }
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(18)]
+fn kani_scrub_kmsg_pointers_idempotent_and_preserves_len() {
+    use crate::redteam_iso::try_scrub_at;
+
+    let mut buf: [u8; 8] = kani::any();
+    let orig = buf;
+    let res = try_scrub_at(&mut buf, 0);
+    assert_eq!(buf.len(), 8);
+    if let Some(end) = res {
+        assert!(end >= 7 && end <= 8);
+        assert_eq!(buf[0], b'0');
+        assert!(buf[1] == b'x' || buf[1] == b'X');
+        assert_eq!(buf[2], b'0');
+        assert_eq!(buf[6], b'0');
+        // Second pass on already-scrubbed token must not match again.
+        assert_eq!(try_scrub_at(&mut buf, 0), None);
+    } else {
+        assert_eq!(buf, orig);
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(18)]
+fn kani_scrub_kmsg_bare_16hex_kernel_pointer() {
+    use crate::redteam_iso::try_scrub_at;
+
+    let mut buf: [u8; 16] = *b"ffff888000001000";
+    let last: u8 = kani::any();
+    buf[15] = last;
+    let res = try_scrub_at(&mut buf, 0);
+    if last.is_ascii_hexdigit() {
+        assert_eq!(res, Some(16));
+        assert_eq!(&buf, b"0000000000000000");
+        assert_eq!(try_scrub_at(&mut buf, 0), None);
+    } else {
+        assert_eq!(res, None);
+    }
+}

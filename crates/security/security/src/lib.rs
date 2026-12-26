@@ -18,6 +18,7 @@
 pub mod bpf_cap;
 pub mod capsicum;
 pub mod driver_containment;
+pub mod eac_linux_v2;
 pub mod io_uring_cbpf;
 pub mod kcfi_cet;
 pub mod landlock;
@@ -26,6 +27,7 @@ pub mod mitigations;
 pub mod pinsyscalls;
 pub mod pke_cet;
 pub mod ptrace;
+pub mod redteam_iso;
 pub mod seccomp;
 pub mod secret_directmap;
 pub mod sud;
@@ -44,6 +46,10 @@ pub use driver_containment::{
     MAX_MODULE_SIG_LEN, MODULE_SIG_HEADER_LEN, MODULE_SIG_MAGIC, MODULE_SIG_VERSION,
     ModuleAdmission, ModuleLoadRequest, Philia093ModuleSignature, SigAlgorithm, TaintFlags,
     TcbBoundaryGuard, TcbCapability, TrustTier, evaluate_module_admission,
+};
+pub use eac_linux_v2::{
+    AtomicEacLockdownLatch, EacGateOp, EacHandoffExpectation, EacHandoffObserved, EacLockdownLevel,
+    EacProfileState, EacV2Error, check_eac_v2_gate, enforce_eac_uki_handoff, karl_pair_well_formed,
 };
 pub use kcfi_cet::{
     CetTrackMode, CetTransitionState, CfiDomain, DEFAULT_MAX_KCFI_ENTRIES, ENDBR64_BYTES,
@@ -64,6 +70,10 @@ pub use pke_cet::{
     CR4_CET, CR4_PKE, MSR_S_CET_ENDBR_EN, MSR_S_CET_SH_STK_EN, MSR_U_CET_ENDBR_EN,
     MSR_U_CET_SH_STK_EN, PkruWord, XCR0_PKRU, validate_pku_hw_enable,
     validate_supervisor_cet_update,
+};
+pub use redteam_iso::{
+    IsoAuditCounters, KPTR_BARE_HEX_LEN, KPTR_MAX_HEX_DIGITS, KPTR_PREFIX_F_COUNT,
+    can_ptrace_strict_partition, scrub_kmsg_pointers_in_place,
 };
 pub use secret_directmap::{DirectMapState, DirectMapTeardownTracker};
 

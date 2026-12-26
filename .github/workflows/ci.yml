@@ -21,7 +21,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Run TCB & pure-safe unsafe audit
         run: ./scripts/tcb-unsafe-audit.sh
@@ -39,7 +39,7 @@ jobs:
           ./scripts/tcb-coverage-report.sh --json > tcb-coverage.json
 
       - name: Upload coverage report
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: tcb-coverage
           path: tcb-coverage.json
@@ -71,7 +71,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
 
@@ -94,18 +94,19 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       # Use the toolchain from rust-toolchain.toml
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo dependencies and target artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: "tier0-lint-and-unit"
+          shared-key: "tier0-lint-and-unit-${{ runner.os }}-gh-v2"
           cache-on-failure: false
 
       - name: Verify installed toolchain and targets
@@ -205,20 +206,21 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo dependencies and target artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: "libkernel-crates"
+          shared-key: "libkernel-crates-${{ runner.os }}-gh-v2"
           cache-on-failure: false
 
-      - name: Verify no_std builds across libkernel-* subcrates
+      - name: Verify no_std builds across modular subcrates
         run: |
           cargo check \
             -p elysia -p bpf -p bpf-jit -p elysia-core -p cpu -p dm-crypt -p pci -p proc \
@@ -257,17 +259,18 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo dependencies and target artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: "tier1-x86_64-firecracker"
+          shared-key: "tier1-x86_64-firecracker-${{ runner.name }}-v2"
           cache-on-failure: false
 
       - name: Build x86_64 release kernel and ext4 usertest rootfs image
@@ -325,21 +328,22 @@ jobs:
   tier1-arm64-qemu-el2:
     name: Tier 1 — arm64 QEMU virt EL2→EL1 boot, 4-CPU SMP, PID 1 userspace
     needs: tier0-lint-and-unit
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo dependencies and target artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: "tier1-arm64-qemu-el2"
+          shared-key: "tier1-arm64-qemu-el2-${{ runner.os }}-gh-v2"
           cache-on-failure: false
 
       - name: Install QEMU and e2fsprogs
@@ -360,7 +364,7 @@ jobs:
 
       - name: Upload arm64 QEMU log
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: arm64-qemu-el2-log
           path: arm64-qemu.log
@@ -368,21 +372,22 @@ jobs:
   tier1-riscv64-qemu-virt:
     name: Tier 1 — riscv64gc QEMU virt (OpenSBI, Sv39 W^X, HSM SMP, U-mode PID 1)
     needs: tier0-lint-and-unit
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo dependencies and target artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: "tier1-riscv64-qemu-virt"
+          shared-key: "tier1-riscv64-qemu-virt-${{ runner.os }}-gh-v2"
           cache-on-failure: false
 
       - name: Install QEMU (riscv64 with bundled OpenSBI)
@@ -407,72 +412,34 @@ jobs:
 
       - name: Upload riscv64 QEMU log
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: riscv64-qemu-virt-log
           path: riscv64-qemu.log
 
-  tier2-kani-verification:
-    name: Tier 2 — Kani (${{ matrix.shard }})
+  tier2-kani-core-mem-arch:
+    name: Tier 2 — Kani (core-mem-arch)
     needs: affected-crates
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - shard: core-mem-arch
-            output_key: kani_core_mem_arch
-            all_key: kani_all_core_mem_arch
-          - shard: subsys-net-sec
-            output_key: kani_subsys_net_sec
-            all_key: kani_all_subsys_net_sec
-          - shard: drivers-vmm-rt
-            output_key: kani_drivers_vmm_rt
-            all_key: kani_all_drivers_vmm_rt
-          - shard: posix-ostd
-            output_key: kani_posix_ostd
-            all_key: kani_all_posix_ostd
+    if: >-
+      github.event_name != 'pull_request' ||
+      needs.affected-crates.outputs.full == 'true' ||
+      needs.affected-crates.outputs.kani_core_mem_arch != '' ||
+      needs.affected-crates.outputs.kani_all_core_mem_arch != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Select packages for shard
-        id: pkgs
-        env:
-          OUT_KEY: ${{ matrix.output_key }}
-          ALL_KEY: ${{ matrix.all_key }}
-          SHARD: ${{ matrix.shard }}
-          NEEDS_JSON: ${{ toJSON(needs.affected-crates.outputs) }}
-        run: |
-          python3 - <<'PY'
-          import json, os
-          outputs = json.loads(os.environ["NEEDS_JSON"])
-          pkgs = outputs.get(os.environ["OUT_KEY"], "").strip()
-          all_pkgs = outputs.get(os.environ["ALL_KEY"], "").strip()
-          shard = os.environ["SHARD"]
-          standalone = shard == "drivers-vmm-rt" and any(
-              outputs.get(k) == "true"
-              for k in ("standalone_atg_sched", "standalone_cyrene_sim", "standalone_dmabuf_nvme", "standalone_storage_proto", "standalone_zfs_simd")
-          )
-          any_work = bool(pkgs or all_pkgs or standalone)
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"packages={pkgs}\n")
-              fh.write(f"all_features_packages={all_pkgs}\n")
-              fh.write(f"any_work={'true' if any_work else 'false'}\n")
-          print(f"shard={shard} any_work={any_work} pkgs='{pkgs}' all='{all_pkgs}'")
-          PY
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Rust
-        if: steps.pkgs.outputs.any_work == 'true'
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           rustflags: ""
+          cache: false
 
       - name: Cache Kani verifier and Cargo registry
-        if: steps.pkgs.outputs.any_work == 'true'
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/bin/cargo-kani
@@ -481,12 +448,11 @@ jobs:
             ~/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-kani-0.68.0-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.os }}-gh-v2-kani-0.68.0-${{ hashFiles('rust-toolchain.toml') }}
           restore-keys: |
-            ${{ runner.os }}-kani-0.68.0-
+            ${{ runner.os }}-gh-v2-kani-0.68.0-
 
       - name: Install Kani verifier (if not cached)
-        if: steps.pkgs.outputs.any_work == 'true'
         run: |
           if ! command -v cargo-kani >/dev/null 2>&1 || ! cargo kani --version 2>/dev/null | grep -q "0.68.0"; then
             cargo install --locked --version 0.68.0 --target x86_64-unknown-linux-gnu kani-verifier
@@ -496,48 +462,173 @@ jobs:
           fi
           cargo kani --version
 
-      - name: Run elysia-lib workspace Kani formal proofs (${{ matrix.shard }})
-        if: steps.pkgs.outputs.packages != '' || steps.pkgs.outputs.all_features_packages != ''
+      - name: Run elysia-lib workspace Kani formal proofs (core-mem-arch)
+        if: needs.affected-crates.outputs.kani_core_mem_arch != '' || needs.affected-crates.outputs.kani_all_core_mem_arch != ''
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+          KANI_PKGS: ${{ needs.affected-crates.outputs.kani_core_mem_arch }}
+          KANI_ALL_PKGS: ${{ needs.affected-crates.outputs.kani_all_core_mem_arch }}
         run: |
-          for pkg in ${{ steps.pkgs.outputs.packages }}; do
+          for pkg in ${KANI_PKGS}; do
             cargo kani -j --output-format terse --package "$pkg"
           done
-          for pkg in ${{ steps.pkgs.outputs.all_features_packages }}; do
+          for pkg in ${KANI_ALL_PKGS}; do
+            cargo kani -j --output-format terse --package "$pkg" --all-features
+          done
+
+  tier2-kani-subsys-net-sec:
+    name: Tier 2 — Kani (subsys-net-sec)
+    needs: affected-crates
+    if: >-
+      github.event_name != 'pull_request' ||
+      needs.affected-crates.outputs.full == 'true' ||
+      needs.affected-crates.outputs.kani_subsys_net_sec != '' ||
+      needs.affected-crates.outputs.kani_all_subsys_net_sec != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          rustflags: ""
+          cache: false
+
+      - name: Cache Kani verifier and Cargo registry
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani
+            ~/.kani
+            ~/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-gh-v2-kani-0.68.0-${{ hashFiles('rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-gh-v2-kani-0.68.0-
+
+      - name: Install Kani verifier (if not cached)
+        run: |
+          if ! command -v cargo-kani >/dev/null 2>&1 || ! cargo kani --version 2>/dev/null | grep -q "0.68.0"; then
+            cargo install --locked --version 0.68.0 --target x86_64-unknown-linux-gnu kani-verifier
+          fi
+          if [ ! -x "${HOME}/.kani/kani-0.68.0/toolchain/bin/cargo" ] || [ ! -x "${HOME}/.kani/kani-0.68.0/toolchain/bin/rustc" ]; then
+            cargo kani setup
+          fi
+          cargo kani --version
+
+      - name: Run elysia-lib workspace Kani formal proofs (subsys-net-sec)
+        if: needs.affected-crates.outputs.kani_subsys_net_sec != '' || needs.affected-crates.outputs.kani_all_subsys_net_sec != ''
+        env:
+          CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+          KANI_PKGS: ${{ needs.affected-crates.outputs.kani_subsys_net_sec }}
+          KANI_ALL_PKGS: ${{ needs.affected-crates.outputs.kani_all_subsys_net_sec }}
+        run: |
+          for pkg in ${KANI_PKGS}; do
+            cargo kani -j --output-format terse --package "$pkg"
+          done
+          for pkg in ${KANI_ALL_PKGS}; do
+            cargo kani -j --output-format terse --package "$pkg" --all-features
+          done
+
+  tier2-kani-drivers-vmm-rt:
+    name: Tier 2 — Kani (drivers-vmm-rt)
+    needs: affected-crates
+    if: >-
+      github.event_name != 'pull_request' ||
+      needs.affected-crates.outputs.full == 'true' ||
+      needs.affected-crates.outputs.kani_drivers_vmm_rt != '' ||
+      needs.affected-crates.outputs.kani_all_drivers_vmm_rt != '' ||
+      needs.affected-crates.outputs.standalone_atg_sched == 'true' ||
+      needs.affected-crates.outputs.standalone_cyrene_sim == 'true' ||
+      needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true' ||
+      needs.affected-crates.outputs.standalone_storage_proto == 'true' ||
+      needs.affected-crates.outputs.standalone_zfs_simd == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          rustflags: ""
+          cache: false
+
+      - name: Cache Kani verifier and Cargo registry
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani
+            ~/.kani
+            ~/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-gh-v2-kani-0.68.0-${{ hashFiles('rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-gh-v2-kani-0.68.0-
+
+      - name: Install Kani verifier (if not cached)
+        run: |
+          if ! command -v cargo-kani >/dev/null 2>&1 || ! cargo kani --version 2>/dev/null | grep -q "0.68.0"; then
+            cargo install --locked --version 0.68.0 --target x86_64-unknown-linux-gnu kani-verifier
+          fi
+          if [ ! -x "${HOME}/.kani/kani-0.68.0/toolchain/bin/cargo" ] || [ ! -x "${HOME}/.kani/kani-0.68.0/toolchain/bin/rustc" ]; then
+            cargo kani setup
+          fi
+          cargo kani --version
+
+      - name: Run elysia-lib workspace Kani formal proofs (drivers-vmm-rt)
+        if: needs.affected-crates.outputs.kani_drivers_vmm_rt != '' || needs.affected-crates.outputs.kani_all_drivers_vmm_rt != ''
+        env:
+          CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+          KANI_PKGS: ${{ needs.affected-crates.outputs.kani_drivers_vmm_rt }}
+          KANI_ALL_PKGS: ${{ needs.affected-crates.outputs.kani_all_drivers_vmm_rt }}
+        run: |
+          for pkg in ${KANI_PKGS}; do
+            cargo kani -j --output-format terse --package "$pkg"
+          done
+          for pkg in ${KANI_ALL_PKGS}; do
             cargo kani -j --output-format terse --package "$pkg" --all-features
           done
 
       - name: Run standalone Kani formal proofs (atg-sched)
-        if: matrix.shard == 'drivers-vmm-rt' && needs.affected-crates.outputs.standalone_atg_sched == 'true'
+        if: needs.affected-crates.outputs.standalone_atg_sched == 'true'
         working-directory: crates/sched/atg-sched
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: cargo kani -j --output-format terse
 
       - name: Run standalone Kani formal proofs (elysia-atg-cyrene-sim)
-        if: matrix.shard == 'drivers-vmm-rt' && needs.affected-crates.outputs.standalone_cyrene_sim == 'true'
+        if: needs.affected-crates.outputs.standalone_cyrene_sim == 'true'
         working-directory: crates/sched/elysia-atg-cyrene-sim
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: cargo kani -j --output-format terse
 
       - name: Run standalone Kani formal proofs (dmabuf-nvme)
-        if: matrix.shard == 'drivers-vmm-rt' && needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true'
+        if: needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true'
         working-directory: crates/drivers/dmabuf-nvme
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: cargo kani -j --output-format terse
 
       - name: Run standalone Kani formal proofs (storage-proto)
-        if: matrix.shard == 'drivers-vmm-rt' && needs.affected-crates.outputs.standalone_storage_proto == 'true'
+        if: needs.affected-crates.outputs.standalone_storage_proto == 'true'
         working-directory: crates/fs/storage-proto
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
         run: cargo kani -j --output-format terse
 
       - name: Run standalone Kani formal proofs (elysia-zfs-simd)
-        if: matrix.shard == 'drivers-vmm-rt' && needs.affected-crates.outputs.standalone_zfs_simd == 'true'
+        if: needs.affected-crates.outputs.standalone_zfs_simd == 'true'
         working-directory: crates/zfs/elysia-zfs-simd
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
@@ -547,33 +638,99 @@ jobs:
           --harness kani_cpuid_xcr0_gating_sound
           --harness kani_batch_partition_bounds
 
+  tier2-kani-posix-ostd:
+    name: Tier 2 — Kani (posix-ostd)
+    needs: affected-crates
+    if: >-
+      github.event_name != 'pull_request' ||
+      needs.affected-crates.outputs.full == 'true' ||
+      needs.affected-crates.outputs.kani_posix_ostd != '' ||
+      needs.affected-crates.outputs.kani_all_posix_ostd != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          rustflags: ""
+          cache: false
+
+      - name: Cache Kani verifier and Cargo registry
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani
+            ~/.kani
+            ~/.rustup/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-gh-v2-kani-0.68.0-${{ hashFiles('rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-gh-v2-kani-0.68.0-
+
+      - name: Install Kani verifier (if not cached)
+        run: |
+          if ! command -v cargo-kani >/dev/null 2>&1 || ! cargo kani --version 2>/dev/null | grep -q "0.68.0"; then
+            cargo install --locked --version 0.68.0 --target x86_64-unknown-linux-gnu kani-verifier
+          fi
+          if [ ! -x "${HOME}/.kani/kani-0.68.0/toolchain/bin/cargo" ] || [ ! -x "${HOME}/.kani/kani-0.68.0/toolchain/bin/rustc" ]; then
+            cargo kani setup
+          fi
+          cargo kani --version
+
+      - name: Run elysia-lib workspace Kani formal proofs (posix-ostd)
+        if: needs.affected-crates.outputs.kani_posix_ostd != '' || needs.affected-crates.outputs.kani_all_posix_ostd != ''
+        env:
+          CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+          KANI_PKGS: ${{ needs.affected-crates.outputs.kani_posix_ostd }}
+          KANI_ALL_PKGS: ${{ needs.affected-crates.outputs.kani_all_posix_ostd }}
+        run: |
+          for pkg in ${KANI_PKGS}; do
+            cargo kani -j --output-format terse --package "$pkg"
+          done
+          for pkg in ${KANI_ALL_PKGS}; do
+            cargo kani -j --output-format terse --package "$pkg" --all-features
+          done
+
   tier2-tcb-and-loom:
     name: Tier 2 — Loom exhaustive concurrency models
     needs: affected-crates
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
+    if: >-
+      github.event_name != 'pull_request' ||
+      needs.affected-crates.outputs.full == 'true' ||
+      needs.affected-crates.outputs.loom_packages != '' ||
+      needs.affected-crates.outputs.run_cve_loom == 'true' ||
+      needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true'
+    runs-on: ubuntu-latest
     timeout-minutes: 25
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Rust (nightly for Loom)
         if: needs.affected-crates.outputs.loom_packages != '' || needs.affected-crates.outputs.run_cve_loom == 'true' || needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true'
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           toolchain: nightly
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo registry
         if: needs.affected-crates.outputs.loom_packages != '' || needs.affected-crates.outputs.run_cve_loom == 'true' || needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true'
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-loom-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-gh-v2-loom-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-loom-cargo-
+            ${{ runner.os }}-gh-v2-loom-cargo-
 
       - name: Run Loom exhaustive concurrency models (affected workspace crates)
         if: needs.affected-crates.outputs.loom_packages != '' || needs.affected-crates.outputs.run_cve_loom == 'true'
@@ -608,32 +765,37 @@ jobs:
   tier2-miri-core:
     name: Tier 2 — Miri Tree Borrows (core, vmm, arch, ostd, memory)
     needs: affected-crates
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
+    if: >-
+      github.event_name != 'pull_request' ||
+      needs.affected-crates.outputs.full == 'true' ||
+      needs.affected-crates.outputs.miri_core_packages != ''
+    runs-on: ubuntu-latest
     timeout-minutes: 25
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Rust (nightly for Miri)
         if: needs.affected-crates.outputs.miri_core_packages != ''
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           toolchain: nightly
           components: miri, rust-src
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo registry and Miri artifacts
         if: needs.affected-crates.outputs.miri_core_packages != ''
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target/miri
-          key: ${{ runner.os }}-miri-core-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-gh-v2-miri-core-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-miri-core-
+            ${{ runner.os }}-gh-v2-miri-core-
 
       - name: Run full Miri Tree Borrows checks (core, vmm, arch, ostd, memory)
         if: needs.affected-crates.outputs.full == 'true'
@@ -665,32 +827,37 @@ jobs:
   tier2-miri-crates-a:
     name: Tier 2 — Miri Tree Borrows (crates shard A)
     needs: affected-crates
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
+    if: >-
+      github.event_name != 'pull_request' ||
+      needs.affected-crates.outputs.full == 'true' ||
+      needs.affected-crates.outputs.miri_a_packages != ''
+    runs-on: ubuntu-latest
     timeout-minutes: 25
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Rust (nightly for Miri)
         if: needs.affected-crates.outputs.miri_a_packages != ''
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           toolchain: nightly
           components: miri, rust-src
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo registry and Miri artifacts
         if: needs.affected-crates.outputs.miri_a_packages != ''
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target/miri
-          key: ${{ runner.os }}-miri-crates-a-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-gh-v2-miri-crates-a-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-miri-crates-a-
+            ${{ runner.os }}-gh-v2-miri-crates-a-
 
       - name: Run full Miri Tree Borrows checks (crates shard A)
         if: needs.affected-crates.outputs.full == 'true'
@@ -714,32 +881,41 @@ jobs:
   tier2-miri-crates-b:
     name: Tier 2 — Miri Tree Borrows (crates shard B)
     needs: affected-crates
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
+    if: >-
+      github.event_name != 'pull_request' ||
+      needs.affected-crates.outputs.full == 'true' ||
+      needs.affected-crates.outputs.miri_b_packages != '' ||
+      needs.affected-crates.outputs.standalone_atg_sched == 'true' ||
+      needs.affected-crates.outputs.standalone_cyrene_sim == 'true' ||
+      needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true' ||
+      needs.affected-crates.outputs.standalone_storage_proto == 'true'
+    runs-on: ubuntu-latest
     timeout-minutes: 25
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Rust (nightly for Miri)
         if: needs.affected-crates.outputs.miri_b_packages != '' || needs.affected-crates.outputs.standalone_atg_sched == 'true' || needs.affected-crates.outputs.standalone_cyrene_sim == 'true' || needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true' || needs.affected-crates.outputs.standalone_storage_proto == 'true'
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           toolchain: nightly
           components: miri, rust-src
           rustflags: ""
+          cache: false
 
       - name: Cache Cargo registry and Miri artifacts
         if: needs.affected-crates.outputs.miri_b_packages != '' || needs.affected-crates.outputs.standalone_atg_sched == 'true' || needs.affected-crates.outputs.standalone_cyrene_sim == 'true' || needs.affected-crates.outputs.standalone_dmabuf_nvme == 'true' || needs.affected-crates.outputs.standalone_storage_proto == 'true'
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target/miri
-          key: ${{ runner.os }}-miri-crates-b-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-gh-v2-miri-crates-b-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-miri-crates-b-
+            ${{ runner.os }}-gh-v2-miri-crates-b-
 
       - name: Run full Miri Tree Borrows checks (crates shard B)
         if: needs.affected-crates.outputs.full == 'true'
@@ -801,18 +977,18 @@ jobs:
 
   tier2-verus-verification:
     name: Tier 2 — Verus unbounded formal proofs (kernel + Elysia-ZFS)
-    runs-on: ${{ fromJSON((vars.CYRENE_KVM_ENABLED == 'true' && github.actor == 'tyler274' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","cyrene-kvm"]' || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 25
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Cache Verus binary & archive
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/elysia-verus
-          key: verus-0.2026.12.13.c2ee748-x86-linux
+          key: ${{ runner.os }}-gh-v2-verus-0.2026.12.13.c2ee748-x86-linux
 
       - name: Verify all Verus formal proof modules
         run: ./scripts/run-verus.sh

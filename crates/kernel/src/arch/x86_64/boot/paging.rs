@@ -254,7 +254,7 @@ pub unsafe fn setup_memory_and_paging(pvh: &PvhBootInfo) -> Result<MemorySetupSu
         }
     }
 
-    // 3. Switch CR3 onto the new libkernel-constructed PML4, unmapping PML4[0] identity pages.
+    // 3. Switch CR3 onto the new kernel-constructed PML4, unmapping PML4[0] identity pages.
     unsafe { write_cr3(kernel_pml4.value()) };
     setup_kern_addr_space(kernel_pml4)?;
 
