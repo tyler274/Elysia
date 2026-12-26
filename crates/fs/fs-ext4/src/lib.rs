@@ -556,11 +556,9 @@ where
         }
         let fs = self.fs_ref.upgrade().unwrap();
         // Conversion has to ensure path is valid UTF-8 (O(n) time).
-        Ok(inner
-            .symlink_target(&fs.inner)
-            .await
-            .map(|p| PathBuf::from(p.to_str().unwrap()))
-            .map_err(ext4_err)?)
+        let target = inner.symlink_target(&fs.inner).await.map_err(ext4_err)?;
+        let target_str = target.to_str().map_err(|_| KernelError::InvalidValue)?;
+        Ok(PathBuf::from(target_str))
     }
 
     async fn rename_from(
