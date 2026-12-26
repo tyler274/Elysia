@@ -16,7 +16,10 @@
 pub mod capabilities;
 pub mod dev_nodes;
 pub mod ioctl_abi;
+pub mod prime_uabi;
 
+#[cfg(kani)]
+mod kani_prime_uabi;
 #[cfg(kani)]
 mod kani_proofs;
 

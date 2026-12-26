@@ -68,11 +68,25 @@ impl MftRecordHeader {
         let bytes_allocated = u32::from_le_bytes([buf[28], buf[29], buf[30], buf[31]]);
         let mft_record_number = u32::from_le_bytes([buf[44], buf[45], buf[46], buf[47]]);
 
-        if usa_count == 0
+        if usa_count < 2
+            || usize::from(usa_offset) < 42
+            || usize::from(attrs_offset) < 48
             || usize::from(attrs_offset) >= buf.len()
+            || bytes_allocated == 0
             || (bytes_allocated as usize) > buf.len()
+            || bytes_used < u32::from(attrs_offset)
             || bytes_used > bytes_allocated
+            || mft_record_number == 0xFFFF_FFFF
         {
+            return Err(NtfsError::InvalidMftRecord);
+        }
+        let usa_bytes = usize::from(usa_count)
+            .checked_mul(2)
+            .ok_or(NtfsError::Overflow)?;
+        let usa_end = usize::from(usa_offset)
+            .checked_add(usa_bytes)
+            .ok_or(NtfsError::Overflow)?;
+        if usa_end > bytes_allocated as usize || usa_end > usize::from(attrs_offset) {
             return Err(NtfsError::InvalidMftRecord);
         }
 
@@ -213,11 +227,14 @@ impl MftAttrHeader {
         }
         let non_resident = buf[8] != 0;
         if !non_resident {
-            if buf.len() < 24 {
-                return Err(NtfsError::BufferTooShort);
+            if buf.len() < 24 || length < 24 {
+                return Err(NtfsError::InvalidAttribute);
             }
             let val_len = u32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]);
             let val_off = u16::from_le_bytes([buf[20], buf[21]]);
+            if val_off < 24 {
+                return Err(NtfsError::InvalidAttribute);
+            }
             let end = usize::from(val_off)
                 .checked_add(val_len as usize)
                 .ok_or(NtfsError::Overflow)?;
@@ -232,14 +249,14 @@ impl MftAttrHeader {
                 non_resident_info: None,
             }))
         } else {
-            if buf.len() < 64 {
-                return Err(NtfsError::BufferTooShort);
+            if buf.len() < 64 || length < 64 {
+                return Err(NtfsError::InvalidAttribute);
             }
             let run_off = u16::from_le_bytes([buf[32], buf[33]]);
             let real_size = u64::from_le_bytes([
                 buf[48], buf[49], buf[50], buf[51], buf[52], buf[53], buf[54], buf[55],
             ]);
-            if usize::from(run_off) >= length as usize {
+            if run_off < 64 || usize::from(run_off) >= length as usize {
                 return Err(NtfsError::InvalidAttribute);
             }
             Ok(Some(Self {
