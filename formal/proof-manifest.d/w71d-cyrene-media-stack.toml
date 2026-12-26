@@ -1,0 +1,17 @@
+[[entry]]
+proof = "formal/verus/w71d_cyrene_media_stack_invariants.rs"
+targets = [
+    "crates/drivers/media/src/cyrene_av/uac2.rs",
+    "crates/drivers/media/src/cyrene_av/hda.rs",
+    "crates/drivers/media/src/cyrene_av/uvc.rs",
+]
+symbols = [
+    "UAC2_MAX_CLOCK_SELECTOR_PINS",
+    "UAC2_MAX_ISOCH_PACKET_BYTES",
+    "HDA_MMIO_POISON_U32",
+    "HDA_DMA_ALIGN_BYTES",
+    "UVC_MAX_FRAME_BYTES",
+    "UVC_MIN_FRAME_INTERVAL_100NS",
+]
+constants = { UAC2_MAX_CLOCK_SELECTOR_PINS = 8, UAC2_MAX_ISOCH_PACKET_BYTES = 1024, HDA_MMIO_POISON_U32 = 4294967295, HDA_DMA_ALIGN_BYTES = 128, UVC_MAX_FRAME_BYTES = 33554432, UVC_MIN_FRAME_INTERVAL_100NS = 41666 }
+binding = "model-bound"

@@ -1,0 +1,11 @@
+[[entry]]
+proof = "formal/verus/w69e_dmabuf_nvme_invariants.rs"
+targets = ["crates/drivers/dmabuf-nvme/src/hw_safeguards.rs"]
+symbols = [
+    "check_mmio_u32",
+    "check_mmio_u64",
+    "check_pci_vendor_u16",
+    "DmaCompletionState",
+]
+constants = { MMIO_POISON_U32 = 4294967295, MMIO_POISON_U64 = 18446744073709551615, PCI_VENDOR_POISON_U16 = 65535, MAX_SNAPSHOT_SG_ENTRIES = 16, MAX_DMA_POLL_ITERS = 4096 }
+binding = "model-bound"

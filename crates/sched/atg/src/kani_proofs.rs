@@ -230,3 +230,72 @@ fn kani_witness_tree_metric_distance_and_barycenter_nonvacuous() {
     // Falsification: forward parent link violates acyclicity invariant and fails closed.
     assert!(TreeMetric::<4>::from_parents(&[(None, 0), (Some(2), 1), (Some(1), 1)]).is_err());
 }
+
+#[kani::proof]
+fn kani_tensor_eval_mean_width_price_monotone_and_checked() {
+    use crate::tensor_eval::mean_width_price;
+
+    // Bounded symbolic u16 domain avoids wide 128-bit SAT multiplier blowup;
+    // unbounded monotonicity is proved in Verus (w70c_tensor_geom_eval_invariants.rs).
+    let w_lo = u64::from(kani::any::<u16>());
+    let w_hi = u64::from(kani::any::<u16>());
+    let rate = u64::from(kani::any::<u16>());
+    let res = mean_width_price(w_lo, w_hi, rate);
+    if w_lo > w_hi {
+        assert_eq!(res, Err(crate::AtgError::VerificationFailed));
+    } else if let Ok(p) = res {
+        let prod = (w_hi as u128).checked_mul(rate as u128).unwrap();
+        let expected = prod.checked_add((1u128 << 16) - 1).unwrap() >> 16;
+        assert_eq!(p as u128, expected);
+    }
+    // Extreme overflow boundary fails closed.
+    assert_eq!(
+        mean_width_price(0, u64::MAX, u64::MAX),
+        Err(crate::AtgError::Overflow)
+    );
+}
+
+#[kani::proof]
+fn kani_tensor_eval_cut_rank_bound_sound() {
+    use crate::tensor_eval::cut_rank_bound;
+
+    let left: usize = kani::any();
+    let right: usize = kani::any();
+    let rank: usize = kani::any();
+    let budget: usize = kani::any();
+    let alg_max = if left < right { left } else { right };
+    let res = cut_rank_bound(left, right, rank, budget);
+    if rank <= alg_max && rank <= budget {
+        assert_eq!(res, Ok(rank));
+    } else {
+        assert_eq!(res, Err(crate::AtgError::VerificationFailed));
+    }
+}
+
+#[kani::proof]
+fn kani_tensor_eval_cat0_placement_cost_monotone_and_checked() {
+    use crate::tensor_eval::cat0_placement_cost;
+
+    // Bounded symbolic u8 domain avoids 4x wide 128-bit SAT multiplier blowup;
+    // unbounded monotonicity is proved in Verus (w70c_tensor_geom_eval_invariants.rs).
+    let d1 = u128::from(kani::any::<u8>());
+    let d2 = u128::from(kani::any::<u8>());
+    let rk = usize::from(kani::any::<u8>());
+    let w_d = u64::from(kani::any::<u8>());
+    let w_c = u64::from(kani::any::<u8>());
+    if let (Ok(c1), Ok(c2)) = (
+        cat0_placement_cost(d1, rk, w_d, w_c),
+        cat0_placement_cost(d2, rk, w_d, w_c),
+    ) {
+        if d1 <= d2 {
+            assert!(c1 <= c2);
+        } else {
+            assert!(c1 >= c2);
+        }
+    }
+    // Extreme overflow boundary fails closed.
+    assert_eq!(
+        cat0_placement_cost(u128::MAX, 0, 2, 0),
+        Err(crate::AtgError::Overflow)
+    );
+}
