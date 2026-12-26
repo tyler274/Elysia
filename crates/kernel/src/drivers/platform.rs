@@ -138,7 +138,8 @@ mod live {
             | PhiliaHandoffError::NonZeroReserved
             | PhiliaHandoffError::InvalidField
             | PhiliaHandoffError::IncompleteStage(_)
-            | PhiliaHandoffError::InvalidSlbRange => KernelError::InvalidValue,
+            | PhiliaHandoffError::InvalidSlbRange
+            | PhiliaHandoffError::PartialKarlHandoff => KernelError::InvalidValue,
         }
     }
 
