@@ -14,7 +14,9 @@ mod kani_proofs;
 #[cfg(all(test, loom))]
 mod loom_tests;
 
-pub use callx::{BPF_INSN_BYTES, validate_callx_target, validate_jump_table};
+pub use callx::{
+    BPF_INSN_BYTES, validate_callx_target, validate_callx_target_words, validate_jump_table,
+};
 pub use loader::{
     LoaderSlotTable, SLOT_EMPTY, SLOT_LOADED, SLOT_REJECTED, SLOT_VERIFIED, SLOT_VERIFYING,
 };

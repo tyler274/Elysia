@@ -98,6 +98,7 @@ fn kani_validate_dataset_name_rejects_traversal_and_empty() {
 }
 
 #[kani::proof]
+#[kani::unwind(3)]
 fn kani_dataset_pool_lifecycle_no_leak() {
     let pool: DatasetPool<2> = DatasetPool::new();
     let idx: usize = kani::any();

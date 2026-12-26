@@ -479,3 +479,75 @@ fn mp_table_and_pvh_and_fdt_parsing() {
         Err(TableError::InvalidField | TableError::Overflow)
     ));
 }
+
+#[test]
+fn redteam_w69g_rejects_overlapping_fdt_and_invalid_acpi_ranges() {
+    use elysia_fw_tables::acpi::parse_mcfg_entry;
+    use elysia_fw_tables::fdt::{FDT_RSVMAP_MIN_BYTES, ranges_overlap};
+
+    assert!(!ranges_overlap(40, 40, 40, 64));
+    assert!(ranges_overlap(40, 56, 48, 64));
+    assert!(!ranges_overlap(40, 56, 56, 72));
+
+    // Overlapping FDT blocks (`mem_rsvmap == dt_struct == 40`, `CWE-787`/`CWE-125`).
+    let mut overlap_dtb = vec![0u8; 80];
+    overlap_dtb[0..4].copy_from_slice(&FDT_MAGIC.to_be_bytes());
+    overlap_dtb[4..8].copy_from_slice(&80u32.to_be_bytes());
+    overlap_dtb[8..12].copy_from_slice(&40u32.to_be_bytes()); // off_dt_struct = 40
+    overlap_dtb[12..16].copy_from_slice(&64u32.to_be_bytes()); // off_dt_strings = 64
+    overlap_dtb[16..20].copy_from_slice(&40u32.to_be_bytes()); // off_mem_rsvmap = 40 (overlaps!)
+    overlap_dtb[20..24].copy_from_slice(&17u32.to_be_bytes());
+    overlap_dtb[24..28].copy_from_slice(&16u32.to_be_bytes());
+    overlap_dtb[32..36].copy_from_slice(&8u32.to_be_bytes());
+    overlap_dtb[36..40].copy_from_slice(&20u32.to_be_bytes());
+    assert_eq!(
+        parse_fdt_header(&overlap_dtb),
+        Err(TableError::InvalidField)
+    );
+
+    // Short FDT `mem_rsvmap` leaving < 16 bytes for the `(0, 0)` terminator.
+    let mut short_rsv = vec![0u8; FDT_HEADER_LEN + FDT_RSVMAP_MIN_BYTES];
+    let short_rsv_len = short_rsv.len() as u32;
+    short_rsv[0..4].copy_from_slice(&FDT_MAGIC.to_be_bytes());
+    short_rsv[4..8].copy_from_slice(&short_rsv_len.to_be_bytes());
+    short_rsv[8..12].copy_from_slice(&40u32.to_be_bytes());
+    short_rsv[12..16].copy_from_slice(&40u32.to_be_bytes());
+    short_rsv[16..20].copy_from_slice(&48u32.to_be_bytes()); // only 8 bytes left!
+    short_rsv[20..24].copy_from_slice(&17u32.to_be_bytes());
+    short_rsv[24..28].copy_from_slice(&16u32.to_be_bytes());
+    assert_eq!(parse_fdt_header(&short_rsv), Err(TableError::InvalidField));
+
+    // Inverted MCFG bus range (`start_bus > end_bus`).
+    let mut bad_mcfg = [0u8; 16];
+    bad_mcfg[10] = 0x20;
+    bad_mcfg[11] = 0x10;
+    assert_eq!(parse_mcfg_entry(&bad_mcfg), Err(TableError::InvalidField));
+
+    // Inverted DMAR RMRR (`base_addr > limit_addr`).
+    let mut dmar_body = vec![0u8; 12];
+    let mut rmrr = vec![0u8; 24];
+    rmrr[0..2].copy_from_slice(&1u16.to_le_bytes()); // RMRR
+    rmrr[2..4].copy_from_slice(&24u16.to_le_bytes());
+    rmrr[8..16].copy_from_slice(&0x2000u64.to_le_bytes());
+    rmrr[16..24].copy_from_slice(&0x1000u64.to_le_bytes());
+    dmar_body.extend_from_slice(&rmrr);
+    let dmar_bytes = build_sdt(b"DMAR", 1, &dmar_body);
+    let dmar = parse_dmar(&dmar_bytes).unwrap();
+    let mut dit = dmar.entries();
+    assert_eq!(dit.next(), Some(Err(TableError::InvalidField)));
+    assert_eq!(dit.next(), None);
+
+    // Overflowing IVRS IVMD (`start_addr + memory_length` wraps u64).
+    let mut ivrs_body = vec![0u8; 12];
+    let mut ivmd = vec![0u8; 32];
+    ivmd[0] = 0x20;
+    ivmd[2..4].copy_from_slice(&32u16.to_le_bytes());
+    ivmd[16..24].copy_from_slice(&(u64::MAX - 0xFFF).to_le_bytes());
+    ivmd[24..32].copy_from_slice(&0x2000u64.to_le_bytes());
+    ivrs_body.extend_from_slice(&ivmd);
+    let ivrs_bytes = build_sdt(b"IVRS", 2, &ivrs_body);
+    let ivrs = parse_ivrs(&ivrs_bytes).unwrap();
+    let mut iit = ivrs.blocks();
+    assert_eq!(iit.next(), Some(Err(TableError::Overflow)));
+    assert_eq!(iit.next(), None);
+}
