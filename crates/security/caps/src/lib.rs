@@ -83,7 +83,7 @@ pub const CAP_LAST_CAP: u32 = 40;
 
 /// Valid bitmask covering capability indices `0..=CAP_LAST_CAP` (41 bits).
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub const CAP_VALID_MASK: u64 = (1u64 << (CAP_LAST_CAP + 1)) - 1;
+pub const CAP_VALID_MASK: u64 = 0x0000_01FF_FFFF_FFFF;
 
 /// Returns `true` when `cap` lies within `0..=CAP_LAST_CAP`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
