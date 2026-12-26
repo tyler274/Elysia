@@ -211,3 +211,33 @@ fn kani_sigsys_wire_roundtrip_and_zero_tail() {
         }
     }
 }
+
+#[kani::proof]
+fn kani_segment_page_end_never_overflows() {
+    use crate::elf::{Segment, SegmentPerms};
+    let vaddr: u64 = kani::any();
+    let mem_len: u64 = kani::any();
+    let seg = Segment {
+        vaddr,
+        mem_len,
+        file_offset: 0,
+        file_len: 0,
+        perms: SegmentPerms {
+            read: kani::any(),
+            write: kani::any(),
+            exec: kani::any(),
+        },
+    };
+    let page_end = seg.page_end();
+    assert!(page_end >= seg.page_start());
+    if let Some(end) = vaddr.checked_add(mem_len) {
+        if let Some(aligned) = end.checked_next_multiple_of(4096) {
+            assert_eq!(page_end, aligned);
+            assert!(page_end >= end);
+        } else {
+            assert_eq!(page_end, u64::MAX);
+        }
+    } else {
+        assert_eq!(page_end, u64::MAX);
+    }
+}

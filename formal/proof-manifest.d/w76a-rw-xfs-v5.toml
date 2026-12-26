@@ -1,0 +1,21 @@
+[[entry]]
+proof = "formal/verus/w76a_rw_xfs_v5_invariants.rs"
+targets = [
+  "crates/fs/fs-xfs/src/btree.rs",
+  "crates/fs/fs-xfs/src/dir2.rs",
+  "crates/fs/fs-xfs/src/xattr.rs",
+  "crates/fs/fs-xfs/src/xlog.rs",
+  "crates/fs/fs-xfs/src/disk_fs.rs",
+  "crates/fs/fs-xfs/src/inode.rs",
+]
+symbols = [
+  "ShortBtreeHeader",
+  "AllocRec",
+  "InobtRec",
+  "DiskXfs",
+  "XlogFrame",
+  "XlogLsnFence",
+  "XlogRing",
+]
+constants = { XFS_BTREE_SBLOCK_CRC_LEN = 56, XFS_BTREE_LBLOCK_CRC_LEN = 72, XFS_BTREE_MAXLEVELS = 9, XFS_DIR3_DATA_HDR_SIZE = 64, XFS_DIR2_SF_MAX_BYTES = 156, XFS_ATTR_SF_HDR_SIZE = 4, XFS_ATTR_MAX_NAME_LEN = 255, XLOG_SECTOR_HDR_SIZE = 64, XFS_DINODE_SIZE_V3 = 512 }
+binding = "model-bound"

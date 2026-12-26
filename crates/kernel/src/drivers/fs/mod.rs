@@ -2,6 +2,7 @@ use alloc::sync::Arc;
 use cgroup::CgroupFsDriver;
 use dev::DevFsDriver;
 use ext4::Ext4FsDriver;
+use f2fs::F2fsFsDriver;
 use fat32::Fat32FsDriver;
 use overlay::OverlayFsDriver;
 use proc::ProcFsDriver;
@@ -17,6 +18,7 @@ use super::DM;
 pub mod cgroup;
 pub mod dev;
 pub mod ext4;
+pub mod f2fs;
 pub mod fat32;
 pub mod overlay;
 pub mod pidfs;
@@ -32,6 +34,7 @@ pub fn register_fs_drivers() {
     let mut dm = DM.lock_save_irq();
 
     dm.insert_driver(Arc::new(Ext4FsDriver::new()));
+    dm.insert_driver(Arc::new(F2fsFsDriver::new()));
     dm.insert_driver(Arc::new(Fat32FsDriver::new()));
     dm.insert_driver(Arc::new(SquashFsDriver::new()));
     dm.insert_driver(Arc::new(DevFsDriver::new()));

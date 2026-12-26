@@ -1,0 +1,20 @@
+[[entry]]
+proof = "formal/verus/w72a_fs_mount_dispatch_invariants.rs"
+targets = [
+    "crates/fs/fs-xfs/src/sb.rs",
+    "crates/fs/fs-exfat/src/vbr.rs",
+    "crates/fs/fs-ntfs/src/boot.rs",
+    "crates/fs/fs-nfs/src/nfs3.rs",
+    "crates/fs/fs-ceph/src/mds.rs",
+]
+symbols = [
+    "Superblock",
+    "ExfatVbr",
+    "NtfsBootSector",
+    "Read3Args",
+    "Write3Args",
+    "apply_cap_grant",
+    "validate_name",
+]
+constants = { XFS_MIN_BLOCKSIZE = 1024, XFS_MAX_BLOCKSIZE = 65536, XFS_MIN_SECTSIZE = 512, XFS_MAX_INODESIZE = 2048, MAX_EXFAT_CLUSTER_COUNT = 4294967285, XFS_POISON_U32 = 4294967295, CEPH_POISON_U32 = 4294967295 }
+binding = "model-bound"

@@ -1,0 +1,21 @@
+[[entry]]
+proof = "formal/verus/w70g_pt_storage_hw_invariants.rs"
+targets = [
+    "crates/drivers/nvme/src/lib.rs",
+    "crates/drivers/nvme-core/src/gpt.rs",
+    "crates/fs/dm-crypt/src/dm.rs",
+    "crates/fs/storage-proto/src/ahci.rs",
+]
+symbols = [
+    "NVME_REG_DBS",
+    "QUEUE_DEPTH",
+    "MAX_MISMATCHED_CQES",
+    "MAX_DB_STRIDE_BYTES",
+    "MAX_GPT_ARRAY_BYTES",
+    "is_mmio_poison32",
+    "is_mmio_poison64",
+    "checked_doorbell_offset",
+    "validate_cmd_and_prdt",
+]
+constants = { NVME_REG_DBS = 4096, QUEUE_DEPTH = 64, MAX_MISMATCHED_CQES = 64, MAX_DB_STRIDE_BYTES = 131072, MAX_GPT_ARRAY_BYTES = 1048576 }
+binding = "model-bound"

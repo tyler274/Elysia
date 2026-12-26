@@ -568,12 +568,21 @@ pub fn parse_gpt_header(
 
     let partition_entry_lba = read_le_u64(header_bytes, 72)?;
     let num_partition_entries = read_le_u32(header_bytes, 80)?;
+    if num_partition_entries == 0 {
+        return Err(GptError::InvalidEntrySize { size: 0 });
+    }
     let size_of_partition_entry = read_le_u32(header_bytes, 84)?;
     let entry_size_usize = size_of_partition_entry as usize;
     if entry_size_usize < GPT_ENTRY_MIN_SIZE || !entry_size_usize.is_multiple_of(8) {
         return Err(GptError::InvalidEntrySize {
             size: entry_size_usize,
         });
+    }
+    let declared_array_len = (num_partition_entries as usize)
+        .checked_mul(entry_size_usize)
+        .ok_or(GptError::Overflow)?;
+    if declared_array_len > MAX_GPT_ARRAY_BYTES {
+        return Err(GptError::Overflow);
     }
     let partition_entry_array_crc32 = read_le_u32(header_bytes, 88)?;
 
@@ -607,6 +616,9 @@ pub fn parse_gpt(
     let array_len = entry_count
         .checked_mul(entry_size)
         .ok_or(GptError::Overflow)?;
+    if array_len > MAX_GPT_ARRAY_BYTES {
+        return Err(GptError::Overflow);
+    }
     if entries_bytes.len() < array_len {
         return Err(GptError::BufferTooShort {
             len: entries_bytes.len(),
