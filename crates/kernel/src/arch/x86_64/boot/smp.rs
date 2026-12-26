@@ -43,6 +43,10 @@ const AP_TRAMPOLINE_VECTOR: u8 = (AP_TRAMPOLINE_PA / PAGE_SIZE) as u8;
 /// generous headroom for unoptimized debug async syscall futures).
 const AP_STACK_ORDER: u8 = 7;
 
+/// Upper bound (microseconds) waiting for a secondary AP to acknowledge online
+/// after the second SIPI (5000 ms, matching the arm64 secondary bring-up budget).
+const AP_SECOND_SIPI_TIMEOUT_US: u64 = 5_000_000;
+
 unsafe extern "C" {
     static __boot_pml4: u8;
     static __ap_trampoline_start: u8;
@@ -219,11 +223,14 @@ pub fn boot_secondaries(kernel_pml4_pa: usize) -> usize {
         let mut booted = wait_for_ap_ack(2_000);
         if !booted {
             apic::send_sipi(apic_id, AP_TRAMPOLINE_VECTOR);
-            booted = wait_for_ap_ack(100_000);
+            booted = wait_for_ap_ack(AP_SECOND_SIPI_TIMEOUT_US);
         }
 
         if !booted {
             warn!("Timed out waiting for AP cpu_id={cpu_id} (APIC {apic_id})");
+            // Stop bringing up later APs so we do not overwrite the shared
+            // trampoline `ApBootParams` page while a slow AP may still read it.
+            break;
         }
     }
 
@@ -304,7 +311,8 @@ unsafe fn ensure_ap_boot_pgtables(boot_pml4_pa: usize) {
 
 fn wait_for_ap_ack(timeout_us: u64) -> bool {
     let freq = x86_64_apic::tsc_freq_hz();
-    let deadline_ticks = ((freq as u128 * timeout_us as u128) / 1_000_000) as u64;
+    let deadline_ticks =
+        u64::try_from((freq as u128 * timeout_us as u128) / 1_000_000).unwrap_or(u64::MAX);
     let start = cpu_ops::rdtsc();
     while !AP_ONLINE_ACK.load(Ordering::Acquire) {
         if cpu_ops::rdtsc().wrapping_sub(start) >= deadline_ticks {
