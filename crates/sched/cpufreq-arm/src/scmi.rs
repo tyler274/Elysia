@@ -255,6 +255,41 @@ pub struct DescribeLevelsHeader {
     pub num_remaining: u16,
 }
 
+/// Maximum SCMI Performance Protocol frame size in bytes (4-byte header + bounded payload).
+pub const SCMI_MAX_MSG_BYTES: usize = 512;
+/// Reserved SCMI message type value (`1` is invalid on the wire).
+pub const SCMI_MSG_TYPE_RESERVED: u8 = 1;
+/// Maximum number of OPP entries decoded from one `PERF_DESCRIBE_LEVELS` frame.
+pub const SCMI_MAX_LEVELS_PER_FRAME: usize = 25;
+
+/// Validates a bounded SCMI Performance Protocol frame (`header + payload`),
+/// rejecting truncated frames, oversized payloads, all-ones mailbox poison
+/// headers (`DAB-1213`), reserved message types, and non-PERF protocol IDs.
+pub fn validate_scmi_frame(
+    frame: &[u8],
+    max_payload_bytes: usize,
+) -> Result<(ScmiMsgHeader, &[u8]), ScmiStatus> {
+    if max_payload_bytes > SCMI_MAX_MSG_BYTES {
+        return Err(ScmiStatus::InvalidParams);
+    }
+    if frame.len() < 4 {
+        return Err(ScmiStatus::ProtocolError);
+    }
+    let payload_len = frame.len() - 4;
+    if payload_len > max_payload_bytes {
+        return Err(ScmiStatus::ProtocolError);
+    }
+    let raw_hdr = read_le_u32(frame, 0);
+    if raw_hdr == u32::MAX {
+        return Err(ScmiStatus::HardwareError);
+    }
+    let hdr = ScmiMsgHeader::decode(raw_hdr);
+    if hdr.msg_type == SCMI_MSG_TYPE_RESERVED || hdr.protocol_id != SCMI_PROTOCOL_PERF {
+        return Err(ScmiStatus::ProtocolError);
+    }
+    Ok((hdr, &frame[4..]))
+}
+
 /// Decodes a `PERF_DESCRIBE_LEVELS` payload (v3 12-byte or v4 20-byte entries)
 /// into `out`, returning the header and number of entries written.
 pub fn decode_describe_levels(
@@ -273,6 +308,9 @@ pub fn decode_describe_levels(
         SCMI_OPP_V3_WIRE_SIZE
     };
     let count = num_returned as usize;
+    if count > SCMI_MAX_LEVELS_PER_FRAME {
+        return Err(ScmiStatus::ProtocolError);
+    }
     let payload_bytes = count.checked_mul(stride).ok_or(ScmiStatus::ProtocolError)?;
     let total_bytes = payload_bytes
         .checked_add(4)
@@ -503,6 +541,37 @@ mod tests {
         assert_eq!(opps[0].level_index, 3);
         assert_eq!(
             decode_describe_levels(&wire[..10], true, &mut opps),
+            Err(ScmiStatus::ProtocolError)
+        );
+
+        // Framed validation: poison header, wrong protocol, reserved type, oversized payload.
+        let mut frame = [0u8; 12];
+        frame[0..4].copy_from_slice(&raw.to_le_bytes());
+        assert!(validate_scmi_frame(&frame, SCMI_MAX_MSG_BYTES).is_ok());
+        assert_eq!(
+            validate_scmi_frame(&frame, 4),
+            Err(ScmiStatus::ProtocolError)
+        );
+        frame[0..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(
+            validate_scmi_frame(&frame, SCMI_MAX_MSG_BYTES),
+            Err(ScmiStatus::HardwareError)
+        );
+        let reserved = ScmiMsgHeader {
+            msg_type: SCMI_MSG_TYPE_RESERVED,
+            ..hdr
+        }
+        .encode()
+        .unwrap();
+        frame[0..4].copy_from_slice(&reserved.to_le_bytes());
+        assert_eq!(
+            validate_scmi_frame(&frame, SCMI_MAX_MSG_BYTES),
+            Err(ScmiStatus::ProtocolError)
+        );
+        let mut huge_count = [0u8; 4];
+        huge_count[0..2].copy_from_slice(&((SCMI_MAX_LEVELS_PER_FRAME + 1) as u16).to_le_bytes());
+        assert_eq!(
+            decode_describe_levels(&huge_count, true, &mut opps),
             Err(ScmiStatus::ProtocolError)
         );
     }
