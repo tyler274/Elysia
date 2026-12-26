@@ -1,0 +1,18 @@
+[[entry]]
+proof = "formal/verus/w73h_perf_core_iov_stat_tt_invariants.rs"
+targets = [
+  "crates/core/proc-fmt/src/lib.rs",
+  "crates/net/tt-sync/src/ptp.rs",
+  "crates/core/iov/src/lib.rs",
+  "crates/fs/copy-range/src/lib.rs",
+]
+symbols = [
+  "format_id_map_into",
+  "push_maps_line",
+  "PtpTimestamp",
+  "compute_e2e_offset_delay",
+  "iov_array_byte_len",
+  "chunk_size_for_pipe",
+]
+constants = { NS_PER_SEC = 1_000_000_000 }
+binding = "model-bound"

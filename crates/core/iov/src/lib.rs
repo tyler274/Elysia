@@ -113,6 +113,24 @@ mod tests {
     fn zero_elem_size_never_overflows() {
         assert_eq!(iov_array_byte_len(1024, 0, 1024), Ok(0));
     }
+
+    #[test]
+    #[ignore]
+    fn bench_iov_sum() {
+        extern crate std;
+        let lens = [
+            4096usize, 8192, 512, 1024, 2048, 64, 128, 256, 4096, 4096, 16, 32, 64, 128, 512, 1024,
+        ];
+        let t0 = std::time::Instant::now();
+        let mut sum = 0usize;
+        for _ in 0..500_000u32 {
+            sum = sum.wrapping_add(core::hint::black_box(
+                checked_total_iov_len(core::hint::black_box(&lens)).unwrap(),
+            ));
+        }
+        let us = t0.elapsed().as_micros();
+        std::println!("BENCH iov_checked_total_16_x500k_us={us} sum={sum}");
+    }
 }
 
 #[cfg(kani)]
