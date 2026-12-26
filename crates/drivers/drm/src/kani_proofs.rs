@@ -476,3 +476,27 @@ fn drm_hdcp_cp_irq_hotplug_teardown_uevent() {
         );
     }
 }
+
+#[kani::proof]
+fn drm_kms_register_fb_overflow_safe() {
+    let width: u32 = kani::any();
+    let height: u32 = kani::any();
+    let pitch: u32 = kani::any();
+    let res = KmsTable::<1, 1, 1, 1>::validate_framebuffer_dims(width, height, pitch);
+    if let Ok(total) = res {
+        assert!(width > 0 && width <= crate::kms::MAX_FB_DIMENSION);
+        assert!(height > 0 && height <= crate::kms::MAX_FB_DIMENSION);
+        assert!(pitch >= width);
+        assert_eq!(pitch.checked_mul(height), Some(total));
+    } else {
+        assert!(
+            width == 0
+                || height == 0
+                || pitch == 0
+                || width > crate::kms::MAX_FB_DIMENSION
+                || height > crate::kms::MAX_FB_DIMENSION
+                || pitch < width
+                || pitch.checked_mul(height).is_none()
+        );
+    }
+}

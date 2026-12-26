@@ -936,38 +936,37 @@ impl<
 
             *total_steps += 1;
 
-            let rule_opt = if self.chain_present[cur_chain] {
-                self.chains[cur_chain].rules[cur_rule]
-            } else {
-                None
+            let (action, nat) = {
+                if !self.chain_present[cur_chain] {
+                    cur_rule += 1;
+                    continue;
+                }
+                let Some(rule) = self.chains[cur_chain].rules[cur_rule].as_ref() else {
+                    cur_rule += 1;
+                    continue;
+                };
+                if !rule.enabled {
+                    cur_rule += 1;
+                    continue;
+                }
+                if !rule_matches_with_sets(rule, &self.sets, pkt, in_if, out_if, ct_state) {
+                    cur_rule += 1;
+                    continue;
+                }
+                (rule.action, rule.nat)
             };
-            let Some(rule) = rule_opt else {
-                cur_rule += 1;
-                continue;
-            };
-            if !rule.enabled {
-                cur_rule += 1;
-                continue;
-            }
 
-            if !self.rule_matches(&rule, pkt, in_if, out_if, ct_state) {
-                cur_rule += 1;
-                continue;
-            }
-
-            // Update counters on match.
-            if self.chain_present[cur_chain]
-                && let Some(r_mut) = self.chains[cur_chain].rules[cur_rule].as_mut()
-            {
+            // Update counters on match without copying the rule struct.
+            if let Some(r_mut) = self.chains[cur_chain].rules[cur_rule].as_mut() {
                 r_mut.counter_packets = r_mut.counter_packets.saturating_add(1);
                 r_mut.counter_bytes = r_mut.counter_bytes.saturating_add(pkt.total_len as u64);
             }
 
-            if let Some(nat) = rule.nat {
+            if let Some(nat) = nat {
                 *selected_nat = Some(nat);
             }
 
-            match rule.action {
+            match action {
                 Verdict::Accept => {
                     return EvalTrace {
                         verdict: EvalVerdict::Accept,
@@ -1105,51 +1104,61 @@ impl<
             }
         }
     }
+}
 
-    fn rule_matches(
-        &self,
-        rule: &Rule<MAX_MATCHES>,
-        pkt: &ParsedPacket,
-        in_if: IfName,
-        out_if: IfName,
-        ct_state: CtState,
-    ) -> bool {
-        let mut i = 0;
-        while i < rule.match_count {
-            let Some(pred) = rule.matches[i] else {
-                i += 1;
-                continue;
-            };
-            let ok = match pred {
-                Match::Any => true,
-                Match::Proto(p) => pkt.proto == p,
-                Match::InIf(pat) => pat.matches(in_if),
-                Match::OutIf(pat) => pat.matches(out_if),
-                Match::OutIfNot(pat) => !pat.matches(out_if),
-                Match::SrcCidr(prefix) => prefix.contains(pkt.src_ip),
-                Match::DstCidr(prefix) => prefix.contains(pkt.dst_ip),
-                Match::SrcPort(range) => {
-                    matches!(pkt.proto, L4Proto::Tcp | L4Proto::Udp) && range.contains(pkt.src_port)
-                }
-                Match::DstPort(range) => {
-                    matches!(pkt.proto, L4Proto::Tcp | L4Proto::Udp) && range.contains(pkt.dst_port)
-                }
-                Match::CtState(mask) => mask.matches(ct_state),
-                Match::SrcInSet(idx) => self.set(idx).is_some_and(|s| s.contains(pkt.src_ip)),
-                Match::DstInSet(idx) => self.set(idx).is_some_and(|s| s.contains(pkt.dst_ip)),
-                Match::SrcNotInSet(idx) => self.set(idx).is_some_and(|s| !s.contains(pkt.src_ip)),
-                Match::TcpFlags { mask, value } => {
-                    pkt.proto == L4Proto::Tcp && ((pkt.tcp_flags.0 & mask) == value)
-                }
-                Match::IsFragment(expected) => pkt.is_fragment == expected,
-            };
-            if !ok {
-                return false;
-            }
+#[inline]
+fn rule_matches_with_sets<const MAX_MATCHES: usize, const MAX_SETS: usize, const SET_CAP: usize>(
+    rule: &Rule<MAX_MATCHES>,
+    sets: &[Option<IpSet<SET_CAP>>; MAX_SETS],
+    pkt: &ParsedPacket,
+    in_if: IfName,
+    out_if: IfName,
+    ct_state: CtState,
+) -> bool {
+    let mut i = 0;
+    while i < rule.match_count {
+        let Some(pred) = &rule.matches[i] else {
             i += 1;
+            continue;
+        };
+        let ok = match *pred {
+            Match::Any => true,
+            Match::Proto(p) => pkt.proto == p,
+            Match::InIf(ref pat) => pat.matches(in_if),
+            Match::OutIf(ref pat) => pat.matches(out_if),
+            Match::OutIfNot(ref pat) => !pat.matches(out_if),
+            Match::SrcCidr(prefix) => prefix.contains(pkt.src_ip),
+            Match::DstCidr(prefix) => prefix.contains(pkt.dst_ip),
+            Match::SrcPort(range) => {
+                matches!(pkt.proto, L4Proto::Tcp | L4Proto::Udp) && range.contains(pkt.src_port)
+            }
+            Match::DstPort(range) => {
+                matches!(pkt.proto, L4Proto::Tcp | L4Proto::Udp) && range.contains(pkt.dst_port)
+            }
+            Match::CtState(mask) => mask.matches(ct_state),
+            Match::SrcInSet(idx) => sets
+                .get(idx)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|s| s.contains(pkt.src_ip)),
+            Match::DstInSet(idx) => sets
+                .get(idx)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|s| s.contains(pkt.dst_ip)),
+            Match::SrcNotInSet(idx) => sets
+                .get(idx)
+                .and_then(|s| s.as_ref())
+                .is_some_and(|s| !s.contains(pkt.src_ip)),
+            Match::TcpFlags { mask, value } => {
+                pkt.proto == L4Proto::Tcp && ((pkt.tcp_flags.0 & mask) == value)
+            }
+            Match::IsFragment(expected) => pkt.is_fragment == expected,
+        };
+        if !ok {
+            return false;
         }
-        true
+        i += 1;
     }
+    true
 }
 
 /// Default Cyrene service port exposed exclusively on `tailscale0`.
