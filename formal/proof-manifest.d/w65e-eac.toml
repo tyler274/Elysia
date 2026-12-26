@@ -1,0 +1,14 @@
+[[entry]]
+proof = "formal/verus/eac_linux_v2_invariants.rs"
+targets = [
+  "crates/security/security/src/eac_linux_v2.rs",
+  "crates/drivers/platform/src/philia_handoff.rs",
+]
+symbols = [
+  "karl_pair_well_formed",
+  "enforce_eac_uki_handoff",
+  "check_eac_v2_gate",
+  "AtomicEacLockdownLatch",
+  "ParsedPhiliaHandoff",
+]
+binding = "model-bound"

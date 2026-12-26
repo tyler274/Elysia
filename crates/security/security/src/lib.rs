@@ -18,6 +18,7 @@
 pub mod bpf_cap;
 pub mod capsicum;
 pub mod driver_containment;
+pub mod eac_linux_v2;
 pub mod io_uring_cbpf;
 pub mod kcfi_cet;
 pub mod landlock;
@@ -44,6 +45,10 @@ pub use driver_containment::{
     MAX_MODULE_SIG_LEN, MODULE_SIG_HEADER_LEN, MODULE_SIG_MAGIC, MODULE_SIG_VERSION,
     ModuleAdmission, ModuleLoadRequest, Philia093ModuleSignature, SigAlgorithm, TaintFlags,
     TcbBoundaryGuard, TcbCapability, TrustTier, evaluate_module_admission,
+};
+pub use eac_linux_v2::{
+    AtomicEacLockdownLatch, EacGateOp, EacHandoffExpectation, EacHandoffObserved, EacLockdownLevel,
+    EacProfileState, EacV2Error, check_eac_v2_gate, enforce_eac_uki_handoff, karl_pair_well_formed,
 };
 pub use kcfi_cet::{
     CetTrackMode, CetTransitionState, CfiDomain, DEFAULT_MAX_KCFI_ENTRIES, ENDBR64_BYTES,
