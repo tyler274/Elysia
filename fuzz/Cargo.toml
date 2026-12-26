@@ -17,11 +17,11 @@ cargo-fuzz = true
 async-trait = "0.1.89"
 libfuzzer-sys = "0.4"
 elysia-core = { path = "../crates/core/elysia-core", features = ["test-utils"] }
-fs-ext4 = { path = "../crates/fs/fs-ext4" }
-fs-fat32 = { path = "../crates/fs/fs-fat32" }
-fs-squashfs = { path = "../crates/fs/fs-squashfs" }
-pci = { path = "../crates/drivers/pci" }
-vfs = { path = "../crates/fs/vfs" }
+fs-ext4 = { package = "elysia-fs-ext4", path = "../crates/fs/fs-ext4" }
+fs-fat32 = { package = "elysia-fs-fat32", path = "../crates/fs/fs-fat32" }
+fs-squashfs = { package = "elysia-fs-squashfs", path = "../crates/fs/fs-squashfs" }
+pci = { package = "elysia-pci", path = "../crates/drivers/pci" }
+vfs = { package = "elysia-vfs", path = "../crates/fs/vfs" }
 tokio = { version = "1.47.1", features = ["rt"] }
 
 [[bin]]
