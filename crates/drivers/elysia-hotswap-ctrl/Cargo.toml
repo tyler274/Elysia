@@ -1,0 +1,13 @@
+[package]
+name = "elysia-hotswap-ctrl"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-safe no_std hot-swap control plane (sysfs/udev netlink framing, bounded event queue, absorbing fault state machine, and lock-free quiesce fence)"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+
+[target.'cfg(loom)'.dependencies]
+loom = { workspace = true }
+
+[lints]
+workspace = true
