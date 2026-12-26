@@ -1,0 +1,18 @@
+[[entry]]
+proof = "formal/verus/w77d_xfs_log_perf_invariants.rs"
+targets = [
+  "crates/fs/fs-xfs/src/log.rs",
+  "crates/fs/fs-xfs/src/ag.rs",
+  "crates/fs/fs-xfs/src/inode.rs",
+  "crates/fs/fs-xfs/src/dir.rs",
+]
+symbols = [
+  "LogRecord",
+  "records_to_replay",
+  "ag_alloc_blocks",
+  "ag_free_blocks",
+  "DinodeV3",
+  "validate_name",
+]
+constants = { XLOG_REC_HEADER_SIZE = 32, XLOG_CRC_OFFSET = 24, XFS_DINODE_SIZE_V3 = 512, XFS_DINODE_CRC_OFFSET = 100, XFS_MAX_NAME_LEN = 255 }
+binding = "model-bound"
