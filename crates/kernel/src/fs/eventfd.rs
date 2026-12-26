@@ -1,9 +1,15 @@
 //! Linux `eventfd(2)` / `eventfd2(2)` kernel facade backed by
 //! [`fs_anon::eventfd`].
 
-use alloc::{boxed::Box, sync::Arc};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use async_trait::async_trait;
-use core::{future::poll_fn, mem::size_of, pin::Pin, task::Poll};
+use core::{
+    future::poll_fn,
+    mem::size_of,
+    pin::Pin,
+    sync::atomic::{AtomicU64, Ordering},
+    task::Poll,
+};
 use elysia_lib::{
     error::{KernelError, Result},
     fs::OpenFlags,
@@ -34,8 +40,74 @@ struct EventFdState {
     write_wakers: WakerSet,
 }
 
+type EventFdNotifyCb = Arc<dyn Fn() + Send + Sync>;
+
+struct EventFdHook {
+    id: u64,
+    cb: EventFdNotifyCb,
+}
+
 struct EventFdInner {
     state: SpinLock<EventFdState>,
+    hooks: SpinLock<Vec<EventFdHook>>,
+    next_hook_id: AtomicU64,
+}
+
+impl EventFdInner {
+    fn notify_hooks(&self) {
+        let callbacks: Vec<EventFdNotifyCb> = self
+            .hooks
+            .lock_save_irq()
+            .iter()
+            .map(|h| h.cb.clone())
+            .collect();
+        for cb in callbacks {
+            cb();
+        }
+    }
+}
+
+/// Cloneable kernel-internal handle for direct `eventfd` signaling and hook
+/// registration (used by `KVM_IOEVENTFD` and `KVM_IRQFD` without holding async
+/// `OpenFile` locks on the VM-exit fast path).
+#[derive(Clone)]
+pub struct EventFdHandle {
+    inner: Arc<EventFdInner>,
+}
+
+impl EventFdHandle {
+    /// Increments the eventfd counter by `add`, wakes blocked readers, and
+    /// invokes registered kernel hooks after releasing the state lock.
+    pub fn signal(&self, add: u64) -> bool {
+        let should_notify = {
+            let mut st = self.inner.state.lock_save_irq();
+            let ok = st.core.try_write(add).unwrap_or(false);
+            let readable = ok && st.core.is_readable();
+            if readable {
+                st.read_wakers.wake_all();
+            }
+            readable
+        };
+        if should_notify {
+            self.inner.notify_hooks();
+        }
+        should_notify
+    }
+
+    /// Registers a kernel-side notification callback invoked after writes/signals.
+    pub fn add_hook(&self, cb: EventFdNotifyCb) -> u64 {
+        let id = self.inner.next_hook_id.fetch_add(1, Ordering::Relaxed);
+        self.inner
+            .hooks
+            .lock_save_irq()
+            .push(EventFdHook { id, cb });
+        id
+    }
+
+    /// Removes a previously registered callback by `id`.
+    pub fn remove_hook(&self, id: u64) {
+        self.inner.hooks.lock_save_irq().retain(|h| h.id != id);
+    }
 }
 
 pub struct EventFd {
@@ -51,6 +123,8 @@ impl EventFd {
                     read_wakers: WakerSet::new(),
                     write_wakers: WakerSet::new(),
                 }),
+                hooks: SpinLock::new(Vec::new()),
+                next_hook_id: AtomicU64::new(1),
             }),
         }
     }
@@ -99,18 +173,22 @@ impl EventFd {
         }
         let add: u64 = copy_from_user(buf.cast::<u64>()).await?;
         loop {
-            let done = {
+            let (done, readable) = {
                 let mut st = self.inner.state.lock_save_irq();
                 let ok = st
                     .core
                     .try_write(add)
                     .map_err(|_| KernelError::InvalidValue)?;
-                if ok && st.core.is_readable() {
+                let readable = ok && st.core.is_readable();
+                if readable {
                     st.read_wakers.wake_all();
                 }
-                ok
+                (ok, readable)
             };
             if done {
+                if readable {
+                    self.inner.notify_hooks();
+                }
                 return Ok(size_of::<u64>());
             }
             if nonblock {
@@ -139,6 +217,12 @@ impl EventFd {
 
 #[async_trait]
 impl FileOps for EventFd {
+    fn as_eventfd_handle(&self) -> Option<EventFdHandle> {
+        Some(EventFdHandle {
+            inner: self.inner.clone(),
+        })
+    }
+
     fn anonymous_name(&self) -> Option<&'static str> {
         Some("anon_inode:[eventfd]")
     }

@@ -1,0 +1,20 @@
+[[entry]]
+proof = "formal/verus/w93b_kvm_eventfd.rs"
+targets = [
+    "crates/virt/vmm/src/eventfd.rs",
+    "crates/kernel/src/drivers/vmm/kvm.rs",
+]
+symbols = [
+    "MAX_IRQCHIP_GSI",
+    "KVM_IRQ_BASE_VECTOR",
+    "EVENT_INJ_VALID",
+    "RFLAGS_IF",
+    "KVM_IOEVENTFD_FLAG_DATAMATCH",
+    "KVM_IOEVENTFD_FLAG_PIO",
+    "GsiPendingBitmap",
+    "matches_ioeventfd",
+    "encode_extint_event_inj",
+    "can_inject_extint",
+]
+constants = { MAX_IRQCHIP_GSI = 24, KVM_IRQ_BASE_VECTOR = 32, EVENT_INJ_VALID = 0x80000000, RFLAGS_IF = 0x200, KVM_IOEVENTFD_FLAG_DATAMATCH = 1, KVM_IOEVENTFD_FLAG_PIO = 2 }
+binding = "model-bound"
