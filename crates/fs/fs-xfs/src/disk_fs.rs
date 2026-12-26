@@ -1260,8 +1260,12 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
 
     /// Renames `old_name` in `old_parent_ino` to `new_name` in `new_parent_ino`.
     ///
+    /// Rejects replacing a directory with a non-directory (or vice versa) and
+    /// moving a directory into itself or any of its descendants.
+    ///
     /// # Errors
-    /// Returns [`XfsError`] on invalid name, missing source, `no_replace` collision, or non-empty target dir.
+    /// Returns [`XfsError`] on invalid name, missing source, `no_replace` collision,
+    /// directory/non-directory mismatch, descendant cycle, or non-empty target dir.
     pub fn rename(
         &mut self,
         old_parent_ino: u64,
@@ -1270,7 +1274,9 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
         new_name: &str,
         no_replace: bool,
     ) -> Result<(), XfsError> {
+        const MAX_DIR_DEPTH: usize = 1024;
         self.require_rw()?;
+        validate_name(old_name)?;
         validate_name(new_name)?;
         if old_parent_ino == new_parent_ino && old_name == new_name {
             return Ok(());
@@ -1284,16 +1290,26 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             .iter()
             .position(|e| e.name == old_name)
             .ok_or(XfsError::NotFound)?;
-        let moved = old_entries.remove(src_idx);
+        let moved = old_entries[src_idx].clone();
 
         if old_parent_ino == new_parent_ino {
             if let Some(dst_idx) = old_entries.iter().position(|e| e.name == new_name) {
+                let victim_meta = &old_entries[dst_idx];
+                if victim_meta.ino == moved.ino {
+                    return Ok(());
+                }
                 if no_replace {
                     return Err(XfsError::AlreadyExists);
                 }
-                let victim = old_entries.remove(dst_idx);
-                let victim_di = self.read_inode(victim.ino)?;
-                if victim.ftype == FileType::Directory {
+                if (moved.ftype == FileType::Directory)
+                    != (victim_meta.ftype == FileType::Directory)
+                {
+                    return Err(XfsError::InvalidFileType);
+                }
+                let victim_di = self.read_inode(victim_meta.ino)?;
+                let victim_ftype = victim_meta.ftype;
+                let victim_ino = victim_meta.ino;
+                if victim_ftype == FileType::Directory {
                     let (_, ve) = self.read_dir_entries(&victim_di)?;
                     if !ve.is_empty() {
                         return Err(XfsError::NotEmpty);
@@ -1304,8 +1320,18 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
                         self.free_blocks_fsbno(ext.start_block, u64::from(ext.block_count))?;
                     }
                 }
-                self.free_inode(victim.ino)?;
+                self.free_inode(victim_ino)?;
+                let dst_remove_idx = old_entries
+                    .iter()
+                    .position(|e| e.name == new_name)
+                    .ok_or(XfsError::NotFound)?;
+                old_entries.remove(dst_remove_idx);
             }
+            let src_remove_idx = old_entries
+                .iter()
+                .position(|e| e.name == old_name)
+                .ok_or(XfsError::NotFound)?;
+            old_entries.remove(src_remove_idx);
             old_entries.push(DirEntry {
                 ino: moved.ino,
                 ftype: moved.ftype,
@@ -1322,14 +1348,50 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             if new_parent.ftype() != FileType::Directory {
                 return Err(XfsError::InvalidFileType);
             }
+            // Prevent moving a directory into itself or any descendant (bounded walk).
+            if moved.ftype == FileType::Directory {
+                let mut cur = new_parent_ino;
+                let mut depth = 0usize;
+                loop {
+                    if cur == moved.ino {
+                        return Err(XfsError::InvalidGeometry);
+                    }
+                    if cur == self.sb.rootino {
+                        break;
+                    }
+                    if depth >= MAX_DIR_DEPTH {
+                        return Err(XfsError::InvalidGeometry);
+                    }
+                    depth += 1;
+                    let cur_di = self.read_inode(cur)?;
+                    let (parent_opt, _) = self.read_dir_entries(&cur_di)?;
+                    let Some(next) = parent_opt else {
+                        break;
+                    };
+                    if next == cur {
+                        break;
+                    }
+                    cur = next;
+                }
+            }
             let (new_gp, mut new_entries) = self.read_dir_entries(&new_parent)?;
             if let Some(dst_idx) = new_entries.iter().position(|e| e.name == new_name) {
+                let victim_meta = &new_entries[dst_idx];
+                if victim_meta.ino == moved.ino {
+                    return Ok(());
+                }
                 if no_replace {
                     return Err(XfsError::AlreadyExists);
                 }
-                let victim = new_entries.remove(dst_idx);
-                let victim_di = self.read_inode(victim.ino)?;
-                if victim.ftype == FileType::Directory {
+                if (moved.ftype == FileType::Directory)
+                    != (victim_meta.ftype == FileType::Directory)
+                {
+                    return Err(XfsError::InvalidFileType);
+                }
+                let victim_di = self.read_inode(victim_meta.ino)?;
+                let victim_ftype = victim_meta.ftype;
+                let victim_ino = victim_meta.ino;
+                if victim_ftype == FileType::Directory {
                     let (_, ve) = self.read_dir_entries(&victim_di)?;
                     if !ve.is_empty() {
                         return Err(XfsError::NotEmpty);
@@ -1340,8 +1402,10 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
                         self.free_blocks_fsbno(ext.start_block, u64::from(ext.block_count))?;
                     }
                 }
-                self.free_inode(victim.ino)?;
+                self.free_inode(victim_ino)?;
+                new_entries.remove(dst_idx);
             }
+            old_entries.remove(src_idx);
             new_entries.push(DirEntry {
                 ino: moved.ino,
                 ftype: moved.ftype,
@@ -2414,6 +2478,50 @@ mod tests {
         remount.fsync().unwrap();
         remount.fsck_invariants().unwrap();
         assert!(remount.statfs().fdblocks <= free_init);
+    }
+
+    #[test]
+    fn rename_rejects_type_mismatch_and_descendant_cycle() {
+        let dev = MemBlockDevice::new(4096 * 2 * 128);
+        let mut fs = DiskXfs::format(dev, 4096, 512, 2, 128, 32).unwrap();
+        let root = fs.superblock().rootino;
+        let dir_a = fs.mkdir(root, "a", 0o755).unwrap();
+        let dir_b = fs.mkdir(dir_a, "b", 0o755).unwrap();
+        let dir_c = fs.mkdir(dir_b, "c", 0o755).unwrap();
+        let f = fs.create(root, "file", 0o644).unwrap();
+
+        // Directory <-> non-directory replacement rejected in both directions.
+        assert_eq!(
+            fs.rename(root, "a", root, "file", false),
+            Err(XfsError::InvalidFileType)
+        );
+        assert_eq!(
+            fs.rename(root, "file", root, "a", false),
+            Err(XfsError::InvalidFileType)
+        );
+        // Cross-dir mismatch also rejected without mutating either directory.
+        let dir_x = fs.mkdir(root, "x", 0o755).unwrap();
+        let f_in_x = fs.create(dir_x, "fx", 0o644).unwrap();
+        assert_eq!(
+            fs.rename(root, "a", dir_x, "fx", false),
+            Err(XfsError::InvalidFileType)
+        );
+        assert_eq!(fs.lookup(root, "a").unwrap(), dir_a);
+        assert_eq!(fs.lookup(root, "file").unwrap(), f);
+        assert_eq!(fs.lookup(dir_x, "fx").unwrap(), f_in_x);
+
+        // Moving directory into itself or any descendant rejected.
+        assert_eq!(
+            fs.rename(root, "a", dir_a, "self", true),
+            Err(XfsError::InvalidGeometry)
+        );
+        assert_eq!(
+            fs.rename(root, "a", dir_c, "loop", true),
+            Err(XfsError::InvalidGeometry)
+        );
+        assert_eq!(fs.lookup(root, "a").unwrap(), dir_a);
+        assert_eq!(fs.lookup(dir_b, "c").unwrap(), dir_c);
+        fs.fsck_invariants().unwrap();
     }
 
     #[test]

@@ -206,11 +206,15 @@ impl Superblock {
         {
             return Err(XfsError::InvalidGeometry);
         }
-        let max_dblocks = (agcount as u64)
-            .checked_mul(agblocks as u64)
+        let max_dblocks = u64::from(agcount)
+            .checked_mul(u64::from(agblocks))
+            .ok_or(XfsError::Overflow)?;
+        let min_dblocks = u64::from(agcount - 1)
+            .checked_mul(u64::from(agblocks))
             .ok_or(XfsError::Overflow)?;
         if dblocks == 0
             || dblocks == XFS_POISON_U64
+            || dblocks <= min_dblocks
             || dblocks > max_dblocks
             || logblocks == XFS_POISON_U32
             || u64::from(logblocks) >= dblocks
@@ -285,6 +289,43 @@ mod tests {
 
         raw[84] ^= 0xff;
         assert_eq!(Superblock::decode(&raw), Err(XfsError::BadCrc));
+
+        // Geometry hardening: dblocks == 0, dblocks > agcount*agblocks, blocksize < 1024, non-pow2 inodesize.
+        let mut bad = sb;
+        bad.dblocks = 0;
+        assert_eq!(
+            Superblock::decode(&bad.encode()),
+            Err(XfsError::InvalidGeometry)
+        );
+
+        let mut bad = sb;
+        bad.dblocks = (bad.agcount as u64) * (bad.agblocks as u64) + 1;
+        assert_eq!(
+            Superblock::decode(&bad.encode()),
+            Err(XfsError::InvalidGeometry)
+        );
+
+        let mut bad = sb;
+        bad.blocksize = 512;
+        assert_eq!(
+            Superblock::decode(&bad.encode()),
+            Err(XfsError::InvalidGeometry)
+        );
+
+        let mut bad = sb;
+        bad.dblocks = bad.agblocks as u64;
+        bad.fdblocks = 0;
+        assert_eq!(
+            Superblock::decode(&bad.encode()),
+            Err(XfsError::InvalidGeometry)
+        );
+
+        let mut bad = sb;
+        bad.inodesize = 768;
+        assert_eq!(
+            Superblock::decode(&bad.encode()),
+            Err(XfsError::InvalidGeometry)
+        );
     }
 
     #[test]
