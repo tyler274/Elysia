@@ -16,6 +16,8 @@ pub mod fault;
 pub mod heap;
 pub mod kva;
 pub mod memfd_secret;
+#[cfg(test)]
+mod memfd_secret_tests;
 pub mod mincore;
 pub mod mmap;
 pub mod page;

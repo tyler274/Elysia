@@ -10,7 +10,7 @@
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use async_trait::async_trait;
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use elysia_lib::error::{FsError, KernelError, Result};
 use elysia_lib::fs::attr::{FileAttr, FilePermissions};
 use elysia_lib::fs::{FileType, Inode, InodeId, OpenFlags};
@@ -26,6 +26,7 @@ use crate::fs::open_file::{FileCtx, OpenFile};
 use crate::memory::shared_anon::SharedAnon;
 use crate::process::fd_table::FdFlags;
 use crate::sched::syscall_ctx::ProcessCtx;
+use crate::sync::SpinLock;
 
 /// Anonymous file name identifying a `memfd_secret(2)` descriptor.
 pub const MEMFD_SECRET_ANON_NAME: &str = "anon_inode:[memfd_secret]";
@@ -71,24 +72,105 @@ fn scrub_backing_range_checked(backing: &SharedAnon, start: usize, end: usize) -
     Ok(())
 }
 
+/// Per-inode metadata guarded by a single [`SpinLock`] so `truncate`,
+/// `read_at`, `getattr`, and `MemfdSecretInode::drop` serialize size,
+/// backing-page scrub/truncate, and `GLOBAL_SECRET_QUOTA` updates.
+///
+/// Lock order: `SecretSizeState` is always acquired before `SharedAnon::pages`.
+pub(super) struct SecretSizeState {
+    pub(super) size: usize,
+    pub(super) reserved_pages: u32,
+    pub(super) dropped: bool,
+}
+
+impl SecretSizeState {
+    pub(super) const fn new() -> Self {
+        Self {
+            size: 0,
+            reserved_pages: 0,
+            dropped: false,
+        }
+    }
+}
+
+pub(super) fn apply_truncate_locked(
+    state: &mut SecretSizeState,
+    backing: &SharedAnon,
+    quota: &AtomicSecretQuota,
+    new_size: usize,
+) -> Result<()> {
+    if state.dropped {
+        return Err(KernelError::InvalidValue);
+    }
+    let cur_size = state.size;
+    let cur_pages = state.reserved_pages;
+    let target_pages = secret_page_count(new_size).map_err(|_| KernelError::InvalidValue)?;
+    if new_size < cur_size {
+        scrub_backing_range_checked(backing, new_size, cur_size)?;
+        backing.truncate(new_size);
+        if target_pages < cur_pages {
+            let delta = cur_pages - target_pages;
+            state.reserved_pages = target_pages;
+            let _ = quota.release_pages(delta);
+        }
+    } else if new_size > cur_size {
+        let reserved_delta = target_pages.saturating_sub(cur_pages);
+        if reserved_delta > 0 {
+            quota
+                .reserve_pages(reserved_delta)
+                .map_err(|_| KernelError::NoMemory)?;
+        }
+        let gap = new_size - cur_size;
+        let zeros = [0u8; SCRUB_CHUNK_SIZE];
+        let mut off = cur_size;
+        let mut rem = gap;
+        while rem > 0 {
+            let chunk = rem.min(SCRUB_CHUNK_SIZE);
+            if let Err(err) = backing.write_at(off, &zeros[..chunk]) {
+                backing.truncate(cur_size);
+                if reserved_delta > 0 {
+                    let _ = quota.release_pages(reserved_delta);
+                }
+                return Err(err);
+            }
+            off += chunk;
+            rem -= chunk;
+        }
+        if reserved_delta > 0 {
+            state.reserved_pages = target_pages;
+        }
+    }
+    state.size = new_size;
+    Ok(())
+}
+
+pub(super) fn release_secret_inode_locked(
+    state: &SpinLock<SecretSizeState>,
+    backing: &SharedAnon,
+    quota: &AtomicSecretQuota,
+) {
+    let mut guard = state.lock_save_irq();
+    // Scrub only when the last fd/VMA reference to the secret inode drops
+    // so `close(fd)` after `mmap` does not wipe live private mappings.
+    let size = core::mem::replace(&mut guard.size, 0);
+    scrub_backing_range(backing, 0, size);
+    backing.truncate(0);
+    let pages = core::mem::replace(&mut guard.reserved_pages, 0);
+    guard.dropped = true;
+    if pages > 0 {
+        let _ = quota.release_pages(pages);
+    }
+}
+
 struct MemfdSecretInode {
     id: InodeId,
     backing: Arc<SharedAnon>,
-    size: Arc<AtomicUsize>,
-    reserved_pages: Arc<AtomicU32>,
+    state: Arc<SpinLock<SecretSizeState>>,
 }
 
 impl Drop for MemfdSecretInode {
     fn drop(&mut self) {
-        // Scrub only when the last fd/VMA reference to the secret inode drops
-        // so `close(fd)` after `mmap` does not wipe live private mappings.
-        let size = self.size.swap(0, Ordering::AcqRel);
-        scrub_backing_range(&self.backing, 0, size);
-        self.backing.truncate(0);
-        let pages = self.reserved_pages.swap(0, Ordering::AcqRel);
-        if pages > 0 {
-            let _ = GLOBAL_SECRET_QUOTA.release_pages(pages);
-        }
+        release_secret_inode_locked(&self.state, &self.backing, &GLOBAL_SECRET_QUOTA);
     }
 }
 
@@ -99,7 +181,8 @@ impl Inode for MemfdSecretInode {
     }
 
     async fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
-        let size = self.size.load(Ordering::Acquire);
+        let state = self.state.lock_save_irq();
+        let size = state.size;
         let offset = offset as usize;
         if offset >= size || buf.is_empty() {
             return Ok(0);
@@ -110,7 +193,7 @@ impl Inode for MemfdSecretInode {
     }
 
     async fn getattr(&self) -> Result<FileAttr> {
-        let size = self.size.load(Ordering::Acquire) as u64;
+        let size = self.state.lock_save_irq().size as u64;
         Ok(FileAttr {
             id: self.id,
             size,
@@ -134,36 +217,28 @@ impl Inode for MemfdSecretInode {
 
 struct MemfdSecret {
     backing: Arc<SharedAnon>,
-    size: Arc<AtomicUsize>,
-    reserved_pages: Arc<AtomicU32>,
+    state: Arc<SpinLock<SecretSizeState>>,
     _policy: SecretPagePolicy,
 }
 
 impl MemfdSecret {
     fn new(policy: SecretPagePolicy) -> (Self, Arc<dyn Inode>) {
         let backing = Arc::new(SharedAnon::new());
-        let size = Arc::new(AtomicUsize::new(0));
-        let reserved_pages = Arc::new(AtomicU32::new(0));
+        let state = Arc::new(SpinLock::new(SecretSizeState::new()));
         let ino = NEXT_SECRET_INO.fetch_add(1, Ordering::Relaxed);
         let inode: Arc<dyn Inode> = Arc::new(MemfdSecretInode {
             id: InodeId::from_fsid_and_inodeid(MEMFD_SECRET_FS_ID, ino),
             backing: backing.clone(),
-            size: size.clone(),
-            reserved_pages: reserved_pages.clone(),
+            state: state.clone(),
         });
         (
             Self {
                 backing,
-                size,
-                reserved_pages,
+                state,
                 _policy: policy,
             },
             inode,
         )
-    }
-
-    fn scrub_range_checked(&self, start: usize, end: usize) -> Result<()> {
-        scrub_backing_range_checked(&self.backing, start, end)
     }
 }
 
@@ -186,46 +261,8 @@ impl FileOps for MemfdSecret {
         self._policy
             .validate_truncate(new_size)
             .map_err(map_secret_err)?;
-        let cur_size = self.size.load(Ordering::Acquire);
-        let cur_pages = self.reserved_pages.load(Ordering::Acquire);
-        let target_pages = secret_page_count(new_size).map_err(|_| KernelError::InvalidValue)?;
-        if new_size < cur_size {
-            self.scrub_range_checked(new_size, cur_size)?;
-            self.backing.truncate(new_size);
-            if target_pages < cur_pages {
-                let delta = cur_pages - target_pages;
-                self.reserved_pages.store(target_pages, Ordering::Release);
-                let _ = GLOBAL_SECRET_QUOTA.release_pages(delta);
-            }
-        } else if new_size > cur_size {
-            let reserved_delta = target_pages.saturating_sub(cur_pages);
-            if reserved_delta > 0 {
-                GLOBAL_SECRET_QUOTA
-                    .reserve_pages(reserved_delta)
-                    .map_err(|_| KernelError::NoMemory)?;
-            }
-            let gap = new_size - cur_size;
-            let zeros = [0u8; SCRUB_CHUNK_SIZE];
-            let mut off = cur_size;
-            let mut rem = gap;
-            while rem > 0 {
-                let chunk = rem.min(SCRUB_CHUNK_SIZE);
-                if let Err(err) = self.backing.write_at(off, &zeros[..chunk]) {
-                    self.backing.truncate(cur_size);
-                    if reserved_delta > 0 {
-                        let _ = GLOBAL_SECRET_QUOTA.release_pages(reserved_delta);
-                    }
-                    return Err(err);
-                }
-                off += chunk;
-                rem -= chunk;
-            }
-            if reserved_delta > 0 {
-                self.reserved_pages.store(target_pages, Ordering::Release);
-            }
-        }
-        self.size.store(new_size, Ordering::Release);
-        Ok(())
+        let mut state = self.state.lock_save_irq();
+        apply_truncate_locked(&mut state, &self.backing, &GLOBAL_SECRET_QUOTA, new_size)
     }
 }
 
