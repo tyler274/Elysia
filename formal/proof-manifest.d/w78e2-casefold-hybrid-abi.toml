@@ -1,0 +1,24 @@
+[[entry]]
+proof = "formal/verus/w78e2_casefold_hybrid_abi_invariants.rs"
+targets = [
+  "crates/core/cpu/src/hybrid_abi.rs",
+  "crates/kernel/src/arch/x86_64/cpu_ops.rs",
+  "crates/kernel/src/arch/x86_64/exceptions/syscall.rs",
+  "crates/fs/fs-tmpfs/src/lib.rs",
+  "crates/fs/fs-ext4/src/lib.rs",
+  "crates/zfs/elysia-zfs/src/zpl.rs",
+]
+symbols = [
+  "is_canonical_48",
+  "validate_user_fs_base",
+  "validate_user_teb_base",
+  "validate_teb_fast_switch",
+  "validate_wow64_teb_pair",
+  "validate_arm64ec_transition",
+  "AtomicGuestAbiLatch",
+  "find_dir_entry_idx",
+  "Ext4Filesystem",
+  "lookup_with_casefold",
+]
+binding = "model-bound"
+constants = {}

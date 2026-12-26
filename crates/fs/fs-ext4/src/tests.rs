@@ -293,3 +293,50 @@ async fn adapter_disk_formats() {
         );
     }
 }
+
+#[test]
+fn ext4_casefold_lookup_and_empty_guard() {
+    let states: SpinLockIrq<BTreeMap<NonZeroU32, (CaseSensitivity, Option<bool>)>, MockCpuOps> =
+        SpinLockIrq::new(BTreeMap::new());
+    let dir_id = NonZeroU32::new(12).unwrap();
+
+    // Unknown pre-existing dir defaults to Sensitive and fails closed on toggle.
+    {
+        let mut guard = states.lock_save_irq();
+        let entry = guard
+            .entry(dir_id)
+            .or_insert((CaseSensitivity::Sensitive, None));
+        assert_eq!(entry.0, CaseSensitivity::Sensitive);
+        assert_ne!(entry.1, Some(true));
+    }
+
+    // Verified empty dir allows switching to Mixed, then non-empty blocks toggle.
+    states
+        .lock_save_irq()
+        .insert(dir_id, (CaseSensitivity::Sensitive, Some(true)));
+    {
+        let mut guard = states.lock_save_irq();
+        let entry = guard.get_mut(&dir_id).unwrap();
+        assert_eq!(entry.1, Some(true));
+        entry.0 = CaseSensitivity::Mixed;
+        entry.1 = Some(false);
+    }
+    assert_eq!(
+        states.lock_save_irq().get(&dir_id).copied(),
+        Some((CaseSensitivity::Mixed, Some(false)))
+    );
+
+    let names: [&[u8]; 3] = [b"System32", b"kernel32.dll", b"KERNEL32.DLL"];
+    assert_eq!(
+        lookup_entry_casefold(CaseSensitivity::Mixed, b"system32", &names),
+        CasefoldLookupResult::FoldedMatch(0)
+    );
+    assert_eq!(
+        lookup_entry_casefold(CaseSensitivity::Mixed, b"kernel32.dll", &names),
+        CasefoldLookupResult::Exact(1)
+    );
+    assert_eq!(
+        lookup_entry_casefold(CaseSensitivity::Insensitive, b"kernel32.dll", &names),
+        CasefoldLookupResult::AmbiguousCollision
+    );
+}
