@@ -95,7 +95,8 @@ struct StagedBlockDev {
 impl StagedBlockDev {
     async fn load_from(dev: &dyn BlockDevice) -> Result<Self> {
         let dev_blk_sz = dev.block_size();
-        if dev_blk_sz == 0 || dev_blk_sz > F2FS_BLKSIZE || F2FS_BLKSIZE % dev_blk_sz != 0 {
+        if dev_blk_sz == 0 || dev_blk_sz > F2FS_BLKSIZE || !F2FS_BLKSIZE.is_multiple_of(dev_blk_sz)
+        {
             return Err(KernelError::InvalidValue);
         }
         let total_bytes = dev.size_bytes().ok_or(KernelError::InvalidValue)?;
@@ -232,7 +233,7 @@ impl F2fsFilesystem {
         let dev_blk_sz = self.dev.block_size() as u64;
         if dev_blk_sz == 0
             || dev_blk_sz > F2FS_BLKSIZE as u64
-            || (F2FS_BLKSIZE as u64) % dev_blk_sz != 0
+            || !(F2FS_BLKSIZE as u64).is_multiple_of(dev_blk_sz)
         {
             return Err(KernelError::InvalidValue);
         }
