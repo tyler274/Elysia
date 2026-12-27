@@ -12,6 +12,7 @@
 extern crate alloc;
 
 pub mod mpk_recover;
+pub mod wp_minor;
 
 pub use mpk_recover::{
     MPK_MAX_KEYS, MpkFaultCause, MpkFaultInfo, MpkRecoveryAction, MpkRecoveryPolicy,

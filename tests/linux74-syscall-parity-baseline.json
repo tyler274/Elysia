@@ -1,0 +1,107 @@
+{
+  "schema": "linux74-syscall-parity-baseline/v1",
+  "target_abi": "linux-7.4+",
+  "track": "DAB-1840",
+  "surfaces": {
+    "io_uring_74_setup_pbuf_zc_futex": {
+      "status": "unit_and_formal_verified",
+      "owner": "crates/core/epoll/src/uring74.rs",
+      "companion": "crates/security/security/src/io_uring_cbpf.rs",
+      "features": [
+        "IORING_SETUP_DEFER_TASKRUN",
+        "IORING_SETUP_SINGLE_ISSUER",
+        "IORING_SETUP_SQPOLL",
+        "IORING_SETUP_COOP_TASKRUN",
+        "IORING_SETUP_SQE128",
+        "IORING_SETUP_CQE32",
+        "PBUF_RING",
+        "IORING_OP_SEND_ZC",
+        "IORING_OP_RECV_ZC",
+        "IORING_OP_FUTEX_WAIT",
+        "IORING_OP_FUTEX_WAKE",
+        "IORING_OP_FUTEX_WAITV"
+      ],
+      "vm_ltp_gvisor": "[blocked: DAB-1829 live L1 cutover]",
+      "pmu_perf": "[hardware-blocked: DAB-638]"
+    },
+    "userfaultfd_wp_and_minor": {
+      "status": "unit_and_formal_verified",
+      "owner": "crates/core/userfaultfd/src/wp_minor.rs",
+      "features": [
+        "UFFDIO_WRITEPROTECT",
+        "UFFDIO_CONTINUE",
+        "UFFD_FEATURE_PAGEFAULT_FLAG_WP",
+        "UFFD_FEATURE_MINOR_SHMEM",
+        "UFFD_FEATURE_MINOR_HUGETLBFS",
+        "UFFD_FEATURE_WP_UNPOPULATED",
+        "UFFD_FEATURE_WP_ASYNC",
+        "AtomicUffdFeatureLatch"
+      ],
+      "vm_ltp_gvisor": "[blocked: DAB-1829 live L1 cutover]",
+      "pmu_perf": "[hardware-blocked: DAB-638]"
+    },
+    "rseq_and_pidfd_v74": {
+      "status": "unit_and_formal_verified",
+      "owner": "crates/core/clone/src/pidfd_rseq.rs",
+      "companion": "crates/kernel/src/process/pidfd.rs",
+      "features": [
+        "rseq_args_validation",
+        "rseq_cs_bounds",
+        "PIDFD_NONBLOCK",
+        "PIDFD_THREAD",
+        "pidfd_getfd_flags",
+        "pidfd_send_signal_scope_exclusivity"
+      ],
+      "kernel_dispatch_note": "x86_64 nr=334 (rseq) currently returns NotSupported fallback; wiring deferred to follow-up",
+      "vm_ltp_gvisor": "[blocked: DAB-1829 live L1 cutover]"
+    },
+    "openat2_statmount_listmount": {
+      "status": "unit_and_formal_verified",
+      "owner": "crates/core/prctl/src/statmount_openat2.rs",
+      "features": [
+        "open_how_extensibility",
+        "RESOLVE_NO_XDEV",
+        "RESOLVE_NO_MAGICLINKS",
+        "RESOLVE_NO_SYMLINKS",
+        "RESOLVE_BENEATH",
+        "RESOLVE_IN_ROOT",
+        "RESOLVE_CACHED",
+        "MNT_ID_REQ_SIZE_VER0",
+        "MNT_ID_REQ_SIZE_VER1",
+        "STATMOUNT_VALID_MASK",
+        "LSMT_ROOT"
+      ],
+      "vm_ltp_gvisor": "[blocked: DAB-1829 live L1 cutover]"
+    },
+    "clone3": {
+      "status": "existing_verified",
+      "owner": "crates/core/clone/src/lib.rs",
+      "kernel_dispatch_note": "x86_64 nr=435 currently returns NotSupported fallback; pure-safe validator exists",
+      "vm_ltp_gvisor": "[blocked: DAB-1829 live L1 cutover]"
+    },
+    "close_range": {
+      "status": "existing_verified",
+      "owner": "crates/core/fd-table/src/lib.rs",
+      "kernel_dispatch_note": "x86_64 nr=436 wired",
+      "vm_ltp_gvisor": "[blocked: DAB-1829 live L1 cutover]"
+    },
+    "futex_waitv": {
+      "status": "existing_verified",
+      "owner": "crates/core/futex/src/waitv.rs",
+      "kernel_dispatch_note": "x86_64 nr=449 wired",
+      "vm_ltp_gvisor": "[blocked: DAB-1829 live L1 cutover]"
+    },
+    "mseal": {
+      "status": "existing_verified",
+      "owner": "crates/core/memory/src/mseal_xom.rs",
+      "kernel_dispatch_note": "x86_64 nr=462 wired",
+      "vm_ltp_gvisor": "[blocked: DAB-1829 live L1 cutover]"
+    },
+    "landlock_v12": {
+      "status": "existing_verified",
+      "owner": "crates/security/security/src/landlock.rs",
+      "kernel_dispatch_note": "x86_64 nr=444..=446 wired",
+      "vm_ltp_gvisor": "[blocked: DAB-1829 live L1 cutover]"
+    }
+  }
+}

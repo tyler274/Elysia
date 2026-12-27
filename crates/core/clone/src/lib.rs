@@ -7,6 +7,8 @@
 
 use bitflags::bitflags;
 
+pub mod pidfd_rseq;
+
 bitflags! {
     /// Linux `clone(2)` / `unshare(2)` creation flags.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

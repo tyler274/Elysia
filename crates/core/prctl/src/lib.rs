@@ -5,6 +5,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod statmount_openat2;
+
 /// Set parent-death signal.
 pub const PR_SET_PDEATHSIG: i32 = 1;
 /// Get parent-death signal.
