@@ -25,6 +25,7 @@ mod kani_proofs;
 
 pub mod memory_map;
 pub mod vmarea;
+pub mod write_watch;
 
 const BRK_PERMISSIONS: VMAPermissions = VMAPermissions::rw();
 

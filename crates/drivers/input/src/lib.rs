@@ -7,6 +7,7 @@
 
 extern crate alloc;
 
+pub mod dualsense;
 pub mod pressure_vessel;
 
 use alloc::collections::VecDeque;

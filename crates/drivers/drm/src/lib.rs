@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod d3dkmt_pacing;
 pub mod dma_buf;
 pub mod exec;
 pub mod explicit_sync;

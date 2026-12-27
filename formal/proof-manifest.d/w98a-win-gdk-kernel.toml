@@ -1,0 +1,42 @@
+[[entry]]
+proof = "formal/verus/w98a_win_gdk_kernel.rs"
+targets = [
+    "crates/core/cpu/src/fast_veh.rs",
+    "crates/core/proc-vm/src/write_watch.rs",
+    "crates/core/ntsync/src/iocp.rs",
+    "crates/drivers/dmabuf-nvme/src/directstorage.rs",
+    "crates/drivers/input/src/dualsense.rs",
+    "crates/drivers/drm/src/d3dkmt_pacing.rs",
+]
+symbols = [
+    "MAX_VEH_NESTED_DEPTH",
+    "VEH_USER_RFLAGS_MASK",
+    "WIN_PAGE_SIZE",
+    "MAX_PLACEHOLDER_REGIONS",
+    "MAX_WRITE_WATCH_PAGES",
+    "MAX_IOCP_ENTRIES",
+    "MAX_SRWLOCK_SPIN_ITERS",
+    "MAX_DIRECTSTORAGE_QUEUE_DEPTH",
+    "DIRECTSTORAGE_DMA_ALIGN",
+    "DUALSENSE_INPUT_REPORT_BYTES",
+    "DUALSENSE_OUTPUT_REPORT_BYTES",
+    "MAX_DUALSENSE_QUEUE_DEPTH",
+    "MIN_VRR_PERIOD_NS",
+    "MAX_VRR_PERIOD_NS",
+    "MAX_HDR10_NITS",
+    "select_veh_dispatch",
+    "validate_dual_teb_switch",
+    "validate_aarch64_tpidr_pair",
+    "validate_veh_restore",
+    "AtomicVehStats",
+    "PlaceholderTable",
+    "WriteWatchBitmap",
+    "IocpPort",
+    "srwlock_should_yield",
+    "DirectStorageQueue",
+    "validate_win_prefix_case_policy",
+    "DualSenseQueue",
+    "validate_direct_scanout_present",
+]
+constants = { MAX_VEH_NESTED_DEPTH = 16, VEH_USER_RFLAGS_MASK = 0x0cd5, WIN_PAGE_SIZE = 4096, MAX_PLACEHOLDER_REGIONS = 512, MAX_WRITE_WATCH_PAGES = 4096, MAX_IOCP_ENTRIES = 1024, MAX_SRWLOCK_SPIN_ITERS = 64, MAX_DIRECTSTORAGE_QUEUE_DEPTH = 256, DIRECTSTORAGE_DMA_ALIGN = 4096, DUALSENSE_INPUT_REPORT_BYTES = 64, DUALSENSE_OUTPUT_REPORT_BYTES = 48, MAX_DUALSENSE_QUEUE_DEPTH = 64, MIN_VRR_PERIOD_NS = 1000000, MAX_VRR_PERIOD_NS = 41666667, MAX_HDR10_NITS = 10000 }
+binding = "model-bound"

@@ -7,6 +7,7 @@
 
 pub mod arm64_sigframe;
 pub mod cpu_features;
+pub mod fast_veh;
 pub mod fault_recovery;
 pub mod fpu_state;
 pub mod hw_safeguards;

@@ -13,6 +13,7 @@
 
 pub mod acs_iommu;
 pub mod container_scope;
+pub mod directstorage;
 pub mod dispatch;
 pub mod gds_llm;
 pub mod hw_safeguards;
