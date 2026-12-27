@@ -81,6 +81,8 @@ AWK="${AWK:-$(command -v mawk || command -v awk)}"
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 
+# Recursive scan covers both top-level formal/verus/*.rs and colocated
+# crates/**/formal/verus/*.rs proofs.
 find . \( -name target -o -name '.?*' \) -prune -o -name '*.rs' -type f -print |
     sed 's|^\./||' | LC_ALL=C sort >"${work}/files"
 mapfile -t files <"${work}/files"

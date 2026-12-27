@@ -3,8 +3,10 @@
 
 Reads ``formal/proof-manifest.toml`` (stdlib ``tomllib`` only) and checks:
 1. Every ``formal/verus/*.rs`` and ``formal/lean/**/*.lean`` file (plus any
-   ``crates/*/verus/*.rs`` when present) is registered in the manifest with no
-   duplicate or stale entries.
+   colocated ``crates/**/formal/verus/*.rs``, ``crates/**/formal/lean/**/*.lean``,
+   and legacy ``crates/*/verus/*.rs`` when present) is registered in the manifest
+   (or a ``formal/proof-manifest.d/*.toml`` / ``crates/**/formal/proof-manifest.toml``
+   fragment) with no duplicate or stale entries.
 2. Every entry declares a valid ``binding`` (``direct``, ``extracted``, or
    ``model-bound``) and every declared target file exists.
 3. Every declared symbol matches an actual Rust item definition (``fn``,
@@ -288,6 +290,37 @@ def discover_proof_files(repo_root: Path) -> list[str]:
         for p in crates_dir.glob("*/verus/*.rs"):
             if p.is_file():
                 found.add(p.relative_to(repo_root).as_posix())
+        for dirpath, dirnames, filenames in os.walk(crates_dir):
+            dirnames[:] = sorted(
+                d for d in dirnames if d not in ("target", ".git") and not d.startswith(".")
+            )
+            rel_dir = Path(dirpath).relative_to(repo_root).as_posix()
+            parts = rel_dir.split("/")
+            if len(parts) >= 3 and parts[-2:] == ["formal", "verus"]:
+                for fname in filenames:
+                    if fname.endswith(".rs"):
+                        found.add(f"{rel_dir}/{fname}")
+            elif "formal" in parts and "lean" in parts:
+                f_idx = len(parts) - 1 - parts[::-1].index("formal")
+                if f_idx + 1 < len(parts) and parts[f_idx + 1] == "lean":
+                    for fname in filenames:
+                        if fname.endswith(".lean"):
+                            found.add(f"{rel_dir}/{fname}")
+    return sorted(found)
+
+
+def discover_colocated_manifests(repo_root: Path) -> list[Path]:
+    """Discover colocated ``crates/**/formal/proof-manifest.toml`` fragments."""
+    found: list[Path] = []
+    crates_dir = repo_root / "crates"
+    if not crates_dir.is_dir():
+        return found
+    for dirpath, dirnames, filenames in os.walk(crates_dir):
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in ("target", ".git") and not d.startswith(".")
+        )
+        if Path(dirpath).name == "formal" and "proof-manifest.toml" in filenames:
+            found.append(Path(dirpath) / "proof-manifest.toml")
     return sorted(found)
 
 
@@ -349,29 +382,33 @@ def check_manifest(repo_root: Path, manifest_path: Path) -> tuple[list[str], dic
     entries = list(entries)
 
     # Also load optional drop-in manifest fragments from formal/proof-manifest.d/*.toml
-    # to eliminate parallel-PR merge conflicts on the monolithic manifest file.
+    # and colocated crates/**/formal/proof-manifest.toml files to eliminate parallel-PR
+    # merge conflicts on the monolithic manifest file.
+    fragment_paths: list[Path] = []
     dropin_dir = manifest_path.parent / "proof-manifest.d"
     if dropin_dir.is_dir():
-        for frag_path in sorted(dropin_dir.glob("*.toml")):
-            if not frag_path.is_file():
-                continue
-            try:
-                frag = tomllib.loads(frag_path.read_text(encoding="utf-8"))
-            except tomllib.TOMLDecodeError as exc:
-                errors.append(f"invalid TOML in drop-in {frag_path.relative_to(repo_root).as_posix()}: {exc}")
-                continue
-            if "ratchet" in frag:
-                errors.append(
-                    f"drop-in manifest must not define [ratchet]: {frag_path.relative_to(repo_root).as_posix()}"
-                )
-                continue
-            frag_entries = frag.get("entry", [])
-            if not isinstance(frag_entries, list):
-                errors.append(
-                    f"drop-in [[entry]] must be a list of tables: {frag_path.relative_to(repo_root).as_posix()}"
-                )
-                continue
-            entries.extend(frag_entries)
+        fragment_paths.extend(p for p in sorted(dropin_dir.glob("*.toml")) if p.is_file())
+    fragment_paths.extend(discover_colocated_manifests(repo_root))
+    for frag_path in fragment_paths:
+        if frag_path.resolve() == manifest_path.resolve():
+            continue
+        try:
+            frag = tomllib.loads(frag_path.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as exc:
+            errors.append(f"invalid TOML in drop-in {frag_path.relative_to(repo_root).as_posix()}: {exc}")
+            continue
+        if "ratchet" in frag:
+            errors.append(
+                f"drop-in manifest must not define [ratchet]: {frag_path.relative_to(repo_root).as_posix()}"
+            )
+            continue
+        frag_entries = frag.get("entry", [])
+        if not isinstance(frag_entries, list):
+            errors.append(
+                f"drop-in [[entry]] must be a list of tables: {frag_path.relative_to(repo_root).as_posix()}"
+            )
+            continue
+        entries.extend(frag_entries)
 
     on_disk = discover_proof_files(repo_root)
     on_disk_set = set(on_disk)

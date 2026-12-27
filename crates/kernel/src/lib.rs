@@ -389,6 +389,258 @@ impl KernelIdentity {
     }
 }
 
+#[cfg(any(
+    feature = "facade-core",
+    feature = "facade-fs",
+    feature = "facade-net",
+    feature = "facade-sched",
+    feature = "facade-security",
+    feature = "facade-drivers",
+    feature = "facade-virt",
+    feature = "facade-zfs",
+))]
+/// Feature-gated re-export facade over Elysia's extracted subsystem crates.
+///
+/// The default `elysia` library target exposes only the minimal boot-contract
+/// and identity surface defined at the crate root. Enabling one or more
+/// `facade-*` features (or `facade-all`) exposes the corresponding domain
+/// crates directly through `elysia::facade::<domain>::<crate>` while keeping
+/// the crate `#![no_std]`, `#![forbid(unsafe_code)]`, and zero-overhead.
+pub mod facade {
+    /// Core kernel, process, synchronization, and observability crates.
+    #[cfg(feature = "facade-core")]
+    pub mod core {
+        /// `clone` syscall policy and validation helpers.
+        pub use ::clone;
+        /// CPU hotplug state machine and admission logic.
+        pub use ::elysia_cpu_hotplug;
+        /// Firmware table parsers (ACPI/SMBIOS/DTB helpers).
+        pub use ::elysia_fw_tables;
+        /// Shared `#![no_std]` kernel library facade (`elysia-lib`).
+        pub use ::elysia_lib;
+        /// Safe kernel framework primitives (`elysia-ostd`).
+        pub use ::elysia_ostd;
+        /// Partition isolation and registry primitives.
+        pub use ::elysia_partition;
+        /// `epoll` interest and readiness table logic.
+        pub use ::epoll;
+        /// Process exit-state and waitable lifecycle tracking.
+        pub use ::exit_state;
+        /// File descriptor table management.
+        pub use ::fd_table;
+        /// Futex wait-queue and PI protocol helpers.
+        pub use ::futex;
+        /// Scatter-gather `iovec` bounds validation.
+        pub use ::iov;
+        /// Core IRQ dispatch and waker bridge helpers.
+        pub use ::irq_core;
+        /// Interval timer (`itimer`) state accounting.
+        pub use ::itimer;
+        /// Windows NT synchronization primitive emulation (`ntsync`).
+        pub use ::ntsync;
+        /// Performance counter and ring buffer accounting.
+        pub use ::perf;
+        /// `prctl` process policy validation.
+        pub use ::prctl;
+        /// `/proc` directory enumeration helpers.
+        pub use ::proc_dir;
+        /// `/proc` text formatting helpers.
+        pub use ::proc_fmt;
+        /// `ptrace` state and access checks.
+        pub use ::ptrace;
+        /// `timerfd` expiration and readiness logic.
+        pub use ::timerfd;
+        /// Deterministic time-travel debugging (`ttd`) core.
+        pub use ::ttd;
+        /// `userfaultfd` event and registration logic.
+        pub use ::userfaultfd;
+        /// `uts` namespace string storage and validation.
+        pub use ::uts;
+        /// `wait4`/`waitid` status encoding and filtering.
+        pub use ::wait;
+        /// Compressed swap (`zswap`) pool and policy logic.
+        pub use ::zswap;
+    }
+
+    /// Filesystem, VFS, and block-layer crates.
+    #[cfg(feature = "facade-fs")]
+    pub mod fs {
+        /// `copy_file_range` validation helpers.
+        pub use ::copy_range;
+        /// `dm-crypt` block encryption framing.
+        pub use ::dm_crypt;
+        /// File locking (`flock`) conflict logic.
+        pub use ::flock;
+        /// Anonymous inode filesystem helpers.
+        pub use ::fs_anon;
+        /// bcachefs read-only/on-disk parser crate.
+        pub use ::fs_bcachefs;
+        /// Ceph client protocol helpers.
+        pub use ::fs_ceph;
+        /// cgroup v2 virtual filesystem logic.
+        pub use ::fs_cgroup;
+        /// `/dev` virtual node registry helpers.
+        pub use ::fs_dev;
+        /// exFAT filesystem parser crate.
+        pub use ::fs_exfat;
+        /// F2FS filesystem parser crate.
+        pub use ::fs_f2fs;
+        /// NFS client protocol helpers.
+        pub use ::fs_nfs;
+        /// NTFS filesystem parser crate.
+        pub use ::fs_ntfs;
+        /// OverlayFS stacking helpers.
+        pub use ::fs_overlay;
+        /// `/sys` virtual filesystem helpers.
+        pub use ::fs_sys;
+        /// XFS filesystem parser crate.
+        pub use ::fs_xfs;
+        /// `inotify` watch descriptor and event queue logic.
+        pub use ::inotify;
+        /// Mount table and flag validation helpers.
+        pub use ::mount;
+        /// `open`/`openat` flag normalization helpers.
+        pub use ::open_flags;
+        /// Pipe ring buffer and readiness helpers.
+        pub use ::pipe;
+        /// `lseek` offset validation helpers.
+        pub use ::seek;
+        /// `stat` structure population helpers.
+        pub use ::stat;
+        /// `stat` ABI layout definitions.
+        pub use ::stat_abi;
+        /// `statfs` ABI layout definitions.
+        pub use ::statfs_abi;
+        /// Extended attribute (`xattr`) validation helpers.
+        pub use ::xattr;
+    }
+
+    /// Networking, socket, RDMA, and wireless crates.
+    #[cfg(feature = "facade-net")]
+    pub mod net {
+        /// Packet firewall and filtering helpers.
+        pub use ::net_fw;
+        /// Socket message header and control-buffer helpers.
+        pub use ::net_msg;
+        /// Socket option (`getsockopt`/`setsockopt`) helpers.
+        pub use ::net_sockopt;
+        /// Unix domain socket state and passing helpers.
+        pub use ::net_unix;
+        /// WireGuard protocol framing helpers.
+        pub use ::net_wg;
+        /// RDMA core ABI and queue-pair logic.
+        pub use ::rdma;
+        /// Realtek RTL8126 NIC ring and register logic.
+        pub use ::rtl8126;
+        /// Socket descriptor state helpers.
+        pub use ::socket_desc;
+        /// Wireless networking helpers.
+        pub use ::wireless;
+    }
+
+    /// Scheduler, RT admission, partitioning, and cpufreq crates.
+    #[cfg(feature = "facade-sched")]
+    pub mod sched {
+        /// Asymmetric core scheduling policy crate.
+        pub use ::asym_sched;
+        /// AMD cpufreq governor/P-state helpers (`x86_64` only).
+        #[cfg(target_arch = "x86_64")]
+        pub use ::cpufreq_amd;
+        /// Intel cpufreq governor/P-state helpers (`x86_64` only).
+        #[cfg(target_arch = "x86_64")]
+        pub use ::cpufreq_intel;
+        /// Time/resource partition scheduling crate.
+        pub use ::partition;
+        /// Real-time admission and executor crate.
+        pub use ::rt;
+        /// Scheduler policy validation helpers.
+        pub use ::sched_policy;
+        /// Scheduler run-state machine crate.
+        pub use ::sched_state;
+    }
+
+    /// Security, eBPF, capability, and confinement crates.
+    #[cfg(feature = "facade-security")]
+    pub mod security {
+        /// eBPF verifier, maps, and runtime helpers.
+        pub use ::bpf;
+        /// eBPF JIT code generation helpers.
+        pub use ::bpf_jit;
+        /// POSIX capability set arithmetic.
+        pub use ::caps;
+        /// Core security policy, seccomp, and Landlock helpers.
+        pub use ::security;
+        /// Security wire encoding helpers.
+        pub use ::security_wire;
+    }
+
+    /// Device driver protocol and hardware abstraction crates.
+    #[cfg(feature = "facade-drivers")]
+    pub mod drivers {
+        /// `dma-buf` to NVMe peer-to-peer helpers (`x86_64` only).
+        #[cfg(target_arch = "x86_64")]
+        pub use ::dmabuf_nvme;
+        /// Core DRM/KMS mode-setting and GEM helpers.
+        pub use ::drm;
+        /// AMD DRM driver helpers.
+        pub use ::drm_amd;
+        /// Intel DRM driver helpers.
+        pub use ::drm_intel;
+        /// Qualcomm/MSM DRM driver helpers.
+        pub use ::drm_msm;
+        /// Hotplug bus state machine (`x86_64` only).
+        #[cfg(target_arch = "x86_64")]
+        pub use ::elysia_hotplug_bus;
+        /// NVIDIA GSP shim interface crate.
+        pub use ::elysia_nv_shim;
+        /// Input/HID event queue helpers.
+        pub use ::input;
+        /// IOMMU translation and domain helpers (`x86_64` only).
+        #[cfg(target_arch = "x86_64")]
+        pub use ::iommu;
+        /// Linux KPI compatibility shims.
+        pub use ::linuxkpi;
+        /// Media (audio/video) ring buffer helpers.
+        pub use ::media;
+        /// NVMe driver helpers (`x86_64` only).
+        #[cfg(target_arch = "x86_64")]
+        pub use ::nvme;
+        /// NVMe core command/queue helpers (`x86_64` only).
+        #[cfg(target_arch = "x86_64")]
+        pub use ::nvme_core;
+        /// Platform device helpers.
+        pub use ::platform;
+        /// TTY line discipline and termios helpers.
+        pub use ::tty;
+        /// USB/xHCI ring and descriptor helpers (`x86_64` only).
+        #[cfg(target_arch = "x86_64")]
+        pub use ::usb;
+    }
+
+    /// Virtualization and hypervisor crates (`x86_64` only).
+    #[cfg(feature = "facade-virt")]
+    pub mod virt {
+        /// Nested AMD SVM virtualization crate (`x86_64` only).
+        #[cfg(target_arch = "x86_64")]
+        pub use ::nested_svm;
+        /// Paravirtual clock helpers (`x86_64` only).
+        #[cfg(target_arch = "x86_64")]
+        pub use ::pvclock;
+        /// Virtual machine monitor (VMM) helpers (`x86_64` only).
+        #[cfg(target_arch = "x86_64")]
+        pub use ::vmm;
+    }
+
+    /// ZFS storage and ioctl crates.
+    #[cfg(feature = "facade-zfs")]
+    pub mod zfs {
+        /// Core `#![no_std]` ZFS implementation crate.
+        pub use ::elysia_zfs;
+        /// ZFS ioctl ABI translation crate.
+        pub use ::elysia_zfs_ioctl;
+    }
+}
+
 #[cfg(all(test, not(target_os = "none")))]
 mod tests {
     extern crate alloc;

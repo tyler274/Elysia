@@ -220,6 +220,86 @@ binding = "extracted"
             errors, _ = MOD.check_manifest(root, manifest)
             self.assertTrue(any("duplicate manifest entry" in e for e in errors))
 
+    def test_colocated_crate_proofs_and_manifest_validate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = self._build_valid_tree(root)
+            write(
+                root,
+                "crates/core/demo/formal/verus/colocated_inv.rs",
+                "pub const COLO_LIMIT: usize = 64;\nfn main() {}\n",
+            )
+            write(
+                root,
+                "crates/core/demo/formal/lean/Colocated.lean",
+                "def COLO_LIMIT : Nat := 64\ntheorem ok : True := by trivial\n",
+            )
+            write(
+                root,
+                "crates/core/demo/src/colo.rs",
+                "pub const COLO_LIMIT: usize = 64;\npub fn colo_step() {}\n",
+            )
+            write(
+                root,
+                "crates/core/demo/formal/proof-manifest.toml",
+                """
+[[entry]]
+proof = "crates/core/demo/formal/verus/colocated_inv.rs"
+targets = ["crates/core/demo/src/colo.rs"]
+symbols = ["colo_step"]
+constants = { COLO_LIMIT = 64 }
+binding = "model-bound"
+
+[[entry]]
+proof = "crates/core/demo/formal/lean/Colocated.lean"
+targets = ["crates/core/demo/src/colo.rs"]
+symbols = ["colo_step"]
+constants = { COLO_LIMIT = 64 }
+binding = "extracted"
+""",
+            )
+            errors, stats = MOD.check_manifest(root, manifest)
+            self.assertEqual(errors, [])
+            self.assertEqual(stats["proofs_on_disk"], 4)
+            self.assertEqual(stats["manifest_entries"], 4)
+
+    def test_colocated_manifest_uncovered_proof_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = self._build_valid_tree(root)
+            write(root, "crates/core/demo/formal/verus/orphan.rs", "fn main() {}\n")
+            write(root, "crates/core/demo/formal/lean/Orphan.lean", "theorem t : True := by trivial\n")
+            errors, _ = MOD.check_manifest(root, manifest)
+            self.assertTrue(
+                any("crates/core/demo/formal/verus/orphan.rs" in e and "uncovered" in e for e in errors)
+            )
+            self.assertTrue(
+                any("crates/core/demo/formal/lean/Orphan.lean" in e and "uncovered" in e for e in errors)
+            )
+
+    def test_colocated_manifest_rejects_ratchet_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = self._build_valid_tree(root)
+            write(
+                root,
+                "crates/core/demo/formal/proof-manifest.toml",
+                "[ratchet]\nmax_unbound_proofs = 99\n",
+            )
+            errors, _ = MOD.check_manifest(root, manifest)
+            self.assertTrue(any("must not define [ratchet]" in e for e in errors))
+
+    def test_colocated_target_dir_is_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = self._build_valid_tree(root)
+            write(root, "crates/core/demo/target/formal/verus/ignored.rs", "fn main() {}\n")
+            write(root, "crates/core/demo/target/formal/lean/Ignored.lean", "theorem t : True := by trivial\n")
+            write(root, "crates/core/demo/target/formal/proof-manifest.toml", "[ratchet]\nmax_unbound_proofs = 99\n")
+            errors, stats = MOD.check_manifest(root, manifest)
+            self.assertEqual(errors, [])
+            self.assertEqual(stats["proofs_on_disk"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

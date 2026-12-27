@@ -1,0 +1,16 @@
+{
+  "schema": "elysian-kernel-facade-ratchet/v1",
+  "scope": "crates/kernel/src/**/*.rs",
+  "wiring_excluded_from_non_wiring_lines": [
+    "src/lib.rs",
+    "src/main.rs",
+    "src/arch/**"
+  ],
+  "max": {
+    "rs_files": 342,
+    "total_lines": 86499,
+    "non_wiring_lines": 68773,
+    "atomic_refs": 458,
+    "ordering_refs": 544
+  }
+}

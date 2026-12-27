@@ -29,6 +29,9 @@ jobs:
       - name: Check residual legacy identifier refs (monotonic ratchet)
         run: bash scripts/check-no-stale-brand-refs.sh --self-test && bash scripts/check-no-stale-brand-refs.sh
 
+      - name: Check kernel facade thinness boundary (monotonic ratchet)
+        run: python3 -W error -B scripts/check-kernel-facade-boundary.py --self-test && python3 -W error -B scripts/check-kernel-facade-boundary.py --check
+
       - name: Test CI affected-crates selector
         run: python3 scripts/test_ci_affected_crates.py
 

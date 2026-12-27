@@ -420,8 +420,17 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ ${#files[@]} -eq 0 ]]; then
-    shopt -s nullglob
-    files=("${REPO_ROOT}/formal/lean"/*.lean)
+    mapfile -t files < <(
+        {
+            if [[ -d "${REPO_ROOT}/formal/lean" ]]; then
+                find "${REPO_ROOT}/formal/lean" -maxdepth 1 -type f -name '*.lean' -print
+            fi
+            if [[ -d "${REPO_ROOT}/crates" ]]; then
+                find "${REPO_ROOT}/crates" \( -name target -o -name '.?*' \) -prune -o \
+                    -type f -path '*/formal/lean/*.lean' -print
+            fi
+        } | LC_ALL=C sort -u
+    )
     check_links=1
 fi
 

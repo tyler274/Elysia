@@ -147,5 +147,27 @@ time = { version = "0.3.47", features = ["formatting", "macros"] } # For build t
 default = ["smp"]
 # Support for Symmetric Multiprocessing
 smp = []
+# Feature-gated subsystem facade re-exports over the extracted workspace crates.
+# All entries are empty feature flags so enabling them adds no extra dependencies
+# beyond the existing kernel Cargo.toml manifest and keeps the default lib surface
+# minimal and crates.io/docs.rs clean.
+facade-core = []
+facade-fs = []
+facade-net = []
+facade-sched = []
+facade-security = []
+facade-drivers = []
+facade-virt = []
+facade-zfs = []
+facade-all = [
+    "facade-core",
+    "facade-fs",
+    "facade-net",
+    "facade-sched",
+    "facade-security",
+    "facade-drivers",
+    "facade-virt",
+    "facade-zfs",
+]
 [lints]
 workspace = true

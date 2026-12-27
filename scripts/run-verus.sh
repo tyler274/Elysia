@@ -67,10 +67,17 @@ if [[ ! -d "${FORMAL_DIR}" ]]; then
     exit 1
 fi
 
-shopt -s nullglob
-PROOFS=("${FORMAL_DIR}"/*.rs)
+mapfile -t PROOFS < <(
+    {
+        find "${FORMAL_DIR}" -maxdepth 1 -type f -name '*.rs' -print
+        if [[ -d "${REPO_ROOT}/crates" ]]; then
+            find "${REPO_ROOT}/crates" \( -name target -o -name '.?*' \) -prune -o \
+                -type f -path '*/formal/verus/*.rs' -print
+        fi
+    } | LC_ALL=C sort -u
+)
 if [[ ${#PROOFS[@]} -eq 0 ]]; then
-    echo "error: no .rs proof files found in ${FORMAL_DIR}" >&2
+    echo "error: no .rs proof files found in ${FORMAL_DIR} or crates/**/formal/verus/" >&2
     exit 1
 fi
 
@@ -90,18 +97,19 @@ declare -a NAMES=()
 
 run_one() {
     local proof="$1"
-    local name="$2"
-    local log="${LOG_DIR}/${name}.log"
+    local slug="$2"
+    local log="${LOG_DIR}/${slug}.log"
     local rc=0
     "${VERUS_BIN}" --crate-type=lib "${proof}" >"${log}" 2>&1 || rc=$?
-    printf '%s\n' "${rc}" >"${LOG_DIR}/${name}.rc"
+    printf '%s\n' "${rc}" >"${LOG_DIR}/${slug}.rc"
 }
 
 active=0
 for proof in "${PROOFS[@]}"; do
-    name="$(basename "${proof}")"
-    NAMES+=("${name}")
-    run_one "${proof}" "${name}" &
+    rel="${proof#"${REPO_ROOT}/"}"
+    slug="${rel//\//__}"
+    NAMES+=("${rel}")
+    run_one "${proof}" "${slug}" &
     PIDS+=("$!")
     active=$((active + 1))
     if [[ "${active}" -ge "${VERUS_JOBS}" ]]; then
@@ -116,17 +124,18 @@ for pid in "${PIDS[@]}"; do
 done
 
 failed=0
-while IFS= read -r name; do
-    echo "=== Verus verifying ${name} ==="
-    if [[ -f "${LOG_DIR}/${name}.log" ]]; then
-        cat "${LOG_DIR}/${name}.log"
+while IFS= read -r rel; do
+    slug="${rel//\//__}"
+    echo "=== Verus verifying ${rel} ==="
+    if [[ -f "${LOG_DIR}/${slug}.log" ]]; then
+        cat "${LOG_DIR}/${slug}.log"
     fi
     rc=1
-    if [[ -f "${LOG_DIR}/${name}.rc" ]]; then
-        rc="$(cat "${LOG_DIR}/${name}.rc")"
+    if [[ -f "${LOG_DIR}/${slug}.rc" ]]; then
+        rc="$(cat "${LOG_DIR}/${slug}.rc")"
     fi
     if [[ "${rc}" -ne 0 ]]; then
-        echo "ERROR: Verus proof ${name} failed with exit code ${rc}" >&2
+        echo "ERROR: Verus proof ${rel} failed with exit code ${rc}" >&2
         failed=1
     fi
 done < <(printf '%s\n' "${NAMES[@]}" | LC_ALL=C sort)
