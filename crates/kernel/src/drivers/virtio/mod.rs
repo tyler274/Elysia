@@ -437,47 +437,19 @@ fn probe_partitions_for(
         return Vec::new();
     }
     let disk_letter = (b'a' + (disk_idx as u8).min(25)) as char;
-    let mut out = Vec::new();
-    if gpt::validate_protective_mbr(&mbr).is_err() {
-        let Ok(mbr_parts) = gpt::parse_mbr_partitions(&mbr, num_lbas) else {
-            return Vec::new();
-        };
-        for part in mbr_parts {
-            let Some(part_num) = part.slot_index.checked_add(1) else {
-                continue;
-            };
-            let dev_name = format!("vd{disk_letter}{part_num}");
-            let size_mib = part.size_bytes(lba_size).map_or(0, |b| b / (1024 * 1024));
-            let kind = gpt::PartitionKind::Unknown([part.partition_type; 16]);
-            info!(
-                "virtio-blk: mbr partition {dev_name} (lba {}..={}, {size_mib} MiB, type=0x{:02x})",
-                part.first_lba, part.last_lba, part.partition_type
-            );
-            out.push(Arc::new(VirtioBlkPartitionHandle {
-                parent: Arc::clone(dev),
-                dev_name,
-                first_lba: part.first_lba,
-                last_lba: part.last_lba,
-                lba_size,
-                kind,
-            }));
-        }
-        return out;
-    }
-    let Some(table) = try_read_gpt_table(dev, 1, gpt::GptHeaderSource::Primary)
-        .or_else(|| try_read_gpt_table(dev, num_lbas - 1, gpt::GptHeaderSource::Backup))
-    else {
-        return Vec::new();
+    let table = if gpt::validate_protective_mbr(&mbr).is_ok() {
+        try_read_gpt_table(dev, 1, gpt::GptHeaderSource::Primary)
+            .or_else(|| try_read_gpt_table(dev, num_lbas - 1, gpt::GptHeaderSource::Backup))
+    } else {
+        None
     };
-    for part in table.partitions {
-        if part.last_lba >= num_lbas || part.lba_count().is_none() {
-            continue;
-        }
+    let mut out = Vec::new();
+    for part in gpt::partition_descriptors(table, &mbr, num_lbas) {
         let Some(part_num) = part.slot_index.checked_add(1) else {
             continue;
         };
         let dev_name = format!("vd{disk_letter}{part_num}");
-        let size_mib = part.size_bytes(lba_size).map_or(0, |b| b / (1024 * 1024));
+        let size_mib = part.size_mib(lba_size);
         info!(
             "virtio-blk: partition {dev_name} (lba {}..={}, {size_mib} MiB, kind={:?})",
             part.first_lba, part.last_lba, part.kind

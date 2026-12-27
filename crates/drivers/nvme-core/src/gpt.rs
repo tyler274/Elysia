@@ -486,6 +486,68 @@ pub fn parse_mbr_partitions(mbr: &[u8], num_lbas: u64) -> Result<Vec<MbrPartitio
     Ok(out)
 }
 
+/// Unified GPT or legacy MBR partition descriptor for block-device probing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartitionDescriptor {
+    /// Zero-based partition slot index.
+    pub slot_index: usize,
+    /// Inclusive first LBA of the partition.
+    pub first_lba: u64,
+    /// Inclusive last LBA of the partition (`< num_lbas`).
+    pub last_lba: u64,
+    /// Partition type classification (`Unknown([type; 16])` for MBR entries).
+    pub kind: PartitionKind,
+}
+
+impl PartitionDescriptor {
+    /// Returns the partition size in MiB for `lba_size`, saturating on overflow.
+    #[must_use]
+    pub const fn size_mib(self, lba_size: usize) -> u64 {
+        if self.last_lba < self.first_lba {
+            return 0;
+        }
+        match (self.last_lba - self.first_lba).checked_add(1) {
+            Some(count) => match count.checked_mul(lba_size as u64) {
+                Some(bytes) => bytes / (1024 * 1024),
+                None => 0,
+            },
+            None => 0,
+        }
+    }
+}
+
+/// Converts a validated GPT table or legacy MBR fallback into unified descriptors.
+#[must_use]
+pub fn partition_descriptors(
+    table: Option<GptTable>,
+    mbr: &[u8],
+    num_lbas: u64,
+) -> Vec<PartitionDescriptor> {
+    if let Some(gpt) = table {
+        return gpt
+            .partitions
+            .into_iter()
+            .filter(|p| p.last_lba < num_lbas && p.lba_count().is_some())
+            .map(|p| PartitionDescriptor {
+                slot_index: p.slot_index,
+                first_lba: p.first_lba,
+                last_lba: p.last_lba,
+                kind: p.kind,
+            })
+            .collect();
+    }
+    parse_mbr_partitions(mbr, num_lbas)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| PartitionDescriptor {
+            slot_index: p.slot_index,
+            first_lba: p.first_lba,
+            last_lba: p.last_lba,
+            kind: PartitionKind::Unknown([p.partition_type; 16]),
+        })
+        .collect()
+}
+
 /// Which GPT header validated and produced a [`GptTable`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GptHeaderSource {
