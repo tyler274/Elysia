@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "elysia"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "aarch64-cpu",
  "arm-pl011-uart",

@@ -133,7 +133,7 @@ jobs:
       - name: Verify publish tiers via elysia-xtask release-bump
         run: |
           HOST_TARGET="$(rustc -vV | awk '/^host:/{print $2}')"
-          cargo run --offline --locked -p elysia-xtask --target "${HOST_TARGET}" -- release-bump --check
+          cargo run --locked -p elysia-xtask --target "${HOST_TARGET}" -- release-bump --check
 
       - name: Dry-run standalone crate publish (elysia-zfs)
         run: |
@@ -181,7 +181,7 @@ jobs:
             exit 1
           fi
           HOST_TARGET="$(rustc -vV | awk '/^host:/{print $2}')"
-          cargo build --offline --locked -p elysia-xtask --target "${HOST_TARGET}"
+          cargo build --locked -p elysia-xtask --target "${HOST_TARGET}"
           XTASK="target/${HOST_TARGET}/debug/elysia-xtask"
           "${XTASK}" release-bump --check
 
