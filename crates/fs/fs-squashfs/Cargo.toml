@@ -1,6 +1,6 @@
 [package]
 name = "elysia-fs-squashfs"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "SquashFS filesystem driver built on vfs"
 license = "MIT"

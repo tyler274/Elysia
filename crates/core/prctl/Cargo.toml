@@ -1,6 +1,6 @@
 [package]
 name = "elysia-prctl"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std Linux prctl and PR_ELYSIA_* option constants and argument validators"
 license = "MIT"

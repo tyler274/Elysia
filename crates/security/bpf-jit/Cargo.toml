@@ -1,6 +1,6 @@
 [package]
 name = "elysia-bpf-jit"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std eBPF JIT compiler (x86_64 Zen 5 and multi-arch scaffolds) with OpenBSD-style W^X policy for Elysia"
 license = "MIT"
@@ -13,7 +13,7 @@ name = "bpf_jit"
 path = "src/lib.rs"
 
 [dependencies]
-bpf = { package = "elysia-bpf", version = "0.1.0", path = "../bpf" }
+bpf = { package = "elysia-bpf", version = "0.1.1", path = "../bpf" }
 
 [lints]
 workspace = true

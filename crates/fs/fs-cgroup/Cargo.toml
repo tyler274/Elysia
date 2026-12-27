@@ -1,6 +1,6 @@
 [package]
 name = "elysia-fs-cgroup"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std cgroup v2 hierarchy and control-file filesystem built on vfs and sync"
 license = "MIT"

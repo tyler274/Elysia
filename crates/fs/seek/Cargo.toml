@@ -1,6 +1,6 @@
 [package]
 name = "elysia-seek"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std regular-file seek arithmetic (i64::MIN-safe) and transfer chunk sizing"
 license = "MIT"

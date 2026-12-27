@@ -1,6 +1,6 @@
 [package]
 name = "elysia-memory"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "Typed addresses, regions, page allocators, paging traits, address spaces, and kbuf"
 license = "MIT"

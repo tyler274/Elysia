@@ -10,7 +10,9 @@ use elysia_xtask::proof_drift::{
     Manifest, check_drift, parse_manifest_fragment, parse_manifest_fragment_with_mode,
 };
 use elysia_xtask::proof_ratchet::{ScanReport, scan_file_into};
-use elysia_xtask::release::{BumpKind, SemVer, parse_tier_manifest, validate_manifest};
+use elysia_xtask::release::{
+    BumpKind, SemVer, parse_tier_manifest, sync_dep_line_version, validate_manifest,
+};
 use elysia_xtask::runners::scan_lean_escapes;
 use elysia_xtask::stale_brand::{MAX_ALLOWLIST_ENTRIES, line_matches_stale_brand, scan_repo};
 use elysia_xtask::unsafe_ratchet::scan_repo as scan_unsafe_repo;
@@ -186,4 +188,28 @@ fn release_bump_validates_tiers_and_semver_monotonic() {
     validate_manifest(&root, &manifest).unwrap();
     assert_eq!(manifest.total_crates, 112);
     assert_eq!(manifest.total_tiers, 8);
+
+    let mut bumped = std::collections::BTreeMap::new();
+    bumped.insert("elysia-caps".to_string(), "0.1.1".to_string());
+    bumped.insert("elysia-core".to_string(), "0.2.3".to_string());
+    assert_eq!(
+        sync_dep_line_version(
+            r#"caps = { package = "elysia-caps", version = "0.1.0", path = "crates/security/caps" }"#,
+            &bumped
+        )
+        .as_deref(),
+        Some(r#"caps = { package = "elysia-caps", version = "0.1.1", path = "crates/security/caps" }"#)
+    );
+    assert_eq!(
+        sync_dep_line_version(
+            r#"elysia-core = { version = "0.2.2", path = "crates/core/elysia-core" }"#,
+            &bumped
+        )
+        .as_deref(),
+        Some(r#"elysia-core = { version = "0.2.3", path = "crates/core/elysia-core" }"#)
+    );
+    assert_eq!(
+        sync_dep_line_version(r#"bitflags = { version = "2.11.1" }"#, &bumped),
+        None
+    );
 }

@@ -1,6 +1,6 @@
 [package]
 name = "elysia-media"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std Cyrene audio and video stack cores: UAC1/UAC2, iso PCM ring, Intel HDA, UVC 1.5, and v4l2loopback"
 license = "MIT"

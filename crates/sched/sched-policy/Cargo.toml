@@ -1,6 +1,6 @@
 [package]
 name = "elysia-sched-policy"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std RT/EDF preemption, CBS throttle merging, and refill scheduling policy"
 license = "MIT"

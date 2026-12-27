@@ -1,6 +1,6 @@
 [package]
 name = "elysia-drm-amd"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std Elysia AMDGPU DRM driver model (Cyrene Radeon 610M / RDNA 2/3/4, CS/BO/VA, IH ring, DCN scanout, VCN codec stub)"
 license = "MIT"
@@ -12,7 +12,7 @@ name = "drm_amd"
 path = "src/lib.rs"
 
 [dependencies]
-drm = { package = "elysia-drm", version = "0.1.0", path = "../drm" }
+drm = { package = "elysia-drm", version = "0.1.1", path = "../drm" }
 
 [lints]
 workspace = true

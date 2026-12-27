@@ -1,6 +1,6 @@
 [package]
 name = "elysia-arch"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "Architecture-specific paging implementations for arm64 and x86_64"
 license = "MIT"

@@ -495,20 +495,112 @@ pub fn validate_manifest(repo_root: &Path, manifest: &TierManifest) -> Result<()
     Ok(())
 }
 
+/// Replaces inline `version = "..."` on a dependency line referencing a bumped crate via `path =`.
+pub fn sync_dep_line_version(line: &str, bumped: &BTreeMap<String, String>) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.starts_with('#') || !trimmed.contains("path =") || !trimmed.contains("version =") {
+        return None;
+    }
+    let (lhs, rhs) = trimmed.split_once('=')?;
+    let key = lhs.trim();
+    let rhs = rhs.trim();
+    if !rhs.starts_with('{') {
+        return None;
+    }
+    let pkg_name = if let Some(pos) = rhs.find("package = \"") {
+        let rest = &rhs[pos + "package = \"".len()..];
+        rest.split('"').next().unwrap_or(key)
+    } else {
+        key
+    };
+    let new_ver = bumped.get(pkg_name)?;
+    let v_tag = "version = \"";
+    let v_pos = line.find(v_tag)?;
+    let after_open = v_pos + v_tag.len();
+    let close_rel = line[after_open..].find('"')?;
+    let old_ver = &line[after_open..after_open + close_rel];
+    if old_ver == new_ver {
+        return None;
+    }
+    let mut out = String::with_capacity(line.len() + 8);
+    out.push_str(&line[..after_open]);
+    out.push_str(new_ver);
+    out.push_str(&line[after_open + close_rel..]);
+    Some(out)
+}
+
+fn collect_cargo_tomls(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for e in rd {
+        let p = e.map_err(|err| err.to_string())?.path();
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if p.is_dir() {
+            if name == "target" || name.starts_with('.') {
+                continue;
+            }
+            collect_cargo_tomls(&p, out)?;
+        } else if name == "Cargo.toml" {
+            out.push(p);
+        }
+    }
+    Ok(())
+}
+
+/// Syncs inline internal `path =` dependency version requirements in root `Cargo.toml`
+/// and every `crates/**/Cargo.toml`.
+pub fn sync_internal_dep_versions(
+    repo_root: &Path,
+    bumped: &BTreeMap<String, String>,
+) -> Result<usize, String> {
+    let mut files = vec![repo_root.join("Cargo.toml")];
+    collect_cargo_tomls(&repo_root.join("crates"), &mut files)?;
+    files.sort();
+    let mut changed = 0usize;
+    for fp in files {
+        let Ok(raw) = fs::read_to_string(&fp) else {
+            continue;
+        };
+        let mut modified = false;
+        let mut out = Vec::new();
+        for line in raw.lines() {
+            if let Some(updated) = sync_dep_line_version(line, bumped) {
+                out.push(updated);
+                modified = true;
+                changed += 1;
+            } else {
+                out.push(line.to_string());
+            }
+        }
+        if modified {
+            let mut joined = out.join("\n");
+            if raw.ends_with('\n') {
+                joined.push('\n');
+            }
+            fs::write(&fp, joined).map_err(|e| format!("write {}: {e}", fp.display()))?;
+        }
+    }
+    Ok(changed)
+}
+
 /// Executes `release-bump` subcommand modes:
 /// - `--check [--manifest PATH]`
 /// - `--list-tier N [--manifest PATH]`
-/// - `--bump <patch|minor|major|alpha> (--crate NAME | --all) [--manifest PATH] [--dry-run]`
+/// - `--bump <patch|minor|major|alpha> (--crate NAME | --all) [--exclude-crate NAME]... [--manifest PATH] [--dry-run]`
 ///
-/// Note: `--bump` updates `[package].version` and the matching entry in the
-/// publish-tiers manifest only; sibling internal dependency version
-/// requirements must be updated separately when bumping a lower-tier crate.
+/// When bumping, updates `[package].version`, the matching entry in the
+/// publish-tiers manifest, and every internal `path =` dependency `version =`
+/// requirement in root `Cargo.toml` and `crates/**/Cargo.toml`.
 pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let mut manifest_path = repo_root.join("docs/release/elysia-publish-tiers.toml");
     let mut check = false;
     let mut list_tier: Option<usize> = None;
     let mut bump: Option<BumpKind> = None;
     let mut target_crate: Option<String> = None;
+    let mut excluded_crates: BTreeSet<String> = BTreeSet::new();
     let mut bump_all = false;
     let mut dry_run = false;
 
@@ -543,6 +635,14 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
                         .clone(),
                 );
             }
+            "--exclude-crate" => {
+                i += 1;
+                excluded_crates.insert(
+                    args.get(i)
+                        .ok_or("missing crate name after --exclude-crate")?
+                        .clone(),
+                );
+            }
             other => return Err(format!("unknown release-bump flag '{other}'")),
         }
         i += 1;
@@ -567,7 +667,11 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
             return Err("specify --crate <name> or --all with --bump".to_string());
         }
         let mut updated = 0usize;
+        let mut bumped: BTreeMap<String, String> = BTreeMap::new();
         for e in &manifest.crates {
+            if excluded_crates.contains(&e.name) {
+                continue;
+            }
             if !bump_all && target_crate.as_deref() != Some(e.name.as_str()) {
                 continue;
             }
@@ -590,10 +694,15 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
                 replace_manifest_version(&manifest_path, &e.name, &next_str)?;
                 println!("BUMPED {}: {cur} -> {next_str}", e.name);
             }
+            bumped.insert(e.name.clone(), next_str);
             updated += 1;
         }
         if updated == 0 {
             return Err("no matching crates found in manifest".to_string());
+        }
+        if !dry_run && !bumped.is_empty() {
+            let synced = sync_internal_dep_versions(repo_root, &bumped)?;
+            println!("SYNCED internal path-dep version specs: {synced}");
         }
         return Ok(());
     }

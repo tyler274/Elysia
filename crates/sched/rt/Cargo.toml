@@ -1,6 +1,6 @@
 [package]
 name = "elysia-rt"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "Pure-safe no_std INTEGRITY time-partition scheduler, EDF/CBS admission control, and fault-recovery state machine for Elysia"
 license = "MIT"

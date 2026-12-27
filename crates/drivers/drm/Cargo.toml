@@ -1,6 +1,6 @@
 [package]
 name = "elysia-drm"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std Elysia DRM core: gpuvm, sched, exec WW-mutex, GEM lifecycle, dma-buf export/import, and Linux v7.4 timeline drm_syncobj"
 license = "MIT"

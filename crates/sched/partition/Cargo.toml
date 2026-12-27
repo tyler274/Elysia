@@ -1,6 +1,6 @@
 [package]
 name = "elysia-sched-partition"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std INTEGRITY-style partition registry, checkpoint quota guard, CBS accounting, and fault recovery helpers"
 license = "MIT"
@@ -15,7 +15,7 @@ path = "src/lib.rs"
 [dependencies]
 elymalloc-core = { package = "elymalloc", version = "3.8.3", default-features = false, features = ["kernel"] }
 cpu = { workspace = true }
-rt = { package = "elysia-rt", version = "0.2.2", path = "../rt" }
+rt = { package = "elysia-rt", version = "0.2.3", path = "../rt" }
 
 [lints]
 workspace = true

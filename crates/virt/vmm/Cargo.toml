@@ -1,6 +1,6 @@
 [package]
 name = "elysia-vmm"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "Pure-safe AMD SVM (VMCB, VMEXIT, NPT) and KVM ABI primitives for Elysia"
 license = "MIT"
@@ -13,7 +13,7 @@ name = "vmm"
 path = "src/lib.rs"
 
 [dependencies]
-ftmr = { package = "elysia-ftmr", version = "0.2.2", path = "../../core/ftmr" }
+ftmr = { package = "elysia-ftmr", version = "0.2.3", path = "../../core/ftmr" }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 proptest = "1.6"

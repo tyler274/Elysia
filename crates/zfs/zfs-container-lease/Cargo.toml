@@ -1,6 +1,6 @@
 [package]
 name = "elysia-zfs-container-lease"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std delegated Elysia-ZFS container storage driver and crash-safe DatasetLease ephemeral auto-reaper"
 license = "MIT"

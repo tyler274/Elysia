@@ -1,6 +1,6 @@
 [package]
 name = "elysia-proc-vm"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "Process virtual-memory management (VMAs, memory maps, CoW, ELF loading)"
 license = "MIT"

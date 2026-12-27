@@ -1,6 +1,6 @@
 [package]
 name = "elysia-sync"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "Async-aware spinlocks, mutexes, rwlocks, condvars, channels, and per-CPU storage"
 license = "MIT"

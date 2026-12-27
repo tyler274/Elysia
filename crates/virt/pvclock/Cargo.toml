@@ -1,6 +1,6 @@
 [package]
 name = "elysia-pvclock"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std KVM pvclock TSC frequency calibration arithmetic and sanity bounds"
 license = "MIT"

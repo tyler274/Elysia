@@ -1,6 +1,6 @@
 [package]
 name = "elysia-ttd-core"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "Pure-safe no_std elysia-wire COBS/CRC32 framing, GDB RSP reverse-debug codec, and .elysiatrace WriteIndex for Elysia"
 license = "MIT"

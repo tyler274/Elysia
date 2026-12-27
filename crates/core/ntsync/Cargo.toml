@@ -1,6 +1,6 @@
 [package]
 name = "elysia-ntsync"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std NT synchronization object semantics (Linux ntsync uAPI): mutex, semaphore, events, wait-any and wait-all"
 license = "MIT"

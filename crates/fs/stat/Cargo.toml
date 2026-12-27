@@ -1,6 +1,6 @@
 [package]
 name = "elysia-stat"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std statx(2) and statfs(2) masks, attributes, fsid encoding, and field helpers"
 license = "MIT"

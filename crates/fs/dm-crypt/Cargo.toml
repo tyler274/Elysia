@@ -1,6 +1,6 @@
 [package]
 name = "elysia-dm-crypt"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std aes-xts-plain64 sector cipher, LUKS2 header/keyslot validator, and read-only XFS superblock/AG header validator"
 license = "MIT"

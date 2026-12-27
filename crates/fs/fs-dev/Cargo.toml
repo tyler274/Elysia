@@ -1,6 +1,6 @@
 [package]
 name = "elysia-fs-dev"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std device virtual filesystem (devfs) built on vfs and sync"
 license = "MIT"

@@ -1,6 +1,6 @@
 [package]
 name = "elysia-oci-sandbox"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std Elysia rootless OCI sandbox core (zero-SUID SubIdGrant, pod.sock peer/pidfd auth, 3-tier containment)"
 license = "MIT"

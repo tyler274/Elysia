@@ -1,6 +1,6 @@
 [package]
 name = "elysia-core"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "Core error, CPU, device descriptor, and Pod abstractions for elysia-lib"
 license = "MIT"
@@ -13,7 +13,7 @@ alloc = []
 test-utils = []
 
 [dependencies]
-elysia-macros = { version = "0.1.0", path = "../../macros" }
+elysia-macros = { version = "0.1.1", path = "../../macros" }
 thiserror = { workspace = true }
 
 [lints]

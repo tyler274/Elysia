@@ -1,6 +1,6 @@
 [package]
 name = "elysia-sched-state"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std task state machine and EEVDF fixed-point virtual clock arithmetic"
 license = "MIT"

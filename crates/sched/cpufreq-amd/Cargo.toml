@@ -1,6 +1,6 @@
 [package]
 name = "elysia-cpufreq-amd"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Pure-safe no_std AMD CPPC/amd-pstate, prefcore, CAS, AMDI0101 3D V-Cache, AMDI0112 PMF, Zen 6 EPP, and AMDI0104 HFI cores"
 license = "MIT"
