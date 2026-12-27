@@ -47,9 +47,10 @@ pub const ENAMETOOLONG: isize = -36;
 pub const ENOSYS: isize = -38;
 pub const ENOTEMPTY: isize = -39;
 pub const ELOOP: isize = -40;
-pub const EAFNOSUPPORT: isize = -97;
-pub const EOPNOTSUPP: isize = -95;
 pub const EOVERFLOW: isize = -75;
+pub const ENOTSOCK: isize = -88;
+pub const EOPNOTSUPP: isize = -95;
+pub const EAFNOSUPPORT: isize = -97;
 pub const ETIMEDOUT: isize = -110;
 pub const ECONNREFUSED: isize = -111;
 pub const EOWNERDEAD: isize = -130;
@@ -102,8 +103,23 @@ pub fn kern_err_to_syscall(err: KernelError) -> isize {
         KernelError::NoSpace => ENOSPC,
         KernelError::Overflow => EOVERFLOW,
         KernelError::OwnerDead => EOWNERDEAD,
+        KernelError::NotASocket => ENOTSOCK,
+        KernelError::NoMemRegion => ENOMEM,
+        KernelError::MappingError(map_err) => match map_err {
+            crate::error::MapError::AlreadyMapped => EEXIST,
+            crate::error::MapError::WalkFailed | crate::error::MapError::NotL3Mapped => EFAULT,
+            crate::error::MapError::PhysNotAligned
+            | crate::error::MapError::VirtNotAligned
+            | crate::error::MapError::SizeMismatch
+            | crate::error::MapError::InvalidDescriptor
+            | crate::error::MapError::TooSmall
+            | crate::error::MapError::NonCanonicalAddress => EINVAL,
+        },
+        KernelError::Io(_) => EIO,
+        KernelError::Exec(_) => ENOEXEC,
+        KernelError::Probe(_) => ENODEV,
         KernelError::Other("connection refused") => ECONNREFUSED,
-        e => todo!("{e}"),
+        KernelError::Other(_) => EIO,
     }
 }
 
@@ -148,9 +164,51 @@ mod tests {
             (KernelError::Fs(FsError::CrossDevice), EXDEV),
             (KernelError::Other("connection refused"), ECONNREFUSED),
             (KernelError::Fs(FsError::Loop), ELOOP),
+            (KernelError::NotASocket, ENOTSOCK),
         ];
         for (err, expected) in cases {
             assert_eq!(kern_err_to_syscall(err), expected);
         }
+    }
+
+    #[test]
+    fn not_a_socket_and_previously_panicking_variants_do_not_panic() {
+        assert_eq!(ENOTSOCK, -88);
+        assert_eq!(kern_err_to_syscall(KernelError::NotASocket), ENOTSOCK);
+        assert_eq!(kern_err_to_syscall(KernelError::NoMemRegion), ENOMEM);
+        assert_eq!(
+            kern_err_to_syscall(KernelError::MappingError(
+                crate::error::MapError::AlreadyMapped
+            )),
+            EEXIST
+        );
+        assert_eq!(
+            kern_err_to_syscall(KernelError::MappingError(
+                crate::error::MapError::WalkFailed
+            )),
+            EFAULT
+        );
+        assert_eq!(
+            kern_err_to_syscall(KernelError::MappingError(
+                crate::error::MapError::NonCanonicalAddress
+            )),
+            EINVAL
+        );
+        assert_eq!(
+            kern_err_to_syscall(KernelError::Io(crate::error::IoError::OutOfBounds)),
+            EIO
+        );
+        assert_eq!(
+            kern_err_to_syscall(KernelError::Exec(crate::error::ExecError::InvalidElfFormat)),
+            ENOEXEC
+        );
+        assert_eq!(
+            kern_err_to_syscall(KernelError::Probe(crate::error::ProbeError::NoMatch)),
+            ENODEV
+        );
+        assert_eq!(
+            kern_err_to_syscall(KernelError::Other("unclassified error")),
+            EIO
+        );
     }
 }
