@@ -58,7 +58,9 @@
             toolchain
             minicom
             wget
-          ]) ++ [ elyos-formal.packages.${system}.lean4 ];
+            z3
+          ]) ++ [ elyos-formal.packages.${system}.lean4 ]
+             ++ pkgs.lib.optional (pkgs ? jaq) pkgs.jaq;
         }
         # scripts/verify_uefi_secureboot.sh boots x86_64 q35 with this Secure Boot firmware.
         // pkgs.lib.optionalAttrs (system == "x86_64-linux") {

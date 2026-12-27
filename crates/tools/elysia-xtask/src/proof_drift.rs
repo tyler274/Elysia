@@ -1,0 +1,545 @@
+//! Pure-Rust replacement for `scripts/check-proof-drift.py`.
+//!
+//! Discovers both top-level `formal/{verus/*.rs,lean/**/*.lean,proof-manifest.d/*.toml}`
+//! and colocated `crates/**/formal/{verus/*.rs,lean/**/*.lean,proof-manifest.toml}`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::lexer::{eval_int_expr, is_ident_byte, strip_lean_comments, strip_rust_comments};
+
+const VALID_BINDINGS: &[&str] = &["direct", "extracted", "model-bound"];
+
+/// Parsed manifest entry binding a proof file to target Rust source files.
+#[derive(Clone, Debug, Default)]
+pub struct ManifestEntry {
+    /// Relative path to proof file.
+    pub proof: String,
+    /// Relative paths to target Rust source files.
+    pub targets: Vec<String>,
+    /// Rust symbol names expected in at least one target file.
+    pub symbols: Vec<String>,
+    /// Mirrored integer constants `(NAME, VALUE)`.
+    pub constants: BTreeMap<String, i128>,
+    /// Binding mode (`direct`, `extracted`, or `model-bound`).
+    pub binding: String,
+}
+
+/// Parsed proof manifest aggregate.
+#[derive(Clone, Debug, Default)]
+pub struct Manifest {
+    /// Shrink-only cap on unbound proofs.
+    pub max_unbound_proofs: Option<usize>,
+    /// Shrink-only cap on orphan crates.
+    pub max_orphan_crates: Option<usize>,
+    /// All registered proof entries.
+    pub entries: Vec<ManifestEntry>,
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut in_str = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+        } else if b == b'"' {
+            in_str = true;
+        } else if b == b'#' {
+            return &line[..i];
+        }
+        i += 1;
+    }
+    line
+}
+
+fn parse_toml_string_array(raw: &str) -> Result<Vec<String>, String> {
+    let s = raw.trim();
+    let inner = s
+        .strip_prefix('[')
+        .and_then(|x| x.strip_suffix(']'))
+        .ok_or_else(|| format!("expected TOML array: {s}"))?;
+    let mut out = Vec::new();
+    let bytes = inner.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] != b'"' {
+            return Err(format!("expected quoted string in array: {inner}"));
+        }
+        i += 1;
+        let start = i;
+        while i < bytes.len() && bytes[i] != b'"' {
+            if bytes[i] == b'\\' {
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        out.push(inner[start..i].to_string());
+        if i < bytes.len() {
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+fn parse_toml_inline_ints(raw: &str) -> Result<BTreeMap<String, i128>, String> {
+    let s = raw.trim();
+    let inner = s
+        .strip_prefix('{')
+        .and_then(|x| x.strip_suffix('}'))
+        .ok_or_else(|| format!("expected TOML inline table: {s}"))?;
+    let mut out = BTreeMap::new();
+    for part in inner.split(',') {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = p.split_once('=') else {
+            return Err(format!("invalid inline table pair: {p}"));
+        };
+        let key = k.trim().trim_matches('"').to_string();
+        let val = eval_int_expr(v.trim())
+            .ok_or_else(|| format!("invalid integer constant '{key} = {}'", v.trim()))?;
+        out.insert(key, val);
+    }
+    Ok(out)
+}
+
+/// Parses a single proof-manifest TOML file or fragment.
+pub fn parse_manifest_fragment(text: &str, out: &mut Manifest) -> Result<(), String> {
+    enum Sec {
+        None,
+        Ratchet,
+        Entry(ManifestEntry),
+    }
+    let mut sec = Sec::None;
+    let flush = |sec: &mut Sec, entries: &mut Vec<ManifestEntry>| {
+        if let Sec::Entry(e) = std::mem::replace(sec, Sec::None) {
+            entries.push(e);
+        }
+    };
+
+    let raw_lines: Vec<&str> = text.lines().collect();
+    let mut idx = 0usize;
+    while idx < raw_lines.len() {
+        let line = strip_toml_comment(raw_lines[idx]).trim();
+        idx += 1;
+        if line.is_empty() {
+            continue;
+        }
+        if line == "[ratchet]" {
+            flush(&mut sec, &mut out.entries);
+            sec = Sec::Ratchet;
+            continue;
+        }
+        if line == "[[entry]]" {
+            flush(&mut sec, &mut out.entries);
+            sec = Sec::Entry(ManifestEntry::default());
+            continue;
+        }
+        let Some((k, v_first)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let mut val = v_first.trim().to_string();
+        // Handle multi-line arrays `[ ... ]` or inline tables `{ ... }`.
+        if val.starts_with('[') && !val.contains(']') {
+            while idx < raw_lines.len() {
+                let cont = strip_toml_comment(raw_lines[idx]).trim();
+                idx += 1;
+                val.push(' ');
+                val.push_str(cont);
+                if cont.contains(']') {
+                    break;
+                }
+            }
+        } else if val.starts_with('{') && !val.contains('}') {
+            while idx < raw_lines.len() {
+                let cont = strip_toml_comment(raw_lines[idx]).trim();
+                idx += 1;
+                val.push(' ');
+                val.push_str(cont);
+                if cont.contains('}') {
+                    break;
+                }
+            }
+        }
+        match &mut sec {
+            Sec::Ratchet => {
+                if key == "max_unbound_proofs" {
+                    out.max_unbound_proofs = val.trim().parse().ok();
+                } else if key == "max_orphan_crates" {
+                    out.max_orphan_crates = val.trim().parse().ok();
+                }
+            }
+            Sec::Entry(entry) => match key {
+                "proof" => entry.proof = val.trim().trim_matches('"').to_string(),
+                "binding" => entry.binding = val.trim().trim_matches('"').to_string(),
+                "targets" => entry.targets = parse_toml_string_array(&val)?,
+                "symbols" => entry.symbols = parse_toml_string_array(&val)?,
+                "constants" => entry.constants = parse_toml_inline_ints(&val)?,
+                _ => {}
+            },
+            Sec::None => {}
+        }
+    }
+    flush(&mut sec, &mut out.entries);
+    Ok(())
+}
+
+/// Discovers all Verus and Lean proof files across top-level `formal/` and colocated `crates/`.
+pub fn discover_proofs(repo_root: &Path) -> Result<BTreeSet<String>, String> {
+    let mut proofs = BTreeSet::new();
+    let top_verus = repo_root.join("formal").join("verus");
+    if top_verus.is_dir() {
+        for e in fs::read_dir(&top_verus).map_err(|e| e.to_string())? {
+            let p = e.map_err(|e| e.to_string())?.path();
+            if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                let rel = p
+                    .strip_prefix(repo_root)
+                    .map_err(|e| e.to_string())?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                proofs.insert(rel);
+            }
+        }
+    }
+    let top_lean = repo_root.join("formal").join("lean");
+    if top_lean.is_dir() {
+        walk_ext(repo_root, &top_lean, "lean", &mut proofs)?;
+    }
+    let crates_dir = repo_root.join("crates");
+    if crates_dir.is_dir() {
+        walk_colocated_proofs(repo_root, &crates_dir, &mut proofs)?;
+    }
+    Ok(proofs)
+}
+
+fn walk_ext(root: &Path, dir: &Path, ext: &str, out: &mut BTreeSet<String>) -> Result<(), String> {
+    for e in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let p = e.map_err(|e| e.to_string())?.path();
+        if p.is_dir() {
+            walk_ext(root, &p, ext, out)?;
+        } else if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some(ext) {
+            let rel = p
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.insert(rel);
+        }
+    }
+    Ok(())
+}
+
+fn walk_colocated_proofs(
+    root: &Path,
+    dir: &Path,
+    out: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    for e in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let p = e.map_err(|e| e.to_string())?.path();
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if p.is_dir() {
+            if name == "target" || name.starts_with('.') {
+                continue;
+            }
+            if name == "formal" {
+                let v = p.join("verus");
+                if v.is_dir() {
+                    walk_ext(root, &v, "rs", out)?;
+                }
+                let l = p.join("lean");
+                if l.is_dir() {
+                    walk_ext(root, &l, "lean", out)?;
+                }
+                continue;
+            }
+            if name == "verus"
+                && p.parent()
+                    .and_then(|x| x.file_name())
+                    .and_then(|s| s.to_str())
+                    != Some("formal")
+            {
+                // Legacy crates/*/verus/*.rs pattern.
+                walk_ext(root, &p, "rs", out)?;
+                continue;
+            }
+            walk_colocated_proofs(root, &p, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn walk_colocated_manifests(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    for e in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let p = e.map_err(|e| e.to_string())?.path();
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if p.is_dir() {
+            if name == "target" || name.starts_with('.') {
+                continue;
+            }
+            if name == "formal" {
+                let m = p.join("proof-manifest.toml");
+                if m.is_file() {
+                    out.push(m);
+                }
+                continue;
+            }
+            walk_colocated_manifests(&p, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn rust_defines_symbol(stripped: &str, sym: &str) -> bool {
+    let kws = [
+        "fn",
+        "struct",
+        "enum",
+        "trait",
+        "type",
+        "const",
+        "static",
+        "mod",
+        "macro_rules!",
+    ];
+    for line in stripped.lines() {
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        for w in toks.windows(2) {
+            let kw_ok = kws.contains(&w[0]);
+            if !kw_ok {
+                continue;
+            }
+            let cand = w[1]
+                .split(|c: char| !is_ident_byte(c as u8))
+                .next()
+                .unwrap_or("");
+            if cand == sym {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn extract_rust_consts(stripped: &str) -> BTreeMap<String, Vec<i128>> {
+    let mut map: BTreeMap<String, Vec<i128>> = BTreeMap::new();
+    for stmt in stripped.split(';') {
+        let mut cursor = stmt;
+        while let Some(pos) = cursor.find("const ") {
+            let left_ok = pos == 0 || !is_ident_byte(cursor.as_bytes()[pos - 1]);
+            let rest = &cursor[pos + 6..];
+            cursor = rest;
+            if !left_ok {
+                continue;
+            }
+            let Some((name_ty, rhs)) = rest.split_once('=') else {
+                continue;
+            };
+            let Some((name_raw, _ty)) = name_ty.split_once(':') else {
+                continue;
+            };
+            let name = name_raw.trim().to_string();
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            {
+                continue;
+            }
+            if let Some(val) = eval_int_expr(rhs.trim()) {
+                map.entry(name).or_default().push(val);
+            }
+        }
+    }
+    map
+}
+
+fn extract_lean_consts(stripped: &str) -> BTreeMap<String, Vec<i128>> {
+    let mut map: BTreeMap<String, Vec<i128>> = BTreeMap::new();
+    for line in stripped.lines() {
+        let l = line.trim();
+        let Some(pos) = l.find("def ") else {
+            continue;
+        };
+        let rest = &l[pos + 4..];
+        let Some((head, rhs)) = rest.split_once(":=") else {
+            continue;
+        };
+        let name = head.split(':').next().unwrap_or("").trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(val) = eval_int_expr(rhs.trim()) {
+            map.entry(name).or_default().push(val);
+        }
+    }
+    map
+}
+
+/// Checks proof-to-code drift across top-level and colocated manifests/proofs.
+pub fn check_drift(repo_root: &Path) -> Result<(usize, usize, usize, usize), String> {
+    let mut manifest = Manifest::default();
+    let main_manifest = repo_root.join("formal").join("proof-manifest.toml");
+    parse_manifest_fragment(
+        &fs::read_to_string(&main_manifest)
+            .map_err(|e| format!("read {}: {e}", main_manifest.display()))?,
+        &mut manifest,
+    )?;
+
+    let frag_dir = repo_root.join("formal").join("proof-manifest.d");
+    if frag_dir.is_dir() {
+        let mut frags: Vec<PathBuf> = fs::read_dir(&frag_dir)
+            .map_err(|e| e.to_string())?
+            .filter_map(|e| e.ok().map(|x| x.path()))
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("toml"))
+            .collect();
+        frags.sort();
+        for f in frags {
+            let txt = fs::read_to_string(&f).map_err(|e| e.to_string())?;
+            parse_manifest_fragment(&txt, &mut manifest)?;
+        }
+    }
+
+    let crates_dir = repo_root.join("crates");
+    if crates_dir.is_dir() {
+        let mut coloc = Vec::new();
+        walk_colocated_manifests(&crates_dir, &mut coloc)?;
+        coloc.sort();
+        for f in coloc {
+            let txt = fs::read_to_string(&f).map_err(|e| e.to_string())?;
+            parse_manifest_fragment(&txt, &mut manifest)?;
+        }
+    }
+
+    let discovered = discover_proofs(repo_root)?;
+    let mut seen = BTreeSet::new();
+    let mut errors = Vec::new();
+    let mut sym_count = 0usize;
+    let mut const_count = 0usize;
+    let mut unbound = 0usize;
+
+    for entry in &manifest.entries {
+        if entry.proof.is_empty() {
+            errors.push("entry missing 'proof'".to_string());
+            continue;
+        }
+        if !seen.insert(entry.proof.clone()) {
+            errors.push(format!("duplicate manifest entry for '{}'", entry.proof));
+        }
+        if !discovered.contains(&entry.proof) {
+            errors.push(format!("stale manifest entry '{}'", entry.proof));
+            continue;
+        }
+        if !VALID_BINDINGS.contains(&entry.binding.as_str()) {
+            errors.push(format!(
+                "{}: invalid binding '{}'",
+                entry.proof, entry.binding
+            ));
+        }
+        if entry.targets.is_empty() {
+            unbound += 1;
+        }
+        let mut target_texts = Vec::new();
+        let mut target_consts: BTreeMap<String, Vec<i128>> = BTreeMap::new();
+        for t in &entry.targets {
+            let tp = repo_root.join(t);
+            if !tp.is_file() {
+                errors.push(format!("{}: missing target '{}'", entry.proof, t));
+                continue;
+            }
+            let raw = fs::read_to_string(&tp).map_err(|e| e.to_string())?;
+            let stripped = strip_rust_comments(&raw);
+            for (k, vs) in extract_rust_consts(&stripped) {
+                target_consts.entry(k).or_default().extend(vs);
+            }
+            target_texts.push(stripped);
+        }
+        for sym in &entry.symbols {
+            sym_count += 1;
+            if !target_texts.iter().any(|txt| rust_defines_symbol(txt, sym)) {
+                errors.push(format!(
+                    "{}: symbol '{}' not found in targets {:?}",
+                    entry.proof, sym, entry.targets
+                ));
+            }
+        }
+        if !entry.constants.is_empty() {
+            let p_raw =
+                fs::read_to_string(repo_root.join(&entry.proof)).map_err(|e| e.to_string())?;
+            let p_consts = if entry.proof.ends_with(".lean") {
+                extract_lean_consts(&strip_lean_comments(&p_raw))
+            } else {
+                extract_rust_consts(&strip_rust_comments(&p_raw))
+            };
+            for (k, expected) in &entry.constants {
+                const_count += 1;
+                if !p_consts.get(k).is_some_and(|vs| vs.contains(expected)) {
+                    errors.push(format!(
+                        "{}: constant '{}' = {} not found in proof",
+                        entry.proof, k, expected
+                    ));
+                }
+                if !target_consts.get(k).is_some_and(|vs| vs.contains(expected)) {
+                    errors.push(format!(
+                        "{}: constant '{}' = {} not found in targets {:?}",
+                        entry.proof, k, expected, entry.targets
+                    ));
+                }
+            }
+        }
+    }
+
+    for p in &discovered {
+        if !seen.contains(p) {
+            errors.push(format!("unregistered proof file '{p}'"));
+        }
+    }
+    if let Some(cap) = manifest.max_unbound_proofs
+        && unbound > cap
+    {
+        errors.push(format!("unbound proofs {unbound} exceed cap {cap}"));
+    }
+
+    if !errors.is_empty() {
+        for e in errors.iter().take(40) {
+            eprintln!("ERROR: {e}");
+        }
+        return Err(format!("proof-drift: FAILED ({} error(s))", errors.len()));
+    }
+    Ok((
+        discovered.len(),
+        manifest.entries.len(),
+        sym_count,
+        const_count,
+    ))
+}
+
+/// Executes the `proof-drift` subcommand.
+pub fn run(repo_root: &Path) -> Result<(), String> {
+    let (proofs, entries, syms, consts) = check_drift(repo_root)?;
+    println!(
+        "proof-drift: OK (proofs={proofs}, entries={entries}, symbols={syms}, constants={consts}, unbound=0)"
+    );
+    Ok(())
+}

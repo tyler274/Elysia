@@ -1,0 +1,14 @@
+[package]
+name = "elysia-xtask"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Pure-Rust zero-dependency verification, ratchet, and parallel proof runner CLI for Elysia"
+
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
+[lints.clippy]
+all = "warn"
