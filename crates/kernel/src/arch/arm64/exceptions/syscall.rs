@@ -21,7 +21,7 @@ use crate::{
                 chown::sys_fchownat,
                 handle::sys_name_to_handle_at,
                 link::sys_linkat,
-                mkdir::sys_mkdirat,
+                mkdir::{sys_mkdirat, sys_mknodat},
                 open::sys_openat,
                 readlink::sys_readlinkat,
                 rename::{sys_renameat, sys_renameat2},
@@ -41,7 +41,7 @@ use crate::{
             ioctl::sys_ioctl,
             iov::{sys_preadv, sys_preadv2, sys_pwritev, sys_pwritev2, sys_readv, sys_writev},
             listxattr::{sys_flistxattr, sys_listxattr, sys_llistxattr},
-            mount::{sys_mount, sys_umount2},
+            mount::{sys_fsopen, sys_mount, sys_umount2},
             removexattr::{sys_fremovexattr, sys_lremovexattr, sys_removexattr},
             rw::{sys_pread64, sys_pwrite64, sys_read, sys_write},
             seek::sys_lseek,
@@ -78,7 +78,7 @@ use crate::{
         send::sys_sendto,
         shutdown::sys_shutdown,
         socket::{sys_socket, sys_socketpair},
-        sockopt::{sys_getsockopt, sys_setsockopt},
+        sockopt::{sys_getpeername, sys_getsockname, sys_getsockopt, sys_setsockopt},
     },
     process::{
         caps::{sys_capget, sys_capset},
@@ -108,7 +108,7 @@ use crate::{
             pid::{sys_getpgid, sys_getpid, sys_getppid, sys_setpgid},
             rsrc_lim::sys_prlimit64,
             signal::{
-                kill::{sys_kill, sys_tgkill, sys_tkill},
+                kill::{sys_kill, sys_rt_tgsigqueueinfo, sys_tgkill, sys_tkill},
                 sigaction::sys_rt_sigaction,
                 sigaltstack::sys_sigaltstack,
                 signalfd::sys_signalfd4,
@@ -396,7 +396,16 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         0x19 => sys_fcntl(&ctx, arg1.into(), arg2 as _, arg3 as _).await,
         0x1d => sys_ioctl(&ctx, arg1.into(), arg2 as _, arg3 as _).await,
         0x20 => sys_flock(&ctx, arg1.into(), arg2 as _).await,
-        0x21 => Err(KernelError::NotSupported),
+        0x21 => {
+            sys_mknodat(
+                &ctx,
+                arg1.into(),
+                TUA::from_value(arg2 as _),
+                arg3 as _,
+                arg4 as _,
+            )
+            .await
+        }
         0x22 => sys_mkdirat(&ctx, arg1.into(), TUA::from_value(arg2 as _), arg3 as _).await,
         0x23 => sys_unlinkat(&ctx, arg1.into(), TUA::from_value(arg2 as _), arg3 as _).await,
         0x24 => {
@@ -733,6 +742,13 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         0x81 => sys_kill(&ctx, arg1 as _, arg2.into()),
         0x82 => sys_tkill(&ctx, arg1 as _, arg2.into()),
         0x83 => sys_tgkill(&ctx, arg1 as _, arg2 as _, arg3.into()),
+        0xf0 => sys_rt_tgsigqueueinfo(
+            &ctx,
+            arg1 as _,
+            arg2 as _,
+            arg3.into(),
+            UA::from_value(arg4 as _),
+        ),
         0x84 => sys_sigaltstack(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
         0x86 => {
             sys_rt_sigaction(
@@ -828,6 +844,24 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             .await
         }
         0xcb => sys_connect(&ctx, arg1.into(), UA::from_value(arg2 as _), arg3 as _).await,
+        0xcc => {
+            sys_getsockname(
+                &ctx,
+                arg1.into(),
+                UA::from_value(arg2 as _),
+                TUA::from_value(arg3 as _),
+            )
+            .await
+        }
+        0xcd => {
+            sys_getpeername(
+                &ctx,
+                arg1.into(),
+                UA::from_value(arg2 as _),
+                TUA::from_value(arg3 as _),
+            )
+            .await
+        }
         0xce => {
             sys_sendto(
                 &ctx,
@@ -1078,7 +1112,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             .await
         }
         0x125 => Err(KernelError::NotSupported),
-        0x1ae => Err(KernelError::NotSupported),
+        0x1ae => sys_fsopen(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
         0x1a8 => {
             sys_pidfd_send_signal(
                 &ctx,

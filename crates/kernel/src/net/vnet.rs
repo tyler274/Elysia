@@ -318,6 +318,15 @@ impl crate::net::sops::SocketOps for RtNetlinkSocket {
         crate::net::SOCK_RAW
     }
 
+    fn local_addr(&self) -> Option<crate::net::SockAddr> {
+        Some(crate::net::SockAddr::Nl(crate::net::SockAddrNl {
+            family: crate::net::AF_NETLINK as u16,
+            pad: 0,
+            pid: *self.bound_pid.lock_save_irq(),
+            groups: 0,
+        }))
+    }
+
     fn as_file(self: Box<Self>) -> Box<dyn crate::fs::fops::FileOps> {
         self
     }

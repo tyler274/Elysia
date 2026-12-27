@@ -70,6 +70,14 @@ pub trait SocketOps: Send + Sync {
         crate::net::SOCK_STREAM
     }
 
+    fn local_addr(&self) -> Option<SockAddr> {
+        None
+    }
+
+    fn peer_addr(&self) -> Option<SockAddr> {
+        None
+    }
+
     fn is_listening(&self) -> bool {
         false
     }

@@ -64,14 +64,17 @@ pub async fn sys_ioctl(ctx: &ProcessCtx, fd: Fd, request: usize, arg: usize) -> 
                 .ok_or(KernelError::BadFd)?;
             let inode = file.inode().ok_or(KernelError::NotSupported)?;
             let flags = match inode.case_sensitivity() {
-                CaseSensitivity::Sensitive => 0u64,
-                CaseSensitivity::Insensitive | CaseSensitivity::Mixed => FS_CASEFOLD_FL,
+                CaseSensitivity::Sensitive => 0u32,
+                CaseSensitivity::Insensitive | CaseSensitivity::Mixed => FS_CASEFOLD_FL as u32,
             };
-            copy_to_user(TUA::<u64>::from_value(arg), flags).await?;
+            // Linux fs/ioctl.c writes a 32-bit unsigned int even though the
+            // ioctl number encodes `long` on 64-bit targets.
+            copy_to_user(TUA::<u32>::from_value(arg), flags).await?;
             return Ok(0);
         }
         FS_IOC_SETFLAGS => {
-            let flags = copy_from_user(TUA::<u64>::from_value(arg)).await?;
+            // Linux fs/ioctl.c reads a 32-bit unsigned int (see above).
+            let flags = copy_from_user(TUA::<u32>::from_value(arg)).await? as u64;
             if (flags & !FS_CASEFOLD_FL) != 0 {
                 return Err(KernelError::NotSupported);
             }

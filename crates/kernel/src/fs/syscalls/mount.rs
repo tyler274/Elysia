@@ -57,6 +57,9 @@ pub async fn sys_mount(
         .await?;
 
     if flags.contains(MountFlags::MS_BIND) {
+        if flags.contains(MountFlags::MS_REMOUNT) {
+            return Ok(0);
+        }
         let src_path = dev_name.ok_or(KernelError::InvalidValue)?;
         let src_inode = VFS
             .resolve_path(Path::new(src_path), VFS.root_inode(), ctx.shared())
@@ -154,4 +157,16 @@ pub async fn sys_umount2(ctx: &ProcessCtx, target: TUA<c_char>, _flags: i32) -> 
         .await?;
     VFS.unmount(target_inode, ctx.shared()).await?;
     Ok(0)
+}
+
+/// Linux `fsopen(2)` (x86_64 nr=430): validate arguments and return
+/// `NotSupported` quietly so callers fall back cleanly to `mount(2)`.
+pub async fn sys_fsopen(_ctx: &ProcessCtx, fs_name: TUA<c_char>, flags: u32) -> Result<usize> {
+    const FSOPEN_CLOEXEC: u32 = 1;
+    if (flags & !FSOPEN_CLOEXEC) != 0 {
+        return Err(KernelError::InvalidValue);
+    }
+    let mut buf = [0u8; 64];
+    let _ = UserCStr::from_ptr(fs_name).copy_from_user(&mut buf).await?;
+    Err(KernelError::NotSupported)
 }

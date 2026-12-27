@@ -128,3 +128,25 @@ pub fn send_signal_to_pg(pgid: Pgid, signal: SigId) {
         }
     }
 }
+
+/// Linux `pause(2)` (x86_64 nr=34): sleep until an unmasked signal becomes
+/// pending, then return `-EINTR`.
+#[cfg_attr(target_arch = "aarch64", expect(dead_code))]
+pub async fn sys_pause(ctx: &ProcessCtx) -> Result<usize> {
+    let blocked = ctx.shared().sig_mask.load();
+    let task = crate::sched::current_work();
+    super::signalfd::SignalFdWait::new(task, blocked).await;
+    Err(KernelError::Interrupted)
+}
+
+/// Linux `rt_tgsigqueueinfo(2)` (x86_64 nr=297): validate target thread and
+/// deliver queued signal (accepting probe `sig == 0`).
+pub fn sys_rt_tgsigqueueinfo(
+    ctx: &ProcessCtx,
+    tgid: PidT,
+    tid: PidT,
+    signal: UserSigId,
+    _uinfo: elysia_lib::memory::address::UA,
+) -> Result<usize> {
+    sys_tgkill(ctx, tgid, tid, signal)
+}

@@ -47,7 +47,7 @@ use crate::{
                 chown::sys_fchownat,
                 handle::sys_name_to_handle_at,
                 link::sys_linkat,
-                mkdir::sys_mkdirat,
+                mkdir::{sys_mkdirat, sys_mknodat},
                 open::sys_openat,
                 readlink::sys_readlinkat,
                 rename::{sys_renameat, sys_renameat2},
@@ -67,7 +67,7 @@ use crate::{
             ioctl::sys_ioctl,
             iov::{sys_preadv, sys_preadv2, sys_pwritev, sys_pwritev2, sys_readv, sys_writev},
             listxattr::{sys_flistxattr, sys_listxattr, sys_llistxattr},
-            mount::{sys_mount, sys_umount2},
+            mount::{sys_fsopen, sys_mount, sys_umount2},
             removexattr::{sys_fremovexattr, sys_lremovexattr, sys_removexattr},
             rw::{sys_pread64, sys_pwrite64, sys_read, sys_write},
             seek::sys_lseek,
@@ -105,7 +105,7 @@ use crate::{
         send::sys_sendto,
         shutdown::sys_shutdown,
         socket::{sys_socket, sys_socketpair},
-        sockopt::{sys_getsockopt, sys_setsockopt},
+        sockopt::{sys_getpeername, sys_getsockname, sys_getsockopt, sys_setsockopt},
     },
     process::{
         caps::{sys_capget, sys_capset},
@@ -137,7 +137,7 @@ use crate::{
             rsrc_lim::sys_prlimit64,
             signal::{
                 SigId,
-                kill::{sys_kill, sys_tgkill, sys_tkill},
+                kill::{sys_kill, sys_pause, sys_rt_tgsigqueueinfo, sys_tgkill, sys_tkill},
                 sigaction::sys_rt_sigaction,
                 sigaltstack::sys_sigaltstack,
                 signalfd::sys_signalfd4,
@@ -499,6 +499,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         28 => sys_madvise(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3 as _).await,
         32 => sys_dup(&ctx, arg1.into()),
         33 => sys_dup2(&ctx, arg1.into(), arg2.into()),
+        34 => sys_pause(&ctx).await,
         35 => sys_nanosleep(TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
         36 => sys_getitimer(&ctx, arg1 as _, TUA::from_value(arg2 as _)).await,
         37 => sys_alarm(&ctx, arg1 as _).await,
@@ -563,6 +564,24 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         48 => sys_shutdown(&ctx, arg1.into(), arg2 as _).await,
         49 => sys_bind(&ctx, arg1.into(), UA::from_value(arg2 as _), arg3 as _).await,
         50 => sys_listen(&ctx, arg1.into(), arg2 as _).await,
+        51 => {
+            sys_getsockname(
+                &ctx,
+                arg1.into(),
+                UA::from_value(arg2 as _),
+                TUA::from_value(arg3 as _),
+            )
+            .await
+        }
+        52 => {
+            sys_getpeername(
+                &ctx,
+                arg1.into(),
+                UA::from_value(arg2 as _),
+                TUA::from_value(arg3 as _),
+            )
+            .await
+        }
         53 => {
             sys_socketpair(
                 &ctx,
@@ -833,6 +852,10 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             .await
         }
         121 => sys_getpgid(&ctx, arg1 as _),
+        116 => {
+            crate::kernel::kmsg::sys_syslog(&ctx, arg1 as _, UA::from_value(arg2 as _), arg3 as _)
+                .await
+        }
         122 => sys_setfsuid(&ctx, arg1 as _).map_err(|e| match e {}),
         123 => sys_setfsgid(&ctx, arg1 as _).map_err(|e| match e {}),
         124 => sys_getsid(&ctx).await,
@@ -1044,6 +1067,16 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             .await
         }
         258 => sys_mkdirat(&ctx, arg1.into(), TUA::from_value(arg2 as _), arg3 as _).await,
+        259 => {
+            sys_mknodat(
+                &ctx,
+                arg1.into(),
+                TUA::from_value(arg2 as _),
+                arg3 as _,
+                arg4 as _,
+            )
+            .await
+        }
         260 => {
             sys_fchownat(
                 &ctx,
@@ -1243,6 +1276,13 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        297 => sys_rt_tgsigqueueinfo(
+            &ctx,
+            arg1 as _,
+            arg2 as _,
+            arg3.into(),
+            UA::from_value(arg4 as _),
+        ),
         298 => {
             crate::kernel::perf::sys_perf_event_open(
                 &ctx,
@@ -1383,6 +1423,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        430 => sys_fsopen(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
         434 => sys_pidfd_open(&ctx, arg1 as _, arg2 as _).await,
         435 => Err(KernelError::NotSupported), // clone3 -> libc falls back to clone(2)
         436 => sys_close_range(&ctx, arg1.into(), arg2.into(), arg3 as _).await,
@@ -1461,10 +1502,26 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         }
         462 => sys_mseal(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3 as _),
         _ => {
-            debug!(
-                "Unhandled x86_64 syscall nr={nr} at RIP=0x{:x}",
-                ctx.task().ctx.user().rip
-            );
+            use core::sync::atomic::{AtomicU64, Ordering};
+            const TRACKED_SYSCALLS: usize = 512;
+            const UNHANDLED_INITIAL_BURST: u64 = 5;
+            const UNHANDLED_SUMMARY_INTERVAL: u64 = 1000;
+            static UNHANDLED_COUNTS: [AtomicU64; TRACKED_SYSCALLS + 1] =
+                [const { AtomicU64::new(0) }; TRACKED_SYSCALLS + 1];
+            let slot = (nr as usize).min(TRACKED_SYSCALLS);
+            let count = UNHANDLED_COUNTS[slot].fetch_add(1, Ordering::Relaxed) + 1;
+            if count <= UNHANDLED_INITIAL_BURST {
+                debug!(
+                    "Unhandled x86_64 syscall nr={nr} at RIP=0x{:x}",
+                    ctx.task().ctx.user().rip
+                );
+            } else if (count - UNHANDLED_INITIAL_BURST).is_multiple_of(UNHANDLED_SUMMARY_INTERVAL) {
+                debug!(
+                    "Unhandled x86_64 syscall nr={nr} suppressed {} repeats (total={count}, last RIP=0x{:x})",
+                    UNHANDLED_SUMMARY_INTERVAL - 1,
+                    ctx.task().ctx.user().rip
+                );
+            }
             Err(KernelError::NotSupported)
         }
     };

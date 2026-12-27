@@ -40,11 +40,11 @@ pub async fn sys_recvfrom(
         if addrlen.is_null() {
             return Err(KernelError::InvalidValue);
         }
-        let addrlen_val = copy_from_user(addrlen).await?;
+        let addrlen_val = copy_from_user(addrlen).await? as usize;
         let bytes = recv_addr.to_bytes();
         let to_copy = bytes.len().min(addrlen_val);
         copy_to_user_slice(&bytes[..to_copy], addr).await?;
-        copy_to_user(addrlen, bytes.len()).await?;
+        copy_to_user(addrlen, bytes.len() as SocketLen).await?;
     }
     Ok(message_len)
 }

@@ -41,13 +41,15 @@ pub async fn sys_setsockopt(
 
     match optname {
         SO_PASSCRED => {
-            validate_i32_opt(optlen, optval.is_null()).map_err(|_| KernelError::InvalidValue)?;
+            validate_i32_opt(optlen as usize, optval.is_null())
+                .map_err(|_| KernelError::InvalidValue)?;
             let val: i32 = copy_from_user(TUA::from_value(optval.value())).await?;
             sock.set_passcred(val != 0);
             Ok(0)
         }
         SO_SNDBUF | SO_SNDBUFFORCE => {
-            validate_i32_opt(optlen, optval.is_null()).map_err(|_| KernelError::InvalidValue)?;
+            validate_i32_opt(optlen as usize, optval.is_null())
+                .map_err(|_| KernelError::InvalidValue)?;
             let val: i32 = copy_from_user(TUA::from_value(optval.value())).await?;
             if let Some(clamped) = clamp_sockbuf(val) {
                 sock.set_sndbuf(clamped);
@@ -55,7 +57,8 @@ pub async fn sys_setsockopt(
             Ok(0)
         }
         SO_RCVBUF | SO_RCVBUFFORCE => {
-            validate_i32_opt(optlen, optval.is_null()).map_err(|_| KernelError::InvalidValue)?;
+            validate_i32_opt(optlen as usize, optval.is_null())
+                .map_err(|_| KernelError::InvalidValue)?;
             let val: i32 = copy_from_user(TUA::from_value(optval.value())).await?;
             if let Some(clamped) = clamp_sockbuf(val) {
                 sock.set_rcvbuf(clamped);
@@ -133,4 +136,77 @@ pub async fn sys_getsockopt(
             Ok(0)
         }
     }
+}
+
+/// Linux `getsockname(2)` (x86_64 nr=51).
+pub async fn sys_getsockname(
+    ctx: &ProcessCtx,
+    fd: Fd,
+    addr: UA,
+    addrlen_ptr: TUA<SocketLen>,
+) -> Result<usize> {
+    if addr.is_null() || addrlen_ptr.is_null() {
+        return Err(KernelError::Fault);
+    }
+    let file = ctx
+        .shared()
+        .fd_table
+        .lock_save_irq()
+        .get(fd)
+        .ok_or(KernelError::BadFd)?;
+    let req_len = copy_from_user(addrlen_ptr).await? as usize;
+    let (ops, _ctx) = &mut *file.lock().await;
+    let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
+    let sock_addr = sock
+        .local_addr()
+        .unwrap_or_else(|| match sock.socket_domain() {
+            crate::net::AF_NETLINK => crate::net::SockAddr::Nl(crate::net::SockAddrNl {
+                family: crate::net::AF_NETLINK as u16,
+                pad: 0,
+                pid: 0,
+                groups: 0,
+            }),
+            crate::net::AF_UNIX => crate::net::SockAddr::Un(crate::net::SockAddrUn {
+                family: crate::net::AF_UNIX as u16,
+                path: [0u8; 108],
+            }),
+            _ => crate::net::SockAddr::In(crate::net::SockAddrIn {
+                family: crate::net::AF_INET as u16,
+                port: [0u8; 2],
+                addr: [0u8; 4],
+                zero: [0u8; 8],
+            }),
+        });
+    let bytes = sock_addr.to_bytes();
+    let copy_len = opt_copy_len(req_len, bytes.len());
+    copy_to_user_slice(&bytes[..copy_len], addr).await?;
+    copy_to_user(addrlen_ptr, bytes.len() as SocketLen).await?;
+    Ok(0)
+}
+
+/// Linux `getpeername(2)` (x86_64 nr=52).
+pub async fn sys_getpeername(
+    ctx: &ProcessCtx,
+    fd: Fd,
+    addr: UA,
+    addrlen_ptr: TUA<SocketLen>,
+) -> Result<usize> {
+    if addr.is_null() || addrlen_ptr.is_null() {
+        return Err(KernelError::Fault);
+    }
+    let file = ctx
+        .shared()
+        .fd_table
+        .lock_save_irq()
+        .get(fd)
+        .ok_or(KernelError::BadFd)?;
+    let req_len = copy_from_user(addrlen_ptr).await? as usize;
+    let (ops, _ctx) = &mut *file.lock().await;
+    let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
+    let peer = sock.peer_addr().ok_or(KernelError::InvalidValue)?;
+    let bytes = peer.to_bytes();
+    let copy_len = opt_copy_len(req_len, bytes.len());
+    copy_to_user_slice(&bytes[..copy_len], addr).await?;
+    copy_to_user(addrlen_ptr, bytes.len() as SocketLen).await?;
+    Ok(0)
 }

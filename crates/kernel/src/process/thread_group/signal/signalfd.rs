@@ -152,14 +152,14 @@ fn sanitize_mask(mut mask: SigSet) -> SigSet {
     mask
 }
 
-struct SignalFdWait {
+pub(super) struct SignalFdWait {
     task: Arc<Work>,
     blocked: SigSet,
     token: Option<u64>,
 }
 
 impl SignalFdWait {
-    fn new(task: Arc<Work>, blocked: SigSet) -> Self {
+    pub(super) fn new(task: Arc<Work>, blocked: SigSet) -> Self {
         Self {
             task,
             blocked,

@@ -76,14 +76,29 @@ impl ProcTaskFileInode {
         let state = task.state.load(Ordering::Relaxed);
         let name = task.comm.lock_save_irq();
         let text = match self.file_type {
-            TaskFileType::Status => format_status(
-                name.as_str(),
-                &state.to_string(),
-                task.process.tgid.value(),
-                task.fd_table.lock_save_irq().len(),
-                task.tid.value(),
-                task.process.tasks.lock_save_irq().len(),
-            ),
+            TaskFileType::Status => {
+                let mut s = format_status(
+                    name.as_str(),
+                    &state.to_string(),
+                    task.process.tgid.value(),
+                    task.fd_table.lock_save_irq().len(),
+                    task.tid.value(),
+                    task.process.tasks.lock_save_irq().len(),
+                );
+                let creds = task.creds.lock_save_irq();
+                let caps = creds.caps();
+                let mask = caps.effective().bits();
+                let prm = caps.permitted().bits();
+                let inh = caps.inheritable().bits();
+                let bnd = caps.bounding().bits();
+                let amb = caps.ambient().bits();
+                use core::fmt::Write as _;
+                let _ = writeln!(
+                    s,
+                    "CapInh:\t{inh:016x}\nCapPrm:\t{prm:016x}\nCapEff:\t{mask:016x}\nCapBnd:\t{bnd:016x}\nCapAmb:\t{amb:016x}"
+                );
+                s
+            }
             TaskFileType::Comm => format!("{}\n", name.as_str()),
             TaskFileType::State => format!("{state}\n"),
             TaskFileType::Stat => {

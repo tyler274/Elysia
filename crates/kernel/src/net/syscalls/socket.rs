@@ -60,7 +60,8 @@ pub async fn sys_socket(
                         Box::new(crate::net::firewall::NetfilterNetlinkSocket::new())
                     }
                     (AF_NETLINK, SOCK_RAW, crate::net::vnet::NETLINK_ROUTE)
-                    | (AF_NETLINK, SOCK_DGRAM, crate::net::vnet::NETLINK_ROUTE) => {
+                    | (AF_NETLINK, SOCK_DGRAM, crate::net::vnet::NETLINK_ROUTE)
+                    | (AF_NETLINK, SOCK_RAW | SOCK_DGRAM, 15 /* NETLINK_KOBJECT_UEVENT */) => {
                         Box::new(crate::net::vnet::RtNetlinkSocket::new())
                     }
                     _ => return Err(KernelError::AddressFamilyNotSupported),

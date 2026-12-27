@@ -47,8 +47,9 @@ pub const SOCK_SEQPACKET: i32 = 5;
 pub const IPPROTO_UDP: i32 = 17;
 pub const NETLINK_NETFILTER: i32 = 12;
 
-// TODO: Needs to be u32
-pub type SocketLen = usize;
+// POSIX socklen_t is 32-bit unsigned on both x86_64 and aarch64 Linux ABIs.
+pub type SocketLen = u32;
+const _: () = assert!(size_of::<SocketLen>() == 4);
 
 #[repr(i32)]
 pub enum ShutdownHow {
@@ -80,9 +81,9 @@ pub enum SockAddr {
 impl SockAddr {
     pub fn len(&self) -> SocketLen {
         match self {
-            SockAddr::In(_) => size_of::<SockAddrIn>(),
-            SockAddr::Un(_) => size_of::<SockAddrUn>(),
-            SockAddr::Nl(_) => size_of::<SockAddrNl>(),
+            SockAddr::In(_) => size_of::<SockAddrIn>() as SocketLen,
+            SockAddr::Un(_) => size_of::<SockAddrUn>() as SocketLen,
+            SockAddr::Nl(_) => size_of::<SockAddrNl>() as SocketLen,
         }
     }
 
@@ -178,6 +179,7 @@ pub async fn parse_sockaddr(uaddr: UA, len: SocketLen) -> Result<SockAddr, Kerne
     use crate::memory::uaccess::try_copy_from_user;
     use elysia_lib::memory::address::TUA;
 
+    let len = len as usize;
     // Need at least a family field
     if len < size_of::<u16>() {
         return Err(KernelError::InvalidValue);
@@ -194,6 +196,9 @@ pub async fn parse_sockaddr(uaddr: UA, len: SocketLen) -> Result<SockAddr, Kerne
             Ok(SockAddr::In(sain))
         }
         AF_UNIX => {
+            if len < size_of::<u16>() * 2 {
+                return Err(KernelError::InvalidValue);
+            }
             let path_len = len - size_of::<u16>() * 2;
             if path_len > 108 {
                 return Err(KernelError::InvalidValue);
