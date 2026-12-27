@@ -14,7 +14,7 @@ pub const UTS_FIELD_LEN: usize = 65;
 pub const DEFAULT_SYSNAME: &CStr = c"Elysia";
 
 /// Default compatibility release reported to libc/systemd (`utsname.release`).
-pub const DEFAULT_RELEASE: &CStr = c"6.12.0";
+pub const DEFAULT_RELEASE: &CStr = c"7.4.0-elysia";
 
 /// Copies `src` bytes into a `c_char` destination slice without unsafe casts.
 ///
@@ -157,6 +157,8 @@ mod tests {
 
     #[test]
     fn default_cstr_constants_fit() {
+        assert_eq!(DEFAULT_SYSNAME, c"Elysia");
+        assert_eq!(DEFAULT_RELEASE, c"7.4.0-elysia");
         assert!(DEFAULT_SYSNAME.to_bytes_with_nul().len() <= UTS_FIELD_LEN);
         assert!(DEFAULT_RELEASE.to_bytes_with_nul().len() <= UTS_FIELD_LEN);
     }
