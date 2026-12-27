@@ -17,10 +17,14 @@ pub const MAX_TIMESLICE_US: u32 = 20_000;
 pub const DEFAULT_TIMESLICE_US: u32 = 2_000;
 /// Maximum concurrent TSGs tracked by the scheduler.
 pub const MAX_TSGS: usize = 64;
+/// Maximum concurrent TSGs owned by a single tenant (prevents slot monopolization).
+pub const MAX_TSGS_PER_TENANT: usize = 8;
 /// Maximum execution time before a slice triggers hang detection (100 ms).
 pub const MAX_HANG_TIMEOUT_US: u64 = 100_000;
 /// Maximum per-TSG cumulative runtime quota in microseconds (10 s).
 pub const MAX_TENANT_QUOTA_US: u64 = 10_000_000;
+/// Maximum aggregate cumulative runtime quota across all TSGs of one tenant (20 s).
+pub const MAX_TENANT_AGG_QUOTA_US: u64 = 20_000_000;
 
 /// Lifecycle state of a scheduled TSG.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +115,25 @@ impl TsgScheduler {
         }
         if self.tsgs.len() >= MAX_TSGS {
             return Err(VgspError::TsgFull);
+        }
+        let mut tenant_tsgs = 0usize;
+        let mut tenant_agg_quota = 0u64;
+        for t in &self.tsgs {
+            if t.tenant == tenant {
+                tenant_tsgs += 1;
+                tenant_agg_quota = tenant_agg_quota
+                    .checked_add(t.quota_us)
+                    .ok_or(VgspError::ArithmeticOverflow)?;
+            }
+        }
+        if tenant_tsgs >= MAX_TSGS_PER_TENANT {
+            return Err(VgspError::TenantTsgLimitExceeded);
+        }
+        let new_agg = tenant_agg_quota
+            .checked_add(quota_us)
+            .ok_or(VgspError::ArithmeticOverflow)?;
+        if new_agg > MAX_TENANT_AGG_QUOTA_US {
+            return Err(VgspError::QuotaExceeded);
         }
         self.tsgs.push(TsgEntry {
             tsg_id,

@@ -169,6 +169,21 @@ impl TenantHandleTable {
         }
     }
 
+    /// Guest-facing lookup that hides cross-tenant existence by mapping
+    /// [`VgspError::CrossTenantAccess`] to uniform [`VgspError::HandleNotFound`].
+    ///
+    /// Internal audit paths should continue using [`Self::lookup`].
+    pub fn lookup_guest(
+        &self,
+        tenant: TenantId,
+        virt: VirtHandle,
+    ) -> Result<HandleEntry, VgspError> {
+        match self.lookup(tenant, virt) {
+            Err(VgspError::CrossTenantAccess) => Err(VgspError::HandleNotFound),
+            other => other,
+        }
+    }
+
     /// Removes a handle owned by `tenant`, failing closed if owned by another tenant.
     pub fn remove(&mut self, tenant: TenantId, virt: VirtHandle) -> Result<HandleEntry, VgspError> {
         if tenant.0 == 0 {
@@ -194,6 +209,19 @@ impl TenantHandleTable {
             Err(VgspError::CrossTenantAccess)
         } else {
             Err(VgspError::HandleNotFound)
+        }
+    }
+
+    /// Guest-facing removal mapping [`VgspError::CrossTenantAccess`] to
+    /// uniform [`VgspError::HandleNotFound`] to prevent handle probing.
+    pub fn remove_guest(
+        &mut self,
+        tenant: TenantId,
+        virt: VirtHandle,
+    ) -> Result<HandleEntry, VgspError> {
+        match self.remove(tenant, virt) {
+            Err(VgspError::CrossTenantAccess) => Err(VgspError::HandleNotFound),
+            other => other,
         }
     }
 

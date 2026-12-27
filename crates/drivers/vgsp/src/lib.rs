@@ -8,6 +8,8 @@
 //! - `handle_table`: Disjoint per-tenant virtual-to-physical RM handle table.
 //! - `scheduler`: Fair TSG scheduler with bounded timeslices and hang reset.
 //! - `latch`: Lock-free absorbing device fault and epoch latch.
+//! - `vram`: Disjoint per-tenant VRAM partitioning (`4G`/`8G`/`12G`) and mandatory scrub.
+//! - `gmmu`: Shadowed per-VM GMMU PTE validation and BAR0/BAR1 trap-and-emulate bounds.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -16,10 +18,12 @@
 extern crate alloc;
 
 pub mod allowlist;
+pub mod gmmu;
 pub mod handle_table;
 pub mod latch;
 pub mod rpc;
 pub mod scheduler;
+pub mod vram;
 
 #[cfg(kani)]
 mod kani_proofs;
@@ -30,6 +34,11 @@ mod loom_tests;
 pub use allowlist::{
     DeniedCategory, RpcClass, RpcDecision, authorize_rpc_frame, classify_rpc_command,
     is_rpc_command_allowed,
+};
+pub use gmmu::{
+    BAR0_MAX_GUEST_OFFSET, BAR0_READONLY_END, GMMU_LARGE_PAGE_BYTES, GMMU_PAGE_BYTES,
+    GMMU_PTE_PRESENT, GMMU_PTE_VALID_FLAGS, GMMU_PTE_WRITABLE, GmmuPte, translate_bar1_access,
+    validate_bar0_access, validate_gmmu_pte,
 };
 pub use handle_table::{
     HandleEntry, MAX_HANDLES_PER_TENANT, MAX_TENANTS, MAX_TOTAL_HANDLES, PhysHandle, RmObjectKind,
@@ -45,8 +54,14 @@ pub use rpc::{
     VGSP_RPC_VERSION, encode_rpc_frame, parse_rpc_frame, validate_rpc_header,
 };
 pub use scheduler::{
-    DEFAULT_TIMESLICE_US, MAX_HANG_TIMEOUT_US, MAX_TENANT_QUOTA_US, MAX_TIMESLICE_US, MAX_TSGS,
-    MIN_TIMESLICE_US, ScheduleDecision, TsgEntry, TsgScheduler, TsgState,
+    DEFAULT_TIMESLICE_US, MAX_HANG_TIMEOUT_US, MAX_TENANT_AGG_QUOTA_US, MAX_TENANT_QUOTA_US,
+    MAX_TIMESLICE_US, MAX_TSGS, MAX_TSGS_PER_TENANT, MIN_TIMESLICE_US, ScheduleDecision, TsgEntry,
+    TsgScheduler, TsgState,
+};
+pub use vram::{
+    MAX_VRAM_SLICES, VRAM_PAGE_SIZE, VRAM_SCRUB_CHUNK_BYTES, VRAM_SLICE_4G_BYTES,
+    VRAM_SLICE_8G_BYTES, VRAM_SLICE_12G_BYTES, VramAllocator, VramProfile, VramSlice,
+    VramSliceState, intervals_disjoint,
 };
 
 /// Errors produced by `elysia-vgsp` parsing, authorization, isolation, and scheduling.
@@ -94,4 +109,24 @@ pub enum VgspError {
     DeviceFaulted,
     /// Arithmetic overflow occurred while checking bounds.
     ArithmeticOverflow,
+    /// VRAM pool base/size was zero, unaligned, or overflowed.
+    VramPoolInvalid,
+    /// VRAM pool has no space or reached [`MAX_VRAM_SLICES`].
+    VramPoolFull,
+    /// Referenced VRAM slice was not found.
+    VramSliceNotFound,
+    /// VRAM slice is not currently allocated and ready for mapping or BAR1 access.
+    VramSliceNotReady,
+    /// VRAM slice state transition is invalid for the current scrub lifecycle state.
+    InvalidVramState,
+    /// Scrub chunk length was zero or not page-aligned.
+    InvalidScrubChunk,
+    /// GMMU PTE had invalid size, alignment, or privileged/unknown flag bits.
+    InvalidGmmuPte,
+    /// GMMU PTE or BAR1 access targeted a physical address outside the tenant's VRAM slice.
+    GmmuOutOfSlice,
+    /// BAR0/BAR1 register trap access was out-of-window, unaligned, bad width, or read-only write.
+    BarTrapDenied,
+    /// Tenant reached [`MAX_TSGS_PER_TENANT`].
+    TenantTsgLimitExceeded,
 }

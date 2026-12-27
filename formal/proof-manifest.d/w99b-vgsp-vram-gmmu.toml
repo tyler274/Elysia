@@ -1,0 +1,18 @@
+[[entry]]
+proof = "formal/verus/w99b_vgsp_vram_gmmu.rs"
+targets = [
+    "crates/drivers/vgsp/src/vram.rs",
+    "crates/drivers/vgsp/src/gmmu.rs",
+    "crates/drivers/vgsp/src/scheduler.rs",
+]
+symbols = [
+    "VRAM_PAGE_SIZE",
+    "MAX_VRAM_SLICES",
+    "GMMU_PTE_VALID_FLAGS",
+    "BAR0_MAX_GUEST_OFFSET",
+    "BAR0_READONLY_END",
+    "MAX_TSGS_PER_TENANT",
+    "MAX_TENANT_AGG_QUOTA_US",
+]
+constants = { VRAM_PAGE_SIZE = 4096, MAX_VRAM_SLICES = 16, GMMU_PTE_VALID_FLAGS = 3, BAR0_MAX_GUEST_OFFSET = 1048576, BAR0_READONLY_END = 256, MAX_TSGS_PER_TENANT = 8, MAX_TENANT_AGG_QUOTA_US = 20000000 }
+binding = "model-bound"
