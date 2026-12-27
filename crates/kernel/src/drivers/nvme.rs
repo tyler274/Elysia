@@ -635,6 +635,16 @@ pub fn nvme_partition_names() -> Vec<String> {
         .collect()
 }
 
+/// Returns NVMe GPT partition names ordered with `LinuxFilesystem` partitions first.
+pub fn linux_fs_partition_names() -> Vec<String> {
+    let entries: Vec<(gpt::PartitionKind, String)> = NVME_PARTITIONS
+        .lock_save_irq()
+        .iter()
+        .map(|part| (part.kind, part.dev_name.clone()))
+        .collect();
+    gpt::order_linux_fs_first(&entries)
+}
+
 /// Returns the number of attached NVMe controllers in the registry.
 pub fn nvme_device_count() -> usize {
     NVME_DEVICES.lock_save_irq().len()

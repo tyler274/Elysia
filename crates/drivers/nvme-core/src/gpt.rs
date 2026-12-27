@@ -70,6 +70,109 @@ pub const GUID_LINUX_FILESYSTEM: [u8; 16] = [
     0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47, 0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47, 0x7D, 0xE4,
 ];
 
+/// Byte offset of the ext4 superblock within a partition or raw block device.
+pub const EXT4_SUPERBLOCK_OFFSET: usize = 1024;
+/// Byte offset of `s_magic` (`0xEF53`) inside the ext4 superblock.
+pub const EXT4_MAGIC_OFFSET: usize = 56;
+/// On-disk little-endian magic value identifying an ext2/ext3/ext4 superblock.
+pub const EXT4_MAGIC: u16 = 0xEF53;
+/// Byte offset of `s_volume_name` inside the ext4 superblock.
+pub const EXT4_VOLUME_NAME_OFFSET: usize = 120;
+/// Maximum byte length of an ext4 volume label (`s_volume_name`).
+pub const EXT4_VOLUME_NAME_LEN: usize = 16;
+/// Maximum byte length accepted for `root=LABEL=<label>`.
+pub const MAX_ROOT_LABEL_LEN: usize = 16;
+/// Minimal environment passed to NixOS stage-2 `init` when launched directly.
+pub const STAGE2_ENV: &[&str] = &[
+    "PATH=/run/current-system/sw/bin:/bin:/sbin",
+    "HOME=/root",
+    "TERM=vt100",
+];
+
+/// Validates and extracts `<label>` from a `root=LABEL=<label>` command-line token value.
+///
+/// Rejects empty labels, labels longer than [`MAX_ROOT_LABEL_LEN`], path separators,
+/// control bytes, and whitespace.
+pub fn parse_root_label(root_val: &str) -> Option<&str> {
+    let label = root_val.strip_prefix("LABEL=")?;
+    let bytes = label.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_ROOT_LABEL_LEN {
+        return None;
+    }
+    if label == "." || label == ".." {
+        return None;
+    }
+    if !bytes
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return None;
+    }
+    Some(label)
+}
+
+/// Returns `true` when `kind` is a GPT Linux filesystem data partition
+/// (`0FC63DAF-8483-4772-8E79-3D69D8477DE4`).
+pub const fn is_linux_fs_partition(kind: PartitionKind) -> bool {
+    matches!(kind, PartitionKind::LinuxFilesystem)
+}
+
+/// Returns `true` when the two little-endian magic bytes equal [`EXT4_MAGIC`].
+pub const fn is_ext4_magic_valid(magic_lo: u8, magic_hi: u8) -> bool {
+    u16::from_le_bytes([magic_lo, magic_hi]) == EXT4_MAGIC
+}
+
+/// Parses an ext2/ext3/ext4 volume label from a raw byte slice covering at least
+/// `EXT4_SUPERBLOCK_OFFSET + EXT4_VOLUME_NAME_OFFSET + EXT4_VOLUME_NAME_LEN` bytes.
+pub fn parse_ext4_volume_label(superblock_region: &[u8]) -> Option<&str> {
+    let magic_pos = EXT4_SUPERBLOCK_OFFSET.checked_add(EXT4_MAGIC_OFFSET)?;
+    let magic_end = magic_pos.checked_add(2)?;
+    let name_pos = EXT4_SUPERBLOCK_OFFSET.checked_add(EXT4_VOLUME_NAME_OFFSET)?;
+    let name_end = name_pos.checked_add(EXT4_VOLUME_NAME_LEN)?;
+    if superblock_region.len() < name_end {
+        return None;
+    }
+    let magic_bytes = superblock_region.get(magic_pos..magic_end)?;
+    if !is_ext4_magic_valid(magic_bytes[0], magic_bytes[1]) {
+        return None;
+    }
+    let raw = superblock_region.get(name_pos..name_end)?;
+    let nul_pos = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    core::str::from_utf8(&raw[..nul_pos]).ok()
+}
+
+/// Returns `true` iff `superblock_region` holds a valid ext4 superblock whose
+/// `s_volume_name` equals `expected_label` byte-for-byte.
+pub fn ext4_matches_label(superblock_region: &[u8], expected_label: &str) -> bool {
+    if expected_label.is_empty() || expected_label.len() > EXT4_VOLUME_NAME_LEN {
+        return false;
+    }
+    parse_ext4_volume_label(superblock_region) == Some(expected_label)
+}
+
+/// Returns `true` when `init_path` targets NixOS stage-2 init (`/nix/store/.../init`
+/// or `/sbin/init`) and therefore requires a minimal `STAGE2_ENV`.
+pub fn should_provide_stage2_env(init_path: &str) -> bool {
+    init_path == "/sbin/init"
+        || (init_path.starts_with("/nix/store/") && init_path.ends_with("/init"))
+}
+
+/// Orders items so `PartitionKind::LinuxFilesystem` entries appear first while
+/// preserving original probe order within each group.
+pub fn order_linux_fs_first<T: Clone>(items: &[(PartitionKind, T)]) -> Vec<T> {
+    let mut linux_fs = Vec::new();
+    let mut other = Vec::new();
+    for (kind, item) in items {
+        if is_linux_fs_partition(*kind) {
+            linux_fs.push(item.clone());
+        } else {
+            other.push(item.clone());
+        }
+    }
+    linux_fs.extend(other);
+    linux_fs
+}
+
 /// Precomputed IEEE 802.3 CRC32 lookup table (reflected polynomial `0xEDB8_8320`).
 const fn build_crc32_table() -> [u32; 256] {
     let mut table = [0u32; 256];
@@ -1171,5 +1274,77 @@ mod tests {
             resolve_partition_io(2048, 4095, 0, 512, 500),
             Err(GptError::InvalidLbaSize { lba_size: 500 })
         );
+    }
+
+    #[test]
+    fn parses_root_label_and_ext4_volume_label_safely() {
+        assert_eq!(parse_root_label("LABEL=nixos"), Some("nixos"));
+        assert_eq!(parse_root_label("LABEL="), None);
+        assert_eq!(parse_root_label("LABEL=.."), None);
+        assert_eq!(parse_root_label("LABEL=bad/slash"), None);
+        assert_eq!(parse_root_label("LABEL=0123456789abcdefX"), None);
+        assert_eq!(parse_root_label("/dev/vda"), None);
+
+        let mut img = alloc::vec![0u8; 2048];
+        assert!(!ext4_matches_label(&img, "nixos"));
+        let magic_pos = EXT4_SUPERBLOCK_OFFSET + EXT4_MAGIC_OFFSET;
+        img[magic_pos..magic_pos + 2].copy_from_slice(&EXT4_MAGIC.to_le_bytes());
+        let name_pos = EXT4_SUPERBLOCK_OFFSET + EXT4_VOLUME_NAME_OFFSET;
+        img[name_pos..name_pos + 5].copy_from_slice(b"nixos");
+        assert_eq!(parse_ext4_volume_label(&img), Some("nixos"));
+        assert!(ext4_matches_label(&img, "nixos"));
+        assert!(!ext4_matches_label(&img, "other"));
+        assert!(!ext4_matches_label(&img[..512], "nixos"));
+
+        let ordered = order_linux_fs_first(&[
+            (PartitionKind::EfiSystem, "nvme0n1p1"),
+            (PartitionKind::LinuxFilesystem, "nvme0n1p2"),
+            (PartitionKind::Unknown([0u8; 16]), "nvme0n1p3"),
+        ]);
+        assert_eq!(ordered, alloc::vec!["nvme0n1p2", "nvme0n1p1", "nvme0n1p3"]);
+
+        assert!(should_provide_stage2_env("/sbin/init"));
+        assert!(should_provide_stage2_env(
+            "/nix/store/abc-nixos-system/init"
+        ));
+        assert!(!should_provide_stage2_env("/bin/usertest"));
+    }
+}
+
+#[cfg(kani)]
+mod kani_rootfs_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn kani_parse_root_label_rejects_oversize_and_traversal() {
+        let len: usize = kani::any();
+        const SAMPLE: &str = "LABEL=aaaaaaaaaaaaaaaaaaaa";
+        if len <= MAX_ROOT_LABEL_LEN + 4 {
+            let parsed = parse_root_label(&SAMPLE[..6 + len]);
+            if len == 0 || len > MAX_ROOT_LABEL_LEN {
+                assert!(parsed.is_none());
+            } else {
+                assert!(parsed.is_some());
+            }
+        }
+        assert!(parse_root_label("LABEL=..").is_none());
+        assert!(parse_root_label("LABEL=.").is_none());
+        assert!(parse_root_label("LABEL=a/b").is_none());
+        assert!(parse_root_label("/dev/vda").is_none());
+    }
+
+    #[kani::proof]
+    fn kani_ext4_label_requires_magic_and_bounds() {
+        let b0: u8 = kani::any();
+        let b1: u8 = kani::any();
+        let valid = is_ext4_magic_valid(b0, b1);
+        assert_eq!(valid, u16::from_le_bytes([b0, b1]) == EXT4_MAGIC);
+
+        let short_len: usize = kani::any();
+        if short_len <= 32 {
+            let slice = [0u8; 32];
+            assert!(parse_ext4_volume_label(&slice[..short_len]).is_none());
+        }
     }
 }

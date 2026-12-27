@@ -379,6 +379,17 @@ pub fn zfs_partition_names() -> Vec<String> {
     zfs
 }
 
+/// Returns VirtIO GPT partition names ordered with `LinuxFilesystem` partitions first.
+#[cfg(target_arch = "x86_64")]
+pub fn linux_fs_partition_names() -> Vec<String> {
+    let entries: Vec<(gpt::PartitionKind, String)> = BLK_PARTITIONS
+        .lock_save_irq()
+        .iter()
+        .map(|part| (part.kind, part.dev_name.clone()))
+        .collect();
+    gpt::order_linux_fs_first(&entries)
+}
+
 #[cfg(target_arch = "x86_64")]
 fn try_read_gpt_table(
     dev: &VirtioBlkDevice,

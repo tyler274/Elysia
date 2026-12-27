@@ -304,6 +304,33 @@ async fn mount_first_zfs_block_device(
 }
 
 #[cfg(target_arch = "x86_64")]
+async fn probe_ext4_label_matches(
+    blk_dev: &dyn elysia_lib::fs::BlockDevice,
+    expected_label: &str,
+) -> bool {
+    let bs = blk_dev.block_size();
+    let needed = nvme_core::gpt::EXT4_SUPERBLOCK_OFFSET
+        + nvme_core::gpt::EXT4_VOLUME_NAME_OFFSET
+        + nvme_core::gpt::EXT4_VOLUME_NAME_LEN;
+    if bs == 0 {
+        return false;
+    }
+    let blocks = needed.div_ceil(bs);
+    let mut buf = vec![0u8; blocks * bs];
+    for b in 0..blocks {
+        let start = b * bs;
+        if blk_dev
+            .read(b as u64, &mut buf[start..start + bs])
+            .await
+            .is_err()
+        {
+            return false;
+        }
+    }
+    nvme_core::gpt::ext4_matches_label(&buf, expected_label)
+}
+
+#[cfg(target_arch = "x86_64")]
 async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
     init_realtime_clock();
     let explicit_init = opts.init.is_some();
@@ -461,8 +488,65 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
                 }
             }
         }
+        if root_disk.is_none() && root_fs == "ext4fs" {
+            // Prefer GPT Linux filesystem partitions across NVMe then VirtIO (matching
+            // `root=LABEL=<label>` when specified), before falling back to raw devices.
+            for part_name in drivers::nvme::linux_fs_partition_names() {
+                let Some(blk_dev) = drivers::nvme::nvme_block_device_by_name(&part_name) else {
+                    continue;
+                };
+                if let Some(ref label) = opts.root_label
+                    && !probe_ext4_label_matches(&*blk_dev, label).await
+                {
+                    continue;
+                }
+                match VFS.mount_root(&root_fs, Some(blk_dev)).await {
+                    Ok(()) => {
+                        root_disk = Some(RootDiskSource::Nvme(part_name.clone()));
+                        log::info!(
+                            "Mounted x86_64 root FS ({root_fs}) from NVMe GPT partition {part_name}"
+                        );
+                        break;
+                    }
+                    Err(e) => {
+                        last_mount_err = Some(e);
+                    }
+                }
+            }
+            if root_disk.is_none() {
+                for part_name in drivers::virtio::linux_fs_partition_names() {
+                    let Some(blk_dev) = drivers::virtio::block_device_by_name(&part_name) else {
+                        continue;
+                    };
+                    if let Some(ref label) = opts.root_label
+                        && !probe_ext4_label_matches(&*blk_dev, label).await
+                    {
+                        continue;
+                    }
+                    match VFS.mount_root(&root_fs, Some(blk_dev)).await {
+                        Ok(()) => {
+                            root_disk = Some(RootDiskSource::VirtioPart(part_name.clone()));
+                            log::info!(
+                                "Mounted x86_64 root FS ({root_fs}) from virtio-blk GPT partition {part_name}"
+                            );
+                            break;
+                        }
+                        Err(e) => {
+                            last_mount_err = Some(e);
+                        }
+                    }
+                }
+            }
+        }
         if root_disk.is_none() {
             while let Some(blk_dev) = drivers::virtio::block_device(idx) {
+                if root_fs == "ext4fs"
+                    && let Some(ref label) = opts.root_label
+                    && !probe_ext4_label_matches(&*blk_dev, label).await
+                {
+                    idx += 1;
+                    continue;
+                }
                 let mount_res = if let Some(ref mo) = zfs_mount_opts {
                     VFS.mount_root_with_options(&root_fs, Some(blk_dev), Some(mo.as_str()))
                         .await
@@ -490,6 +574,30 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
                     Err(e) => {
                         last_mount_err = Some(e);
                         idx += 1;
+                    }
+                }
+            }
+        }
+        if root_disk.is_none() && root_fs == "ext4fs" {
+            for dev_name in drivers::nvme::nvme_device_names() {
+                let Some(blk_dev) = drivers::nvme::nvme_block_device_by_name(&dev_name) else {
+                    continue;
+                };
+                if let Some(ref label) = opts.root_label
+                    && !probe_ext4_label_matches(&*blk_dev, label).await
+                {
+                    continue;
+                }
+                match VFS.mount_root(&root_fs, Some(blk_dev)).await {
+                    Ok(()) => {
+                        root_disk = Some(RootDiskSource::Nvme(dev_name.clone()));
+                        log::info!(
+                            "Mounted x86_64 root FS ({root_fs}) from raw NVMe device {dev_name}"
+                        );
+                        break;
+                    }
+                    Err(e) => {
+                        last_mount_err = Some(e);
                     }
                 }
             }
@@ -660,7 +768,16 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
     let mut init_args = vec![init.as_str().to_string()];
     init_args.append(&mut opts.init_args);
 
-    process::exec::kernel_exec(&mut ctx, init.as_path(), inode, init_args, vec![])
+    let envp: Vec<String> = if nvme_core::gpt::should_provide_stage2_env(init.as_str()) {
+        nvme_core::gpt::STAGE2_ENV
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect()
+    } else {
+        vec![]
+    };
+
+    process::exec::kernel_exec(&mut ctx, init.as_path(), inode, init_args, envp)
         .await
         .expect("Could not launch x86_64 init process");
 }
@@ -810,6 +927,8 @@ async fn run_x86_64_nvme_gpu_smoke() {
 struct KOptions {
     init: Option<PathBuf>,
     root_fs: Option<String>,
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    root_label: Option<String>,
     automounts: Vec<(PathBuf, String)>,
     init_args: Vec<String>,
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
@@ -845,6 +964,7 @@ fn parse_args(args: &str) -> KOptions {
     let mut kopts = KOptions {
         init: None,
         root_fs: None,
+        root_label: None,
         automounts: Vec::new(),
         init_args: Vec::new(),
         trace_syscalls: false,
@@ -888,6 +1008,21 @@ fn parse_args(args: &str) -> KOptions {
                 }
                 kopts.root_fs = Some("zfs".to_string());
                 kopts.zfs_root_dataset = Some(dataset.to_string());
+            } else if val.starts_with("LABEL=") {
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let Some(label) = nvme_core::gpt::parse_root_label(val) else {
+                        panic!("Refusing boot: invalid root=LABEL= value");
+                    };
+                    kopts.root_label = Some(label.to_string());
+                    if kopts.root_fs.is_none() {
+                        kopts.root_fs = Some("ext4fs".to_string());
+                    }
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                {
+                    let _ = val;
+                }
             } else if val.starts_with("/dev/vd") && kopts.root_fs.is_none() {
                 kopts.root_fs = Some("ext4fs".to_string());
             }
@@ -989,7 +1124,9 @@ pub fn kmain(args: String, ctx_frame: *mut UserCtx) {
             let ctx2 = unsafe { ctx.clone() };
             if kopts.nvme_gpu_smoke {
                 spawn_kernel_work(&mut ctx, run_x86_64_nvme_gpu_smoke());
-            } else if drivers::virtio::primary_block_device().is_some() {
+            } else if drivers::virtio::primary_block_device().is_some()
+                || drivers::nvme::nvme_device_count() > 0
+            {
                 spawn_kernel_work(&mut ctx, launch_x86_64_init(ctx2, kopts));
             } else {
                 spawn_kernel_work(
