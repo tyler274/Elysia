@@ -934,7 +934,7 @@ jobs:
           ARGS=""
           RUN_NTSYNC=0
           for pkg in ${MIRI_PKGS}; do
-            if [ "${pkg}" = "ntsync" ]; then
+            if [ "${pkg}" = "ntsync" ] || [ "${pkg}" = "elysia-ntsync" ]; then
               RUN_NTSYNC=1
             else
               ARGS="${ARGS} -p ${pkg}"
