@@ -1,0 +1,33 @@
+[[entry]]
+proof = "formal/verus/vvfat_fat16_mbr_invariants.rs"
+targets = [
+    "crates/drivers/nvme-core/src/gpt.rs",
+    "crates/fs/fs-fat32/src/bpb.rs",
+    "crates/fs/fs-fat32/src/fat.rs",
+    "crates/fs/mount/src/lib.rs",
+]
+symbols = [
+    "parse_mbr_partitions",
+    "MbrPartitionEntry",
+    "FatKind",
+    "BiosParameterBlock",
+    "FatEntry",
+    "normalize_fs_name",
+]
+constants = { MBR_ENTRY_COUNT = 4, MBR_TYPE_EMPTY = 0, MBR_TYPE_EXTENDED_CHS = 5, MBR_TYPE_EXTENDED_LBA = 15, MBR_TYPE_EXTENDED_LINUX = 133, MBR_TYPE_PROTECTIVE_GPT = 238, MAX_FAT16_CLUSTERS = 65524 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/Fat16MbrSeedBounds.lean"
+targets = [
+    "crates/drivers/nvme-core/src/gpt.rs",
+    "crates/fs/fs-fat32/src/bpb.rs",
+    "crates/fs/fs-fat32/src/fat.rs",
+    "formal/verus/vvfat_fat16_mbr_invariants.rs",
+]
+symbols = [
+    "parse_mbr_partitions",
+    "BiosParameterBlock",
+    "FatEntry",
+]
+binding = "model-bound"

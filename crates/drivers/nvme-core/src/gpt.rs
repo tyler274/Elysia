@@ -29,6 +29,16 @@ pub const MBR_ENTRY_SIZE: usize = 16;
 
 /// Protective MBR partition OS type byte.
 pub const MBR_TYPE_PROTECTIVE_GPT: u8 = 0xEE;
+/// Number of primary partition table slots in a legacy MBR.
+pub const MBR_ENTRY_COUNT: usize = 4;
+/// MBR partition type ID for an unused slot.
+pub const MBR_TYPE_EMPTY: u8 = 0x00;
+/// MBR partition type ID for a CHS extended container.
+pub const MBR_TYPE_EXTENDED_CHS: u8 = 0x05;
+/// MBR partition type ID for an LBA extended container.
+pub const MBR_TYPE_EXTENDED_LBA: u8 = 0x0F;
+/// MBR partition type ID for a Linux extended container.
+pub const MBR_TYPE_EXTENDED_LINUX: u8 = 0x85;
 
 /// GPT header signature bytes (`"EFI PART"`).
 pub const GPT_SIGNATURE: [u8; 8] = *b"EFI PART";
@@ -370,6 +380,110 @@ pub fn validate_protective_mbr(mbr: &[u8]) -> Result<ProtectiveMbr, GptError> {
         }
     }
     Err(GptError::MissingProtectiveMbrEntry)
+}
+
+/// Validated non-protective primary MBR partition entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MbrPartitionEntry {
+    /// Zero-based MBR slot index (`0..4`).
+    pub slot_index: usize,
+    /// Raw MBR partition type byte (for example `0x06` FAT16 or `0x0B` FAT32).
+    pub partition_type: u8,
+    /// Inclusive first LBA of the partition (strictly `>= 1`).
+    pub first_lba: u64,
+    /// Inclusive last LBA of the partition (`first_lba <= last_lba < num_lbas`).
+    pub last_lba: u64,
+}
+
+impl MbrPartitionEntry {
+    /// Returns the number of LBAs covered by this partition, or `None` on overflow.
+    #[must_use]
+    pub const fn lba_count(self) -> Option<u64> {
+        if self.last_lba < self.first_lba {
+            return None;
+        }
+        (self.last_lba - self.first_lba).checked_add(1)
+    }
+
+    /// Returns the byte length of this partition for `lba_size`, or `None` on overflow.
+    #[must_use]
+    pub const fn size_bytes(self, lba_size: usize) -> Option<u64> {
+        match self.lba_count() {
+            Some(count) => count.checked_mul(lba_size as u64),
+            None => None,
+        }
+    }
+}
+
+/// Parses a single 16-byte legacy MBR partition entry without allocation.
+///
+/// Returns `None` for empty slots, extended containers, `0xEE` protective GPT
+/// entries, zero LBA/sector counts, or entries extending at or past `num_lbas`.
+#[must_use]
+pub fn parse_mbr_slot(
+    slot_index: usize,
+    entry: &[u8; MBR_ENTRY_SIZE],
+    num_lbas: u64,
+) -> Option<MbrPartitionEntry> {
+    if slot_index >= MBR_ENTRY_COUNT {
+        return None;
+    }
+    let partition_type = entry[4];
+    if matches!(
+        partition_type,
+        MBR_TYPE_PROTECTIVE_GPT
+            | MBR_TYPE_EMPTY
+            | MBR_TYPE_EXTENDED_CHS
+            | MBR_TYPE_EXTENDED_LBA
+            | MBR_TYPE_EXTENDED_LINUX
+    ) {
+        return None;
+    }
+    let first_lba = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as u64;
+    let sector_count = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as u64;
+    if first_lba == 0 || sector_count == 0 {
+        return None;
+    }
+    let last_lba = first_lba.checked_add(sector_count - 1)?;
+    if last_lba >= num_lbas {
+        return None;
+    }
+    Some(MbrPartitionEntry {
+        slot_index,
+        partition_type,
+        first_lba,
+        last_lba,
+    })
+}
+
+/// Parses primary entries from a legacy non-protective MBR.
+///
+/// Rejects short sectors, invalid `0x55AA` signatures, and protective GPT MBRs
+/// (`0xEE`). Skips empty slots, extended containers, `first_lba == 0`,
+/// `size_in_lba == 0`, and any entry whose end falls at or past `num_lbas`.
+pub fn parse_mbr_partitions(mbr: &[u8], num_lbas: u64) -> Result<Vec<MbrPartitionEntry>, GptError> {
+    if mbr.len() < MIN_LBA_SIZE {
+        return Err(GptError::BufferTooShort {
+            len: mbr.len(),
+            required: MIN_LBA_SIZE,
+        });
+    }
+    if mbr[510..512] != MBR_SIGNATURE {
+        return Err(GptError::InvalidMbrSignature);
+    }
+    let mut out = Vec::new();
+    for i in 0..MBR_ENTRY_COUNT {
+        let base = MBR_TABLE_OFFSET + i * MBR_ENTRY_SIZE;
+        if mbr[base + 4] == MBR_TYPE_PROTECTIVE_GPT {
+            return Ok(Vec::new());
+        }
+        let mut entry = [0u8; MBR_ENTRY_SIZE];
+        entry.copy_from_slice(&mbr[base..base + MBR_ENTRY_SIZE]);
+        if let Some(parsed) = parse_mbr_slot(i, &entry, num_lbas) {
+            out.push(parsed);
+        }
+    }
+    Ok(out)
 }
 
 /// Which GPT header validated and produced a [`GptTable`].
@@ -1309,6 +1423,41 @@ mod tests {
         ));
         assert!(!should_provide_stage2_env("/bin/usertest"));
     }
+
+    #[test]
+    fn parse_mbr_partitions_accepts_fat16_vvfat_layout() {
+        let mut mbr = [0u8; MIN_LBA_SIZE];
+        mbr[510] = 0x55;
+        mbr[511] = 0xAA;
+        let base = MBR_TABLE_OFFSET;
+        mbr[base + 4] = 0x06;
+        mbr[base + 8..base + 12].copy_from_slice(&63u32.to_le_bytes());
+        mbr[base + 12..base + 16].copy_from_slice(&1_032_129u32.to_le_bytes());
+        let parsed = parse_mbr_partitions(&mbr, 1_032_192).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].slot_index, 0);
+        assert_eq!(parsed[0].partition_type, 0x06);
+        assert_eq!(parsed[0].first_lba, 63);
+        assert_eq!(parsed[0].last_lba, 1_032_191);
+        assert_eq!(parsed[0].lba_count(), Some(1_032_129));
+    }
+
+    #[test]
+    fn parse_mbr_partitions_rejects_protective_and_oob() {
+        let mut mbr = [0u8; MIN_LBA_SIZE];
+        mbr[510] = 0x55;
+        mbr[511] = 0xAA;
+        mbr[MBR_TABLE_OFFSET + 4] = MBR_TYPE_PROTECTIVE_GPT;
+        mbr[MBR_TABLE_OFFSET + 8..MBR_TABLE_OFFSET + 12].copy_from_slice(&1u32.to_le_bytes());
+        mbr[MBR_TABLE_OFFSET + 12..MBR_TABLE_OFFSET + 16].copy_from_slice(&100u32.to_le_bytes());
+        assert!(parse_mbr_partitions(&mbr, 1000).unwrap().is_empty());
+
+        mbr[MBR_TABLE_OFFSET + 4] = 0x06;
+        mbr[MBR_TABLE_OFFSET + 8..MBR_TABLE_OFFSET + 12].copy_from_slice(&63u32.to_le_bytes());
+        mbr[MBR_TABLE_OFFSET + 12..MBR_TABLE_OFFSET + 16].copy_from_slice(&500u32.to_le_bytes());
+        assert!(parse_mbr_partitions(&mbr, 562).unwrap().is_empty());
+        assert_eq!(parse_mbr_partitions(&mbr, 563).unwrap().len(), 1);
+    }
 }
 
 #[cfg(kani)]
@@ -1345,6 +1494,35 @@ mod kani_rootfs_proofs {
         if short_len <= 32 {
             let slice = [0u8; 32];
             assert!(parse_ext4_volume_label(&slice[..short_len]).is_none());
+        }
+    }
+
+    #[kani::proof]
+    fn kani_parse_mbr_partitions_bounds_and_protective_rejection() {
+        let slot: usize = kani::any();
+        let entry: [u8; MBR_ENTRY_SIZE] = kani::any();
+        let num_lbas: u64 = kani::any();
+
+        let ptype = entry[4];
+        let parsed = parse_mbr_slot(slot, &entry, num_lbas);
+        if slot >= MBR_ENTRY_COUNT
+            || matches!(
+                ptype,
+                MBR_TYPE_PROTECTIVE_GPT
+                    | MBR_TYPE_EMPTY
+                    | MBR_TYPE_EXTENDED_CHS
+                    | MBR_TYPE_EXTENDED_LBA
+                    | MBR_TYPE_EXTENDED_LINUX
+            )
+        {
+            assert!(parsed.is_none());
+        }
+        if let Some(p) = parsed {
+            assert!(p.first_lba >= 1);
+            assert!(p.first_lba <= p.last_lba);
+            assert!(p.last_lba < num_lbas);
+            assert!(p.lba_count().is_some());
+            assert!(p.slot_index < MBR_ENTRY_COUNT);
         }
     }
 }

@@ -34,6 +34,9 @@ below against real files and symbols in `crates/` and `formal/verus/`.
 | `formal/lean/TcpHandleReapLiveness.lean` | `trace_preserves_valid` | `formal/verus/tcp_handle_liveness_and_virtio_net.rs` | `lemma_handle_trace_monotonic` |
 | `formal/lean/TcpHandleReapLiveness.lean` | `dead_rejects_aba_poll` | `crates/net/net-sockopt/src/tcp_liveness.rs` | `can_poll_tcp_slot` |
 | `formal/lean/TcpHandleReapLiveness.lean` | `eth0_firewall_only_ssh` | `crates/net/net-sockopt/src/tcp_liveness.rs` | `is_default_eth0_input_allowed` |
+| `formal/lean/Fat16MbrSeedBounds.lean` | `mbr_valid_within_disk` | `crates/drivers/nvme-core/src/gpt.rs` | `parse_mbr_partitions` |
+| `formal/lean/Fat16MbrSeedBounds.lean` | `fat16_next_range_valid` | `crates/fs/fs-fat32/src/fat.rs` | `FatEntry` |
+| `formal/lean/Fat16MbrSeedBounds.lean` | `fat16_root_precedes_data` | `crates/fs/fs-fat32/src/bpb.rs` | `BiosParameterBlock` |
 
 ## Checking Locally
 

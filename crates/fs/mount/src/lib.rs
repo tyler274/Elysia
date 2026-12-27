@@ -222,6 +222,7 @@ pub fn normalize_fs_name(name: &str) -> &str {
         "sysfs" => "sysfs",
         "cgroup2" => "cgroupfs",
         "ext4" => "ext4fs",
+        "vfat" | "fat" | "fat32" | "fat16" | "msdos" => "fat32fs",
         "squashfs" => "squashfs",
         "overlayfs" => "overlay",
         s => s,
@@ -285,6 +286,11 @@ mod tests {
         assert_eq!(normalize_fs_name("devtmpfs"), "devfs");
         assert_eq!(normalize_fs_name("cgroup2"), "cgroupfs");
         assert_eq!(normalize_fs_name("ext4"), "ext4fs");
+        assert_eq!(normalize_fs_name("vfat"), "fat32fs");
+        assert_eq!(normalize_fs_name("fat"), "fat32fs");
+        assert_eq!(normalize_fs_name("fat32"), "fat32fs");
+        assert_eq!(normalize_fs_name("fat16"), "fat32fs");
+        assert_eq!(normalize_fs_name("msdos"), "fat32fs");
         assert_eq!(normalize_fs_name("overlayfs"), "overlay");
         assert_eq!(normalize_fs_name("zfs"), "zfs");
     }

@@ -135,6 +135,14 @@ trait Fat32Operations: Send + Sync + 'static {
 
     fn cluster_to_sectors(&self, cluster: Cluster) -> Result<impl Iterator<Item = Sector> + Send>;
     fn iter_clusters(&self, root: Cluster) -> impl Iterator<Item = Result<Cluster>> + Send;
+
+    fn is_fat16(&self) -> bool {
+        false
+    }
+
+    fn fixed_root_sectors(&self, _cluster: Cluster) -> Option<(Sector, Sector, u64)> {
+        None
+    }
 }
 
 impl Fat32Operations for Fat32Filesystem {
@@ -176,6 +184,18 @@ impl Fat32Operations for Fat32Filesystem {
 
     fn iter_clusters(&self, root: Cluster) -> impl Iterator<Item = Result<Cluster>> {
         self.fat.get_cluster_chain(root)
+    }
+
+    fn is_fat16(&self) -> bool {
+        self.bpb.kind == bpb::FatKind::Fat16
+    }
+
+    fn fixed_root_sectors(&self, cluster: Cluster) -> Option<(Sector, Sector, u64)> {
+        if cluster.0 == 0 {
+            self.bpb.root_dir_region()
+        } else {
+            None
+        }
     }
 }
 

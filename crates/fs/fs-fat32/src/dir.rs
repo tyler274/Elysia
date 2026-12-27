@@ -30,11 +30,13 @@ impl TryFrom<Fat32Attributes> for FileType {
     fn try_from(value: Fat32Attributes) -> Result<Self> {
         if value.contains(Fat32Attributes::DIRECTORY) {
             Ok(FileType::Directory)
-        } else if value.contains(Fat32Attributes::ARCHIVE) {
-            Ok(FileType::File)
-        } else {
-            warn!("Entry is neither a regular file nor a directory. Ignoring.");
+        } else if value.contains(Fat32Attributes::VOLUME_LABEL)
+            || value.contains(Fat32Attributes::DEVICE)
+        {
+            warn!("Entry is a volume label or device entry. Ignoring.");
             Err(FsError::InvalidFs.into())
+        } else {
+            Ok(FileType::File)
         }
     }
 }
@@ -211,6 +213,7 @@ struct Fat32DirStream<T: Fat32Operations> {
     offset: u64,
     lfn_buffer: Vec<u16>,
     fs_id: u64,
+    is_fat16: bool,
 }
 
 impl<T: Fat32Operations> Clone for Fat32DirStream<T> {
@@ -220,6 +223,7 @@ impl<T: Fat32Operations> Clone for Fat32DirStream<T> {
             offset: self.offset,
             lfn_buffer: self.lfn_buffer.clone(),
             fs_id: self.fs_id,
+            is_fat16: self.is_fat16,
         }
     }
 }
@@ -230,18 +234,23 @@ const MAX_LFN_CHARS: usize = 20 * 13;
 
 impl<T: Fat32Operations> Fat32DirStream<T> {
     pub fn new(fs: Arc<T>, root: Cluster) -> Self {
-        let max_sz =
-            (fs.iter_clusters(root).count() as u64).saturating_mul(fs.bytes_per_cluster() as u64);
+        let max_sz = if let Some((_, _, root_bytes)) = fs.fixed_root_sectors(root) {
+            root_bytes
+        } else {
+            (fs.iter_clusters(root).count() as u64).saturating_mul(fs.bytes_per_cluster() as u64)
+        };
         let fs_id = fs.id();
+        let is_fat16 = fs.is_fat16();
 
         // For directory nodes, the size is 0. In our case, fake the size to be
-        // the number of clusters in the chain such that we never read past the
-        // end.
+        // the number of clusters in the chain (or fixed root dir bytes on FAT16)
+        // such that we never read past the end.
         Self {
             reader: Fat32Reader::new(fs, root, max_sz),
             offset: 0,
             lfn_buffer: Vec::new(),
             fs_id,
+            is_fat16,
         }
     }
 
@@ -310,7 +319,13 @@ impl<T: Fat32Operations> Fat32DirStream<T> {
 
             // Process the metadata from the 8.3 entry
             let file_type = FileType::try_from(dir_entry.attributes)?;
-            let cluster = Cluster::from_high_low(dir_entry.clust_high, dir_entry.clust_low);
+            // On FAT16 bytes 20..22 are reserved/EA index and must be ignored.
+            let clust_high = if self.is_fat16 {
+                0
+            } else {
+                dir_entry.clust_high
+            };
+            let cluster = Cluster::from_high_low(clust_high, dir_entry.clust_low);
             let attr = FileAttr {
                 size: dir_entry.size as u64,
                 file_type,

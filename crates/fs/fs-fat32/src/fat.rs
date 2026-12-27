@@ -4,7 +4,10 @@ use vfs::blk::buffer::BlockBuffer;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::{Cluster, bpb::BiosParameterBlock};
+use super::{
+    Cluster,
+    bpb::{BiosParameterBlock, FatKind},
+};
 
 #[derive(PartialEq, Eq, Debug)]
 pub enum FatEntry {
@@ -13,6 +16,18 @@ pub enum FatEntry {
     Bad,
     Reserved,
     Free,
+}
+
+impl From<u16> for FatEntry {
+    fn from(value: u16) -> Self {
+        match value {
+            0x0000 => Self::Free,
+            0x0001 => Self::Reserved,
+            n @ 0x0002..=0xFFF6 => Self::NextCluster(Cluster(n as u32)),
+            0xFFF7 => Self::Bad,
+            0xFFF8..=0xFFFF => Self::Eoc,
+        }
+    }
 }
 
 impl From<u32> for FatEntry {
@@ -124,7 +139,11 @@ impl Fat {
             return Err(FsError::InvalidFs.into());
         }
 
-        let entries_per_sector = bpb.sector_size() / 4;
+        let entry_bytes = match bpb.kind {
+            FatKind::Fat16 => 2usize,
+            FatKind::Fat32 => 4usize,
+        };
+        let entries_per_sector = bpb.sector_size() / entry_bytes;
         // Cap initial capacity so untrusted metadata cannot trigger a huge
         // upfront allocation.
         let mut fat: Vec<FatEntry> =
@@ -135,13 +154,26 @@ impl Fat {
         for sec in start.sectors_until(end) {
             dev.read_at(bpb.sector_offset(sec), &mut buf).await?;
 
-            fat.extend(
-                buf.as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|chunk| u32::from_le_bytes(*chunk))
-                    .map(|v| v.into()),
-            );
+            match bpb.kind {
+                FatKind::Fat16 => {
+                    fat.extend(
+                        buf.as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|chunk| u16::from_le_bytes(*chunk))
+                            .map(FatEntry::from),
+                    );
+                }
+                FatKind::Fat32 => {
+                    fat.extend(
+                        buf.as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|chunk| u32::from_le_bytes(*chunk))
+                            .map(FatEntry::from),
+                    );
+                }
+            }
         }
 
         Ok(Self { data: fat })
@@ -319,6 +351,32 @@ mod test {
         assert_eq!(chain, vec![Ok(Cluster(3)), Ok(Cluster(4)), Ok(Cluster(5))]);
     }
 
+    #[tokio::test]
+    async fn test_read_fat16_simple_parse() {
+        let entries: [u16; 6] = [0x0000, 0x0001, 0xFFF8, 4, 0xFFF7, 0xFFFF];
+        let mut data = Vec::new();
+        for e in entries {
+            data.extend(e.to_le_bytes());
+        }
+        let device = BlockBuffer::new(Box::new(MemBlkDevice { data }));
+        let mut bpb = create_test_bpb();
+        bpb.kind = crate::bpb::FatKind::Fat16;
+        bpb.bytes_per_sector = 12;
+        bpb.sectors_per_cluster = 1;
+        bpb.num_fats = 1;
+        bpb.fat_size_32 = 1;
+        bpb.reserved_sector_count = 0;
+
+        let fat = Fat::read_fat(&device, &bpb, 0).await.unwrap();
+        assert_eq!(fat.data.len(), entries.len());
+        assert_eq!(fat.data[0], FatEntry::Free);
+        assert_eq!(fat.data[1], FatEntry::Reserved);
+        assert_eq!(fat.data[2], FatEntry::Eoc);
+        assert_eq!(fat.data[3], FatEntry::NextCluster(Cluster(4)));
+        assert_eq!(fat.data[4], FatEntry::Bad);
+        assert_eq!(fat.data[5], FatEntry::Eoc);
+    }
+
     #[test]
     fn test_chain_fragmented() {
         let fat = setup_chain_test_fat();
@@ -427,5 +485,24 @@ mod test {
             loop_chain.last(),
             Some(Err(KernelError::Io(IoError::MetadataCorruption)))
         ));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_fat16_entry_classification_total() {
+        let raw: u16 = kani::any();
+        match FatEntry::from(raw) {
+            FatEntry::Free => assert!(raw == 0x0000),
+            FatEntry::Reserved => assert!(raw == 0x0001),
+            FatEntry::NextCluster(c) => {
+                assert!(raw >= 0x0002 && raw <= 0xFFF6 && c.0 == raw as u32);
+            }
+            FatEntry::Bad => assert!(raw == 0xFFF7),
+            FatEntry::Eoc => assert!(raw >= 0xFFF8),
+        }
     }
 }
