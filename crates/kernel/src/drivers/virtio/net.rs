@@ -49,18 +49,35 @@ impl VirtioNetDevice {
             && let Some(root_irq) = get_interrupt_root()
         {
             net.enable_interrupts();
-            root_irq.claim_interrupt(
+            let mut net_slot = Some(net);
+            match root_irq.claim_interrupt(
                 InterruptConfig {
                     descriptor: InterruptDescriptor::Spi(gsi),
                     trigger: TriggerMode::EdgeRising,
                 },
                 |claimed| Self {
-                    dev: SpinLock::new(net),
+                    dev: SpinLock::new(net_slot.take().expect("virtio-net moved once")),
                     mac,
                     irq_count: AtomicU64::new(0),
                     _claimed_irq: Some(claimed),
                 },
-            )?
+            ) {
+                Ok(dev) => dev,
+                Err(KernelError::InUse) => {
+                    let mut fallback = net_slot.take().expect("virtio-net still present on InUse");
+                    fallback.disable_interrupts();
+                    log::warn!(
+                        "virtio-net ({label}): GSI {gsi} already claimed; falling back to polled RX/TX"
+                    );
+                    Arc::new(Self {
+                        dev: SpinLock::new(fallback),
+                        mac,
+                        irq_count: AtomicU64::new(0),
+                        _claimed_irq: None,
+                    })
+                }
+                Err(e) => return Err(e),
+            }
         } else {
             net.disable_interrupts();
             Arc::new(Self {
@@ -89,6 +106,32 @@ impl VirtioNetDevice {
     #[allow(dead_code)]
     pub fn irq_count(&self) -> u64 {
         self.irq_count.load(Ordering::Relaxed)
+    }
+
+    /// Pops one received Ethernet frame from the RX virtqueue into `out`,
+    /// recycling the DMA descriptor before releasing the device lock.
+    pub fn try_receive_packet(&self, out: &mut alloc::vec::Vec<u8>) -> bool {
+        let mut dev = self.dev.lock_save_irq();
+        let Ok(rx_buf) = dev.receive() else {
+            return false;
+        };
+        let pkt = rx_buf.packet();
+        out.clear();
+        out.extend_from_slice(pkt);
+        let _ = dev.recycle_rx_buffer(rx_buf);
+        true
+    }
+
+    /// Transmits one Ethernet frame through the TX virtqueue.
+    pub fn transmit_packet(&self, data: &[u8]) -> Result<()> {
+        let mut dev = self.dev.lock_save_irq();
+        if !dev.can_send() {
+            return Err(KernelError::TryAgain);
+        }
+        let mut tx_buf = dev.new_tx_buffer(data.len());
+        tx_buf.packet_mut().copy_from_slice(data);
+        dev.send(tx_buf)
+            .map_err(|_| KernelError::Other("virtio-net tx failed"))
     }
 }
 

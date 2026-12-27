@@ -25,6 +25,7 @@ pub struct Credentials {
     gid: Gid,
     egid: Gid,
     sgid: Gid,
+    sup_groups: alloc::vec::Vec<Gid>,
     pub(super) caps: Capabilities,
 }
 
@@ -37,6 +38,7 @@ impl Credentials {
             gid: Gid::new_root_group(),
             egid: Gid::new_root_group(),
             sgid: Gid::new_root_group(),
+            sup_groups: alloc::vec::Vec::new(),
             caps: Capabilities::new_root(),
         }
     }
@@ -195,12 +197,14 @@ pub fn sys_setgid(ctx: &ProcessCtx, gid: usize) -> Result<usize> {
 
 pub fn sys_setreuid(ctx: &ProcessCtx, ruid: usize, euid: usize) -> Result<usize> {
     let mut creds = ctx.shared().creds.lock_save_irq();
-    let new_ruid = if ruid == usize::MAX {
+    let ruid_unchanged = ruid as u32 == u32::MAX;
+    let euid_unchanged = euid as u32 == u32::MAX;
+    let new_ruid = if ruid_unchanged {
         creds.uid
     } else {
         Uid::new(ruid as u32)
     };
-    let new_euid = if euid == usize::MAX {
+    let new_euid = if euid_unchanged {
         creds.euid
     } else {
         Uid::new(euid as u32)
@@ -209,14 +213,14 @@ pub fn sys_setreuid(ctx: &ProcessCtx, ruid: usize, euid: usize) -> Result<usize>
     let capable = creds.caps.is_capable(CapabilitiesFlags::CAP_SETUID);
 
     if !capable {
-        if ruid != usize::MAX
+        if !ruid_unchanged
             && new_ruid != creds.uid
             && new_ruid != creds.euid
             && new_ruid != creds.suid
         {
             return Err(KernelError::NotPermitted);
         }
-        if euid != usize::MAX
+        if !euid_unchanged
             && new_euid != creds.uid
             && new_euid != creds.euid
             && new_euid != creds.suid
@@ -229,7 +233,7 @@ pub fn sys_setreuid(ctx: &ProcessCtx, ruid: usize, euid: usize) -> Result<usize>
     let had_root = creds.uid == root_uid || creds.euid == root_uid || creds.suid == root_uid;
     let old_euid = creds.euid;
 
-    if ruid != usize::MAX || (euid != usize::MAX && new_euid != creds.uid) {
+    if !ruid_unchanged || (!euid_unchanged && new_euid != creds.uid) {
         creds.suid = new_euid;
     }
 
@@ -242,12 +246,14 @@ pub fn sys_setreuid(ctx: &ProcessCtx, ruid: usize, euid: usize) -> Result<usize>
 
 pub fn sys_setregid(ctx: &ProcessCtx, rgid: usize, egid: usize) -> Result<usize> {
     let mut creds = ctx.shared().creds.lock_save_irq();
-    let new_rgid = if rgid == usize::MAX {
+    let rgid_unchanged = rgid as u32 == u32::MAX;
+    let egid_unchanged = egid as u32 == u32::MAX;
+    let new_rgid = if rgid_unchanged {
         creds.gid
     } else {
         Gid::new(rgid as u32)
     };
-    let new_egid = if egid == usize::MAX {
+    let new_egid = if egid_unchanged {
         creds.egid
     } else {
         Gid::new(egid as u32)
@@ -256,14 +262,14 @@ pub fn sys_setregid(ctx: &ProcessCtx, rgid: usize, egid: usize) -> Result<usize>
     let capable = creds.caps.is_capable(CapabilitiesFlags::CAP_SETGID);
 
     if !capable {
-        if rgid != usize::MAX
+        if !rgid_unchanged
             && new_rgid != creds.gid
             && new_rgid != creds.egid
             && new_rgid != creds.sgid
         {
             return Err(KernelError::NotPermitted);
         }
-        if egid != usize::MAX
+        if !egid_unchanged
             && new_egid != creds.gid
             && new_egid != creds.egid
             && new_egid != creds.sgid
@@ -272,7 +278,7 @@ pub fn sys_setregid(ctx: &ProcessCtx, rgid: usize, egid: usize) -> Result<usize>
         }
     }
 
-    if rgid != usize::MAX || (egid != usize::MAX && new_egid != creds.gid) {
+    if !rgid_unchanged || (!egid_unchanged && new_egid != creds.gid) {
         creds.sgid = new_egid;
     }
 
@@ -284,17 +290,20 @@ pub fn sys_setregid(ctx: &ProcessCtx, rgid: usize, egid: usize) -> Result<usize>
 
 pub fn sys_setresuid(ctx: &ProcessCtx, ruid: usize, euid: usize, suid: usize) -> Result<usize> {
     let mut creds = ctx.shared().creds.lock_save_irq();
-    let new_ruid = if ruid == usize::MAX {
+    let ruid_unchanged = ruid as u32 == u32::MAX;
+    let euid_unchanged = euid as u32 == u32::MAX;
+    let suid_unchanged = suid as u32 == u32::MAX;
+    let new_ruid = if ruid_unchanged {
         creds.uid
     } else {
         Uid::new(ruid as u32)
     };
-    let new_euid = if euid == usize::MAX {
+    let new_euid = if euid_unchanged {
         creds.euid
     } else {
         Uid::new(euid as u32)
     };
-    let new_suid = if suid == usize::MAX {
+    let new_suid = if suid_unchanged {
         creds.suid
     } else {
         Uid::new(suid as u32)
@@ -303,21 +312,21 @@ pub fn sys_setresuid(ctx: &ProcessCtx, ruid: usize, euid: usize, suid: usize) ->
     let capable = creds.caps.is_capable(CapabilitiesFlags::CAP_SETUID);
 
     if !capable {
-        if ruid != usize::MAX
+        if !ruid_unchanged
             && new_ruid != creds.uid
             && new_ruid != creds.euid
             && new_ruid != creds.suid
         {
             return Err(KernelError::NotPermitted);
         }
-        if euid != usize::MAX
+        if !euid_unchanged
             && new_euid != creds.uid
             && new_euid != creds.euid
             && new_euid != creds.suid
         {
             return Err(KernelError::NotPermitted);
         }
-        if suid != usize::MAX
+        if !suid_unchanged
             && new_suid != creds.uid
             && new_suid != creds.euid
             && new_suid != creds.suid
@@ -340,17 +349,20 @@ pub fn sys_setresuid(ctx: &ProcessCtx, ruid: usize, euid: usize, suid: usize) ->
 
 pub fn sys_setresgid(ctx: &ProcessCtx, rgid: usize, egid: usize, sgid: usize) -> Result<usize> {
     let mut creds = ctx.shared().creds.lock_save_irq();
-    let new_rgid = if rgid == usize::MAX {
+    let rgid_unchanged = rgid as u32 == u32::MAX;
+    let egid_unchanged = egid as u32 == u32::MAX;
+    let sgid_unchanged = sgid as u32 == u32::MAX;
+    let new_rgid = if rgid_unchanged {
         creds.gid
     } else {
         Gid::new(rgid as u32)
     };
-    let new_egid = if egid == usize::MAX {
+    let new_egid = if egid_unchanged {
         creds.egid
     } else {
         Gid::new(egid as u32)
     };
-    let new_sgid = if sgid == usize::MAX {
+    let new_sgid = if sgid_unchanged {
         creds.sgid
     } else {
         Gid::new(sgid as u32)
@@ -359,21 +371,21 @@ pub fn sys_setresgid(ctx: &ProcessCtx, rgid: usize, egid: usize, sgid: usize) ->
     let capable = creds.caps.is_capable(CapabilitiesFlags::CAP_SETGID);
 
     if !capable {
-        if rgid != usize::MAX
+        if !rgid_unchanged
             && new_rgid != creds.gid
             && new_rgid != creds.egid
             && new_rgid != creds.sgid
         {
             return Err(KernelError::NotPermitted);
         }
-        if egid != usize::MAX
+        if !egid_unchanged
             && new_egid != creds.gid
             && new_egid != creds.egid
             && new_egid != creds.sgid
         {
             return Err(KernelError::NotPermitted);
         }
-        if sgid != usize::MAX
+        if !sgid_unchanged
             && new_sgid != creds.gid
             && new_sgid != creds.egid
             && new_sgid != creds.sgid
@@ -448,4 +460,67 @@ pub async fn sys_setsid(ctx: &ProcessCtx) -> Result<usize> {
     *process.sid.lock_save_irq() = Sid(new_sid);
 
     Ok(new_sid as _)
+}
+
+const MAX_SUP_GROUPS: usize = 65_536;
+
+/// Linux `getgroups(2)` (x86_64 nr=115).
+#[cfg_attr(target_arch = "aarch64", expect(dead_code))]
+pub async fn sys_getgroups(ctx: &ProcessCtx, size: i32, list: TUA<u32>) -> Result<usize> {
+    if size < 0 {
+        return Err(KernelError::InvalidValue);
+    }
+    let groups: alloc::vec::Vec<u32> = ctx
+        .shared()
+        .creds
+        .lock_save_irq()
+        .sup_groups
+        .iter()
+        .copied()
+        .map(u32::from)
+        .collect();
+    if size == 0 {
+        return Ok(groups.len());
+    }
+    if (size as usize) < groups.len() {
+        return Err(KernelError::InvalidValue);
+    }
+    if !groups.is_empty() {
+        if list.is_null() {
+            return Err(KernelError::Fault);
+        }
+        for (i, gid) in groups.iter().copied().enumerate() {
+            copy_to_user(list.add_objs(i), gid).await?;
+        }
+    }
+    Ok(groups.len())
+}
+
+/// Linux `setgroups(2)` (x86_64 nr=116).
+#[cfg_attr(target_arch = "aarch64", expect(dead_code))]
+pub async fn sys_setgroups(ctx: &ProcessCtx, size: i32, list: TUA<u32>) -> Result<usize> {
+    if size < 0 || (size as usize) > MAX_SUP_GROUPS {
+        return Err(KernelError::InvalidValue);
+    }
+    {
+        let creds = ctx.shared().creds.lock_save_irq();
+        let is_root = u32::from(creds.euid()) == 0;
+        let has_cap = creds.caps().is_capable(CapabilitiesFlags::CAP_SETGID);
+        if !is_root && !has_cap {
+            return Err(KernelError::NotPermitted);
+        }
+    }
+    let count = size as usize;
+    let mut new_groups = alloc::vec::Vec::with_capacity(count);
+    if count > 0 {
+        if list.is_null() {
+            return Err(KernelError::Fault);
+        }
+        for i in 0..count {
+            let gid: u32 = crate::memory::uaccess::copy_from_user(list.add_objs(i)).await?;
+            new_groups.push(Gid::from(u64::from(gid)));
+        }
+    }
+    ctx.shared().creds.lock_save_irq().sup_groups = new_groups;
+    Ok(0)
 }

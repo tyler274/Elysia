@@ -51,6 +51,7 @@ pub const EAFNOSUPPORT: isize = -97;
 pub const EOPNOTSUPP: isize = -95;
 pub const EOVERFLOW: isize = -75;
 pub const ETIMEDOUT: isize = -110;
+pub const ECONNREFUSED: isize = -111;
 pub const EOWNERDEAD: isize = -130;
 pub const ECANCELED: isize = -125;
 /// Capsicum errnos, numbered as in the Linux Capsicum port.
@@ -79,7 +80,9 @@ pub fn kern_err_to_syscall(err: KernelError) -> isize {
         KernelError::Fs(FsError::ReadOnlyFilesystem) => EROFS,
         KernelError::Fs(FsError::Io) => EIO,
         KernelError::Fs(FsError::TooManyFiles) => EMFILE,
-        KernelError::Fs(FsError::NoDevice) => ENODEV,
+        KernelError::Fs(FsError::NoDevice) | KernelError::Fs(FsError::DriverNotFound) => ENODEV,
+        KernelError::Fs(FsError::CrossDevice) => EXDEV,
+        KernelError::Fs(FsError::InvalidFs) | KernelError::Fs(FsError::OutOfBounds) => EINVAL,
         KernelError::Fs(FsError::Loop) => ELOOP,
         KernelError::NotATty => ENOTTY,
         KernelError::SeekPipe => ESPIPE,
@@ -99,6 +102,7 @@ pub fn kern_err_to_syscall(err: KernelError) -> isize {
         KernelError::NoSpace => ENOSPC,
         KernelError::Overflow => EOVERFLOW,
         KernelError::OwnerDead => EOWNERDEAD,
+        KernelError::Other("connection refused") => ECONNREFUSED,
         e => todo!("{e}"),
     }
 }
@@ -140,6 +144,9 @@ mod tests {
             (KernelError::Fs(FsError::ReadOnlyFilesystem), EROFS),
             (KernelError::Fs(FsError::TooManyFiles), EMFILE),
             (KernelError::Fs(FsError::NoDevice), ENODEV),
+            (KernelError::Fs(FsError::DriverNotFound), ENODEV),
+            (KernelError::Fs(FsError::CrossDevice), EXDEV),
+            (KernelError::Other("connection refused"), ECONNREFUSED),
             (KernelError::Fs(FsError::Loop), ELOOP),
         ];
         for (err, expected) in cases {

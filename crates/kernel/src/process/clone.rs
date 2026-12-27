@@ -258,6 +258,11 @@ pub async fn sys_clone(
                 sud_armed: core::sync::atomic::AtomicBool::new(false),
                 sud: SpinLock::new(None),
                 hardening: SpinLock::new(*current_task.hardening.lock_save_irq()),
+                oom_score_adj: core::sync::atomic::AtomicI32::new(
+                    current_task
+                        .oom_score_adj
+                        .load(core::sync::atomic::Ordering::Relaxed),
+                ),
             }),
             in_syscall: false,
         }

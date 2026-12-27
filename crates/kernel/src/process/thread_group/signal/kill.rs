@@ -107,6 +107,27 @@ pub fn sys_tgkill(ctx: &ProcessCtx, tgid: PidT, tid: PidT, signal: UserSigId) ->
         .and_then(|t| t.upgrade())
         .ok_or(KernelError::NoProcess)?;
 
+    if tgid as u32 != ctx.shared().process.tgid.value() {
+        let (euid, ruid, has_cap_kill) = {
+            let sc = ctx.shared().creds.lock_save_irq();
+            (
+                u32::from(sc.euid()),
+                u32::from(sc.uid()),
+                sc.caps()
+                    .is_capable(elysia_lib::proc::caps::CapabilitiesFlags::CAP_KILL),
+            )
+        };
+        if euid != 0 && !has_cap_kill {
+            let (tuid, tsuid) = {
+                let tc = task.creds.lock_save_irq();
+                (u32::from(tc.uid()), u32::from(tc.suid()))
+            };
+            if euid != tuid && euid != tsuid && ruid != tuid && ruid != tsuid {
+                return Err(KernelError::NotPermitted);
+            }
+        }
+    }
+
     let raw_sig = signal.raw();
     if raw_sig == 0 {
         let _ = ctx;

@@ -27,6 +27,13 @@ pub trait SocketOps: Send + Sync {
         Err(KernelError::NotSupported)
     }
 
+    async fn accept_with_flags(
+        &self,
+        _nonblock: bool,
+    ) -> elysia_lib::error::Result<(Box<dyn SocketOps>, SockAddr)> {
+        self.accept().await
+    }
+
     async fn recv(
         &mut self,
         ctx: &mut FileCtx,
@@ -99,6 +106,24 @@ pub trait SocketOps: Send + Sync {
     }
 
     fn set_rcvbuf(&mut self, _size: usize) {}
+
+    fn keepalive(&self) -> bool {
+        false
+    }
+
+    fn set_keepalive(&mut self, _enabled: bool) {}
+
+    fn nodelay(&self) -> bool {
+        false
+    }
+
+    fn set_nodelay(&mut self, _enabled: bool) {}
+
+    fn reuseaddr(&self) -> bool {
+        false
+    }
+
+    fn set_reuseaddr(&mut self, _enabled: bool) {}
 
     fn poll_read_ready(
         &self,

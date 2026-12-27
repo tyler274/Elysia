@@ -504,7 +504,10 @@ fn attach_transport(transport: SomeTransport<'static>, irq: Option<usize>, label
             Err(e) => warn!("Failed to attach virtio-blk ({label}): {e}"),
         },
         DeviceType::Network => match VirtioNetDevice::attach(transport, irq, label) {
-            Ok(dev) => NET_DEVICES.lock_save_irq().push(dev),
+            Ok(dev) => {
+                NET_DEVICES.lock_save_irq().push(Arc::clone(&dev));
+                crate::net::register_virtio_net(dev);
+            }
             Err(e) => warn!("Failed to attach virtio-net ({label}): {e}"),
         },
         DeviceType::EntropySource => {

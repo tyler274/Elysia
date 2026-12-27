@@ -37,14 +37,16 @@ pub enum TaskFileType {
     UidMap,
     /// `/proc/<pid>/gid_map`.
     GidMap,
+    /// `/proc/<pid>/oom_score_adj`.
+    OomScoreAdj,
 }
 
 impl TaskFileType {
-    /// Returns the POSIX permission mode bits (`0o644` for writable userns files).
+    /// Returns the POSIX permission mode bits (`0o644` for writable userns/oom files).
     #[must_use]
     pub const fn mode_bits(self) -> u16 {
         match self {
-            Self::Setgroups | Self::UidMap | Self::GidMap => 0o644,
+            Self::Setgroups | Self::UidMap | Self::GidMap | Self::OomScoreAdj => 0o644,
             _ => 0o444,
         }
     }
@@ -73,6 +75,7 @@ impl FromStr for TaskFileType {
             "setgroups" => Ok(Self::Setgroups),
             "uid_map" => Ok(Self::UidMap),
             "gid_map" => Ok(Self::GidMap),
+            "oom_score_adj" => Ok(Self::OomScoreAdj),
             _ => Err(()),
         }
     }
@@ -105,6 +108,18 @@ pub fn parse_setgroups(text: &str) -> Result<bool, ProcMapError> {
         "allow" => Ok(false),
         _ => Err(ProcMapError::InvalidValue),
     }
+}
+
+/// Parses and validates a `/proc/<pid>/oom_score_adj` write (`-1000..=1000`).
+pub fn parse_oom_score_adj(text: &str) -> Result<i32, ProcMapError> {
+    let val: i32 = text
+        .trim()
+        .parse()
+        .map_err(|_| ProcMapError::InvalidValue)?;
+    if !(-1000..=1000).contains(&val) {
+        return Err(ProcMapError::InvalidValue);
+    }
+    Ok(val)
 }
 
 /// Parses and validates a single `uid_map` / `gid_map` range line.
@@ -322,6 +337,24 @@ mod tests {
         assert_eq!(TaskFileType::Status.mode_bits(), 0o444);
         assert!(TaskFileType::Exe.is_symlink());
         assert!(!TaskFileType::Maps.is_symlink());
+    }
+
+    #[test]
+    fn oom_score_adj_parse_and_mode() {
+        assert_eq!(
+            "oom_score_adj".parse::<TaskFileType>(),
+            Ok(TaskFileType::OomScoreAdj)
+        );
+        assert_eq!(TaskFileType::OomScoreAdj.mode_bits(), 0o644);
+        assert_eq!(parse_oom_score_adj("0\n"), Ok(0));
+        assert_eq!(parse_oom_score_adj("-1000"), Ok(-1000));
+        assert_eq!(parse_oom_score_adj("1000\n"), Ok(1000));
+        assert_eq!(
+            parse_oom_score_adj("-1001"),
+            Err(ProcMapError::InvalidValue)
+        );
+        assert_eq!(parse_oom_score_adj("1001"), Err(ProcMapError::InvalidValue));
+        assert_eq!(parse_oom_score_adj("abc"), Err(ProcMapError::InvalidValue));
     }
 
     #[test]

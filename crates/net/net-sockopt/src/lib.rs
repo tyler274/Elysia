@@ -22,6 +22,8 @@ pub const SO_ERROR: i32 = 4;
 pub const SO_SNDBUF: i32 = 7;
 /// Receive buffer size (`SO_RCVBUF`).
 pub const SO_RCVBUF: i32 = 8;
+/// Enable TCP keep-alive probes (`SO_KEEPALIVE`).
+pub const SO_KEEPALIVE: i32 = 9;
 /// Enable credential passing (`SO_PASSCRED`).
 pub const SO_PASSCRED: i32 = 16;
 /// Query peer credentials (`SO_PEERCRED`).
@@ -44,6 +46,10 @@ pub const SO_PROTOCOL: i32 = 38;
 pub const SO_DOMAIN: i32 = 39;
 /// Pass descriptor rights (`SO_PASSRIGHTS`).
 pub const SO_PASSRIGHTS: i32 = 83;
+/// TCP protocol option level (`IPPROTO_TCP`).
+pub const IPPROTO_TCP: i32 = 6;
+/// Disable Nagle's algorithm (`TCP_NODELAY`).
+pub const TCP_NODELAY: i32 = 1;
 
 /// Default socket buffer size reported when not overridden.
 pub const DEFAULT_SOCKBUF: usize = 212_992;

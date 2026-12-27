@@ -11,11 +11,19 @@ use crate::process::fd_table::Fd;
 use crate::sched::syscall_ctx::ProcessCtx;
 
 use net_sockopt::{
-    SO_ACCEPTCONN, SO_DOMAIN, SO_ERROR, SO_PASSCRED, SO_PASSRIGHTS, SO_PASSSEC, SO_PEERCRED,
-    SO_PROTOCOL, SO_RCVBUF, SO_RCVBUFFORCE, SO_REUSEADDR, SO_SNDBUF, SO_SNDBUFFORCE, SO_TIMESTAMP,
-    SO_TIMESTAMPNS, SO_TYPE, SOL_SOCKET, clamp_sockbuf, encode_ucred_bytes, opt_copy_len,
-    validate_i32_opt,
+    IPPROTO_TCP, SO_ACCEPTCONN, SO_DOMAIN, SO_ERROR, SO_KEEPALIVE, SO_PASSCRED, SO_PASSRIGHTS,
+    SO_PASSSEC, SO_PEERCRED, SO_PROTOCOL, SO_RCVBUF, SO_RCVBUFFORCE, SO_REUSEADDR, SO_SNDBUF,
+    SO_SNDBUFFORCE, SO_TIMESTAMP, SO_TIMESTAMPNS, SO_TYPE, SOL_SOCKET, TCP_NODELAY, clamp_sockbuf,
+    encode_ucred_bytes, opt_copy_len, validate_i32_opt,
 };
+
+async fn read_socklen(ptr: TUA<SocketLen>) -> Result<usize> {
+    let raw = copy_from_user(ptr).await?;
+    if (raw as i32) < 0 {
+        return Err(KernelError::InvalidValue);
+    }
+    Ok(raw as usize)
+}
 
 pub async fn sys_setsockopt(
     ctx: &ProcessCtx,
@@ -35,11 +43,35 @@ pub async fn sys_setsockopt(
     let (ops, _ctx) = &mut *file.lock().await;
     let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
 
+    if level == IPPROTO_TCP {
+        if optname == TCP_NODELAY {
+            validate_i32_opt(optlen as usize, optval.is_null())
+                .map_err(|_| KernelError::InvalidValue)?;
+            let val: i32 = copy_from_user(TUA::from_value(optval.value())).await?;
+            sock.set_nodelay(val != 0);
+        }
+        return Ok(0);
+    }
+
     if level != SOL_SOCKET {
         return Ok(0);
     }
 
     match optname {
+        SO_REUSEADDR => {
+            if !optval.is_null() && optlen as usize >= size_of::<i32>() {
+                let val: i32 = copy_from_user(TUA::from_value(optval.value())).await?;
+                sock.set_reuseaddr(val != 0);
+            }
+            Ok(0)
+        }
+        SO_KEEPALIVE => {
+            validate_i32_opt(optlen as usize, optval.is_null())
+                .map_err(|_| KernelError::InvalidValue)?;
+            let val: i32 = copy_from_user(TUA::from_value(optval.value())).await?;
+            sock.set_keepalive(val != 0);
+            Ok(0)
+        }
         SO_PASSCRED => {
             validate_i32_opt(optlen as usize, optval.is_null())
                 .map_err(|_| KernelError::InvalidValue)?;
@@ -65,7 +97,7 @@ pub async fn sys_setsockopt(
             }
             Ok(0)
         }
-        SO_REUSEADDR | SO_PASSSEC | SO_TIMESTAMP | SO_TIMESTAMPNS | SO_PASSRIGHTS | 76 => Ok(0),
+        SO_PASSSEC | SO_TIMESTAMP | SO_TIMESTAMPNS | SO_PASSRIGHTS | 76 => Ok(0),
         _ => {
             log::debug!("Ignoring unsupported setsockopt(SOL_SOCKET, {optname})");
             Ok(0)
@@ -92,10 +124,22 @@ pub async fn sys_getsockopt(
         .get(fd)
         .ok_or(KernelError::BadFd)?;
 
-    let req_len = copy_from_user(optlen_ptr).await? as usize;
+    let req_len = read_socklen(optlen_ptr).await?;
 
     let (ops, _ctx) = &mut *file.lock().await;
     let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
+
+    if level == IPPROTO_TCP {
+        let val: i32 = match optname {
+            TCP_NODELAY => i32::from(sock.nodelay()),
+            _ => return Err(KernelError::OpNotSupported),
+        };
+        let copy_len = opt_copy_len(req_len, size_of::<i32>());
+        let bytes = val.to_ne_bytes();
+        copy_to_user_slice(&bytes[..copy_len], optval).await?;
+        copy_to_user(optlen_ptr, copy_len as SocketLen).await?;
+        return Ok(0);
+    }
 
     if level != SOL_SOCKET {
         return Err(KernelError::OpNotSupported);
@@ -119,10 +163,12 @@ pub async fn sys_getsockopt(
         }
         _ => {
             let val: i32 = match optname {
+                SO_REUSEADDR => i32::from(sock.reuseaddr()),
                 SO_TYPE => sock.socket_type(),
                 SO_ERROR => 0,
                 SO_SNDBUF => sock.sndbuf() as i32,
                 SO_RCVBUF => sock.rcvbuf() as i32,
+                SO_KEEPALIVE => i32::from(sock.keepalive()),
                 SO_PASSCRED => i32::from(sock.passcred()),
                 SO_ACCEPTCONN => i32::from(sock.is_listening()),
                 SO_PROTOCOL => 0,
@@ -154,7 +200,7 @@ pub async fn sys_getsockname(
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?;
-    let req_len = copy_from_user(addrlen_ptr).await? as usize;
+    let req_len = read_socklen(addrlen_ptr).await?;
     let (ops, _ctx) = &mut *file.lock().await;
     let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
     let sock_addr = sock
@@ -200,7 +246,7 @@ pub async fn sys_getpeername(
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?;
-    let req_len = copy_from_user(addrlen_ptr).await? as usize;
+    let req_len = read_socklen(addrlen_ptr).await?;
     let (ops, _ctx) = &mut *file.lock().await;
     let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
     let peer = sock.peer_addr().ok_or(KernelError::InvalidValue)?;

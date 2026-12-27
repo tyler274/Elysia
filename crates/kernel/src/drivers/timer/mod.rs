@@ -232,6 +232,10 @@ impl InterruptHandler for SysTimer {
                 }
             }
         }
+
+        // Drive smoltcp retransmissions and RX recovery on the fallback tick
+        // without blocking if another CPU holds the interface lock.
+        crate::net::poll_from_timer();
     }
 }
 

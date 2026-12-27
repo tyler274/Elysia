@@ -69,6 +69,11 @@ impl OpenFile {
         self.inode = Some(inode);
     }
 
+    /// Updates the stored absolute pathname for `/proc/<pid>/fd/<n>` readlink.
+    pub fn set_path(&mut self, path: PathBuf) {
+        self.path = Some(path);
+    }
+
     pub fn inode(&self) -> Option<Arc<dyn Inode>> {
         self.inode.clone()
     }

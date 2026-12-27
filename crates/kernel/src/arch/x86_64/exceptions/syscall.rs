@@ -831,6 +831,14 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         112 => sys_setsid(&ctx).await,
         113 => sys_setreuid(&ctx, arg1 as _, arg2 as _),
         114 => sys_setregid(&ctx, arg1 as _, arg2 as _),
+        115 => {
+            crate::process::creds::sys_getgroups(&ctx, arg1 as i32, TUA::from_value(arg2 as _))
+                .await
+        }
+        116 => {
+            crate::process::creds::sys_setgroups(&ctx, arg1 as i32, TUA::from_value(arg2 as _))
+                .await
+        }
         117 => sys_setresuid(&ctx, arg1 as _, arg2 as _, arg3 as _),
         118 => {
             sys_getresuid(
@@ -852,10 +860,6 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             .await
         }
         121 => sys_getpgid(&ctx, arg1 as _),
-        116 => {
-            crate::kernel::kmsg::sys_syslog(&ctx, arg1 as _, UA::from_value(arg2 as _), arg3 as _)
-                .await
-        }
         122 => sys_setfsuid(&ctx, arg1 as _).map_err(|e| match e {}),
         123 => sys_setfsgid(&ctx, arg1 as _).map_err(|e| match e {}),
         124 => sys_getsid(&ctx).await,

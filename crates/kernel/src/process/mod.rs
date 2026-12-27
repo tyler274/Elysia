@@ -298,6 +298,8 @@ pub struct Task {
     pub sud: SpinLock<Option<security::sud::SudConfig>>,
     /// Per-process CET `SHSTK` and ARM64 `PAC+BTI` control state (inherited on fork/clone).
     pub hardening: SpinLock<security::mitigations::ArchHardeningState>,
+    /// Linux `/proc/<pid>/oom_score_adj` adjustment (`-1000..=1000`, inherited on fork/clone).
+    pub oom_score_adj: core::sync::atomic::AtomicI32,
 }
 
 /// Per-user-namespace UID/GID mapping and `setgroups` denial state (`M7.3`).

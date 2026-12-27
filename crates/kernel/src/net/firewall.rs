@@ -268,6 +268,29 @@ pub fn configure_route(prefix: IpPrefix, out_if: &str, metric: u32) -> bool {
     })
 }
 
+/// Appends an explicit `Accept` rule to the base `input` chain for inbound TCP
+/// traffic on `in_if` targeting `dst_port`, preserving default-drop for all
+/// other ports and interfaces.
+pub fn allow_input_tcp_port(in_if: &str, dst_port: u16) -> bool {
+    let Some(pat) = IfPattern::from_str(in_if) else {
+        return false;
+    };
+    let mut fw = lock_firewall();
+    let Some(idx) = fw.ctrl.engine.table.find_chain_by_name(b"input") else {
+        return false;
+    };
+    let Some(input) = fw.ctrl.engine.table.chain_mut(idx) else {
+        return false;
+    };
+    input
+        .add_rule(Rule::new(Verdict::Accept).with_matches(&[
+            Match::InIf(pat),
+            Match::Proto(L4Proto::Tcp),
+            Match::DstPort(PortRange::exact(dst_port)),
+        ]))
+        .is_some()
+}
+
 /// Configures the egress masquerade IP address for `out_if`.
 pub fn configure_masquerade(out_if: &str, ip: IpAddr) -> bool {
     let Some(if_name) = IfName::from_name(out_if) else {

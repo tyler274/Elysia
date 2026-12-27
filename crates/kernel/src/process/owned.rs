@@ -109,6 +109,7 @@ impl OwnedTask {
             sud_armed: AtomicBool::new(false),
             sud: SpinLock::new(None),
             hardening: SpinLock::new(security::mitigations::ArchHardeningState::default()),
+            oom_score_adj: core::sync::atomic::AtomicI32::new(0),
         };
 
         Self {
@@ -170,6 +171,7 @@ impl OwnedTask {
             sud_armed: AtomicBool::new(false),
             sud: SpinLock::new(None),
             hardening: SpinLock::new(security::mitigations::ArchHardeningState::default()),
+            oom_score_adj: core::sync::atomic::AtomicI32::new(0),
         };
 
         Self {

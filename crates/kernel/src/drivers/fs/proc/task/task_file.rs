@@ -19,8 +19,8 @@ use elysia_lib::fs::{DirStream, FileType, Inode, InodeId};
 use elysia_lib::proc::caps::CapabilitiesFlags;
 pub use proc_fmt::TaskFileType;
 use proc_fmt::{
-    MapsVmaRow, ProcMapError, format_id_map, format_status, parse_id_map, parse_setgroups,
-    push_maps_line,
+    MapsVmaRow, ProcMapError, format_id_map, format_status, parse_id_map, parse_oom_score_adj,
+    parse_setgroups, push_maps_line,
 };
 
 fn map_err(err: ProcMapError) -> KernelError {
@@ -210,6 +210,9 @@ impl ProcTaskFileInode {
                 let ns = task.user_ns.lock_save_irq().clone();
                 format_id_map(ns.lock_save_irq().gid_map)
             }
+            TaskFileType::OomScoreAdj => {
+                format!("{}\n", task.oom_score_adj.load(Ordering::Relaxed))
+            }
         };
         Ok(text.into_bytes())
     }
@@ -305,12 +308,36 @@ impl Inode for ProcTaskFileInode {
     }
 
     async fn write_at(&self, _offset: u64, buf: &[u8]) -> elysia_lib::error::Result<usize> {
+        if matches!(self.file_type, TaskFileType::OomScoreAdj) {
+            let target = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
+            let text = core::str::from_utf8(buf).map_err(|_| KernelError::InvalidValue)?;
+            let new_val = parse_oom_score_adj(text).map_err(map_err)?;
+            let caller = current_work();
+            let current = target.oom_score_adj.load(Ordering::Relaxed);
+            if new_val < current || caller.process.tgid != target.process.tgid {
+                let (euid, has_cap) = {
+                    let creds = caller.creds.lock_save_irq();
+                    (
+                        u32::from(creds.euid()),
+                        creds.caps().is_capable(CapabilitiesFlags::CAP_SYS_RESOURCE),
+                    )
+                };
+                if euid != 0 && !has_cap {
+                    return Err(KernelError::NotPermitted);
+                }
+            }
+            target.oom_score_adj.store(new_val, Ordering::Relaxed);
+            return Ok(buf.len());
+        }
         self.write_userns_file(buf)
     }
 
     async fn truncate(&self, _len: u64) -> elysia_lib::error::Result<()> {
         match self.file_type {
-            TaskFileType::Setgroups | TaskFileType::UidMap | TaskFileType::GidMap => Ok(()),
+            TaskFileType::Setgroups
+            | TaskFileType::UidMap
+            | TaskFileType::GidMap
+            | TaskFileType::OomScoreAdj => Ok(()),
             _ => Err(KernelError::NotPermitted),
         }
     }
