@@ -186,13 +186,14 @@ jobs:
           "${XTASK}" release-bump --check
 
           index_has_version() {
-            local crate="$1" ver="$2" len="${#1}" prefix
+            local crate="$1" ver="$2" len="${#1}" prefix body
             if (( len == 1 )); then prefix="1"
             elif (( len == 2 )); then prefix="2"
             elif (( len == 3 )); then prefix="3/${crate:0:1}"
             else prefix="${crate:0:2}/${crate:2:2}"; fi
-            curl -sf -H "User-Agent: elysia-oidc-release/1.0" \
-              "https://index.crates.io/${prefix}/${crate}" | grep -q "\"vers\":\"${ver}\""
+            body="$(curl -sf -H "User-Agent: elysia-oidc-release/1.0" \
+              "https://index.crates.io/${prefix}/${crate}")" || return 1
+            grep -Fq "\"vers\":\"${ver}\"" <<< "${body}"
           }
 
           wait_for_index() {

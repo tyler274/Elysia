@@ -499,6 +499,10 @@ pub fn validate_manifest(repo_root: &Path, manifest: &TierManifest) -> Result<()
 /// - `--check [--manifest PATH]`
 /// - `--list-tier N [--manifest PATH]`
 /// - `--bump <patch|minor|major|alpha> (--crate NAME | --all) [--manifest PATH] [--dry-run]`
+///
+/// Note: `--bump` updates `[package].version` and the matching entry in the
+/// publish-tiers manifest only; sibling internal dependency version
+/// requirements must be updated separately when bumping a lower-tier crate.
 pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let mut manifest_path = repo_root.join("docs/release/elysia-publish-tiers.toml");
     let mut check = false;
