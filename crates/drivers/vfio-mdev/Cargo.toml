@@ -1,0 +1,20 @@
+[package]
+name = "elysia-vfio-mdev"
+version = "0.1.0"
+edition = "2024"
+description = "Clean-room no_std VFIO mediated device (mdev) bus, virtual PCIe Type-0 config/MSI-X emulation, and M28.6 fail-closed vGPU attachment policy"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/tyler274/Elysia"
+
+[lib]
+name = "vfio_mdev"
+path = "src/lib.rs"
+
+[dependencies]
+
+[target.'cfg(loom)'.dependencies]
+loom = { workspace = true }
+
+[lints]
+workspace = true

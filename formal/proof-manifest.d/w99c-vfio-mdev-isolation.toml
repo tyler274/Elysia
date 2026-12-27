@@ -1,0 +1,42 @@
+# Drop-in proof manifest entry for Wave 99 Track 99C (DAB-1832):
+# Clean-room VFIO mdev lifecycle, Type-0 PCI/MSI-X config bounds, and M28.6 vGPU policy.
+
+[[entry]]
+proof = "formal/verus/w99c_vfio_mdev_isolation.rs"
+targets = [
+    "crates/drivers/vfio-mdev/src/latch.rs",
+    "crates/drivers/vfio-mdev/src/lifecycle.rs",
+    "crates/drivers/vfio-mdev/src/pci_cfg.rs",
+    "crates/drivers/vfio-mdev/src/policy.rs",
+]
+symbols = [
+    "pack_mdev_latch",
+    "unpack_mdev_latch",
+    "MdevBus",
+    "VirtualPciConfig",
+    "MsixTable",
+    "is_protected_host_nvme",
+    "is_rtx4090_function",
+    "check_vgpu_attach",
+    "advance_restore_state",
+]
+binding = "model-bound"
+
+[entry.constants]
+MDEV_FAULT_BIT = 1
+MDEV_EPOCH_SHIFT = 1
+MAX_MDEV_EPOCH = 9223372036854775807
+MAX_MDEV_DEVICES = 64
+MAX_MDEV_TYPES = 8
+PCI_CFG_SPACE_LEN = 256
+PCI_BAR_COUNT = 6
+PCI_BAR_MIN_SIZE = 4096
+PCI_CMD_WRITABLE_MASK = 1031
+MAX_MSIX_VECTORS = 64
+PCI_VENDOR_SAMSUNG = 5197
+PCI_DEVICE_NVME_PRIMARY = 43018
+PCI_DEVICE_NVME_SECONDARY = 43020
+PCI_CLASS_MASS_STORAGE = 1
+PCI_VENDOR_NVIDIA = 4318
+PCI_DEVICE_RTX4090_GPU = 9860
+PCI_DEVICE_RTX4090_AUDIO = 8890
