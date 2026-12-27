@@ -9,6 +9,7 @@ pub mod kernel_facade;
 pub mod lexer;
 pub mod proof_drift;
 pub mod proof_ratchet;
+pub mod release;
 pub mod runners;
 pub mod stale_brand;
 pub mod unsafe_ratchet;

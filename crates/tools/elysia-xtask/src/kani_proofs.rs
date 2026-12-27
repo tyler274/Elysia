@@ -2,6 +2,7 @@
 
 use crate::kernel_facade::{FacadeMetrics, is_wiring_file};
 use crate::lexer::is_ident_byte;
+use crate::release::{BumpKind, SemVer};
 
 #[kani::proof]
 fn kani_facade_metrics_within_cap_monotonic() {
@@ -38,4 +39,30 @@ fn kani_lexer_ident_and_wiring_sound() {
     assert!(is_wiring_file("main.rs"));
     assert!(is_wiring_file("arch/x86_64/boot.rs"));
     assert!(!is_wiring_file("drivers/foo.rs"));
+}
+
+#[kani::proof]
+fn kani_semver_bump_strictly_monotonic() {
+    let major: u64 = kani::any();
+    let minor: u64 = kani::any();
+    let patch: u64 = kani::any();
+    let has_alpha: bool = kani::any();
+    let alpha_val: u64 = kani::any();
+    let cur = SemVer {
+        major,
+        minor,
+        patch,
+        alpha: if has_alpha { Some(alpha_val) } else { None },
+    };
+    assert!(!cur.is_strictly_greater(&cur));
+    for kind in [
+        BumpKind::Patch,
+        BumpKind::Minor,
+        BumpKind::Major,
+        BumpKind::Alpha,
+    ] {
+        if let Some(next) = cur.bump(kind) {
+            assert!(next.is_strictly_greater(&cur));
+        }
+    }
 }

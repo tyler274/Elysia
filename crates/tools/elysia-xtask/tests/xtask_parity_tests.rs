@@ -10,6 +10,7 @@ use elysia_xtask::proof_drift::{
     Manifest, check_drift, parse_manifest_fragment, parse_manifest_fragment_with_mode,
 };
 use elysia_xtask::proof_ratchet::{ScanReport, scan_file_into};
+use elysia_xtask::release::{BumpKind, SemVer, parse_tier_manifest, validate_manifest};
 use elysia_xtask::runners::scan_lean_escapes;
 use elysia_xtask::stale_brand::{MAX_ALLOWLIST_ENTRIES, line_matches_stale_brand, scan_repo};
 use elysia_xtask::unsafe_ratchet::scan_repo as scan_unsafe_repo;
@@ -162,4 +163,27 @@ fn unsafe_ratchet_counts_all_items_and_ignores_cfg_test_string_braces() {
     assert_eq!(totals.unsafe_traits, 1, "totals={totals:?}");
     assert_eq!(totals.unsafe_externs, 1, "totals={totals:?}");
     assert!(!totals.all_targets_forbid);
+}
+
+#[test]
+fn release_bump_validates_tiers_and_semver_monotonic() {
+    let a1 = SemVer::parse("0.1.0-alpha.1").unwrap();
+    let a2 = a1.bump(BumpKind::Alpha).unwrap();
+    let rel = a2.bump(BumpKind::Patch).unwrap();
+    let p1 = rel.bump(BumpKind::Patch).unwrap();
+    assert_eq!(a2.to_string(), "0.1.0-alpha.2");
+    assert_eq!(rel.to_string(), "0.1.0");
+    assert_eq!(p1.to_string(), "0.1.1");
+    assert!(a2.is_strictly_greater(&a1));
+    assert!(rel.is_strictly_greater(&a2));
+    assert!(p1.is_strictly_greater(&rel));
+    assert!(!a1.is_strictly_greater(&a1));
+
+    let root = repo_root();
+    let text =
+        std::fs::read_to_string(root.join("docs/release/elysia-publish-tiers.toml")).unwrap();
+    let manifest = parse_tier_manifest(&text).unwrap();
+    validate_manifest(&root, &manifest).unwrap();
+    assert_eq!(manifest.total_crates, 112);
+    assert_eq!(manifest.total_tiers, 8);
 }
