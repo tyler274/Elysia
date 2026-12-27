@@ -1,0 +1,20 @@
+[package]
+name = "elysia-macho"
+version = "0.1.0"
+edition = "2024"
+description = "Clean-room no_std macOS compatibility foundation: Universal Mach-O and dyld4 chained-fixups loader, Darwin BSD and mach_msg2/kqueue/libdispatch ABI contracts, APFS-to-ZFS hook spec, and CoreAudio/Metal bridge contracts"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/tyler274/Elysia"
+
+[lib]
+name = "macho"
+path = "src/lib.rs"
+
+[dependencies]
+
+[target.'cfg(loom)'.dependencies]
+loom = { workspace = true }
+
+[lints]
+workspace = true

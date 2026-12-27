@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "milestone": "M43.1",
+  "ticket": "DAB-1842",
+  "crate": "elysia-macho",
+  "license": "MIT OR Apache-2.0",
+  "clean_room": true,
+  "external_macho_corpus_status": "pending_m44_1_DAB-1843",
+  "hardware_status": "hardware-blocked: DAB-638",
+  "surfaces": {
+    "universal_fat32_fat64_loader": "synthetic_verified",
+    "macho64_wx_enforcement": "verified_verus_kani_miri",
+    "dyld4_chained_fixups_rebase": "verified_verus_kani_miri",
+    "darwin_bsd_syscall_dispatch": "capability_bounded_subset",
+    "mach_msg2_ipc_contract": "verified_verus_kani_miri",
+    "kqueue_and_libdispatch_contract": "verified_host_miri",
+    "apfs_to_zfs_hook_spec": "verified_host_miri",
+    "coreaudio_to_pipewire_bridge": "verified_verus_kani_miri",
+    "metal_mtlb_to_spirv_contract": "header_and_trait_only_stub_lowerer"
+  }
+}

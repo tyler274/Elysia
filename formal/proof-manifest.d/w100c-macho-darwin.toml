@@ -1,0 +1,53 @@
+[[entry]]
+proof = "formal/verus/w100c_macho_darwin.rs"
+targets = [
+    "crates/compat/macho/src/macho_loader.rs",
+    "crates/compat/macho/src/darwin_ipc.rs",
+    "crates/compat/macho/src/bridges.rs",
+    "crates/compat/macho/src/latch.rs",
+]
+symbols = [
+    "validate_wx_prot",
+    "parse_fat_slices",
+    "parse_macho64",
+    "resolve_chained_rebase",
+    "decode_darwin_syscall",
+    "validate_mach_msg2",
+    "validate_apfs_hook",
+    "validate_coreaudio_stream",
+    "validate_metallib_header",
+    "pack_darwin_latch",
+    "unpack_darwin_latch",
+    "AtomicDarwinLatch",
+]
+binding = "model-bound"
+
+[entry.constants]
+FAT_MAGIC = 0xCAFEBABE
+MH_MAGIC_64 = 0xFEEDFACF
+VM_PROT_READ = 1
+VM_PROT_WRITE = 2
+VM_PROT_EXECUTE = 4
+MAX_FAT_SLICES = 8
+MAX_LOAD_COMMANDS = 128
+MAX_SIZEOFCMDS = 65536
+MAX_CHAINED_FIXUPS = 4096
+MAX_SLICE_BYTES = 268435456
+BSD_SYSCALL_CLASS_SHIFT = 24
+MACH_TRAP_CLASS = 1
+BSD_SYSCALL_CLASS = 2
+MAX_BSD_SYSCALL_NUM = 600
+MAX_MACH_MSG_BYTES = 16384
+MAX_KQUEUE_EVENTS = 256
+MAX_DISPATCH_CONCURRENCY = 64
+MAX_APFS_PATH_BYTES = 1024
+MIN_AUDIO_SAMPLE_RATE = 8000
+MAX_AUDIO_SAMPLE_RATE = 192000
+MAX_AUDIO_CHANNELS = 32
+MAX_AUDIO_FRAMES = 4096
+MAX_METALLIB_BYTES = 16777216
+MAX_SHADER_FUNCTIONS = 512
+DARWIN_FAULT_BIT = 0x8000000000000000
+DARWIN_EPOCH_SHIFT = 32
+DARWIN_EPOCH_MASK = 0x7FFFFFFF
+DARWIN_LOADED_MASK = 0xFFFFFFFF
