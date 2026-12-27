@@ -1,0 +1,42 @@
+[[entry]]
+proof = "formal/verus/w99a_vgsp_rpc_isolation.rs"
+targets = [
+    "crates/drivers/vgsp/src/rpc.rs",
+    "crates/drivers/vgsp/src/allowlist.rs",
+    "crates/drivers/vgsp/src/handle_table.rs",
+    "crates/drivers/vgsp/src/scheduler.rs",
+    "crates/drivers/vgsp/src/latch.rs",
+]
+symbols = [
+    "parse_rpc_frame",
+    "validate_rpc_header",
+    "classify_rpc_command",
+    "is_rpc_command_allowed",
+    "authorize_rpc_frame",
+    "TenantHandleTable",
+    "TsgScheduler",
+    "pack_vgsp_latch",
+    "unpack_vgsp_latch",
+    "AtomicVgspLatch",
+]
+binding = "model-bound"
+
+[entry.constants]
+VGSP_RPC_MAGIC = 0x56475350
+VGSP_RPC_VERSION = 1
+RPC_HEADER_BYTES = 24
+MAX_RPC_PAYLOAD_BYTES = 65536
+MAX_RPC_FRAME_BYTES = 65560
+MAX_TENANTS = 64
+MAX_HANDLES_PER_TENANT = 256
+MAX_TOTAL_HANDLES = 4096
+MIN_TIMESLICE_US = 100
+MAX_TIMESLICE_US = 20000
+DEFAULT_TIMESLICE_US = 2000
+MAX_TSGS = 64
+MAX_HANG_TIMEOUT_US = 100000
+MAX_TENANT_QUOTA_US = 10000000
+VGSP_FAULT_BIT = 0x8000000000000000
+VGSP_EPOCH_SHIFT = 32
+VGSP_EPOCH_MASK = 0x7FFFFFFF
+VGSP_ACTIVE_MASK = 0xFFFFFFFF

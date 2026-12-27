@@ -1344,6 +1344,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "elysia-vgsp"
+version = "0.1.0"
+dependencies = [
+ "loom",
+]
+
+[[package]]
 name = "elysia-virtio-fs"
 version = "0.1.0"
 dependencies = [
