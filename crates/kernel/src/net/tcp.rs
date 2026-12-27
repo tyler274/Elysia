@@ -8,6 +8,7 @@ use crate::net::{
 };
 use crate::sync::SpinLock;
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use async_trait::async_trait;
@@ -90,6 +91,7 @@ where
 
 pub struct TcpSocket {
     handle: SocketHandle,
+    alive: Arc<AtomicBool>,
     local_endpoint: SpinLock<Option<IpEndpoint>>,
     backlogs: SpinLock<Vec<TcpSocket>>,
     num_backlogs: AtomicUsize,
@@ -109,6 +111,7 @@ impl TcpSocket {
         let handle = sockets().lock_save_irq().add(inner);
         TcpSocket {
             handle,
+            alive: Arc::new(AtomicBool::new(true)),
             local_endpoint: SpinLock::new(None),
             backlogs: SpinLock::new(Vec::new()),
             num_backlogs: AtomicUsize::new(0),
@@ -214,21 +217,36 @@ impl TcpSocket {
         })
     }
 
-    fn read_ready_handle(handle: SocketHandle) -> bool {
+    fn read_ready_handle(handle: SocketHandle, alive: &AtomicBool) -> bool {
+        if !alive.load(Ordering::Acquire) {
+            return true;
+        }
         let guard = sockets().lock_save_irq();
-        let sock = guard.get::<smoltcp::socket::tcp::Socket>(handle);
+        let Some((_, smoltcp::socket::Socket::Tcp(sock))) =
+            guard.iter().find(|(cur, _)| *cur == handle)
+        else {
+            return true;
+        };
         sock.can_recv() || !sock.may_recv()
     }
 
-    fn write_ready_handle(handle: SocketHandle) -> bool {
+    fn write_ready_handle(handle: SocketHandle, alive: &AtomicBool) -> bool {
+        if !alive.load(Ordering::Acquire) {
+            return true;
+        }
         let guard = sockets().lock_save_irq();
-        let sock = guard.get::<smoltcp::socket::tcp::Socket>(handle);
+        let Some((_, smoltcp::socket::Socket::Tcp(sock))) =
+            guard.iter().find(|(cur, _)| *cur == handle)
+        else {
+            return true;
+        };
         sock.can_send() || !sock.may_send()
     }
 }
 
 impl Drop for TcpSocket {
     fn drop(&mut self) {
+        self.alive.store(false, Ordering::Release);
         let should_defer = {
             let mut guard = sockets().lock_save_irq();
             let sock = guard.get_mut::<smoltcp::socket::tcp::Socket>(self.handle);
@@ -383,7 +401,7 @@ impl SocketOps for TcpSocket {
                     return Err(KernelError::TryAgain);
                 }
                 Err(KernelError::TryAgain) => {
-                    wait_socket_event(|| Self::read_ready_handle(handle)).await;
+                    wait_socket_event(|| Self::read_ready_handle(handle, &self.alive)).await;
                 }
                 Err(e) => return Err(e),
             }
@@ -443,7 +461,7 @@ impl SocketOps for TcpSocket {
                     return Err(KernelError::TryAgain);
                 }
                 Err(KernelError::TryAgain) => {
-                    wait_socket_event(|| Self::write_ready_handle(handle)).await;
+                    wait_socket_event(|| Self::write_ready_handle(handle, &self.alive)).await;
                 }
                 Err(e) => return Err(e),
             }
@@ -559,25 +577,39 @@ impl SocketOps for TcpSocket {
         &self,
     ) -> Pin<Box<dyn Future<Output = elysia_lib::error::Result<()>> + 'static + Send>> {
         let handle = self.handle;
-        let backlog_handles: Vec<SocketHandle> = self
+        let alive = Arc::clone(&self.alive);
+        let backlog_entries: Vec<(SocketHandle, Arc<AtomicBool>)> = self
             .backlogs
             .lock_save_irq()
             .iter()
-            .map(|b| b.handle)
+            .map(|b| (b.handle, Arc::clone(&b.alive)))
             .collect();
         let is_listener = self.is_listening();
 
         Box::pin(async move {
             wait_socket_event(|| {
+                if !alive.load(Ordering::Acquire) {
+                    return true;
+                }
                 let guard = sockets().lock_save_irq();
                 if is_listener {
-                    backlog_handles.iter().any(|&h| {
-                        socket_is_established_for_accept(
-                            guard.get::<smoltcp::socket::tcp::Socket>(h).state(),
-                        )
+                    backlog_entries.iter().any(|(h, entry_alive)| {
+                        if !entry_alive.load(Ordering::Acquire) {
+                            return true;
+                        }
+                        let Some((_, smoltcp::socket::Socket::Tcp(sock))) =
+                            guard.iter().find(|(cur, _)| cur == h)
+                        else {
+                            return true;
+                        };
+                        socket_is_established_for_accept(sock.state())
                     })
                 } else {
-                    let sock = guard.get::<smoltcp::socket::tcp::Socket>(handle);
+                    let Some((_, smoltcp::socket::Socket::Tcp(sock))) =
+                        guard.iter().find(|(cur, _)| *cur == handle)
+                    else {
+                        return true;
+                    };
                     sock.can_recv() || !sock.may_recv()
                 }
             })
@@ -590,8 +622,9 @@ impl SocketOps for TcpSocket {
         &self,
     ) -> Pin<Box<dyn Future<Output = elysia_lib::error::Result<()>> + 'static + Send>> {
         let handle = self.handle;
+        let alive = Arc::clone(&self.alive);
         Box::pin(async move {
-            wait_socket_event(|| Self::write_ready_handle(handle)).await;
+            wait_socket_event(|| Self::write_ready_handle(handle, &alive)).await;
             Ok(())
         })
     }

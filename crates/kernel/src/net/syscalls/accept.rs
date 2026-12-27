@@ -34,6 +34,19 @@ pub async fn sys_accept4(
         .await?;
     let new_socket = new_socket.as_file();
 
+    let req_addrlen = if !addr.is_null() {
+        if addrlen.is_null() {
+            return Err(KernelError::InvalidValue);
+        }
+        let raw_len = copy_from_user(addrlen).await?;
+        if (raw_len as i32) < 0 {
+            return Err(KernelError::InvalidValue);
+        }
+        Some(raw_len as usize)
+    } else {
+        None
+    };
+
     let open_flags = if (flags & socket_desc::NONBLOCK) != 0 {
         OpenFlags::O_NONBLOCK
     } else {
@@ -50,15 +63,7 @@ pub async fn sys_accept4(
         .fd_table
         .lock_save_irq()
         .insert_with_flags(alloc::sync::Arc::new(open_file), fd_flags)?;
-    if !addr.is_null() {
-        if addrlen.is_null() {
-            return Err(KernelError::InvalidValue);
-        }
-        let raw_len = copy_from_user(addrlen).await?;
-        if (raw_len as i32) < 0 {
-            return Err(KernelError::InvalidValue);
-        }
-        let addrlen_val = raw_len as usize;
+    if let Some(addrlen_val) = req_addrlen {
         let bytes = socket_addr.to_bytes();
         let to_copy = bytes.len().min(addrlen_val);
         copy_to_user_slice(&bytes[..to_copy], addr).await?;

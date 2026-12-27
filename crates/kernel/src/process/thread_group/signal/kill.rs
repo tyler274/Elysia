@@ -117,7 +117,7 @@ pub fn sys_tgkill(ctx: &ProcessCtx, tgid: PidT, tid: PidT, signal: UserSigId) ->
                     .is_capable(elysia_lib::proc::caps::CapabilitiesFlags::CAP_KILL),
             )
         };
-        if euid != 0 && !has_cap_kill {
+        if !has_cap_kill {
             let (tuid, tsuid) = {
                 let tc = task.creds.lock_save_irq();
                 (u32::from(tc.uid()), u32::from(tc.suid()))

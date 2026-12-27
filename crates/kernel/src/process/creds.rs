@@ -504,9 +504,7 @@ pub async fn sys_setgroups(ctx: &ProcessCtx, size: i32, list: TUA<u32>) -> Resul
     }
     {
         let creds = ctx.shared().creds.lock_save_irq();
-        let is_root = u32::from(creds.euid()) == 0;
-        let has_cap = creds.caps().is_capable(CapabilitiesFlags::CAP_SETGID);
-        if !is_root && !has_cap {
+        if !creds.caps().is_capable(CapabilitiesFlags::CAP_SETGID) {
             return Err(KernelError::NotPermitted);
         }
     }

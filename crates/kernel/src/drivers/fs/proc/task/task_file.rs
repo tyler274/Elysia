@@ -315,14 +315,12 @@ impl Inode for ProcTaskFileInode {
             let caller = current_work();
             let current = target.oom_score_adj.load(Ordering::Relaxed);
             if new_val < current || caller.process.tgid != target.process.tgid {
-                let (euid, has_cap) = {
-                    let creds = caller.creds.lock_save_irq();
-                    (
-                        u32::from(creds.euid()),
-                        creds.caps().is_capable(CapabilitiesFlags::CAP_SYS_RESOURCE),
-                    )
-                };
-                if euid != 0 && !has_cap {
+                let has_cap = caller
+                    .creds
+                    .lock_save_irq()
+                    .caps()
+                    .is_capable(CapabilitiesFlags::CAP_SYS_RESOURCE);
+                if !has_cap {
                     return Err(KernelError::NotPermitted);
                 }
             }
