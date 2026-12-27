@@ -25,6 +25,7 @@ pub mod address_space;
 pub mod allocators;
 #[cfg(feature = "alloc")]
 pub mod asi_secret;
+pub mod boot_gap_map;
 #[cfg(feature = "alloc")]
 pub mod claimed_page;
 pub mod direct_map_reserve;

@@ -1,0 +1,15 @@
+[[entry]]
+proof = "formal/verus/dab_1829_boot_gap_map.rs"
+targets = [
+  "crates/core/memory/src/boot_gap_map.rs",
+  "crates/kernel/src/arch/x86_64/boot/paging.rs",
+]
+symbols = [
+  "MAX_GAP_RANGES",
+  "PhysRange",
+  "align_page_range_above",
+  "subtract_phys_range_list",
+  "collect_uncovered_page_ranges",
+]
+constants = { MAX_GAP_RANGES = 64 }
+binding = "model-bound"

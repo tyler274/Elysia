@@ -10,6 +10,9 @@ use elysia_lib::{
     memory::{
         PAGE_SIZE,
         address::{IdentityTranslator, PA, TPA, VA},
+        boot_gap_map::{
+            MAX_GAP_RANGES, PhysRange, align_page_range_above, collect_uncovered_page_ranges,
+        },
         paging::{
             NullTlbInvalidator, PageAllocator, PageTableMapper, PagingContext, PgTable,
             PgTableArray, permissions::PtePermissions,
@@ -194,23 +197,10 @@ pub unsafe fn setup_memory_and_paging(pvh: &PvhBootInfo) -> Result<MemorySetupSu
         &mut ctx,
     )?;
 
-    // 1b. Linear physical map at `PAGE_OFFSET` for all usable RAM regions.
-    {
-        let alloc_guard = INITAL_ALLOCATOR.lock_save_irq();
-        let alloc = alloc_guard.as_ref().ok_or(KernelError::NoMemory)?;
-        for mem_region in alloc.get_memory_list().iter() {
-            map_range(
-                kernel_pml4,
-                MapAttributes {
-                    phys: mem_region,
-                    virt: mem_region.map_via::<PageOffsetTranslator>(),
-                    mem_type: MemoryType::WB,
-                    perms: PtePermissions::rw(false),
-                },
-                &mut ctx,
-            )?;
-        }
-    }
+    // 1b + 1c. Linear physical map at `PAGE_OFFSET` for all usable RAM regions
+    //          plus any uncovered page-aligned gaps inside the kernel footprint
+    //          or PVH metadata pages above 1 MiB.
+    map_linear_ram_and_gaps(kernel_pml4, pvh, image_phys_start, image_phys_end, &mut ctx)?;
 
     // 2. Higher-half W^X kernel image mappings.
     let text_start = (&raw const __text_start).addr();
@@ -263,4 +253,93 @@ pub unsafe fn setup_memory_and_paging(pvh: &PvhBootInfo) -> Result<MemorySetupSu
         total_ram_bytes,
         kernel_pml4,
     })
+}
+
+/// Maps all usable RAM regions and any uncovered page-aligned gaps inside the
+/// kernel physical footprint or PVH metadata pages above 1 MiB at `PAGE_OFFSET`
+/// (WB, RW).
+///
+/// OVMF Q35 marks regions such as `0x800000..0x900000` (`EFI_ACPI_MEMORY_NVS` /
+/// reserved) non-RAM inside `.data+.bss`, leaving `StaticPageAllocator`'s PML4
+/// page unmapped under `PAGE_OFFSET` when only `HVM_MEMMAP_TYPE_RAM` is mapped.
+fn map_linear_ram_and_gaps<PAlloc, PMap, TlbInv>(
+    kernel_pml4: TPA<PgTableArray<PML4Table>>,
+    pvh: &PvhBootInfo,
+    image_phys_start: PA,
+    image_phys_end: PA,
+    ctx: &mut PagingContext<'_, PAlloc, PMap, TlbInv>,
+) -> Result<()>
+where
+    PAlloc: PageAllocator,
+    PMap: PageTableMapper,
+    TlbInv: elysia_lib::memory::paging::TLBInvalidator,
+{
+    let mut ram_ranges = [PhysRange::EMPTY; super::pvh::MAX_MEMMAP_ENTRIES];
+    let mut ram_len = 0usize;
+    {
+        let alloc_guard = INITAL_ALLOCATOR.lock_save_irq();
+        let alloc = alloc_guard.as_ref().ok_or(KernelError::NoMemory)?;
+        for mem_region in alloc.get_memory_list().iter() {
+            if ram_len >= ram_ranges.len() {
+                return Err(KernelError::NoMemory);
+            }
+            let start = mem_region.start_address().value();
+            let end = mem_region.end_address().value();
+            ram_ranges[ram_len] = PhysRange::new(start, end);
+            ram_len += 1;
+            map_range(
+                kernel_pml4,
+                MapAttributes {
+                    phys: mem_region,
+                    virt: mem_region.map_via::<PageOffsetTranslator>(),
+                    mem_type: MemoryType::WB,
+                    perms: PtePermissions::rw(false),
+                },
+                ctx,
+            )?;
+        }
+    }
+
+    let mut targets = [PhysRange::EMPTY; 4];
+    let mut target_len = 0usize;
+    for &(pa, len) in &[
+        (
+            image_phys_start.value(),
+            image_phys_end
+                .value()
+                .saturating_sub(image_phys_start.value()),
+        ),
+        (pvh.start_info_paddr, PAGE_SIZE),
+        (pvh.memmap_paddr, PAGE_SIZE),
+        (pvh.cmdline_paddr, pvh.cmdline_bytes_len().max(1)),
+    ] {
+        if let Some(range) = align_page_range_above(pa, len, LOW_MEM_RESERVE_END) {
+            targets[target_len] = range;
+            target_len += 1;
+        }
+    }
+    let mut gaps = [PhysRange::EMPTY; MAX_GAP_RANGES];
+    let gap_count =
+        collect_uncovered_page_ranges(&targets[..target_len], &ram_ranges[..ram_len], &mut gaps)
+            .map_err(|_| KernelError::NoMemory)?;
+    for &gap in &gaps[..gap_count] {
+        let gap_region = PhysMemoryRegion::new(PA::from_value(gap.start), gap.len());
+        map_range(
+            kernel_pml4,
+            MapAttributes {
+                phys: gap_region,
+                virt: gap_region.map_via::<PageOffsetTranslator>(),
+                mem_type: MemoryType::WB,
+                perms: PtePermissions::rw(false),
+            },
+            ctx,
+        )?;
+        serial::write_fmt(format_args!(
+            "[elysia-x86_64] mapped PAGE_OFFSET gap PA=0x{:08x}..0x{:08x} ({} bytes)\n",
+            gap.start,
+            gap.end,
+            gap.len(),
+        ));
+    }
+    Ok(())
 }
