@@ -169,14 +169,21 @@ pub fn run_verify_verus(repo_root: &Path, args: &[String]) -> Result<(), String>
     Ok(())
 }
 
-/// Executes `verify-lean [--jobs N]` across top-level and colocated `.lean` proofs.
+/// Executes `verify-lean [--jobs N] [--escape-scan-only]` across top-level and colocated `.lean` proofs.
 pub fn run_verify_lean(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    let escape_scan_only = args.iter().any(|a| a == "--escape-scan-only");
+    let lean_opt = resolve_lean_bin();
+    if lean_opt.is_none() && !escape_scan_only {
+        return Err(
+            "lean binary not found in $LEAN or PATH (pass --escape-scan-only to opt into static scan only)"
+                .to_string(),
+        );
+    }
     let all = discover_proofs(repo_root)?;
     let proofs: Vec<String> = all.into_iter().filter(|p| p.ends_with(".lean")).collect();
     if proofs.is_empty() {
         return Err("no Lean .lean proof files discovered".to_string());
     }
-    let lean_opt = resolve_lean_bin();
     let jobs = parse_jobs(args).min(proofs.len()).max(1);
     let next_idx = AtomicUsize::new(0);
     let failures = AtomicUsize::new(0);
@@ -240,7 +247,7 @@ pub fn run_verify_lean(repo_root: &Path, args: &[String]) -> Result<(), String> 
     let mode = if lean_opt.is_some() {
         "escape-scan + lean typecheck"
     } else {
-        "escape-scan only (lean binary not on PATH)"
+        "escape-scan only (explicit --escape-scan-only)"
     };
     println!(
         "verify-lean: OK ({} Lean modules passed [{mode}], jobs={jobs})",

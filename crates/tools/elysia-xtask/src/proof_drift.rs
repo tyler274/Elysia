@@ -121,18 +121,26 @@ fn parse_toml_inline_ints(raw: &str) -> Result<BTreeMap<String, i128>, String> {
 }
 
 /// Parses a single proof-manifest TOML file or fragment.
-pub fn parse_manifest_fragment(text: &str, out: &mut Manifest) -> Result<(), String> {
+///
+/// When `allow_ratchet` is `false`, any `[ratchet]` table is rejected so drop-in
+/// and colocated fragments cannot weaken `max_unbound_proofs` or `max_orphan_crates`.
+pub fn parse_manifest_fragment_with_mode(
+    text: &str,
+    out: &mut Manifest,
+    allow_ratchet: bool,
+) -> Result<(), String> {
     enum Sec {
         None,
         Ratchet,
         Entry(ManifestEntry),
+        EntryConstants(ManifestEntry),
     }
     let mut sec = Sec::None;
-    let flush = |sec: &mut Sec, entries: &mut Vec<ManifestEntry>| {
-        if let Sec::Entry(e) = std::mem::replace(sec, Sec::None) {
-            entries.push(e);
-        }
-    };
+    let flush =
+        |sec: &mut Sec, entries: &mut Vec<ManifestEntry>| match std::mem::replace(sec, Sec::None) {
+            Sec::Entry(e) | Sec::EntryConstants(e) => entries.push(e),
+            Sec::None | Sec::Ratchet => {}
+        };
 
     let raw_lines: Vec<&str> = text.lines().collect();
     let mut idx = 0usize;
@@ -143,6 +151,9 @@ pub fn parse_manifest_fragment(text: &str, out: &mut Manifest) -> Result<(), Str
             continue;
         }
         if line == "[ratchet]" {
+            if !allow_ratchet {
+                return Err("drop-in manifest must not define [ratchet]".to_string());
+            }
             flush(&mut sec, &mut out.entries);
             sec = Sec::Ratchet;
             continue;
@@ -150,6 +161,20 @@ pub fn parse_manifest_fragment(text: &str, out: &mut Manifest) -> Result<(), Str
         if line == "[[entry]]" {
             flush(&mut sec, &mut out.entries);
             sec = Sec::Entry(ManifestEntry::default());
+            continue;
+        }
+        if line == "[entry.constants]" {
+            sec = match std::mem::replace(&mut sec, Sec::None) {
+                Sec::Entry(e) | Sec::EntryConstants(e) => Sec::EntryConstants(e),
+                other => other,
+            };
+            if !matches!(sec, Sec::EntryConstants(_)) {
+                return Err("[entry.constants] appears outside [[entry]]".to_string());
+            }
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            flush(&mut sec, &mut out.entries);
             continue;
         }
         let Some((k, v_first)) = line.split_once('=') else {
@@ -195,11 +220,22 @@ pub fn parse_manifest_fragment(text: &str, out: &mut Manifest) -> Result<(), Str
                 "constants" => entry.constants = parse_toml_inline_ints(&val)?,
                 _ => {}
             },
+            Sec::EntryConstants(entry) => {
+                let ck = key.trim_matches('"').to_string();
+                let cv = eval_int_expr(val.trim())
+                    .ok_or_else(|| format!("invalid integer constant '{ck} = {}'", val.trim()))?;
+                entry.constants.insert(ck, cv);
+            }
             Sec::None => {}
         }
     }
     flush(&mut sec, &mut out.entries);
     Ok(())
+}
+
+/// Parses a root proof-manifest TOML file (allows `[ratchet]`).
+pub fn parse_manifest_fragment(text: &str, out: &mut Manifest) -> Result<(), String> {
+    parse_manifest_fragment_with_mode(text, out, true)
 }
 
 /// Discovers all Verus and Lean proof files across top-level `formal/` and colocated `crates/`.
@@ -417,7 +453,8 @@ pub fn check_drift(repo_root: &Path) -> Result<(usize, usize, usize, usize), Str
         frags.sort();
         for f in frags {
             let txt = fs::read_to_string(&f).map_err(|e| e.to_string())?;
-            parse_manifest_fragment(&txt, &mut manifest)?;
+            parse_manifest_fragment_with_mode(&txt, &mut manifest, false)
+                .map_err(|e| format!("{}: {e}", f.display()))?;
         }
     }
 
@@ -428,7 +465,8 @@ pub fn check_drift(repo_root: &Path) -> Result<(usize, usize, usize, usize), Str
         coloc.sort();
         for f in coloc {
             let txt = fs::read_to_string(&f).map_err(|e| e.to_string())?;
-            parse_manifest_fragment(&txt, &mut manifest)?;
+            parse_manifest_fragment_with_mode(&txt, &mut manifest, false)
+                .map_err(|e| format!("{}: {e}", f.display()))?;
         }
     }
 

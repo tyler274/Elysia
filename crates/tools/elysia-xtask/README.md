@@ -4,13 +4,13 @@ Pure-Rust, zero-dependency (`std`-only, `#![forbid(unsafe_code)]`, `publish = fa
 
 ## Subcommands
 
-- `proof-ratchet [--json]`: replaces `scripts/proof-ratchet.sh` + `proof-ratchet-scan.awk` without `jq`, `awk`, or Python. Verifies `formal/proof-ratchet.json` (`verus_proof_fns`, `kani_harnesses`, `loom_tests`, approved escapes) and `formal/tcb-ratchet.json` (`forbid` crate share).
+- `proof-ratchet [--json]`: replaces `scripts/proof-ratchet.sh` + `proof-ratchet-scan.awk` without `jq`, `awk`, or Python. Verifies `formal/proof-ratchet.json` (`verus_proof_fns`, `kani_harnesses`, `loom_tests`, and `approved_escapes`).
 - `proof-drift`: replaces `scripts/check-proof-drift.py`, discovering both top-level `formal/{verus,lean,proof-manifest.d}` and colocated `crates/**/formal/{verus,lean,proof-manifest.toml}` proofs, validating bindings, targets, Rust symbol definitions, mirrored integer constants, and ratchet caps.
 - `kernel-facade-boundary [--check|--update|--json]`: replaces `scripts/check-kernel-facade-boundary.py` (`elysian-kernel-facade-ratchet/v1`).
 - `stale-brand [--self-test]`: replaces `scripts/check-no-stale-brand-refs.sh`, checking tracked files against `scripts/stale-brand-allowlist.txt`.
 - `unsafe-ratchet [--baseline PATH]`: replaces `scripts/check-unsafe-ratchet.py` (`elysian-unsafe-ratchet/v1`).
 - `verify-verus [--jobs N]`: parallel `std::thread::scope` Verus runner covering top-level and colocated proofs (resolves `verus` from `$VERUS_BIN`, `PATH`, or `~/.cache/elysia-verus/`).
-- `verify-lean [--jobs N]`: parallel `std::thread::scope` Lean 4 escape scanner and type-checker covering top-level and colocated proofs (resolves `lean` from `$LEAN` or `PATH`).
+- `verify-lean [--jobs N] [--escape-scan-only]`: parallel `std::thread::scope` Lean 4 escape scanner and type-checker covering top-level and colocated proofs (resolves `lean` from `$LEAN` or `PATH`; fails closed when `lean` is absent unless `--escape-scan-only` is passed).
 
 ## Safety
 

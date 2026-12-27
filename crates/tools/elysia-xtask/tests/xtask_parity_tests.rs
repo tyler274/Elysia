@@ -6,9 +6,13 @@ use std::process::Command;
 use elysia_xtask::json::parse_json;
 use elysia_xtask::kernel_facade::{load_baseline, measure_kernel_src};
 use elysia_xtask::lexer::{eval_int_expr, strip_lean_comments, strip_rust_comments};
-use elysia_xtask::proof_drift::{Manifest, check_drift, parse_manifest_fragment};
+use elysia_xtask::proof_drift::{
+    Manifest, check_drift, parse_manifest_fragment, parse_manifest_fragment_with_mode,
+};
+use elysia_xtask::proof_ratchet::{ScanReport, scan_file_into};
 use elysia_xtask::runners::scan_lean_escapes;
 use elysia_xtask::stale_brand::{MAX_ALLOWLIST_ENTRIES, line_matches_stale_brand, scan_repo};
+use elysia_xtask::unsafe_ratchet::scan_repo as scan_unsafe_repo;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -78,6 +82,84 @@ fn parity_kernel_facade_and_stale_brand_and_drift() {
     assert!(line_matches_stale_brand(&["CU", "RIE", "_TEST"].concat()));
     assert!(!line_matches_stale_brand("elysia clean line"));
 
-    let (proofs, entries, _, _) = check_drift(&root).unwrap();
+    let (proofs, entries, _, consts) = check_drift(&root).unwrap();
     assert!(proofs > 100 && entries == proofs);
+    assert!(consts >= 600, "expected >=600 constants, got {consts}");
+}
+
+#[test]
+fn proof_drift_rejects_fragment_ratchet_and_parses_subtable_constants() {
+    let frag_with_ratchet = r#"
+[ratchet]
+max_unbound_proofs = 99
+"#;
+    let mut m = Manifest::default();
+    assert!(parse_manifest_fragment_with_mode(frag_with_ratchet, &mut m, false).is_err());
+
+    let subtable = r#"
+[[entry]]
+proof = "crates/foo/formal/verus/p.rs"
+targets = ["crates/foo/src/lib.rs"]
+symbols = ["FOO"]
+binding = "model-bound"
+
+[entry.constants]
+ALPHA = 128
+BETA = "0x10"
+"#;
+    // Use valid integer expression for BETA.
+    let subtable = subtable.replace("\"0x10\"", "0x10");
+    let mut m2 = Manifest::default();
+    parse_manifest_fragment_with_mode(&subtable, &mut m2, false).unwrap();
+    assert_eq!(m2.entries.len(), 1);
+    assert_eq!(m2.entries[0].constants.get("ALPHA"), Some(&128));
+    assert_eq!(m2.entries[0].constants.get("BETA"), Some(&16));
+}
+
+#[test]
+fn proof_ratchet_detects_escapes_and_aliases() {
+    let mut report = ScanReport::default();
+    let sample = [
+        "use kani::",
+        "assume as my_a;\n",
+        "fn f() { my_a(true); }\n",
+        "#[verifier::",
+        "external_body]\nfn g() {}\n",
+        "fn h() { ad",
+        "mit(); }\n",
+    ]
+    .concat();
+    scan_file_into("crates/x/src/lib.rs", &sample, &mut report);
+    let kinds: Vec<&str> = report.escapes.keys().map(|k| k.kind.as_str()).collect();
+    assert!(kinds.contains(&"kani::assume"), "kinds={kinds:?}");
+    assert!(kinds.contains(&"verus::external_body"), "kinds={kinds:?}");
+    assert!(kinds.contains(&"verus::admit"), "kinds={kinds:?}");
+}
+
+#[test]
+fn unsafe_ratchet_counts_all_items_and_ignores_cfg_test_string_braces() {
+    let u = ["un", "safe"].concat();
+    let tmp = std::env::temp_dir().join(format!("elysia_xtask_ur_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let src_dir = tmp.join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::write(tmp.join("Cargo.toml"), "[package]\nname = \"t\"\n").unwrap();
+    let code = format!(
+        "#[cfg(test)]\nmod t {{\n    fn s() {{ let _ = \"{{{{}}\"; {u} {{}} }}\n}}\n\
+         pub fn p() {{ {u} {{ let _ = 1; }} }}\n\
+         pub {u} fn f() {{}}\n\
+         {u} impl Send for () {{}}\n\
+         {u} trait T {{}}\n\
+         {u} extern \"C\" {{ fn c(); }}\n"
+    );
+    std::fs::write(src_dir.join("lib.rs"), code).unwrap();
+    let (crates, totals) = scan_unsafe_repo(&tmp).unwrap();
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert_eq!(crates.len(), 1);
+    assert_eq!(totals.unsafe_blocks, 1, "totals={totals:?}");
+    assert_eq!(totals.unsafe_fns, 1, "totals={totals:?}");
+    assert_eq!(totals.unsafe_impls, 1, "totals={totals:?}");
+    assert_eq!(totals.unsafe_traits, 1, "totals={totals:?}");
+    assert_eq!(totals.unsafe_externs, 1, "totals={totals:?}");
+    assert!(!totals.all_targets_forbid);
 }
