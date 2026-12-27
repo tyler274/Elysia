@@ -246,7 +246,7 @@ impl<T: Fat32Operations> Fat32DirStream<T> {
         // the number of clusters in the chain (or fixed root dir bytes on FAT16)
         // such that we never read past the end.
         Self {
-            reader: Fat32Reader::new(fs, root, max_sz),
+            reader: Fat32Reader::new_dir(fs, root, max_sz),
             offset: 0,
             lfn_buffer: Vec::new(),
             fs_id,
@@ -326,6 +326,10 @@ impl<T: Fat32Operations> Fat32DirStream<T> {
                 dir_entry.clust_high
             };
             let cluster = Cluster::from_high_low(clust_high, dir_entry.clust_low);
+            if file_type == FileType::File && dir_entry.size > 0 && cluster.0 == 0 {
+                self.lfn_buffer.clear();
+                return Err(FsError::InvalidFs.into());
+            }
             let attr = FileAttr {
                 size: dir_entry.size as u64,
                 file_type,
@@ -889,5 +893,20 @@ mod test {
         short_stream.reader =
             Fat32Reader::new(Arc::new(MockFs::new(&[b'A'; 16], 512, 1)), Cluster(2), 16);
         assert!(short_stream.next_fat32_entry().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn rejects_nonempty_file_with_zero_cluster() {
+        let sfn = DirEntryBuilder::new("BADFILE", "TXT")
+            .attributes(Fat32Attributes::ARCHIVE)
+            .cluster(0)
+            .size(64)
+            .build();
+        let fs = setup_dir_test(sfn.to_vec()).await;
+        let mut stream = Fat32DirStream::new(fs, Cluster(2));
+        assert!(matches!(
+            stream.next_fat32_entry().await,
+            Err(KernelError::Fs(FsError::InvalidFs))
+        ));
     }
 }

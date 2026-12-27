@@ -15,6 +15,9 @@ pub struct Fat32FileNode<T: Fat32Operations> {
 
 impl<T: Fat32Operations> Fat32FileNode<T> {
     pub fn new(fs: Arc<T>, root: Cluster, attr: FileAttr) -> Result<Self> {
+        if attr.size > 0 && root.0 == 0 {
+            return Err(elysia_core::error::FsError::InvalidFs.into());
+        }
         let id = InodeId::from_fsid_and_inodeid(fs.id() as _, root.value() as _);
 
         Ok(Self {
@@ -195,5 +198,32 @@ pub mod test {
         let bytes_read = inode.read_at(100, &mut buf).await.unwrap();
 
         assert_eq!(bytes_read, 0);
+    }
+
+    #[tokio::test]
+    async fn test_rejects_nonempty_file_at_cluster_zero() {
+        let fs = Arc::new(MockFs::new(b"hello", 512, 4));
+        assert!(
+            Fat32FileNode::new(
+                fs.clone(),
+                Cluster(0),
+                FileAttr {
+                    size: 5,
+                    ..FileAttr::default()
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            Fat32FileNode::new(
+                fs,
+                Cluster(0),
+                FileAttr {
+                    size: 0,
+                    ..FileAttr::default()
+                },
+            )
+            .is_ok()
+        );
     }
 }

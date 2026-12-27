@@ -7,6 +7,7 @@ pub struct Fat32Reader<T: Fat32Operations> {
     fs: Arc<T>,
     root: Cluster,
     max_sz: u64,
+    allow_fixed_root: bool,
 }
 
 impl<T: Fat32Operations> Clone for Fat32Reader<T> {
@@ -15,13 +16,28 @@ impl<T: Fat32Operations> Clone for Fat32Reader<T> {
             fs: self.fs.clone(),
             root: self.root,
             max_sz: self.max_sz,
+            allow_fixed_root: self.allow_fixed_root,
         }
     }
 }
 
 impl<T: Fat32Operations> Fat32Reader<T> {
     pub fn new(fs: Arc<T>, root: Cluster, max_sz: u64) -> Self {
-        Self { fs, root, max_sz }
+        Self {
+            fs,
+            root,
+            max_sz,
+            allow_fixed_root: false,
+        }
+    }
+
+    pub fn new_dir(fs: Arc<T>, root: Cluster, max_sz: u64) -> Self {
+        Self {
+            fs,
+            root,
+            max_sz,
+            allow_fixed_root: true,
+        }
     }
 
     pub async fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
@@ -44,7 +60,9 @@ impl<T: Fat32Operations> Fat32Reader<T> {
             return Err(elysia_core::error::FsError::InvalidFs.into());
         }
 
-        if let Some((start_sec, end_sec, _)) = self.fs.fixed_root_sectors(self.root) {
+        if self.allow_fixed_root
+            && let Some((start_sec, end_sec, _)) = self.fs.fixed_root_sectors(self.root)
+        {
             let start_sector_idx = (offset / sector_size as u64) as usize;
             let mut offset_in_sec = (offset % sector_size as u64) as usize;
             for sector in start_sec.sectors_until(end_sec).skip(start_sector_idx) {
