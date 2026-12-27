@@ -39,10 +39,9 @@ pub async fn sys_accept4(
             return Err(KernelError::InvalidValue);
         }
         let raw_len = copy_from_user(addrlen).await?;
-        if (raw_len as i32) < 0 {
-            return Err(KernelError::InvalidValue);
-        }
-        Some(raw_len as usize)
+        let len = net_sockopt::tcp_liveness::validate_socklen_u32(raw_len)
+            .map_err(|_| KernelError::InvalidValue)?;
+        Some(len)
     } else {
         None
     };

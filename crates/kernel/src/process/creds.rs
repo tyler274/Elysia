@@ -197,18 +197,16 @@ pub fn sys_setgid(ctx: &ProcessCtx, gid: usize) -> Result<usize> {
 
 pub fn sys_setreuid(ctx: &ProcessCtx, ruid: usize, euid: usize) -> Result<usize> {
     let mut creds = ctx.shared().creds.lock_save_irq();
-    let ruid_unchanged = ruid as u32 == u32::MAX;
-    let euid_unchanged = euid as u32 == u32::MAX;
-    let new_ruid = if ruid_unchanged {
-        creds.uid
-    } else {
-        Uid::new(ruid as u32)
-    };
-    let new_euid = if euid_unchanged {
-        creds.euid
-    } else {
-        Uid::new(euid as u32)
-    };
+    let ruid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(ruid);
+    let euid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(euid);
+    let new_ruid = Uid::new(net_sockopt::tcp_liveness::resolve_id_param(
+        ruid,
+        u32::from(creds.uid),
+    ));
+    let new_euid = Uid::new(net_sockopt::tcp_liveness::resolve_id_param(
+        euid,
+        u32::from(creds.euid),
+    ));
 
     let capable = creds.caps.is_capable(CapabilitiesFlags::CAP_SETUID);
 
@@ -246,18 +244,16 @@ pub fn sys_setreuid(ctx: &ProcessCtx, ruid: usize, euid: usize) -> Result<usize>
 
 pub fn sys_setregid(ctx: &ProcessCtx, rgid: usize, egid: usize) -> Result<usize> {
     let mut creds = ctx.shared().creds.lock_save_irq();
-    let rgid_unchanged = rgid as u32 == u32::MAX;
-    let egid_unchanged = egid as u32 == u32::MAX;
-    let new_rgid = if rgid_unchanged {
-        creds.gid
-    } else {
-        Gid::new(rgid as u32)
-    };
-    let new_egid = if egid_unchanged {
-        creds.egid
-    } else {
-        Gid::new(egid as u32)
-    };
+    let rgid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(rgid);
+    let egid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(egid);
+    let new_rgid = Gid::new(net_sockopt::tcp_liveness::resolve_id_param(
+        rgid,
+        u32::from(creds.gid),
+    ));
+    let new_egid = Gid::new(net_sockopt::tcp_liveness::resolve_id_param(
+        egid,
+        u32::from(creds.egid),
+    ));
 
     let capable = creds.caps.is_capable(CapabilitiesFlags::CAP_SETGID);
 
@@ -290,24 +286,21 @@ pub fn sys_setregid(ctx: &ProcessCtx, rgid: usize, egid: usize) -> Result<usize>
 
 pub fn sys_setresuid(ctx: &ProcessCtx, ruid: usize, euid: usize, suid: usize) -> Result<usize> {
     let mut creds = ctx.shared().creds.lock_save_irq();
-    let ruid_unchanged = ruid as u32 == u32::MAX;
-    let euid_unchanged = euid as u32 == u32::MAX;
-    let suid_unchanged = suid as u32 == u32::MAX;
-    let new_ruid = if ruid_unchanged {
-        creds.uid
-    } else {
-        Uid::new(ruid as u32)
-    };
-    let new_euid = if euid_unchanged {
-        creds.euid
-    } else {
-        Uid::new(euid as u32)
-    };
-    let new_suid = if suid_unchanged {
-        creds.suid
-    } else {
-        Uid::new(suid as u32)
-    };
+    let ruid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(ruid);
+    let euid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(euid);
+    let suid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(suid);
+    let new_ruid = Uid::new(net_sockopt::tcp_liveness::resolve_id_param(
+        ruid,
+        u32::from(creds.uid),
+    ));
+    let new_euid = Uid::new(net_sockopt::tcp_liveness::resolve_id_param(
+        euid,
+        u32::from(creds.euid),
+    ));
+    let new_suid = Uid::new(net_sockopt::tcp_liveness::resolve_id_param(
+        suid,
+        u32::from(creds.suid),
+    ));
 
     let capable = creds.caps.is_capable(CapabilitiesFlags::CAP_SETUID);
 
@@ -349,24 +342,21 @@ pub fn sys_setresuid(ctx: &ProcessCtx, ruid: usize, euid: usize, suid: usize) ->
 
 pub fn sys_setresgid(ctx: &ProcessCtx, rgid: usize, egid: usize, sgid: usize) -> Result<usize> {
     let mut creds = ctx.shared().creds.lock_save_irq();
-    let rgid_unchanged = rgid as u32 == u32::MAX;
-    let egid_unchanged = egid as u32 == u32::MAX;
-    let sgid_unchanged = sgid as u32 == u32::MAX;
-    let new_rgid = if rgid_unchanged {
-        creds.gid
-    } else {
-        Gid::new(rgid as u32)
-    };
-    let new_egid = if egid_unchanged {
-        creds.egid
-    } else {
-        Gid::new(egid as u32)
-    };
-    let new_sgid = if sgid_unchanged {
-        creds.sgid
-    } else {
-        Gid::new(sgid as u32)
-    };
+    let rgid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(rgid);
+    let egid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(egid);
+    let sgid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(sgid);
+    let new_rgid = Gid::new(net_sockopt::tcp_liveness::resolve_id_param(
+        rgid,
+        u32::from(creds.gid),
+    ));
+    let new_egid = Gid::new(net_sockopt::tcp_liveness::resolve_id_param(
+        egid,
+        u32::from(creds.egid),
+    ));
+    let new_sgid = Gid::new(net_sockopt::tcp_liveness::resolve_id_param(
+        sgid,
+        u32::from(creds.sgid),
+    ));
 
     let capable = creds.caps.is_capable(CapabilitiesFlags::CAP_SETGID);
 
@@ -462,8 +452,6 @@ pub async fn sys_setsid(ctx: &ProcessCtx) -> Result<usize> {
     Ok(new_sid as _)
 }
 
-const MAX_SUP_GROUPS: usize = 65_536;
-
 /// Linux `getgroups(2)` (x86_64 nr=115).
 #[cfg_attr(target_arch = "aarch64", expect(dead_code))]
 pub async fn sys_getgroups(ctx: &ProcessCtx, size: i32, list: TUA<u32>) -> Result<usize> {
@@ -499,16 +487,17 @@ pub async fn sys_getgroups(ctx: &ProcessCtx, size: i32, list: TUA<u32>) -> Resul
 /// Linux `setgroups(2)` (x86_64 nr=116).
 #[cfg_attr(target_arch = "aarch64", expect(dead_code))]
 pub async fn sys_setgroups(ctx: &ProcessCtx, size: i32, list: TUA<u32>) -> Result<usize> {
-    if size < 0 || (size as usize) > MAX_SUP_GROUPS {
-        return Err(KernelError::InvalidValue);
-    }
-    {
-        let creds = ctx.shared().creds.lock_save_irq();
-        if !creds.caps().is_capable(CapabilitiesFlags::CAP_SETGID) {
-            return Err(KernelError::NotPermitted);
-        }
-    }
-    let count = size as usize;
+    let has_cap = ctx
+        .shared()
+        .creds
+        .lock_save_irq()
+        .caps()
+        .is_capable(CapabilitiesFlags::CAP_SETGID);
+    let count =
+        net_sockopt::tcp_liveness::authorize_setgroups(size, has_cap).map_err(|e| match e {
+            net_sockopt::SockOptError::NotPermitted => KernelError::NotPermitted,
+            _ => KernelError::InvalidValue,
+        })?;
     let mut new_groups = alloc::vec::Vec::with_capacity(count);
     if count > 0 {
         if list.is_null() {

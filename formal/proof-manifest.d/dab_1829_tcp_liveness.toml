@@ -1,0 +1,39 @@
+[[entry]]
+proof = "formal/verus/tcp_handle_liveness_and_virtio_net.rs"
+targets = [
+    "crates/net/net-sockopt/src/tcp_liveness.rs",
+    "crates/kernel/src/net/tcp.rs",
+    "crates/kernel/src/net/mod.rs",
+    "crates/kernel/src/net/syscalls/sockopt.rs",
+    "crates/kernel/src/net/syscalls/accept.rs",
+    "crates/kernel/src/drivers/fs/proc/task/task_file.rs",
+    "crates/kernel/src/process/creds.rs",
+]
+symbols = [
+    "TcpHandleLiveness",
+    "can_poll_tcp_slot",
+    "can_reap_handle",
+    "PollWakerGate",
+    "validate_socklen_u32",
+    "clamp_backlog",
+    "authorize_oom_score_adj_write",
+    "resolve_id_param",
+    "authorize_setgroups",
+    "is_default_eth0_input_allowed",
+]
+constants = { TCP_BACKLOG_MAX = 16, OOM_SCORE_ADJ_MIN = -1000, OOM_SCORE_ADJ_MAX = 1000, SSH_TCP_PORT = 22, MAX_SUP_GROUPS = 65536, ID_UNCHANGED_SENTINEL = 4294967295 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/TcpHandleReapLiveness.lean"
+targets = [
+    "crates/net/net-sockopt/src/tcp_liveness.rs",
+    "formal/verus/tcp_handle_liveness_and_virtio_net.rs",
+]
+symbols = [
+    "TcpHandleLiveness",
+    "can_poll_tcp_slot",
+    "can_reap_handle",
+    "is_default_eth0_input_allowed",
+]
+binding = "model-bound"

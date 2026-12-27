@@ -15,7 +15,6 @@ use crate::sync::OnceLock;
 use crate::sync::SpinLock;
 #[cfg(target_arch = "x86_64")]
 use alloc::collections::VecDeque;
-#[cfg(target_arch = "x86_64")]
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -75,9 +74,14 @@ fn net_iface() -> &'static SpinLock<Option<Interface>> {
     NET_IFACE.get_or_init(|| SpinLock::new(None))
 }
 
-static ZOMBIE_SOCKETS: OnceLock<SpinLock<Vec<SocketHandle>>> = OnceLock::new();
+type ZombieSocket = (
+    SocketHandle,
+    Arc<net_sockopt::tcp_liveness::TcpHandleLiveness>,
+);
 
-fn zombie_sockets() -> &'static SpinLock<Vec<SocketHandle>> {
+static ZOMBIE_SOCKETS: OnceLock<SpinLock<Vec<ZombieSocket>>> = OnceLock::new();
+
+fn zombie_sockets() -> &'static SpinLock<Vec<ZombieSocket>> {
     ZOMBIE_SOCKETS.get_or_init(|| SpinLock::new(Vec::new()))
 }
 
@@ -252,7 +256,7 @@ pub fn register_virtio_net(dev: Arc<VirtioNetDevice>) {
     ) {
         let _ = firewall::configure_route(prefix, "eth0", 10);
     }
-    let _ = firewall::allow_input_tcp_port("eth0", 22);
+    let _ = firewall::allow_input_tcp_port("eth0", net_sockopt::tcp_liveness::SSH_TCP_PORT);
     log::info!(
         "smoltcp interface online: eth0 {}.{}.{}.{}/{} gw {} mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
         DEFAULT_IPV4_ADDR.0,
@@ -272,8 +276,11 @@ pub fn register_virtio_net(dev: Arc<VirtioNetDevice>) {
 
 /// Defers removal of a closed TCP socket handle until `smoltcp` drains any
 /// pending FIN/data frames and transitions to `State::Closed`.
-pub(crate) fn defer_remove_socket(handle: SocketHandle) {
-    zombie_sockets().lock_save_irq().push(handle);
+pub(crate) fn defer_remove_socket(
+    handle: SocketHandle,
+    liveness: Arc<net_sockopt::tcp_liveness::TcpHandleLiveness>,
+) {
+    zombie_sockets().lock_save_irq().push((handle, liveness));
 }
 
 /// Initiates an active TCP connection under the canonical `NET_IFACE` -> `SOCKETS`
@@ -299,10 +306,12 @@ fn reap_closed_sockets() {
         return;
     }
     let mut sock_guard = sockets().lock_save_irq();
-    zombies.retain(|&handle| {
-        let sock = sock_guard.get_mut::<smoltcp::socket::tcp::Socket>(handle);
+    zombies.retain(|(handle, liveness)| {
+        let sock = sock_guard.get_mut::<smoltcp::socket::tcp::Socket>(*handle);
         if sock.state() == smoltcp::socket::tcp::State::Closed {
-            sock_guard.remove(handle);
+            if liveness.try_mark_reaped() {
+                sock_guard.remove(*handle);
+            }
             false
         } else {
             true

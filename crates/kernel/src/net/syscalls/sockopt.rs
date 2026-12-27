@@ -19,10 +19,7 @@ use net_sockopt::{
 
 async fn read_socklen(ptr: TUA<SocketLen>) -> Result<usize> {
     let raw = copy_from_user(ptr).await?;
-    if (raw as i32) < 0 {
-        return Err(KernelError::InvalidValue);
-    }
-    Ok(raw as usize)
+    net_sockopt::tcp_liveness::validate_socklen_u32(raw).map_err(|_| KernelError::InvalidValue)
 }
 
 pub async fn sys_setsockopt(

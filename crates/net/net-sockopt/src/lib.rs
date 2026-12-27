@@ -6,6 +6,7 @@
 #![warn(missing_docs)]
 
 pub mod net74_oracle;
+pub mod tcp_liveness;
 
 use bitflags::bitflags;
 use core::mem::size_of;
@@ -93,6 +94,8 @@ bitflags! {
 pub enum SockOptError {
     /// Option length too short or null buffer (`EINVAL`).
     InvalidValue,
+    /// Caller lacks required capability (`EPERM`).
+    NotPermitted,
     /// Unsupported option level or name (`EOPNOTSUPP`).
     OpNotSupported,
 }

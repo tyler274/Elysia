@@ -31,6 +31,9 @@ below against real files and symbols in `crates/` and `formal/verus/`.
 | `formal/lean/KernelInvariantsNonVacuous.lean` | `rt_domains_strictly_disjoint` | `formal/verus/asym_sched_rt_invariants.rs` | `lemma_gp_and_rt_domains_strictly_disjoint` |
 | `formal/lean/KernelInvariantsNonVacuous.lean` | `spsc_push_preserves_inv` | `formal/verus/media_iso_ring_invariants.rs` | `inv_frame_conservation` |
 | `formal/lean/KernelInvariantsNonVacuous.lean` | `witness_spsc_push_then_pop_drains` | `formal/verus/media_iso_ring_invariants.rs` | `lemma_empty_reset_reclaims_all` |
+| `formal/lean/TcpHandleReapLiveness.lean` | `trace_preserves_valid` | `formal/verus/tcp_handle_liveness_and_virtio_net.rs` | `lemma_handle_trace_monotonic` |
+| `formal/lean/TcpHandleReapLiveness.lean` | `dead_rejects_aba_poll` | `crates/net/net-sockopt/src/tcp_liveness.rs` | `can_poll_tcp_slot` |
+| `formal/lean/TcpHandleReapLiveness.lean` | `eth0_firewall_only_ssh` | `crates/net/net-sockopt/src/tcp_liveness.rs` | `is_default_eth0_input_allowed` |
 
 ## Checking Locally
 

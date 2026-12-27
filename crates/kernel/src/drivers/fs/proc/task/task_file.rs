@@ -311,19 +311,22 @@ impl Inode for ProcTaskFileInode {
         if matches!(self.file_type, TaskFileType::OomScoreAdj) {
             let target = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
             let text = core::str::from_utf8(buf).map_err(|_| KernelError::InvalidValue)?;
-            let new_val = parse_oom_score_adj(text).map_err(map_err)?;
+            let parsed = parse_oom_score_adj(text).map_err(map_err)?;
             let caller = current_work();
             let current = target.oom_score_adj.load(Ordering::Relaxed);
-            if new_val < current || caller.process.tgid != target.process.tgid {
-                let has_cap = caller
-                    .creds
-                    .lock_save_irq()
-                    .caps()
-                    .is_capable(CapabilitiesFlags::CAP_SYS_RESOURCE);
-                if !has_cap {
-                    return Err(KernelError::NotPermitted);
-                }
-            }
+            let same_tgid = caller.process.tgid == target.process.tgid;
+            let has_cap = caller
+                .creds
+                .lock_save_irq()
+                .caps()
+                .is_capable(CapabilitiesFlags::CAP_SYS_RESOURCE);
+            let new_val = net_sockopt::tcp_liveness::authorize_oom_score_adj_write(
+                current, parsed, same_tgid, has_cap,
+            )
+            .map_err(|e| match e {
+                net_sockopt::SockOptError::NotPermitted => KernelError::NotPermitted,
+                _ => KernelError::InvalidValue,
+            })?;
             target.oom_score_adj.store(new_val, Ordering::Relaxed);
             return Ok(buf.len());
         }
