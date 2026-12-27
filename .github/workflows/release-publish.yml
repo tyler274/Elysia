@@ -142,7 +142,7 @@ jobs:
   publish:
     name: Publish elysia tiers bottom-up (OIDC)
     needs: verify
-    if: github.event_name == 'release' && github.event.action == 'published'
+    if: (github.event_name == 'release' && github.event.action == 'published') || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
@@ -165,7 +165,7 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # nightly
         with:
           toolchain: nightly
-          targets: x86_64-unknown-none
+          targets: x86_64-unknown-none, aarch64-unknown-none-softfloat
 
       - name: Authenticate via crates.io OIDC Trusted Publishing
         id: crates-auth
@@ -220,8 +220,10 @@ jobs:
               echo "PUBLISH tier=${tier} ${crate}=${ver} (${cpath})"
               if [[ "${crate}" == "elysia" ]]; then
                 cargo +nightly publish --locked -p elysia --target x86_64-unknown-none
+              elif [[ "${crate}" == "elysia-fs-bcachefs" || "${crate}" == "elysia-fs-f2fs" || "${crate}" == "elysia-fs-xfs" || "${crate}" == "elysia-macros" ]]; then
+                cargo publish --locked -p "${crate}" --target "${HOST_TARGET}"
               elif [[ "${cpath}" == crates/zfs/* || "${cpath}" == crates/drivers/dmabuf-nvme ]]; then
-                cargo publish --locked --manifest-path "${cpath}/Cargo.toml"
+                cargo publish --locked --manifest-path "${cpath}/Cargo.toml" --target "${HOST_TARGET}"
               else
                 cargo publish --locked -p "${crate}"
               fi
