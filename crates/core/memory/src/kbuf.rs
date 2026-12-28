@@ -960,8 +960,10 @@ mod tests {
         assert!(!woke.load(Ordering::SeqCst));
 
         let mut peeked_async = [0u8; 2];
-        let mut pf = core::pin::pin!(kbuf.peek_slice(&mut peeked_async));
-        assert!(matches!(pf.as_mut().poll(&mut cx), Poll::Ready(2)));
+        {
+            let mut pf = core::pin::pin!(kbuf.peek_slice(&mut peeked_async));
+            assert!(matches!(pf.as_mut().poll(&mut cx), Poll::Ready(2)));
+        }
         assert_eq!(peeked_async, [11, 22]);
         assert!(!woke.load(Ordering::SeqCst));
 
