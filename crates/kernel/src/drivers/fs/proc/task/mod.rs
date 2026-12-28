@@ -80,99 +80,25 @@ impl Inode for ProcTaskInode {
     async fn readdir(&self, start_offset: u64) -> elysia_lib::error::Result<Box<dyn DirStream>> {
         let mut entries: Vec<Dirent> = Vec::new();
         let initial_str = self.tid.value().to_string();
-        entries.push(Dirent::new(
-            "status".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, "status"])),
-            FileType::File,
-            1,
-        ));
-        entries.push(Dirent::new(
-            "comm".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, "comm"])),
-            FileType::File,
-            2,
-        ));
-        entries.push(Dirent::new(
-            "state".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, "state"])),
-            FileType::File,
-            3,
-        ));
-        entries.push(Dirent::new(
-            "cwd".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, "cwd"])),
-            FileType::Symlink,
-            4,
-        ));
-        entries.push(Dirent::new(
-            "stat".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, "stat"])),
-            FileType::File,
-            5,
-        ));
-        entries.push(Dirent::new(
-            "fd".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, "fd"])),
-            FileType::Directory,
-            6,
-        ));
-        entries.push(Dirent::new(
-            "fdinfo".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, "fdinfo"])),
-            FileType::Directory,
-            7,
-        ));
-        entries.push(Dirent::new(
-            "maps".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, "maps"])),
-            FileType::File,
-            8,
-        ));
-        entries.push(Dirent::new(
-            "exe".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, "exe"])),
-            FileType::File,
-            9,
-        ));
-        entries.push(Dirent::new(
-            "cgroup".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, "cgroup"])),
-            FileType::File,
-            10,
-        ));
-        entries.push(Dirent::new(
-            "setgroups".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, "setgroups"])),
-            FileType::File,
-            11,
-        ));
-        entries.push(Dirent::new(
-            "uid_map".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, "uid_map"])),
-            FileType::File,
-            12,
-        ));
-        entries.push(Dirent::new(
-            "gid_map".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, "gid_map"])),
-            FileType::File,
-            13,
-        ));
-        entries.push(Dirent::new(
-            "oom_score_adj".to_string(),
-            InodeId::from_fsid_and_inodeid(
-                PROCFS_ID,
-                get_inode_id(&[&initial_str, "oom_score_adj"]),
-            ),
-            FileType::File,
-            14,
-        ));
+        for (idx, &(name, kind)) in proc_fmt::PROC_TASK_DIR_ENTRIES.iter().enumerate() {
+            let ft = match kind {
+                1 => FileType::Directory,
+                2 => FileType::Symlink,
+                _ => FileType::File,
+            };
+            entries.push(Dirent::new(
+                name.to_string(),
+                InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, name])),
+                ft,
+                (idx + 1) as u64,
+            ));
+        }
         if !self.is_task_dir {
             entries.push(Dirent::new(
                 "task".to_string(),
                 InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, "task"])),
                 FileType::Directory,
-                15,
+                16,
             ));
         }
 

@@ -7,8 +7,29 @@
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::str::FromStr;
+
+/// Static `/proc/<pid>/` entries paired with dirent kind (`0` = file, `1` = dir, `2` = symlink).
+pub const PROC_TASK_DIR_ENTRIES: &[(&str, u8)] = &[
+    ("status", 0),
+    ("comm", 0),
+    ("state", 0),
+    ("cwd", 2),
+    ("stat", 0),
+    ("fd", 1),
+    ("fdinfo", 1),
+    ("maps", 0),
+    ("exe", 0),
+    ("cgroup", 0),
+    ("setgroups", 0),
+    ("uid_map", 0),
+    ("gid_map", 0),
+    ("oom_score_adj", 0),
+    ("mountinfo", 0),
+];
 
 /// Supported `/proc/<pid>/<name>` entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +60,8 @@ pub enum TaskFileType {
     GidMap,
     /// `/proc/<pid>/oom_score_adj`.
     OomScoreAdj,
+    /// `/proc/<pid>/mountinfo`.
+    Mountinfo,
 }
 
 impl TaskFileType {
@@ -76,6 +99,7 @@ impl FromStr for TaskFileType {
             "uid_map" => Ok(Self::UidMap),
             "gid_map" => Ok(Self::GidMap),
             "oom_score_adj" => Ok(Self::OomScoreAdj),
+            "mountinfo" => Ok(Self::Mountinfo),
             _ => Err(()),
         }
     }
@@ -324,6 +348,419 @@ pub fn push_maps_line(out: &mut String, row: &MapsVmaRow<'_>) {
     out.push('\n');
 }
 
+/// Maximum number of mount entries emitted in `/proc/mounts` and `/proc/<pid>/mountinfo`.
+pub const MAX_MOUNTINFO_ENTRIES: usize = 256;
+
+/// Maximum serialized byte size for `/proc/mounts` and `/proc/<pid>/mountinfo` (`CWE-400`).
+pub const MAX_MOUNTINFO_BYTES: usize = 64 * 1024;
+
+/// Maximum unescaped byte length processed for any single mount field (`CWE-400`).
+pub const MAX_MOUNT_FIELD_LEN: usize = 1024;
+
+/// Maximum normalized length of `/proc/sys/kernel/modprobe`.
+pub const MAX_MODPROBE_PATH_LEN: usize = 255;
+
+/// Input descriptor for one `/proc/mounts` or `/proc/<pid>/mountinfo` line.
+#[derive(Clone, Copy, Debug)]
+pub struct MountInfoRow<'a> {
+    /// Unique mount ID within the mount table.
+    pub mount_id: u64,
+    /// Parent mount ID (`0` for root mount).
+    pub parent_id: u64,
+    /// Device major number (`0` for virtual filesystems).
+    pub dev_major: u32,
+    /// Device minor number.
+    pub dev_minor: u32,
+    /// Root path within the mounted filesystem (usually `"/"`).
+    pub root: &'a str,
+    /// Mount point path relative to the namespace root.
+    pub mount_point: &'a str,
+    /// Whether the mount is read-only (`MS_RDONLY`).
+    pub read_only: bool,
+    /// Whether execution is disallowed (`MS_NOEXEC`).
+    pub noexec: bool,
+    /// Filesystem type name (e.g. `"proc"`, `"tmpfs"`, `"ext4"`).
+    pub fstype: &'a str,
+    /// Mount source device or `"none"`.
+    pub source: &'a str,
+    /// Optional superblock options (empty string defaults to `rw`/`ro`).
+    pub super_opts: &'a str,
+}
+
+/// Maps a Linux filesystem superblock magic constant to its canonical `fstype` name.
+#[must_use]
+pub const fn infer_fstype_from_magic(magic: u64) -> &'static str {
+    match magic {
+        0x9fa0 => "proc",
+        0x6265_6572 => "sysfs",
+        0x0102_1994 => "tmpfs",
+        0x1373 => "devtmpfs",
+        0xef53 => "ext4",
+        0x7371_7368 => "squashfs",
+        0x2fc1_2fc1 => "zfs",
+        0x6367_7270 => "cgroup2",
+        0x8584_58f6 => "ramfs",
+        0x1cd1 => "devpts",
+        0x794c_7630 => "overlay",
+        0xca45_1a4e => "bcachefs",
+        0xf2f5_2010 => "f2fs",
+        0x5846_5342 => "xfs",
+        0x4d44 => "vfat",
+        _ => "unknown",
+    }
+}
+
+/// Returns `true` if `b` must be octal-escaped in `/proc/mounts` and `mountinfo` fields.
+#[inline]
+#[must_use]
+pub const fn needs_mount_escape(b: u8) -> bool {
+    b <= 0x20 || b == b'\\' || b >= 0x7f
+}
+
+/// Writes `b` as a 4-byte Linux octal escape sequence `\ooo` into `dst`.
+#[inline]
+pub const fn encode_octal_escape(b: u8) -> [u8; 4] {
+    [
+        b'\\',
+        b'0' + ((b >> 6) & 0x07),
+        b'0' + ((b >> 3) & 0x07),
+        b'0' + (b & 0x07),
+    ]
+}
+
+/// Appends a mount field to `out` with Linux octal escaping (`\040`, `\011`,
+/// `\012`, `\134`, and all control/DEL/non-ASCII bytes), bounded to
+/// [`MAX_MOUNT_FIELD_LEN`] input bytes (`CWE-116`, `CWE-150`, `CWE-400`).
+pub fn push_escaped_mount_field(out: &mut String, field: &str) {
+    let bytes = field.as_bytes();
+    let limit = bytes.len().min(MAX_MOUNT_FIELD_LEN);
+    let mut i = 0usize;
+    while i < limit {
+        let b = bytes[i];
+        if needs_mount_escape(b) {
+            let esc = encode_octal_escape(b);
+            out.push_str(core::str::from_utf8(&esc).expect("ASCII octal escape"));
+        } else {
+            out.push(b as char);
+        }
+        i += 1;
+    }
+}
+
+fn push_mount_opts(out: &mut String, read_only: bool, noexec: bool) {
+    out.push_str(if read_only { "ro" } else { "rw" });
+    if noexec {
+        out.push_str(",noexec");
+    }
+}
+
+fn format_mountinfo_line_buf(row: &MountInfoRow<'_>) -> String {
+    let mut line = String::with_capacity(96);
+    let mut num = [0u8; 20];
+    line.push_str(format_u64_dec(row.mount_id, &mut num));
+    line.push(' ');
+    line.push_str(format_u64_dec(row.parent_id, &mut num));
+    line.push(' ');
+    line.push_str(format_u64_dec(u64::from(row.dev_major), &mut num));
+    line.push(':');
+    line.push_str(format_u64_dec(u64::from(row.dev_minor), &mut num));
+    line.push(' ');
+    if row.root.is_empty() {
+        line.push('/');
+    } else {
+        push_escaped_mount_field(&mut line, row.root);
+    }
+    line.push(' ');
+    if row.mount_point.is_empty() {
+        line.push('/');
+    } else {
+        push_escaped_mount_field(&mut line, row.mount_point);
+    }
+    line.push(' ');
+    push_mount_opts(&mut line, row.read_only, row.noexec);
+    line.push_str(" - ");
+    if row.fstype.is_empty() {
+        line.push_str("unknown");
+    } else {
+        push_escaped_mount_field(&mut line, row.fstype);
+    }
+    line.push(' ');
+    if row.source.is_empty() {
+        line.push_str("none");
+    } else {
+        push_escaped_mount_field(&mut line, row.source);
+    }
+    line.push(' ');
+    if row.super_opts.is_empty() {
+        line.push_str(if row.read_only { "ro" } else { "rw" });
+    } else {
+        push_escaped_mount_field(&mut line, row.super_opts);
+    }
+    line.push('\n');
+    line
+}
+
+/// Appends one formatted `/proc/<pid>/mountinfo` line if it fits within
+/// [`MAX_MOUNTINFO_BYTES`]. Returns `false` without modifying `out` when full.
+pub fn push_mountinfo_line(out: &mut String, row: &MountInfoRow<'_>) -> bool {
+    let line = format_mountinfo_line_buf(row);
+    match out.len().checked_add(line.len()) {
+        Some(total) if total <= MAX_MOUNTINFO_BYTES => {
+            out.push_str(&line);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Appends one formatted `/proc/mounts` line if it fits within
+/// [`MAX_MOUNTINFO_BYTES`]. Returns `false` without modifying `out` when full.
+pub fn push_proc_mounts_line(out: &mut String, row: &MountInfoRow<'_>) -> bool {
+    let mut line = String::with_capacity(64);
+    if row.source.is_empty() {
+        line.push_str("none");
+    } else {
+        push_escaped_mount_field(&mut line, row.source);
+    }
+    line.push(' ');
+    if row.mount_point.is_empty() {
+        line.push('/');
+    } else {
+        push_escaped_mount_field(&mut line, row.mount_point);
+    }
+    line.push(' ');
+    if row.fstype.is_empty() {
+        line.push_str("unknown");
+    } else {
+        push_escaped_mount_field(&mut line, row.fstype);
+    }
+    line.push(' ');
+    push_mount_opts(&mut line, row.read_only, row.noexec);
+    line.push_str(" 0 0\n");
+    match out.len().checked_add(line.len()) {
+        Some(total) if total <= MAX_MOUNTINFO_BYTES => {
+            out.push_str(&line);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Snapshot metadata for one active mount exposed through `/proc/mounts` and `/proc/<pid>/mountinfo`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MountRecord {
+    /// Unique mount identifier.
+    pub mount_id: u64,
+    /// Parent mount identifier (`0` for root).
+    pub parent_id: u64,
+    /// Backing filesystem identifier.
+    pub fs_id: u64,
+    /// Mount point key `(fs_id, inode_id)`.
+    pub mount_point_key: (u64, u64),
+    /// Mount point path (e.g. `"/"`, `"/proc"`).
+    pub mount_point: String,
+    /// Mount source string (e.g. `"none"`, `"tmpfs"`).
+    pub source: String,
+    /// Filesystem type name (e.g. `"proc"`, `"sysfs"`, `"tmpfs"`).
+    pub fstype: String,
+    /// Whether mounted read-only.
+    pub read_only: bool,
+    /// Whether mounted `MS_NOEXEC`.
+    pub noexec: bool,
+}
+
+impl MountRecord {
+    /// Borrows this record as a [`MountInfoRow`] for formatting.
+    #[must_use]
+    pub fn as_row(&self) -> MountInfoRow<'_> {
+        MountInfoRow {
+            mount_id: self.mount_id,
+            parent_id: self.parent_id,
+            dev_major: 0,
+            dev_minor: (self.fs_id & 0xffff_ffff) as u32,
+            root: "/",
+            mount_point: &self.mount_point,
+            read_only: self.read_only,
+            noexec: self.noexec,
+            fstype: &self.fstype,
+            source: &self.source,
+            super_opts: "",
+        }
+    }
+}
+
+/// Registration input for [`MountTable::record`].
+#[derive(Clone, Copy, Debug)]
+pub struct MountMeta<'a> {
+    /// Mount point key `(fs_id, inode_id)`.
+    pub mount_point_key: (u64, u64),
+    /// Backing filesystem identifier.
+    pub fs_id: u64,
+    /// Filesystem superblock magic constant.
+    pub magic: u64,
+    /// Explicit filesystem type name, if known.
+    pub fstype: Option<&'a str>,
+    /// Explicit mount point path, if known.
+    pub mount_point: Option<&'a str>,
+    /// Explicit mount source label, if known.
+    pub source: Option<&'a str>,
+    /// Whether `MS_NOEXEC` applies to `fs_id`.
+    pub noexec: bool,
+}
+
+/// Bounded mount metadata table for `/proc/mounts` and `/proc/<pid>/mountinfo`.
+#[derive(Debug)]
+pub struct MountTable {
+    records: BTreeMap<(u64, u64), MountRecord>,
+    next_mount_id: u64,
+}
+
+impl Default for MountTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MountTable {
+    /// Creates an empty mount table starting at `mount_id = 1`.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            records: BTreeMap::new(),
+            next_mount_id: 1,
+        }
+    }
+
+    /// Returns whether `key` is already tracked.
+    #[must_use]
+    pub fn contains(&self, key: &(u64, u64)) -> bool {
+        self.records.contains_key(key)
+    }
+
+    /// Inserts or updates a mount record, bounded to [`MAX_MOUNTINFO_ENTRIES`].
+    pub fn record(&mut self, meta: MountMeta<'_>) {
+        if !self.records.contains_key(&meta.mount_point_key)
+            && self.records.len() >= MAX_MOUNTINFO_ENTRIES
+        {
+            return;
+        }
+        let mount_id = self.next_mount_id;
+        self.next_mount_id = self.next_mount_id.saturating_add(1);
+        let parent_id = if meta.mount_point == Some("/") { 0 } else { 1 };
+        let ft = meta
+            .fstype
+            .unwrap_or_else(|| infer_fstype_from_magic(meta.magic));
+        let mp = meta.mount_point.unwrap_or(match ft {
+            "proc" => "/proc",
+            "sysfs" => "/sys",
+            "devtmpfs" | "devfs" => "/dev",
+            "tmpfs" => "/tmp",
+            _ => "/",
+        });
+        let src = meta.source.unwrap_or(ft);
+        self.records.insert(
+            meta.mount_point_key,
+            MountRecord {
+                mount_id,
+                parent_id,
+                fs_id: meta.fs_id,
+                mount_point_key: meta.mount_point_key,
+                mount_point: String::from(mp),
+                source: String::from(src),
+                fstype: String::from(ft),
+                read_only: ft == "squashfs",
+                noexec: meta.noexec,
+            },
+        );
+    }
+
+    /// Removes the record for `key`.
+    pub fn remove(&mut self, key: &(u64, u64)) {
+        self.records.remove(key);
+    }
+
+    /// Updates the display path and source recorded for `key`.
+    pub fn set_label(&mut self, key: &(u64, u64), mount_point: &str, source: &str) {
+        if let Some(rec) = self.records.get_mut(key) {
+            rec.mount_point = String::from(mount_point);
+            rec.source = String::from(source);
+        }
+    }
+
+    /// Returns records sorted by `mount_id`, optionally filtered by a namespace key predicate.
+    #[must_use]
+    pub fn snapshot(&self, visible: impl Fn(&(u64, u64), &str) -> bool) -> Vec<MountRecord> {
+        let mut out: Vec<MountRecord> = self
+            .records
+            .values()
+            .filter(|r| visible(&r.mount_point_key, &r.mount_point))
+            .cloned()
+            .collect();
+        out.sort_by_key(|r| r.mount_id);
+        out
+    }
+
+    /// Renders `/proc/mounts` lines for `records`, bounded by entry and byte caps.
+    #[must_use]
+    pub fn render_mounts(records: &[MountRecord]) -> Vec<u8> {
+        let mut out = String::new();
+        for rec in records.iter().take(MAX_MOUNTINFO_ENTRIES) {
+            if !push_proc_mounts_line(&mut out, &rec.as_row()) {
+                break;
+            }
+        }
+        out.into_bytes()
+    }
+
+    /// Renders `/proc/<pid>/mountinfo` lines for `records`, bounded by entry and byte caps.
+    #[must_use]
+    pub fn render_mountinfo(records: &[MountRecord]) -> Vec<u8> {
+        let mut out = String::new();
+        for rec in records.iter().take(MAX_MOUNTINFO_ENTRIES) {
+            if !push_mountinfo_line(&mut out, &rec.as_row()) {
+                break;
+            }
+        }
+        out.into_bytes()
+    }
+}
+
+/// Validates a raw `/proc/sys/kernel/modprobe` byte payload without allocation.
+///
+/// Accepts either an empty slice (optionally a single trailing `\n`) or an
+/// absolute path of at most [`MAX_MODPROBE_PATH_LEN`] bytes containing no NUL
+/// or ASCII control characters (`< 0x20` or `0x7f`).
+pub fn validate_modprobe_bytes(raw: &[u8]) -> Result<&[u8], ProcMapError> {
+    let trimmed = raw.strip_suffix(b"\n").unwrap_or(raw);
+    if trimmed.len() > MAX_MODPROBE_PATH_LEN {
+        return Err(ProcMapError::InvalidValue);
+    }
+    if trimmed.is_empty() {
+        return Ok(trimmed);
+    }
+    if trimmed[0] != b'/' || trimmed.iter().any(|&b| b < 0x20 || b == 0x7f) {
+        return Err(ProcMapError::InvalidValue);
+    }
+    Ok(trimmed)
+}
+
+/// Validates a `/proc/sys/kernel/modprobe` write payload.
+///
+/// Accepts either an empty string (disabling usermode modprobe helpers) or an
+/// absolute path of at most [`MAX_MODPROBE_PATH_LEN`] bytes containing no NUL
+/// or ASCII control characters.
+pub fn validate_modprobe_path(raw: &str) -> Result<String, ProcMapError> {
+    let trimmed = validate_modprobe_bytes(raw.as_bytes())?;
+    let s = core::str::from_utf8(trimmed).map_err(|_| ProcMapError::InvalidValue)?;
+    Ok(String::from(s))
+}
+
+/// Formats `/sys/module/kvm_amd/parameters/nested` matching actual nested-SVM state.
+#[must_use]
+pub const fn format_kvm_nested_param(enabled: bool) -> &'static str {
+    if enabled { "Y\n" } else { "N\n" }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,6 +774,129 @@ mod tests {
         assert_eq!(TaskFileType::Status.mode_bits(), 0o444);
         assert!(TaskFileType::Exe.is_symlink());
         assert!(!TaskFileType::Maps.is_symlink());
+        assert_eq!("mountinfo".parse(), Ok(TaskFileType::Mountinfo));
+        assert_eq!(TaskFileType::Mountinfo.mode_bits(), 0o444);
+        assert!(!TaskFileType::Mountinfo.is_symlink());
+    }
+
+    #[test]
+    fn mountinfo_and_mounts_escape_and_bound() {
+        let mut escaped = String::new();
+        push_escaped_mount_field(&mut escaped, "/mnt/a b\tc\nd\\e\x07\x7f");
+        assert_eq!(escaped, r"/mnt/a\040b\011c\012d\134e\007\177");
+        assert!(
+            escaped
+                .bytes()
+                .all(|b| (0x20..0x7f).contains(&b) && b != b' ' && b != b'\t' && b != b'\n')
+        );
+
+        let row = MountInfoRow {
+            mount_id: 12,
+            parent_id: 1,
+            dev_major: 0,
+            dev_minor: 5,
+            root: "/",
+            mount_point: "/mnt/my dir\nfake",
+            read_only: false,
+            noexec: true,
+            fstype: "tmpfs",
+            source: "tmpfs",
+            super_opts: "",
+        };
+        let mut mi = String::new();
+        assert!(push_mountinfo_line(&mut mi, &row));
+        assert_eq!(
+            mi,
+            "12 1 0:5 / /mnt/my\\040dir\\012fake rw,noexec - tmpfs tmpfs rw\n"
+        );
+        assert_eq!(mi.lines().count(), 1);
+
+        let mut pm = String::new();
+        assert!(push_proc_mounts_line(&mut pm, &row));
+        assert_eq!(pm, "tmpfs /mnt/my\\040dir\\012fake tmpfs rw,noexec 0 0\n");
+        assert_eq!(pm.lines().count(), 1);
+
+        // Hard byte cap prevents unbounded growth.
+        let mut full = String::with_capacity(MAX_MOUNTINFO_BYTES);
+        for _ in 0..MAX_MOUNTINFO_BYTES {
+            full.push('x');
+        }
+        assert!(!push_mountinfo_line(&mut full, &row));
+        assert_eq!(full.len(), MAX_MOUNTINFO_BYTES);
+        assert!(!push_proc_mounts_line(&mut full, &row));
+        assert_eq!(full.len(), MAX_MOUNTINFO_BYTES);
+
+        assert_eq!(infer_fstype_from_magic(0x9fa0), "proc");
+        assert_eq!(infer_fstype_from_magic(0x6265_6572), "sysfs");
+        assert_eq!(infer_fstype_from_magic(0x0102_1994), "tmpfs");
+        assert_eq!(infer_fstype_from_magic(0x1373), "devtmpfs");
+        assert_eq!(infer_fstype_from_magic(0xdead_beef), "unknown");
+    }
+
+    #[test]
+    fn modprobe_and_kvm_nested_validation() {
+        assert_eq!(validate_modprobe_path(""), Ok(String::new()));
+        assert_eq!(validate_modprobe_path("\n"), Ok(String::new()));
+        assert_eq!(
+            validate_modprobe_path("/sbin/modprobe\n"),
+            Ok(String::from("/sbin/modprobe"))
+        );
+        assert_eq!(
+            validate_modprobe_path("relative/modprobe"),
+            Err(ProcMapError::InvalidValue)
+        );
+        assert_eq!(
+            validate_modprobe_path("/sbin/mod\0probe"),
+            Err(ProcMapError::InvalidValue)
+        );
+        assert_eq!(
+            validate_modprobe_path("/sbin/mod\nprobe"),
+            Err(ProcMapError::InvalidValue)
+        );
+        let too_long = alloc::format!("/{}", "a".repeat(MAX_MODPROBE_PATH_LEN));
+        assert_eq!(
+            validate_modprobe_path(&too_long),
+            Err(ProcMapError::InvalidValue)
+        );
+        assert_eq!(format_kvm_nested_param(true), "Y\n");
+        assert_eq!(format_kvm_nested_param(false), "N\n");
+
+        let mut table = MountTable::new();
+        table.record(MountMeta {
+            mount_point_key: (1, 1),
+            fs_id: 1,
+            magic: 0x0102_1994,
+            fstype: None,
+            mount_point: Some("/"),
+            source: Some("root"),
+            noexec: false,
+        });
+        table.record(MountMeta {
+            mount_point_key: (2, 1),
+            fs_id: 2,
+            magic: 0x9fa0,
+            fstype: None,
+            mount_point: None,
+            source: None,
+            noexec: true,
+        });
+        table.set_label(&(2, 1), "/proc", "proc");
+        let snap = table.snapshot(|_, _| true);
+        assert_eq!(snap.len(), 2);
+        assert_eq!(snap[0].mount_id, 1);
+        assert_eq!(snap[0].parent_id, 0);
+        assert_eq!(snap[1].mount_id, 2);
+        assert_eq!(snap[1].parent_id, 1);
+        assert_eq!(snap[1].fstype, "proc");
+        assert!(snap[1].noexec);
+        let mounts_txt = String::from_utf8(MountTable::render_mounts(&snap)).unwrap();
+        assert!(mounts_txt.contains("root / tmpfs rw 0 0\n"));
+        assert!(mounts_txt.contains("proc /proc proc rw,noexec 0 0\n"));
+        let mi_txt = String::from_utf8(MountTable::render_mountinfo(&snap)).unwrap();
+        assert!(mi_txt.contains("1 0 0:1 / / rw - tmpfs root rw\n"));
+        assert!(mi_txt.contains("2 1 0:2 / /proc rw,noexec - proc proc rw\n"));
+        table.remove(&(2, 1));
+        assert!(!table.contains(&(2, 1)));
     }
 
     #[test]
@@ -517,5 +1077,41 @@ mod kani_proofs {
         assert_eq!(buf[10], b' ');
         assert_eq!(buf[21], b' ');
         assert_eq!(buf[32], b'\n');
+    }
+
+    #[kani::proof]
+    fn kani_mount_escape_never_emits_delimiters_or_controls() {
+        let b: u8 = kani::any();
+        if needs_mount_escape(b) {
+            let esc = encode_octal_escape(b);
+            assert_eq!(esc[0], b'\\');
+            assert!(esc[1] >= b'0' && esc[1] <= b'3');
+            assert!(esc[2] >= b'0' && esc[2] <= b'7');
+            assert!(esc[3] >= b'0' && esc[3] <= b'7');
+        } else {
+            assert!(b > 0x20 && b < 0x7f && b != b'\\');
+        }
+    }
+
+    #[kani::proof]
+    fn kani_kvm_nested_param_exact() {
+        let enabled: bool = kani::any();
+        let s = format_kvm_nested_param(enabled);
+        assert!(s == "Y\n" || s == "N\n");
+        assert_eq!(s.as_bytes()[0] == b'Y', enabled);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn kani_modprobe_rejects_control_bytes_and_relative() {
+        let b0: u8 = kani::any();
+        let b1: u8 = kani::any();
+        let b2: u8 = kani::any();
+        let bytes = [b0, b1, b2];
+        if let Ok(out) = validate_modprobe_bytes(&bytes) {
+            assert!(out.is_empty() || out[0] == b'/');
+            assert!(out.len() <= MAX_MODPROBE_PATH_LEN);
+            assert!(out.iter().all(|&b| b >= 0x20 && b != 0x7f));
+        }
     }
 }

@@ -634,9 +634,11 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
                 .resolve_path_absolute(Path::new(path), VFS.root_inode())
                 .await
             {
+                let mp_id = mount_point.id();
                 VFS.mount(mount_point, fs_name, None)
                     .await
                     .unwrap_or_else(|e| panic!("Default automount {path} ({fs_name}) failed: {e}"));
+                VFS.set_mount_label(mp_id, path, fs_name);
             }
         }
     } else {
@@ -669,9 +671,11 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
                     None
                 };
 
+                let mp_id = mount_point.id();
                 VFS.mount(mount_point, fs_name, blk)
                     .await
                     .unwrap_or_else(|e| panic!("Automount failed: {e}"));
+                VFS.set_mount_label(mp_id, path.as_str(), fs_name);
             }
         }
     }
@@ -693,8 +697,10 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
                     && u32::from_le_bytes([magic_buf[0], magic_buf[1], magic_buf[2], magic_buf[3]])
                         == elysia_lib::fs::filesystems::squashfs::SQUASHFS_MAGIC
                 {
+                    let mp_id = nix_store_mp.id();
                     match VFS.mount(nix_store_mp, "squashfs", Some(extra_blk)).await {
                         Ok(()) => {
+                            VFS.set_mount_label(mp_id, "/nix/store", "squashfs");
                             log::info!(
                                 "Auto-mounted SquashFS /nix/store from virtio-blk disk #{scan_idx}"
                             );

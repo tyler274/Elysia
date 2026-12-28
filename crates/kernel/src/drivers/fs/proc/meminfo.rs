@@ -1,52 +1,20 @@
 use crate::memory::PAGE_ALLOC;
-use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use async_trait::async_trait;
-use elysia_lib::fs::attr::FileAttr;
-use elysia_lib::fs::{InodeId, SimpleFile};
 use elysia_lib::memory::PAGE_SIZE;
 
-pub struct ProcMeminfoInode {
-    id: InodeId,
-    attr: FileAttr,
-}
+pub fn read_meminfo() -> Vec<u8> {
+    // Gather memory statistics from the global page allocator.
+    let page_alloc = PAGE_ALLOC.get().expect("PAGE_ALLOC must be initialised");
 
-impl ProcMeminfoInode {
-    pub fn new(inode_id: InodeId) -> Self {
-        Self {
-            id: inode_id,
-            attr: FileAttr {
-                file_type: elysia_lib::fs::FileType::File,
-                ..FileAttr::default()
-            },
-        }
-    }
-}
+    let total_pages = page_alloc.total_pages();
+    let free_pages = page_alloc.free_pages();
 
-#[async_trait]
-impl SimpleFile for ProcMeminfoInode {
-    fn id(&self) -> InodeId {
-        self.id
-    }
-
-    async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
-        Ok(self.attr.clone())
-    }
-
-    async fn read(&self) -> elysia_lib::error::Result<Vec<u8>> {
-        // Gather memory statistics from the global page allocator.
-        let page_alloc = PAGE_ALLOC.get().expect("PAGE_ALLOC must be initialised");
-
-        let total_pages = page_alloc.total_pages();
-        let free_pages = page_alloc.free_pages();
-
-        let total_ram = (total_pages * PAGE_SIZE) / 1024;
-        let free_ram = (free_pages * PAGE_SIZE) / 1204;
-        let mut meminfo_content = String::new();
-        meminfo_content.push_str(&format!("MemTotal: {total_ram} kB\n"));
-        meminfo_content.push_str(&format!("MemFree: {free_ram} kB\n"));
-        Ok(meminfo_content.into_bytes())
-    }
+    let total_ram = (total_pages * PAGE_SIZE) / 1024;
+    let free_ram = (free_pages * PAGE_SIZE) / 1204;
+    let mut meminfo_content = String::new();
+    meminfo_content.push_str(&format!("MemTotal: {total_ram} kB\n"));
+    meminfo_content.push_str(&format!("MemFree: {free_ram} kB\n"));
+    meminfo_content.into_bytes()
 }

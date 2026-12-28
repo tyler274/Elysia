@@ -14,6 +14,8 @@ pub const PROC_STATIC_ENTRIES: &[&str] = &[
     "stat",
     "meminfo",
     "cmdline",
+    "mounts",
+    "sys",
     "kmsg",
     "kdebug",
     "kallsyms",
@@ -21,6 +23,22 @@ pub const PROC_STATIC_ENTRIES: &[&str] = &[
     "elysia_perf",
     "elysia_wire",
     "driver",
+];
+
+/// Fixed non-PID `/proc/` entries paired with `is_directory` (`true` for directories).
+pub const PROC_STATIC_FIXED_ENTRIES: &[(&str, bool)] = &[
+    ("stat", false),
+    ("meminfo", false),
+    ("cmdline", false),
+    ("mounts", false),
+    ("sys", true),
+    ("kmsg", false),
+    ("kdebug", false),
+    ("kallsyms", false),
+    ("elysia_trace", false),
+    ("elysia_perf", false),
+    ("elysia_wire", false),
+    ("driver", true),
 ];
 
 /// Classified `/proc/<name>` root lookup target.
@@ -36,6 +54,10 @@ pub enum ProcRootEntry {
     Meminfo,
     /// `/proc/cmdline`.
     Cmdline,
+    /// `/proc/mounts`.
+    Mounts,
+    /// `/proc/sys`.
+    Sys,
     /// `/proc/kmsg`.
     Kmsg,
     /// `/proc/kdebug`.
@@ -75,6 +97,7 @@ pub fn parse_proc_root_entry_bytes(name: &[u8]) -> Option<ProcRootEntry> {
         return Some(ProcRootEntry::Pid(parse_ascii_pid(name)?));
     }
     Some(match name.len() {
+        3 if name == b"sys" => ProcRootEntry::Sys,
         4 => {
             if name == b"self" {
                 ProcRootEntry::Self_
@@ -91,6 +114,8 @@ pub fn parse_proc_root_entry_bytes(name: &[u8]) -> Option<ProcRootEntry> {
                 ProcRootEntry::Kdebug
             } else if name == b"driver" {
                 ProcRootEntry::Driver
+            } else if name == b"mounts" {
+                ProcRootEntry::Mounts
             } else {
                 return None;
             }
@@ -238,6 +263,8 @@ mod tests {
             b"stat",
             b"meminfo",
             b"cmdline",
+            b"mounts",
+            b"sys",
             b"kmsg",
             b"kdebug",
             b"kallsyms",
@@ -261,6 +288,8 @@ mod tests {
                 b"stat" => Some(ProcRootEntry::Stat),
                 b"meminfo" => Some(ProcRootEntry::Meminfo),
                 b"cmdline" => Some(ProcRootEntry::Cmdline),
+                b"mounts" => Some(ProcRootEntry::Mounts),
+                b"sys" => Some(ProcRootEntry::Sys),
                 b"kmsg" => Some(ProcRootEntry::Kmsg),
                 b"kdebug" => Some(ProcRootEntry::Kdebug),
                 b"kallsyms" => Some(ProcRootEntry::Kallsyms),
@@ -314,6 +343,30 @@ mod kani_proofs {
             let bytes = format_pid_decimal(pid, &mut buf).unwrap();
             assert!(!bytes.is_empty() && bytes.len() <= 3);
             assert_eq!(parse_ascii_pid(bytes), Some(pid));
+        }
+    }
+
+    #[kani::proof]
+    fn kani_mounts_and_sys_entries_classify() {
+        assert_eq!(
+            parse_proc_root_entry_bytes(b"mounts"),
+            Some(ProcRootEntry::Mounts)
+        );
+        assert_eq!(
+            parse_proc_root_entry_bytes(b"sys"),
+            Some(ProcRootEntry::Sys)
+        );
+        let b0: u8 = kani::any();
+        let b1: u8 = kani::any();
+        let b2: u8 = kani::any();
+        let tri = [b0, b1, b2];
+        let res = parse_proc_root_entry_bytes(&tri);
+        if tri == *b"sys" {
+            assert_eq!(res, Some(ProcRootEntry::Sys));
+        } else if b0.is_ascii_digit() && b1.is_ascii_digit() && b2.is_ascii_digit() {
+            assert!(matches!(res, Some(ProcRootEntry::Pid(_))));
+        } else {
+            assert_eq!(res, None);
         }
     }
 }

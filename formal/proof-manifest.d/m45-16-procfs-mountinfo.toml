@@ -1,0 +1,45 @@
+[[entry]]
+proof = "formal/verus/m45_16_procfs_mountinfo_invariants.rs"
+targets = [
+  "crates/core/proc-dir/src/lib.rs",
+  "crates/core/proc-fmt/src/lib.rs",
+  "crates/fs/fs-sys/src/lib.rs",
+  "crates/fs/fs-dev/src/lib.rs",
+]
+symbols = [
+  "ProcRootEntry",
+  "MountInfoRow",
+  "MountTable",
+  "needs_mount_escape",
+  "encode_octal_escape",
+  "push_escaped_mount_field",
+  "push_mountinfo_line",
+  "push_proc_mounts_line",
+  "validate_modprobe_bytes",
+  "validate_modprobe_path",
+  "format_kvm_nested_param",
+  "validate_symlink_target",
+  "MAX_MOUNTINFO_ENTRIES",
+  "MAX_MOUNTINFO_BYTES",
+  "MAX_MOUNT_FIELD_LEN",
+  "MAX_MODPROBE_PATH_LEN",
+  "MAX_DEVFS_NODES",
+  "MAX_SYMLINK_TARGET_LEN",
+]
+constants = { MAX_MOUNTINFO_ENTRIES = 256, MAX_MOUNTINFO_BYTES = 65536, MAX_MOUNT_FIELD_LEN = 1024, MAX_MODPROBE_PATH_LEN = 255, MAX_DEVFS_NODES = 4096, MAX_SYMLINK_TARGET_LEN = 4096 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/ProcMountinfoInvariants.lean"
+targets = [
+  "crates/core/proc-fmt/src/lib.rs",
+  "crates/fs/fs-dev/src/lib.rs",
+  "formal/verus/m45_16_procfs_mountinfo_invariants.rs",
+]
+symbols = [
+  "needs_mount_escape",
+  "push_escaped_mount_field",
+  "push_mountinfo_line",
+  "format_kvm_nested_param",
+]
+binding = "model-bound"

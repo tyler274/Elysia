@@ -521,6 +521,7 @@ struct RootInode {
     class_provider: Arc<dyn SysfsClassProvider>,
     devices_provider: Arc<dyn SysfsClassProvider>,
     bus_provider: Arc<dyn SysfsClassProvider>,
+    module_provider: Arc<dyn SysfsClassProvider>,
 }
 
 impl RootInode {
@@ -530,6 +531,7 @@ impl RootInode {
         class_provider: Arc<dyn SysfsClassProvider>,
         devices_provider: Arc<dyn SysfsClassProvider>,
         bus_provider: Arc<dyn SysfsClassProvider>,
+        module_provider: Arc<dyn SysfsClassProvider>,
     ) -> Self {
         Self {
             id,
@@ -543,6 +545,7 @@ impl RootInode {
             class_provider,
             devices_provider,
             bus_provider,
+            module_provider,
         }
     }
 }
@@ -586,14 +589,20 @@ impl Inode for RootInode {
             "firmware" => Ok(Arc::new(FirmwareInode::new(inode_id))),
             "fs" => Ok(Arc::new(FsInode::new(inode_id))),
             "kernel" => Ok(Arc::new(KernelInode::new(inode_id))),
+            "module" => Ok(Arc::new(ClassDirInode {
+                id: inode_id,
+                root_name: "module",
+                path: Vec::new(),
+                provider: Arc::clone(&self.module_provider),
+            })),
             _ => Err(KernelError::Fs(FsError::NotFound)),
         }
     }
 
     async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
-        let mut entries = Vec::with_capacity(8);
+        let mut entries = Vec::with_capacity(9);
         for name in [
-            "block", "bus", "class", "dev", "devices", "firmware", "fs", "kernel",
+            "block", "bus", "class", "dev", "devices", "firmware", "fs", "kernel", "module",
         ] {
             entries.push(Dirent {
                 id: InodeId::from_fsid_and_inodeid(SYSFS_ID, get_inode_id(&["", name])),
@@ -650,6 +659,24 @@ impl SysFs {
         devices_provider: Arc<dyn SysfsClassProvider>,
         bus_provider: Arc<dyn SysfsClassProvider>,
     ) -> Arc<Self> {
+        Self::with_all_providers_and_module(
+            block_provider,
+            class_provider,
+            devices_provider,
+            bus_provider,
+            Arc::new(EmptyClassProvider),
+        )
+    }
+
+    /// Creates a new [`SysFs`] backed by block, class, devices, bus, and module providers.
+    #[must_use]
+    pub fn with_all_providers_and_module(
+        block_provider: Arc<dyn SysfsBlockProvider>,
+        class_provider: Arc<dyn SysfsClassProvider>,
+        devices_provider: Arc<dyn SysfsClassProvider>,
+        bus_provider: Arc<dyn SysfsClassProvider>,
+        module_provider: Arc<dyn SysfsClassProvider>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             root: Arc::new(RootInode::new(
                 InodeId::from_fsid_and_inodeid(SYSFS_ID, get_inode_id(&[])),
@@ -657,6 +684,7 @@ impl SysFs {
                 class_provider,
                 devices_provider,
                 bus_provider,
+                module_provider,
             )),
         })
     }
@@ -711,7 +739,7 @@ mod tests {
         assert_eq!(
             names,
             alloc::vec![
-                "block", "bus", "class", "dev", "devices", "firmware", "fs", "kernel"
+                "block", "bus", "class", "dev", "devices", "firmware", "fs", "kernel", "module"
             ]
         );
         assert_eq!(
@@ -1004,5 +1032,69 @@ mod tests {
         }
         let long = "a".repeat(MAX_SYSFS_NAME_LEN + 1);
         assert!(validate_sysfs_name(&long).is_err());
+    }
+
+    #[tokio::test]
+    async fn sysfs_module_provider_exposes_nested_param() {
+        struct NestedAttr;
+        impl SysfsAttrOps for NestedAttr {
+            fn mode(&self) -> u16 {
+                0o444
+            }
+            fn read(&self) -> Result<String> {
+                Ok(String::from("Y\n"))
+            }
+        }
+        struct TestModuleProvider;
+        impl SysfsClassProvider for TestModuleProvider {
+            fn children(&self, path: &[String]) -> Option<Vec<(String, SysfsClassEntryKind)>> {
+                match path {
+                    [] => Some(alloc::vec![(
+                        String::from("kvm_amd"),
+                        SysfsClassEntryKind::Dir
+                    )]),
+                    [a] if a == "kvm_amd" => Some(alloc::vec![(
+                        String::from("parameters"),
+                        SysfsClassEntryKind::Dir
+                    )]),
+                    [a, b] if a == "kvm_amd" && b == "parameters" => Some(alloc::vec![(
+                        String::from("nested"),
+                        SysfsClassEntryKind::Attr
+                    )]),
+                    _ => None,
+                }
+            }
+            fn lookup_attr(&self, path: &[String]) -> Option<Arc<dyn SysfsAttrOps>> {
+                if path == ["kvm_amd", "parameters", "nested"] {
+                    Some(Arc::new(NestedAttr))
+                } else {
+                    None
+                }
+            }
+        }
+        let fs = SysFs::with_all_providers_and_module(
+            Arc::new(EmptyBlockProvider),
+            Arc::new(EmptyClassProvider),
+            Arc::new(EmptyClassProvider),
+            Arc::new(EmptyClassProvider),
+            Arc::new(TestModuleProvider),
+        );
+        let root = fs.root_inode().await.expect("root");
+        let nested = root
+            .lookup("module")
+            .await
+            .expect("module")
+            .lookup("kvm_amd")
+            .await
+            .expect("kvm_amd")
+            .lookup("parameters")
+            .await
+            .expect("parameters")
+            .lookup("nested")
+            .await
+            .expect("nested");
+        let mut buf = [0u8; 8];
+        let n = nested.read_at(0, &mut buf).await.expect("read nested");
+        assert_eq!(&buf[..n], b"Y\n");
     }
 }

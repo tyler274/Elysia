@@ -28,6 +28,7 @@ use elysia_lib::{
     proc::caps::CapabilitiesFlags,
 };
 use open_file::OpenFile;
+use proc_fmt::{MountMeta, MountRecord, MountTable};
 use reg::RegFile;
 use security::landlock::{
     EXECUTE, MAKE_DIR, MAKE_REG, MAKE_SYM, READ_FILE, REMOVE_DIR, REMOVE_FILE, open_access,
@@ -99,6 +100,12 @@ struct VfsState {
     filesystems: BTreeMap<u64, Arc<dyn Filesystem>>,
     /// Filesystem IDs mounted with `MS_NOEXEC`.
     noexec_fs_ids: BTreeSet<u64>,
+    /// Bounded mount metadata for `/proc/mounts` and `/proc/<pid>/mountinfo`.
+    mount_table: MountTable,
+}
+
+fn mp_key(id: InodeId) -> (u64, u64) {
+    (id.fs_id(), id.inode_id())
 }
 
 impl VfsState {
@@ -108,13 +115,39 @@ impl VfsState {
             mounts: BTreeMap::new(),
             filesystems: BTreeMap::new(),
             noexec_fs_ids: BTreeSet::new(),
+            mount_table: MountTable::new(),
         }
+    }
+
+    fn record_mount(
+        &mut self,
+        mp: InodeId,
+        fs_id: u64,
+        magic: u64,
+        fstype: Option<&str>,
+        mount_point: Option<&str>,
+    ) {
+        let noexec = self.noexec_fs_ids.contains(&fs_id);
+        self.mount_table.record(MountMeta {
+            mount_point_key: mp_key(mp),
+            fs_id,
+            magic,
+            fstype,
+            mount_point,
+            source: None,
+            noexec,
+        });
     }
 
     /// Registers a new filesystem and its mount point.
     fn add_mount(&mut self, mount_point_id: InodeId, mount: Mount) {
-        self.filesystems.insert(mount.fs.id(), mount.fs.clone());
+        let fs_id = mount.fs.id();
+        let magic = mount.fs.magic();
+        self.filesystems.insert(fs_id, mount.fs.clone());
         self.mounts.insert(mount_point_id, mount);
+        if !self.mount_table.contains(&mp_key(mount_point_id)) {
+            self.record_mount(mount_point_id, fs_id, magic, None, None);
+        }
     }
 
     /// Removes a mount by mount-point `InodeId` or mounted `root_inode` `InodeId`.
@@ -129,6 +162,7 @@ impl VfsState {
                 .map(|(k, _)| k)?
         };
         let mount = self.mounts.remove(&key)?;
+        self.mount_table.remove(&mp_key(key));
         if !mount.is_bind {
             let fs_id = mount.fs.id();
             let still_used = self.mounts.values().any(|m| m.fs.id() == fs_id);
@@ -251,6 +285,8 @@ impl VFS {
     pub async fn mount_root_fs(&self, fs: Arc<dyn Filesystem>) -> Result<()> {
         let root_inode = fs.root_inode().await?;
 
+        let fs_id = fs.id();
+        let magic = fs.magic();
         let mount = Mount {
             fs,
             root_inode: root_inode.clone(),
@@ -258,7 +294,10 @@ impl VFS {
         };
 
         // Lock the state to add the new mount and filesystem.
-        self.state.lock_save_irq().add_mount(root_inode.id(), mount);
+        let mut st = self.state.lock_save_irq();
+        st.add_mount(root_inode.id(), mount);
+        st.record_mount(root_inode.id(), fs_id, magic, None, Some("/"));
+        drop(st);
 
         // Set the global root inode.
         *self.root_inode.lock_save_irq() = Some(root_inode);
@@ -280,6 +319,31 @@ impl VFS {
             .iter()
             .map(|(&k, m)| (k, m.root_inode.clone()))
             .collect()
+    }
+
+    /// Updates the display path and source recorded for `mount_point_id`.
+    #[cfg(target_arch = "x86_64")]
+    pub fn set_mount_label(&self, mount_point_id: InodeId, mount_point: &str, source: &str) {
+        self.state.lock_save_irq().mount_table.set_label(
+            &mp_key(mount_point_id),
+            mount_point,
+            source,
+        );
+    }
+
+    /// Snapshots mount records visible to `task` (respecting private `CLONE_NEWNS`).
+    pub fn snapshot_mount_records(&self, task: Option<&Task>) -> Vec<MountRecord> {
+        let ns_keys: Option<BTreeSet<(u64, u64)>> = task.and_then(|t| {
+            let ns = t.mount_ns.lock_save_irq().as_ref().cloned()?;
+            Some(ns.lock_save_irq().keys().copied().map(mp_key).collect())
+        });
+        self.state
+            .lock_save_irq()
+            .mount_table
+            .snapshot(|key, mp| match &ns_keys {
+                Some(keys) => mp == "/" || keys.contains(key),
+                None => true,
+            })
     }
 
     fn lookup_mount_root(
@@ -310,6 +374,8 @@ impl VFS {
         let mount_point_id = mount_point.id();
         let root_inode = fs.root_inode().await?;
 
+        let fs_id = fs.id();
+        let magic = fs.magic();
         let new_mount = Mount {
             fs,
             root_inode,
@@ -317,9 +383,9 @@ impl VFS {
         };
 
         // Lock the state and insert the new mount.
-        self.state
-            .lock_save_irq()
-            .add_mount(mount_point_id, new_mount);
+        let mut st = self.state.lock_save_irq();
+        st.add_mount(mount_point_id, new_mount);
+        st.record_mount(mount_point_id, fs_id, magic, Some(driver_name), None);
 
         Ok(())
     }
@@ -344,6 +410,7 @@ impl VFS {
             .create_fs_instance_with_options(driver_name, blkdev, options)
             .await?;
         let fs_id = fs.id();
+        let magic = fs.magic();
         let mount_point_id = mount_point.id();
         let root_inode = fs.root_inode().await?;
 
@@ -353,7 +420,10 @@ impl VFS {
 
         let ns_opt = task.mount_ns.lock_save_irq().as_ref().cloned();
         if let Some(ns) = ns_opt {
-            self.state.lock_save_irq().filesystems.insert(fs_id, fs);
+            let mut st = self.state.lock_save_irq();
+            st.filesystems.insert(fs_id, fs);
+            st.record_mount(mount_point_id, fs_id, magic, Some(driver_name), None);
+            drop(st);
             ns.lock_save_irq().insert(mount_point_id, root_inode);
         } else {
             let new_mount = Mount {
@@ -361,9 +431,9 @@ impl VFS {
                 root_inode,
                 is_bind: false,
             };
-            self.state
-                .lock_save_irq()
-                .add_mount(mount_point_id, new_mount);
+            let mut st = self.state.lock_save_irq();
+            st.add_mount(mount_point_id, new_mount);
+            st.record_mount(mount_point_id, fs_id, magic, Some(driver_name), None);
         }
 
         Ok(())

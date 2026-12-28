@@ -18,22 +18,37 @@ use alloc::{
 };
 use async_trait::async_trait;
 use core::any::Any;
+#[cfg(not(all(test, loom)))]
 use core::sync::atomic::{AtomicU64, Ordering};
 use elysia_core::{
     CpuOps,
     driver::CharDevDescriptor,
     error::{FsError, KernelError, Result},
 };
+#[cfg(all(test, loom))]
+use loom::sync::atomic::{AtomicU64, Ordering};
 use sync::spinlock::SpinLockIrq as SpinLock;
 use vfs::{
     DEVFS_ID, DirStream, Dirent, FileType, Filesystem, Inode, InodeId,
     attr::{FileAttr, FilePermissions},
+    pathbuf::PathBuf,
 };
 
-/// Hard cap on character-device and subdirectory nodes in [`DevFs`] (`CWE-400`).
+/// Hard cap on character-device, symlink, and subdirectory nodes in [`DevFs`] (`CWE-400`).
 pub const MAX_DEVFS_NODES: u64 = 4096;
 /// Maximum allowed device node component name length in bytes.
 pub const MAX_DEVFS_NAME_LEN: usize = 255;
+/// Maximum allowed symbolic link target length in bytes (`CWE-400`).
+pub const MAX_SYMLINK_TARGET_LEN: usize = 4096;
+
+/// Validates a `/dev` symbolic link target string.
+pub fn validate_symlink_target(target: &str) -> Result<()> {
+    if target.is_empty() || target.len() > MAX_SYMLINK_TARGET_LEN || target.as_bytes().contains(&0)
+    {
+        return Err(FsError::InvalidInput.into());
+    }
+    Ok(())
+}
 
 /// Validates a `/dev` node or subdirectory name against traversal and control bytes.
 pub fn validate_dev_name(name: &str) -> Result<()> {
@@ -58,7 +73,7 @@ pub struct DevFs<C: CpuOps> {
 }
 
 impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
-    /// Creates a new [`DevFs`] populated with an empty `/shm` directory.
+    /// Creates a new [`DevFs`] populated with `/shm` and `/fd -> /proc/self/fd`.
     #[must_use]
     pub fn new() -> Arc<Self> {
         let shm = DevFsINode {
@@ -70,8 +85,19 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             }),
             kind: InodeKind::Directory(SpinLock::new(BTreeMap::new())),
         };
+        let fd_link = DevFsINode {
+            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 2),
+            attr: SpinLock::new(FileAttr {
+                id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 2),
+                file_type: FileType::Symlink,
+                permissions: FilePermissions::from_bits_retain(0o777),
+                ..FileAttr::default()
+            }),
+            kind: InodeKind::Symlink("/proc/self/fd".to_string()),
+        };
         let mut root_children = BTreeMap::new();
         root_children.insert("shm".to_string(), Arc::new(shm));
+        root_children.insert("fd".to_string(), Arc::new(fd_link));
         let root_inode = Arc::new(DevFsINode {
             id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 0),
             attr: SpinLock::new(FileAttr {
@@ -84,8 +110,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
 
         Arc::new(Self {
             root: root_inode,
-            next_inode_id: AtomicU64::new(2),
-            node_count: AtomicU64::new(2),
+            next_inode_id: AtomicU64::new(3),
+            node_count: AtomicU64::new(3),
         })
     }
 
@@ -126,11 +152,56 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
     }
 
     fn release_node_slot(&self) {
-        let _ = self
-            .node_count
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-                Some(cur.saturating_sub(1))
-            });
+        let mut cur = self.node_count.load(Ordering::Acquire);
+        loop {
+            let next = cur.saturating_sub(1);
+            match self.node_count.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Creates a symbolic link at `/dev/<name>` pointing to `target`.
+    pub fn symlink(&self, name: String, target: String) -> Result<()> {
+        validate_dev_name(&name)?;
+        validate_symlink_target(&target)?;
+        let InodeKind::Directory(ref children) = self.root.kind else {
+            return Err(FsError::InvalidFs.into());
+        };
+
+        let mut children = children.lock_save_irq();
+        if children.contains_key(&name) {
+            return Err(KernelError::InUse);
+        }
+
+        self.reserve_node_slot()?;
+        let id = match self.alloc_inode_id() {
+            Ok(id) => id,
+            Err(err) => {
+                self.release_node_slot();
+                return Err(err);
+            }
+        };
+
+        let new_inode = Arc::new(DevFsINode {
+            id,
+            attr: SpinLock::new(FileAttr {
+                id,
+                file_type: FileType::Symlink,
+                permissions: FilePermissions::from_bits_retain(0o777),
+                ..FileAttr::default()
+            }),
+            kind: InodeKind::Symlink(target),
+        });
+
+        children.insert(name, new_inode);
+        Ok(())
     }
 
     /// Creates a character device node at `/dev/<name>`.
@@ -292,6 +363,7 @@ impl<C: CpuOps + Send + Sync + 'static> Filesystem for DevFs<C> {
 enum InodeKind<C: CpuOps> {
     Directory(SpinLock<BTreeMap<String, Arc<DevFsINode<C>>>, C>),
     CharDevice { device_id: CharDevDescriptor },
+    Symlink(String),
 }
 
 struct DevDirStreamer<C: CpuOps> {
@@ -338,7 +410,9 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for DevFsINode<C> {
                     .map(|inode| inode.clone() as Arc<dyn Inode>)
                     .ok_or_else(|| FsError::NotFound.into())
             }
-            InodeKind::CharDevice { .. } => Err(FsError::NotADirectory.into()),
+            InodeKind::CharDevice { .. } | InodeKind::Symlink(_) => {
+                Err(FsError::NotADirectory.into())
+            }
         }
     }
 
@@ -346,8 +420,17 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for DevFsINode<C> {
         let mut attr = self.attr.lock_save_irq().clone();
         if let InodeKind::CharDevice { device_id } = self.kind {
             attr.file_type = FileType::CharDevice(device_id);
+        } else if matches!(self.kind, InodeKind::Symlink(_)) {
+            attr.file_type = FileType::Symlink;
         }
         Ok(attr)
+    }
+
+    async fn readlink(&self) -> Result<PathBuf> {
+        match &self.kind {
+            InodeKind::Symlink(target) => Ok(PathBuf::from(target.as_str())),
+            _ => Err(KernelError::InvalidValue),
+        }
     }
 
     async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
@@ -359,7 +442,9 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for DevFsINode<C> {
                     idx: start_offset as usize,
                 }))
             }
-            InodeKind::CharDevice { .. } => Err(FsError::NotADirectory.into()),
+            InodeKind::CharDevice { .. } | InodeKind::Symlink(_) => {
+                Err(FsError::NotADirectory.into())
+            }
         }
     }
 
@@ -473,13 +558,61 @@ mod tests {
         while let Some(d) = s.next_entry().await.expect("next") {
             names.push(d.name);
         }
-        assert_eq!(names, alloc::vec!["alpha", "shm"]);
+        assert_eq!(names, alloc::vec!["alpha", "fd", "shm"]);
         let mut s2 = root.readdir(1).await.expect("readdir offset 1");
+        assert_eq!(
+            s2.next_entry().await.expect("next").map(|d| d.name),
+            Some("fd".to_string())
+        );
         assert_eq!(
             s2.next_entry().await.expect("next").map(|d| d.name),
             Some("shm".to_string())
         );
         assert!(s2.next_entry().await.expect("end").is_none());
+    }
+
+    #[tokio::test]
+    async fn devfs_fd_symlink_and_validation() {
+        let fs = TestDevFs::new();
+        let root = fs.root_inode().await.expect("root");
+        let fd = root.lookup("fd").await.expect("/dev/fd");
+        assert_eq!(
+            fd.getattr().await.expect("attr").file_type,
+            FileType::Symlink
+        );
+        assert_eq!(
+            fd.readlink().await.expect("readlink").as_str(),
+            "/proc/self/fd"
+        );
+        assert!(fd.lookup("0").await.is_err());
+
+        assert!(
+            fs.symlink("bad/name".to_string(), "/proc/self/fd".to_string())
+                .is_err()
+        );
+        assert!(fs.symlink("empty".to_string(), String::new()).is_err());
+        assert!(
+            fs.symlink("nul".to_string(), "/proc\0fd".to_string())
+                .is_err()
+        );
+        assert!(
+            fs.symlink(
+                "too_long".to_string(),
+                "a".repeat(MAX_SYMLINK_TARGET_LEN + 1)
+            )
+            .is_err()
+        );
+        fs.symlink("stderr".to_string(), "/proc/self/fd/2".to_string())
+            .expect("symlink stderr");
+        assert_eq!(
+            fs.symlink("stderr".to_string(), "/proc/self/fd/2".to_string()),
+            Err(KernelError::InUse)
+        );
+        let stderr = root.lookup("stderr").await.expect("stderr");
+        assert_eq!(
+            stderr.readlink().await.expect("readlink").as_str(),
+            "/proc/self/fd/2"
+        );
     }
 
     #[test]
@@ -492,5 +625,43 @@ mod tests {
             assert!(fs.mknod_in_dir(bad, "ok", desc, perms).is_err());
             assert!(!fs.unlink_in_dir(bad, "ok"));
         }
+    }
+}
+
+#[cfg(all(test, loom))]
+mod loom_tests {
+    use super::*;
+    use elysia_core::test::MockCpuOps;
+    use loom::thread;
+
+    #[test]
+    fn loom_alloc_inode_id_unique_and_node_slot_bounded() {
+        loom::model(|| {
+            let fs = Arc::new(DevFs::<MockCpuOps>::new());
+            // Start near MAX_DEVFS_NODES to exhaustively test concurrent cap race.
+            fs.node_count.store(MAX_DEVFS_NODES - 1, Ordering::Release);
+            let f1 = Arc::clone(&fs);
+            let f2 = Arc::clone(&fs);
+            let t1 = thread::spawn(move || {
+                let id = f1.alloc_inode_id().expect("id1").inode_id();
+                let got = f1.reserve_node_slot().is_ok();
+                if got {
+                    f1.release_node_slot();
+                }
+                (id, got)
+            });
+            let t2 = thread::spawn(move || {
+                let id = f2.alloc_inode_id().expect("id2").inode_id();
+                let got = f2.reserve_node_slot().is_ok();
+                if got {
+                    f2.release_node_slot();
+                }
+                (id, got)
+            });
+            let (id1, _) = t1.join().expect("t1");
+            let (id2, _) = t2.join().expect("t2");
+            assert_ne!(id1, id2);
+            assert_eq!(fs.node_count.load(Ordering::Acquire), MAX_DEVFS_NODES - 1);
+        });
     }
 }

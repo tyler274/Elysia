@@ -12,16 +12,192 @@ mod stat;
 mod task;
 
 use crate::drivers::{Driver, FilesystemDriver};
-use crate::sync::OnceLock;
-use alloc::{boxed::Box, sync::Arc};
+use crate::fs::VFS;
+use crate::process::Task;
+use crate::sched::current_work;
+use crate::sync::{OnceLock, SpinLock};
+use alloc::{
+    boxed::Box,
+    string::{String, ToString},
+    sync::Arc,
+    vec,
+    vec::Vec,
+};
 use async_trait::async_trait;
-use core::hash::Hasher;
+use core::{any::Any, hash::Hasher};
 use elysia_lib::{
-    error::{KernelError, Result},
-    fs::{BlockDevice, Filesystem, Inode, PROCFS_ID},
+    error::{FsError, KernelError, Result},
+    fs::attr::{FileAttr, FilePermissions},
+    fs::{
+        BlockDevice, DirStream, Dirent, FileType, Filesystem, Inode, InodeId, PROCFS_ID,
+        SimpleDirStream, SimpleFile,
+    },
+    proc::caps::CapabilitiesFlags,
 };
 use log::warn;
+use proc_fmt::{MountTable, ProcMapError, validate_modprobe_path};
 use root::ProcRootInode;
+
+static MODPROBE_PATH: SpinLock<String> = SpinLock::new(String::new());
+
+pub(crate) fn render_mounts(task: Option<&Task>) -> Vec<u8> {
+    MountTable::render_mounts(&VFS.snapshot_mount_records(task))
+}
+
+pub(crate) fn render_mountinfo(task: Option<&Task>) -> Vec<u8> {
+    MountTable::render_mountinfo(&VFS.snapshot_mount_records(task))
+}
+
+pub(super) struct ProcTextFile {
+    id: InodeId,
+    mode: u16,
+    reader: fn() -> Vec<u8>,
+}
+
+impl ProcTextFile {
+    pub(super) fn new(id: InodeId, mode: u16, reader: fn() -> Vec<u8>) -> Arc<Self> {
+        Arc::new(Self { id, mode, reader })
+    }
+}
+
+#[async_trait]
+impl SimpleFile for ProcTextFile {
+    fn id(&self) -> InodeId {
+        self.id
+    }
+    async fn getattr(&self) -> Result<FileAttr> {
+        Ok(FileAttr {
+            file_type: FileType::File,
+            permissions: FilePermissions::from_bits_retain(self.mode),
+            ..FileAttr::default()
+        })
+    }
+    async fn read(&self) -> Result<Vec<u8>> {
+        Ok((self.reader)())
+    }
+}
+
+pub(crate) struct ProcSysStaticDir {
+    id: InodeId,
+    is_kernel: bool,
+}
+
+impl ProcSysStaticDir {
+    pub(crate) fn new(id: InodeId, is_kernel: bool) -> Self {
+        Self { id, is_kernel }
+    }
+}
+
+#[async_trait]
+impl Inode for ProcSysStaticDir {
+    fn id(&self) -> InodeId {
+        self.id
+    }
+    async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
+        match (self.is_kernel, name) {
+            (false, "kernel") => Ok(Arc::new(Self::new(
+                InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["sys", "kernel"])),
+                true,
+            ))),
+            (true, "modprobe") => Ok(Arc::new(ProcModprobeInode {
+                id: InodeId::from_fsid_and_inodeid(
+                    PROCFS_ID,
+                    get_inode_id(&["sys", "kernel", "modprobe"]),
+                ),
+            })),
+            _ => Err(FsError::NotFound.into()),
+        }
+    }
+    async fn getattr(&self) -> Result<FileAttr> {
+        Ok(FileAttr {
+            file_type: FileType::Directory,
+            permissions: FilePermissions::from_bits_retain(0o555),
+            ..FileAttr::default()
+        })
+    }
+    async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
+        let (child, ft, segs): (&str, FileType, &[&str]) = if self.is_kernel {
+            ("modprobe", FileType::File, &["sys", "kernel", "modprobe"])
+        } else {
+            ("kernel", FileType::Directory, &["sys", "kernel"])
+        };
+        Ok(Box::new(SimpleDirStream::new(
+            vec![Dirent::new(
+                child.to_string(),
+                InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(segs)),
+                ft,
+                1,
+            )],
+            start_offset,
+        )))
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct ProcModprobeInode {
+    id: InodeId,
+}
+
+#[async_trait]
+impl Inode for ProcModprobeInode {
+    fn id(&self) -> InodeId {
+        self.id
+    }
+    async fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        let mut out = MODPROBE_PATH.lock_save_irq().clone();
+        out.push('\n');
+        let b = out.as_bytes();
+        let n = b.len().saturating_sub(offset as usize).min(buf.len());
+        if n > 0 {
+            buf[..n].copy_from_slice(&b[offset as usize..offset as usize + n]);
+        }
+        Ok(n)
+    }
+    async fn write_at(&self, _offset: u64, buf: &[u8]) -> Result<usize> {
+        current_work()
+            .creds
+            .lock_save_irq()
+            .caps()
+            .check_capable(CapabilitiesFlags::CAP_SYS_ADMIN)?;
+        let raw = core::str::from_utf8(buf).map_err(|_| KernelError::InvalidValue)?;
+        let val = validate_modprobe_path(raw).map_err(|e| match e {
+            ProcMapError::InvalidValue => KernelError::InvalidValue,
+            ProcMapError::NotPermitted => KernelError::NotPermitted,
+        })?;
+        *MODPROBE_PATH.lock_save_irq() = val;
+        Ok(buf.len())
+    }
+    async fn truncate(&self, len: u64) -> Result<()> {
+        if len != 0 {
+            return Err(KernelError::InvalidValue);
+        }
+        current_work()
+            .creds
+            .lock_save_irq()
+            .caps()
+            .check_capable(CapabilitiesFlags::CAP_SYS_ADMIN)?;
+        MODPROBE_PATH.lock_save_irq().clear();
+        Ok(())
+    }
+    async fn getattr(&self) -> Result<FileAttr> {
+        Ok(FileAttr {
+            file_type: FileType::File,
+            permissions: FilePermissions::from_bits_retain(0o644),
+            ..FileAttr::default()
+        })
+    }
+    async fn lookup(&self, _name: &str) -> Result<Arc<dyn Inode>> {
+        Err(FsError::NotADirectory.into())
+    }
+    async fn readdir(&self, _start_offset: u64) -> Result<Box<dyn DirStream>> {
+        Err(FsError::NotADirectory.into())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
 
 /// Deterministically generates an inode ID for the given path segments within the procfs filesystem.
 fn get_inode_id(path_segments: &[&str]) -> u64 {

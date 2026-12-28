@@ -73,10 +73,6 @@ pub fn register_block_attr(
 
 type ClassAttrMap = BTreeMap<Vec<String>, Arc<dyn SysfsAttrOps>>;
 
-struct KernelClassRegistry;
-
-static CLASS_REGISTRY: SpinLock<ClassAttrMap> = SpinLock::new(BTreeMap::new());
-
 fn tree_children(
     reg: &ClassAttrMap,
     path: &[String],
@@ -100,75 +96,68 @@ fn tree_children(
     }
 }
 
-impl SysfsClassProvider for KernelClassRegistry {
-    fn children(&self, path: &[String]) -> Option<Vec<(String, SysfsClassEntryKind)>> {
-        tree_children(&CLASS_REGISTRY.lock_save_irq(), path)
-    }
-
-    fn lookup_attr(&self, path: &[String]) -> Option<Arc<dyn SysfsAttrOps>> {
-        CLASS_REGISTRY.lock_save_irq().get(path).cloned()
-    }
+macro_rules! sysfs_tree_registry {
+    ($name:ident, $static:ident) => {
+        struct $name;
+        static $static: SpinLock<ClassAttrMap> = SpinLock::new(BTreeMap::new());
+        impl SysfsClassProvider for $name {
+            fn children(&self, path: &[String]) -> Option<Vec<(String, SysfsClassEntryKind)>> {
+                tree_children(&$static.lock_save_irq(), path)
+            }
+            fn lookup_attr(&self, path: &[String]) -> Option<Arc<dyn SysfsAttrOps>> {
+                $static.lock_save_irq().get(path).cloned()
+            }
+        }
+    };
 }
 
-struct KernelDevicesRegistry;
-static DEVICES_REGISTRY: SpinLock<ClassAttrMap> = SpinLock::new(BTreeMap::new());
+sysfs_tree_registry!(KernelClassRegistry, CLASS_REGISTRY);
+sysfs_tree_registry!(KernelDevicesRegistry, DEVICES_REGISTRY);
+sysfs_tree_registry!(KernelBusRegistry, BUS_REGISTRY);
+sysfs_tree_registry!(KernelModuleRegistry, MODULE_REGISTRY);
 
-impl SysfsClassProvider for KernelDevicesRegistry {
-    fn children(&self, path: &[String]) -> Option<Vec<(String, SysfsClassEntryKind)>> {
-        tree_children(&DEVICES_REGISTRY.lock_save_irq(), path)
+fn register_tree_attr(
+    reg: &SpinLock<ClassAttrMap>,
+    path: &[&str],
+    ops: Arc<dyn SysfsAttrOps>,
+) -> Result<()> {
+    if path.is_empty() || !path.iter().all(|s| is_valid_sysfs_segment(s)) {
+        return Err(KernelError::InvalidValue);
     }
-
-    fn lookup_attr(&self, path: &[String]) -> Option<Arc<dyn SysfsAttrOps>> {
-        DEVICES_REGISTRY.lock_save_irq().get(path).cloned()
-    }
+    reg.lock_save_irq()
+        .insert(path.iter().map(|s| String::from(*s)).collect(), ops);
+    Ok(())
 }
 
-struct KernelBusRegistry;
-static BUS_REGISTRY: SpinLock<ClassAttrMap> = SpinLock::new(BTreeMap::new());
-
-impl SysfsClassProvider for KernelBusRegistry {
-    fn children(&self, path: &[String]) -> Option<Vec<(String, SysfsClassEntryKind)>> {
-        tree_children(&BUS_REGISTRY.lock_save_irq(), path)
-    }
-
-    fn lookup_attr(&self, path: &[String]) -> Option<Arc<dyn SysfsAttrOps>> {
-        BUS_REGISTRY.lock_save_irq().get(path).cloned()
-    }
-}
-
-/// Registers a `/sys/class/<path...>` attribute handler (e.g.
-/// `["infiniband", "elysia0", "ports", "1", "state"]`).
-///
-/// Safe to invoke either before or after [`sysfs`] is first initialized.
+/// Registers a `/sys/class/<path...>` attribute handler.
 pub fn register_class_attr(path: &[&str], ops: Arc<dyn SysfsAttrOps>) -> Result<()> {
-    if path.is_empty() || !path.iter().all(|s| is_valid_sysfs_segment(s)) {
-        return Err(KernelError::InvalidValue);
-    }
-    let key: Vec<String> = path.iter().map(|s| String::from(*s)).collect();
-    CLASS_REGISTRY.lock_save_irq().insert(key, ops);
-    Ok(())
+    register_tree_attr(&CLASS_REGISTRY, path, ops)
 }
-
-/// Registers a `/sys/devices/<path...>` attribute handler (e.g.
-/// `["system", "cpu", "cpu0", "cpufreq", "scaling_governor"]`).
+/// Registers a `/sys/devices/<path...>` attribute handler.
 pub fn register_device_attr(path: &[&str], ops: Arc<dyn SysfsAttrOps>) -> Result<()> {
-    if path.is_empty() || !path.iter().all(|s| is_valid_sysfs_segment(s)) {
-        return Err(KernelError::InvalidValue);
-    }
-    let key: Vec<String> = path.iter().map(|s| String::from(*s)).collect();
-    DEVICES_REGISTRY.lock_save_irq().insert(key, ops);
-    Ok(())
+    register_tree_attr(&DEVICES_REGISTRY, path, ops)
+}
+/// Registers a `/sys/bus/<path...>` attribute handler.
+pub fn register_bus_attr(path: &[&str], ops: Arc<dyn SysfsAttrOps>) -> Result<()> {
+    register_tree_attr(&BUS_REGISTRY, path, ops)
+}
+/// Registers a `/sys/module/<path...>` attribute handler.
+pub fn register_module_attr(path: &[&str], ops: Arc<dyn SysfsAttrOps>) -> Result<()> {
+    register_tree_attr(&MODULE_REGISTRY, path, ops)
 }
 
-/// Registers a `/sys/bus/<path...>` attribute handler (e.g.
-/// `["platform", "drivers", "amd_x3d_vcache", "AMDI0101:00", "amd_x3d_mode"]`).
-pub fn register_bus_attr(path: &[&str], ops: Arc<dyn SysfsAttrOps>) -> Result<()> {
-    if path.is_empty() || !path.iter().all(|s| is_valid_sysfs_segment(s)) {
-        return Err(KernelError::InvalidValue);
+struct KvmAmdNestedAttr;
+impl SysfsAttrOps for KvmAmdNestedAttr {
+    fn mode(&self) -> u16 {
+        0o444
     }
-    let key: Vec<String> = path.iter().map(|s| String::from(*s)).collect();
-    BUS_REGISTRY.lock_save_irq().insert(key, ops);
-    Ok(())
+    fn read(&self) -> Result<String> {
+        #[cfg(target_arch = "x86_64")]
+        let enabled = crate::arch::x86_64::svm::probe_svm().is_some();
+        #[cfg(not(target_arch = "x86_64"))]
+        let enabled = false;
+        Ok(String::from(proc_fmt::format_kvm_nested_param(enabled)))
+    }
 }
 
 /// Initializes and/or returns the global singleton [`SysFs`] instance.
@@ -177,11 +166,16 @@ pub fn sysfs() -> Arc<SysFs> {
         .get_or_init(|| {
             log::info!("sysfs initialized");
             cpufreq::register_default_sysfs();
-            SysFs::with_all_providers(
+            let _ = register_module_attr(
+                &["kvm_amd", "parameters", "nested"],
+                Arc::new(KvmAmdNestedAttr),
+            );
+            SysFs::with_all_providers_and_module(
                 Arc::new(KernelBlockRegistry),
                 Arc::new(KernelClassRegistry),
                 Arc::new(KernelDevicesRegistry),
                 Arc::new(KernelBusRegistry),
+                Arc::new(KernelModuleRegistry),
             )
         })
         .clone()

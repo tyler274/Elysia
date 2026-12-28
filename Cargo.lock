@@ -761,6 +761,7 @@ dependencies = [
  "elysia-core",
  "elysia-sync",
  "elysia-vfs",
+ "loom",
  "tokio",
 ]
 

@@ -1,15 +1,16 @@
-use crate::drivers::fs::proc::cmdline::ProcCmdlineInode;
+use crate::drivers::fs::proc::cmdline::read_cmdline;
 use crate::drivers::fs::proc::elysia_trace::{
-    ProcElysiaPerfInode, ProcElysiaTraceInode, ProcElysiaWireInode,
+    ProcElysiaWireInode, read_elysia_perf, read_elysia_trace,
 };
 use crate::drivers::fs::proc::get_inode_id;
 use crate::drivers::fs::proc::kallsyms::ProcKallsymsInode;
 use crate::drivers::fs::proc::kdebug::ProcKdebugInode;
 use crate::drivers::fs::proc::kmsg::ProcKmsgInode;
-use crate::drivers::fs::proc::meminfo::ProcMeminfoInode;
+use crate::drivers::fs::proc::meminfo::read_meminfo;
 use crate::drivers::fs::proc::nvidia::ProcDriverDirInode;
-use crate::drivers::fs::proc::stat::ProcStatInode;
+use crate::drivers::fs::proc::stat::read_stat;
 use crate::drivers::fs::proc::task::ProcTaskInode;
+use crate::drivers::fs::proc::{ProcSysStaticDir, ProcTextFile, render_mounts};
 use crate::process::thread_group::pid::PidT;
 use crate::process::{TASK_LIST, TaskDescriptor, Tid, find_task_by_tid};
 use crate::sched::current_work;
@@ -22,7 +23,7 @@ use elysia_lib::error;
 use elysia_lib::error::FsError;
 use elysia_lib::fs::attr::{FileAttr, FilePermissions};
 use elysia_lib::fs::{DirStream, Dirent, FileType, Inode, InodeId, PROCFS_ID, SimpleDirStream};
-use proc_dir::{PROC_ROOT_MODE, ProcRootEntry, parse_proc_root_entry};
+use proc_dir::{PROC_ROOT_MODE, PROC_STATIC_FIXED_ENTRIES, ProcRootEntry, parse_proc_root_entry};
 
 pub struct ProcRootInode {
     id: InodeId,
@@ -51,65 +52,48 @@ impl Inode for ProcRootInode {
     async fn lookup(&self, name: &str) -> error::Result<Arc<dyn Inode>> {
         let current = current_work();
 
+        let id = |seg: &str| InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&[seg]));
         let desc = match parse_proc_root_entry(name).ok_or(FsError::NotFound)? {
             ProcRootEntry::Self_ => {
                 // FIXME: The group leader may have exited.
                 TaskDescriptor::from_tgid_tid(current.pgid(), Tid::from_tgid(current.pgid()))
             }
             ProcRootEntry::ThreadSelf => current.descriptor(),
-            ProcRootEntry::Stat => {
-                return Ok(Arc::new(ProcStatInode::new(
-                    InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&["stat"])),
-                )));
-            }
+            ProcRootEntry::Stat => return Ok(ProcTextFile::new(id("stat"), 0o444, read_stat)),
             ProcRootEntry::Meminfo => {
-                return Ok(Arc::new(ProcMeminfoInode::new(
-                    InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&["meminfo"])),
-                )));
+                return Ok(ProcTextFile::new(id("meminfo"), 0o444, read_meminfo));
             }
             ProcRootEntry::Cmdline => {
-                return Ok(Arc::new(ProcCmdlineInode::new(
-                    InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&["cmdline"])),
-                )));
+                return Ok(ProcTextFile::new(id("cmdline"), 0o444, read_cmdline));
             }
-            ProcRootEntry::Kmsg => {
-                return Ok(Arc::new(ProcKmsgInode::new(
-                    InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&["kmsg"])),
-                )));
+            ProcRootEntry::Mounts => {
+                return Ok(ProcTextFile::new(id("mounts"), 0o444, || {
+                    let cur = current_work();
+                    render_mounts(Some(&cur))
+                }));
             }
-            ProcRootEntry::Kdebug => {
-                return Ok(Arc::new(ProcKdebugInode::new(
-                    InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&["kdebug"])),
-                )));
-            }
-            ProcRootEntry::Kallsyms => {
-                return Ok(Arc::new(ProcKallsymsInode::new(
-                    InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&["kallsyms"])),
-                )));
-            }
+            ProcRootEntry::Sys => return Ok(Arc::new(ProcSysStaticDir::new(id("sys"), false))),
+            ProcRootEntry::Kmsg => return Ok(Arc::new(ProcKmsgInode::new(id("kmsg")))),
+            ProcRootEntry::Kdebug => return Ok(Arc::new(ProcKdebugInode::new(id("kdebug")))),
+            ProcRootEntry::Kallsyms => return Ok(Arc::new(ProcKallsymsInode::new(id("kallsyms")))),
             ProcRootEntry::ElysiaTrace => {
-                return Ok(Arc::new(ProcElysiaTraceInode::new(
-                    InodeId::from_fsid_and_inodeid(
-                        self.id.fs_id(),
-                        get_inode_id(&["elysia_trace"]),
-                    ),
-                )));
+                return Ok(ProcTextFile::new(
+                    id("elysia_trace"),
+                    0o444,
+                    read_elysia_trace,
+                ));
             }
             ProcRootEntry::ElysiaPerf => {
-                return Ok(Arc::new(ProcElysiaPerfInode::new(
-                    InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&["elysia_perf"])),
-                )));
+                return Ok(ProcTextFile::new(
+                    id("elysia_perf"),
+                    0o444,
+                    read_elysia_perf,
+                ));
             }
             ProcRootEntry::ElysiaWire => {
-                return Ok(Arc::new(ProcElysiaWireInode::new(
-                    InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&["elysia_wire"])),
-                )));
+                return Ok(Arc::new(ProcElysiaWireInode::new(id("elysia_wire"))));
             }
-            ProcRootEntry::Driver => {
-                return Ok(Arc::new(ProcDriverDirInode::new(
-                    InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&["driver"])),
-                )));
-            }
+            ProcRootEntry::Driver => return Ok(Arc::new(ProcDriverDirInode::new(id("driver")))),
             ProcRootEntry::Pid(pid) => find_task_by_tid(Tid::from_pid_t(pid as PidT))
                 .ok_or(FsError::NotFound)?
                 .descriptor(),
@@ -168,66 +152,19 @@ impl Inode for ProcRootInode {
             FileType::Directory,
             (entries.len() + 1) as u64,
         ));
-        entries.push(Dirent::new(
-            "stat".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["stat"])),
-            FileType::File,
-            (entries.len() + 1) as u64,
-        ));
-        entries.push(Dirent::new(
-            "meminfo".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["meminfo"])),
-            FileType::File,
-            (entries.len() + 1) as u64,
-        ));
-        entries.push(Dirent::new(
-            "cmdline".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["cmdline"])),
-            FileType::File,
-            (entries.len() + 1) as u64,
-        ));
-        entries.push(Dirent::new(
-            "kmsg".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["kmsg"])),
-            FileType::File,
-            (entries.len() + 1) as u64,
-        ));
-        entries.push(Dirent::new(
-            "kdebug".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["kdebug"])),
-            FileType::File,
-            (entries.len() + 1) as u64,
-        ));
-        entries.push(Dirent::new(
-            "kallsyms".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["kallsyms"])),
-            FileType::File,
-            (entries.len() + 1) as u64,
-        ));
-        entries.push(Dirent::new(
-            "elysia_trace".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["elysia_trace"])),
-            FileType::File,
-            (entries.len() + 1) as u64,
-        ));
-        entries.push(Dirent::new(
-            "elysia_perf".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["elysia_perf"])),
-            FileType::File,
-            (entries.len() + 1) as u64,
-        ));
-        entries.push(Dirent::new(
-            "elysia_wire".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["elysia_wire"])),
-            FileType::File,
-            (entries.len() + 1) as u64,
-        ));
-        entries.push(Dirent::new(
-            "driver".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["driver"])),
-            FileType::Directory,
-            (entries.len() + 1) as u64,
-        ));
+        for &(name, is_dir) in PROC_STATIC_FIXED_ENTRIES {
+            let ft = if is_dir {
+                FileType::Directory
+            } else {
+                FileType::File
+            };
+            entries.push(Dirent::new(
+                name.to_string(),
+                InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[name])),
+                ft,
+                (entries.len() + 1) as u64,
+            ));
+        }
 
         Ok(Box::new(SimpleDirStream::new(entries, start_offset)))
     }

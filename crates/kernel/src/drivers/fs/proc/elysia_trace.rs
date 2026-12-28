@@ -4,7 +4,7 @@ use core::any::Any;
 use elysia_lib::{
     error::FsError,
     fs::{
-        DirStream, FileType, Inode, InodeId, SimpleFile,
+        DirStream, FileType, Inode, InodeId,
         attr::{FileAttr, FilePermissions},
         pathbuf::PathBuf,
     },
@@ -12,70 +12,12 @@ use elysia_lib::{
 
 use crate::{kernel::perf, sync::SpinLock};
 
-pub struct ProcElysiaTraceInode {
-    id: InodeId,
-    attr: FileAttr,
+pub fn read_elysia_trace() -> Vec<u8> {
+    perf::export_elysia_trace_bytes()
 }
 
-impl ProcElysiaTraceInode {
-    pub fn new(id: InodeId) -> Self {
-        Self {
-            id,
-            attr: FileAttr {
-                file_type: FileType::File,
-                permissions: FilePermissions::from_bits_retain(0o444),
-                ..FileAttr::default()
-            },
-        }
-    }
-}
-
-#[async_trait]
-impl SimpleFile for ProcElysiaTraceInode {
-    fn id(&self) -> InodeId {
-        self.id
-    }
-
-    async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
-        Ok(self.attr.clone())
-    }
-
-    async fn read(&self) -> elysia_lib::error::Result<Vec<u8>> {
-        Ok(perf::export_elysia_trace_bytes())
-    }
-}
-
-pub struct ProcElysiaPerfInode {
-    id: InodeId,
-    attr: FileAttr,
-}
-
-impl ProcElysiaPerfInode {
-    pub fn new(id: InodeId) -> Self {
-        Self {
-            id,
-            attr: FileAttr {
-                file_type: FileType::File,
-                permissions: FilePermissions::from_bits_retain(0o444),
-                ..FileAttr::default()
-            },
-        }
-    }
-}
-
-#[async_trait]
-impl SimpleFile for ProcElysiaPerfInode {
-    fn id(&self) -> InodeId {
-        self.id
-    }
-
-    async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
-        Ok(self.attr.clone())
-    }
-
-    async fn read(&self) -> elysia_lib::error::Result<Vec<u8>> {
-        Ok(perf::export_elysia_perf_text().into_bytes())
-    }
+pub fn read_elysia_perf() -> Vec<u8> {
+    perf::export_elysia_perf_text().into_bytes()
 }
 
 pub struct ProcElysiaWireInode {

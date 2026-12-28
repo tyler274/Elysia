@@ -213,6 +213,9 @@ impl ProcTaskFileInode {
             TaskFileType::OomScoreAdj => {
                 format!("{}\n", task.oom_score_adj.load(Ordering::Relaxed))
             }
+            TaskFileType::Mountinfo => {
+                return Ok(crate::drivers::fs::proc::render_mountinfo(Some(&task)));
+            }
         };
         Ok(text.into_bytes())
     }
