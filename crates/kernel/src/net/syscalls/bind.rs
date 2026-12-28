@@ -12,12 +12,27 @@ pub async fn sys_bind(
     crate::process::capsicum::check_global(&ctx.shared().process)?;
     let file = super::sock_file(ctx, fd)?;
 
-    let (ops, _ctx) = &mut *file.lock().await;
     let addr = parse_sockaddr(addr, addrlen).await?;
+    let vfs_path = match &addr {
+        crate::net::SockAddr::Un(saun) => {
+            net_unix::extract_unix_vfs_path(&saun.path).map(alloc::string::ToString::to_string)
+        }
+        _ => None,
+    };
 
-    ops.as_socket()
-        .ok_or(elysia_lib::error::KernelError::NotASocket)?
-        .bind(addr)
-        .await?;
+    {
+        let (ops, _ctx) = &mut *file.lock().await;
+        ops.as_socket()
+            .ok_or(elysia_lib::error::KernelError::NotASocket)?
+            .bind(addr)
+            .await?;
+    }
+    if let Some(p) = vfs_path
+        && let Ok(id) = crate::fs::VFS
+            .create_socket(elysia_lib::fs::path::Path::new(&p), ctx.shared())
+            .await
+    {
+        crate::net::unix::bind_inode(id, &p);
+    }
     Ok(0)
 }

@@ -868,10 +868,65 @@ impl<V> MountMap<V> {
         dst_path: Option<&str>,
         mut clone_bind: impl FnMut(&V) -> V,
     ) -> Result<(u64, Vec<V>), MountError> {
-        let src_prefix = self.meta.get(&src_mnt).map(|m| m.mount_point.clone());
-        let (new_root, mappings, removed) =
+        let src_is_root = self
+            .tree
+            .node(src_mnt)
+            .is_some_and(|n| n.root_key == dst_root_key);
+        let src_prefix = if src_is_root {
+            self.meta.get(&src_mnt).map(|m| m.mount_point.clone())
+        } else {
+            None
+        };
+        let (new_root, mut mappings, removed) =
             self.tree
                 .bind_subtree(src_mnt, parent_id, mp_key, dst_root_key, recursive)?;
+        // Self-bind of a subdirectory (e.g. `mount(p, p, MS_BIND | MS_REC)` for
+        // `ProtectSystem=full` on `/etc`) must carry child mounts under `p`
+        // (such as `/etc/machine-id`) onto the new mount node so path walks
+        // crossing `new_root` do not fall back to the underlying file.
+        if recursive
+            && !src_is_root
+            && let Some(dp) = dst_path
+        {
+            let trimmed = dp.trim_end_matches('/');
+            struct ChildMount {
+                old_id: u64,
+                mp_key: (u64, u64),
+                root_key: (u64, u64),
+                is_bind: bool,
+            }
+            let child_ids: Vec<ChildMount> = self
+                .tree
+                .nodes
+                .values()
+                .filter(|n| n.parent_id == src_mnt && n.id != new_root && n.id != ROOT_MOUNT_ID)
+                .filter(|n| {
+                    self.meta.get(&n.id).is_some_and(|m| {
+                        m.mount_point
+                            .strip_prefix(trimmed)
+                            .is_some_and(|r| r.starts_with('/'))
+                    })
+                })
+                .map(|n| ChildMount {
+                    old_id: n.id,
+                    mp_key: n.mp_key,
+                    root_key: n.root_key,
+                    is_bind: n.is_bind,
+                })
+                .collect();
+            for c in child_ids {
+                if let Ok((_, sub_maps, _)) = self
+                    .tree
+                    .bind_subtree(c.old_id, new_root, c.mp_key, c.root_key, true)
+                {
+                    mappings.extend(sub_maps);
+                } else if let Ok((c_new, _)) =
+                    self.tree.attach(new_root, c.mp_key, c.root_key, c.is_bind)
+                {
+                    mappings.push((c.old_id, c_new));
+                }
+            }
+        }
         let cloned: Vec<(u64, V, Option<MountMetaEntry>)> = mappings
             .into_iter()
             .filter_map(|(old_id, new_id)| {
@@ -1400,6 +1455,85 @@ mod tests {
         sec.remove(upper_root);
         assert!(sec.get(upper_root).is_none());
         assert_ne!(sec.get(lower_root).unwrap().1 & MNT_LOCK_NOSUID, 0);
+    }
+
+    #[test]
+    fn subdir_recursive_bind_preserves_child_mounts_without_double_rebase() {
+        let mut ns = MountMap::new();
+        ns.set_root((1, 2), alloc::string::String::from("root"))
+            .unwrap();
+        let etc_mp = (1, 10);
+        let mid_mp = (1, 11);
+        let var_mp = (1, 12);
+        let mid_meta = MountMetaEntry {
+            mount_point: alloc::string::String::from("/etc/machine-id"),
+            fstype: alloc::string::String::from("tmpfs"),
+            source: alloc::string::String::from("tmpfs"),
+            fs_id: 2,
+            read_only: false,
+            noexec: false,
+        };
+        let var_meta = MountMetaEntry {
+            mount_point: alloc::string::String::from("/var/log"),
+            fs_id: 3,
+            ..mid_meta.clone()
+        };
+        ns.attach_with_meta(
+            ROOT_MOUNT_ID,
+            mid_mp,
+            (2, 1),
+            alloc::string::String::from("mid"),
+            false,
+            Some(mid_meta),
+        )
+        .unwrap();
+        ns.attach_with_meta(
+            ROOT_MOUNT_ID,
+            var_mp,
+            (3, 1),
+            alloc::string::String::from("var"),
+            false,
+            Some(var_meta),
+        )
+        .unwrap();
+        let etc_meta = MountMetaEntry {
+            mount_point: alloc::string::String::from("/etc"),
+            fstype: alloc::string::String::from("ext4"),
+            source: alloc::string::String::from("/dev/vda"),
+            fs_id: 1,
+            read_only: false,
+            noexec: false,
+        };
+        let (etc_id, _) = ns
+            .bind_from_with_path(
+                ROOT_MOUNT_ID,
+                ROOT_MOUNT_ID,
+                etc_mp,
+                etc_mp,
+                alloc::string::String::from("etc"),
+                true,
+                Some(etc_meta),
+                Some("/etc"),
+                Clone::clone,
+            )
+            .unwrap();
+        let cloned_mid = ns
+            .tree
+            .nodes
+            .values()
+            .find(|n| n.parent_id == etc_id && n.mp_key == mid_mp)
+            .map(|n| n.id)
+            .expect("machine-id cloned");
+        assert_eq!(
+            ns.meta.get(&cloned_mid).unwrap().mount_point,
+            "/etc/machine-id"
+        );
+        assert!(
+            !ns.tree
+                .nodes
+                .values()
+                .any(|n| n.parent_id == etc_id && n.mp_key == var_mp)
+        );
     }
 }
 

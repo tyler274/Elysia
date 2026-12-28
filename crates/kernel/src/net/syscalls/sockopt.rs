@@ -121,8 +121,10 @@ pub async fn sys_getsockopt(
         },
         |c| (c.pid, c.uid, c.gid),
     );
-    let out = resolve_getsockopt_bytes(level, optname, snap, cred)
-        .map_err(|_| KernelError::OpNotSupported)?;
+    let out = resolve_getsockopt_bytes(level, optname, snap, cred).map_err(|e| match e {
+        net_sockopt::SockOptError::NoProtoOpt => KernelError::NoProtoOpt,
+        _ => KernelError::OpNotSupported,
+    })?;
     let copy_len = opt_copy_len(req_len, out.as_slice().len());
     reply_opt(out.as_slice(), req_len, optval, optlen_ptr, copy_len).await
 }

@@ -764,8 +764,108 @@ pub fn validate_modprobe_bytes(raw: &[u8]) -> Result<&[u8], ProcMapError> {
     Ok(trimmed)
 }
 
+/// Length of an RFC 4122 lowercase UUID string plus trailing `\n` (`8-4-4-4-12\n`).
+pub const BOOT_ID_UUID_LEN: usize = 37;
+
 /// Static file names exposed under `/proc/sys/kernel`.
 pub const PROC_SYS_KERNEL_ENTRIES: &[&str] = &["modprobe", "domainname", "hostname"];
+
+/// Formats 16 entropy bytes as an RFC 4122 version-4, variant-1 lowercase UUID
+/// followed by `\n` (the `/proc/sys/kernel/random/boot_id` wire format).
+#[must_use]
+pub fn format_boot_id_v4(mut bytes: [u8; 16]) -> [u8; BOOT_ID_UUID_LEN] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let mut out = [b'-'; BOOT_ID_UUID_LEN];
+    let mut pos = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if i == 4 || i == 6 || i == 8 || i == 10 {
+            pos += 1;
+        }
+        out[pos] = HEX[(b >> 4) as usize];
+        out[pos + 1] = HEX[(b & 0x0f) as usize];
+        pos += 2;
+    }
+    out[BOOT_ID_UUID_LEN - 1] = b'\n';
+    out
+}
+
+/// Directory level within the static `/proc/sys` subtree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcSysDir {
+    /// `/proc/sys`.
+    Root,
+    /// `/proc/sys/kernel`.
+    Kernel,
+    /// `/proc/sys/kernel/random`.
+    KernelRandom,
+}
+
+/// Entry resolved by [`ProcSysDir::lookup`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcSysChild {
+    /// Nested static directory.
+    Dir(ProcSysDir),
+    /// Static sysctl file node.
+    Sysctl(SysctlKind),
+}
+
+impl ProcSysChild {
+    /// Path segments relative to `/proc` for deterministic inode ID hashing.
+    #[must_use]
+    pub const fn segments(self) -> &'static [&'static str] {
+        match self {
+            Self::Dir(d) => d.segments(),
+            Self::Sysctl(k) => k.segments(),
+        }
+    }
+
+    /// Returns `true` when this child is a directory.
+    #[must_use]
+    pub const fn is_dir(self) -> bool {
+        matches!(self, Self::Dir(_))
+    }
+}
+
+impl ProcSysDir {
+    /// Resolves a single child name within this directory.
+    #[must_use]
+    pub fn lookup(self, name: &str) -> Option<ProcSysChild> {
+        match (self, name) {
+            (Self::Root, "kernel") => Some(ProcSysChild::Dir(Self::Kernel)),
+            (Self::Kernel, "random") => Some(ProcSysChild::Dir(Self::KernelRandom)),
+            (Self::Kernel, n) => SysctlKind::from_name(n).map(ProcSysChild::Sysctl),
+            (Self::KernelRandom, "boot_id") => Some(ProcSysChild::Sysctl(SysctlKind::BootId)),
+            _ => None,
+        }
+    }
+
+    /// Path segments relative to `/proc` for deterministic inode ID hashing.
+    #[must_use]
+    pub const fn segments(self) -> &'static [&'static str] {
+        match self {
+            Self::Root => &["sys"],
+            Self::Kernel => &["sys", "kernel"],
+            Self::KernelRandom => &["sys", "kernel", "random"],
+        }
+    }
+
+    /// Static `(name, child)` directory entries for `readdir()`.
+    #[must_use]
+    pub const fn entries(self) -> &'static [(&'static str, ProcSysChild)] {
+        match self {
+            Self::Root => &[("kernel", ProcSysChild::Dir(Self::Kernel))],
+            Self::Kernel => &[
+                ("modprobe", ProcSysChild::Sysctl(SysctlKind::Modprobe)),
+                ("domainname", ProcSysChild::Sysctl(SysctlKind::Domainname)),
+                ("hostname", ProcSysChild::Sysctl(SysctlKind::Hostname)),
+                ("random", ProcSysChild::Dir(Self::KernelRandom)),
+            ],
+            Self::KernelRandom => &[("boot_id", ProcSysChild::Sysctl(SysctlKind::BootId))],
+        }
+    }
+}
 
 /// Supported files under `/proc/sys/kernel`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -776,6 +876,8 @@ pub enum SysctlKind {
     Domainname,
     /// `/proc/sys/kernel/hostname`.
     Hostname,
+    /// `/proc/sys/kernel/random/boot_id` (read-only).
+    BootId,
 }
 
 impl SysctlKind {
@@ -790,6 +892,29 @@ impl SysctlKind {
         }
     }
 
+    /// Path segments relative to `/proc` for deterministic inode ID hashing.
+    #[must_use]
+    pub const fn segments(self) -> &'static [&'static str] {
+        match self {
+            Self::Modprobe => &["sys", "kernel", "modprobe"],
+            Self::Domainname => &["sys", "kernel", "domainname"],
+            Self::Hostname => &["sys", "kernel", "hostname"],
+            Self::BootId => &["sys", "kernel", "random", "boot_id"],
+        }
+    }
+
+    /// Returns `true` for read-only sysctl nodes.
+    #[must_use]
+    pub const fn is_read_only(self) -> bool {
+        matches!(self, Self::BootId)
+    }
+
+    /// POSIX permission bits for this sysctl node.
+    #[must_use]
+    pub const fn mode(self) -> u16 {
+        if self.is_read_only() { 0o444 } else { 0o644 }
+    }
+
     /// Formats a sysctl value with trailing newline and copies the requested slice into `buf`.
     #[must_use]
     pub fn read_into(self, cur: &str, offset: u64, buf: &mut [u8]) -> usize {
@@ -800,20 +925,19 @@ impl SysctlKind {
             s.push('\n');
             s
         };
-        let b = out.as_bytes();
-        let n = b.len().saturating_sub(offset as usize).min(buf.len());
-        if n > 0 {
-            buf[..n].copy_from_slice(&b[offset as usize..offset as usize + n]);
-        }
-        n
+        task_fmt::copy_slice_at(out.as_bytes(), offset, buf)
     }
 
     /// Validates a raw write payload for this sysctl node.
     pub fn validate_write(self, buf: &[u8]) -> Result<String, ProcMapError> {
+        if self.is_read_only() {
+            return Err(ProcMapError::NotPermitted);
+        }
         let raw = core::str::from_utf8(buf).map_err(|_| ProcMapError::InvalidValue)?;
         match self {
             Self::Modprobe => validate_modprobe_path(raw),
             Self::Domainname | Self::Hostname => validate_uts_sysctl_name(raw),
+            Self::BootId => Err(ProcMapError::NotPermitted),
         }
     }
 }
@@ -1396,6 +1520,53 @@ mod tests {
             SysctlKind::Domainname.validate_write(&[b'a'; 65]),
             Err(ProcMapError::InvalidValue)
         );
+        assert_eq!(SysctlKind::from_name("boot_id"), None);
+        assert!(SysctlKind::BootId.is_read_only());
+        assert_eq!(SysctlKind::BootId.mode(), 0o444);
+        assert_eq!(SysctlKind::Hostname.mode(), 0o644);
+        assert_eq!(
+            SysctlKind::BootId.validate_write(b"00000000-0000-4000-8000-000000000000\n"),
+            Err(ProcMapError::NotPermitted)
+        );
+        assert_eq!(
+            ProcSysDir::Root.lookup("kernel"),
+            Some(ProcSysChild::Dir(ProcSysDir::Kernel))
+        );
+        assert_eq!(
+            ProcSysDir::Kernel.lookup("random"),
+            Some(ProcSysChild::Dir(ProcSysDir::KernelRandom))
+        );
+        assert_eq!(
+            ProcSysDir::KernelRandom.lookup("boot_id"),
+            Some(ProcSysChild::Sysctl(SysctlKind::BootId))
+        );
+        assert_eq!(ProcSysDir::KernelRandom.lookup("nope"), None);
+        assert_eq!(
+            ProcSysDir::Kernel.entries(),
+            &[
+                ("modprobe", ProcSysChild::Sysctl(SysctlKind::Modprobe)),
+                ("domainname", ProcSysChild::Sysctl(SysctlKind::Domainname)),
+                ("hostname", ProcSysChild::Sysctl(SysctlKind::Hostname)),
+                ("random", ProcSysChild::Dir(ProcSysDir::KernelRandom)),
+            ]
+        );
+        assert_eq!(
+            ProcSysDir::KernelRandom.entries(),
+            &[("boot_id", ProcSysChild::Sysctl(SysctlKind::BootId))]
+        );
+        assert_eq!(
+            ProcSysChild::Sysctl(SysctlKind::BootId).segments(),
+            &["sys", "kernel", "random", "boot_id"]
+        );
+        let id_bytes = format_boot_id_v4([0x12; 16]);
+        assert_eq!(&id_bytes, b"12121212-1212-4212-9212-121212121212\n");
+        let mut slice_buf = [0u8; 8];
+        assert_eq!(task_fmt::copy_slice_at(&id_bytes, 35, &mut slice_buf), 2);
+        assert_eq!(&slice_buf[..2], b"2\n");
+        assert_eq!(
+            task_fmt::copy_slice_at(&id_bytes, u64::MAX, &mut slice_buf),
+            0
+        );
         assert_eq!(
             format_meminfo(4, 2, 4096),
             b"MemTotal: 16 kB\nMemFree: 8 kB\n"
@@ -1550,5 +1721,47 @@ mod kani_proofs {
             assert_eq!(next, u64::MAX);
         }
         assert_eq!(mount_gen_changed(cur, seen), cur > seen);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(38)]
+    fn kani_boot_id_v4_rfc4122_format() {
+        let bytes: [u8; 16] = kani::any();
+        let out = format_boot_id_v4(bytes);
+        assert_eq!(out[8], b'-');
+        assert_eq!(out[13], b'-');
+        assert_eq!(out[18], b'-');
+        assert_eq!(out[23], b'-');
+        assert_eq!(out[14], b'4');
+        assert!(matches!(out[19], b'8' | b'9' | b'a' | b'b'));
+        assert_eq!(out[36], b'\n');
+        for (i, &b) in out[..36].iter().enumerate() {
+            if i == 8 || i == 13 || i == 18 || i == 23 {
+                assert_eq!(b, b'-');
+            } else {
+                assert!(b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_copy_slice_at_bounded() {
+        let data: [u8; 8] = kani::any();
+        let offset: u64 = kani::any();
+        let mut buf = [0u8; 4];
+        let n = task_fmt::copy_slice_at(&data, offset, &mut buf);
+        assert!(n <= buf.len());
+        if offset >= data.len() as u64 {
+            assert_eq!(n, 0);
+        } else {
+            let off = offset as usize;
+            let expected = (data.len() - off).min(buf.len());
+            assert_eq!(n, expected);
+            for i in 0..buf.len() {
+                if i < n {
+                    assert_eq!(buf[i], data[off + i]);
+                }
+            }
+        }
     }
 }

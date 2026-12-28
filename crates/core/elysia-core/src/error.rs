@@ -293,6 +293,10 @@ pub enum KernelError {
     #[error("Operation not supported on transport endpoint")]
     OpNotSupported,
 
+    /// Protocol option not available (`ENOPROTOOPT`).
+    #[error("Protocol not available")]
+    NoProtoOpt,
+
     /// Interrupted system call.
     #[error("Interrupted system call")]
     Interrupted,

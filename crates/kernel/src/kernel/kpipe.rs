@@ -58,57 +58,78 @@ impl<T> Deref for KBuf<T> {
 pub type KPipe = KBuf<u8>;
 
 impl KPipe {
-    /// Copies `count` bytes to the KPipe from a user-space buffer.
-    ///
-    /// This function will fill the kbuf as much as possible and return the
-    /// number of bytes written. If the buffer is full when called, this
-    /// function will block until space becomes available.
-    pub async fn copy_from_user(&self, src: UA, count: usize) -> Result<usize> {
+    async fn copy_from_user_mode(&self, src: UA, count: usize, nonblock: bool) -> Result<usize> {
         let mut temp_buf = [0u8; USER_COPY_CHUNK_SIZE];
-        let chunk_buf = &mut temp_buf[..min(count, USER_COPY_CHUNK_SIZE)];
+        let mut total = 0usize;
+        while total < count {
+            let chunk_len = min(count - total, USER_COPY_CHUNK_SIZE);
+            let chunk = &mut temp_buf[..chunk_len];
+            copy_from_user_slice(src.add_bytes(total), chunk).await?;
+            let n = if total == 0 && !nonblock {
+                self.inner.push_slice(chunk).await
+            } else {
+                self.inner.try_push_slice(chunk)
+            };
+            total += n;
+            if n < chunk_len {
+                break;
+            }
+        }
+        Ok(total)
+    }
 
-        copy_from_user_slice(src, chunk_buf).await?;
-
-        Ok(self.inner.push_slice(chunk_buf).await)
+    /// Copies up to `count` bytes to the KPipe from a user-space buffer.
+    ///
+    /// Blocks for the first byte if full; drains remaining chunks non-blocking
+    /// so stream callers never see a premature `256`-byte short write while
+    /// ring-buffer space remains.
+    pub async fn copy_from_user(&self, src: UA, count: usize) -> Result<usize> {
+        self.copy_from_user_mode(src, count, false).await
     }
 
     /// Non-blocking variant of [`Self::copy_from_user`]; returns `Ok(0)` when
     /// the ring buffer is currently full.
     pub async fn try_copy_from_user(&self, src: UA, count: usize) -> Result<usize> {
+        self.copy_from_user_mode(src, count, true).await
+    }
+
+    pub async fn copy_to_user_mode(
+        &self,
+        dst: UA,
+        count: usize,
+        nonblock: bool,
+        peek: bool,
+    ) -> Result<usize> {
         let mut temp_buf = [0u8; USER_COPY_CHUNK_SIZE];
-        let chunk_buf = &mut temp_buf[..min(count, USER_COPY_CHUNK_SIZE)];
-        copy_from_user_slice(src, chunk_buf).await?;
-        Ok(self.inner.try_push_slice(chunk_buf))
+        let mut total = 0usize;
+        while total < count {
+            let chunk_len = min(count - total, USER_COPY_CHUNK_SIZE);
+            let chunk = &mut temp_buf[..chunk_len];
+            let n = match (peek, total == 0 && !nonblock) {
+                (true, true) => self.inner.peek_slice(chunk).await,
+                (true, false) => self.inner.try_peek_slice(chunk),
+                (false, true) => self.inner.pop_slice(chunk).await,
+                (false, false) => self.inner.try_pop_slice(chunk),
+            };
+            if n > 0 {
+                copy_to_user_slice(&chunk[..n], dst.add_bytes(total)).await?;
+                total += n;
+            }
+            if peek || n < chunk_len {
+                break;
+            }
+        }
+        Ok(total)
     }
 
     /// Copies `count` bytes from the KPipe to a user-space buffer.
-    ///
-    /// This function will drain as much of the buffer as possible and return
-    /// the number of bytes written. If the buffer is empty when called, this
-    /// function will block until data becomes available.
     pub async fn copy_to_user(&self, dst: UA, count: usize) -> Result<usize> {
-        let mut temp_buf = [0u8; USER_COPY_CHUNK_SIZE];
-        let chunk_buf = &mut temp_buf[..min(count, USER_COPY_CHUNK_SIZE)];
-
-        let bytes_read = self.inner.pop_slice(chunk_buf).await;
-
-        copy_to_user_slice(&chunk_buf[..bytes_read], dst).await?;
-
-        Ok(bytes_read)
+        self.copy_to_user_mode(dst, count, false, false).await
     }
 
-    /// Non-blocking variant of [`Self::copy_to_user`]; returns `Ok(0)` when
-    /// the ring buffer is currently empty.
+    /// Non-blocking variant of [`Self::copy_to_user`]; returns `Ok(0)` when empty.
     pub async fn try_copy_to_user(&self, dst: UA, count: usize) -> Result<usize> {
-        let mut temp_buf = [0u8; USER_COPY_CHUNK_SIZE];
-        let chunk_buf = &mut temp_buf[..min(count, USER_COPY_CHUNK_SIZE)];
-
-        let bytes_read = self.inner.try_pop_slice(chunk_buf);
-        if bytes_read > 0 {
-            copy_to_user_slice(&chunk_buf[..bytes_read], dst).await?;
-        }
-
-        Ok(bytes_read)
+        self.copy_to_user_mode(dst, count, true, false).await
     }
 
     /// Moves up to `count` bytes from `source` KBuf into `self`.

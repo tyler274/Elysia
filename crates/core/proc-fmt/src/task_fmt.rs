@@ -233,7 +233,7 @@ pub fn apply_userns_write(
 /// Copies up to `buf.len()` bytes starting at `offset` from `bytes`.
 #[must_use]
 pub fn copy_slice_at(bytes: &[u8], offset: u64, buf: &mut [u8]) -> usize {
-    let off = offset as usize;
+    let off = usize::try_from(offset).unwrap_or(usize::MAX);
     let end = usize::min(bytes.len().saturating_sub(off), buf.len());
     if end == 0 {
         return 0;
@@ -301,16 +301,6 @@ pub const fn task_file_truncatable(kind: TaskFileType) -> bool {
             | TaskFileType::GidMap
             | TaskFileType::OomScoreAdj
     )
-}
-
-/// Returns the static `/proc/sys` directory entry names and whether each is a directory.
-#[must_use]
-pub const fn proc_sys_dir_entries(is_kernel: bool) -> (&'static [&'static str], bool) {
-    if is_kernel {
-        (super::PROC_SYS_KERNEL_ENTRIES, false)
-    } else {
-        (&["kernel"], true)
-    }
 }
 
 /// Formats `(name, kind, addr)` tuples into `/proc/kallsyms` lines after applying `scrub`.
@@ -488,8 +478,6 @@ mod tests {
             name: "[text]",
         }]);
         assert!(maps.contains("1000-2000 r-xp"));
-        assert!(!proc_sys_dir_entries(true).1);
-        assert!(proc_sys_dir_entries(false).1);
         let full = format_proc_status_full("init", "S", 1, 8, 1, 1, CapMasks::default());
         assert!(full.contains("Name:\tinit\n") && full.contains("CapAmb:\t0000000000000000\n"));
     }

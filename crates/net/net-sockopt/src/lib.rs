@@ -38,6 +38,8 @@ pub const SO_SNDTIMEO_OLD: i32 = 21;
 pub const SO_TIMESTAMP: i32 = 29;
 /// Query listening state (`SO_ACCEPTCONN`).
 pub const SO_ACCEPTCONN: i32 = 30;
+/// Query peer security context (`SO_PEERSEC`).
+pub const SO_PEERSEC: i32 = 31;
 /// Force send buffer size (`SO_SNDBUFFORCE`).
 pub const SO_SNDBUFFORCE: i32 = 32;
 /// Force receive buffer size (`SO_RCVBUFFORCE`).
@@ -50,6 +52,10 @@ pub const SO_TIMESTAMPNS: i32 = 35;
 pub const SO_PROTOCOL: i32 = 38;
 /// Query socket domain (`SO_DOMAIN`).
 pub const SO_DOMAIN: i32 = 39;
+/// Query peer supplementary groups (`SO_PEERGROUPS`).
+pub const SO_PEERGROUPS: i32 = 59;
+/// Query peer pidfd (`SO_PEERPIDFD`).
+pub const SO_PEERPIDFD: i32 = 77;
 /// Pass descriptor rights (`SO_PASSRIGHTS`).
 pub const SO_PASSRIGHTS: i32 = 83;
 /// TCP protocol option level (`IPPROTO_TCP`).
@@ -175,6 +181,8 @@ pub enum SockOptError {
     NotPermitted,
     /// Unsupported option level or name (`EOPNOTSUPP`).
     OpNotSupported,
+    /// Protocol option not available (`ENOPROTOOPT`).
+    NoProtoOpt,
 }
 
 /// Clamps a requested positive `SO_SNDBUF`/`SO_RCVBUF` value into

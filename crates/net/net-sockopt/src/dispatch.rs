@@ -3,10 +3,10 @@
 
 use crate::{
     IPPROTO_TCP, SO_ACCEPTCONN, SO_DOMAIN, SO_ERROR, SO_KEEPALIVE, SO_PASSCRED, SO_PASSRIGHTS,
-    SO_PASSSEC, SO_PEERCRED, SO_PROTOCOL, SO_RCVBUF, SO_RCVBUFFORCE, SO_RCVTIMEO_OLD, SO_REUSEADDR,
-    SO_SNDBUF, SO_SNDBUFFORCE, SO_SNDTIMEO_OLD, SO_TIMESTAMP, SO_TIMESTAMPNS, SO_TYPE, SOL_SOCKET,
-    SockOptError, SockTimeval, TCP_NODELAY, TIMEVAL_SIZE, UCRED_SIZE, encode_sock_timeval,
-    encode_ucred_bytes,
+    SO_PASSSEC, SO_PEERCRED, SO_PEERGROUPS, SO_PEERPIDFD, SO_PEERSEC, SO_PROTOCOL, SO_RCVBUF,
+    SO_RCVBUFFORCE, SO_RCVTIMEO_OLD, SO_REUSEADDR, SO_SNDBUF, SO_SNDBUFFORCE, SO_SNDTIMEO_OLD,
+    SO_TIMESTAMP, SO_TIMESTAMPNS, SO_TYPE, SOL_SOCKET, SockOptError, SockTimeval, TCP_NODELAY,
+    TIMEVAL_SIZE, UCRED_SIZE, encode_sock_timeval, encode_ucred_bytes,
 };
 
 /// Linux `AF_UNIX` address family constant.
@@ -148,6 +148,7 @@ pub fn resolve_getsockopt_bytes(
             i32::from(snap.listening).to_ne_bytes(),
         )),
         SO_DOMAIN => Ok(GetSockOptBytes::Int(snap.domain.to_ne_bytes())),
+        SO_PEERSEC | SO_PEERGROUPS | SO_PEERPIDFD => Err(SockOptError::NoProtoOpt),
         _ => Err(SockOptError::OpNotSupported),
     }
 }
@@ -285,6 +286,12 @@ mod tests {
             resolve_getsockopt_bytes(SOL_SOCKET, 9999, snap, (0, 0, 0)),
             Err(SockOptError::OpNotSupported)
         );
+        for opt in [SO_PEERSEC, SO_PEERGROUPS, SO_PEERPIDFD] {
+            assert_eq!(
+                resolve_getsockopt_bytes(SOL_SOCKET, opt, snap, (0, 0, 0)),
+                Err(SockOptError::NoProtoOpt)
+            );
+        }
         assert_eq!(
             UnboundSockAddr::for_domain(AF_UNIX_FAMILY).as_slice().len(),
             110

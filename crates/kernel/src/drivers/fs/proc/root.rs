@@ -1,6 +1,6 @@
 use crate::drivers::fs::proc::{
-    ProcSysStaticDir, ProcTextFile, elysia_trace::ProcElysiaWireInode, kdebug::read_kdebug,
-    nvidia::ProcDriverDirInode, proc_id, task::ProcTaskInode,
+    ProcSysStaticDir, ProcTextFile, dirent_for, elysia_trace::ProcElysiaWireInode,
+    kdebug::read_kdebug, nvidia::ProcDriverDirInode, proc_id, static_attr, task::ProcTaskInode,
 };
 use crate::process::{TASK_LIST, TaskDescriptor, Tid, find_task_by_tid, thread_group::pid::PidT};
 use crate::sched::{
@@ -17,8 +17,8 @@ use alloc::{boxed::Box, string::ToString, sync::Arc, vec::Vec};
 use async_trait::async_trait;
 use core::sync::atomic::Ordering;
 use elysia_lib::error::{self, FsError};
-use elysia_lib::fs::attr::{FileAttr, FilePermissions};
-use elysia_lib::fs::{DirStream, Dirent, FileType, Inode, InodeId, PROCFS_ID, SimpleDirStream};
+use elysia_lib::fs::attr::FileAttr;
+use elysia_lib::fs::{DirStream, FileType, Inode, InodeId, PROCFS_ID, SimpleDirStream};
 use elysia_lib::{memory::PAGE_SIZE, proc::caps::CapabilitiesFlags};
 use proc_dir::{PROC_ROOT_MODE, PROC_STATIC_FIXED_ENTRIES, ProcRootEntry, parse_proc_root_entry};
 use security::mitigations::{KptrRestrict, scrub_kptr};
@@ -101,18 +101,12 @@ fn read_kallsyms() -> Vec<u8> {
 
 pub struct ProcRootInode {
     id: InodeId,
-    attr: FileAttr,
 }
 
 impl ProcRootInode {
     pub fn new() -> Self {
         Self {
             id: InodeId::from_fsid_and_inodeid(PROCFS_ID, 0),
-            attr: FileAttr {
-                file_type: FileType::Directory,
-                permissions: FilePermissions::from_bits_retain(PROC_ROOT_MODE),
-                ..FileAttr::default()
-            },
         }
     }
 }
@@ -137,7 +131,7 @@ impl Inode for ProcRootInode {
             ProcRootEntry::Cmdline => return text("cmdline", read_cmdline),
             ProcRootEntry::Devices => return text("devices", proc_fmt::format_proc_devices),
             ProcRootEntry::Mounts => return Ok(ProcTextFile::new_mounts(id("mounts"))),
-            ProcRootEntry::Sys => return Ok(Arc::new(ProcSysStaticDir::new(id("sys"), false))),
+            ProcRootEntry::Sys => return Ok(Arc::new(ProcSysStaticDir::root(id("sys")))),
             ProcRootEntry::Kmsg => return text("kmsg", read_kmsg),
             ProcRootEntry::Kdebug => {
                 return Ok(ProcTextFile::new_fallible(id("kdebug"), 0o400, read_kdebug));
@@ -163,37 +157,31 @@ impl Inode for ProcRootInode {
     }
 
     async fn getattr(&self) -> error::Result<FileAttr> {
-        Ok(self.attr.clone())
+        Ok(static_attr(FileType::Directory, PROC_ROOT_MODE))
     }
 
     async fn readdir(&self, start_offset: u64) -> error::Result<Box<dyn DirStream>> {
         let mut entries = Vec::new();
-        let mut push = |name: alloc::string::String, key: &str, ft| {
-            let off = (entries.len() + 1) as u64;
-            entries.push(Dirent::new(name, proc_id(&[key]), ft, off));
-        };
         for (tid, _) in TASK_LIST
             .lock_save_irq()
             .iter()
             .filter(|(_, t)| t.upgrade().is_some())
         {
             let name = tid.value().to_string();
-            push(name.clone(), &name, FileType::Directory);
+            let off = (entries.len() + 1) as u64;
+            entries.push(dirent_for(&name, proc_id(&[&name]), true, off));
         }
         let desc = current_work().descriptor();
         for (name, key) in [
             ("self", desc.tgid().value().to_string()),
             ("thread-self", desc.tid().value().to_string()),
         ] {
-            push(name.to_string(), &key, FileType::Directory);
+            let off = (entries.len() + 1) as u64;
+            entries.push(dirent_for(name, proc_id(&[&key]), true, off));
         }
         for &(name, is_dir) in PROC_STATIC_FIXED_ENTRIES {
-            let ft = if is_dir {
-                FileType::Directory
-            } else {
-                FileType::File
-            };
-            push(name.to_string(), name, ft);
+            let off = (entries.len() + 1) as u64;
+            entries.push(dirent_for(name, proc_id(&[name]), is_dir, off));
         }
         Ok(Box::new(SimpleDirStream::new(entries, start_offset)))
     }

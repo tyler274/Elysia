@@ -126,6 +126,13 @@ pub fn extract_unix_path(sun_path: &[u8]) -> Option<Vec<u8>> {
     extract_unix_path_slice(sun_path).map(<[u8]>::to_vec)
 }
 
+/// Extracts a UTF-8 filesystem path from a pathname `sun_path`, returning `None`
+/// for abstract (`\0`-prefixed) or empty socket names.
+#[must_use]
+pub fn extract_unix_vfs_path(sun_path: &[u8]) -> Option<&str> {
+    core::str::from_utf8(extract_unix_path_slice(sun_path)?).ok()
+}
+
 /// Validates total byte length of a coalesced `SOCK_DGRAM` scatter-gather payload.
 pub fn checked_dgram_total_len(lens: impl IntoIterator<Item = usize>) -> Result<usize, UnixError> {
     let mut total = 0usize;
@@ -351,6 +358,7 @@ impl<I, S, W> UnixEndpoint<I, S, W> {
 /// Pure-safe registry mapping Unix socket path bytes to [`UnixEndpoint`] records.
 pub struct UnixEndpointTable<I, S, W> {
     endpoints: BTreeMap<Vec<u8>, UnixEndpoint<I, S, W>>,
+    inodes: BTreeMap<(u64, u64), Vec<u8>>,
 }
 
 impl<I, S, W> Default for UnixEndpointTable<I, S, W> {
@@ -365,6 +373,7 @@ impl<I, S, W> UnixEndpointTable<I, S, W> {
     pub fn new() -> Self {
         Self {
             endpoints: BTreeMap::new(),
+            inodes: BTreeMap::new(),
         }
     }
 
@@ -385,6 +394,22 @@ impl<I, S, W> UnixEndpointTable<I, S, W> {
             },
         );
         Ok(())
+    }
+
+    /// Removes a bound endpoint from the table if present.
+    pub fn unbind(&mut self, path: &[u8]) -> Option<UnixEndpoint<I, S, W>> {
+        self.endpoints.remove(path)
+    }
+
+    /// Associates a filesystem inode key `(fs_id, inode_id)` with a bound path.
+    pub fn bind_inode(&mut self, inode_key: (u64, u64), path: Vec<u8>) {
+        self.inodes.insert(inode_key, path);
+    }
+
+    /// Removes the inode mapping and unbinds its endpoint if present.
+    pub fn unbind_inode(&mut self, inode_key: (u64, u64)) -> Option<UnixEndpoint<I, S, W>> {
+        let path = self.inodes.remove(&inode_key)?;
+        self.unbind(&path)
     }
 
     /// Transitions a bound endpoint into listening mode with normalized backlog.
@@ -632,6 +657,35 @@ mod tests {
         assert!(sd.read && !sd.write);
         sd.shutdown_write();
         assert!(sd.read && sd.write);
+    }
+
+    #[test]
+    fn extract_vfs_path_and_unbind_endpoint() {
+        assert_eq!(
+            extract_unix_vfs_path(b"/run/nscd/socket\0garbage"),
+            Some("/run/nscd/socket")
+        );
+        assert_eq!(extract_unix_vfs_path(b"\0abstract"), None);
+        assert_eq!(extract_unix_vfs_path(b""), None);
+
+        let mut table: UnixEndpointTable<u32, u32, u32> = UnixEndpointTable::new();
+        table.bind(b"/run/nscd/socket".to_vec(), 7).unwrap();
+        table.listen(b"/run/nscd/socket", 8).unwrap();
+        assert!(
+            !table
+                .push_waiter_dedup(b"/run/nscd/socket", 99, |a, b| a == b)
+                .unwrap()
+        );
+        let removed = table.unbind(b"/run/nscd/socket").unwrap();
+        assert_eq!(removed.inbox, 7);
+        assert_eq!(removed.waiters, [99]);
+        assert!(table.get(b"/run/nscd/socket").is_none());
+        assert!(table.unbind(b"/run/nscd/socket").is_none());
+        table.bind(b"/run/nscd/socket".to_vec(), 8).unwrap();
+        table.bind_inode((1, 42), b"/run/nscd/socket".to_vec());
+        assert_eq!(table.unbind_inode((1, 42)).unwrap().inbox, 8);
+        assert!(table.unbind_inode((1, 42)).is_none());
+        assert!(table.get(b"/run/nscd/socket").is_none());
     }
 
     #[test]

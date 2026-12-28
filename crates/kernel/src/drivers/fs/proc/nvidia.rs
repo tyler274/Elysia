@@ -7,47 +7,43 @@ use async_trait::async_trait;
 use core::any::Any;
 use elysia_lib::{
     error::{FsError, Result},
-    fs::{
-        DirStream, Dirent, FileType, Inode, InodeId, PROCFS_ID, SimpleDirStream, SimpleFile,
-        attr::{FileAttr, FilePermissions},
-    },
+    fs::{DirStream, FileType, Inode, InodeId, SimpleDirStream, SimpleFile, attr::FileAttr},
 };
 use elysia_nv_shim::procfs::{
     NVIDIA_PROC_STATIC_ENTRIES, NvidiaProcEntry, ProcGpuInfo, format_gpu_information,
     format_params, format_registry, format_version, parse_nvidia_proc_entry,
 };
 
-use crate::drivers::fs::proc::get_inode_id;
+use crate::drivers::fs::proc::{dirent_for, proc_id, static_attr};
 use crate::drivers::gpu::nvidia::chardev::{NvidiaGpuSummary, attached_gpus};
-
-fn dir_attr() -> FileAttr {
-    FileAttr {
-        file_type: FileType::Directory,
-        permissions: FilePermissions::from_bits_retain(0o555),
-        ..FileAttr::default()
-    }
-}
-
-fn file_attr() -> FileAttr {
-    FileAttr {
-        file_type: FileType::File,
-        permissions: FilePermissions::from_bits_retain(0o444),
-        ..FileAttr::default()
-    }
-}
 
 fn bdf_dir_name(g: &NvidiaGpuSummary) -> String {
     format!("0000:{:02x}:{:02x}.{}", g.bus, g.device, g.function)
 }
 
-/// `/proc/driver/` directory containing `nvidia/`.
+enum NvidiaDirKind {
+    Driver,
+    Nvidia,
+    Gpus,
+    GpuEntry { idx: usize, bdf: String },
+}
+
+/// Directory inode backing `/proc/driver/` and its `nvidia/*` subdirectories.
 pub struct ProcDriverDirInode {
     id: InodeId,
+    kind: NvidiaDirKind,
 }
 
 impl ProcDriverDirInode {
     pub fn new(id: InodeId) -> Self {
-        Self { id }
+        Self {
+            id,
+            kind: NvidiaDirKind::Driver,
+        }
+    }
+
+    fn child_dir(id: InodeId, kind: NvidiaDirKind) -> Arc<dyn Inode> {
+        Arc::new(Self { id, kind })
     }
 }
 
@@ -58,199 +54,90 @@ impl Inode for ProcDriverDirInode {
     }
 
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
-        if name == "nvidia" {
-            return Ok(Arc::new(ProcNvidiaDirInode::new(
-                InodeId::from_fsid_and_inodeid(
-                    self.id.fs_id(),
-                    get_inode_id(&["driver", "nvidia"]),
-                ),
-            )));
-        }
-        Err(FsError::NotFound.into())
-    }
-
-    async fn getattr(&self) -> Result<FileAttr> {
-        Ok(dir_attr())
-    }
-
-    async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
-        let entries = alloc::vec![Dirent::new(
-            "nvidia".to_string(),
-            InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["driver", "nvidia"])),
-            FileType::Directory,
-            1,
-        )];
-        Ok(Box::new(SimpleDirStream::new(entries, start_offset)))
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-struct ProcNvidiaDirInode {
-    id: InodeId,
-}
-
-impl ProcNvidiaDirInode {
-    fn new(id: InodeId) -> Self {
-        Self { id }
-    }
-}
-
-#[async_trait]
-impl Inode for ProcNvidiaDirInode {
-    fn id(&self) -> InodeId {
-        self.id
-    }
-
-    async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
-        let entry = parse_nvidia_proc_entry(name).ok_or(FsError::NotFound)?;
-        let inode_id = InodeId::from_fsid_and_inodeid(
-            self.id.fs_id(),
-            get_inode_id(&["driver", "nvidia", name]),
-        );
-        match entry {
-            NvidiaProcEntry::Version => Ok(Arc::new(ProcNvidiaTextInode {
-                id: inode_id,
-                kind: NvidiaTextKind::Version,
-            })),
-            NvidiaProcEntry::Params => Ok(Arc::new(ProcNvidiaTextInode {
-                id: inode_id,
-                kind: NvidiaTextKind::Params,
-            })),
-            NvidiaProcEntry::Registry => Ok(Arc::new(ProcNvidiaTextInode {
-                id: inode_id,
-                kind: NvidiaTextKind::Registry,
-            })),
-            NvidiaProcEntry::GpusDir => Ok(Arc::new(ProcNvidiaGpusDirInode { id: inode_id })),
+        match &self.kind {
+            NvidiaDirKind::Driver if name == "nvidia" => Ok(Self::child_dir(
+                proc_id(&["driver", "nvidia"]),
+                NvidiaDirKind::Nvidia,
+            )),
+            NvidiaDirKind::Nvidia => {
+                let entry = parse_nvidia_proc_entry(name).ok_or(FsError::NotFound)?;
+                let id = proc_id(&["driver", "nvidia", name]);
+                let kind = match entry {
+                    NvidiaProcEntry::Version => NvidiaTextKind::Version,
+                    NvidiaProcEntry::Params => NvidiaTextKind::Params,
+                    NvidiaProcEntry::Registry => NvidiaTextKind::Registry,
+                    NvidiaProcEntry::GpusDir => {
+                        return Ok(Self::child_dir(id, NvidiaDirKind::Gpus));
+                    }
+                };
+                Ok(Arc::new(ProcNvidiaTextInode { id, kind }))
+            }
+            NvidiaDirKind::Gpus => {
+                let (idx, _) = attached_gpus()
+                    .iter()
+                    .enumerate()
+                    .find(|(_, g)| bdf_dir_name(g) == name)
+                    .ok_or(FsError::NotFound)?;
+                Ok(Self::child_dir(
+                    proc_id(&["driver", "nvidia", "gpus", name]),
+                    NvidiaDirKind::GpuEntry {
+                        idx,
+                        bdf: name.to_string(),
+                    },
+                ))
+            }
+            NvidiaDirKind::GpuEntry { idx, bdf } if name == "information" => {
+                Ok(Arc::new(ProcNvidiaTextInode {
+                    id: proc_id(&["driver", "nvidia", "gpus", bdf, "information"]),
+                    kind: NvidiaTextKind::GpuInfo(*idx),
+                }))
+            }
+            _ => Err(FsError::NotFound.into()),
         }
     }
 
     async fn getattr(&self) -> Result<FileAttr> {
-        Ok(dir_attr())
+        Ok(static_attr(FileType::Directory, 0o555))
     }
 
     async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
-        let mut entries = Vec::with_capacity(NVIDIA_PROC_STATIC_ENTRIES.len());
-        for (idx, &name) in NVIDIA_PROC_STATIC_ENTRIES.iter().enumerate() {
-            let ftype = if name == "gpus" {
-                FileType::Directory
-            } else {
-                FileType::File
-            };
-            entries.push(Dirent::new(
-                name.to_string(),
-                InodeId::from_fsid_and_inodeid(
-                    PROCFS_ID,
-                    get_inode_id(&["driver", "nvidia", name]),
-                ),
-                ftype,
-                (idx + 1) as u64,
-            ));
-        }
-        Ok(Box::new(SimpleDirStream::new(entries, start_offset)))
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-struct ProcNvidiaGpusDirInode {
-    id: InodeId,
-}
-
-#[async_trait]
-impl Inode for ProcNvidiaGpusDirInode {
-    fn id(&self) -> InodeId {
-        self.id
-    }
-
-    async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
-        let gpus = attached_gpus();
-        let (idx, _) = gpus
-            .iter()
-            .enumerate()
-            .find(|(_, g)| bdf_dir_name(g) == name)
-            .ok_or(FsError::NotFound)?;
-        Ok(Arc::new(ProcNvidiaGpuEntryDirInode {
-            id: InodeId::from_fsid_and_inodeid(
-                self.id.fs_id(),
-                get_inode_id(&["driver", "nvidia", "gpus", name]),
-            ),
-            gpu_idx: idx,
-            bdf_name: name.to_string(),
-        }))
-    }
-
-    async fn getattr(&self) -> Result<FileAttr> {
-        Ok(dir_attr())
-    }
-
-    async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
-        let gpus = attached_gpus();
-        let mut entries = Vec::with_capacity(gpus.len());
-        for (idx, g) in gpus.iter().enumerate() {
-            let name = bdf_dir_name(g);
-            let inode_id = InodeId::from_fsid_and_inodeid(
-                PROCFS_ID,
-                get_inode_id(&["driver", "nvidia", "gpus", &name]),
-            );
-            entries.push(Dirent::new(
-                name,
-                inode_id,
-                FileType::Directory,
-                (idx + 1) as u64,
-            ));
-        }
-        Ok(Box::new(SimpleDirStream::new(entries, start_offset)))
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-struct ProcNvidiaGpuEntryDirInode {
-    id: InodeId,
-    gpu_idx: usize,
-    bdf_name: String,
-}
-
-#[async_trait]
-impl Inode for ProcNvidiaGpuEntryDirInode {
-    fn id(&self) -> InodeId {
-        self.id
-    }
-
-    async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
-        if name != "information" {
-            return Err(FsError::NotFound.into());
-        }
-        Ok(Arc::new(ProcNvidiaTextInode {
-            id: InodeId::from_fsid_and_inodeid(
-                self.id.fs_id(),
-                get_inode_id(&["driver", "nvidia", "gpus", &self.bdf_name, "information"]),
-            ),
-            kind: NvidiaTextKind::GpuInfo(self.gpu_idx),
-        }))
-    }
-
-    async fn getattr(&self) -> Result<FileAttr> {
-        Ok(dir_attr())
-    }
-
-    async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
-        let entries = alloc::vec![Dirent::new(
-            "information".to_string(),
-            InodeId::from_fsid_and_inodeid(
-                PROCFS_ID,
-                get_inode_id(&["driver", "nvidia", "gpus", &self.bdf_name, "information"]),
-            ),
-            FileType::File,
-            1,
-        )];
+        let entries = match &self.kind {
+            NvidiaDirKind::Driver => {
+                alloc::vec![dirent_for(
+                    "nvidia",
+                    proc_id(&["driver", "nvidia"]),
+                    true,
+                    1
+                )]
+            }
+            NvidiaDirKind::Nvidia => NVIDIA_PROC_STATIC_ENTRIES
+                .iter()
+                .enumerate()
+                .map(|(i, &n)| {
+                    dirent_for(
+                        n,
+                        proc_id(&["driver", "nvidia", n]),
+                        n == "gpus",
+                        (i + 1) as u64,
+                    )
+                })
+                .collect(),
+            NvidiaDirKind::Gpus => attached_gpus()
+                .iter()
+                .enumerate()
+                .map(|(i, g)| {
+                    let n = bdf_dir_name(g);
+                    let id = proc_id(&["driver", "nvidia", "gpus", &n]);
+                    dirent_for(&n, id, true, (i + 1) as u64)
+                })
+                .collect(),
+            NvidiaDirKind::GpuEntry { bdf, .. } => alloc::vec![dirent_for(
+                "information",
+                proc_id(&["driver", "nvidia", "gpus", bdf, "information"]),
+                false,
+                1,
+            )],
+        };
         Ok(Box::new(SimpleDirStream::new(entries, start_offset)))
     }
 
@@ -278,12 +165,12 @@ impl SimpleFile for ProcNvidiaTextInode {
     }
 
     async fn getattr(&self) -> Result<FileAttr> {
-        Ok(file_attr())
+        Ok(static_attr(FileType::File, 0o444))
     }
 
     async fn read(&self) -> Result<Vec<u8>> {
         let mut out = String::new();
-        let res = match self.kind {
+        let _ = match self.kind {
             NvidiaTextKind::Version => format_version(&mut out),
             NvidiaTextKind::Params => format_params(&mut out, attached_gpus().len()),
             NvidiaTextKind::Registry => format_registry(&mut out, attached_gpus().len()),
@@ -314,7 +201,6 @@ impl SimpleFile for ProcNvidiaTextInode {
                 )
             }
         };
-        let _ = res;
         Ok(out.into_bytes())
     }
 }

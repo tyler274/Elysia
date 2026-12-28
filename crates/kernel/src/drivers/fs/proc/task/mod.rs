@@ -4,8 +4,8 @@ pub(crate) mod fd;
 mod task;
 pub(crate) mod task_file;
 
-use crate::drivers::fs::proc::proc_id;
 use crate::drivers::fs::proc::task::task_file::{ProcTaskFileInode, TaskFileType};
+use crate::drivers::fs::proc::{proc_id, static_attr};
 use crate::process::Tid;
 use alloc::boxed::Box;
 use alloc::string::ToString;
@@ -15,12 +15,11 @@ use async_trait::async_trait;
 use core::any::Any;
 use core::str::FromStr;
 use elysia_lib::error::FsError;
-use elysia_lib::fs::attr::{FileAttr, FilePermissions};
+use elysia_lib::fs::attr::FileAttr;
 use elysia_lib::fs::{DirStream, Dirent, FileType, Inode, InodeId, SimpleDirStream};
 
 pub struct ProcTaskInode {
     id: InodeId,
-    attr: FileAttr,
     tid: Tid,
     is_task_dir: bool,
 }
@@ -29,11 +28,6 @@ impl ProcTaskInode {
     pub fn new(tid: Tid, is_task_dir: bool, inode_id: InodeId) -> Self {
         Self {
             id: inode_id,
-            attr: FileAttr {
-                file_type: FileType::Directory,
-                permissions: FilePermissions::from_bits_retain(0o555),
-                ..FileAttr::default()
-            },
             tid,
             is_task_dir,
         }
@@ -70,7 +64,7 @@ impl Inode for ProcTaskInode {
     }
 
     async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
-        Ok(self.attr.clone())
+        Ok(static_attr(FileType::Directory, 0o555))
     }
 
     async fn readdir(&self, start_offset: u64) -> elysia_lib::error::Result<Box<dyn DirStream>> {

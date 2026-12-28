@@ -1,6 +1,6 @@
 //! `/proc/<pid>/*` kernel facade backed by [`proc_fmt`].
 
-use crate::drivers::fs::proc::map_proc_err;
+use crate::drivers::fs::proc::{map_proc_err, static_attr};
 use crate::{
     drivers::fs::cgroup::cgroup_path_for_thread_group,
     process::{Tid, find_task_by_tid},
@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use async_trait::async_trait;
 use core::{any::Any, sync::atomic::Ordering};
 use elysia_lib::error::{FsError, KernelError};
-use elysia_lib::fs::attr::{FileAttr, FilePermissions};
+use elysia_lib::fs::attr::FileAttr;
 use elysia_lib::fs::pathbuf::PathBuf;
 use elysia_lib::fs::{DirStream, FileType, Inode, InodeId};
 use elysia_lib::proc::caps::CapabilitiesFlags;
@@ -29,26 +29,14 @@ use proc_fmt::{MapsVmaRow, parse_oom_score_adj};
 pub struct ProcTaskFileInode {
     id: InodeId,
     file_type: TaskFileType,
-    attr: FileAttr,
     tid: Tid,
     process_stats: bool,
 }
 
 impl ProcTaskFileInode {
     pub fn new(tid: Tid, file_type: TaskFileType, process_stats: bool, inode_id: InodeId) -> Self {
-        let mode = file_type.mode_bits();
-        let ftype = if file_type.is_symlink() {
-            FileType::Symlink
-        } else {
-            FileType::File
-        };
         Self {
             id: inode_id,
-            attr: FileAttr {
-                file_type: ftype,
-                permissions: FilePermissions::from_bits_retain(mode),
-                ..FileAttr::default()
-            },
             process_stats,
             tid,
             file_type,
@@ -275,7 +263,12 @@ impl Inode for ProcTaskFileInode {
     }
 
     async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
-        let mut attr = self.attr.clone();
+        let ftype = if self.file_type.is_symlink() {
+            FileType::Symlink
+        } else {
+            FileType::File
+        };
+        let mut attr = static_attr(ftype, self.file_type.mode_bits());
         if let Some(task) = find_task_by_tid(self.tid) {
             let creds = task.creds.lock_save_irq();
             attr.uid = creds.uid();

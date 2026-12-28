@@ -1,4 +1,4 @@
-use crate::drivers::fs::proc::{get_inode_id, procfs};
+use crate::drivers::fs::proc::{proc_id, static_attr};
 use crate::fs::open_file::OpenFile;
 use crate::process::fd_table::Fd;
 use crate::process::ptrace::check_ptrace_or_vm_access;
@@ -15,13 +15,18 @@ use elysia_lib::error::Result;
 use elysia_lib::error::{FsError, KernelError};
 use elysia_lib::fs::attr::FileAttr;
 use elysia_lib::fs::pathbuf::PathBuf;
-use elysia_lib::fs::{
-    DirStream, Dirent, FileType, Filesystem, Inode, InodeId, SimpleDirStream, SimpleFile,
-};
+use elysia_lib::fs::{DirStream, Dirent, FileType, Inode, InodeId, SimpleDirStream, SimpleFile};
+
+fn fd_entry_type(fd_info: bool) -> FileType {
+    if fd_info {
+        FileType::File
+    } else {
+        FileType::Symlink
+    }
+}
 
 pub struct ProcFdInode {
     id: InodeId,
-    attr: FileAttr,
     tid: Tid,
     fd_info: bool,
 }
@@ -30,11 +35,6 @@ impl ProcFdInode {
     pub fn new(tid: Tid, fd_info: bool, inode_id: InodeId) -> Self {
         Self {
             id: inode_id,
-            attr: FileAttr {
-                file_type: FileType::Directory,
-                // Define appropriate file attributes for fdinfo.
-                ..FileAttr::default()
-            },
             tid,
             fd_info,
         }
@@ -52,7 +52,7 @@ impl Inode for ProcFdInode {
     }
 
     async fn getattr(&self) -> Result<FileAttr> {
-        Ok(self.attr.clone())
+        Ok(static_attr(FileType::Directory, 0))
     }
 
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
@@ -62,11 +62,7 @@ impl Inode for ProcFdInode {
         if fd_table.get(Fd(fd)).is_none() {
             return Err(FsError::NotFound.into());
         }
-        let fs = procfs();
-        let inode_id = InodeId::from_fsid_and_inodeid(
-            fs.id(),
-            get_inode_id(&[&self.tid.value().to_string(), self.dir_name(), name]),
-        );
+        let inode_id = proc_id(&[&self.tid.value().to_string(), self.dir_name(), name]);
         Ok(Arc::new(ProcFdFile::new(
             self.tid,
             self.fd_info,
@@ -82,19 +78,13 @@ impl Inode for ProcFdInode {
         for fd in fd_table.open_fds() {
             let fd_str = fd.to_string();
             let next_offset = (entries.len() + 1) as u64;
-            entries.push(Dirent {
-                id: InodeId::from_fsid_and_inodeid(
-                    self.id.fs_id(),
-                    get_inode_id(&[&self.tid.value().to_string(), self.dir_name(), &fd_str]),
-                ),
-                offset: next_offset,
-                file_type: if self.fd_info {
-                    FileType::File
-                } else {
-                    FileType::Symlink
-                },
-                name: fd_str,
-            });
+            let id = proc_id(&[&self.tid.value().to_string(), self.dir_name(), &fd_str]);
+            entries.push(Dirent::new(
+                fd_str,
+                id,
+                fd_entry_type(self.fd_info),
+                next_offset,
+            ));
         }
 
         Ok(Box::new(SimpleDirStream::new(entries, start_offset)))
@@ -107,7 +97,6 @@ impl Inode for ProcFdInode {
 
 pub struct ProcFdFile {
     id: InodeId,
-    attr: FileAttr,
     tid: Tid,
     fd_info: bool,
     fd: i32,
@@ -117,15 +106,6 @@ impl ProcFdFile {
     pub fn new(tid: Tid, fd_info: bool, fd: i32, inode_id: InodeId) -> Self {
         Self {
             id: inode_id,
-            attr: FileAttr {
-                file_type: if fd_info {
-                    FileType::File
-                } else {
-                    FileType::Symlink
-                },
-                // Define appropriate file attributes for fdinfo file.
-                ..FileAttr::default()
-            },
             tid,
             fd_info,
             fd,
@@ -148,7 +128,7 @@ impl SimpleFile for ProcFdFile {
     }
 
     async fn getattr(&self) -> Result<FileAttr> {
-        Ok(self.attr.clone())
+        Ok(static_attr(fd_entry_type(self.fd_info), 0))
     }
 
     async fn read(&self) -> Result<Vec<u8>> {

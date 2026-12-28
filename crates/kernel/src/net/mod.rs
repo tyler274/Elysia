@@ -3,7 +3,7 @@ pub mod rtl8126;
 mod sops;
 pub mod syscalls;
 mod tcp;
-mod unix;
+pub(crate) mod unix;
 pub mod vnet;
 pub mod wireguard;
 

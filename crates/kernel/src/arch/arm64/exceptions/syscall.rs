@@ -76,7 +76,7 @@ use crate::{
         bind::sys_bind,
         connect::sys_connect,
         listen::sys_listen,
-        msg::{sys_recvmsg, sys_sendmsg},
+        msg::{sys_recvmsg, sys_sendmmsg, sys_sendmsg},
         recv::sys_recvfrom,
         send::sys_sendto,
         shutdown::sys_shutdown,
@@ -1011,6 +1011,16 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         0x108 => sys_name_to_handle_at(),
         0x109 => Err(KernelError::NotSupported),
         0x10b => sys_syncfs(&ctx, arg1.into()).await,
+        0x10d => {
+            sys_sendmmsg(
+                &ctx,
+                arg1.into(),
+                UA::from_value(arg2 as _),
+                arg3 as _,
+                arg4 as _,
+            )
+            .await
+        }
         0x10e => {
             sys_process_vm_readv(
                 arg1 as _,

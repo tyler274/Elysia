@@ -107,6 +107,14 @@ struct WatchState {
 /// should deliver events to userspace, updating `edge_latched` / `disarmed`.
 ///
 /// Pure-safe state transition shared by runtime code and formal proofs.
+/// Clears edge-latched bits observed pending so a later transition re-triggers.
+#[must_use]
+pub const fn clear_edge_bits(edge_latched: u32, pending_bits: u32) -> u32 {
+    edge_latched & !pending_bits
+}
+
+/// Evaluates an `EPOLL` watch outcome (`ready_bits` observed ready, `pending_bits`
+/// observed not ready) for a single watch state.
 #[must_use]
 pub const fn eval_watch_delivery(
     reg_events: u32,
@@ -459,6 +467,20 @@ impl<T> EpollTable<T> {
     ///
     /// Returns the event mask to deliver to userspace (`0` if suppressed, stale, or disarmed).
     pub fn record_poll_outcome(&mut self, fd: i32, expected_gen: u64, ready_bits: u32) -> u32 {
+        self.record_poll_outcome_masked(fd, expected_gen, ready_bits, 0)
+    }
+
+    /// Clears only `pending_bits` from `edge_latched` and evaluates `ready_bits`.
+    ///
+    /// Used for multi-flag `EPOLLET` watches where one flag (such as `POLLOUT`)
+    /// remains latched while another flag (such as `POLLIN`) is still pending.
+    pub fn record_poll_outcome_masked(
+        &mut self,
+        fd: i32,
+        expected_gen: u64,
+        ready_bits: u32,
+        pending_bits: u32,
+    ) -> u32 {
         let entry = if let Some(idx) = Self::dense_index(fd) {
             self.dense.get_mut(idx).and_then(|s| s.as_mut())
         } else {
@@ -470,8 +492,17 @@ impl<T> EpollTable<T> {
         if st.epoch != expected_gen {
             return 0;
         }
+        let base_latched = if ready_bits == 0 && pending_bits == 0 {
+            0
+        } else {
+            clear_edge_bits(st.edge_latched, pending_bits)
+        };
+        if ready_bits == 0 {
+            st.edge_latched = base_latched;
+            return 0;
+        }
         let (deliver, next_latched, next_disarmed) =
-            eval_watch_delivery(desc.events, ready_bits, st.edge_latched, st.disarmed);
+            eval_watch_delivery(desc.events, ready_bits, base_latched, st.disarmed);
         st.edge_latched = next_latched;
         st.disarmed = next_disarmed;
         deliver
@@ -747,6 +778,19 @@ mod tests {
         assert_eq!(tbl.record_poll_outcome(13, g1, 0x1), 0x1);
         assert_eq!(tbl.record_poll_outcome(13, g1, 0x1), 0);
         assert_eq!(tbl.record_poll_outcome(13, g1, 0x4), 0);
+        // Multi-flag EPOLLET: latched POLLOUT must not prevent POLLIN from firing.
+        let ev_rw = EpollEventDesc {
+            events: EPOLLET | 0x1 | 0x4,
+            data: 12,
+        };
+        tbl.add(99, ev_rw, 2u32).unwrap();
+        let g2 = tbl.active_watches().find(|(fd, ..)| *fd == 99).unwrap().2;
+        assert_eq!(tbl.record_poll_outcome_masked(99, g2, 0x4, 0x1), 0x4);
+        assert_eq!(tbl.record_poll_outcome_masked(99, g2, 0x4, 0x1), 0);
+        assert_eq!(tbl.record_poll_outcome_masked(99, g2, 0x1, 0), 0x1);
+        assert_eq!(clear_edge_bits(0x5, 0x1), 0x4);
+        assert_eq!(tbl.record_poll_outcome_masked(99, g2, 0, 0x5), 0);
+        assert_eq!(tbl.record_poll_outcome_masked(99, g2, 0x4, 0x1), 0x4);
         assert_eq!(
             tbl.record_poll_outcome(13, g1, 0x1 | EPOLLHUP),
             0x1 | EPOLLHUP

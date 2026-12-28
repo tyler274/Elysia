@@ -2,6 +2,18 @@
 
 /// Exact byte size of Linux 64-bit `struct msghdr`.
 pub const MSGHDR_SIZE: usize = 56;
+/// Exact byte size of Linux 64-bit `struct mmsghdr` (`msghdr` + `u32 msg_len` + 4B pad).
+pub const MMSGHDR_SIZE: usize = 64;
+/// Byte offset of `msg_len` inside Linux 64-bit `struct mmsghdr`.
+pub const MMSGHDR_LEN_OFFSET: usize = MSGHDR_SIZE;
+/// Linux `UIO_MAXIOV` cap enforced by `sendmmsg(2)` on `vlen`.
+pub const UIO_MAXIOV: u32 = 1024;
+
+/// Clamps `sendmmsg(2)` `vlen` to Linux's `UIO_MAXIOV` upper bound.
+#[must_use]
+pub const fn clamp_sendmmsg_vlen(vlen: u32) -> u32 {
+    if vlen > UIO_MAXIOV { UIO_MAXIOV } else { vlen }
+}
 
 /// Typed pure-safe view of Linux 64-bit `struct msghdr`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,5 +84,15 @@ mod tests {
         assert_eq!(&raw[12..16], &[0; 4]);
         assert_eq!(&raw[52..56], &[0; 4]);
         assert_eq!(decode_user_msghdr(&raw), msg);
+    }
+
+    #[test]
+    fn mmsghdr_layout_and_vlen_clamp() {
+        assert_eq!(MMSGHDR_SIZE, 64);
+        assert_eq!(MMSGHDR_LEN_OFFSET, MSGHDR_SIZE);
+        assert_eq!(clamp_sendmmsg_vlen(0), 0);
+        assert_eq!(clamp_sendmmsg_vlen(17), 17);
+        assert_eq!(clamp_sendmmsg_vlen(UIO_MAXIOV), UIO_MAXIOV);
+        assert_eq!(clamp_sendmmsg_vlen(u32::MAX), UIO_MAXIOV);
     }
 }

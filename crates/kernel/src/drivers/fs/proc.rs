@@ -36,11 +36,15 @@ use elysia_lib::{
     sync::waker_set::{OVERFLOW_TOKEN, WakerSet},
 };
 use log::warn;
-use proc_fmt::{MountCursor, MountGeneration, MountTable, ProcMapError, SysctlKind};
+use proc_fmt::{
+    BOOT_ID_UUID_LEN, MountCursor, MountGeneration, MountTable, ProcMapError, ProcSysChild,
+    ProcSysDir, SysctlKind, format_boot_id_v4, task_fmt::copy_slice_at,
+};
 use root::ProcRootInode;
 
 static MODPROBE_PATH: SpinLock<String> = SpinLock::new(String::new());
 static DOMAINNAME: SpinLock<String> = SpinLock::new(String::new());
+static BOOT_ID: OnceLock<[u8; BOOT_ID_UUID_LEN]> = OnceLock::new();
 static MOUNT_GEN: MountGeneration = MountGeneration::new();
 static MOUNT_WAKERS: OnceLock<SpinLock<WakerSet>> = OnceLock::new();
 
@@ -190,17 +194,30 @@ impl ProcTextFile {
     }
 }
 
+pub(super) fn static_attr(file_type: FileType, mode: u16) -> FileAttr {
+    FileAttr {
+        file_type,
+        permissions: FilePermissions::from_bits_retain(mode),
+        ..FileAttr::default()
+    }
+}
+
+pub(super) fn dirent_for(name: &str, id: InodeId, is_dir: bool, off: u64) -> Dirent {
+    let ft = if is_dir {
+        FileType::Directory
+    } else {
+        FileType::File
+    };
+    Dirent::new(name.to_string(), id, ft, off)
+}
+
 #[async_trait]
 impl SimpleFile for ProcTextFile {
     fn id(&self) -> InodeId {
         self.id
     }
     async fn getattr(&self) -> Result<FileAttr> {
-        Ok(FileAttr {
-            file_type: FileType::File,
-            permissions: FilePermissions::from_bits_retain(self.mode),
-            ..FileAttr::default()
-        })
+        Ok(static_attr(FileType::File, self.mode))
     }
     async fn read(&self) -> Result<Vec<u8>> {
         match self.reader {
@@ -212,12 +229,15 @@ impl SimpleFile for ProcTextFile {
 
 pub(crate) struct ProcSysStaticDir {
     id: InodeId,
-    is_kernel: bool,
+    dir: ProcSysDir,
 }
 
 impl ProcSysStaticDir {
-    pub(crate) fn new(id: InodeId, is_kernel: bool) -> Self {
-        Self { id, is_kernel }
+    pub(crate) fn root(id: InodeId) -> Self {
+        Self {
+            id,
+            dir: ProcSysDir::Root,
+        }
     }
 }
 
@@ -227,39 +247,23 @@ impl Inode for ProcSysStaticDir {
         self.id
     }
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
-        if !self.is_kernel {
-            return (name == "kernel")
-                .then(|| Arc::new(Self::new(proc_id(&["sys", "kernel"]), true)) as Arc<dyn Inode>)
-                .ok_or_else(|| FsError::NotFound.into());
+        let child = self.dir.lookup(name).ok_or(FsError::NotFound)?;
+        let id = proc_id(child.segments());
+        match child {
+            ProcSysChild::Dir(dir) => Ok(Arc::new(Self { id, dir })),
+            ProcSysChild::Sysctl(kind) => Ok(Arc::new(ProcSysctlFile { id, kind })),
         }
-        let kind = SysctlKind::from_name(name).ok_or(FsError::NotFound)?;
-        Ok(Arc::new(ProcSysctlFile {
-            id: proc_id(&["sys", "kernel", name]),
-            kind,
-        }))
     }
     async fn getattr(&self) -> Result<FileAttr> {
-        Ok(FileAttr {
-            file_type: FileType::Directory,
-            permissions: FilePermissions::from_bits_retain(0o555),
-            ..FileAttr::default()
-        })
+        Ok(static_attr(FileType::Directory, 0o555))
     }
     async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
-        let (names, is_dir) = proc_fmt::task_fmt::proc_sys_dir_entries(self.is_kernel);
-        let ft = if is_dir {
-            FileType::Directory
-        } else {
-            FileType::File
-        };
-        let entries = names
+        let entries = self
+            .dir
+            .entries()
             .iter()
             .enumerate()
-            .map(|(i, &n)| {
-                let s = ["sys", "kernel", n];
-                let id = proc_id(if is_dir { &s[..2] } else { &s[..] });
-                Dirent::new(n.to_string(), id, ft, (i + 1) as u64)
-            })
+            .map(|(i, &(n, c))| dirent_for(n, proc_id(c.segments()), c.is_dir(), (i + 1) as u64))
             .collect();
         Ok(Box::new(SimpleDirStream::new(entries, start_offset)))
     }
@@ -268,21 +272,32 @@ impl Inode for ProcSysStaticDir {
     }
 }
 
+async fn boot_id_bytes() -> &'static [u8; BOOT_ID_UUID_LEN] {
+    if let Some(id) = BOOT_ID.get() {
+        return id;
+    }
+    let mut entropy = [0u8; 16];
+    crate::kernel::rand::fill_random_bytes(&mut entropy).await;
+    let _ = BOOT_ID.set(format_boot_id_v4(entropy));
+    BOOT_ID.get().expect("boot_id initialized")
+}
+
 struct ProcSysctlFile {
     id: InodeId,
     kind: SysctlKind,
 }
 
 impl ProcSysctlFile {
-    fn with_slot<R>(k: SysctlKind, f: impl FnOnce(&mut String) -> R) -> R {
-        match k {
+    fn with_slot<R>(k: SysctlKind, f: impl FnOnce(&mut String) -> R) -> Option<R> {
+        Some(match k {
             SysctlKind::Modprobe => f(&mut MODPROBE_PATH.lock_save_irq()),
             SysctlKind::Domainname => f(&mut DOMAINNAME.lock_save_irq()),
             SysctlKind::Hostname => {
                 let h = current_work().uts_hostname.lock_save_irq().clone();
                 f(&mut h.lock_save_irq())
             }
-        }
+            SysctlKind::BootId => return None,
+        })
     }
     fn require_admin() -> Result<()> {
         current_work()
@@ -299,9 +314,10 @@ impl Inode for ProcSysctlFile {
         self.id
     }
     async fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
-        Ok(Self::with_slot(self.kind, |s| {
-            self.kind.read_into(s, offset, buf)
-        }))
+        if self.kind == SysctlKind::BootId {
+            return Ok(copy_slice_at(boot_id_bytes().await, offset, buf));
+        }
+        Ok(Self::with_slot(self.kind, |s| self.kind.read_into(s, offset, buf)).unwrap_or(0))
     }
     async fn write_at(&self, _offset: u64, buf: &[u8]) -> Result<usize> {
         Self::require_admin()?;
@@ -310,6 +326,9 @@ impl Inode for ProcSysctlFile {
         Ok(buf.len())
     }
     async fn truncate(&self, len: u64) -> Result<()> {
+        if self.kind.is_read_only() {
+            return Err(KernelError::NotPermitted);
+        }
         if len != 0 {
             return Err(KernelError::InvalidValue);
         }
@@ -318,11 +337,7 @@ impl Inode for ProcSysctlFile {
         Ok(())
     }
     async fn getattr(&self) -> Result<FileAttr> {
-        Ok(FileAttr {
-            file_type: FileType::File,
-            permissions: FilePermissions::from_bits_retain(0o644),
-            ..FileAttr::default()
-        })
+        Ok(static_attr(FileType::File, self.kind.mode()))
     }
     async fn lookup(&self, _name: &str) -> Result<Arc<dyn Inode>> {
         Err(FsError::NotADirectory.into())
@@ -337,19 +352,14 @@ impl Inode for ProcSysctlFile {
 
 /// Returns the deterministic procfs [`InodeId`] for `path_segments`.
 pub(super) fn proc_id(path_segments: &[&str]) -> InodeId {
-    InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(path_segments))
-}
-
-/// Deterministically generates an inode ID for the given path segments within the procfs filesystem.
-fn get_inode_id(path_segments: &[&str]) -> u64 {
     let mut hasher = rustc_hash::FxHasher::default();
     hasher.write(b"procfs");
-    path_segments
-        .iter()
-        .for_each(|s| hasher.write(s.as_bytes()));
+    for s in path_segments {
+        hasher.write(s.as_bytes());
+    }
     let hash = hasher.finish();
     assert_ne!(hash, 0, "Generated inode ID cannot be zero");
-    hash
+    InodeId::from_fsid_and_inodeid(PROCFS_ID, hash)
 }
 
 pub struct ProcFs {

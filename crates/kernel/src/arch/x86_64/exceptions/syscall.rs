@@ -103,7 +103,7 @@ use crate::{
         bind::sys_bind,
         connect::sys_connect,
         listen::sys_listen,
-        msg::{sys_recvmsg, sys_sendmsg},
+        msg::{sys_recvmsg, sys_sendmmsg, sys_sendmsg},
         recv::sys_recvfrom,
         send::sys_sendto,
         shutdown::sys_shutdown,
@@ -1334,6 +1334,16 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         }
         303 => sys_name_to_handle_at(),
         306 => sys_syncfs(&ctx, arg1.into()).await,
+        307 => {
+            sys_sendmmsg(
+                &ctx,
+                arg1.into(),
+                UA::from_value(arg2 as _),
+                arg3 as _,
+                arg4 as _,
+            )
+            .await
+        }
         309 => sys_getcpu(TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
         310 => {
             sys_process_vm_readv(

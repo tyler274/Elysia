@@ -1,0 +1,35 @@
+[[entry]]
+proof = "formal/verus/m45_40_proc_boot_id.rs"
+targets = [
+    "crates/core/proc-fmt/src/lib.rs",
+    "crates/core/proc-fmt/src/task_fmt.rs",
+    "crates/core/epoll/src/lib.rs",
+    "crates/net/net-msg/src/msghdr.rs",
+    "crates/net/net-sockopt/src/dispatch.rs",
+]
+symbols = [
+    "format_boot_id_v4",
+    "copy_slice_at",
+    "clear_edge_bits",
+    "clamp_sendmmsg_vlen",
+    "resolve_getsockopt_bytes",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/M45_40ProcBootId.lean"
+targets = [
+    "crates/core/proc-fmt/src/lib.rs",
+    "crates/core/proc-fmt/src/task_fmt.rs",
+    "crates/core/epoll/src/lib.rs",
+    "crates/net/net-msg/src/msghdr.rs",
+    "crates/net/net-sockopt/src/dispatch.rs",
+]
+symbols = [
+    "format_boot_id_v4",
+    "copy_slice_at",
+    "clear_edge_bits",
+    "clamp_sendmmsg_vlen",
+    "resolve_getsockopt_bytes",
+]
+binding = "model-bound"

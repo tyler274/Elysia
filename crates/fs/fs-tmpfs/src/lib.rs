@@ -456,6 +456,7 @@ where
                 *dir.case_sensitivity.lock_save_irq() = case_mode;
                 dir
             }
+            FileType::Socket => Arc::new(TmpFsSocketInode::<C>::new(inode_id, mode)),
             _ => {
                 if let Some(q) = &fs.quota {
                     q.free_inode();
@@ -872,6 +873,48 @@ impl<C: CpuOps> TmpFsSymlinkInode<C> {
             }),
             xattr: SpinLockIrq::new(Vec::new()),
         })
+    }
+}
+
+struct TmpFsSocketInode<C: CpuOps> {
+    id: InodeId,
+    attr: SpinLockIrq<FileAttr, C>,
+}
+
+impl<C: CpuOps> TmpFsSocketInode<C> {
+    fn new(id: InodeId, mode: FilePermissions) -> Self {
+        Self {
+            id,
+            attr: SpinLockIrq::new(FileAttr {
+                id,
+                file_type: FileType::Socket,
+                permissions: mode,
+                nlinks: 1,
+                ..Default::default()
+            }),
+        }
+    }
+}
+
+#[async_trait]
+impl<C: CpuOps> Inode for TmpFsSocketInode<C> {
+    fn id(&self) -> InodeId {
+        self.id
+    }
+
+    async fn getattr(&self) -> Result<FileAttr> {
+        let mut attr = self.attr.lock_save_irq().clone();
+        attr.id = self.id;
+        Ok(attr)
+    }
+
+    async fn setattr(&self, attr: FileAttr) -> Result<()> {
+        *self.attr.lock_save_irq() = attr;
+        Ok(())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 
@@ -1644,5 +1687,35 @@ mod tests {
         assert_eq!(sub.id(), sub_id);
         assert_eq!(root_id.fs_id(), 42);
         assert_eq!(sub_id.fs_id(), 42);
+    }
+
+    #[tokio::test]
+    async fn socket_inode_create_chmod_and_unlink() {
+        init_allocator();
+        let fs = TestTmpFs::new(77);
+        let root = fs.root_inode().await.expect("root");
+        let sock = root
+            .create(
+                "socket",
+                FileType::Socket,
+                FilePermissions::from_bits_retain(0o660),
+                None,
+            )
+            .await
+            .expect("create socket");
+        let mut attr = sock.getattr().await.expect("getattr");
+        assert_eq!(attr.file_type, FileType::Socket);
+        assert_eq!(attr.permissions.bits(), 0o660);
+        attr.permissions = FilePermissions::from_bits_retain(0o777);
+        sock.setattr(attr).await.expect("chmod socket");
+        assert_eq!(
+            sock.getattr().await.expect("getattr2").permissions.bits(),
+            0o777
+        );
+        root.unlink("socket").await.expect("unlink socket");
+        assert!(matches!(
+            root.lookup("socket").await,
+            Err(KernelError::Fs(FsError::NotFound))
+        ));
     }
 }

@@ -49,6 +49,7 @@ pub const ENOTEMPTY: isize = -39;
 pub const ELOOP: isize = -40;
 pub const EOVERFLOW: isize = -75;
 pub const ENOTSOCK: isize = -88;
+pub const ENOPROTOOPT: isize = -92;
 pub const EOPNOTSUPP: isize = -95;
 pub const EAFNOSUPPORT: isize = -97;
 pub const ETIMEDOUT: isize = -110;
@@ -94,6 +95,7 @@ pub fn kern_err_to_syscall(err: KernelError) -> isize {
         KernelError::RangeError => ERANGE,
         KernelError::NoChildProcess => ECHILD,
         KernelError::OpNotSupported => EOPNOTSUPP,
+        KernelError::NoProtoOpt => ENOPROTOOPT,
         KernelError::Interrupted => EINTR,
         KernelError::NoProcess => ESRCH,
         KernelError::AddressFamilyNotSupported => EAFNOSUPPORT,

@@ -1,5 +1,5 @@
-use crate::drivers::fs::proc::proc_id;
 use crate::drivers::fs::proc::task::ProcTaskInode;
+use crate::drivers::fs::proc::{proc_id, static_attr};
 use crate::process::{Tid, find_task_by_tid};
 use alloc::boxed::Box;
 use alloc::string::ToString;
@@ -12,21 +12,12 @@ use elysia_lib::fs::{DirStream, Dirent, FileType, Inode, InodeId, SimpleDirStrea
 
 pub struct ProcTaskDirInode {
     id: InodeId,
-    attr: FileAttr,
     tid: Tid,
 }
 
 impl ProcTaskDirInode {
     pub fn new(tid: Tid, inode_id: InodeId) -> Self {
-        Self {
-            id: inode_id,
-            attr: FileAttr {
-                file_type: FileType::Directory,
-                // Define appropriate file attributes for fdinfo.
-                ..FileAttr::default()
-            },
-            tid,
-        }
+        Self { id: inode_id, tid }
     }
 }
 
@@ -37,7 +28,7 @@ impl Inode for ProcTaskDirInode {
     }
 
     async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
-        Ok(self.attr.clone())
+        Ok(static_attr(FileType::Directory, 0))
     }
 
     async fn lookup(&self, name: &str) -> elysia_lib::error::Result<Arc<dyn Inode>> {
@@ -59,12 +50,12 @@ impl Inode for ProcTaskDirInode {
                 continue;
             };
             let id = proc_id(&[&self.tid.value().to_string(), &task.tid.value().to_string()]);
-            entries.push(Dirent {
+            entries.push(Dirent::new(
+                task.tid.value().to_string(),
                 id,
-                offset: (i + 1) as u64,
-                file_type: FileType::Directory,
-                name: task.tid.value().to_string(),
-            });
+                FileType::Directory,
+                (i + 1) as u64,
+            ));
         }
         Ok(Box::new(SimpleDirStream::new(entries, start_offset)))
     }

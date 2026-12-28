@@ -274,7 +274,7 @@ impl Inbox {
         match self {
             Inbox::Pipe(ch) => {
                 if nonblock {
-                    let n = ch.pipe.try_copy_to_user(buf, count).await?;
+                    let n = ch.pipe.copy_to_user_mode(buf, count, true, peek).await?;
                     if n > 0 {
                         return Ok((n, None, None));
                     }
@@ -284,7 +284,7 @@ impl Inbox {
                         Err(KernelError::TryAgain)
                     };
                 }
-                let mut read_fut = pin!(ch.pipe.copy_to_user(buf, count));
+                let mut read_fut = pin!(ch.pipe.copy_to_user_mode(buf, count, false, peek));
                 let mut closed_fut = pin!(ch.peer_write_closed.wait_until(|c| (*c).then_some(())));
                 match poll_fn(|cx| {
                     if let Poll::Ready(r) = read_fut.as_mut().poll(cx) {
@@ -362,6 +362,23 @@ fn endpoints() -> &'static SpinLock<EndpointRegistry> {
     UNIX_ENDPOINTS.get_or_init(|| SpinLock::new(UnixEndpointTable::new()))
 }
 
+pub(crate) fn bind_inode(id: elysia_lib::fs::InodeId, path: &str) {
+    endpoints()
+        .lock_save_irq()
+        .bind_inode((id.fs_id(), id.inode_id()), path.as_bytes().to_vec());
+}
+
+pub(crate) fn unbind_inode(id: elysia_lib::fs::InodeId) {
+    if let Some(ep) = endpoints()
+        .lock_save_irq()
+        .unbind_inode((id.fs_id(), id.inode_id()))
+    {
+        for w in ep.waiters {
+            w.wake();
+        }
+    }
+}
+
 pub struct UnixSocket {
     socket_type: UnixSocketType,
     inbox: Inbox,
@@ -425,6 +442,9 @@ impl UnixSocket {
         let c = current_cred();
         *a.peer_inbox.lock_save_irq() = Some(b.inbox.clone());
         *b.peer_inbox.lock_save_irq() = Some(a.inbox.clone());
+        let unnamed = a.local_un();
+        *a.peer_addr.lock_save_irq() = Some(unnamed);
+        *b.peer_addr.lock_save_irq() = Some(unnamed);
         *a.peer_cred.lock_save_irq() = Some(c);
         *b.peer_cred.lock_save_irq() = Some(c);
         *a.connected.lock_save_irq() = true;
@@ -531,7 +551,7 @@ impl SocketOps for UnixSocket {
         if ep.listening {
             let server_sock = UnixSocket::new(self.socket_type);
             *server_sock.local_addr.lock_save_irq() = Some(saun);
-            *server_sock.peer_addr.lock_save_irq() = *self.local_addr.lock_save_irq();
+            *server_sock.peer_addr.lock_save_irq() = Some(self.local_un());
             *server_sock.peer_inbox.lock_save_irq() = Some(self.inbox.clone());
             *server_sock.peer_cred.lock_save_irq() = Some(caller);
             *server_sock.connected.lock_save_irq() = true;
@@ -576,6 +596,10 @@ impl SocketOps for UnixSocket {
     }
 
     async fn accept(&self) -> Result<(Box<dyn SocketOps>, SockAddr)> {
+        self.accept_with_flags(false).await
+    }
+
+    async fn accept_with_flags(&self, nonblock: bool) -> Result<(Box<dyn SocketOps>, SockAddr)> {
         if !*self.listening.lock_save_irq() {
             return Err(KernelError::InvalidValue);
         }
@@ -590,6 +614,7 @@ impl SocketOps for UnixSocket {
             let mut reg = endpoints().lock_save_irq();
             match reg.dequeue_pending(&path) {
                 Ok(Some(sock)) => Poll::Ready(Ok(sock)),
+                Ok(None) if nonblock => Poll::Ready(Err(KernelError::TryAgain)),
                 Ok(None) => {
                     match reg.push_waiter_dedup(&path, cx.waker().clone(), Waker::will_wake) {
                         Ok(ov) => finish_wait(reg, ov, cx.waker()),

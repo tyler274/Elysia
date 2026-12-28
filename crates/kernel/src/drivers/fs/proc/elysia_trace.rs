@@ -1,19 +1,16 @@
+use crate::drivers::fs::proc::static_attr;
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use async_trait::async_trait;
 use core::any::Any;
 use elysia_lib::{
     error::FsError,
-    fs::{
-        DirStream, FileType, Inode, InodeId,
-        attr::{FileAttr, FilePermissions},
-    },
+    fs::{DirStream, FileType, Inode, InodeId, attr::FileAttr},
 };
 
 use crate::{kernel::perf, sync::SpinLock};
 
 pub struct ProcElysiaWireInode {
     id: InodeId,
-    attr: FileAttr,
     snapshot: SpinLock<Option<Vec<u8>>>,
 }
 
@@ -21,11 +18,6 @@ impl ProcElysiaWireInode {
     pub fn new(id: InodeId) -> Self {
         Self {
             id,
-            attr: FileAttr {
-                file_type: FileType::File,
-                permissions: FilePermissions::from_bits_retain(0o444),
-                ..FileAttr::default()
-            },
             snapshot: SpinLock::new(None),
         }
     }
@@ -49,7 +41,7 @@ impl Inode for ProcElysiaWireInode {
     }
 
     async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
-        Ok(self.attr.clone())
+        Ok(static_attr(FileType::File, 0o444))
     }
 
     async fn lookup(&self, _name: &str) -> elysia_lib::error::Result<Arc<dyn Inode>> {

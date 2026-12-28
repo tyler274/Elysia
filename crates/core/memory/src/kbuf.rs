@@ -139,8 +139,7 @@ impl<T, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
 }
 
 impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
-    /// Asynchronously pops up to `buf.len()` items into `buf`, blocking until at least one is available.
-    pub async fn pop_slice(&self, buf: &mut [T]) -> usize {
+    async fn read_slice_mode(&self, buf: &mut [T], peek: bool) -> usize {
         struct ReadGuard<'a, T, S: Storage<Item = T>, C: CpuOps> {
             lock: &'a SpinLockIrq<KBufInner<T, S>, C>,
             token: Option<u64>,
@@ -160,7 +159,16 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
         future::poll_fn(|cx| {
             let (res, old_waker, wake_writer) = {
                 let mut inner = self.inner.lock_save_irq();
-                let size = inner.buf.pop_slice(buf);
+                let size = if peek {
+                    let (a, b) = inner.buf.as_slices();
+                    let n1 = a.len().min(buf.len());
+                    buf[..n1].copy_from_slice(&a[..n1]);
+                    let n2 = b.len().min(buf.len() - n1);
+                    buf[n1..n1 + n2].copy_from_slice(&b[..n2]);
+                    n1 + n2
+                } else {
+                    inner.buf.pop_slice(buf)
+                };
 
                 if size != 0 {
                     let old = reg
@@ -169,7 +177,11 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
                         .and_then(|id| inner.read_waiters.take_token(id));
                     // Extract the waiting writer while locked, then wake/drop it
                     // strictly after releasing the `SpinLockIrqGuard`.
-                    let wake_writer = inner.write_waiters.take_first();
+                    let wake_writer = if peek {
+                        None
+                    } else {
+                        inner.write_waiters.take_first()
+                    };
                     (Poll::Ready(size), old, wake_writer)
                 } else {
                     let old = reg.token.and_then(|id| inner.read_waiters.take_token(id));
@@ -184,6 +196,27 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
             res
         })
         .await
+    }
+
+    /// Asynchronously pops up to `buf.len()` items into `buf`, blocking until at least one is available.
+    pub async fn pop_slice(&self, buf: &mut [T]) -> usize {
+        self.read_slice_mode(buf, false).await
+    }
+
+    /// Asynchronously copies up to `buf.len()` items into `buf` without consuming them.
+    pub async fn peek_slice(&self, buf: &mut [T]) -> usize {
+        self.read_slice_mode(buf, true).await
+    }
+
+    /// Attempts to copy up to `buf.len()` items into `buf` without consuming them.
+    pub fn try_peek_slice(&self, buf: &mut [T]) -> usize {
+        let guard = self.inner.lock_save_irq();
+        let (a, b) = guard.buf.as_slices();
+        let n1 = a.len().min(buf.len());
+        buf[..n1].copy_from_slice(&a[..n1]);
+        let n2 = b.len().min(buf.len() - n1);
+        buf[n1..n1 + n2].copy_from_slice(&b[..n2]);
+        n1 + n2
     }
 
     /// Attempts to pop up to `buf.len()` items without blocking.
@@ -894,5 +927,47 @@ mod tests {
         assert!(probe.woke_unlocked.load(Ordering::SeqCst));
         drop(waker);
         assert!(probe.dropped_unlocked.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn peek_slice_does_not_consume_or_wake_writer() {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        use core::task::{Context, RawWaker, RawWakerVTable, Waker};
+
+        unsafe fn clone_w(p: *const ()) -> RawWaker {
+            RawWaker::new(p, &VT)
+        }
+        unsafe fn wake_w(p: *const ()) {
+            // SAFETY: pointer targets the stack `AtomicBool` alive for the test.
+            unsafe { &*p.cast::<AtomicBool>() }.store(true, Ordering::SeqCst);
+        }
+        unsafe fn noop(_: *const ()) {}
+        static VT: RawWakerVTable = RawWakerVTable::new(clone_w, wake_w, wake_w, noop);
+
+        let kbuf = make_kbuf(2);
+        assert_eq!(kbuf.try_push_slice(&[11, 22]), 2);
+        let woke = AtomicBool::new(false);
+        // SAFETY: `VT` does not own or drop `woke`.
+        let waker = unsafe { Waker::from_raw(RawWaker::new((&raw const woke).cast(), &VT)) };
+        let mut cx = Context::from_waker(&waker);
+
+        let mut wf = core::pin::pin!(kbuf.push_slice(&[33]));
+        assert!(matches!(wf.as_mut().poll(&mut cx), Poll::Pending));
+
+        let mut peeked = [0u8; 2];
+        assert_eq!(kbuf.try_peek_slice(&mut peeked), 2);
+        assert_eq!(peeked, [11, 22]);
+        assert!(!woke.load(Ordering::SeqCst));
+
+        let mut peeked_async = [0u8; 2];
+        let mut pf = core::pin::pin!(kbuf.peek_slice(&mut peeked_async));
+        assert!(matches!(pf.as_mut().poll(&mut cx), Poll::Ready(2)));
+        assert_eq!(peeked_async, [11, 22]);
+        assert!(!woke.load(Ordering::SeqCst));
+
+        let mut popped = [0u8; 2];
+        assert_eq!(kbuf.try_pop_slice(&mut popped), 2);
+        assert_eq!(popped, [11, 22]);
+        assert!(woke.load(Ordering::SeqCst));
     }
 }

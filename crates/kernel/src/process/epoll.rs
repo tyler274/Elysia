@@ -14,7 +14,7 @@ use elysia_lib::{
     memory::address::TUA,
 };
 use epoll::{
-    EPOLL_CLOEXEC, EpollError, EpollEventDesc, EpollTable, validate_create_flags,
+    EPOLL_CLOEXEC, EPOLLET, EpollError, EpollEventDesc, EpollTable, validate_create_flags,
     validate_maxevents,
 };
 pub use epoll::{EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD};
@@ -354,41 +354,53 @@ async fn epoll_pwait_inner(
     let watches = epoll_watches(&epoll_file)?;
     let fds_and_events = snapshot_watches(&watches);
 
-    let mut poll_futs: Vec<(i32, u64, EpollEvent, bool, Option<PollFut>)> =
-        Vec::with_capacity(fds_and_events.len());
+    let mut poll_futs = Vec::with_capacity(fds_and_events.len());
     for (wfd, wgen, event, file, poll_flags) in fds_and_events {
-        let inner_fut = file.poll(poll_flags).await;
-        poll_futs.push((wfd, wgen, event, false, Some(Box::pin(inner_fut))));
+        let mut subs = Vec::new();
+        if (event.events & EPOLLET) != 0 && poll_flags.bits().count_ones() > 1 {
+            for bit in [PollFlags::POLLIN, PollFlags::POLLOUT, PollFlags::POLLPRI] {
+                if poll_flags.contains(bit) {
+                    let fut: PollFut = Box::pin(file.poll(bit).await);
+                    subs.push((bit.bits() as u32, Some(fut)));
+                }
+            }
+        } else {
+            let fut: PollFut = Box::pin(file.poll(poll_flags).await);
+            subs.push((poll_flags.bits() as u32, Some(fut)));
+        }
+        poll_futs.push((wfd, wgen, event, subs));
     }
 
     let mut ready_events: Vec<EpollEvent> = Vec::new();
     let wait_res = poll_fn(|cx| {
-        for (wfd, wgen, event, cleared, fut_slot) in poll_futs.iter_mut() {
-            let Some(fut) = fut_slot.as_mut() else {
-                continue;
-            };
-            match fut.as_mut().poll(cx) {
-                Poll::Ready(Ok(revents)) => {
-                    *fut_slot = None;
-                    let deliver = watches.lock_save_irq().record_poll_outcome(
-                        *wfd,
-                        *wgen,
-                        revents.bits() as u32,
-                    );
-                    if deliver != 0 {
-                        let mut out_event = *event;
-                        out_event.events = deliver;
-                        ready_events.push(out_event);
-                        if ready_events.len() == max_ev {
-                            break;
-                        }
+        for (wfd, wgen, event, subs) in poll_futs.iter_mut() {
+            let (mut ready_bits, mut pending_bits) = (0u32, 0u32);
+            for (bit, fut_slot) in subs.iter_mut() {
+                let Some(fut) = fut_slot.as_mut() else {
+                    continue;
+                };
+                match fut.as_mut().poll(cx) {
+                    Poll::Ready(Ok(revents)) => {
+                        *fut_slot = None;
+                        ready_bits |= revents.bits() as u32;
                     }
+                    Poll::Ready(Err(_)) => *fut_slot = None,
+                    Poll::Pending => pending_bits |= *bit,
                 }
-                Poll::Ready(Err(_)) => *fut_slot = None,
-                Poll::Pending => {
-                    if !*cleared {
-                        *cleared = true;
-                        watches.lock_save_irq().record_poll_outcome(*wfd, *wgen, 0);
+            }
+            if ready_bits != 0 || pending_bits != 0 {
+                let deliver = watches.lock_save_irq().record_poll_outcome_masked(
+                    *wfd,
+                    *wgen,
+                    ready_bits,
+                    pending_bits,
+                );
+                if deliver != 0 {
+                    let mut out_event = *event;
+                    out_event.events = deliver;
+                    ready_events.push(out_event);
+                    if ready_events.len() == max_ev {
+                        break;
                     }
                 }
             }
