@@ -517,3 +517,13 @@ fn kani_authorize_netfilter_op_exact() {
     let has_cap: bool = kani::any();
     assert_eq!(authorize_netfilter_op(has_cap), has_cap);
 }
+
+#[kani::proof]
+#[kani::solver(cadical)]
+fn kani_nft_expr_reg_and_cmp_bounds() {
+    use crate::expr::{NFT_CMP_GTE, NFT_MAX_REG, is_valid_cmp_op, is_valid_reg};
+    let reg: u32 = kani::any();
+    assert_eq!(is_valid_reg(reg), reg <= NFT_MAX_REG);
+    let op: u32 = kani::any();
+    assert_eq!(is_valid_cmp_op(op), op <= NFT_CMP_GTE);
+}

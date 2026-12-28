@@ -13,9 +13,10 @@ use crate::sched::syscall_ctx::ProcessCtx;
 use net_sockopt::{
     IPPROTO_TCP, NETLINK_LIST_MEMBERSHIPS, SO_ACCEPTCONN, SO_DOMAIN, SO_ERROR, SO_KEEPALIVE,
     SO_PASSCRED, SO_PASSRIGHTS, SO_PASSSEC, SO_PEERCRED, SO_PROTOCOL, SO_RCVBUF, SO_RCVBUFFORCE,
-    SO_REUSEADDR, SO_SNDBUF, SO_SNDBUFFORCE, SO_TIMESTAMP, SO_TIMESTAMPNS, SO_TYPE, SOL_NETLINK,
-    SOL_SOCKET, TCP_NODELAY, clamp_sockbuf, encode_ucred_bytes, opt_copy_len, validate_i32_opt,
-    validate_netlink_memberships_probe,
+    SO_RCVTIMEO_OLD, SO_REUSEADDR, SO_SNDBUF, SO_SNDBUFFORCE, SO_SNDTIMEO_OLD, SO_TIMESTAMP,
+    SO_TIMESTAMPNS, SO_TYPE, SOL_NETLINK, SOL_SOCKET, SockTimeval, TCP_NODELAY, TIMEVAL_SIZE,
+    clamp_sockbuf, decode_sock_timeval, encode_sock_timeval, encode_ucred_bytes, opt_copy_len,
+    validate_i32_opt, validate_netlink_memberships_probe,
 };
 
 async fn read_socklen(ptr: TUA<SocketLen>) -> Result<usize> {
@@ -87,6 +88,15 @@ pub async fn sys_setsockopt(
             if let Some(clamped) = clamp_sockbuf(read_i32_opt(optval, optlen).await?) {
                 sock.set_rcvbuf(clamped);
             }
+            Ok(0)
+        }
+        SO_RCVTIMEO_OLD | SO_SNDTIMEO_OLD => {
+            if optval.is_null() || (optlen as usize) < TIMEVAL_SIZE {
+                return Err(KernelError::InvalidValue);
+            }
+            let mut raw = [0u8; TIMEVAL_SIZE];
+            crate::memory::uaccess::copy_from_user_slice(optval, &mut raw).await?;
+            let _ = decode_sock_timeval(&raw).map_err(|_| KernelError::InvalidValue)?;
             Ok(0)
         }
         SO_PASSSEC | SO_TIMESTAMP | SO_TIMESTAMPNS | SO_PASSRIGHTS | 76 => Ok(0),
@@ -163,6 +173,11 @@ pub async fn sys_getsockopt(
                     creds.egid().into(),
                 )
             };
+            let copy_len = opt_copy_len(req_len, raw.len());
+            reply_opt(&raw, req_len, optval, optlen_ptr, copy_len).await
+        }
+        SO_RCVTIMEO_OLD | SO_SNDTIMEO_OLD => {
+            let raw = encode_sock_timeval(SockTimeval::ZERO);
             let copy_len = opt_copy_len(req_len, raw.len());
             reply_opt(&raw, req_len, optval, optlen_ptr, copy_len).await
         }

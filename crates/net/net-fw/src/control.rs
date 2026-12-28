@@ -2,11 +2,14 @@
 //! transaction controller with atomic batch commit/rollback.
 
 use crate::conntrack::CtQuota;
+use crate::expr::{CompiledRule, ExprError, compile_nft_expressions};
 use crate::firewall::FirewallEngine;
 use crate::netlink::{
     NFGENMSG_LEN, NFNL_MSG_BATCH_BEGIN, NFNL_MSG_BATCH_END, NFNL_SUBSYS_NFTABLES, NFNL_SUBSYS_NONE,
-    NFTA_GEN_ID, NFTA_RULE_EXPRESSIONS, NLMSG_HDRLEN, NetlinkError, NfGenMsg, NftMsgBuilder,
-    NftMsgType, NlAttrIter, NlMsgHdr, parse_nft_message,
+    NFPROTO_IPV4, NFPROTO_IPV6, NFPROTO_UNSPEC, NFTA_CHAIN_HOOK, NFTA_CHAIN_NAME,
+    NFTA_CHAIN_POLICY, NFTA_CHAIN_TABLE, NFTA_GEN_ID, NFTA_HOOK_HOOKNUM, NFTA_HOOK_PRIORITY,
+    NFTA_RULE_EXPRESSIONS, NFTA_TABLE_NAME, NLA_F_NESTED, NLMSG_HDRLEN, NetlinkError, NfGenMsg,
+    NftMsgBuilder, NftMsgType, NlAttrIter, NlMsgHdr, parse_nft_message,
 };
 use crate::rpfilter::RpFilterMode;
 use crate::rules::{Hook, IpSet, Policy, Rule, Table, Verdict, init_cyrene_table_in_place};
@@ -43,6 +46,10 @@ pub const MAX_TABLES: usize = 8;
 pub const MAX_SETS_REGISTRY: usize = 4;
 /// Maximum number of tracked rule handles for `DELRULE`.
 pub const MAX_RULE_HANDLES: usize = 32;
+/// Maximum number of per-family (`NFPROTO_IPV4`/`NFPROTO_IPV6`) compat chains.
+pub const MAX_COMPAT_CHAINS: usize = 24;
+/// Maximum number of per-family compiled `NFTA_RULE_EXPRESSIONS` compat rules.
+pub const MAX_COMPAT_RULES: usize = 64;
 
 /// Concrete Cyrene firewall engine sizing used by the control plane.
 pub type CyreneEngine = FirewallEngine<8, 16, 4, 4, 8, 64, 16, 8>;
@@ -105,6 +112,17 @@ impl From<NetlinkError> for ControlError {
     }
 }
 
+impl From<ExprError> for ControlError {
+    fn from(err: ExprError) -> Self {
+        match err {
+            ExprError::Netlink(e) => Self::Netlink(e),
+            ExprError::Unsupported => Self::UnsupportedExpression,
+            ExprError::InvalidArg => Self::InvalidArg,
+            ExprError::LimitExceeded => Self::NoSpace,
+        }
+    }
+}
+
 /// Authorizes a mutating or privileged `NETLINK_NETFILTER` operation.
 ///
 /// Requires `CAP_NET_ADMIN` strictly (no `euid == 0` bypass).
@@ -160,6 +178,25 @@ struct RuleHandleRecord {
     handle: u64,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CompatChainRecord {
+    family: u8,
+    table: ObjName,
+    name: ObjName,
+    hook: Option<Hook>,
+    priority: i32,
+    policy: Policy,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CompatRuleRecord {
+    family: u8,
+    table: ObjName,
+    chain: ObjName,
+    handle: u64,
+    compiled: CompiledRule,
+}
+
 /// Staged metadata snapshot swapped atomically on `NFNL_MSG_BATCH_END`.
 #[derive(Debug, Clone)]
 struct StagedState {
@@ -167,6 +204,8 @@ struct StagedState {
     tables: [Option<TableRecord>; MAX_TABLES],
     sets: [Option<SetRecord>; MAX_SETS_REGISTRY],
     handles: [Option<RuleHandleRecord>; MAX_RULE_HANDLES],
+    compat_chains: [Option<CompatChainRecord>; MAX_COMPAT_CHAINS],
+    compat_rules: [Option<CompatRuleRecord>; MAX_COMPAT_RULES],
     next_handle: u64,
 }
 
@@ -177,6 +216,8 @@ impl StagedState {
             tables: [None; MAX_TABLES],
             sets: [None; MAX_SETS_REGISTRY],
             handles: [None; MAX_RULE_HANDLES],
+            compat_chains: [None; MAX_COMPAT_CHAINS],
+            compat_rules: [None; MAX_COMPAT_RULES],
             next_handle: 1,
         }
     }
@@ -205,6 +246,8 @@ pub struct NftControlPlane {
     tables: [Option<TableRecord>; MAX_TABLES],
     sets: [Option<SetRecord>; MAX_SETS_REGISTRY],
     handles: [Option<RuleHandleRecord>; MAX_RULE_HANDLES],
+    compat_chains: [Option<CompatChainRecord>; MAX_COMPAT_CHAINS],
+    compat_rules: [Option<CompatRuleRecord>; MAX_COMPAT_RULES],
     next_handle: u64,
     // Stored inline rather than behind `Option` so beginning/committing a batch
     // copies and swaps in place without placing a ~18+ KiB table on small kernel stacks.
@@ -257,6 +300,16 @@ impl NftControlPlane {
             self.handles[hi] = None;
             hi += 1;
         }
+        let mut ci = 0;
+        while ci < MAX_COMPAT_CHAINS {
+            self.compat_chains[ci] = None;
+            ci += 1;
+        }
+        let mut ri = 0;
+        while ri < MAX_COMPAT_RULES {
+            self.compat_rules[ri] = None;
+            ri += 1;
+        }
         self.next_handle = 1;
         self.batch_active = false;
         self.stats = ControlStats {
@@ -290,6 +343,8 @@ impl NftControlPlane {
             tables: [None; MAX_TABLES],
             sets: [None; MAX_SETS_REGISTRY],
             handles: [None; MAX_RULE_HANDLES],
+            compat_chains: [None; MAX_COMPAT_CHAINS],
+            compat_rules: [None; MAX_COMPAT_RULES],
             next_handle: 1,
             staged: StagedState::new_empty(),
             batch_active: false,
@@ -430,13 +485,24 @@ impl NftControlPlane {
                     Some(1) => Policy::Accept,
                     Some(_) => return Err(ControlError::InvalidArg),
                 };
-                self.apply_new_chain(
-                    tname,
-                    cname,
-                    hook,
-                    parsed.hook_priority.unwrap_or(0),
-                    policy,
-                )
+                if matches!(parsed.nfgen.family, NFPROTO_IPV4 | NFPROTO_IPV6) {
+                    self.apply_compat_new_chain(
+                        parsed.nfgen.family,
+                        tname,
+                        cname,
+                        hook,
+                        parsed.hook_priority.unwrap_or(0),
+                        policy,
+                    )
+                } else {
+                    self.apply_new_chain(
+                        tname,
+                        cname,
+                        hook,
+                        parsed.hook_priority.unwrap_or(0),
+                        policy,
+                    )
+                }
             }
             NftMsgType::DelChain => {
                 let tname = parsed
@@ -444,7 +510,11 @@ impl NftControlPlane {
                     .and_then(ObjName::from_bytes)
                     .ok_or(ControlError::InvalidArg)?;
                 let cname = parsed.chain_name.ok_or(ControlError::InvalidArg)?;
-                self.apply_del_chain(tname, cname)
+                if matches!(parsed.nfgen.family, NFPROTO_IPV4 | NFPROTO_IPV6) {
+                    self.apply_compat_del_chain(parsed.nfgen.family, tname, cname)
+                } else {
+                    self.apply_del_chain(tname, cname)
+                }
             }
             NftMsgType::NewRule => {
                 let tname = parsed
@@ -452,27 +522,51 @@ impl NftControlPlane {
                     .and_then(ObjName::from_bytes)
                     .ok_or(ControlError::InvalidArg)?;
                 let cname = parsed.chain_name.ok_or(ControlError::InvalidArg)?;
-                // Fail closed: reject raw unparsed expression bytecode rather than guessing verdicts.
+                let mut compiled = CompiledRule::new();
                 for attr_res in NlAttrIter::new(parsed.attrs) {
                     let attr = attr_res?;
                     if attr.attr_type() == NFTA_RULE_EXPRESSIONS && !attr.payload.is_empty() {
-                        return Err(ControlError::UnsupportedExpression);
+                        compiled = compile_nft_expressions(attr.payload, parsed.nfgen.family)?;
                     }
                 }
-                self.apply_new_rule(
-                    tname,
-                    cname,
-                    parsed.rule_handle,
-                    Rule::new(Verdict::Continue),
-                )
+                if matches!(parsed.nfgen.family, NFPROTO_IPV4 | NFPROTO_IPV6) {
+                    self.apply_compat_new_rule(
+                        parsed.nfgen.family,
+                        tname,
+                        cname,
+                        parsed.rule_handle,
+                        compiled,
+                    )
+                } else {
+                    let rule = if compiled.expr_count == 0 {
+                        Rule::new(Verdict::Continue)
+                    } else {
+                        let table = if self.batch_active {
+                            &self.staged.table
+                        } else {
+                            &self.engine.table
+                        };
+                        compiled.to_rule4(|name| table.find_chain_by_name(name))?
+                    };
+                    self.apply_new_rule(tname, cname, parsed.rule_handle, rule)
+                }
             }
             NftMsgType::DelRule => {
                 let tname = parsed
                     .table_name
                     .and_then(ObjName::from_bytes)
                     .ok_or(ControlError::InvalidArg)?;
-                let handle = parsed.rule_handle.ok_or(ControlError::InvalidArg)?;
-                self.apply_del_rule(tname, handle)
+                if matches!(parsed.nfgen.family, NFPROTO_IPV4 | NFPROTO_IPV6) {
+                    self.apply_compat_del_rule(
+                        parsed.nfgen.family,
+                        tname,
+                        parsed.chain_name,
+                        parsed.rule_handle,
+                    )
+                } else {
+                    let handle = parsed.rule_handle.ok_or(ControlError::InvalidArg)?;
+                    self.apply_del_rule(tname, handle)
+                }
             }
             NftMsgType::NewSet => {
                 let tname = parsed
@@ -559,6 +653,16 @@ impl NftControlPlane {
             self.staged.handles[hi] = self.handles[hi];
             hi += 1;
         }
+        let mut ci = 0;
+        while ci < MAX_COMPAT_CHAINS {
+            self.staged.compat_chains[ci] = self.compat_chains[ci];
+            ci += 1;
+        }
+        let mut ri = 0;
+        while ri < MAX_COMPAT_RULES {
+            self.staged.compat_rules[ri] = self.compat_rules[ri];
+            ri += 1;
+        }
         self.staged.next_handle = self.next_handle;
         self.batch_active = true;
         Ok(())
@@ -583,6 +687,22 @@ impl NftControlPlane {
         while hi < MAX_RULE_HANDLES {
             core::mem::swap(&mut self.handles[hi], &mut self.staged.handles[hi]);
             hi += 1;
+        }
+        let mut ci = 0;
+        while ci < MAX_COMPAT_CHAINS {
+            core::mem::swap(
+                &mut self.compat_chains[ci],
+                &mut self.staged.compat_chains[ci],
+            );
+            ci += 1;
+        }
+        let mut ri = 0;
+        while ri < MAX_COMPAT_RULES {
+            core::mem::swap(
+                &mut self.compat_rules[ri],
+                &mut self.staged.compat_rules[ri],
+            );
+            ri += 1;
         }
         core::mem::swap(&mut self.next_handle, &mut self.staged.next_handle);
         self.batch_active = false;
@@ -623,12 +743,14 @@ impl NftControlPlane {
     }
 
     fn apply_del_table(&mut self, name: ObjName) -> Result<(), ControlError> {
-        let (table, tables, sets, handles) = if self.batch_active {
+        let (table, tables, sets, handles, compat_chains, compat_rules) = if self.batch_active {
             (
                 &mut self.staged.table,
                 &mut self.staged.tables,
                 &mut self.staged.sets,
                 &mut self.staged.handles,
+                &mut self.staged.compat_chains,
+                &mut self.staged.compat_rules,
             )
         } else {
             (
@@ -636,14 +758,18 @@ impl NftControlPlane {
                 &mut self.tables,
                 &mut self.sets,
                 &mut self.handles,
+                &mut self.compat_chains,
+                &mut self.compat_rules,
             )
         };
         let mut found = false;
+        let mut deleted_family = 0u8;
         let mut is_primary = false;
         for (idx, slot) in tables.iter_mut().enumerate() {
             if let Some(rec) = slot
                 && rec.name == name
             {
+                deleted_family = rec.family;
                 *slot = None;
                 found = true;
                 is_primary = idx == 0;
@@ -664,6 +790,16 @@ impl NftControlPlane {
             if let Some(rec) = slot
                 && rec.table == name
             {
+                *slot = None;
+            }
+        }
+        for slot in compat_chains.iter_mut() {
+            if slot.is_some_and(|c| c.family == deleted_family && c.table == name) {
+                *slot = None;
+            }
+        }
+        for slot in compat_rules.iter_mut() {
+            if slot.is_some_and(|r| r.family == deleted_family && r.table == name) {
                 *slot = None;
             }
         }
@@ -828,6 +964,184 @@ impl NftControlPlane {
         Err(ControlError::NotFound)
     }
 
+    /// Returns the number of tracked per-family (`IPv4`/`IPv6`) compat chains.
+    pub fn compat_chain_count(&self) -> usize {
+        self.compat_chains.iter().filter(|s| s.is_some()).count()
+    }
+
+    /// Returns the compiled rule stored for `(family, table_name, handle)`, if present.
+    pub fn compat_rule(&self, family: u8, table_name: &[u8], handle: u64) -> Option<CompiledRule> {
+        let tname = ObjName::from_bytes(table_name)?;
+        self.compat_rules.iter().find_map(|s| {
+            let r = (*s)?;
+            (r.family == family && r.table == tname && r.handle == handle).then_some(r.compiled)
+        })
+    }
+
+    /// Returns `(hook, priority, policy)` for a tracked per-family compat chain.
+    pub fn compat_chain_meta(
+        &self,
+        family: u8,
+        table_name: &[u8],
+        chain_name: &[u8],
+    ) -> Option<(Option<Hook>, i32, Policy)> {
+        let tname = ObjName::from_bytes(table_name)?;
+        let cname = ObjName::from_bytes(chain_name)?;
+        self.compat_chains.iter().find_map(|s| {
+            let c = (*s)?;
+            (c.family == family && c.table == tname && c.name == cname)
+                .then_some((c.hook, c.priority, c.policy))
+        })
+    }
+
+    fn apply_compat_new_chain(
+        &mut self,
+        family: u8,
+        table_name: ObjName,
+        chain_name: &[u8],
+        hook: Option<Hook>,
+        priority: i32,
+        policy: Policy,
+    ) -> Result<(), ControlError> {
+        let cname = ObjName::from_bytes(chain_name).ok_or(ControlError::InvalidArg)?;
+        let (tables, chains) = if self.batch_active {
+            (&self.staged.tables, &mut self.staged.compat_chains)
+        } else {
+            (&self.tables, &mut self.compat_chains)
+        };
+        if !tables
+            .iter()
+            .any(|s| s.is_some_and(|r| r.name == table_name && r.family == family))
+        {
+            return Err(ControlError::NotFound);
+        }
+        if chains.iter().any(|s| {
+            s.is_some_and(|c| c.family == family && c.table == table_name && c.name == cname)
+        }) {
+            return Err(ControlError::AlreadyExists);
+        }
+        for slot in chains.iter_mut() {
+            if slot.is_none() {
+                *slot = Some(CompatChainRecord {
+                    family,
+                    table: table_name,
+                    name: cname,
+                    hook,
+                    priority,
+                    policy,
+                });
+                return Ok(());
+            }
+        }
+        Err(ControlError::NoSpace)
+    }
+
+    fn apply_compat_del_chain(
+        &mut self,
+        family: u8,
+        table_name: ObjName,
+        chain_name: &[u8],
+    ) -> Result<(), ControlError> {
+        let cname = ObjName::from_bytes(chain_name).ok_or(ControlError::InvalidArg)?;
+        let (chains, rules) = if self.batch_active {
+            (
+                &mut self.staged.compat_chains,
+                &mut self.staged.compat_rules,
+            )
+        } else {
+            (&mut self.compat_chains, &mut self.compat_rules)
+        };
+        let mut found = false;
+        for slot in chains.iter_mut() {
+            if slot.is_some_and(|c| c.family == family && c.table == table_name && c.name == cname)
+            {
+                *slot = None;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err(ControlError::NotFound);
+        }
+        for slot in rules.iter_mut() {
+            if slot.is_some_and(|r| r.family == family && r.table == table_name && r.chain == cname)
+            {
+                *slot = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_compat_new_rule(
+        &mut self,
+        family: u8,
+        table_name: ObjName,
+        chain_name: &[u8],
+        handle: Option<u64>,
+        compiled: CompiledRule,
+    ) -> Result<(), ControlError> {
+        let cname = ObjName::from_bytes(chain_name).ok_or(ControlError::InvalidArg)?;
+        let assigned = self.alloc_handle(handle)?;
+        let (chains, rules) = if self.batch_active {
+            (&self.staged.compat_chains, &mut self.staged.compat_rules)
+        } else {
+            (&self.compat_chains, &mut self.compat_rules)
+        };
+        if !chains.iter().any(|s| {
+            s.is_some_and(|c| c.family == family && c.table == table_name && c.name == cname)
+        }) {
+            return Err(ControlError::NotFound);
+        }
+        for slot in rules.iter_mut() {
+            if slot.is_none() {
+                *slot = Some(CompatRuleRecord {
+                    family,
+                    table: table_name,
+                    chain: cname,
+                    handle: assigned,
+                    compiled,
+                });
+                return Ok(());
+            }
+        }
+        Err(ControlError::NoSpace)
+    }
+
+    fn apply_compat_del_rule(
+        &mut self,
+        family: u8,
+        table_name: ObjName,
+        chain_name: Option<&[u8]>,
+        handle: Option<u64>,
+    ) -> Result<(), ControlError> {
+        let rules = if self.batch_active {
+            &mut self.staged.compat_rules
+        } else {
+            &mut self.compat_rules
+        };
+        if let Some(h) = handle {
+            for slot in rules.iter_mut() {
+                if slot
+                    .is_some_and(|r| r.family == family && r.table == table_name && r.handle == h)
+                {
+                    *slot = None;
+                    return Ok(());
+                }
+            }
+            return Err(ControlError::NotFound);
+        }
+        let cname = chain_name
+            .and_then(ObjName::from_bytes)
+            .ok_or(ControlError::InvalidArg)?;
+        for slot in rules.iter_mut() {
+            if slot.is_some_and(|r| r.family == family && r.table == table_name && r.chain == cname)
+            {
+                *slot = None;
+            }
+        }
+        Ok(())
+    }
+
     fn apply_new_set(
         &mut self,
         table_name: ObjName,
@@ -890,6 +1204,157 @@ impl NftControlPlane {
             }
         }
         Err(ControlError::NotFound)
+    }
+
+    /// Handles `NFT_MSG_GETTABLE` / `NFT_MSG_GETCHAIN` queries emitting real
+    /// `NEWTABLE` / `NEWCHAIN` records (or `-ENOENT` on non-dump miss).
+    fn try_handle_query(
+        &mut self,
+        msg: &[u8],
+        max_replies: usize,
+        emit: &mut impl FnMut(&[u8]),
+    ) -> Option<usize> {
+        let hdr = NlMsgHdr::parse(msg).ok()?;
+        if hdr.subsystem() != NFNL_SUBSYS_NFTABLES {
+            return None;
+        }
+        let parsed = parse_nft_message(msg).ok()?;
+        let is_dump = (hdr.flags & NLM_F_DUMP) == NLM_F_DUMP;
+        let fam = parsed.nfgen.family;
+        let mut emitted = 0usize;
+        let mut out = [0u8; 160];
+        let mut err_buf = [0u8; NLMSG_ERROR_LEN];
+        match parsed.msg_type {
+            NftMsgType::GetTable => {
+                let mut found = false;
+                for slot in self.tables.iter().flatten() {
+                    if emitted >= max_replies {
+                        break;
+                    }
+                    if fam != NFPROTO_UNSPEC && slot.family != fam {
+                        continue;
+                    }
+                    if !is_dump
+                        && parsed
+                            .table_name
+                            .is_some_and(|want| &slot.name.buf[..slot.name.len] != want)
+                    {
+                        continue;
+                    }
+                    let flags = if is_dump { NLM_F_MULTI } else { 0 };
+                    let mut z = [0u8; MAX_OBJ_NAME + 1];
+                    z[..slot.name.len].copy_from_slice(&slot.name.buf[..slot.name.len]);
+                    if let Ok(mut b) = NftMsgBuilder::start(
+                        &mut out,
+                        NftMsgType::NewTable,
+                        slot.family,
+                        flags,
+                        hdr.seq,
+                        hdr.pid,
+                    ) && b.put_attr(NFTA_TABLE_NAME, &z[..slot.name.len + 1]).is_ok()
+                    {
+                        let n = b.finish();
+                        emit(&out[..n]);
+                        emitted += 1;
+                        found = true;
+                    }
+                    if !is_dump && found {
+                        break;
+                    }
+                }
+                if is_dump && emitted < max_replies {
+                    let n = encode_nlmsg_done(hdr, &mut err_buf);
+                    emit(&err_buf[..n]);
+                    emitted += 1;
+                } else if !is_dump && !found && emitted < max_replies {
+                    let n = encode_nlmsg_error(hdr, -errno::ENOENT, &mut err_buf);
+                    emit(&err_buf[..n]);
+                    emitted += 1;
+                }
+                Some(emitted)
+            }
+            NftMsgType::GetChain => {
+                let mut found = false;
+                for slot in self.compat_chains.iter().flatten() {
+                    if emitted >= max_replies {
+                        break;
+                    }
+                    if fam != NFPROTO_UNSPEC && slot.family != fam {
+                        continue;
+                    }
+                    if parsed
+                        .table_name
+                        .is_some_and(|want| &slot.table.buf[..slot.table.len] != want)
+                    {
+                        continue;
+                    }
+                    if !is_dump
+                        && parsed
+                            .chain_name
+                            .is_some_and(|want| &slot.name.buf[..slot.name.len] != want)
+                    {
+                        continue;
+                    }
+                    let mut tz = [0u8; MAX_OBJ_NAME + 1];
+                    tz[..slot.table.len].copy_from_slice(&slot.table.buf[..slot.table.len]);
+                    let mut cz = [0u8; MAX_OBJ_NAME + 1];
+                    cz[..slot.name.len].copy_from_slice(&slot.name.buf[..slot.name.len]);
+                    let flags = if is_dump { NLM_F_MULTI } else { 0 };
+                    if let Ok(mut b) = NftMsgBuilder::start(
+                        &mut out,
+                        NftMsgType::NewChain,
+                        slot.family,
+                        flags,
+                        hdr.seq,
+                        hdr.pid,
+                    ) && b
+                        .put_attr(NFTA_CHAIN_TABLE, &tz[..slot.table.len + 1])
+                        .is_ok()
+                        && b.put_attr(NFTA_CHAIN_NAME, &cz[..slot.name.len + 1])
+                            .is_ok()
+                    {
+                        let mut hook_ok = true;
+                        if let Some(h) = slot.hook {
+                            let mut hbuf = [0u8; 16];
+                            let hnum = (h as u32).to_be_bytes();
+                            let hpri = slot.priority.to_be_bytes();
+                            hbuf[0..2].copy_from_slice(&8u16.to_ne_bytes());
+                            hbuf[2..4].copy_from_slice(&NFTA_HOOK_HOOKNUM.to_ne_bytes());
+                            hbuf[4..8].copy_from_slice(&hnum);
+                            hbuf[8..10].copy_from_slice(&8u16.to_ne_bytes());
+                            hbuf[10..12].copy_from_slice(&NFTA_HOOK_PRIORITY.to_ne_bytes());
+                            hbuf[12..16].copy_from_slice(&hpri);
+                            let pval = match slot.policy {
+                                Policy::Drop => 0u32,
+                                Policy::Accept => 1u32,
+                            };
+                            hook_ok = b.put_attr(NFTA_CHAIN_HOOK | NLA_F_NESTED, &hbuf).is_ok()
+                                && b.put_attr(NFTA_CHAIN_POLICY, &pval.to_be_bytes()).is_ok();
+                        }
+                        if hook_ok {
+                            let n = b.finish();
+                            emit(&out[..n]);
+                            emitted += 1;
+                            found = true;
+                        }
+                    }
+                    if !is_dump && found {
+                        break;
+                    }
+                }
+                if is_dump && emitted < max_replies {
+                    let n = encode_nlmsg_done(hdr, &mut err_buf);
+                    emit(&err_buf[..n]);
+                    emitted += 1;
+                } else if !is_dump && !found && emitted < max_replies {
+                    let n = encode_nlmsg_error(hdr, -errno::ENOENT, &mut err_buf);
+                    emit(&err_buf[..n]);
+                    emitted += 1;
+                }
+                Some(emitted)
+            }
+            _ => None,
+        }
     }
 
     /// Returns the number of registered tables (active or staged).
@@ -1238,9 +1703,17 @@ impl LiveFirewall {
                 emit(&reply[..n]);
                 break;
             }
-            let n = self.handle_socket_msg(&rem[..msg_len], &mut reply, batch_owner);
-            emit(&reply[..n]);
-            emitted = emitted.saturating_add(1);
+            if let Some(cnt) = self.ctrl.try_handle_query(
+                &rem[..msg_len],
+                max_replies.saturating_sub(emitted),
+                &mut emit,
+            ) {
+                emitted = emitted.saturating_add(cnt);
+            } else {
+                let n = self.handle_socket_msg(&rem[..msg_len], &mut reply, batch_owner);
+                emit(&reply[..n]);
+                emitted = emitted.saturating_add(1);
+            }
             let Ok(aligned) = crate::netlink::nla_align4(msg_len) else {
                 break;
             };

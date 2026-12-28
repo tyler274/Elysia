@@ -21,6 +21,7 @@
 
 pub mod conntrack;
 pub mod control;
+pub mod expr;
 pub mod firewall;
 pub mod nat;
 pub mod netlink;
@@ -41,10 +42,16 @@ pub use conntrack::{
 };
 pub use control::{
     ControlError, ControlStats, CyreneEngine, CyreneTable, FirewallStats, LiveFirewall,
-    MAX_NLMSG_BYTES, MAX_OBJ_NAME, MAX_PENDING_REPLIES, MAX_RULE_HANDLES, MAX_SETS_REGISTRY,
-    MAX_TABLES, NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL, NLM_F_REQUEST, NLMSG_ERROR, NLMSG_ERROR_LEN,
-    NftControlPlane, authorize_netfilter_op, encode_batch_msg, encode_nlmsg_error, errno,
-    fail_closed_drop, is_batch_begin, is_batch_end, validate_nlmsg_len,
+    MAX_COMPAT_CHAINS, MAX_COMPAT_RULES, MAX_NLMSG_BYTES, MAX_OBJ_NAME, MAX_PENDING_REPLIES,
+    MAX_RULE_HANDLES, MAX_SETS_REGISTRY, MAX_TABLES, NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL,
+    NLM_F_REQUEST, NLMSG_ERROR, NLMSG_ERROR_LEN, NftControlPlane, authorize_netfilter_op,
+    encode_batch_msg, encode_nlmsg_error, errno, fail_closed_drop, is_batch_begin, is_batch_end,
+    validate_nlmsg_len,
+};
+pub use expr::{
+    CompiledMatch, CompiledRule, CompiledVerdict, ExprError, MAX_COMPILED_MATCHES, MAX_RULE_EXPRS,
+    MAX_XT_INFO_LEN, compile_nft_expressions, is_supported_xt_match, is_supported_xt_target,
+    is_valid_cmp_op, is_valid_reg,
 };
 pub use firewall::{FirewallDecision, FirewallEngine};
 pub use nat::{

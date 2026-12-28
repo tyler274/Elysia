@@ -29,6 +29,10 @@ pub const SO_KEEPALIVE: i32 = 9;
 pub const SO_PASSCRED: i32 = 16;
 /// Query peer credentials (`SO_PEERCRED`).
 pub const SO_PEERCRED: i32 = 17;
+/// Receive timeout (`SO_RCVTIMEO_OLD`, Linux `struct timeval`).
+pub const SO_RCVTIMEO_OLD: i32 = 20;
+/// Send timeout (`SO_SNDTIMEO_OLD`, Linux `struct timeval`).
+pub const SO_SNDTIMEO_OLD: i32 = 21;
 /// Timestamp incoming packets (`SO_TIMESTAMP`).
 pub const SO_TIMESTAMP: i32 = 29;
 /// Query listening state (`SO_ACCEPTCONN`).
@@ -64,6 +68,52 @@ pub const MIN_SOCKBUF: usize = 4096;
 pub const MAX_SOCKBUF: usize = 8 * 1024 * 1024;
 /// Size of Linux `struct ucred` (`pid`, `uid`, `gid`).
 pub const UCRED_SIZE: usize = 12;
+/// Size of Linux LP64 `struct timeval` (`tv_sec: i64`, `tv_usec: i64`).
+pub const TIMEVAL_SIZE: usize = 16;
+/// Maximum valid microsecond component inside `struct timeval`.
+pub const MAX_TIMEVAL_USEC: i64 = 999_999;
+
+/// Validated Linux LP64 `struct timeval` for `SO_RCVTIMEO_OLD` / `SO_SNDTIMEO_OLD`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SockTimeval {
+    /// Non-negative whole seconds.
+    pub sec: i64,
+    /// Microseconds in `0..=999_999`.
+    pub usec: i64,
+}
+
+impl SockTimeval {
+    /// Zero timeout (disables socket send/receive timeout).
+    pub const ZERO: Self = Self { sec: 0, usec: 0 };
+}
+
+/// Decodes and validates a Linux LP64 `struct timeval` byte slice.
+pub const fn decode_sock_timeval(bytes: &[u8]) -> Result<SockTimeval, SockOptError> {
+    if bytes.len() < TIMEVAL_SIZE {
+        return Err(SockOptError::InvalidValue);
+    }
+    let sec = i64::from_ne_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ]);
+    let usec = i64::from_ne_bytes([
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+    ]);
+    if sec < 0 || usec < 0 || usec > MAX_TIMEVAL_USEC {
+        return Err(SockOptError::InvalidValue);
+    }
+    Ok(SockTimeval { sec, usec })
+}
+
+/// Encodes a [`SockTimeval`] into its 16-byte native-endian Linux LP64 layout.
+#[must_use]
+pub const fn encode_sock_timeval(tv: SockTimeval) -> [u8; TIMEVAL_SIZE] {
+    let s = tv.sec.to_ne_bytes();
+    let u = tv.usec.to_ne_bytes();
+    [
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], u[0], u[1], u[2], u[3], u[4], u[5], u[6],
+        u[7],
+    ]
+}
 
 bitflags! {
     /// Flags accepted by `send` / `sendto` / `sendmsg`.
@@ -213,6 +263,40 @@ mod tests {
         assert_eq!(RecvFlags::MSG_TRUNC.bits(), 0x20);
         assert_eq!((RecvFlags::MSG_PEEK | RecvFlags::MSG_TRUNC).bits(), 0x22);
     }
+
+    #[test]
+    fn sock_timeval_roundtrip_and_bounds() {
+        assert_eq!(SO_RCVTIMEO_OLD, 20);
+        assert_eq!(SO_SNDTIMEO_OLD, 21);
+        let tv = SockTimeval {
+            sec: 5,
+            usec: 250_000,
+        };
+        let raw = encode_sock_timeval(tv);
+        assert_eq!(decode_sock_timeval(&raw), Ok(tv));
+        assert_eq!(
+            decode_sock_timeval(&raw[..15]),
+            Err(SockOptError::InvalidValue)
+        );
+        let neg_sec = encode_sock_timeval(SockTimeval { sec: -1, usec: 0 });
+        assert_eq!(
+            decode_sock_timeval(&neg_sec),
+            Err(SockOptError::InvalidValue)
+        );
+        let neg_usec = encode_sock_timeval(SockTimeval { sec: 0, usec: -1 });
+        assert_eq!(
+            decode_sock_timeval(&neg_usec),
+            Err(SockOptError::InvalidValue)
+        );
+        let big_usec = encode_sock_timeval(SockTimeval {
+            sec: 0,
+            usec: 1_000_000,
+        });
+        assert_eq!(
+            decode_sock_timeval(&big_usec),
+            Err(SockOptError::InvalidValue)
+        );
+    }
 }
 
 #[cfg(kani)]
@@ -241,6 +325,25 @@ mod kani_proofs {
                 assert!(!is_null || req_len == 0);
             }
             Err(SockOptError::InvalidValue) => assert!(is_null && req_len > 0),
+            Err(_) => unreachable!(),
+        }
+    }
+
+    #[kani::proof]
+    fn kani_sock_timeval_roundtrip_and_reject() {
+        let sec: i64 = kani::any();
+        let usec: i64 = kani::any();
+        let raw = encode_sock_timeval(SockTimeval { sec, usec });
+        match decode_sock_timeval(&raw) {
+            Ok(tv) => {
+                assert!(tv.sec >= 0);
+                assert!(tv.usec >= 0 && tv.usec <= MAX_TIMEVAL_USEC);
+                assert_eq!(tv.sec, sec);
+                assert_eq!(tv.usec, usec);
+            }
+            Err(SockOptError::InvalidValue) => {
+                assert!(sec < 0 || usec < 0 || usec > MAX_TIMEVAL_USEC);
+            }
             Err(_) => unreachable!(),
         }
     }

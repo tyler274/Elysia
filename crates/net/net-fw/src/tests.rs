@@ -838,7 +838,7 @@ fn nft_control_plane_batch_commit_abort_and_fail_closed() {
     // Live table does not see uncommitted chain yet.
     assert_eq!(ctrl.engine.table.find_chain_by_name(b"audit"), None);
 
-    // Non-empty raw expression payload fails closed with EOPNOTSUPP.
+    // Malformed non-empty expression payload fails closed with EINVAL.
     let mut b =
         NftMsgBuilder::start(&mut buf, NftMsgType::NewRule, NFPROTO_INET, 0, 4, 99).unwrap();
     b.put_cstr(NFTA_RULE_TABLE, "custom").unwrap();
@@ -847,12 +847,14 @@ fn nft_control_plane_batch_commit_abort_and_fail_closed() {
     let n = b.finish();
     assert_eq!(
         ctrl.handle_netlink_msg(&buf[..n], &mut reply),
-        Err(ControlError::UnsupportedExpression)
+        Err(ControlError::Netlink(
+            crate::netlink::NetlinkError::InvalidAttrLength
+        ))
     );
     let rhdr = NlMsgHdr::parse(&reply).unwrap();
     assert_eq!(rhdr.msg_type, NLMSG_ERROR);
     let rc = i32::from_ne_bytes([reply[16], reply[17], reply[18], reply[19]]);
-    assert_eq!(rc, -errno::EOPNOTSUPP);
+    assert_eq!(rc, -errno::EINVAL);
 
     // Empty-expr rule reservation succeeds and records handle 42.
     let mut b =
@@ -1033,4 +1035,316 @@ fn nft_getgen_dump_and_six_tables() {
         assert!(ctrl.handle_netlink_msg(&buf[..n], &mut reply).is_ok());
     }
     assert_eq!(ctrl.table_count(), 6);
+}
+
+#[test]
+fn nft_expr_compiler_and_ip46tables_compat_chains() {
+    extern crate std;
+    use crate::control::{
+        ControlError, LiveFirewall, NLM_F_DUMP, NLM_F_REQUEST, NLMSG_DONE, NLMSG_ERROR_LEN,
+        NftControlPlane, errno,
+    };
+    use crate::expr::{
+        CompiledMatch, CompiledVerdict, NF_ACCEPT, NF_DROP, NFT_CMP_EQ, NFT_JUMP, NFT_META_L4PROTO,
+        NFT_PAYLOAD_TRANSPORT_HEADER, NFTA_CMP_DATA, NFTA_CMP_OP, NFTA_CMP_SREG, NFTA_DATA_VALUE,
+        NFTA_DATA_VERDICT, NFTA_EXPR_DATA, NFTA_EXPR_NAME, NFTA_IMMEDIATE_DATA,
+        NFTA_IMMEDIATE_DREG, NFTA_LIST_ELEM, NFTA_MATCH_NAME, NFTA_META_DREG, NFTA_META_KEY,
+        NFTA_PAYLOAD_BASE, NFTA_PAYLOAD_DREG, NFTA_PAYLOAD_LEN, NFTA_PAYLOAD_OFFSET,
+        NFTA_VERDICT_CHAIN, NFTA_VERDICT_CODE, compile_nft_expressions,
+    };
+    use crate::netlink::{
+        NFPROTO_IPV4, NFPROTO_IPV6, NFTA_CHAIN_NAME, NFTA_CHAIN_TABLE, NFTA_RULE_CHAIN,
+        NFTA_RULE_EXPRESSIONS, NFTA_RULE_TABLE, NLA_F_NESTED,
+    };
+    use crate::packet::L4Proto;
+    use crate::rules::{Match, PortRange};
+
+    fn nla(out: &mut std::vec::Vec<u8>, ty: u16, nested: bool, payload: &[u8]) {
+        let len = (4 + payload.len()) as u16;
+        let raw_ty = if nested { ty | NLA_F_NESTED } else { ty };
+        out.extend_from_slice(&len.to_ne_bytes());
+        out.extend_from_slice(&raw_ty.to_ne_bytes());
+        out.extend_from_slice(payload);
+        let pad = (4 - (payload.len() & 3)) & 3;
+        out.resize(out.len() + pad, 0);
+    }
+
+    fn expr_elem(out: &mut std::vec::Vec<u8>, name: &[u8], data: &[u8]) {
+        let mut inner = std::vec::Vec::new();
+        nla(&mut inner, NFTA_EXPR_NAME, false, name);
+        if !data.is_empty() {
+            nla(&mut inner, NFTA_EXPR_DATA, true, data);
+        }
+        nla(out, NFTA_LIST_ELEM, true, &inner);
+    }
+
+    // meta l4proto == tcp && th dport == 22 && counter && jump nixos-fw-accept
+    let mut exprs = std::vec::Vec::new();
+    let mut meta = std::vec::Vec::new();
+    nla(&mut meta, NFTA_META_DREG, false, &1u32.to_be_bytes());
+    nla(
+        &mut meta,
+        NFTA_META_KEY,
+        false,
+        &NFT_META_L4PROTO.to_be_bytes(),
+    );
+    expr_elem(&mut exprs, b"meta\0", &meta);
+
+    let mut cmp_proto_data = std::vec::Vec::new();
+    nla(&mut cmp_proto_data, NFTA_DATA_VALUE, false, &[6u8]);
+    let mut cmp_proto = std::vec::Vec::new();
+    nla(&mut cmp_proto, NFTA_CMP_SREG, false, &1u32.to_be_bytes());
+    nla(
+        &mut cmp_proto,
+        NFTA_CMP_OP,
+        false,
+        &NFT_CMP_EQ.to_be_bytes(),
+    );
+    nla(&mut cmp_proto, NFTA_CMP_DATA, true, &cmp_proto_data);
+    expr_elem(&mut exprs, b"cmp\0", &cmp_proto);
+
+    let mut payload = std::vec::Vec::new();
+    nla(&mut payload, NFTA_PAYLOAD_DREG, false, &1u32.to_be_bytes());
+    nla(
+        &mut payload,
+        NFTA_PAYLOAD_BASE,
+        false,
+        &NFT_PAYLOAD_TRANSPORT_HEADER.to_be_bytes(),
+    );
+    nla(
+        &mut payload,
+        NFTA_PAYLOAD_OFFSET,
+        false,
+        &2u32.to_be_bytes(),
+    );
+    nla(&mut payload, NFTA_PAYLOAD_LEN, false, &2u32.to_be_bytes());
+    expr_elem(&mut exprs, b"payload\0", &payload);
+
+    let mut cmp_port_data = std::vec::Vec::new();
+    nla(
+        &mut cmp_port_data,
+        NFTA_DATA_VALUE,
+        false,
+        &22u16.to_be_bytes(),
+    );
+    let mut cmp_port = std::vec::Vec::new();
+    nla(&mut cmp_port, NFTA_CMP_SREG, false, &1u32.to_be_bytes());
+    nla(&mut cmp_port, NFTA_CMP_OP, false, &NFT_CMP_EQ.to_be_bytes());
+    nla(&mut cmp_port, NFTA_CMP_DATA, true, &cmp_port_data);
+    expr_elem(&mut exprs, b"cmp\0", &cmp_port);
+
+    expr_elem(&mut exprs, b"counter\0", &[]);
+
+    let mut verdict = std::vec::Vec::new();
+    nla(
+        &mut verdict,
+        NFTA_VERDICT_CODE,
+        false,
+        &NFT_JUMP.to_be_bytes(),
+    );
+    nla(
+        &mut verdict,
+        NFTA_VERDICT_CHAIN,
+        false,
+        b"nixos-fw-accept\0",
+    );
+    let mut imm_data = std::vec::Vec::new();
+    nla(&mut imm_data, NFTA_DATA_VERDICT, true, &verdict);
+    let mut imm = std::vec::Vec::new();
+    nla(&mut imm, NFTA_IMMEDIATE_DREG, false, &0u32.to_be_bytes());
+    nla(&mut imm, NFTA_IMMEDIATE_DATA, true, &imm_data);
+    expr_elem(&mut exprs, b"immediate\0", &imm);
+
+    let compiled = compile_nft_expressions(&exprs, NFPROTO_IPV4).unwrap();
+    assert!(compiled.has_counter);
+    assert_eq!(compiled.match_count, 2);
+    assert_eq!(
+        compiled.matches[0],
+        Some(CompiledMatch::RuleMatch(Match::Proto(L4Proto::Tcp)))
+    );
+    assert_eq!(
+        compiled.matches[1],
+        Some(CompiledMatch::RuleMatch(Match::DstPort(PortRange::exact(
+            22
+        ))))
+    );
+    match compiled.verdict {
+        CompiledVerdict::Jump { name, len } => assert_eq!(&name[..len], b"nixos-fw-accept"),
+        other => panic!("unexpected verdict: {other:?}"),
+    }
+
+    // Compat rpfilter match + DROP verdict.
+    let mut m_exprs = std::vec::Vec::new();
+    let mut m_data = std::vec::Vec::new();
+    nla(&mut m_data, NFTA_MATCH_NAME, false, b"rpfilter\0");
+    expr_elem(&mut m_exprs, b"match\0", &m_data);
+    let mut drop_v = std::vec::Vec::new();
+    nla(
+        &mut drop_v,
+        NFTA_VERDICT_CODE,
+        false,
+        &NF_DROP.to_be_bytes(),
+    );
+    let mut drop_data = std::vec::Vec::new();
+    nla(&mut drop_data, NFTA_DATA_VERDICT, true, &drop_v);
+    let mut drop_imm = std::vec::Vec::new();
+    nla(
+        &mut drop_imm,
+        NFTA_IMMEDIATE_DREG,
+        false,
+        &0u32.to_be_bytes(),
+    );
+    nla(&mut drop_imm, NFTA_IMMEDIATE_DATA, true, &drop_data);
+    expr_elem(&mut m_exprs, b"immediate\0", &drop_imm);
+    let mc = compile_nft_expressions(&m_exprs, NFPROTO_IPV4).unwrap();
+    assert_eq!(mc.matches[0], Some(CompiledMatch::RpFilter));
+    assert_eq!(mc.verdict, CompiledVerdict::Drop);
+
+    // Unknown expression name fails closed with UnsupportedExpression (-EOPNOTSUPP).
+    let mut bad = std::vec::Vec::new();
+    expr_elem(&mut bad, b"bogus\0", &[]);
+    let mut ctrl = NftControlPlane::new_empty();
+    let mut buf = [0u8; 512];
+    let mut reply = [0u8; NLMSG_ERROR_LEN];
+    for fam in [NFPROTO_IPV4, NFPROTO_IPV6] {
+        let mut b =
+            NftMsgBuilder::start(&mut buf, NftMsgType::NewTable, fam, NLM_F_REQUEST, 1, 7).unwrap();
+        b.put_cstr(NFTA_TABLE_NAME, "filter").unwrap();
+        let n = b.finish();
+        assert!(ctrl.handle_netlink_msg(&buf[..n], &mut reply).is_ok());
+
+        let mut b =
+            NftMsgBuilder::start(&mut buf, NftMsgType::NewChain, fam, NLM_F_REQUEST, 2, 7).unwrap();
+        b.put_cstr(NFTA_CHAIN_TABLE, "filter").unwrap();
+        b.put_cstr(NFTA_CHAIN_NAME, "nixos-fw").unwrap();
+        let n = b.finish();
+        assert!(ctrl.handle_netlink_msg(&buf[..n], &mut reply).is_ok());
+
+        let mut b =
+            NftMsgBuilder::start(&mut buf, NftMsgType::NewRule, fam, NLM_F_REQUEST, 3, 7).unwrap();
+        b.put_cstr(NFTA_RULE_TABLE, "filter").unwrap();
+        b.put_cstr(NFTA_RULE_CHAIN, "nixos-fw").unwrap();
+        b.put_attr(NFTA_RULE_EXPRESSIONS, &exprs).unwrap();
+        let n = b.finish();
+        assert!(ctrl.handle_netlink_msg(&buf[..n], &mut reply).is_ok());
+    }
+    assert_eq!(ctrl.compat_chain_count(), 2);
+    assert!(
+        ctrl.compat_chain_meta(NFPROTO_IPV4, b"filter", b"nixos-fw")
+            .is_some()
+    );
+    assert!(
+        ctrl.compat_chain_meta(NFPROTO_IPV6, b"filter", b"nixos-fw")
+            .is_some()
+    );
+    assert!(ctrl.compat_rule(NFPROTO_IPV4, b"filter", 1).is_some());
+    assert!(ctrl.compat_rule(NFPROTO_IPV6, b"filter", 2).is_some());
+    let mut b = NftMsgBuilder::start(
+        &mut buf,
+        NftMsgType::NewRule,
+        NFPROTO_IPV4,
+        NLM_F_REQUEST,
+        4,
+        7,
+    )
+    .unwrap();
+    b.put_cstr(NFTA_RULE_TABLE, "filter").unwrap();
+    b.put_cstr(NFTA_RULE_CHAIN, "nixos-fw").unwrap();
+    b.put_attr(NFTA_RULE_EXPRESSIONS, &bad).unwrap();
+    let n = b.finish();
+    assert_eq!(
+        ctrl.handle_netlink_msg(&buf[..n], &mut reply),
+        Err(ControlError::UnsupportedExpression)
+    );
+
+    // GETTABLE dump / GETCHAIN hit & miss through LiveFirewall::handle_socket_batch.
+    let mut live = LiveFirewall::new_const();
+    let mut owner = false;
+    let mut replies: std::vec::Vec<std::vec::Vec<u8>> = std::vec::Vec::new();
+    let mut b = NftMsgBuilder::start(
+        &mut buf,
+        NftMsgType::NewTable,
+        NFPROTO_IPV4,
+        NLM_F_REQUEST,
+        10,
+        7,
+    )
+    .unwrap();
+    b.put_cstr(NFTA_TABLE_NAME, "filter").unwrap();
+    let n = b.finish();
+    live.handle_socket_batch(&buf[..n], 8, &mut owner, |r| replies.push(r.to_vec()));
+    let mut b = NftMsgBuilder::start(
+        &mut buf,
+        NftMsgType::NewChain,
+        NFPROTO_IPV4,
+        NLM_F_REQUEST,
+        11,
+        7,
+    )
+    .unwrap();
+    b.put_cstr(NFTA_CHAIN_TABLE, "filter").unwrap();
+    b.put_cstr(NFTA_CHAIN_NAME, "nixos-fw").unwrap();
+    let n = b.finish();
+    live.handle_socket_batch(&buf[..n], 8, &mut owner, |r| replies.push(r.to_vec()));
+
+    replies.clear();
+    let b = NftMsgBuilder::start(
+        &mut buf,
+        NftMsgType::GetTable,
+        NFPROTO_IPV4,
+        NLM_F_REQUEST | NLM_F_DUMP,
+        12,
+        7,
+    )
+    .unwrap();
+    let n = b.finish();
+    live.handle_socket_batch(&buf[..n], 8, &mut owner, |r| replies.push(r.to_vec()));
+    assert_eq!(replies.len(), 2);
+    assert_eq!(
+        NlMsgHdr::parse(&replies[0]).unwrap().msg_type,
+        NftMsgType::NewTable.nlmsg_type()
+    );
+    assert_eq!(NlMsgHdr::parse(&replies[1]).unwrap().msg_type, NLMSG_DONE);
+
+    replies.clear();
+    let mut b = NftMsgBuilder::start(
+        &mut buf,
+        NftMsgType::GetChain,
+        NFPROTO_IPV4,
+        NLM_F_REQUEST,
+        13,
+        7,
+    )
+    .unwrap();
+    b.put_cstr(NFTA_CHAIN_TABLE, "filter").unwrap();
+    b.put_cstr(NFTA_CHAIN_NAME, "nixos-fw").unwrap();
+    let n = b.finish();
+    live.handle_socket_batch(&buf[..n], 8, &mut owner, |r| replies.push(r.to_vec()));
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        NlMsgHdr::parse(&replies[0]).unwrap().msg_type,
+        NftMsgType::NewChain.nlmsg_type()
+    );
+
+    replies.clear();
+    let mut b = NftMsgBuilder::start(
+        &mut buf,
+        NftMsgType::GetChain,
+        NFPROTO_IPV4,
+        NLM_F_REQUEST,
+        14,
+        7,
+    )
+    .unwrap();
+    b.put_cstr(NFTA_CHAIN_TABLE, "filter").unwrap();
+    b.put_cstr(NFTA_CHAIN_NAME, "missing").unwrap();
+    let n = b.finish();
+    live.handle_socket_batch(&buf[..n], 8, &mut owner, |r| replies.push(r.to_vec()));
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        i32::from_ne_bytes(replies[0][16..20].try_into().unwrap()),
+        -errno::ENOENT
+    );
+
+    let _ = NF_ACCEPT;
 }

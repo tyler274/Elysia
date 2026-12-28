@@ -1,0 +1,40 @@
+[[entry]]
+proof = "formal/verus/m45_36_nft_expr_and_bpf_dev.rs"
+targets = [
+    "crates/net/net-fw/src/expr.rs",
+    "crates/net/net-sockopt/src/lib.rs",
+]
+symbols = [
+    "compile_nft_expressions",
+    "is_valid_reg",
+    "is_valid_cmp_op",
+    "decode_sock_timeval",
+    "encode_sock_timeval",
+    "SockTimeval",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_RULE_EXPRS = 32
+MAX_COMPILED_MATCHES = 8
+MAX_XT_INFO_LEN = 256
+MAX_REG_BYTES = 16
+NFT_MAX_REG = 23
+NFT_CMP_GTE = 5
+SO_RCVTIMEO_OLD = 20
+SO_SNDTIMEO_OLD = 21
+TIMEVAL_SIZE = 16
+MAX_TIMEVAL_USEC = 999999
+
+[[entry]]
+proof = "formal/lean/M45_36NftExprAndBpfDev.lean"
+targets = [
+    "crates/net/net-fw/src/expr.rs",
+    "crates/net/net-sockopt/src/lib.rs",
+]
+symbols = [
+    "is_valid_reg",
+    "is_valid_cmp_op",
+    "decode_sock_timeval",
+]
+binding = "model-bound"
