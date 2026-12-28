@@ -67,6 +67,10 @@ mod _open_flags {
             const O_CLOEXEC   = 0o2000000;
             const O_PATH      = 0o10000000;
             /// Linux `O_TMPFILE` (`__O_TMPFILE | O_DIRECTORY`).
+            /// AArch64 uses `O_DIRECTORY = 0x4000` (`0o40000`).
+            #[cfg(target_arch = "aarch64")]
+            const O_TMPFILE   = 0o20040000;
+            #[cfg(not(target_arch = "aarch64"))]
             const O_TMPFILE   = 0o20200000;
         }
     }
