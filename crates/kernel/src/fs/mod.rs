@@ -522,6 +522,32 @@ impl VFS {
         Ok(())
     }
 
+    /// Lists mount IDs visible in `task`'s mount namespace (`listmount(2)`).
+    pub(crate) fn list_mounts(
+        &self,
+        req: &mount::MntIdReq,
+        flags: u32,
+        nr_mnt_ids: usize,
+        task: &Arc<Task>,
+    ) -> Result<Option<Vec<u64>>> {
+        let map = |e| match e {
+            mount::MountError::InvalidValue => KernelError::InvalidValue,
+            _ => KernelError::NoSpace,
+        };
+        match Self::task_mount_ns(task) {
+            Some(ns) => ns
+                .lock_save_irq()
+                .list_mounts(req, flags, nr_mnt_ids)
+                .map_err(map),
+            None => self
+                .state
+                .lock_save_irq()
+                .mounts
+                .list_mounts(req, flags, nr_mnt_ids)
+                .map_err(map),
+        }
+    }
+
     /// Updates the `read_only` flag recorded for `mnt_id` in `task`'s view.
     pub(crate) fn set_mount_read_only(&self, mnt_id: u64, read_only: bool, task: &Arc<Task>) {
         match Self::task_mount_ns(task) {

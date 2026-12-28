@@ -1523,3 +1523,87 @@ fn nft_sec_regressions_fail_closed_and_family_scoped_deltable() {
         Err(ControlError::NotFound)
     );
 }
+
+#[test]
+fn nft_compat_get_allowlist_and_fail_closed() {
+    extern crate std;
+    use crate::control::{LiveFirewall, NLM_F_REQUEST, errno};
+    use crate::netlink::{
+        NFNL_MSG_COMPAT_GET, NFNL_SUBSYS_NFT_COMPAT, NFPROTO_IPV4, NFTA_COMPAT_NAME,
+        NFTA_COMPAT_REV, NFTA_COMPAT_TYPE, NLA_F_NET_BYTEORDER, NfGenMsg, NlAttrIter, NlMsgHdr,
+    };
+
+    fn compat_msg(name: &[u8], rev: u32, ty: u32, seq: u32) -> std::vec::Vec<u8> {
+        let mut attrs = std::vec::Vec::new();
+        let nlen = (4 + name.len()) as u16;
+        attrs.extend_from_slice(&nlen.to_ne_bytes());
+        attrs.extend_from_slice(&NFTA_COMPAT_NAME.to_ne_bytes());
+        attrs.extend_from_slice(name);
+        let pad = (4 - (name.len() & 3)) & 3;
+        attrs.resize(attrs.len() + pad, 0);
+        for (atype, val) in [(NFTA_COMPAT_REV, rev), (NFTA_COMPAT_TYPE, ty)] {
+            attrs.extend_from_slice(&8u16.to_ne_bytes());
+            attrs.extend_from_slice(&(atype | NLA_F_NET_BYTEORDER).to_ne_bytes());
+            attrs.extend_from_slice(&val.to_be_bytes());
+        }
+        let total = 20 + attrs.len();
+        let mut msg = std::vec::Vec::with_capacity(total);
+        msg.resize(20, 0);
+        let hdr = NlMsgHdr {
+            len: total as u32,
+            msg_type: ((NFNL_SUBSYS_NFT_COMPAT as u16) << 8) | (NFNL_MSG_COMPAT_GET as u16),
+            flags: NLM_F_REQUEST,
+            seq,
+            pid: 7,
+        };
+        let _ = hdr.encode(&mut msg);
+        let _ = (NfGenMsg {
+            family: NFPROTO_IPV4,
+            version: 0,
+            res_id: 0,
+        })
+        .encode(&mut msg[16..]);
+        msg.extend_from_slice(&attrs);
+        msg
+    }
+
+    let mut live = LiveFirewall::new_const();
+    let mut owner = false;
+    let mut replies: std::vec::Vec<std::vec::Vec<u8>> = std::vec::Vec::new();
+
+    // Allowlisted match (conntrack rev 3) returns 0x0b00 echo reply.
+    let q = compat_msg(b"conntrack\0", 3, 0, 42);
+    live.handle_socket_batch(&q, 4, &mut owner, |r| replies.push(r.to_vec()));
+    assert_eq!(replies.len(), 1);
+    let rh = NlMsgHdr::parse(&replies[0]).unwrap();
+    assert_eq!(rh.subsystem(), NFNL_SUBSYS_NFT_COMPAT);
+    assert_eq!(rh.cmd(), NFNL_MSG_COMPAT_GET);
+    let mut got_rev = None;
+    for a in NlAttrIter::new(&replies[0][20..]) {
+        let a = a.unwrap();
+        if a.attr_type() == NFTA_COMPAT_REV {
+            got_rev = Some(a.as_be_u32().unwrap());
+        }
+    }
+    assert_eq!(got_rev, Some(3));
+
+    // Unknown match fails closed with -ENOENT.
+    replies.clear();
+    let q = compat_msg(b"evilmod\0", 0, 0, 43);
+    live.handle_socket_batch(&q, 4, &mut owner, |r| replies.push(r.to_vec()));
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        i32::from_ne_bytes(replies[0][16..20].try_into().unwrap()),
+        -errno::ENOENT
+    );
+
+    // Out-of-range revision fails closed with -ENOENT.
+    replies.clear();
+    let q = compat_msg(b"conntrack\0", 99, 0, 44);
+    live.handle_socket_batch(&q, 4, &mut owner, |r| replies.push(r.to_vec()));
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        i32::from_ne_bytes(replies[0][16..20].try_into().unwrap()),
+        -errno::ENOENT
+    );
+}

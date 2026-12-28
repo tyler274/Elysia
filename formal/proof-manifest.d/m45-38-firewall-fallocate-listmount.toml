@@ -1,0 +1,42 @@
+[[entry]]
+proof = "formal/verus/m45_38_firewall_fallocate_listmount.rs"
+targets = [
+    "crates/fs/copy-range/src/lib.rs",
+    "crates/fs/mount/src/tree.rs",
+    "crates/net/net-fw/src/netlink.rs",
+    "crates/net/net-fw/src/control.rs",
+    "crates/security/bpf/src/cgroup_attach.rs",
+]
+symbols = [
+    "validate_fallocate",
+    "MntIdReq",
+    "list_mounts",
+    "handle_compat_get",
+    "BpfRefTracker",
+]
+binding = "model-bound"
+
+[entry.constants]
+MNT_ID_REQ_SIZE_VER0 = 24
+MNT_ID_REQ_SIZE_VER1 = 32
+LISTMOUNT_REVERSE = 1
+MAX_LISTMOUNT_NR = 4096
+FALLOC_FL_KEEP_SIZE = 1
+FALLOC_FL_PUNCH_HOLE = 2
+FALLOC_FL_ZERO_RANGE = 16
+NFNL_SUBSYS_NFT_COMPAT = 11
+NFNL_MSG_COMPAT_GET = 0
+
+[[entry]]
+proof = "formal/lean/M45_38FirewallFallocateListmount.lean"
+targets = [
+    "crates/fs/mount/src/tree.rs",
+    "crates/net/net-fw/src/control.rs",
+    "crates/security/bpf/src/cgroup_attach.rs",
+]
+symbols = [
+    "list_mounts",
+    "handle_compat_get",
+    "BpfRefTracker",
+]
+binding = "model-bound"

@@ -1,8 +1,136 @@
 //! Pure-safe `#![no_std]` bounded cgroup eBPF attach/detach table (`M45.30`, `DAB-3427`).
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use crate::uapi::BpfError;
+use crate::bpffs::BpffsObject;
+use crate::hooks::TraceHookKind;
+use crate::uapi::{BpfCmd, BpfError};
+
+/// Typed handle identifying a BPF object bound to an anonymous FD or `bpffs` pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BpfObjectRef {
+    /// `BPF_MAP_*` map object.
+    Map(u64),
+    /// `BPF_MAP_TYPE_ARENA` sparse arena map object.
+    Arena(u64),
+    /// Verified eBPF program object.
+    Prog(u64),
+    /// Delegated `BPF_TOKEN` object.
+    Token(u64),
+    /// `BPF_LINK_CREATE` link object.
+    Link(u64),
+}
+
+impl BpfObjectRef {
+    /// Returns the anonymous `/proc/<pid>/fd` display name for this object kind.
+    #[must_use]
+    pub const fn anon_name(self) -> &'static str {
+        match self {
+            Self::Map(_) => "bpf-map",
+            Self::Arena(_) => "bpf-arena",
+            Self::Prog(_) => "bpf-prog",
+            Self::Token(_) => "bpf-token",
+            Self::Link(_) => "bpf-link",
+        }
+    }
+
+    /// Converts a pinned `bpffs` entry into its typed object handle.
+    #[must_use]
+    pub const fn from_bpffs(obj: BpffsObject) -> Option<Self> {
+        match obj {
+            BpffsObject::Map(id) => Some(Self::Map(id)),
+            BpffsObject::Arena { id, .. } => Some(Self::Arena(id)),
+            BpffsObject::Prog(id) => Some(Self::Prog(id)),
+            BpffsObject::Link(id) => Some(Self::Link(id)),
+            BpffsObject::TokenMount(id) => Some(Self::Token(id)),
+        }
+    }
+}
+
+/// Bitmask of `bpf(2)` commands permitted to non-admin `CAP_BPF` tokens.
+pub const NON_ADMIN_TOKEN_CMD_MASK: u64 = (1u64 << (BpfCmd::MapCreate as u32))
+    | (1u64 << (BpfCmd::MapLookupElem as u32))
+    | (1u64 << (BpfCmd::MapUpdateElem as u32))
+    | (1u64 << (BpfCmd::MapDeleteElem as u32))
+    | (1u64 << (BpfCmd::MapGetNextKey as u32))
+    | (1u64 << (BpfCmd::ProgLoad as u32))
+    | (1u64 << (BpfCmd::ObjPin as u32))
+    | (1u64 << (BpfCmd::ObjGet as u32))
+    | (1u64 << (BpfCmd::ProgRun as u32))
+    | (1u64 << (BpfCmd::LinkCreate as u32));
+
+/// Maps a Linux `enum bpf_attach_type` discriminant to a dynamic trace hook kind, if any.
+#[must_use]
+pub const fn trace_hook_for_attach_type(attach_type: u32) -> Option<TraceHookKind> {
+    match attach_type {
+        24 => Some(TraceHookKind::Fentry),
+        25 => Some(TraceHookKind::Fexit),
+        26 => Some(TraceHookKind::FmodRet),
+        42 => Some(TraceHookKind::Kprobe),
+        49 => Some(TraceHookKind::Uprobe),
+        _ => None,
+    }
+}
+
+/// Tracks open-FD bindings and FD/pin refcounts for live BPF kernel objects.
+#[derive(Clone, Debug, Default)]
+pub struct BpfRefTracker {
+    fd_map: BTreeMap<u64, BpfObjectRef>,
+    fd_refs: BTreeMap<BpfObjectRef, u64>,
+    pin_refs: BTreeMap<BpfObjectRef, u64>,
+}
+
+impl BpfRefTracker {
+    /// Creates an empty refcount tracker (`const` for kernel statics).
+    pub const fn new() -> Self {
+        Self {
+            fd_map: BTreeMap::new(),
+            fd_refs: BTreeMap::new(),
+            pin_refs: BTreeMap::new(),
+        }
+    }
+
+    /// Binds `open_file_id` to `obj` and increments `obj`'s FD refcount.
+    pub fn bind_fd(&mut self, open_file_id: u64, obj: BpfObjectRef) {
+        self.fd_map.insert(open_file_id, obj);
+        let cnt = self.fd_refs.entry(obj).or_insert(0);
+        *cnt = cnt.saturating_add(1);
+    }
+
+    /// Looks up the [`BpfObjectRef`] bound to `open_file_id`.
+    #[must_use]
+    pub fn lookup_fd(&self, open_file_id: u64) -> Option<BpfObjectRef> {
+        self.fd_map.get(&open_file_id).copied()
+    }
+
+    /// Increments the `bpffs` pin refcount for `obj`.
+    pub fn inc_pin(&mut self, obj: BpfObjectRef) {
+        let pins = self.pin_refs.entry(obj).or_insert(0);
+        *pins = pins.saturating_add(1);
+    }
+
+    /// Releases `open_file_id` and decrements `obj`'s FD refcount.
+    /// Returns `true` when both FD and pin refcounts have reached zero.
+    pub fn release_fd(&mut self, obj: BpfObjectRef, open_file_id: u64) -> bool {
+        if open_file_id != 0 {
+            self.fd_map.remove(&open_file_id);
+        }
+        let fds_left = match self.fd_refs.get_mut(&obj) {
+            Some(cnt) if *cnt > 1 => {
+                *cnt -= 1;
+                *cnt
+            }
+            Some(_) => {
+                self.fd_refs.remove(&obj);
+                0
+            }
+            None => 0,
+        };
+        let pins_left = self.pin_refs.get(&obj).copied().unwrap_or(0);
+        fds_left == 0 && pins_left == 0
+    }
+}
 
 /// Maximum concurrent cgroup BPF program attachments stored in [`CgroupBpfAttachTable`].
 pub const MAX_CGROUP_ATTACHES: usize = 256;

@@ -11,8 +11,10 @@ pub mod new_mount;
 pub use new_mount::*;
 pub mod tree;
 pub use tree::{
-    MknodKind, MountMap, MountMetaEntry, MountNode, MountTree, ROOT_MOUNT_ID, classify_mknod_mode,
-    fallback_mount_point, rebase_mount_path, resolve_open_tree_abs_path,
+    LISTMOUNT_REVERSE, LSMT_ROOT, MAX_LISTMOUNT_NR, MNT_ID_REQ_SIZE_VER0, MNT_ID_REQ_SIZE_VER1,
+    MknodKind, MntIdReq, MountMap, MountMetaEntry, MountNode, MountTree, ROOT_MOUNT_ID,
+    classify_mknod_mode, encode_mnt_ids_le, fallback_mount_point, mnt_id_req_declared_len,
+    rebase_mount_path, resolve_open_tree_abs_path,
 };
 
 use alloc::collections::BTreeMap;

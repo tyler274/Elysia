@@ -54,6 +54,144 @@ pub const fn validate_splice_endpoints(
     Ok(())
 }
 
+/// Error returned by `fallocate(2)` argument validation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FallocError {
+    /// Invalid offset, length, or mutually exclusive mode bits (`EINVAL`).
+    InvalidValue,
+    /// Offset + length overflows `i64::MAX` (`EFBIG`).
+    FileTooBig,
+    /// Requested `fallocate(2)` mode bit is unsupported (`EOPNOTSUPP`).
+    NotSupported,
+}
+
+/// `FALLOC_FL_KEEP_SIZE`: do not extend logical file size.
+pub const FALLOC_FL_KEEP_SIZE: i32 = 0x01;
+/// `FALLOC_FL_PUNCH_HOLE`: zero and deallocate `[offset, offset + len)` with `KEEP_SIZE`.
+pub const FALLOC_FL_PUNCH_HOLE: i32 = 0x02;
+/// `FALLOC_FL_COLLAPSE_RANGE`: unsupported range collapse flag.
+pub const FALLOC_FL_COLLAPSE_RANGE: i32 = 0x08;
+/// `FALLOC_FL_ZERO_RANGE`: zero `[offset, offset + len)`.
+pub const FALLOC_FL_ZERO_RANGE: i32 = 0x10;
+/// `FALLOC_FL_INSERT_RANGE`: unsupported range insert flag.
+pub const FALLOC_FL_INSERT_RANGE: i32 = 0x20;
+/// `FALLOC_FL_UNSHARE_RANGE`: unsupported range unshare flag.
+pub const FALLOC_FL_UNSHARE_RANGE: i32 = 0x40;
+/// Bitmask of `fallocate(2)` mode flags supported by this validator.
+pub const FALLOC_FL_SUPPORTED_MASK: i32 =
+    FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE;
+
+/// Validated `fallocate(2)` operation descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FallocOp {
+    /// Ensure `[offset, offset + len)` is allocated, optionally keeping file size.
+    Allocate {
+        /// Byte offset (`>= 0`).
+        offset: u64,
+        /// Byte length (`> 0`).
+        len: u64,
+        /// End offset (`offset + len <= i64::MAX as u64`).
+        end: u64,
+        /// Whether `FALLOC_FL_KEEP_SIZE` was requested.
+        keep_size: bool,
+    },
+    /// Zero `[offset, offset + len)` without altering logical file size.
+    PunchHole {
+        /// Byte offset (`>= 0`).
+        offset: u64,
+        /// Byte length (`> 0`).
+        len: u64,
+    },
+    /// Zero `[offset, offset + len)`, optionally extending file size.
+    ZeroRange {
+        /// Byte offset (`>= 0`).
+        offset: u64,
+        /// Byte length (`> 0`).
+        len: u64,
+        /// End offset (`offset + len <= i64::MAX as u64`).
+        end: u64,
+        /// Whether `FALLOC_FL_KEEP_SIZE` was requested.
+        keep_size: bool,
+    },
+}
+
+impl FallocOp {
+    /// Returns the new logical size when this operation should extend `cur_size`.
+    #[must_use]
+    pub const fn extend_to(self, cur_size: u64) -> Option<u64> {
+        match self {
+            Self::Allocate {
+                end,
+                keep_size: false,
+                ..
+            }
+            | Self::ZeroRange {
+                end,
+                keep_size: false,
+                ..
+            } if end > cur_size => Some(end),
+            _ => None,
+        }
+    }
+
+    /// Returns the existing-file byte range `[start, end)` that must be zeroed.
+    #[must_use]
+    pub const fn zero_range(self, cur_size: u64) -> Option<(u64, u64)> {
+        let (off, end) = match self {
+            Self::Allocate { .. } => return None,
+            Self::PunchHole { offset, len } => (offset, offset.saturating_add(len)),
+            Self::ZeroRange { offset, end, .. } => (offset, end),
+        };
+        let zend = if end < cur_size { end } else { cur_size };
+        if off < zend { Some((off, zend)) } else { None }
+    }
+}
+
+/// Validates Linux `fallocate(2)` arguments (`mode`, `offset`, `len`).
+pub const fn validate_fallocate(mode: i32, offset: i64, len: i64) -> Result<FallocOp, FallocError> {
+    if offset < 0 || len <= 0 {
+        return Err(FallocError::InvalidValue);
+    }
+    let Some(end_signed) = offset.checked_add(len) else {
+        return Err(FallocError::FileTooBig);
+    };
+    if (mode & !FALLOC_FL_SUPPORTED_MASK) != 0 {
+        return Err(FallocError::NotSupported);
+    }
+    let keep_size = (mode & FALLOC_FL_KEEP_SIZE) != 0;
+    let punch_hole = (mode & FALLOC_FL_PUNCH_HOLE) != 0;
+    let zero_range = (mode & FALLOC_FL_ZERO_RANGE) != 0;
+    if punch_hole && !keep_size {
+        return Err(FallocError::NotSupported);
+    }
+    if punch_hole && zero_range {
+        return Err(FallocError::InvalidValue);
+    }
+    let off = offset as u64;
+    let length = len as u64;
+    let end = end_signed as u64;
+    if punch_hole {
+        Ok(FallocOp::PunchHole {
+            offset: off,
+            len: length,
+        })
+    } else if zero_range {
+        Ok(FallocOp::ZeroRange {
+            offset: off,
+            len: length,
+            end,
+            keep_size,
+        })
+    } else {
+        Ok(FallocOp::Allocate {
+            offset: off,
+            len: length,
+            end,
+            keep_size,
+        })
+    }
+}
+
 /// Validates `copy_file_range(2)` flags (must be zero on Linux).
 pub const fn validate_flags(flags: u32) -> Result<(), CopyRangeError> {
     if flags != 0 {
@@ -235,6 +373,54 @@ mod tests {
     }
 
     #[test]
+    fn validates_fallocate_modes_and_bounds() {
+        assert_eq!(
+            validate_fallocate(0, 8, 16),
+            Ok(FallocOp::Allocate {
+                offset: 8,
+                len: 16,
+                end: 24,
+                keep_size: false,
+            })
+        );
+        assert_eq!(
+            validate_fallocate(FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE, 4, 8),
+            Ok(FallocOp::PunchHole { offset: 4, len: 8 })
+        );
+        assert_eq!(
+            validate_fallocate(FALLOC_FL_ZERO_RANGE, 0, 32),
+            Ok(FallocOp::ZeroRange {
+                offset: 0,
+                len: 32,
+                end: 32,
+                keep_size: false,
+            })
+        );
+        assert_eq!(validate_fallocate(0, -1, 8), Err(FallocError::InvalidValue));
+        assert_eq!(validate_fallocate(0, 0, 0), Err(FallocError::InvalidValue));
+        assert_eq!(
+            validate_fallocate(0, i64::MAX, 1),
+            Err(FallocError::FileTooBig)
+        );
+        assert_eq!(
+            validate_fallocate(FALLOC_FL_PUNCH_HOLE, 0, 8),
+            Err(FallocError::NotSupported)
+        );
+        assert_eq!(
+            validate_fallocate(FALLOC_FL_COLLAPSE_RANGE, 0, 8),
+            Err(FallocError::NotSupported)
+        );
+        assert_eq!(
+            validate_fallocate(
+                FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE,
+                0,
+                8
+            ),
+            Err(FallocError::InvalidValue)
+        );
+    }
+
+    #[test]
     #[ignore]
     fn bench_copy_range() {
         extern crate std;
@@ -319,6 +505,71 @@ mod kani_proofs {
             );
         } else {
             assert_eq!(p.out_off(), init_out);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_validate_fallocate_contract() {
+        let mode: i32 = kani::any();
+        let offset: i64 = kani::any();
+        let len: i64 = kani::any();
+        match validate_fallocate(mode, offset, len) {
+            Ok(op) => {
+                assert!(offset >= 0 && len > 0);
+                assert!(offset.checked_add(len).is_some());
+                assert_eq!(mode & !FALLOC_FL_SUPPORTED_MASK, 0);
+                match op {
+                    FallocOp::Allocate {
+                        offset: o,
+                        len: l,
+                        end,
+                        keep_size,
+                    } => {
+                        assert_eq!(o, offset as u64);
+                        assert_eq!(l, len as u64);
+                        assert_eq!(end, (offset + len) as u64);
+                        assert_eq!(keep_size, (mode & FALLOC_FL_KEEP_SIZE) != 0);
+                    }
+                    FallocOp::PunchHole { offset: o, len: l } => {
+                        assert_eq!(o, offset as u64);
+                        assert_eq!(l, len as u64);
+                        assert_ne!(mode & FALLOC_FL_PUNCH_HOLE, 0);
+                        assert_ne!(mode & FALLOC_FL_KEEP_SIZE, 0);
+                        assert_eq!(mode & FALLOC_FL_ZERO_RANGE, 0);
+                    }
+                    FallocOp::ZeroRange {
+                        offset: o,
+                        len: l,
+                        end,
+                        keep_size,
+                    } => {
+                        assert_eq!(o, offset as u64);
+                        assert_eq!(l, len as u64);
+                        assert_eq!(end, (offset + len) as u64);
+                        assert_ne!(mode & FALLOC_FL_ZERO_RANGE, 0);
+                        assert_eq!(mode & FALLOC_FL_PUNCH_HOLE, 0);
+                        assert_eq!(keep_size, (mode & FALLOC_FL_KEEP_SIZE) != 0);
+                    }
+                }
+            }
+            Err(FallocError::InvalidValue) => {
+                assert!(
+                    offset < 0
+                        || len <= 0
+                        || ((mode & FALLOC_FL_PUNCH_HOLE) != 0
+                            && (mode & FALLOC_FL_ZERO_RANGE) != 0)
+                );
+            }
+            Err(FallocError::FileTooBig) => {
+                assert!(offset >= 0 && len > 0 && offset.checked_add(len).is_none());
+            }
+            Err(FallocError::NotSupported) => {
+                assert!(
+                    (mode & !FALLOC_FL_SUPPORTED_MASK) != 0
+                        || ((mode & FALLOC_FL_PUNCH_HOLE) != 0
+                            && (mode & FALLOC_FL_KEEP_SIZE) == 0)
+                );
+            }
         }
     }
 }

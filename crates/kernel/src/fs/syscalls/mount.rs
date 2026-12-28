@@ -5,7 +5,7 @@ use crate::{
         open_file::OpenFile,
         syscalls::at::{AtFlags, resolve_at_start_node, resolve_path_flags},
     },
-    memory::uaccess::{copy_from_user_slice, cstr::UserCStr},
+    memory::uaccess::{copy_from_user_slice, copy_to_user_slice, cstr::UserCStr},
     process::{
         Task,
         fd_table::{Fd, FdFlags},
@@ -639,4 +639,40 @@ pub async fn sys_mount_setattr(
         .apply(ns_id, node.id().fs_id(), set, clr, prop, false)
         .map_err(map_err)?;
     Ok(0)
+}
+
+pub async fn sys_listmount(
+    ctx: &ProcessCtx,
+    req_ptr: usize,
+    mnt_ids_ptr: usize,
+    nr_mnt_ids: usize,
+    flags: u32,
+) -> Result<usize> {
+    crate::process::capsicum::check_global(&ctx.shared().process)?;
+    if req_ptr == 0 || (nr_mnt_ids > 0 && mnt_ids_ptr == 0) {
+        return Err(KernelError::InvalidValue);
+    }
+    let mut raw = [0u8; 64];
+    copy_from_user_slice(UA::from_value(req_ptr), &mut raw[..MNT_ID_REQ_SIZE_VER0]).await?;
+    let declared =
+        mnt_id_req_declared_len(&raw[..MNT_ID_REQ_SIZE_VER0], raw.len()).map_err(map_err)?;
+    if declared > MNT_ID_REQ_SIZE_VER0 {
+        let rest = req_ptr
+            .checked_add(MNT_ID_REQ_SIZE_VER0)
+            .ok_or(KernelError::Fault)?;
+        copy_from_user_slice(
+            UA::from_value(rest),
+            &mut raw[MNT_ID_REQ_SIZE_VER0..declared],
+        )
+        .await?;
+    }
+    let req = MntIdReq::decode_le(&raw[..declared]).map_err(map_err)?;
+    let ids = VFS
+        .list_mounts(&req, flags, nr_mnt_ids, ctx.shared())?
+        .ok_or(FsError::NotFound)?;
+    let bytes = encode_mnt_ids_le(&ids);
+    if !bytes.is_empty() {
+        copy_to_user_slice(&bytes, UA::from_value(mnt_ids_ptr)).await?;
+    }
+    Ok(ids.len())
 }

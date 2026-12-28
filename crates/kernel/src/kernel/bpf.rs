@@ -12,9 +12,12 @@ use async_trait::async_trait;
 use bpf::{
     arena::{ARENA_PAGE_SIZE, ArenaMap, ArenaStats},
     bpffs::{BPFFS_MAX_PATH_LEN, BpffsObject, BpffsTable},
-    cgroup_attach::{BPF_F_REPLACE, CgroupBpfAttachTable},
+    cgroup_attach::{
+        BPF_F_REPLACE, BpfObjectRef, BpfRefTracker, CgroupBpfAttachTable, NON_ADMIN_TOKEN_CMD_MASK,
+        trace_hook_for_attach_type,
+    },
     complexity::{ComplexityConfig, precheck_complexity},
-    hooks::{BpfHookProfile, TraceHookKind},
+    hooks::BpfHookProfile,
     interp::{ExecContext, ExecResult, NoopDispatcher, execute},
     isa::{BpfInsn, decode_program},
     maps::{BpfMap, DEFAULT_MAX_CPUS, QuotaAccount},
@@ -118,14 +121,6 @@ const DEFAULT_SCX_SLICE_NS: u64 = if 10_000_000 < MAX_SCX_SLICE_NS {
     MAX_SCX_SLICE_NS
 };
 
-// Linux `enum bpf_attach_type` discriminants for dynamic/mutating trace hooks
-// rejected by `BpfHookProfile::MinimalTrace`.
-const BPF_TRACE_FENTRY: u32 = 24;
-const BPF_TRACE_FEXIT: u32 = 25;
-const BPF_MODIFY_RETURN: u32 = 26;
-const BPF_TRACE_KPROBE_MULTI: u32 = 42;
-const BPF_TRACE_UPROBE_MULTI: u32 = 49;
-
 /// Adapter bridging `RT-M3` `elymalloc_core::ArenaQuota` to `bpf::QuotaAccount`.
 pub struct KernelBpfQuota(ArenaQuota);
 
@@ -147,51 +142,6 @@ impl QuotaAccount for KernelBpfQuota {
         self.0.release(bytes);
     }
 }
-
-/// Typed handle identifying the BPF kernel object bound to an anonymous FD.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum BpfObjectRef {
-    Map(u64),
-    Arena(u64),
-    Prog(u64),
-    Token(u64),
-    Link(u64),
-}
-
-impl BpfObjectRef {
-    const fn anon_name(self) -> &'static str {
-        match self {
-            Self::Map(_) => "bpf-map",
-            Self::Arena(_) => "bpf-arena",
-            Self::Prog(_) => "bpf-prog",
-            Self::Token(_) => "bpf-token",
-            Self::Link(_) => "bpf-link",
-        }
-    }
-
-    const fn from_bpffs(obj: BpffsObject) -> Option<Self> {
-        match obj {
-            BpffsObject::Map(id) => Some(Self::Map(id)),
-            BpffsObject::Arena { id, .. } => Some(Self::Arena(id)),
-            BpffsObject::Prog(id) => Some(Self::Prog(id)),
-            BpffsObject::Link(id) => Some(Self::Link(id)),
-            BpffsObject::TokenMount(id) => Some(Self::Token(id)),
-        }
-    }
-}
-
-/// Bitmask of `bpf(2)` commands permitted to non-admin `CAP_BPF` tokens
-/// (excludes `BPF_TOKEN_CREATE` delegation escalation).
-const NON_ADMIN_TOKEN_CMD_MASK: u64 = (1u64 << (BpfCmd::MapCreate as u32))
-    | (1u64 << (BpfCmd::MapLookupElem as u32))
-    | (1u64 << (BpfCmd::MapUpdateElem as u32))
-    | (1u64 << (BpfCmd::MapDeleteElem as u32))
-    | (1u64 << (BpfCmd::MapGetNextKey as u32))
-    | (1u64 << (BpfCmd::ProgLoad as u32))
-    | (1u64 << (BpfCmd::ObjPin as u32))
-    | (1u64 << (BpfCmd::ObjGet as u32))
-    | (1u64 << (BpfCmd::ProgRun as u32))
-    | (1u64 << (BpfCmd::LinkCreate as u32));
 
 /// Verified program record held in [`BpfState`].
 #[allow(dead_code)]
@@ -264,12 +214,7 @@ struct BpfState {
     cgroup_attaches: CgroupBpfAttachTable,
     streams: BTreeMap<u64, BpfStreamSet>,
     bpffs: BpffsTable,
-    /// Maps `OpenFile::id()` to the owning [`BpfObjectRef`].
-    fd_map: BTreeMap<u64, BpfObjectRef>,
-    /// Active open-FD reference count per BPF object.
-    fd_refs: BTreeMap<BpfObjectRef, u64>,
-    /// Active `/sys/fs/bpf` pin reference count per BPF object.
-    pin_refs: BTreeMap<BpfObjectRef, u64>,
+    refs: BpfRefTracker,
     quota: Option<Arc<KernelBpfQuota>>,
 }
 
@@ -286,9 +231,7 @@ impl BpfState {
             cgroup_attaches: CgroupBpfAttachTable::new(),
             streams: BTreeMap::new(),
             bpffs: BpffsTable::new(),
-            fd_map: BTreeMap::new(),
-            fd_refs: BTreeMap::new(),
-            pin_refs: BTreeMap::new(),
+            refs: BpfRefTracker::new(),
             quota: None,
         }
     }
@@ -310,22 +253,7 @@ impl BpfState {
     }
 
     fn remove_object(&mut self, obj: BpfObjectRef, open_file_id: u64) {
-        if open_file_id != 0 {
-            self.fd_map.remove(&open_file_id);
-        }
-        let fds_left = match self.fd_refs.get_mut(&obj) {
-            Some(cnt) if *cnt > 1 => {
-                *cnt -= 1;
-                *cnt
-            }
-            Some(_) => {
-                self.fd_refs.remove(&obj);
-                0
-            }
-            None => 0,
-        };
-        let pins_left = self.pin_refs.get(&obj).copied().unwrap_or(0);
-        if fds_left > 0 || pins_left > 0 {
+        if !self.refs.release_fd(obj, open_file_id) {
             return;
         }
         match obj {
@@ -477,10 +405,7 @@ fn install_bpf_fd(ctx: &ProcessCtx, obj: BpfObjectRef) -> Result<usize> {
     let fid = file.id();
     open_file_id.store(fid, Ordering::Release);
     {
-        let mut state = BPF_STATE.lock_save_irq();
-        state.fd_map.insert(fid, obj);
-        let cnt = state.fd_refs.entry(obj).or_insert(0);
-        *cnt = cnt.saturating_add(1);
+        BPF_STATE.lock_save_irq().refs.bind_fd(fid, obj);
     }
 
     let file_keepalive = Arc::clone(&file);
@@ -508,9 +433,8 @@ fn resolve_bpf_fd(ctx: &ProcessCtx, raw_fd: u32) -> Result<BpfObjectRef> {
     drop(file);
     BPF_STATE
         .lock_save_irq()
-        .fd_map
-        .get(&fid)
-        .copied()
+        .refs
+        .lookup_fd(fid)
         .ok_or(KernelError::InvalidValue)
 }
 
@@ -556,15 +480,7 @@ async fn write_log_buf(log_buf: u64, log_size: u32, msg: &str) {
 
 /// Check `BPF_LINK_CREATE` attach type against the active fail-closed [`BpfHookProfile`].
 fn check_link_attach_allowed(attach_type: u32) -> Result<BpfCapRights> {
-    let blocked_kind = match attach_type {
-        BPF_TRACE_FENTRY => Some(TraceHookKind::Fentry),
-        BPF_TRACE_FEXIT => Some(TraceHookKind::Fexit),
-        BPF_MODIFY_RETURN => Some(TraceHookKind::FmodRet),
-        BPF_TRACE_KPROBE_MULTI => Some(TraceHookKind::Kprobe),
-        BPF_TRACE_UPROBE_MULTI => Some(TraceHookKind::Uprobe),
-        _ => None,
-    };
-    if let Some(kind) = blocked_kind {
+    if let Some(kind) = trace_hook_for_attach_type(attach_type) {
         ACTIVE_HOOK_PROFILE
             .check_hook_allowed(kind)
             .map_err(|_| KernelError::NotPermitted)?;
@@ -1142,8 +1058,7 @@ async fn handle_obj_pin(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
         .bpffs
         .pin(&path, bpffs_obj)
         .map_err(bpf_err_to_kernel)?;
-    let pins = state.pin_refs.entry(obj).or_insert(0);
-    *pins = pins.saturating_add(1);
+    state.refs.inc_pin(obj);
     Ok(0)
 }
 
@@ -1282,7 +1197,7 @@ fn handle_token_create(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
     // a policy scoped to the caller's privilege level.
     let policy = {
         let state = BPF_STATE.lock_save_irq();
-        match state.fd_map.get(&fid).copied() {
+        match state.refs.lookup_fd(fid) {
             Some(BpfObjectRef::Token(parent_id)) => state
                 .tokens
                 .get(&parent_id)

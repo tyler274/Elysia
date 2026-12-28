@@ -12,6 +12,92 @@ use alloc::vec::Vec;
 
 use crate::{MAX_MOUNTS, MountError, validate_mount_table_insert};
 
+/// Sentinel `mnt_id` requesting all mounts in the caller's namespace (`LSMT_ROOT`).
+pub const LSMT_ROOT: u64 = u64::MAX;
+/// Minimum `struct mnt_id_req` byte size (`MNT_ID_REQ_SIZE_VER0`).
+pub const MNT_ID_REQ_SIZE_VER0: usize = 24;
+/// Extended `struct mnt_id_req` byte size with `mnt_ns_id` (`MNT_ID_REQ_SIZE_VER1`).
+pub const MNT_ID_REQ_SIZE_VER1: usize = 32;
+/// `listmount(2)` flag returning mount IDs in descending order.
+pub const LISTMOUNT_REVERSE: u32 = 1 << 0;
+/// Per-call cap on returned mount IDs to bound kernel allocation.
+pub const MAX_LISTMOUNT_NR: usize = 4096;
+
+/// Decoded Linux `struct mnt_id_req` envelope for `listmount(2)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MntIdReq {
+    /// Caller-declared structure size in bytes.
+    pub size: u32,
+    /// Target mount ID, or [`LSMT_ROOT`] to list the full namespace.
+    pub mnt_id: u64,
+    /// Cursor mount ID (`0` starts at the first or last entry).
+    pub param: u64,
+    /// Optional mount namespace ID (`0` means caller's current namespace).
+    pub mnt_ns_id: u64,
+}
+
+impl MntIdReq {
+    /// Decodes a little-endian `struct mnt_id_req`, rejecting truncated buffers,
+    /// nonzero `spare`, and unknown nonzero trailing bytes past `VER1`.
+    pub fn decode_le(raw: &[u8]) -> Result<Self, MountError> {
+        if raw.len() < MNT_ID_REQ_SIZE_VER0 {
+            return Err(MountError::InvalidValue);
+        }
+        let size = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        let spare = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+        if (size as usize) < MNT_ID_REQ_SIZE_VER0 || (size as usize) > raw.len() || spare != 0 {
+            return Err(MountError::InvalidValue);
+        }
+        if size as usize > MNT_ID_REQ_SIZE_VER1
+            && raw[MNT_ID_REQ_SIZE_VER1..size as usize]
+                .iter()
+                .any(|&b| b != 0)
+        {
+            return Err(MountError::InvalidValue);
+        }
+        let mnt_id = u64::from_le_bytes([
+            raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15],
+        ]);
+        let param = u64::from_le_bytes([
+            raw[16], raw[17], raw[18], raw[19], raw[20], raw[21], raw[22], raw[23],
+        ]);
+        let mnt_ns_id = if size as usize >= MNT_ID_REQ_SIZE_VER1 {
+            u64::from_le_bytes([
+                raw[24], raw[25], raw[26], raw[27], raw[28], raw[29], raw[30], raw[31],
+            ])
+        } else {
+            0
+        };
+        Ok(Self {
+            size,
+            mnt_id,
+            param,
+            mnt_ns_id,
+        })
+    }
+}
+
+/// Validates and returns the declared `struct mnt_id_req` byte length from its 24-byte prefix.
+pub fn mnt_id_req_declared_len(prefix: &[u8], max_len: usize) -> Result<usize, MountError> {
+    if prefix.len() < 4 {
+        return Err(MountError::InvalidValue);
+    }
+    let declared = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]) as usize;
+    if declared < MNT_ID_REQ_SIZE_VER0 || declared > max_len {
+        return Err(MountError::InvalidValue);
+    }
+    Ok(declared)
+}
+
+/// Encodes mount IDs as contiguous little-endian `u64` bytes for `listmount(2)`.
+pub fn encode_mnt_ids_le(ids: &[u64]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(ids.len().saturating_mul(8));
+    for id in ids {
+        bytes.extend_from_slice(&id.to_le_bytes());
+    }
+    bytes
+}
+
 /// Display and flag metadata associated with a mount node for `mountinfo`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MountMetaEntry {
@@ -314,6 +400,60 @@ impl MountTree {
     /// Iterates over all registered mount nodes.
     pub fn nodes(&self) -> impl Iterator<Item = &MountNode> + '_ {
         self.nodes.values()
+    }
+
+    /// Lists mount IDs matching `req` (`listmount(2)` semantics).
+    ///
+    /// Returns `Ok(None)` when a specific `req.mnt_id != LSMT_ROOT` does not
+    /// exist in this tree, `Err(MountError::InvalidValue)` for unknown `flags`
+    /// or unsupported `mnt_ns_id`, and at most `max_out.min(MAX_LISTMOUNT_NR)` IDs.
+    pub fn list_mounts(
+        &self,
+        req: &MntIdReq,
+        flags: u32,
+        max_out: usize,
+    ) -> Result<Option<Vec<u64>>, MountError> {
+        if (flags & !LISTMOUNT_REVERSE) != 0 || req.mnt_ns_id != 0 {
+            return Err(MountError::InvalidValue);
+        }
+        let list_all = req.mnt_id == LSMT_ROOT;
+        if !list_all && !self.nodes.contains_key(&req.mnt_id) {
+            return Ok(None);
+        }
+        let cap = max_out.min(MAX_LISTMOUNT_NR);
+        if cap == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let reverse = (flags & LISTMOUNT_REVERSE) != 0;
+        let mut out = Vec::new();
+        if reverse {
+            for node in self.nodes.values().rev() {
+                if !list_all && node.parent_id != req.mnt_id {
+                    continue;
+                }
+                if req.param != 0 && node.id >= req.param {
+                    continue;
+                }
+                out.push(node.id);
+                if out.len() >= cap {
+                    break;
+                }
+            }
+        } else {
+            for node in self.nodes.values() {
+                if !list_all && node.parent_id != req.mnt_id {
+                    continue;
+                }
+                if req.param != 0 && node.id <= req.param {
+                    continue;
+                }
+                out.push(node.id);
+                if out.len() >= cap {
+                    break;
+                }
+            }
+        }
+        Ok(Some(out))
     }
 
     /// Removes `id` and all descendant mount nodes using a bounded BFS.
@@ -888,6 +1028,16 @@ impl<V> MountMap<V> {
         self.values.values()
     }
 
+    /// Lists mount IDs matching `req` (`listmount(2)` semantics).
+    pub fn list_mounts(
+        &self,
+        req: &MntIdReq,
+        flags: u32,
+        max_out: usize,
+    ) -> Result<Option<Vec<u64>>, MountError> {
+        self.tree.list_mounts(req, flags, max_out)
+    }
+
     /// Projects this map into a new [`MountMap`] with identical topology and metadata.
     #[must_use]
     pub fn map_values<U>(&self, mut f: impl FnMut(&V) -> U) -> MountMap<U> {
@@ -1168,6 +1318,47 @@ mod tests {
     }
 
     #[test]
+    fn listmount_decodes_req_and_paginates_forward_and_reverse() {
+        let mut tree = MountTree::new();
+        let root = tree.set_root((10, 2)).unwrap();
+        let c1 = tree.attach(root, (10, 5), (20, 1), false).unwrap().0;
+        let c2 = tree.attach(root, (10, 6), (21, 1), false).unwrap().0;
+        let g1 = tree.attach(c1, (20, 7), (22, 1), false).unwrap().0;
+
+        let mut raw = [0u8; MNT_ID_REQ_SIZE_VER1];
+        raw[0..4].copy_from_slice(&(MNT_ID_REQ_SIZE_VER0 as u32).to_le_bytes());
+        raw[8..16].copy_from_slice(&LSMT_ROOT.to_le_bytes());
+        let req = MntIdReq::decode_le(&raw).unwrap();
+        assert_eq!(
+            tree.list_mounts(&req, 0, 16).unwrap(),
+            Some(alloc::vec![root, c1, c2, g1])
+        );
+        assert_eq!(
+            tree.list_mounts(&req, LISTMOUNT_REVERSE, 2).unwrap(),
+            Some(alloc::vec![g1, c2])
+        );
+
+        let cur = MntIdReq {
+            size: MNT_ID_REQ_SIZE_VER0 as u32,
+            mnt_id: root,
+            param: c1,
+            mnt_ns_id: 0,
+        };
+        assert_eq!(tree.list_mounts(&cur, 0, 8).unwrap(), Some(alloc::vec![c2]));
+        assert_eq!(
+            tree.list_mounts(&MntIdReq { mnt_id: 999, ..cur }, 0, 8)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            tree.list_mounts(&req, 0x2, 8),
+            Err(MountError::InvalidValue)
+        );
+        raw[4..8].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(MntIdReq::decode_le(&raw), Err(MountError::InvalidValue));
+    }
+
+    #[test]
     fn stacked_mount_security_keys_isolate_locks_remount_and_remove() {
         use crate::{MNT_LOCK_NOEXEC, MNT_LOCK_NOSUID, MountFlags, MountSecurityTable};
 
@@ -1280,6 +1471,38 @@ mod kani_proofs {
         };
         if let Some(mp) = fallback_mount_point(name) {
             assert_eq!(mp.as_bytes()[0], b'/');
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn kani_listmount_req_and_flags_contract() {
+        let mut raw = [0u8; MNT_ID_REQ_SIZE_VER1];
+        let size: u32 = kani::any();
+        let spare: u32 = kani::any();
+        let mnt_id: u64 = kani::any();
+        let param: u64 = kani::any();
+        let ns_id: u64 = kani::any();
+        raw[0..4].copy_from_slice(&size.to_le_bytes());
+        raw[4..8].copy_from_slice(&spare.to_le_bytes());
+        raw[8..16].copy_from_slice(&mnt_id.to_le_bytes());
+        raw[16..24].copy_from_slice(&param.to_le_bytes());
+        raw[24..32].copy_from_slice(&ns_id.to_le_bytes());
+        match MntIdReq::decode_le(&raw) {
+            Ok(req) => {
+                assert!(req.size as usize >= MNT_ID_REQ_SIZE_VER0);
+                assert!(req.size as usize <= MNT_ID_REQ_SIZE_VER1);
+                assert_eq!(spare, 0);
+                assert_eq!(req.mnt_id, mnt_id);
+                assert_eq!(req.param, param);
+                if (req.size as usize) < MNT_ID_REQ_SIZE_VER1 {
+                    assert_eq!(req.mnt_ns_id, 0);
+                } else {
+                    assert_eq!(req.mnt_ns_id, ns_id);
+                }
+            }
+            Err(MountError::InvalidValue) => {}
+            Err(_) => unreachable!(),
         }
     }
 }

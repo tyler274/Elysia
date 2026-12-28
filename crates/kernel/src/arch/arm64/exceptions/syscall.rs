@@ -42,8 +42,8 @@ use crate::{
             iov::{sys_preadv, sys_preadv2, sys_pwritev, sys_pwritev2, sys_readv, sys_writev},
             listxattr::{sys_flistxattr, sys_listxattr, sys_llistxattr},
             mount::{
-                sys_fsconfig, sys_fsmount, sys_fsopen, sys_fspick, sys_mount, sys_mount_setattr,
-                sys_move_mount, sys_open_tree, sys_umount2,
+                sys_fsconfig, sys_fsmount, sys_fsopen, sys_fspick, sys_listmount, sys_mount,
+                sys_mount_setattr, sys_move_mount, sys_open_tree, sys_umount2,
             },
             removexattr::{sys_fremovexattr, sys_lremovexattr, sys_removexattr},
             rw::{sys_pread64, sys_pwrite64, sys_read, sys_write},
@@ -53,7 +53,7 @@ use crate::{
             stat::sys_fstat,
             statfs::{sys_fstatfs, sys_statfs},
             sync::{sys_fdatasync, sys_fsync, sys_sync, sys_syncfs},
-            trunc::{sys_ftruncate, sys_truncate},
+            trunc::{sys_fallocate, sys_ftruncate, sys_truncate},
         },
     },
     kernel::{
@@ -457,6 +457,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         0x2c => sys_fstatfs(&ctx, arg1.into(), TUA::from_value(arg2 as _)).await,
         0x2d => sys_truncate(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
         0x2e => sys_ftruncate(&ctx, arg1.into(), arg2 as _).await,
+        0x2f => sys_fallocate(&ctx, arg1.into(), arg2 as _, arg3 as _, arg4 as _).await,
         0x30 => sys_faccessat(&ctx, arg1.into(), TUA::from_value(arg2 as _), arg3 as _).await,
         0x31 => sys_chdir(&ctx, TUA::from_value(arg1 as _)).await,
         0x32 => sys_fchdir(&ctx, arg1.into()).await,
@@ -1231,6 +1232,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         0x1ba => {
             sys_mount_setattr(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _, arg5 as _).await
         }
+        0x1c9 => sys_listmount(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _).await,
         0x1c4 => sys_fchmodat2(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _).await,
         0x1ce => sys_mseal(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3 as _),
         0x1cf => {

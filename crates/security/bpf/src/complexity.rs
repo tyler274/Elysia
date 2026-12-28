@@ -545,6 +545,7 @@ struct BlockInfo {
     succs: Vec<usize>,
     bounded_back_edges: Vec<(usize, usize)>,
     has_may_goto: bool,
+    mutates_state: bool,
 }
 
 struct Analysis {
@@ -714,6 +715,7 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
         let mut uses_mask = 0u16;
         let mut insn_count = 0u32;
         let mut has_may_goto = false;
+        let mut mutates_state = false;
         let mut succs = Vec::new();
         let mut succ_pcs = Vec::new();
         let mut terminated = false;
@@ -728,6 +730,9 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
             insn_count = insn_count.saturating_add(1);
 
             let class = insn.class();
+            if d != 0 || (class != BPF_JMP && class != BPF_JMP32) || insn.op() == BPF_CALL {
+                mutates_state = true;
+            }
             if class == BPF_JMP || class == BPF_JMP32 {
                 match insn.op() {
                     BPF_JCOND => {
@@ -821,6 +826,7 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
             succs,
             bounded_back_edges,
             has_may_goto,
+            mutates_state,
         });
     }
 
@@ -902,7 +908,12 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
     let mean_q16 = mean_cut_width_q16(integrated_cut_rank, cut_count as u32);
 
     // Pass 4: DAG path/state bound via forward DP with checked multiplication for guarded loops.
+    // Sound deduplication: pure non-mutating guard blocks sharing the same incoming state
+    // origin cannot produce distinct abstract states at a common forward join block (for
+    // example, short-circuit BPF_CGROUP_DEVICE allowlist rule chains).
     let mut paths = vec![0u64; bcount];
+    let mut pure_origin: Vec<usize> = (0..bcount).collect();
+    let mut last_pure_origin: Vec<Option<usize>> = vec![None; bcount];
     paths[0] = 1;
     let mut estimated_states = 0u64;
     let mut estimated_insns = 0u64;
@@ -917,9 +928,21 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
                 max: cfg.max_estimated_states,
             });
         }
+        let next_orig = if blocks[u].mutates_state {
+            u
+        } else {
+            pure_origin[u]
+        };
         for &v in &blocks[u].succs {
             if v > u {
+                if !blocks[u].mutates_state && last_pure_origin[v] == Some(next_orig) {
+                    continue;
+                }
                 paths[v] = paths[v].saturating_add(p);
+                if last_pure_origin[v].is_none() {
+                    last_pure_origin[v] = Some(next_orig);
+                    pure_origin[v] = next_orig;
+                }
             }
         }
     }
@@ -1171,6 +1194,52 @@ mod tests {
             precheck_complexity(&huge, &cfg),
             Err(ComplexityError::StateExplosion { .. })
         ));
+    }
+
+    #[test]
+    fn cgroup_device_rule_chain_does_not_explode() {
+        use crate::isa::BPF_JNE;
+        // 12 short-circuit rules (each with 3 pure JNE guards jumping to the next rule).
+        // Naive syntactic path counting yields 3^12 = 531,441, whereas all pure edges carry
+        // the exact same unmutated register state origin.
+        let mut prog = Vec::new();
+        prog.push(BpfInsn::new(
+            BPF_ALU64 | BPF_MOV | BPF_K,
+            BPF_REG_2,
+            0,
+            0,
+            1,
+        ));
+        for rule in 0..12 {
+            prog.push(BpfInsn::new(BPF_JMP | BPF_JNE | BPF_K, BPF_REG_2, 0, 4, 1));
+            prog.push(BpfInsn::new(
+                BPF_JMP | BPF_JNE | BPF_K,
+                BPF_REG_2,
+                0,
+                3,
+                rule,
+            ));
+            prog.push(BpfInsn::new(BPF_JMP | BPF_JNE | BPF_K, BPF_REG_2, 0, 2, 3));
+            prog.push(BpfInsn::new(
+                BPF_ALU64 | BPF_MOV | BPF_K,
+                BPF_REG_0,
+                0,
+                0,
+                1,
+            ));
+            prog.push(BpfInsn::new(BPF_JMP | BPF_EXIT, 0, 0, 0, 0));
+        }
+        prog.push(BpfInsn::new(
+            BPF_ALU64 | BPF_MOV | BPF_K,
+            BPF_REG_0,
+            0,
+            0,
+            0,
+        ));
+        prog.push(BpfInsn::new(BPF_JMP | BPF_EXIT, 0, 0, 0, 0));
+        let cfg = ComplexityConfig::default();
+        let report = precheck_complexity(&prog, &cfg).unwrap();
+        assert!(report.estimated_states <= 64);
     }
 
     #[test]

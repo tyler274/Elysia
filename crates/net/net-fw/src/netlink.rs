@@ -11,6 +11,16 @@ pub const NLA_ALIGN: usize = 4;
 
 /// Netlink subsystem ID for `nftables` (`NFNL_SUBSYS_NFTABLES`).
 pub const NFNL_SUBSYS_NFTABLES: u8 = 10;
+/// Netlink subsystem ID for `xtables-nft` compat revision queries (`NFNL_SUBSYS_NFT_COMPAT`).
+pub const NFNL_SUBSYS_NFT_COMPAT: u8 = 11;
+/// `NFNL_MSG_COMPAT_GET` command ID (`0`).
+pub const NFNL_MSG_COMPAT_GET: u8 = 0;
+/// `NFTA_COMPAT_NAME` attribute type (`1`).
+pub const NFTA_COMPAT_NAME: u16 = 1;
+/// `NFTA_COMPAT_REV` attribute type (`2`).
+pub const NFTA_COMPAT_REV: u16 = 2;
+/// `NFTA_COMPAT_TYPE` attribute type (`3`).
+pub const NFTA_COMPAT_TYPE: u16 = 3;
 /// Netlink subsystem ID for generic batch framing (`NFNL_SUBSYS_NONE`).
 pub const NFNL_SUBSYS_NONE: u8 = 0;
 

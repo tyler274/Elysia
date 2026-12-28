@@ -5,11 +5,13 @@ use crate::conntrack::CtQuota;
 use crate::expr::{CompiledRule, ExprError, compile_nft_expressions};
 use crate::firewall::FirewallEngine;
 use crate::netlink::{
-    NFGENMSG_LEN, NFNL_MSG_BATCH_BEGIN, NFNL_MSG_BATCH_END, NFNL_SUBSYS_NFTABLES, NFNL_SUBSYS_NONE,
-    NFPROTO_IPV4, NFPROTO_IPV6, NFPROTO_UNSPEC, NFTA_CHAIN_HOOK, NFTA_CHAIN_NAME,
-    NFTA_CHAIN_POLICY, NFTA_CHAIN_TABLE, NFTA_GEN_ID, NFTA_HOOK_HOOKNUM, NFTA_HOOK_PRIORITY,
-    NFTA_RULE_EXPRESSIONS, NFTA_TABLE_NAME, NLA_F_NESTED, NLMSG_HDRLEN, NetlinkError, NfGenMsg,
-    NftMsgBuilder, NftMsgType, NlAttrIter, NlMsgHdr, parse_nft_message,
+    NFGENMSG_LEN, NFNL_MSG_BATCH_BEGIN, NFNL_MSG_BATCH_END, NFNL_MSG_COMPAT_GET,
+    NFNL_SUBSYS_NFT_COMPAT, NFNL_SUBSYS_NFTABLES, NFNL_SUBSYS_NONE, NFPROTO_IPV4, NFPROTO_IPV6,
+    NFPROTO_UNSPEC, NFTA_CHAIN_HOOK, NFTA_CHAIN_NAME, NFTA_CHAIN_POLICY, NFTA_CHAIN_TABLE,
+    NFTA_COMPAT_NAME, NFTA_COMPAT_REV, NFTA_COMPAT_TYPE, NFTA_GEN_ID, NFTA_HOOK_HOOKNUM,
+    NFTA_HOOK_PRIORITY, NFTA_RULE_EXPRESSIONS, NFTA_TABLE_NAME, NLA_F_NESTED, NLA_F_NET_BYTEORDER,
+    NLMSG_HDRLEN, NetlinkError, NfGenMsg, NftMsgBuilder, NftMsgType, NlAttrIter, NlMsgHdr,
+    parse_nft_message,
 };
 use crate::rpfilter::RpFilterMode;
 use crate::rules::{Hook, IpSet, Policy, Rule, Table, Verdict, init_cyrene_table_in_place};
@@ -1219,6 +1221,9 @@ impl NftControlPlane {
         emit: &mut impl FnMut(&[u8]),
     ) -> Option<usize> {
         let hdr = NlMsgHdr::parse(msg).ok()?;
+        if hdr.subsystem() == NFNL_SUBSYS_NFT_COMPAT && hdr.cmd() == NFNL_MSG_COMPAT_GET {
+            return Some(self.handle_compat_get(hdr, msg, max_replies, emit));
+        }
         if hdr.subsystem() != NFNL_SUBSYS_NFTABLES {
             return None;
         }
@@ -1359,6 +1364,121 @@ impl NftControlPlane {
             }
             _ => None,
         }
+    }
+
+    /// Handles `NFNL_SUBSYS_NFT_COMPAT | NFNL_MSG_COMPAT_GET` queries from
+    /// `xtables-nft-multi`, replying with the queried revision only for
+    /// allowlisted matches/targets and failing closed with `-ENOENT`/`-EINVAL`.
+    fn handle_compat_get(
+        &self,
+        hdr: NlMsgHdr,
+        msg: &[u8],
+        max_replies: usize,
+        emit: &mut impl FnMut(&[u8]),
+    ) -> usize {
+        if max_replies == 0 {
+            return 0;
+        }
+        let mut err_buf = [0u8; NLMSG_ERROR_LEN];
+        let body = &msg[NLMSG_HDRLEN..];
+        let Ok(nfgen) = NfGenMsg::parse(body) else {
+            let n = encode_nlmsg_error(hdr, -errno::EINVAL, &mut err_buf);
+            emit(&err_buf[..n]);
+            return 1;
+        };
+        let mut name: Option<&[u8]> = None;
+        let mut rev: Option<u32> = None;
+        let mut compat_type: Option<u32> = None;
+        for attr_res in NlAttrIter::new(&body[NFGENMSG_LEN..]) {
+            let Ok(attr) = attr_res else {
+                let n = encode_nlmsg_error(hdr, -errno::EINVAL, &mut err_buf);
+                emit(&err_buf[..n]);
+                return 1;
+            };
+            match attr.attr_type() {
+                NFTA_COMPAT_NAME => name = Some(attr.as_cstr_bytes()),
+                NFTA_COMPAT_REV => {
+                    let Ok(v) = attr.as_be_u32() else {
+                        let n = encode_nlmsg_error(hdr, -errno::EINVAL, &mut err_buf);
+                        emit(&err_buf[..n]);
+                        return 1;
+                    };
+                    rev = Some(v);
+                }
+                NFTA_COMPAT_TYPE => {
+                    let Ok(v) = attr.as_be_u32() else {
+                        let n = encode_nlmsg_error(hdr, -errno::EINVAL, &mut err_buf);
+                        emit(&err_buf[..n]);
+                        return 1;
+                    };
+                    compat_type = Some(v);
+                }
+                _ => {}
+            }
+        }
+        let (Some(name), Some(rev), Some(compat_type)) = (name, rev, compat_type) else {
+            let n = encode_nlmsg_error(hdr, -errno::EINVAL, &mut err_buf);
+            emit(&err_buf[..n]);
+            return 1;
+        };
+        if name.is_empty() || name.len() > MAX_OBJ_NAME || compat_type > 1 {
+            let n = encode_nlmsg_error(hdr, -errno::EINVAL, &mut err_buf);
+            emit(&err_buf[..n]);
+            return 1;
+        }
+        let supported = if compat_type == 0 {
+            crate::expr::is_supported_xt_match(name)
+        } else {
+            crate::expr::is_supported_xt_target(name)
+        };
+        // Bounded revision check matching xtables-nft-multi match/target revisions.
+        if !supported || rev > 5 {
+            let n = encode_nlmsg_error(hdr, -errno::ENOENT, &mut err_buf);
+            emit(&err_buf[..n]);
+            return 1;
+        }
+        let mut out = [0u8; 128];
+        let mut pos = NLMSG_HDRLEN + NFGENMSG_LEN;
+        let name_len = 4 + name.len() + 1;
+        let Ok(name_aligned) = crate::netlink::nla_align4(name_len) else {
+            let n = encode_nlmsg_error(hdr, -errno::EINVAL, &mut err_buf);
+            emit(&err_buf[..n]);
+            return 1;
+        };
+        if pos + name_aligned + 16 > out.len() {
+            let n = encode_nlmsg_error(hdr, -errno::EINVAL, &mut err_buf);
+            emit(&err_buf[..n]);
+            return 1;
+        }
+        out[pos..pos + 2].copy_from_slice(&(name_len as u16).to_ne_bytes());
+        out[pos + 2..pos + 4].copy_from_slice(&NFTA_COMPAT_NAME.to_ne_bytes());
+        out[pos + 4..pos + 4 + name.len()].copy_from_slice(name);
+        out[pos + 4 + name.len()] = 0;
+        pos += name_aligned;
+
+        out[pos..pos + 2].copy_from_slice(&8u16.to_ne_bytes());
+        out[pos + 2..pos + 4]
+            .copy_from_slice(&(NFTA_COMPAT_REV | NLA_F_NET_BYTEORDER).to_ne_bytes());
+        out[pos + 4..pos + 8].copy_from_slice(&rev.to_be_bytes());
+        pos += 8;
+
+        out[pos..pos + 2].copy_from_slice(&8u16.to_ne_bytes());
+        out[pos + 2..pos + 4]
+            .copy_from_slice(&(NFTA_COMPAT_TYPE | NLA_F_NET_BYTEORDER).to_ne_bytes());
+        out[pos + 4..pos + 8].copy_from_slice(&compat_type.to_be_bytes());
+        pos += 8;
+
+        let rhdr = NlMsgHdr {
+            len: pos as u32,
+            msg_type: ((NFNL_SUBSYS_NFT_COMPAT as u16) << 8) | (NFNL_MSG_COMPAT_GET as u16),
+            flags: 0,
+            seq: hdr.seq,
+            pid: hdr.pid,
+        };
+        let _ = rhdr.encode(&mut out);
+        let _ = nfgen.encode(&mut out[NLMSG_HDRLEN..]);
+        emit(&out[..pos]);
+        1
     }
 
     /// Returns the number of registered tables (active or staged).

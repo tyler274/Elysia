@@ -68,8 +68,8 @@ use crate::{
             iov::{sys_preadv, sys_preadv2, sys_pwritev, sys_pwritev2, sys_readv, sys_writev},
             listxattr::{sys_flistxattr, sys_listxattr, sys_llistxattr},
             mount::{
-                sys_fsconfig, sys_fsmount, sys_fsopen, sys_fspick, sys_mount, sys_mount_setattr,
-                sys_move_mount, sys_open_tree, sys_umount2,
+                sys_fsconfig, sys_fsmount, sys_fsopen, sys_fspick, sys_listmount, sys_mount,
+                sys_mount_setattr, sys_move_mount, sys_open_tree, sys_umount2,
             },
             removexattr::{sys_fremovexattr, sys_lremovexattr, sys_removexattr},
             rw::{sys_pread64, sys_pwrite64, sys_read, sys_write},
@@ -79,7 +79,7 @@ use crate::{
             stat::sys_fstat,
             statfs::{sys_fstatfs, sys_statfs},
             sync::{sys_fdatasync, sys_fsync, sys_sync, sys_syncfs},
-            trunc::{sys_ftruncate, sys_truncate},
+            trunc::{sys_fallocate, sys_ftruncate, sys_truncate},
         },
     },
     kernel::{
@@ -1246,6 +1246,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         }
         283 => sys_timerfd_create(&ctx, arg1 as _, arg2 as _).await,
         284 => sys_eventfd2(&ctx, arg1 as _, 0).await,
+        285 => sys_fallocate(&ctx, arg1.into(), arg2 as _, arg3 as _, arg4 as _).await,
         286 => {
             sys_timerfd_settime(
                 &ctx,
@@ -1534,6 +1535,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        457 => sys_listmount(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _).await,
         462 => sys_mseal(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3 as _),
         463 => {
             sys_setxattrat(
