@@ -78,10 +78,6 @@ fn map_err(err: EpollError) -> KernelError {
     }
 }
 
-pub trait EpollOps: Send + Sync {
-    fn get_epoll(&mut self) -> &mut Epoll;
-}
-
 pub struct Epoll {
     watches: Arc<SpinLock<EpollTable<Arc<OpenFile>>>>,
 }
@@ -91,12 +87,6 @@ impl Epoll {
         Self {
             watches: Arc::new(SpinLock::new(EpollTable::new())),
         }
-    }
-}
-
-impl EpollOps for Epoll {
-    fn get_epoll(&mut self) -> &mut Epoll {
-        self
     }
 }
 
@@ -132,7 +122,7 @@ fn poll_nested_epoll(
         let mut futs: Vec<PollFut> = Vec::new();
         while let Some((watches, depth)) = queue.pop() {
             for (_fd, _g, _ev, file, flags) in snapshot_watches(&watches) {
-                if let Some(tbl) = file.lock().await.0.as_epoll_watches() {
+                if let Some(tbl) = file.epoll_watches().cloned() {
                     if budget.enter_table(Arc::as_ptr(&tbl) as usize, depth + 1) {
                         queue.push((tbl, depth + 1));
                     }
@@ -183,10 +173,6 @@ impl FileOps for Epoll {
     fn as_epoll_watches(&self) -> Option<Arc<SpinLock<EpollTable<Arc<OpenFile>>>>> {
         Some(self.watches.clone())
     }
-
-    fn as_epoll(&mut self) -> Option<&mut dyn EpollOps> {
-        Some(self)
-    }
 }
 
 pub async fn sys_epoll_create1(ctx: &ProcessCtx, flags: u32) -> Result<usize> {
@@ -207,15 +193,45 @@ pub async fn sys_epoll_create1(ctx: &ProcessCtx, flags: u32) -> Result<usize> {
     Ok(fd.as_raw() as usize)
 }
 
-async fn epoll_watches(epoll_file: &OpenFile) -> Result<Arc<SpinLock<EpollTable<Arc<OpenFile>>>>> {
-    let mut lock = epoll_file.lock().await;
-    Ok(lock
-        .0
-        .as_epoll()
-        .ok_or(KernelError::InvalidValue)?
-        .get_epoll()
-        .watches
-        .clone())
+fn epoll_watches(epoll_file: &OpenFile) -> Result<Arc<SpinLock<EpollTable<Arc<OpenFile>>>>> {
+    epoll_file
+        .epoll_watches()
+        .cloned()
+        .ok_or(KernelError::InvalidValue)
+}
+
+/// Removes closed descriptors from this task's epoll instances when no
+/// remaining open descriptor still references the same open file description.
+pub(crate) fn prune_closed_files(task: &crate::process::Task, closed: &[(Fd, Arc<OpenFile>)]) {
+    if closed.is_empty() {
+        return;
+    }
+    let (tables, to_prune) = {
+        let fds = task.fd_table.lock_save_irq();
+        let tables: Vec<_> = fds
+            .iter_entries()
+            .filter_map(|(_, f)| f.epoll_watches().cloned())
+            .collect();
+        if tables.is_empty() {
+            return;
+        }
+        let to_prune: Vec<_> = closed
+            .iter()
+            .filter(|(_, cf)| !fds.iter_entries().any(|(_, f)| Arc::ptr_eq(f, cf)))
+            .cloned()
+            .collect();
+        (tables, to_prune)
+    };
+    let mut dropped = Vec::new();
+    for tbl_arc in tables {
+        let mut tbl = tbl_arc.lock_save_irq();
+        for (fd, file) in &to_prune {
+            if let Some((_, old)) = tbl.remove_if(fd.as_raw(), |h| Arc::ptr_eq(h, file)) {
+                dropped.push(old);
+            }
+        }
+    }
+    drop(dropped);
 }
 
 pub async fn sys_epoll_ctl(
@@ -243,15 +259,18 @@ pub async fn sys_epoll_ctl(
         EPOLL_CTL_DEL => None,
         _ => return Err(KernelError::InvalidValue),
     };
-    let watches = epoll_watches(&epoll_file).await?;
+    let watches = epoll_watches(&epoll_file)?;
     let dropped = {
         let mut tbl = watches.lock_save_irq();
         match op {
-            EPOLL_CTL_ADD => {
-                tbl.add(fd.as_raw(), event.unwrap().to_desc(), target_file)
-                    .map_err(map_err)?;
-                None
-            }
+            EPOLL_CTL_ADD => tbl
+                .add_or_replace_if(
+                    fd.as_raw(),
+                    event.unwrap().to_desc(),
+                    target_file,
+                    Arc::ptr_eq,
+                )
+                .map_err(map_err)?,
             EPOLL_CTL_MOD => Some(
                 tbl.modify_replace(fd.as_raw(), event.unwrap().to_desc(), target_file)
                     .map_err(map_err)?,
@@ -332,7 +351,7 @@ async fn epoll_pwait_inner(
     let immediate = timeout.is_some_and(|d| d.is_zero());
     let mut timeout_fut = timeout.filter(|d| !d.is_zero()).map(|d| Box::pin(sleep(d)));
 
-    let watches = epoll_watches(&epoll_file).await?;
+    let watches = epoll_watches(&epoll_file)?;
     let fds_and_events = snapshot_watches(&watches);
 
     let mut poll_futs: Vec<(i32, u64, EpollEvent, bool, Option<PollFut>)> =

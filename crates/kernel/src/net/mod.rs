@@ -328,7 +328,6 @@ pub const SOCK_RAW: i32 = 3;
 pub const SOCK_SEQPACKET: i32 = 5;
 #[expect(dead_code)]
 pub const IPPROTO_UDP: i32 = 17;
-pub const NETLINK_NETFILTER: i32 = 12;
 
 // POSIX socklen_t is 32-bit unsigned on both x86_64 and aarch64 Linux ABIs.
 pub type SocketLen = u32;

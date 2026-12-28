@@ -138,6 +138,29 @@ pub const fn eval_watch_delivery(
     }
 }
 
+/// Action selected for `EPOLL_CTL_ADD` given slot occupancy and file identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EpollAddAction {
+    /// Slot is empty; insert a fresh watch entry.
+    Insert,
+    /// Slot holds a stale entry for a different open file; replace it in place.
+    ReplaceStale,
+    /// Slot already holds the same open file; fail with `AlreadyExists`.
+    RejectExists,
+}
+
+/// Pure-safe decision predicate for `EPOLL_CTL_ADD` with stale-fd eviction.
+#[must_use]
+pub const fn classify_epoll_add(occupied: bool, same_file: bool) -> EpollAddAction {
+    if !occupied {
+        EpollAddAction::Insert
+    } else if same_file {
+        EpollAddAction::RejectExists
+    } else {
+        EpollAddAction::ReplaceStale
+    }
+}
+
 /// Errors returned by pure-safe `epoll` control operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EpollError {
@@ -295,6 +318,94 @@ impl<T> EpollTable<T> {
     /// Registers a new watch for `fd`.
     pub fn add(&mut self, fd: i32, event: EpollEventDesc, handle: T) -> Result<(), EpollError> {
         self.ctl(EPOLL_CTL_ADD, fd, || Ok((event, handle)))
+    }
+
+    /// Registers a watch for `fd`, replacing a stale entry when `!same_file(old, &handle)`.
+    ///
+    /// Returns `Ok(None)` on fresh insert, `Ok(Some(old))` when a stale entry for a
+    /// different open file was evicted, and `Err(EpollError::AlreadyExists)` when the
+    /// slot already tracks the same open file.
+    pub fn add_or_replace_if(
+        &mut self,
+        fd: i32,
+        event: EpollEventDesc,
+        handle: T,
+        same_file: impl FnOnce(&T, &T) -> bool,
+    ) -> Result<Option<T>, EpollError> {
+        if let Some(idx) = Self::dense_index(fd) {
+            let occupied = self.dense.get(idx).is_some_and(Option::is_some);
+            let is_same = occupied
+                && self.dense[idx]
+                    .as_ref()
+                    .is_some_and(|(_, old, _)| same_file(old, &handle));
+            match classify_epoll_add(occupied, is_same) {
+                EpollAddAction::RejectExists => Err(EpollError::AlreadyExists),
+                EpollAddAction::ReplaceStale => {
+                    let st = self.alloc_state();
+                    let old = self.dense[idx].replace((event, handle, st));
+                    Ok(old.map(|(_, h, _)| h))
+                }
+                EpollAddAction::Insert => {
+                    let st = self.alloc_state();
+                    self.ensure_dense(idx);
+                    self.dense[idx] = Some((event, handle, st));
+                    self.set_used(idx);
+                    self.count += 1;
+                    Ok(None)
+                }
+            }
+        } else {
+            let occupied = self.overflow.contains_key(&fd);
+            let is_same = occupied
+                && self
+                    .overflow
+                    .get(&fd)
+                    .is_some_and(|(_, old, _)| same_file(old, &handle));
+            match classify_epoll_add(occupied, is_same) {
+                EpollAddAction::RejectExists => Err(EpollError::AlreadyExists),
+                EpollAddAction::ReplaceStale => {
+                    let st = self.alloc_state();
+                    let old = self.overflow.insert(fd, (event, handle, st));
+                    Ok(old.map(|(_, h, _)| h))
+                }
+                EpollAddAction::Insert => {
+                    let st = self.alloc_state();
+                    self.overflow.insert(fd, (event, handle, st));
+                    self.count += 1;
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    /// Removes `fd` only if it is currently registered and `pred(handle)` holds.
+    pub fn remove_if(
+        &mut self,
+        fd: i32,
+        pred: impl FnOnce(&T) -> bool,
+    ) -> Option<(EpollEventDesc, T)> {
+        if let Some(idx) = Self::dense_index(fd) {
+            let matches = self
+                .dense
+                .get(idx)
+                .and_then(Option::as_ref)
+                .is_some_and(|(_, h, _)| pred(h));
+            if !matches {
+                return None;
+            }
+            let (ev, h, _st) = self.dense[idx].take()?;
+            self.clear_used(idx);
+            self.count -= 1;
+            Some((ev, h))
+        } else {
+            let matches = self.overflow.get(&fd).is_some_and(|(_, h, _)| pred(h));
+            if !matches {
+                return None;
+            }
+            let (ev, h, _st) = self.overflow.remove(&fd)?;
+            self.count -= 1;
+            Some((ev, h))
+        }
     }
 
     /// Replaces the watch event and handle for an existing `fd`.
@@ -569,6 +680,45 @@ mod tests {
     }
 
     #[test]
+    fn add_or_replace_if_and_remove_if_cover_dense_and_overflow() {
+        let mut tbl = EpollTable::new();
+        let ev1 = EpollEventDesc {
+            events: 1,
+            data: 10,
+        };
+        let ev2 = EpollEventDesc {
+            events: 4,
+            data: 20,
+        };
+
+        for fd in [7, DENSE_FD_LIMIT, -3] {
+            assert_eq!(
+                tbl.add_or_replace_if(fd, ev1, 100u32, |a, b| a == b),
+                Ok(None)
+            );
+            assert_eq!(
+                tbl.add_or_replace_if(fd, ev2, 100u32, |a, b| a == b),
+                Err(EpollError::AlreadyExists)
+            );
+            let len_before = tbl.len();
+            let g_before = tbl.active_watches().find(|(wfd, ..)| *wfd == fd).unwrap().2;
+            assert_eq!(
+                tbl.add_or_replace_if(fd, ev2, 200u32, |a, b| a == b),
+                Ok(Some(100u32))
+            );
+            assert_eq!(tbl.len(), len_before);
+            let g_after = tbl.active_watches().find(|(wfd, ..)| *wfd == fd).unwrap().2;
+            assert_ne!(g_before, g_after);
+            assert_eq!(tbl.remove_if(fd, |h| *h == 100), None);
+            assert!(tbl.contains(fd));
+            assert_eq!(tbl.remove_if(fd, |h| *h == 200), Some((ev2, 200)));
+            assert!(!tbl.contains(fd));
+            assert_eq!(tbl.remove_if(fd, |_| true), None);
+        }
+        assert!(tbl.is_empty());
+    }
+
+    #[test]
     fn nest_budget_deduplicates_and_caps() {
         let mut b = EpollNestBudget::new(4);
         assert!(b.enter_table(10, 0));
@@ -713,6 +863,20 @@ mod kani_proofs {
         );
         if depth >= MAX_EPOLL_NEST_DEPTH || remaining == 0 || already_visited {
             assert!(!ok);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_epoll_classify_add_soundness() {
+        let occupied: bool = kani::any();
+        let same_file: bool = kani::any();
+        let action = classify_epoll_add(occupied, same_file);
+        if !occupied {
+            assert_eq!(action, EpollAddAction::Insert);
+        } else if same_file {
+            assert_eq!(action, EpollAddAction::RejectExists);
+        } else {
+            assert_eq!(action, EpollAddAction::ReplaceStale);
         }
     }
 

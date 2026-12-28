@@ -35,6 +35,56 @@ bitflags::bitflags! {
         /// Close-on-exec flag (`FD_CLOEXEC`).
         const CLOEXEC = 1;
     }
+
+    /// Flags accepted by Linux `close_range(2)` (including v7.4 extensions).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct CloseRangeFlags: u32 {
+        /// Unshare the descriptor table before modifying entries.
+        const CLOSE_RANGE_UNSHARE = 1 << 1;
+        /// Set `FD_CLOEXEC` instead of closing descriptors.
+        const CLOSE_RANGE_CLOEXEC = 1 << 2;
+        /// Invert `[first, last]` so descriptors outside the range are targeted.
+        const CLOSE_RANGE_EXCEPT = 1 << 3;
+        /// Close only descriptors carrying `FD_CLOEXEC`.
+        const CLOSE_RANGE_CLOEXEC_ONLY = 1 << 4;
+    }
+}
+
+/// Validated `close_range(2)` request plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CloseRangePlan {
+    /// Inclusive start of range.
+    pub first: u32,
+    /// Inclusive end of range.
+    pub last: u32,
+    /// Target descriptors outside `[first, last]` instead of inside.
+    pub except: bool,
+    /// Close only descriptors with `FD_CLOEXEC`.
+    pub cloexec_only: bool,
+    /// Set `FD_CLOEXEC` instead of closing.
+    pub set_cloexec: bool,
+}
+
+/// Validates raw `close_range(first, last, flags)` arguments per Linux v7.4 `fs/file.c`.
+pub fn parse_close_range(
+    first: u32,
+    last: u32,
+    raw_flags: i32,
+) -> Result<CloseRangePlan, FdTableError> {
+    let flags = CloseRangeFlags::from_bits(raw_flags as u32).ok_or(FdTableError::InvalidValue)?;
+    if flags
+        .contains(CloseRangeFlags::CLOSE_RANGE_CLOEXEC | CloseRangeFlags::CLOSE_RANGE_CLOEXEC_ONLY)
+        || first > last
+    {
+        return Err(FdTableError::InvalidValue);
+    }
+    Ok(CloseRangePlan {
+        first,
+        last,
+        except: flags.contains(CloseRangeFlags::CLOSE_RANGE_EXCEPT),
+        cloexec_only: flags.contains(CloseRangeFlags::CLOSE_RANGE_CLOEXEC_ONLY),
+        set_cloexec: flags.contains(CloseRangeFlags::CLOSE_RANGE_CLOEXEC),
+    })
 }
 
 /// Errors produced by pure-safe [`FdTable`] operations.
@@ -391,6 +441,21 @@ impl<F> FdTable<F> {
         except: bool,
         cloexec_only: bool,
     ) -> Vec<F> {
+        self.remove_range_pairs(first, last, except, cloexec_only)
+            .into_iter()
+            .map(|(_, file)| file)
+            .collect()
+    }
+
+    /// Removes and returns `(fd, file)` pairs selected by `[first, last]`,
+    /// `except`, and `cloexec_only`, in highest-fd-first order.
+    pub fn remove_range_pairs(
+        &mut self,
+        first: u32,
+        last: u32,
+        except: bool,
+        cloexec_only: bool,
+    ) -> Vec<(i32, F)> {
         let table_len = self.entries.len();
         if table_len == 0 {
             return Vec::new();
@@ -421,7 +486,7 @@ impl<F> FdTable<F> {
                 }
             }
             if let Some(file) = self.remove(idx as i32) {
-                files.push(file);
+                files.push((idx as i32, file));
             }
         }
         files
@@ -533,6 +598,30 @@ impl<F> FdTable<F> {
             }
         }
         out
+    }
+
+    /// Iterates over all currently installed `(fd, &file)` entries in ascending order.
+    pub fn iter_entries(&self) -> impl Iterator<Item = (i32, &F)> {
+        let entries = &self.entries;
+        self.used_bits
+            .iter()
+            .enumerate()
+            .flat_map(move |(word_idx, &word)| {
+                let mut bits = word;
+                core::iter::from_fn(move || {
+                    while bits != 0 {
+                        let bit = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        let idx = (word_idx << 6) + bit;
+                        if let Some(Some(slot)) = entries.get(idx)
+                            && let Ok(fd) = i32::try_from(idx)
+                        {
+                            return Some((fd, &slot.file));
+                        }
+                    }
+                    None
+                })
+            })
     }
 }
 
@@ -743,5 +832,40 @@ mod tests {
         assert_eq!(tok.idx(), 3);
         assert_eq!(t.open_fds(), alloc::vec![0, 1, 2, 6, 81, 130]);
         t.unreserve(tok);
+    }
+
+    #[test]
+    fn parse_close_range_validates_flags_and_bounds() {
+        let p = parse_close_range(
+            3,
+            10,
+            (CloseRangeFlags::CLOSE_RANGE_EXCEPT | CloseRangeFlags::CLOSE_RANGE_CLOEXEC_ONLY).bits()
+                as i32,
+        )
+        .unwrap();
+        assert_eq!(
+            p,
+            CloseRangePlan {
+                first: 3,
+                last: 10,
+                except: true,
+                cloexec_only: true,
+                set_cloexec: false,
+            }
+        );
+        assert_eq!(
+            parse_close_range(
+                0,
+                5,
+                (CloseRangeFlags::CLOSE_RANGE_CLOEXEC | CloseRangeFlags::CLOSE_RANGE_CLOEXEC_ONLY)
+                    .bits() as i32,
+            ),
+            Err(FdTableError::InvalidValue)
+        );
+        assert_eq!(parse_close_range(6, 5, 0), Err(FdTableError::InvalidValue));
+        assert_eq!(
+            parse_close_range(0, 5, 1 << 20),
+            Err(FdTableError::InvalidValue)
+        );
     }
 }

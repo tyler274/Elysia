@@ -1,10 +1,11 @@
-use crate::memory::uaccess::{copy_from_user, copy_to_user, copy_to_user_slice};
-use crate::net::sops::RecvFlags;
+use super::reply_opt;
+use crate::memory::uaccess::copy_from_user;
 use crate::net::{SocketLen, parse_sockaddr};
 use crate::process::fd_table::Fd;
 use crate::sched::syscall_ctx::ProcessCtx;
 use elysia_lib::error::KernelError;
 use elysia_lib::memory::address::{TUA, UA};
+use net_sockopt::decode_recv_flags;
 
 pub async fn sys_recvfrom(
     ctx: &ProcessCtx,
@@ -20,13 +21,13 @@ pub async fn sys_recvfrom(
         .fd_table
         .lock_save_irq()
         .get_checked(fd, security::capsicum::Rights::READ)?;
-    if flags != 0 {
-        log::warn!("sys_recvfrom: flags parameter is not supported yet: {flags}");
+    let (flags, has_unknown) = decode_recv_flags(flags);
+    if has_unknown {
+        log::warn!("sys_recvfrom: unknown flag bits ignored: {flags:?}");
     }
 
     let (ops, ctx) = &mut *file.lock().await;
     let socket = ops.as_socket().ok_or(KernelError::NotASocket)?;
-    let flags = RecvFlags::from_bits(flags as u32).unwrap_or(RecvFlags::empty());
     let socket_addr = if !addr.is_null() {
         let addrlen_val = copy_from_user(addrlen).await?;
         Some(parse_sockaddr(addr, addrlen_val).await?)
@@ -42,9 +43,7 @@ pub async fn sys_recvfrom(
         }
         let addrlen_val = copy_from_user(addrlen).await? as usize;
         let bytes = recv_addr.to_bytes();
-        let to_copy = bytes.len().min(addrlen_val);
-        copy_to_user_slice(&bytes[..to_copy], addr).await?;
-        copy_to_user(addrlen, bytes.len() as SocketLen).await?;
+        reply_opt(&bytes, addrlen_val, addr, addrlen, bytes.len()).await?;
     }
     Ok(message_len)
 }

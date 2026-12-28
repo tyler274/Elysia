@@ -10,12 +10,7 @@ pub async fn sys_connect(
     addrlen: SocketLen,
 ) -> elysia_lib::error::Result<usize> {
     crate::process::capsicum::check_global(&ctx.shared().process)?;
-    let file = ctx
-        .shared()
-        .fd_table
-        .lock_save_irq()
-        .get(fd)
-        .ok_or(elysia_lib::error::KernelError::BadFd)?;
+    let file = super::sock_file(ctx, fd)?;
 
     let (ops, _ctx) = &mut *file.lock().await;
     let addr = parse_sockaddr(addr, addrlen).await?;

@@ -119,7 +119,6 @@ pub fn delete_if(ifindex: u32, cap: bool) -> Result<()> {
         .map_err(map_vnet_err)
 }
 
-pub use net_msg::rtnetlink::NETLINK_ROUTE;
 use net_msg::rtnetlink::{
     DelLinkTarget, NLM_F_ACK, NLM_F_DUMP, NLMSG_HDR_LEN, NewLinkOp, RTM_DELLINK, RTM_GETADDR,
     RTM_GETLINK, RTM_GETROUTE, RTM_NEWLINK, decode_nlmsg_hdr, encode_nlmsg_done,

@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod dispatch;
 pub mod net74_oracle;
 pub mod tcp_liveness;
 
@@ -147,6 +148,24 @@ bitflags! {
     }
 }
 
+/// Decodes raw `send` / `sendto` / `sendmsg` flags without discarding known bits
+/// when unsupported bits are OR'd in. Returns `(known_flags, has_unknown_bits)`.
+#[must_use]
+pub const fn decode_send_flags(raw: i32) -> (SendFlags, bool) {
+    let bits = raw as u32;
+    let known = SendFlags::from_bits_truncate(bits);
+    (known, (bits & !SendFlags::all().bits()) != 0)
+}
+
+/// Decodes raw `recv` / `recvfrom` / `recvmsg` flags without discarding known bits
+/// when unsupported bits are OR'd in. Returns `(known_flags, has_unknown_bits)`.
+#[must_use]
+pub const fn decode_recv_flags(raw: i32) -> (RecvFlags, bool) {
+    let bits = raw as u32;
+    let known = RecvFlags::from_bits_truncate(bits);
+    (known, (bits & !RecvFlags::all().bits()) != 0)
+}
+
 /// Error returned by socket option validation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SockOptError {
@@ -261,7 +280,32 @@ mod tests {
     fn recv_flags_peek_and_trunc_values() {
         assert_eq!(RecvFlags::MSG_PEEK.bits(), 0x2);
         assert_eq!(RecvFlags::MSG_TRUNC.bits(), 0x20);
+        assert_eq!(RecvFlags::MSG_DONTWAIT.bits(), 0x40);
         assert_eq!((RecvFlags::MSG_PEEK | RecvFlags::MSG_TRUNC).bits(), 0x22);
+    }
+
+    #[test]
+    fn decode_flags_preserves_known_bits_with_unknown_bits() {
+        let (rf, unk) = decode_recv_flags((RecvFlags::MSG_DONTWAIT.bits() | 0x4000_0000) as i32);
+        assert!(rf.contains(RecvFlags::MSG_DONTWAIT));
+        assert!(!rf.contains(RecvFlags::MSG_PEEK));
+        assert!(unk);
+
+        let (rf2, unk2) =
+            decode_recv_flags((RecvFlags::MSG_PEEK | RecvFlags::MSG_TRUNC).bits() as i32);
+        assert_eq!(rf2, RecvFlags::MSG_PEEK | RecvFlags::MSG_TRUNC);
+        assert!(!unk2);
+
+        let (sf, sunk) = decode_send_flags(
+            (SendFlags::MSG_DONT_WAIT | SendFlags::MSG_NO_SIGNAL).bits() as i32 | 0x100,
+        );
+        assert!(sf.contains(SendFlags::MSG_DONT_WAIT));
+        assert!(sf.contains(SendFlags::MSG_NO_SIGNAL));
+        assert!(sunk);
+
+        let (sf2, sunk2) = decode_send_flags(SendFlags::MSG_NO_SIGNAL.bits() as i32);
+        assert_eq!(sf2, SendFlags::MSG_NO_SIGNAL);
+        assert!(!sunk2);
     }
 
     #[test]
@@ -327,6 +371,31 @@ mod kani_proofs {
             Err(SockOptError::InvalidValue) => assert!(is_null && req_len > 0),
             Err(_) => unreachable!(),
         }
+    }
+
+    #[kani::proof]
+    fn kani_decode_msg_flags_preserves_dontwait() {
+        let raw: i32 = kani::any();
+        let bits = raw as u32;
+        let (sf, sunk) = decode_send_flags(raw);
+        assert_eq!(sf.bits(), bits & SendFlags::all().bits());
+        assert_eq!(sunk, (bits & !SendFlags::all().bits()) != 0);
+        assert_eq!(
+            sf.contains(SendFlags::MSG_DONT_WAIT),
+            (bits & SendFlags::MSG_DONT_WAIT.bits()) != 0
+        );
+        assert_eq!(
+            sf.contains(SendFlags::MSG_NO_SIGNAL),
+            (bits & SendFlags::MSG_NO_SIGNAL.bits()) != 0
+        );
+
+        let (rf, runk) = decode_recv_flags(raw);
+        assert_eq!(rf.bits(), bits & RecvFlags::all().bits());
+        assert_eq!(runk, (bits & !RecvFlags::all().bits()) != 0);
+        assert_eq!(
+            rf.contains(RecvFlags::MSG_DONTWAIT),
+            (bits & RecvFlags::MSG_DONTWAIT.bits()) != 0
+        );
     }
 
     #[kani::proof]

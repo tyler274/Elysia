@@ -1,7 +1,7 @@
+use super::{read_socklen, reply_opt, sock_flags};
 use crate::fs::open_file::OpenFile;
-use crate::memory::uaccess::{copy_from_user, copy_to_user, copy_to_user_slice};
 use crate::net::SocketLen;
-use crate::process::fd_table::{Fd, FdFlags};
+use crate::process::fd_table::Fd;
 use crate::sched::syscall_ctx::ProcessCtx;
 use elysia_lib::error::KernelError;
 use elysia_lib::fs::OpenFlags;
@@ -38,24 +38,15 @@ pub async fn sys_accept4(
         if addrlen.is_null() {
             return Err(KernelError::InvalidValue);
         }
-        let raw_len = copy_from_user(addrlen).await?;
-        let len = net_sockopt::tcp_liveness::validate_socklen_u32(raw_len)
-            .map_err(|_| KernelError::InvalidValue)?;
-        Some(len)
+        Some(read_socklen(addrlen).await?)
     } else {
         None
     };
 
-    let open_flags = if (flags & socket_desc::NONBLOCK) != 0 {
-        OpenFlags::O_NONBLOCK
-    } else {
-        OpenFlags::empty()
-    };
-    let fd_flags = if (flags & socket_desc::CLOSE_ON_EXEC) != 0 {
-        FdFlags::CLOEXEC
-    } else {
-        FdFlags::empty()
-    };
+    let (open_flags, fd_flags) = sock_flags(
+        (flags & socket_desc::CLOSE_ON_EXEC) != 0,
+        (flags & socket_desc::NONBLOCK) != 0,
+    );
     let open_file = OpenFile::new(new_socket, open_flags);
     let new_fd = ctx
         .shared()
@@ -64,9 +55,7 @@ pub async fn sys_accept4(
         .insert_with_flags(alloc::sync::Arc::new(open_file), fd_flags)?;
     if let Some(addrlen_val) = req_addrlen {
         let bytes = socket_addr.to_bytes();
-        let to_copy = bytes.len().min(addrlen_val);
-        copy_to_user_slice(&bytes[..to_copy], addr).await?;
-        copy_to_user(addrlen, bytes.len() as SocketLen).await?;
+        reply_opt(&bytes, addrlen_val, addr, addrlen, bytes.len()).await?;
     }
     Ok(new_fd.as_raw() as usize)
 }

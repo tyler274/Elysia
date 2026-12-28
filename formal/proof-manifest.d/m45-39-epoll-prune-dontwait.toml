@@ -1,0 +1,31 @@
+[[entry]]
+proof = "formal/verus/m45_39_epoll_prune_dontwait.rs"
+targets = [
+    "crates/core/epoll/src/lib.rs",
+    "crates/net/net-sockopt/src/lib.rs",
+    "crates/net/net-unix/src/lib.rs",
+]
+symbols = [
+    "classify_epoll_add",
+    "decode_send_flags",
+    "decode_recv_flags",
+    "classify_unix_pipe_send",
+    "apply_how",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/M45_39EpollPruneDontwait.lean"
+targets = [
+    "crates/core/epoll/src/lib.rs",
+    "crates/net/net-sockopt/src/lib.rs",
+    "crates/net/net-unix/src/lib.rs",
+]
+symbols = [
+    "classify_epoll_add",
+    "decode_send_flags",
+    "decode_recv_flags",
+    "classify_unix_pipe_send",
+    "apply_how",
+]
+binding = "model-bound"

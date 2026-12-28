@@ -7,12 +7,7 @@ pub async fn sys_listen(
     fd: Fd,
     backlog: i32,
 ) -> elysia_lib::error::Result<usize> {
-    let file = ctx
-        .shared()
-        .fd_table
-        .lock_save_irq()
-        .get(fd)
-        .ok_or(KernelError::BadFd)?;
+    let file = super::sock_file(ctx, fd)?;
 
     let (ops, _ctx) = &mut *file.lock().await;
 

@@ -12,10 +12,7 @@ use elysia_lib::{
 use crate::{
     fs::syscalls::iov::IoVec,
     memory::uaccess::{copy_from_user_slice, copy_obj_array_from_user, copy_to_user_slice},
-    net::{
-        parse_sockaddr,
-        sops::{RecvFlags, SendFlags},
-    },
+    net::{parse_sockaddr, sops::RecvFlags},
     process::fd_table::{Fd, FdFlags, PassedFd},
     sched::syscall_ctx::ProcessCtx,
 };
@@ -56,6 +53,7 @@ fn parse_scm_rights(ctx: &ProcessCtx, control: &[u8]) -> Result<Vec<PassedFd>> {
         .collect()
 }
 
+use super::sock_file as get_sock_file;
 async fn read_iovs(msg_iov: usize, msg_iovlen: usize) -> Result<Vec<IoVec>> {
     if msg_iovlen == 0 {
         return Ok(Vec::new());
@@ -65,17 +63,6 @@ async fn read_iovs(msg_iov: usize, msg_iovlen: usize) -> Result<Vec<IoVec>> {
         return Err(KernelError::Fault);
     }
     copy_obj_array_from_user(ptr, msg_iovlen).await
-}
-
-fn get_sock_file(
-    ctx: &ProcessCtx,
-    fd: Fd,
-) -> Result<alloc::sync::Arc<crate::fs::open_file::OpenFile>> {
-    ctx.shared()
-        .fd_table
-        .lock_save_irq()
-        .get(fd)
-        .ok_or(KernelError::BadFd)
 }
 
 pub async fn sys_sendmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) -> Result<usize> {
@@ -119,7 +106,7 @@ pub async fn sys_sendmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) 
     let file = get_sock_file(ctx, sockfd)?;
     let (ops, file_ctx) = &mut *file.lock().await;
     let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
-    let send_flags = SendFlags::from_bits_truncate(flags);
+    let (send_flags, _) = net_sockopt::decode_send_flags(flags as i32);
     if !rights.is_empty() {
         sock.send_rights_to(rights, dest.as_ref())?;
     }
@@ -196,7 +183,7 @@ pub async fn sys_recvmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) 
     validate_recvmsg_iovlen(msg.msg_iovlen).map_err(map_cmsg_err)?;
     let iovs = read_iovs(msg.msg_iov, msg.msg_iovlen).await?;
     let file = get_sock_file(ctx, sockfd)?;
-    let recv_flags = RecvFlags::from_bits_truncate(flags);
+    let (recv_flags, _) = net_sockopt::decode_recv_flags(flags as i32);
     let (total, peer_addr, rights, cred, trunc_flag) = {
         let (ops, file_ctx) = &mut *file.lock().await;
         let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;

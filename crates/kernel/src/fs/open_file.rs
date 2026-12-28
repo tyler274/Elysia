@@ -1,7 +1,7 @@
 use super::fops::FileOps;
 use crate::{
     process::fd_table::select::PollFlags,
-    sync::{AsyncMutexGuard, Mutex},
+    sync::{AsyncMutexGuard, Mutex, SpinLock},
 };
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{
@@ -14,6 +14,7 @@ use elysia_lib::{
     error::Result,
     fs::{FileType, Inode, OpenFlags, path::Path, pathbuf::PathBuf},
 };
+use epoll::EpollTable;
 
 static NEXT_OPEN_FILE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -31,6 +32,7 @@ impl FileCtx {
 pub struct OpenFile {
     id: u64,
     has_flock: AtomicBool,
+    epoll_watches: Option<Arc<SpinLock<EpollTable<Arc<OpenFile>>>>>,
     file_type: FileType,
     inode: Option<Arc<dyn Inode>>,
     path: Option<PathBuf>,
@@ -46,9 +48,11 @@ impl OpenFile {
         } else {
             FileType::File
         };
+        let epoll_watches = ops.as_epoll_watches();
         Self {
             id: NEXT_OPEN_FILE_ID.fetch_add(1, Ordering::Relaxed),
             has_flock: AtomicBool::new(false),
+            epoll_watches,
             file_type,
             state: Mutex::new((ops, FileCtx::new(flags))),
             inode: None,
@@ -58,6 +62,10 @@ impl OpenFile {
 
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    pub fn epoll_watches(&self) -> Option<&Arc<SpinLock<EpollTable<Arc<OpenFile>>>>> {
+        self.epoll_watches.as_ref()
     }
 
     pub fn mark_flock_held(&self) {

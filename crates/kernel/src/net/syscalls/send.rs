@@ -1,11 +1,9 @@
-use crate::net::sops::SendFlags;
 use crate::net::{SocketLen, parse_sockaddr};
 use crate::process::fd_table::Fd;
 use crate::sched::syscall_ctx::ProcessCtx;
 use elysia_lib::error::Result;
 use elysia_lib::memory::address::UA;
-
-const MSG_NOSIGNAL: i32 = 0x4000;
+use net_sockopt::decode_send_flags;
 
 pub async fn sys_sendto(
     ctx: &ProcessCtx,
@@ -21,15 +19,15 @@ pub async fn sys_sendto(
         .fd_table
         .lock_save_irq()
         .get_checked(fd, security::capsicum::Rights::WRITE)?;
-    if flags != 0 && flags != MSG_NOSIGNAL {
-        log::warn!("sys_sendto: flags parameter is not supported yet: {flags}");
+    let (flags, has_unknown) = decode_send_flags(flags);
+    if has_unknown {
+        log::warn!("sys_sendto: unknown flag bits ignored: {flags:?}");
     }
 
     let (ops, ctx) = &mut *file.lock().await;
     let socket = ops
         .as_socket()
         .ok_or(elysia_lib::error::KernelError::NotASocket)?;
-    let flags = SendFlags::from_bits(flags as u32).unwrap_or(SendFlags::empty());
     if addr.is_null() || addrlen == 0 {
         // No destination address, use connected peer
         return socket.send(ctx, buf, len, flags).await;

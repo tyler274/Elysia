@@ -266,6 +266,52 @@ impl UnixShutdownState {
         self.read = true;
         self.write = true;
     }
+
+    /// Applies a `shutdown(2)` mode (`0=RD, 1=WR, 2=RDWR`) and returns
+    /// `(close_peer_read, close_peer_write)`.
+    pub fn apply_how(&mut self, how: u8) -> (bool, bool) {
+        match how {
+            0 => {
+                self.shutdown_read();
+                (true, false)
+            }
+            1 => {
+                self.shutdown_write();
+                (false, true)
+            }
+            _ => {
+                self.shutdown_both();
+                (true, true)
+            }
+        }
+    }
+}
+
+/// Pure-safe outcome of a `SOCK_STREAM` `AF_UNIX` send attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnixPipeSendOutcome {
+    /// Proceed with write (value returned when `written > 0`).
+    WriteOk,
+    /// Peer closed its read end (`EPIPE`).
+    BrokenPipe,
+    /// Non-blocking buffer full (`EAGAIN`).
+    TryAgain,
+}
+
+/// Pure-safe decision predicate for non-blocking/half-duplex `AF_UNIX` stream sends.
+#[must_use]
+pub const fn classify_unix_pipe_send(
+    peer_read_closed: bool,
+    nonblock: bool,
+    written: usize,
+) -> UnixPipeSendOutcome {
+    if peer_read_closed {
+        UnixPipeSendOutcome::BrokenPipe
+    } else if nonblock && written == 0 {
+        UnixPipeSendOutcome::TryAgain
+    } else {
+        UnixPipeSendOutcome::WriteOk
+    }
 }
 
 /// Bound `AF_UNIX` endpoint entry storing its inbox handle, backlog, and accept queue.

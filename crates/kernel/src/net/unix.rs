@@ -26,7 +26,8 @@ use elysia_lib::sync::waker_set::WakerSet;
 use futures::FutureExt;
 use net_unix::{
     DEFAULT_UNIX_BUF_SIZE, UnixCred, UnixDgramQueue, UnixEndpointTable, UnixError,
-    UnixShutdownState, UnixSocketType, extract_unix_addr_key, validate_scm_rights_count,
+    UnixPipeSendOutcome, UnixShutdownState, UnixSocketType, classify_unix_pipe_send,
+    extract_unix_addr_key, validate_scm_rights_count,
 };
 
 fn finish_wait<T, R>(guard: T, overflow: bool, waker: &Waker) -> Poll<R> {
@@ -48,7 +49,10 @@ fn map_err(err: UnixError) -> KernelError {
 
 struct UnixPipeChannel {
     pipe: KPipe,
-    peer_closed: CondVar<bool>,
+    /// Set when the peer stops writing (`shutdown(SHUT_WR)` or close) -> recv EOF.
+    peer_write_closed: CondVar<bool>,
+    /// Set when the peer stops reading (`shutdown(SHUT_RD)` or close) -> send EPIPE.
+    peer_read_closed: CondVar<bool>,
     rights: SpinLock<VecDeque<Vec<PassedFd>>>,
 }
 
@@ -56,25 +60,42 @@ impl UnixPipeChannel {
     fn new() -> Self {
         Self {
             pipe: KPipe::new().expect("KPipe creation failed"),
-            peer_closed: CondVar::new(false),
+            peer_write_closed: CondVar::new(false),
+            peer_read_closed: CondVar::new(false),
             rights: SpinLock::new(VecDeque::new()),
         }
     }
 
-    fn is_peer_closed(&self) -> bool {
+    fn flag_is_set(cv: &CondVar<bool>) -> bool {
         let mut closed = false;
-        self.peer_closed.update(|c| {
+        cv.update(|c| {
             closed = *c;
             WakeupType::None
         });
         closed
     }
 
-    fn mark_peer_closed(&self) {
-        self.peer_closed.update(|c| {
+    fn set_flag(cv: &CondVar<bool>) {
+        cv.update(|c| {
             *c = true;
             WakeupType::All
         });
+    }
+
+    fn is_peer_write_closed(&self) -> bool {
+        Self::flag_is_set(&self.peer_write_closed)
+    }
+
+    fn is_peer_read_closed(&self) -> bool {
+        Self::flag_is_set(&self.peer_read_closed)
+    }
+
+    fn mark_peer_write_closed(&self) {
+        Self::set_flag(&self.peer_write_closed);
+    }
+
+    fn mark_peer_read_closed(&self) {
+        Self::set_flag(&self.peer_read_closed);
     }
 }
 
@@ -110,9 +131,18 @@ impl Inbox {
         }
     }
 
-    fn mark_peer_closed(&self) {
+    fn is_peer_read_closed(&self) -> bool {
+        matches!(self, Inbox::Pipe(ch) if ch.is_peer_read_closed())
+    }
+
+    fn mark_peer_closed(&self, read_closed: bool, write_closed: bool) {
         if let Inbox::Pipe(ch) = self {
-            ch.mark_peer_closed();
+            if read_closed {
+                ch.mark_peer_read_closed();
+            }
+            if write_closed {
+                ch.mark_peer_write_closed();
+            }
         }
     }
 
@@ -180,9 +210,48 @@ impl Inbox {
         buf: UA,
         count: usize,
         cred: Option<UnixCred>,
+        nonblock: bool,
+        sender_inbox: &Inbox,
     ) -> Result<usize> {
         match self {
-            Inbox::Pipe(ch) => ch.pipe.copy_from_user(buf, count).await,
+            Inbox::Pipe(ch) => {
+                if classify_unix_pipe_send(sender_inbox.is_peer_read_closed(), nonblock, 1)
+                    == UnixPipeSendOutcome::BrokenPipe
+                {
+                    return Err(KernelError::BrokenPipe);
+                }
+                if nonblock {
+                    let n = ch.pipe.try_copy_from_user(buf, count).await?;
+                    return match classify_unix_pipe_send(false, true, n) {
+                        UnixPipeSendOutcome::TryAgain => Err(KernelError::TryAgain),
+                        _ => Ok(n),
+                    };
+                }
+                let mut write_fut = pin!(ch.pipe.copy_from_user(buf, count));
+                let Inbox::Pipe(sender_ch) = sender_inbox else {
+                    return write_fut.await;
+                };
+                let mut closed_fut = pin!(
+                    sender_ch
+                        .peer_read_closed
+                        .wait_until(|c| (*c).then_some(()))
+                );
+                match poll_fn(|cx| {
+                    if let Poll::Ready(r) = write_fut.as_mut().poll(cx) {
+                        Poll::Ready(r)
+                    } else if closed_fut.as_mut().poll(cx).is_ready() {
+                        Poll::Ready(Err(KernelError::BrokenPipe))
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .interruptable()
+                .await
+                {
+                    InterruptResult::Interrupted => Err(KernelError::Interrupted),
+                    InterruptResult::Uninterrupted(r) => r,
+                }
+            }
             Inbox::Datagram(_) => {
                 if count > DEFAULT_UNIX_BUF_SIZE {
                     return Err(KernelError::TooLarge);
@@ -209,14 +278,14 @@ impl Inbox {
                     if n > 0 {
                         return Ok((n, None, None));
                     }
-                    return if ch.is_peer_closed() {
+                    return if ch.is_peer_write_closed() {
                         Ok((0, None, None))
                     } else {
                         Err(KernelError::TryAgain)
                     };
                 }
                 let mut read_fut = pin!(ch.pipe.copy_to_user(buf, count));
-                let mut closed_fut = pin!(ch.peer_closed.wait_until(|c| (*c).then_some(())));
+                let mut closed_fut = pin!(ch.peer_write_closed.wait_until(|c| (*c).then_some(())));
                 match poll_fn(|cx| {
                     if let Poll::Ready(r) = read_fut.as_mut().poll(cx) {
                         Poll::Ready(r)
@@ -250,8 +319,11 @@ impl Inbox {
                 let ch = ch.clone();
                 Box::pin(async move {
                     let mut read_fut = Box::pin(ch.pipe.read_ready().fuse());
-                    let mut closed_fut =
-                        Box::pin(ch.peer_closed.wait_until(|c| (*c).then_some(())).fuse());
+                    let mut closed_fut = Box::pin(
+                        ch.peer_write_closed
+                            .wait_until(|c| (*c).then_some(()))
+                            .fuse(),
+                    );
                     futures::select_biased! {
                         _ = read_fut => Ok(()),
                         _ = closed_fut => Ok(()),
@@ -311,7 +383,7 @@ pub struct UnixSocket {
 impl Drop for UnixSocket {
     fn drop(&mut self) {
         if let Some(peer) = self.peer_inbox.lock_save_irq().as_ref() {
-            peer.mark_peer_closed();
+            peer.mark_peer_closed(true, true);
         }
     }
 }
@@ -414,6 +486,22 @@ impl UnixSocket {
 
     fn take_tx_cred(&mut self) -> Option<UnixCred> {
         self.pending_cred.take().or_else(|| Some(current_cred()))
+    }
+
+    async fn send_inner(
+        &mut self,
+        ctx: &FileCtx,
+        buf: UA,
+        count: usize,
+        flags: SendFlags,
+        addr: Option<&SockAddr>,
+    ) -> Result<usize> {
+        let nonblock =
+            ctx.flags.contains(OpenFlags::O_NONBLOCK) || flags.contains(SendFlags::MSG_DONT_WAIT);
+        let peer = self.resolve_tx_peer(addr, addr.is_none())?;
+        let cred = self.take_tx_cred();
+        peer.send(self.local_un(), buf, count, cred, nonblock, &self.inbox)
+            .await
     }
 }
 
@@ -572,30 +660,26 @@ impl SocketOps for UnixSocket {
 
     async fn send(
         &mut self,
-        _ctx: &mut FileCtx,
+        ctx: &mut FileCtx,
         buf: UA,
         count: usize,
-        _flags: SendFlags,
+        flags: SendFlags,
     ) -> Result<usize> {
         if count == 0 {
             return Ok(0);
         }
-        let peer = self.resolve_tx_peer(None, true)?;
-        let cred = self.take_tx_cred();
-        peer.send(self.local_un(), buf, count, cred).await
+        self.send_inner(ctx, buf, count, flags, None).await
     }
 
     async fn sendto(
         &mut self,
-        _ctx: &mut FileCtx,
+        ctx: &mut FileCtx,
         buf: UA,
         count: usize,
-        _flags: SendFlags,
+        flags: SendFlags,
         addr: SockAddr,
     ) -> Result<usize> {
-        let peer = self.resolve_tx_peer(Some(&addr), false)?;
-        let cred = self.take_tx_cred();
-        peer.send(self.local_un(), buf, count, cred).await
+        self.send_inner(ctx, buf, count, flags, Some(&addr)).await
     }
 
     async fn send_bytes_to(
@@ -612,23 +696,10 @@ impl SocketOps for UnixSocket {
     }
 
     async fn shutdown(&self, how: crate::net::ShutdownHow) -> Result<()> {
-        let mut notify_peer = false;
-        {
-            let mut sd = self.shutdown.lock_save_irq();
-            match how {
-                crate::net::ShutdownHow::Read => sd.shutdown_read(),
-                crate::net::ShutdownHow::Write => {
-                    sd.shutdown_write();
-                    notify_peer = true;
-                }
-                crate::net::ShutdownHow::ReadWrite => {
-                    sd.shutdown_both();
-                    notify_peer = true;
-                }
-            }
-        }
-        if notify_peer && let Some(peer) = self.peer_inbox.lock_save_irq().as_ref() {
-            peer.mark_peer_closed();
+        let (close_peer_read, close_peer_write) =
+            self.shutdown.lock_save_irq().apply_how(how as u8);
+        if let Some(peer) = self.peer_inbox.lock_save_irq().as_ref() {
+            peer.mark_peer_closed(close_peer_read, close_peer_write);
         }
         Ok(())
     }
@@ -655,6 +726,28 @@ impl SocketOps for UnixSocket {
             }));
         }
         self.inbox.poll_read_ready()
+    }
+
+    fn poll_write_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        let peer = self.peer_inbox.lock_save_irq().clone();
+        let self_inbox = self.inbox.clone();
+        if let (Some(Inbox::Pipe(peer_ch)), Inbox::Pipe(self_ch)) = (peer, self_inbox) {
+            Box::pin(async move {
+                let mut write_fut = Box::pin(peer_ch.pipe.write_ready().fuse());
+                let mut closed_fut = Box::pin(
+                    self_ch
+                        .peer_read_closed
+                        .wait_until(|c| (*c).then_some(()))
+                        .fuse(),
+                );
+                futures::select_biased! {
+                    _ = write_fut => Ok(()),
+                    _ = closed_fut => Ok(()),
+                }
+            })
+        } else {
+            Box::pin(async { Ok(()) })
+        }
     }
 
     fn send_rights(&mut self, rights: Vec<PassedFd>) -> Result<()> {

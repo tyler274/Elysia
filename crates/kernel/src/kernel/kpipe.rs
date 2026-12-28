@@ -72,6 +72,15 @@ impl KPipe {
         Ok(self.inner.push_slice(chunk_buf).await)
     }
 
+    /// Non-blocking variant of [`Self::copy_from_user`]; returns `Ok(0)` when
+    /// the ring buffer is currently full.
+    pub async fn try_copy_from_user(&self, src: UA, count: usize) -> Result<usize> {
+        let mut temp_buf = [0u8; USER_COPY_CHUNK_SIZE];
+        let chunk_buf = &mut temp_buf[..min(count, USER_COPY_CHUNK_SIZE)];
+        copy_from_user_slice(src, chunk_buf).await?;
+        Ok(self.inner.try_push_slice(chunk_buf))
+    }
+
     /// Copies `count` bytes from the KPipe to a user-space buffer.
     ///
     /// This function will drain as much of the buffer as possible and return

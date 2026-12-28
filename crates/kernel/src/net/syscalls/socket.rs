@@ -1,16 +1,15 @@
+use super::sock_flags;
 use crate::fs::fops::FileOps;
 use crate::fs::open_file::OpenFile;
 use crate::memory::uaccess::copy_to_user_slice;
 use crate::net::tcp::TcpSocket;
 use crate::net::unix::UnixSocket;
-use crate::net::{AF_NETLINK, NETLINK_NETFILTER, SOCK_DGRAM, SOCK_RAW};
-use crate::process::fd_table::FdFlags;
 use crate::sched::syscall_ctx::ProcessCtx;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use elysia_lib::error::KernelError;
-use elysia_lib::fs::OpenFlags;
 use elysia_lib::memory::address::UA;
+use net_sockopt::dispatch::{NetlinkKind, classify_netlink_socket};
 use socket_desc::{
     SocketKind, SocketPlanError, UnixPairKind, decode_socket_request, decode_socketpair_request,
     encode_socketpair_fds,
@@ -46,46 +45,28 @@ pub async fn sys_socket(
                 let cloexec = (type_ & socket_desc::CLOSE_ON_EXEC) != 0;
                 let nonblock = (type_ & socket_desc::NONBLOCK) != 0;
                 let sock_type = type_ & !(socket_desc::CLOSE_ON_EXEC | socket_desc::NONBLOCK);
-                let sock: Box<dyn FileOps> = match (domain, sock_type, protocol) {
-                    (
-                        crate::net::wireguard::AF_NETLINK,
-                        crate::net::wireguard::SOCK_RAW | SOCK_DGRAM,
-                        crate::net::wireguard::NETLINK_GENERIC,
-                    ) => Box::new(crate::net::wireguard::GenlWgSocket::new()),
-                    (AF_NETLINK, SOCK_RAW | SOCK_DGRAM, rdma::rdma_core::NETLINK_RDMA) => {
+                let kind = classify_netlink_socket(domain, sock_type, protocol)
+                    .ok_or(KernelError::AddressFamilyNotSupported)?;
+                let sock: Box<dyn FileOps> = match kind {
+                    NetlinkKind::Generic => Box::new(crate::net::wireguard::GenlWgSocket::new()),
+                    NetlinkKind::Rdma => {
                         Box::new(crate::drivers::chrdev::uverbs::RdmaNetlinkSocket::new())
                     }
-                    (AF_NETLINK, SOCK_RAW, NETLINK_NETFILTER)
-                    | (AF_NETLINK, SOCK_DGRAM, NETLINK_NETFILTER) => {
+                    NetlinkKind::Netfilter => {
                         Box::new(crate::net::firewall::NetfilterNetlinkSocket::new())
                     }
-                    (AF_NETLINK, SOCK_RAW, crate::net::vnet::NETLINK_ROUTE)
-                    | (AF_NETLINK, SOCK_DGRAM, crate::net::vnet::NETLINK_ROUTE)
-                    | (AF_NETLINK, SOCK_RAW | SOCK_DGRAM, 15 /* NETLINK_KOBJECT_UEVENT */) => {
-                        Box::new(crate::net::vnet::RtNetlinkSocket::new())
-                    }
-                    _ => return Err(KernelError::AddressFamilyNotSupported),
+                    NetlinkKind::Route => Box::new(crate::net::vnet::RtNetlinkSocket::new()),
                 };
                 (sock, cloexec, nonblock)
             }
             Err(err) => return Err(map_sock_err(err)),
         };
-    let open_flags = if nonblock {
-        OpenFlags::O_NONBLOCK
-    } else {
-        OpenFlags::empty()
-    };
-    let fd_flags = if cloexec {
-        FdFlags::CLOEXEC
-    } else {
-        FdFlags::empty()
-    };
-    let open_file = OpenFile::new(new_socket, open_flags);
+    let (open_flags, fd_flags) = sock_flags(cloexec, nonblock);
     let fd = ctx
         .shared()
         .fd_table
         .lock_save_irq()
-        .insert_with_flags(Arc::new(open_file), fd_flags)?;
+        .insert_with_flags(Arc::new(OpenFile::new(new_socket, open_flags)), fd_flags)?;
     Ok(fd.as_raw() as usize)
 }
 
@@ -113,17 +94,7 @@ pub async fn sys_socketpair(
             (Box::new(a), Box::new(b))
         }
     };
-
-    let open_flags = if plan.nonblock {
-        OpenFlags::O_NONBLOCK
-    } else {
-        OpenFlags::empty()
-    };
-    let fd_flags = if plan.cloexec {
-        FdFlags::CLOEXEC
-    } else {
-        FdFlags::empty()
-    };
+    let (open_flags, fd_flags) = sock_flags(plan.cloexec, plan.nonblock);
 
     let (fd0, fd1) = {
         let mut table = ctx.shared().fd_table.lock_save_irq();

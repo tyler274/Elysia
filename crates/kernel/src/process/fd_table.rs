@@ -230,6 +230,20 @@ impl FileDescriptorTable {
             .remove_range_filtered(first, last, except, cloexec_only)
     }
 
+    pub fn remove_range_pairs(
+        &mut self,
+        first: u32,
+        last: u32,
+        except: bool,
+        cloexec_only: bool,
+    ) -> Vec<(Fd, Arc<OpenFile>)> {
+        self.inner
+            .remove_range_pairs(first, last, except, cloexec_only)
+            .into_iter()
+            .map(|(fd, file)| (Fd(fd), file))
+            .collect()
+    }
+
     pub fn remove(&mut self, fd: Fd) -> Option<Arc<OpenFile>> {
         self.inner.remove(fd.0)
     }
@@ -266,5 +280,9 @@ impl FileDescriptorTable {
 
     pub fn open_fds(&self) -> Vec<i32> {
         self.inner.open_fds()
+    }
+
+    pub fn iter_entries(&self) -> impl Iterator<Item = (Fd, &Arc<OpenFile>)> {
+        self.inner.iter_entries().map(|(fd, f)| (Fd(fd), f))
     }
 }
