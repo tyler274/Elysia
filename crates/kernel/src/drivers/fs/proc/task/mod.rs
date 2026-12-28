@@ -1,4 +1,4 @@
-mod fd;
+pub(crate) mod fd;
 // TODO: allowlist this across the codebase
 #[expect(clippy::module_inception)]
 mod task;

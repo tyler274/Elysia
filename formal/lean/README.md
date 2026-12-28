@@ -50,6 +50,9 @@ below against real files and symbols in `crates/` and `formal/verus/`.
 | `formal/lean/M45_22Stage2VfsNewMountApi.lean` | `fifo_table_bounded` | `formal/verus/m45_22_stage2_vfs_new_mount_api.rs` | `lemma_named_fifo_table_bounded` |
 | `formal/lean/M45_22Stage2VfsNewMountApi.lean` | `fsconfig_entries_bounded` | `formal/verus/m45_22_stage2_vfs_new_mount_api.rs` | `lemma_fscontext_entries_bounded` |
 | `formal/lean/M45_22Stage2VfsNewMountApi.lean` | `latch_fault_absorbing` | `crates/fs/mount/src/new_mount.rs` | `AtomicNewMountLatch` |
+| `formal/lean/M45_23ProcFdMagicLink.lean` | `o_path_always_path_only` | `formal/verus/m45_23_proc_fd_magic_link.rs` | `lemma_o_path_always_path_only` |
+| `formal/lean/M45_23ProcFdMagicLink.lean` | `socket_rejects_enxio` | `crates/fs/pipe/src/lib.rs` | `decide_magic_link_open` |
+| `formal/lean/M45_23ProcFdMagicLink.lean` | `pipe_reopens_existing_channel` | `crates/fs/pipe/src/lib.rs` | `MagicLinkOpenAction` |
 
 ## Checking Locally
 

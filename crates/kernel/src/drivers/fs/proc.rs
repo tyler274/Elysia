@@ -9,7 +9,7 @@ mod meminfo;
 mod nvidia;
 mod root;
 mod stat;
-mod task;
+pub(crate) mod task;
 
 use crate::drivers::{Driver, FilesystemDriver};
 use crate::fs::VFS;

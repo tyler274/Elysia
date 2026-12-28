@@ -227,9 +227,6 @@ impl VFS {
     }
 
     /// Creates an instance of a filesystem from a registered driver.
-    ///
-    /// This does not mount the filesystem, but prepares an instance that can
-    /// then be attached to a mount point.
     pub(crate) async fn create_fs_instance_with_options(
         &self,
         driver_name: &str,
@@ -242,32 +239,21 @@ impl VFS {
             .ok_or(FsError::DriverNotFound)?
             .as_filesystem_driver()
             .ok_or(FsError::DriverNotFound)?;
-
         let id = self.next_fs_id.fetch_add(1, Ordering::SeqCst);
-
         driver.construct_with_options(id, blkdev, options).await
     }
 
-    async fn create_fs_instance(
-        &self,
-        driver_name: &str,
-        blkdev: Option<Box<dyn BlockDevice>>,
-    ) -> Result<Arc<dyn Filesystem>> {
-        self.create_fs_instance_with_options(driver_name, blkdev, None)
-            .await
-    }
-
-    /// Mounts the root filesystem.
     pub async fn mount_root(
         &self,
         driver_name: &str,
         blkdev: Option<Box<dyn BlockDevice>>,
     ) -> Result<()> {
-        let fs = self.create_fs_instance(driver_name, blkdev).await?;
+        let fs = self
+            .create_fs_instance_with_options(driver_name, blkdev, None)
+            .await?;
         self.mount_root_fs(fs).await
     }
 
-    /// Mounts a root filesystem with optional driver mount options.
     #[cfg(target_arch = "x86_64")]
     pub async fn mount_root_with_options(
         &self,
@@ -281,27 +267,21 @@ impl VFS {
         self.mount_root_fs(fs).await
     }
 
-    /// Installs an already-constructed filesystem instance as `/`.
     pub async fn mount_root_fs(&self, fs: Arc<dyn Filesystem>) -> Result<()> {
         let root_inode = fs.root_inode().await?;
-
-        let fs_id = fs.id();
-        let magic = fs.magic();
-        let mount = Mount {
-            fs,
-            root_inode: root_inode.clone(),
-            is_bind: false,
-        };
-
-        // Lock the state to add the new mount and filesystem.
+        let (fs_id, magic) = (fs.id(), fs.magic());
         let mut st = self.state.lock_save_irq();
-        st.add_mount(root_inode.id(), mount);
+        st.add_mount(
+            root_inode.id(),
+            Mount {
+                fs,
+                root_inode: root_inode.clone(),
+                is_bind: false,
+            },
+        );
         st.record_mount(root_inode.id(), fs_id, magic, None, Some("/"));
         drop(st);
-
-        // Set the global root inode.
         *self.root_inode.lock_save_irq() = Some(root_inode);
-
         Ok(())
     }
 
@@ -359,7 +339,6 @@ impl VFS {
         self.state.lock_save_irq().get_mount_root(inode_id)
     }
 
-    /// Mounts a filesystem at a given directory (mount point).
     pub async fn mount(
         &self,
         mount_point: Arc<dyn Inode>,
@@ -369,24 +348,21 @@ impl VFS {
         if mount_point.getattr().await?.file_type != FileType::Directory {
             return Err(FsError::NotADirectory.into());
         }
-
-        let fs = self.create_fs_instance(driver_name, blkdev).await?;
-        let mount_point_id = mount_point.id();
+        let fs = self
+            .create_fs_instance_with_options(driver_name, blkdev, None)
+            .await?;
+        let (fs_id, magic, mp_id) = (fs.id(), fs.magic(), mount_point.id());
         let root_inode = fs.root_inode().await?;
-
-        let fs_id = fs.id();
-        let magic = fs.magic();
-        let new_mount = Mount {
-            fs,
-            root_inode,
-            is_bind: false,
-        };
-
-        // Lock the state and insert the new mount.
         let mut st = self.state.lock_save_irq();
-        st.add_mount(mount_point_id, new_mount);
-        st.record_mount(mount_point_id, fs_id, magic, Some(driver_name), None);
-
+        st.add_mount(
+            mp_id,
+            Mount {
+                fs,
+                root_inode,
+                is_bind: false,
+            },
+        );
+        st.record_mount(mp_id, fs_id, magic, Some(driver_name), None);
         Ok(())
     }
 
@@ -514,50 +490,41 @@ impl VFS {
             .ok_or(KernelError::from(FsError::NoDevice))
     }
 
-    /// Resolves a path string to an Inode, starting from a given root for
-    /// relative paths.
+    /// Resolves `path` from `root` (or task root when absolute).
     pub async fn resolve_path(
         &self,
         path: &Path,
         root: Arc<dyn Inode>,
         task: &Arc<Task>,
     ) -> Result<Arc<dyn Inode>> {
-        let root = if path.is_absolute() {
-            task.root.lock_save_irq().0.clone() // use the task's root inode, in case a custom chroot was set
+        let r = if path.is_absolute() {
+            task.root.lock_save_irq().0.clone()
         } else {
             root
         };
-
-        self.resolve_path_internal(path, root, true, Some(task))
-            .await
+        self.resolve_path_internal(path, r, true, Some(task)).await
     }
 
-    /// Resolves a path string to an Inode, starting from a given root for
-    /// relative paths, without following the final symbolic link.
     pub async fn resolve_path_nofollow(
         &self,
         path: &Path,
         root: Arc<dyn Inode>,
         task: &Arc<Task>,
     ) -> Result<Arc<dyn Inode>> {
-        let root = if path.is_absolute() {
+        let r = if path.is_absolute() {
             task.root.lock_save_irq().0.clone()
         } else {
             root
         };
-
-        self.resolve_path_internal(path, root, false, Some(task))
-            .await
+        self.resolve_path_internal(path, r, false, Some(task)).await
     }
 
-    /// Resolves a path string to an Inode, starting from a given root for
-    /// relative paths, and using the filesystem root inode for absolute paths.
     pub async fn resolve_path_absolute(
         &self,
         path: &Path,
         root: Arc<dyn Inode>,
     ) -> Result<Arc<dyn Inode>> {
-        let root = if path.is_absolute() {
+        let r = if path.is_absolute() {
             self.root_inode
                 .lock_save_irq()
                 .as_ref()
@@ -566,8 +533,7 @@ impl VFS {
         } else {
             root
         };
-
-        self.resolve_path_internal(path, root, true, None).await
+        self.resolve_path_internal(path, r, true, None).await
     }
 
     async fn resolve_path_internal(
@@ -577,43 +543,35 @@ impl VFS {
         follow_last_sym: bool,
         task: Option<&Arc<Task>>,
     ) -> Result<Arc<dyn Inode>> {
-        let mut chain = self.walk(path, root, follow_last_sym, task).await?;
+        let (mut chain, _) = self.walk(path, root, follow_last_sym, task).await?;
         Ok(chain.pop().unwrap())
     }
 
-    /// Resolve `path` from `root`, returning the directories entered, ending
-    /// with the target. Each entry contained its successor when looked up;
-    /// a walk that cannot vouch for an earlier entry restarts the chain.
     async fn walk(
         &self,
         path: &Path,
         root: Arc<dyn Inode>,
         follow_last_sym: bool,
         task: Option<&Arc<Task>>,
-    ) -> Result<Vec<Arc<dyn Inode>>> {
+    ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>)> {
         let mut chain = Vec::new();
         let mut current_inode = root;
         let mut symlink_count = 0;
-
-        // Preserve `.` so a non-directory followed by `/.` fails with ENOTDIR.
         let mut components: Vec<_> = path
             .as_str()
             .split('/')
             .filter(|s| !s.is_empty())
-            .map(|s| s.to_owned())
+            .map(ToOwned::to_owned)
+            .rev()
             .collect();
-        components.reverse();
 
         while let Some(component) = components.pop() {
-            // Before looking up the component, check if the current inode is a
-            // mount point. If so, traverse into the mounted filesystem's root.
             if let Some(mount_root) = self.lookup_mount_root(&current_inode.id(), task) {
                 if !Arc::ptr_eq(&mount_root, &current_inode) {
                     chain.push(current_inode);
                 }
                 current_inode = mount_root;
             }
-
             if current_inode.getattr().await?.file_type != FileType::Directory {
                 return Err(FsError::NotADirectory.into());
             }
@@ -621,88 +579,89 @@ impl VFS {
                 continue;
             }
             let next_inode = current_inode.lookup(&component).await?;
-
             let attr = next_inode.getattr().await?;
-
             if attr.file_type == FileType::Symlink && (follow_last_sym || !components.is_empty()) {
-                // A symlink could lead out of the directory a capability-mode
-                // lookup is confined to, so it is never followed there.
                 if task.is_some_and(|t| crate::process::capsicum::mode(&t.process).is_on()) {
                     return Err(KernelError::NotCapable);
                 }
                 symlink_count += 1;
                 if symlink_count > MAX_SYMLINK {
-                    return Err(FsError::Loop.into()); // prevent infinite looping
+                    return Err(FsError::Loop.into());
                 }
-
+                if let Some(pf) = next_inode
+                    .as_any()
+                    .downcast_ref::<crate::drivers::fs::proc::task::fd::ProcFdFile>()
+                    && components.is_empty()
+                {
+                    let file = pf.target_file()?;
+                    if let Some(target) = file.inode() {
+                        chain.clear();
+                        if path.as_str().ends_with('/')
+                            && target.getattr().await?.file_type != FileType::Directory
+                        {
+                            return Err(FsError::NotADirectory.into());
+                        }
+                        chain.push(target);
+                        return Ok((chain, Some(file)));
+                    }
+                    if path.as_str().ends_with('/') {
+                        return Err(FsError::NotADirectory.into());
+                    }
+                    chain.push(next_inode);
+                    return Ok((chain, Some(file)));
+                }
                 if let Some(target) = next_inode.follow_link().await? {
-                    // A magic link names an object, not a place beneath us.
                     chain.clear();
                     current_inode = target;
                     continue;
                 }
-
                 let target = next_inode.readlink().await?;
-                let mut new_components: Vec<_> = target
-                    .as_str()
-                    .split('/')
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_owned())
-                    .collect();
                 if target.as_str().ends_with('/') {
-                    new_components.push(".".to_owned());
+                    components.push(".".to_owned());
                 }
-                new_components.reverse();
-                for comp in new_components {
-                    components.push(comp);
-                }
-
+                components.extend(
+                    target
+                        .as_str()
+                        .split('/')
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                        .rev(),
+                );
                 if target.is_absolute() {
-                    // if absolute, restart from root
                     chain.clear();
                     current_inode = self.root_inode.lock_save_irq().as_ref().unwrap().clone();
                 }
-
                 continue;
             }
-
-            // `..` leads to an object this walk has not shown to contain it.
             if component == ".." {
                 chain.clear();
             } else {
                 chain.push(current_inode);
             }
-            // Delegate the lookup to the underlying filesystem.
             current_inode = next_inode;
         }
-
-        // After the final lookup, check if the destination is itself a mount point.
         if let Some(mount_root) = self.lookup_mount_root(&current_inode.id(), task) {
             if !Arc::ptr_eq(&mount_root, &current_inode) {
                 chain.push(current_inode);
             }
             current_inode = mount_root;
         }
-
         if path.as_str().ends_with('/')
             && current_inode.getattr().await?.file_type != FileType::Directory
         {
             return Err(FsError::NotADirectory.into());
         }
-
         chain.push(current_inode);
-        Ok(chain)
+        Ok((chain, None))
     }
 
-    /// Like [`Self::walk`], but the chain held at a single instant: no
-    /// directory moved while it was built. Only Landlock checks need this.
     pub(crate) async fn walk_stable(
         &self,
         path: &Path,
         root: Arc<dyn Inode>,
         follow_last_sym: bool,
         task: &Arc<Task>,
-    ) -> Result<Vec<Arc<dyn Inode>>> {
+    ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>)> {
         let task_root = task.root.lock_save_irq().0.clone();
         let (root, cwd) = if path.is_absolute() {
             (task_root.clone(), None)
@@ -715,22 +674,19 @@ impl VFS {
         for _ in 0..4 {
             let seq = self.move_seq.load(Ordering::SeqCst);
             if seq % 2 == 0 {
-                let chain = self
+                let res = self
                     .walk_from(path, &root, cwd, &task_root, follow_last_sym, task)
                     .await;
                 if self.move_seq.load(Ordering::SeqCst) == seq {
-                    return chain;
+                    return res;
                 }
             }
         }
-        // Moves keep racing this walk; exclude them so it completes.
         let _moves = self.moves.lock().await;
         self.walk_from(path, &root, cwd, &task_root, follow_last_sym, task)
             .await
     }
 
-    /// Walk `path` from `root`. If `root` is the cwd, prefix the ancestry
-    /// found by rewalking its recorded path, provided that still reaches it.
     async fn walk_from(
         &self,
         path: &Path,
@@ -739,24 +695,22 @@ impl VFS {
         task_root: &Arc<dyn Inode>,
         follow_last_sym: bool,
         task: &Arc<Task>,
-    ) -> Result<Vec<Arc<dyn Inode>>> {
-        let mut chain = self
+    ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>)> {
+        let (mut chain, magic) = self
             .walk(path, root.clone(), follow_last_sym, Some(task))
             .await?;
         let start = chain[0].clone();
         if let Some(at) = cwd
-            && let Ok(mut prefix) = self.walk(at, task_root.clone(), true, Some(task)).await
+            && let Ok((mut prefix, _)) = self.walk(at, task_root.clone(), true, Some(task)).await
             && prefix.last().is_some_and(|dir| Arc::ptr_eq(dir, &start))
         {
             prefix.pop();
             prefix.append(&mut chain);
             chain = prefix;
         }
-        Ok(chain)
+        Ok((chain, magic))
     }
 
-    /// Resolve an executable or interpreter. Under Landlock, executing needs
-    /// EXECUTE and, as on Linux, READ_FILE for the open that maps it.
     pub async fn resolve_exec(
         &self,
         path: &Path,
@@ -766,14 +720,11 @@ impl VFS {
         let Some(domain) = landlock::active(task) else {
             return self.resolve_path(path, root, task).await;
         };
-        let chain = self.walk_stable(path, root, true, task).await?;
+        let (chain, _) = self.walk_stable(path, root, true, task).await?;
         landlock::check(&domain, &chain, EXECUTE | READ_FILE).await?;
         Ok(chain.last().unwrap().clone())
     }
 
-    /// Stable chain to the directory that will hold `path`'s final component.
-    /// A chain ending anywhere but `parent` (it moved since it was resolved)
-    /// is denied rather than checked against the wrong place.
     async fn parent_chain(
         &self,
         path: &Path,
@@ -782,7 +733,7 @@ impl VFS {
         task: &Arc<Task>,
     ) -> Result<Vec<Arc<dyn Inode>>> {
         let dir = path.parent().unwrap_or(Path::new("."));
-        let chain = self.walk_stable(dir, root, true, task).await?;
+        let (chain, _) = self.walk_stable(dir, root, true, task).await?;
         if !Arc::ptr_eq(chain.last().unwrap(), parent) {
             return Err(FsError::PermissionDenied.into());
         }
@@ -804,6 +755,80 @@ impl VFS {
         self.root_inode.lock_save_irq().as_ref().unwrap().clone()
     }
 
+    async fn resolve_parent_dir<'a>(
+        &self,
+        path: &'a Path,
+        root: Arc<dyn Inode>,
+        task: &Arc<Task>,
+    ) -> Result<(Arc<dyn Inode>, &'a str)> {
+        let name = path.file_name().ok_or(FsError::InvalidInput)?;
+        let parent = match path.parent() {
+            Some(p) => self.resolve_path(p, root, task).await?,
+            None => root,
+        };
+        if parent.getattr().await?.file_type != FileType::Directory {
+            return Err(FsError::NotADirectory.into());
+        }
+        Ok((parent, name))
+    }
+
+    pub(crate) async fn reopen_magic_link(
+        src: &OpenFile,
+        flags: OpenFlags,
+        path: &Path,
+    ) -> Result<Option<Arc<OpenFile>>> {
+        use ::pipe::{MagicLinkOpenAction as A, MagicLinkTarget as T, decide_magic_link_open};
+        let (pipe_info, is_sock, memfd) = {
+            let mut g = src.lock().await;
+            (
+                g.0.as_pipe_end().map(|p| (p.chan.clone(), p.fifo_key)),
+                g.0.as_socket().is_some(),
+                g.0.as_memfd().map(|m| m.reopen()),
+            )
+        };
+        let inode = src.inode();
+        let target = if pipe_info.is_some() {
+            T::Pipe
+        } else if is_sock {
+            T::Socket
+        } else if inode.is_some() {
+            T::Inode
+        } else {
+            T::NoInode
+        };
+        let (fops, is_memfd) = match decide_magic_link_open(
+            target,
+            flags.contains(OpenFlags::O_PATH),
+            flags.contains(OpenFlags::O_NOFOLLOW),
+        ) {
+            A::RefuseNoFollowEloop => return Err(FsError::Loop.into()),
+            A::RejectEnxio => return Err(FsError::NoDeviceOrAddress.into()),
+            A::PathOnly => (Box::new(syscalls::mount::OpenTreeFile::empty()) as _, false),
+            A::ReopenPipeChan => {
+                let (chan, key) = pipe_info.ok_or(FsError::NoDeviceOrAddress)?;
+                (pipe::open_pipe_chan(key, Some(chan), flags).await?, false)
+            }
+            A::ReopenInode => match memfd {
+                Some(mf) => (Box::new(mf) as _, true),
+                None => return Ok(None),
+            },
+        };
+        let mut of = OpenFile::new(fops, flags);
+        match inode {
+            Some(i) => of.update(i, path.to_owned()),
+            None => of.set_path(path.to_owned()),
+        }
+        if is_memfd
+            && flags.contains(OpenFlags::O_TRUNC)
+            && (flags.contains(OpenFlags::O_WRONLY) || flags.contains(OpenFlags::O_RDWR))
+        {
+            let mut g = of.lock().await;
+            let (ops, ctx) = &mut *g;
+            ops.truncate(ctx, 0).await?;
+        }
+        Ok(Some(Arc::new(of)))
+    }
+
     pub async fn open(
         &self,
         path: &Path,
@@ -819,25 +844,22 @@ impl VFS {
             flags
         };
         let landlock = landlock::active(task);
-        let follow = !(flags.contains(OpenFlags::O_PATH) && flags.contains(OpenFlags::O_NOFOLLOW));
+        let follow = !flags.contains(OpenFlags::O_NOFOLLOW);
         let resolve_result = match &landlock {
             Some(_) => self.walk_stable(path, root.clone(), follow, task).await,
-            None if follow => self
-                .resolve_path(path, root.clone(), task)
-                .await
-                .map(|i| alloc::vec![i]),
-            None => self
-                .resolve_path_nofollow(path, root.clone(), task)
-                .await
-                .map(|i| alloc::vec![i]),
+            None => {
+                let start = if path.is_absolute() {
+                    task.root.lock_save_irq().0.clone()
+                } else {
+                    root.clone()
+                };
+                self.walk(path, start, follow, Some(task)).await
+            }
         };
 
-        let target_inode = match resolve_result {
-            // The file/directory exists.
-            Ok(chain) => {
+        let (target_inode, magic_file) = match resolve_result {
+            Ok((chain, magic)) => {
                 if flags.contains(OpenFlags::O_CREAT | OpenFlags::O_EXCL) {
-                    // O_CREAT and O_EXCL were passed and the file exists. This is
-                    // an error.
                     return Err(FsError::AlreadyExists.into());
                 }
                 if let Some(domain) = &landlock {
@@ -847,127 +869,82 @@ impl VFS {
                     if directory && flags.bits() & 3 != 0 {
                         return Err(FsError::IsADirectory.into());
                     }
-                    let request = open_access(flags.bits(), directory);
-                    landlock::check(domain, &chain, request).await?;
+                    landlock::check(domain, &chain, open_access(flags.bits(), directory)).await?;
                 }
-                // The file exists, and we're not exclusively creating. Proceed.
-                chain.last().unwrap().clone()
+                (chain.last().unwrap().clone(), magic)
             }
-
-            // The path was not found.
-            Err(KernelError::Fs(FsError::NotFound)) => {
-                // If O_CREAT is specified, we should create it.
-                if flags.contains(OpenFlags::O_CREAT) {
-                    // Determine the target name and parent directory. If the path has no
-                    // explicit parent component (e.g., "foo"), use the provided `root`
-                    // (cwd or dirfd) as the parent directory.
-                    let file_name = path.file_name().ok_or(FsError::InvalidInput)?;
-                    let parent_inode = if let Some(parent_path) = path.parent() {
-                        self.resolve_path(parent_path, root.clone(), task).await?
-                    } else {
-                        root.clone()
-                    };
-
-                    // Ensure the parent is actually a directory before creating a
-                    // file in it.
-                    if parent_inode.getattr().await?.file_type != FileType::Directory {
-                        return Err(FsError::NotADirectory.into());
-                    }
-
-                    if let Some(domain) = &landlock {
-                        // A new file has no rules of its own, so its open rights are
-                        // its parent's. Checking them here denies before creating.
-                        let chain = self
-                            .parent_chain(path, &parent_inode, root.clone(), task)
-                            .await?;
-                        let request = MAKE_REG | open_access(flags.bits(), false);
-                        landlock::check(domain, &chain, request).await?;
-                    }
-                    let target_inode = parent_inode
-                        .create(file_name, FileType::File, mode, Some(date()))
+            Err(KernelError::Fs(FsError::NotFound)) if flags.contains(OpenFlags::O_CREAT) => {
+                let (parent_inode, file_name) =
+                    self.resolve_parent_dir(path, root.clone(), task).await?;
+                if let Some(domain) = &landlock {
+                    let chain = self
+                        .parent_chain(path, &parent_inode, root.clone(), task)
                         .await?;
-                    notify_create(parent_inode.id(), file_name, false).await;
-                    target_inode
-                } else {
-                    // O_CREAT was not specified, so NotFound is the correct error.
-                    return Err(FsError::NotFound.into());
+                    landlock::check(domain, &chain, MAKE_REG | open_access(flags.bits(), false))
+                        .await?;
                 }
+                let target_inode = parent_inode
+                    .create(file_name, FileType::File, mode, Some(date()))
+                    .await?;
+                notify_create(parent_inode.id(), file_name, false).await;
+                (target_inode, None)
             }
-
-            // Some other error occurred during resolution (e.g., NotADirectory
-            // mid-path).
             Err(e) => return Err(e),
         };
 
         let attr = target_inode.getattr().await?;
-
         if flags.contains(OpenFlags::O_DIRECTORY) && attr.file_type != FileType::Directory {
             return Err(FsError::NotADirectory.into());
         }
-
         if attr.file_type == FileType::Directory
             && (flags.contains(OpenFlags::O_WRONLY) || flags.contains(OpenFlags::O_RDWR))
         {
             return Err(FsError::IsADirectory.into());
         }
-
+        if let Some(src) = &magic_file
+            && let Some(of) = Self::reopen_magic_link(src, flags, path).await?
+        {
+            return Ok(of);
+        }
         if flags.contains(OpenFlags::O_PATH) {
             let mut of = OpenFile::new(Box::new(syscalls::mount::OpenTreeFile::empty()), flags);
             of.update(target_inode, path.to_owned());
             return Ok(Arc::new(of));
         }
-
         if flags.contains(OpenFlags::O_TRUNC)
             && attr.file_type == FileType::File
             && (flags.contains(OpenFlags::O_WRONLY) || flags.contains(OpenFlags::O_RDWR))
         {
-            // TODO: Check for write permissions on the inode itself.
             target_inode.truncate(0).await?;
             notify_modify(target_inode.id()).await;
         }
-
-        match attr.file_type {
-            FileType::File => {
-                let mut open_file =
-                    OpenFile::new(Box::new(RegFile::new(target_inode.clone())), flags);
-                open_file.update(target_inode, path.to_owned());
-
-                Ok(Arc::new(open_file))
-            }
-            FileType::Directory => {
-                let mut open_file =
-                    OpenFile::new(Box::new(DirFile::new(target_inode.clone())), flags);
-                open_file.update(target_inode, path.to_owned());
-
-                Ok(Arc::new(open_file))
-            }
-            FileType::Symlink => Err(FsError::Loop.into()),
-            FileType::BlockDevice(_) => Err(FsError::NoDevice.into()),
-            FileType::CharDevice(char_dev_descriptor) => {
-                let char_driver = DM
+        let fops: Box<dyn fops::FileOps> = match attr.file_type {
+            FileType::File => Box::new(RegFile::new(target_inode.clone())),
+            FileType::Directory => Box::new(DirFile::new(target_inode.clone())),
+            FileType::Symlink => return Err(FsError::Loop.into()),
+            FileType::BlockDevice(_) => return Err(FsError::NoDevice.into()),
+            FileType::CharDevice(d) => {
+                let drv = DM
                     .lock_save_irq()
-                    .find_char_driver(char_dev_descriptor.major)
+                    .find_char_driver(d.major)
                     .ok_or(FsError::NoDevice)?;
-
-                let mut open_file = char_driver
-                    .get_device(char_dev_descriptor.minor)
+                let mut of = drv
+                    .get_device(d.minor)
                     .ok_or(FsError::NoDevice)?
                     .open(flags)?;
-
-                if let Some(of) = Arc::get_mut(&mut open_file) {
-                    of.update(target_inode, path.to_owned());
+                if let Some(f) = Arc::get_mut(&mut of) {
+                    f.update(target_inode, path.to_owned());
                 }
-
-                Ok(open_file)
+                return Ok(of);
             }
             FileType::Fifo => {
-                let fops = pipe::open_fifo(mp_key(target_inode.id()), flags).await?;
-                let mut open_file = OpenFile::new(fops, flags);
-                open_file.update(target_inode, path.to_owned());
-                Ok(Arc::new(open_file))
+                pipe::open_pipe_chan(Some(mp_key(target_inode.id())), None, flags).await?
             }
-            FileType::Socket => Err(FsError::NoDeviceOrAddress.into()),
-        }
+            FileType::Socket => return Err(FsError::NoDeviceOrAddress.into()),
+        };
+        let mut open_file = OpenFile::new(fops, flags);
+        open_file.update(target_inode, path.to_owned());
+        Ok(Arc::new(open_file))
     }
 
     pub async fn mkdir(
@@ -984,33 +961,16 @@ impl VFS {
 
             // The path does not exist, we need to create it.
             Err(KernelError::Fs(FsError::NotFound)) => {
-                // Determine the new directory name.
-                let dir_name = path.file_name().ok_or(FsError::InvalidInput)?;
-
-                // Resolve the parent directory.  If the path has no parent
-                // component (e.g., \"foo\"), treat the provided `root`
-                // directory (AT_FDCWD / cwd / dirfd) as the parent.
-                let parent_inode = if let Some(parent_path) = path.parent() {
-                    self.resolve_path(parent_path, root.clone(), task).await?
-                } else {
-                    root.clone()
-                };
-
-                // Verify that the parent is actually a directory.
-                if parent_inode.getattr().await?.file_type != FileType::Directory {
-                    return Err(FsError::NotADirectory.into());
-                }
-
+                let (parent_inode, dir_name) =
+                    self.resolve_parent_dir(path, root.clone(), task).await?;
                 if landlock::active(task).is_some() {
                     let chain = self.parent_chain(path, &parent_inode, root, task).await?;
                     landlock::check_in(task, &chain, MAKE_DIR).await?;
                 }
-                // Delegate the creation to the filesystem-specific inode.
                 parent_inode
                     .create(dir_name, FileType::Directory, mode, Some(date()))
                     .await?;
                 notify_create(parent_inode.id(), dir_name, true).await;
-
                 Ok(())
             }
 
@@ -1043,23 +1003,10 @@ impl VFS {
             _ => { /* Regular unlink */ }
         }
 
-        // Determine the parent directory inode in which to perform the unlink.
-        let parent_inode = if let Some(parent_path) = path.parent() {
-            self.resolve_path(parent_path, root.clone(), task).await?
-        } else {
-            root.clone()
-        };
-
+        let (parent_inode, name) = self.resolve_parent_dir(path, root.clone(), task).await?;
         let parent_attr = parent_inode.getattr().await?;
-
-        // Ensure the parent really is a directory.
-        if parent_attr.file_type != FileType::Directory {
-            return Err(FsError::NotADirectory.into());
-        }
-
         {
             let creds = task.creds.lock_save_irq();
-
             if attr.permissions.contains(FilePermissions::S_ISVTX)
                 && attr.uid != creds.euid()
                 && parent_attr.uid != creds.euid()
@@ -1067,10 +1014,6 @@ impl VFS {
                 creds.caps().check_capable(CapabilitiesFlags::CAP_FOWNER)?;
             }
         }
-
-        // Extract the final component (name) and perform the unlink on the parent.
-        let name = path.file_name().ok_or(FsError::InvalidInput)?;
-
         if landlock::active(task).is_some() {
             let chain = self.parent_chain(path, &parent_inode, root, task).await?;
             let request = if remove_dir { REMOVE_DIR } else { REMOVE_FILE };
@@ -1109,19 +1052,8 @@ impl VFS {
         match self.resolve_path(link, root.clone(), task).await {
             Ok(_) => Err(FsError::AlreadyExists.into()),
             Err(KernelError::Fs(FsError::NotFound)) => {
-                let name = link.file_name().ok_or(FsError::InvalidInput)?;
-
-                let parent_inode = if let Some(parent_path) = link.parent() {
-                    self.resolve_path(parent_path, root.clone(), task).await?
-                } else {
-                    root.clone()
-                };
-
-                // verify that the parent inode is a directory
-                if parent_inode.getattr().await?.file_type != FileType::Directory {
-                    return Err(FsError::NotADirectory.into());
-                }
-
+                let (parent_inode, name) =
+                    self.resolve_parent_dir(link, root.clone(), task).await?;
                 if landlock::active(task).is_some() {
                     let chain = self.parent_chain(link, &parent_inode, root, task).await?;
                     landlock::check_in(task, &chain, MAKE_SYM).await?;

@@ -80,16 +80,16 @@ impl Inode for PipeInode {
 }
 
 #[derive(Clone)]
-struct PipeChan {
+pub(crate) struct PipeChan {
     buf: KPipe,
     counts: CondVar<FifoCounts>,
 }
 
 static FIFOS: SpinLock<BTreeMap<(u64, u64), Arc<PipeChan>>> = SpinLock::new(BTreeMap::new());
 
-struct PipeEnd {
-    chan: Arc<PipeChan>,
-    fifo_key: Option<(u64, u64)>,
+pub struct PipeEnd {
+    pub(crate) chan: Arc<PipeChan>,
+    pub(crate) fifo_key: Option<(u64, u64)>,
     can_read: bool,
     can_write: bool,
 }
@@ -178,6 +178,9 @@ impl Drop for PipeEnd {
 impl FileOps for PipeEnd {
     fn is_pipe(&self) -> bool {
         true
+    }
+    fn as_pipe_end(&self) -> Option<&PipeEnd> {
+        Some(self)
     }
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
         let chan = self.chan.clone();
@@ -345,54 +348,16 @@ pub async fn sys_pipe2(ctx: &ProcessCtx, fds: TUA<[Fd; 2]>, flags: u32) -> Resul
     Ok(0)
 }
 
-pub(crate) async fn open_fifo(key: (u64, u64), flags: OpenFlags) -> Result<Box<dyn FileOps>> {
-    let acc = flags & OpenFlags::O_ACCMODE;
-    let (can_read, can_write) = (acc != OpenFlags::O_WRONLY, acc != OpenFlags::O_RDONLY);
-    let nonblock = flags.contains(OpenFlags::O_NONBLOCK);
-    let mut action = FifoOpenAction::Ready;
-    let chan = {
-        let mut map = FIFOS.lock_save_irq();
-        let (c, inserted) = if let Some(existing) = map.get(&key) {
-            (existing.clone(), false)
-        } else {
-            if map.len() >= MAX_NAMED_FIFOS {
-                map.retain(|_, v| {
-                    let mut idle = false;
-                    v.counts.update(|c| {
-                        idle = c.readers == 0 && c.writers == 0;
-                        WakeupType::None
-                    });
-                    !idle
-                });
-                if map.len() >= MAX_NAMED_FIFOS {
-                    return Err(KernelError::NoSpace);
-                }
-            }
-            let fresh = Arc::new(PipeChan {
-                buf: KPipe::new()?,
-                counts: CondVar::new(FifoCounts::default()),
-            });
-            (fresh, true)
-        };
-        c.counts.update(|cnt| {
-            action = try_open_fifo(cnt, can_read, can_write, nonblock);
-            if action == FifoOpenAction::NoReaderEnxio {
-                WakeupType::None
-            } else {
-                WakeupType::All
-            }
-        });
-        if action == FifoOpenAction::NoReaderEnxio {
-            return Err(FsError::NoDeviceOrAddress.into());
-        }
-        if inserted {
-            map.insert(key, c.clone());
-        }
-        c
-    };
+async fn apply_pipe_open(
+    chan: Arc<PipeChan>,
+    fifo_key: Option<(u64, u64)>,
+    can_read: bool,
+    can_write: bool,
+    action: FifoOpenAction,
+) -> Result<Box<dyn FileOps>> {
     let end = PipeEnd {
         chan: chan.clone(),
-        fifo_key: Some(key),
+        fifo_key,
         can_read,
         can_write,
     };
@@ -415,4 +380,72 @@ pub(crate) async fn open_fifo(key: (u64, u64), flags: OpenFlags) -> Result<Box<d
         return Err(KernelError::Interrupted);
     }
     Ok(Box::new(end))
+}
+
+fn try_open_chan(
+    c: &PipeChan,
+    can_read: bool,
+    can_write: bool,
+    nonblock: bool,
+) -> Result<FifoOpenAction> {
+    let mut action = FifoOpenAction::Ready;
+    c.counts.update(|cnt| {
+        action = try_open_fifo(cnt, can_read, can_write, nonblock);
+        if action == FifoOpenAction::NoReaderEnxio {
+            WakeupType::None
+        } else {
+            WakeupType::All
+        }
+    });
+    if action == FifoOpenAction::NoReaderEnxio {
+        return Err(FsError::NoDeviceOrAddress.into());
+    }
+    Ok(action)
+}
+
+pub(crate) async fn open_pipe_chan(
+    key: Option<(u64, u64)>,
+    existing: Option<Arc<PipeChan>>,
+    flags: OpenFlags,
+) -> Result<Box<dyn FileOps>> {
+    let acc = flags & OpenFlags::O_ACCMODE;
+    let (can_read, can_write) = (acc != OpenFlags::O_WRONLY, acc != OpenFlags::O_RDONLY);
+    let nonblock = flags.contains(OpenFlags::O_NONBLOCK);
+    let (chan, action) = if let Some(c) = existing {
+        let a = try_open_chan(&c, can_read, can_write, nonblock)?;
+        (c, a)
+    } else {
+        let k = key.ok_or(FsError::NoDeviceOrAddress)?;
+        let mut map = FIFOS.lock_save_irq();
+        let (c, inserted) = if let Some(found) = map.get(&k) {
+            (found.clone(), false)
+        } else {
+            if map.len() >= MAX_NAMED_FIFOS {
+                map.retain(|_, v| {
+                    let mut idle = false;
+                    v.counts.update(|c| {
+                        idle = c.readers == 0 && c.writers == 0;
+                        WakeupType::None
+                    });
+                    !idle
+                });
+                if map.len() >= MAX_NAMED_FIFOS {
+                    return Err(KernelError::NoSpace);
+                }
+            }
+            (
+                Arc::new(PipeChan {
+                    buf: KPipe::new()?,
+                    counts: CondVar::new(FifoCounts::default()),
+                }),
+                true,
+            )
+        };
+        let a = try_open_chan(&c, can_read, can_write, nonblock)?;
+        if inserted {
+            map.insert(k, c.clone());
+        }
+        (c, a)
+    };
+    apply_pipe_open(chan, key, can_read, can_write, action).await
 }

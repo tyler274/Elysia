@@ -110,6 +110,14 @@ impl MemFd {
         self.backing.clone()
     }
 
+    pub(crate) fn reopen(&self) -> Self {
+        Self {
+            backing: self.backing.clone(),
+            size: self.size.clone(),
+            seals: self.seals.clone(),
+        }
+    }
+
     pub fn get_seals(&self) -> u32 {
         self.seals.load(Ordering::Acquire)
     }

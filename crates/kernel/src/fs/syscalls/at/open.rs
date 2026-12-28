@@ -113,6 +113,11 @@ pub async fn sys_openat2(
         return Err(KernelError::TryAgain);
     }
     let flags = OpenFlags::from_bits_truncate(how_flags as u32);
+    let flags = if flags.contains(OpenFlags::O_PATH) {
+        flags & !(OpenFlags::O_CREAT | OpenFlags::O_EXCL | OpenFlags::O_TRUNC)
+    } else {
+        flags
+    };
     let umask = *task.process.umask.lock_save_irq() as u16;
     let mode = FilePermissions::from_bits_retain((how_mode as u16) & !umask);
     let file = if !openat2_requires_restricted_walk(how_resolve) {
@@ -135,6 +140,7 @@ pub async fn sys_openat2(
         let mut cur = anchor.clone();
         let mut chain = alloc::vec![anchor.clone()];
         let (mut walk, mut created_new) = (Openat2Walk::new(path.as_str(), how_resolve), false);
+        let mut magic_file = None;
         loop {
             let (comp, is_last) = match walk.next_step().map_err(map_open_how_err)? {
                 WalkStep::Done => break,
@@ -174,7 +180,28 @@ pub async fn sys_openat2(
                     return Err(FsError::Loop.into());
                 }
                 openat2_check_symlink(how_resolve, false).map_err(map_open_how_err)?;
-                let magic = next.follow_link().await?;
+                let pf = is_last
+                    .then(|| {
+                        next.as_any()
+                            .downcast_ref::<crate::drivers::fs::proc::task::fd::ProcFdFile>()
+                    })
+                    .flatten();
+                let magic = if let Some(p) = pf {
+                    let f = p.target_file()?;
+                    let inode = f.inode();
+                    magic_file = Some(f);
+                    if inode.is_none() {
+                        if path.as_str().ends_with('/') {
+                            return Err(FsError::NotADirectory.into());
+                        }
+                        cur = next;
+                        chain.push(cur.clone());
+                        break;
+                    }
+                    inode
+                } else {
+                    next.follow_link().await?
+                };
                 let link_str = if magic.is_some() {
                     String::new()
                 } else {
@@ -229,12 +256,18 @@ pub async fn sys_openat2(
             cur.truncate(0).await?;
             crate::process::inotify::notify_modify(cur.id()).await;
         }
-        let mut of = match ft {
-            FileType::Directory => OpenFile::new(Box::new(DirFile::new(cur.clone())), flags),
-            _ => OpenFile::new(Box::new(RegFile::new(cur.clone())), flags),
-        };
-        of.update(cur, path.to_owned());
-        Arc::new(of)
+        if let Some(src) = &magic_file
+            && let Some(reopened) = VFS::reopen_magic_link(src, flags, path).await?
+        {
+            reopened
+        } else {
+            let mut f = match ft {
+                FileType::Directory => OpenFile::new(Box::new(DirFile::new(cur.clone())), flags),
+                _ => OpenFile::new(Box::new(RegFile::new(cur.clone())), flags),
+            };
+            f.update(cur, path.to_owned());
+            Arc::new(f)
+        }
     };
     Ok(task
         .fd_table

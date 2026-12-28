@@ -116,6 +116,66 @@ pub const fn close_fifo_end(counts: &mut FifoCounts, can_read: bool, can_write: 
     counts.readers == 0 && counts.writers == 0
 }
 
+/// Kind of underlying open file description referenced by a `/proc/<pid>/fd/<n>` magic link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MagicLinkTarget {
+    /// Anonymous pipe or named FIFO sharing an existing live channel.
+    Pipe,
+    /// Network or Unix socket.
+    Socket,
+    /// Inode-backed file, directory, char device, or memfd.
+    Inode,
+    /// Descriptor with no backing inode (e.g. eventfd, epoll, signalfd, timerfd).
+    NoInode,
+}
+
+/// Action taken when opening a `/proc/<pid>/fd/<n>` magic link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MagicLinkOpenAction {
+    /// Refuse to follow because `O_NOFOLLOW` was set without `O_PATH` (`ELOOP`).
+    RefuseNoFollowEloop,
+    /// Return an `O_PATH` descriptor without blocking or mutating target reference counts.
+    PathOnly,
+    /// Reject with `ENXIO` because the target is a socket or inode-less descriptor.
+    RejectEnxio,
+    /// Attach a new pipe/FIFO endpoint to the existing live channel.
+    ReopenPipeChan,
+    /// Re-open the underlying live inode or memfd with an independent file description.
+    ReopenInode,
+}
+
+/// Decides how `open(2)` handles a `/proc/<pid>/fd/<n>` magic link.
+///
+/// Precedence:
+/// 1. `O_PATH | O_NOFOLLOW` returns a path-only descriptor without following.
+/// 2. `O_NOFOLLOW` without `O_PATH` fails with `ELOOP`.
+/// 3. `O_PATH` returns a path-only descriptor without blocking or updating pipe counts.
+/// 4. Sockets and inode-less descriptors fail with `ENXIO`.
+/// 5. Pipes/FIFOs re-attach to the existing live channel.
+/// 6. Inode-backed descriptors re-open the live inode with an independent offset and flags.
+#[must_use]
+pub const fn decide_magic_link_open(
+    target: MagicLinkTarget,
+    o_path: bool,
+    o_nofollow: bool,
+) -> MagicLinkOpenAction {
+    if o_nofollow {
+        return if o_path {
+            MagicLinkOpenAction::PathOnly
+        } else {
+            MagicLinkOpenAction::RefuseNoFollowEloop
+        };
+    }
+    if o_path {
+        return MagicLinkOpenAction::PathOnly;
+    }
+    match target {
+        MagicLinkTarget::Pipe => MagicLinkOpenAction::ReopenPipeChan,
+        MagicLinkTarget::Socket | MagicLinkTarget::NoInode => MagicLinkOpenAction::RejectEnxio,
+        MagicLinkTarget::Inode => MagicLinkOpenAction::ReopenInode,
+    }
+}
+
 /// Decides the result of an `O_NONBLOCK` pipe read.
 #[must_use]
 pub const fn decide_nonblock_read(bytes_read: usize, writer_gone: bool) -> NonblockReadDecision {
@@ -221,6 +281,96 @@ mod tests {
         );
         assert!(close_fifo_end(&mut c, true, true));
     }
+    #[test]
+    fn magic_link_open_precedence_matrix() {
+        let targets = [
+            MagicLinkTarget::Pipe,
+            MagicLinkTarget::Socket,
+            MagicLinkTarget::Inode,
+            MagicLinkTarget::NoInode,
+        ];
+        for t in targets {
+            assert_eq!(
+                decide_magic_link_open(t, true, true),
+                MagicLinkOpenAction::PathOnly
+            );
+            assert_eq!(
+                decide_magic_link_open(t, false, true),
+                MagicLinkOpenAction::RefuseNoFollowEloop
+            );
+            assert_eq!(
+                decide_magic_link_open(t, true, false),
+                MagicLinkOpenAction::PathOnly
+            );
+        }
+        assert_eq!(
+            decide_magic_link_open(MagicLinkTarget::Pipe, false, false),
+            MagicLinkOpenAction::ReopenPipeChan
+        );
+        assert_eq!(
+            decide_magic_link_open(MagicLinkTarget::Socket, false, false),
+            MagicLinkOpenAction::RejectEnxio
+        );
+        assert_eq!(
+            decide_magic_link_open(MagicLinkTarget::NoInode, false, false),
+            MagicLinkOpenAction::RejectEnxio
+        );
+        assert_eq!(
+            decide_magic_link_open(MagicLinkTarget::Inode, false, false),
+            MagicLinkOpenAction::ReopenInode
+        );
+    }
+
+    #[test]
+    fn anonymous_pipe_reopen_via_magic_link_keeps_peer_and_eof() {
+        let mut c = FifoCounts {
+            readers: 1,
+            writers: 1,
+        };
+        assert_eq!(
+            try_open_fifo(&mut c, false, true, false),
+            FifoOpenAction::Ready
+        );
+        assert_eq!(
+            c,
+            FifoCounts {
+                readers: 1,
+                writers: 2
+            }
+        );
+        assert!(!close_fifo_end(&mut c, false, true));
+        assert_eq!(
+            c,
+            FifoCounts {
+                readers: 1,
+                writers: 1
+            }
+        );
+        assert!(!close_fifo_end(&mut c, false, true));
+        assert_eq!(
+            c,
+            FifoCounts {
+                readers: 1,
+                writers: 0
+            }
+        );
+        let mut wr_only = FifoCounts {
+            readers: 0,
+            writers: 1,
+        };
+        assert_eq!(
+            try_open_fifo(&mut wr_only, false, true, true),
+            FifoOpenAction::NoReaderEnxio
+        );
+        assert_eq!(
+            wr_only,
+            FifoCounts {
+                readers: 0,
+                writers: 1
+            }
+        );
+        assert!(close_fifo_end(&mut c, true, false));
+    }
 }
 
 #[cfg(kani)]
@@ -258,6 +408,52 @@ mod kani_proofs {
             );
             assert_eq!(c.readers, 0);
             assert_eq!(c.writers, w);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_magic_link_open_policy_exhaustive() {
+        let tag: u8 = kani::any();
+        let target = match tag & 3 {
+            0 => MagicLinkTarget::Pipe,
+            1 => MagicLinkTarget::Socket,
+            2 => MagicLinkTarget::Inode,
+            _ => MagicLinkTarget::NoInode,
+        };
+        let o_path: bool = kani::any();
+        let o_nofollow: bool = kani::any();
+        let act = decide_magic_link_open(target, o_path, o_nofollow);
+        if o_path {
+            assert_eq!(act, MagicLinkOpenAction::PathOnly);
+        } else if o_nofollow {
+            assert_eq!(act, MagicLinkOpenAction::RefuseNoFollowEloop);
+        } else {
+            match target {
+                MagicLinkTarget::Pipe => assert_eq!(act, MagicLinkOpenAction::ReopenPipeChan),
+                MagicLinkTarget::Socket | MagicLinkTarget::NoInode => {
+                    assert_eq!(act, MagicLinkOpenAction::RejectEnxio)
+                }
+                MagicLinkTarget::Inode => assert_eq!(act, MagicLinkOpenAction::ReopenInode),
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_pipe_reopen_with_live_peer_is_ready() {
+        let r: usize = kani::any();
+        let w: usize = kani::any();
+        let can_read: bool = kani::any();
+        let can_write: bool = kani::any();
+        let nonblock: bool = kani::any();
+        if r >= 1 && w >= 1 && r < usize::MAX && w < usize::MAX {
+            let mut c = FifoCounts {
+                readers: r,
+                writers: w,
+            };
+            let act = try_open_fifo(&mut c, can_read, can_write, nonblock);
+            assert_eq!(act, FifoOpenAction::Ready);
+            assert_eq!(c.readers, r + usize::from(can_read));
+            assert_eq!(c.writers, w + usize::from(can_write));
         }
     }
 }

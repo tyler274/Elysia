@@ -456,31 +456,17 @@ fn test_symlink() {
     file.write_all(b"Hello, world!")
         .expect("Failed to write to file");
 
-    unsafe {
-        let ret = libc::symlink(c_path.as_ptr(), c_link.as_ptr());
-        if ret < 0 {
-            panic!("symlink failed");
-        }
-
-        let mut file = File::open(link).expect("Failed to open file");
-        let mut string = String::new();
-        file.read_to_string(&mut string)
-            .expect("Failed to read from file");
-        if string != "Hello, world!" {
-            panic!("symlink failed");
-        }
-        let ret = libc::readlink(
-            c_link.as_ptr(),
-            buffer.as_mut_ptr().cast::<libc::c_char>(),
-            buffer.len(),
-        );
-        if ret < 0 {
-            panic!("readlink failed");
-        }
-        if buffer != *b"/tmp/symlink_test" {
-            panic!("readlink failed");
-        }
-    }
+    std::os::unix::fs::symlink(path, link).expect("symlink failed");
+    let mut file = File::open(link).expect("Failed to open file");
+    let mut string = String::new();
+    file.read_to_string(&mut string)
+        .expect("Failed to read from file");
+    assert_eq!(string, "Hello, world!");
+    assert_eq!(
+        fs::read_link(link).expect("readlink failed").to_str(),
+        Some(path)
+    );
+    let _ = (c_path, c_link, &mut buffer);
     fs::remove_file(path).expect("Failed to delete file");
     fs::remove_file(link).expect("Failed to delete link");
 }
@@ -1130,3 +1116,131 @@ fn test_mprotect_cannot_upgrade_readonly_shared_mapping() {
 }
 
 register_test!(test_mprotect_cannot_upgrade_readonly_shared_mapping);
+
+fn test_proc_fd_magic_link_semantics() {
+    use std::io::{Read, Seek, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::net::UnixStream;
+
+    // 1. Anonymous pipe2 re-open via /dev/fd/<wfd>, /proc/self/fd/<wfd>, /proc/thread-self/fd/<wfd>.
+    let (mut reader, writer) = std::io::pipe().expect("pipe");
+    let wfd = writer.as_raw_fd();
+    for prefix in ["/dev/fd", "/proc/self/fd", "/proc/thread-self/fd"] {
+        let path = format!("{prefix}/{wfd}");
+        let mut w2 = OpenOptions::new().write(true).open(&path).expect(&path);
+        let msg = b"magic-pipe!";
+        w2.write_all(msg).expect("write reopened pipe");
+        let mut buf = [0u8; 32];
+        assert_eq!(reader.read(&mut buf).expect("read pipe"), msg.len());
+        assert_eq!(&buf[..msg.len()], msg);
+    }
+    let dev_fd = format!("/dev/fd/{wfd}");
+    // Pipe O_PATH succeeds without blocking or altering writer counts.
+    drop(
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH)
+            .open(&dev_fd)
+            .expect("pipe O_PATH"),
+    );
+    // O_NOFOLLOW rejects with ELOOP; O_PATH | O_NOFOLLOW returns the symlink fd.
+    let err = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&dev_fd)
+        .unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+    drop(
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(&dev_fd)
+            .expect("pipe O_PATH|O_NOFOLLOW"),
+    );
+    // Re-open keeps reader EOF intact until all writer ends close.
+    let mut w_dup = OpenOptions::new()
+        .write(true)
+        .open(&dev_fd)
+        .expect("reopen wfd");
+    drop(writer);
+    w_dup.write_all(b"eof").expect("write after orig close");
+    drop(w_dup);
+    let mut tail = Vec::new();
+    reader.read_to_end(&mut tail).expect("read to eof");
+    assert_eq!(tail, b"eof");
+
+    // Closed reader + O_WRONLY | O_NONBLOCK -> ENXIO.
+    let (r2, w2) = std::io::pipe().expect("pipe2");
+    drop(r2);
+    let err = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/dev/fd/{}", w2.as_raw_fd()))
+        .unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::ENXIO));
+    drop(w2);
+
+    // 2. Socket magic-link open returns ENXIO unless O_PATH is set.
+    let (s0, s1) = UnixStream::pair().expect("socketpair");
+    let spath = format!("/proc/self/fd/{}", s0.as_raw_fd());
+    let err = OpenOptions::new().read(true).open(&spath).unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::ENXIO));
+    drop(
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH)
+            .open(&spath)
+            .expect("socket O_PATH"),
+    );
+    drop((s0, s1));
+
+    // 3. Unlinked regular file reopen has independent offset.
+    let pid = std::process::id();
+    let tmp = format!("/tmp/magic-unlinked-{pid}");
+    let mut uf = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(libc::O_CLOEXEC)
+        .open(&tmp)
+        .expect("create tmp");
+    fs::remove_file(&tmp).expect("unlink tmp");
+    let data = b"unlinked-payload";
+    uf.write_all(data).expect("write unlinked");
+    let parent_link = format!("/proc/{pid}/fd/{}", uf.as_raw_fd());
+    let mut u2 = OpenOptions::new()
+        .read(true)
+        .open(&parent_link)
+        .expect("reopen unlinked");
+    let mut rbuf = [0u8; 32];
+    assert_eq!(u2.read(&mut rbuf).expect("read reopened"), data.len());
+    assert_eq!(&rbuf[..data.len()], data);
+    assert_eq!(uf.stream_position().expect("pos"), data.len() as u64);
+    drop(u2);
+
+    // 4. Cross-UID isolation denies open and readlink on parent's /proc/<pid>/fd/<n>.
+    let denied = |e: std::io::Error| matches!(e.raw_os_error(), Some(libc::EPERM | libc::EACCES));
+    let status = unsafe {
+        let child = libc::fork();
+        assert!(child >= 0);
+        if child == 0 {
+            if libc::setgid(1000) != 0 || libc::setuid(1000) != 0 {
+                libc::_exit(2);
+            }
+            let ok = File::open(&parent_link).is_err_and(denied)
+                && fs::read_link(&parent_link).is_err_and(denied);
+            libc::_exit(if ok { 0 } else { 1 });
+        }
+        let mut st = 0;
+        assert_eq!(libc::waitpid(child, &mut st, 0), child);
+        st
+    };
+    assert!(
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+        "status={status}"
+    );
+    drop(uf);
+}
+
+register_test!(test_proc_fd_magic_link_semantics);

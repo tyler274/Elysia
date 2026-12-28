@@ -164,9 +164,12 @@ pub trait FileOps: Send + Sync {
         Ok(())
     }
 
-    /// Returns `true` when this open file description is a pipe endpoint.
     fn is_pipe(&self) -> bool {
         false
+    }
+
+    fn as_pipe_end(&self) -> Option<&crate::fs::pipe::PipeEnd> {
+        None
     }
 
     async fn splice_into(

@@ -1,6 +1,9 @@
 use crate::drivers::fs::proc::{get_inode_id, procfs};
+use crate::fs::open_file::OpenFile;
 use crate::process::fd_table::Fd;
+use crate::process::ptrace::check_ptrace_or_vm_access;
 use crate::process::{Tid, find_task_by_tid};
+use crate::sched::current_work;
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
 use alloc::format;
@@ -127,6 +130,14 @@ impl ProcFdFile {
             fd,
         }
     }
+    pub(crate) fn target_file(&self) -> Result<Arc<OpenFile>> {
+        let task = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
+        check_ptrace_or_vm_access(&current_work(), &task, security::ptrace::PtraceMode::Read)?;
+        task.fd_table
+            .lock_save_irq()
+            .get(Fd(self.fd))
+            .ok_or_else(|| FsError::NotFound.into())
+    }
 }
 
 #[async_trait]
@@ -140,40 +151,26 @@ impl SimpleFile for ProcFdFile {
     }
 
     async fn read(&self) -> Result<Vec<u8>> {
-        let task = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
-        let fd_entry = task
-            .fd_table
-            .lock_save_irq()
-            .get(Fd(self.fd))
-            .ok_or(FsError::NotFound)?;
-        let (_, ctx) = &mut *fd_entry.lock().await;
-        let info_string = format!("pos: {}\nflags: {}", ctx.pos, ctx.flags.bits());
-        if self.fd_info {
-            Ok(info_string.into_bytes())
-        } else {
-            Err(KernelError::NotSupported)
+        if !self.fd_info {
+            return Err(KernelError::NotSupported);
         }
+        let fd_entry = self.target_file()?;
+        let (_, ctx) = &mut *fd_entry.lock().await;
+        Ok(format!("pos: {}\nflags: {}", ctx.pos, ctx.flags.bits()).into_bytes())
     }
 
     async fn readlink(&self) -> Result<PathBuf> {
-        if !self.fd_info {
-            if let Some(task) = find_task_by_tid(self.tid) {
-                let Some(file) = task.fd_table.lock_save_irq().get(Fd(self.fd)) else {
-                    return Err(FsError::NotFound.into());
-                };
-                if let Some(path) = file.path() {
-                    Ok(path.to_owned())
-                } else {
-                    let (ops, _) = &*file.lock().await;
-                    ops.anonymous_name()
-                        .map(PathBuf::from)
-                        .ok_or(KernelError::NotSupported)
-                }
-            } else {
-                Err(FsError::NotFound.into())
-            }
+        if self.fd_info {
+            return Err(KernelError::NotSupported);
+        }
+        let file = self.target_file()?;
+        if let Some(path) = file.path() {
+            Ok(path.to_owned())
         } else {
-            Err(KernelError::NotSupported)
+            let (ops, _) = &*file.lock().await;
+            ops.anonymous_name()
+                .map(PathBuf::from)
+                .ok_or(KernelError::NotSupported)
         }
     }
 
@@ -181,12 +178,6 @@ impl SimpleFile for ProcFdFile {
         if self.fd_info {
             return Ok(None);
         }
-        let task = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
-        let file = task
-            .fd_table
-            .lock_save_irq()
-            .get(Fd(self.fd))
-            .ok_or(FsError::NotFound)?;
-        Ok(file.inode())
+        Ok(self.target_file()?.inode())
     }
 }

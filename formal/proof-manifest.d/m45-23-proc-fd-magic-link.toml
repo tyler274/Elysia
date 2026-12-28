@@ -1,0 +1,27 @@
+[[entry]]
+proof = "formal/verus/m45_23_proc_fd_magic_link.rs"
+targets = [
+    "crates/fs/pipe/src/lib.rs",
+]
+symbols = [
+    "MagicLinkTarget",
+    "MagicLinkOpenAction",
+    "decide_magic_link_open",
+    "try_open_fifo",
+    "close_fifo_end",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/M45_23ProcFdMagicLink.lean"
+targets = [
+    "crates/fs/pipe/src/lib.rs",
+    "formal/verus/m45_23_proc_fd_magic_link.rs",
+]
+symbols = [
+    "MagicLinkTarget",
+    "MagicLinkOpenAction",
+    "decide_magic_link_open",
+    "try_open_fifo",
+]
+binding = "model-bound"
