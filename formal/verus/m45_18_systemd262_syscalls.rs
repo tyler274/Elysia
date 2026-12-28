@@ -206,11 +206,11 @@ pub fn check_key_access_gate(
     ((perm & KEY_PERM_VALID_MASK) != 0u32)
 }
 
-pub fn check_netfilter_admin(euid: u32, has_cap_net_admin: bool) -> (ok: bool)
+pub fn check_netfilter_admin(has_cap_net_admin: bool) -> (ok: bool)
     ensures
-        ok == (euid == 0u32 || has_cap_net_admin),
+        ok == has_cap_net_admin,
 {
-    euid == 0u32 || has_cap_net_admin
+    has_cap_net_admin
 }
 
 fn main() {}

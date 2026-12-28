@@ -514,7 +514,6 @@ fn kani_conntrack_hint_record_bounds_safe() {
 #[kani::solver(cadical)]
 fn kani_authorize_netfilter_op_exact() {
     use crate::control::authorize_netfilter_op;
-    let euid: u32 = kani::any();
     let has_cap: bool = kani::any();
-    assert_eq!(authorize_netfilter_op(euid, has_cap), euid == 0 || has_cap);
+    assert_eq!(authorize_netfilter_op(has_cap), has_cap);
 }

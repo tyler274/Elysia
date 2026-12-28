@@ -91,16 +91,16 @@ theorem keyring_insert_bounded (count payloadLen descLen : Nat)
   simp only [keyringCanInsert, Bool.and_eq_true, decide_eq_true_eq] at h
   omega
 
-/-- Abstract `NETLINK_NETFILTER` `CAP_NET_ADMIN` authorization gate. -/
-def authorizeNetfilter (euid : Nat) (hasCapNetAdmin : Bool) : Bool :=
-  euid == 0 || hasCapNetAdmin
+/-- Abstract `NETLINK_NETFILTER` `CAP_NET_ADMIN` authorization gate (no UID 0 bypass). -/
+def authorizeNetfilter (hasCapNetAdmin : Bool) : Bool :=
+  hasCapNetAdmin
 
-theorem non_root_without_cap_net_admin_denied (euid : Nat) (hne : euid ≠ 0) :
-    authorizeNetfilter euid false = false := by
-  simp [authorizeNetfilter, hne]
+theorem without_cap_net_admin_denied :
+    authorizeNetfilter false = false := by
+  rfl
 
-theorem root_or_cap_net_admin_allowed :
-    authorizeNetfilter 0 false = true ∧ authorizeNetfilter 1000 true = true := by
-  decide
+theorem cap_net_admin_allowed :
+    authorizeNetfilter true = true := by
+  rfl
 
 end M45_18Systemd262Syscalls

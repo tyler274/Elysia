@@ -85,10 +85,7 @@ impl NetfilterNetlinkSocket {
         {
             let caller = current_work();
             let creds = caller.creds.lock_save_irq();
-            if !authorize_netfilter_op(
-                creds.euid().into(),
-                creds.caps().is_capable(CapabilitiesFlags::CAP_NET_ADMIN),
-            ) {
+            if !authorize_netfilter_op(creds.caps().is_capable(CapabilitiesFlags::CAP_NET_ADMIN)) {
                 return Err(KernelError::NotPermitted);
             }
         }
@@ -159,44 +156,38 @@ impl SocketOps for NetfilterNetlinkSocket {
     }
     async fn recv(
         &mut self,
-        ctx: &mut FileCtx,
-        buf: UA,
-        count: usize,
+        c: &mut FileCtx,
+        b: UA,
+        n: usize,
         _f: RecvFlags,
     ) -> Result<(usize, Option<SockAddr>)> {
-        self.process_recv(ctx, buf, count).await
+        self.process_recv(c, b, n).await
     }
     async fn recvfrom(
         &mut self,
-        ctx: &mut FileCtx,
-        buf: UA,
-        count: usize,
+        c: &mut FileCtx,
+        b: UA,
+        n: usize,
         _f: RecvFlags,
         _a: Option<SockAddr>,
     ) -> Result<(usize, Option<SockAddr>)> {
-        self.process_recv(ctx, buf, count).await
+        self.process_recv(c, b, n).await
     }
-    async fn send(
-        &mut self,
-        _c: &mut FileCtx,
-        buf: UA,
-        count: usize,
-        _f: SendFlags,
-    ) -> Result<usize> {
-        self.process_send(buf, count).await
+    async fn send(&mut self, _c: &mut FileCtx, b: UA, n: usize, _f: SendFlags) -> Result<usize> {
+        self.process_send(b, n).await
     }
     async fn sendto(
         &mut self,
         _c: &mut FileCtx,
-        buf: UA,
-        count: usize,
+        b: UA,
+        n: usize,
         _f: SendFlags,
-        addr: SockAddr,
+        a: SockAddr,
     ) -> Result<usize> {
-        if !matches!(addr, SockAddr::Nl(_)) {
+        if !matches!(a, SockAddr::Nl(_)) {
             return Err(KernelError::InvalidValue);
         }
-        self.process_send(buf, count).await
+        self.process_send(b, n).await
     }
     fn socket_domain(&self) -> i32 {
         AF_NETLINK

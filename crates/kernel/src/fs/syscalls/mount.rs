@@ -19,11 +19,7 @@ use elysia_lib::{
     memory::address::{TUA, UA},
     proc::caps::CapabilitiesFlags,
 };
-use mount::{
-    AT_EMPTY_PATH_RAW, AT_SYMLINK_NOFOLLOW_RAW, MOUNT_ATTR_MAX_SIZE, MOUNT_ATTR_SIZE_VER0,
-    MountAction, MountAttrTable, MountError, MountFlags, OPEN_TREE_CLOEXEC, classify_mount_flags,
-    decode_mount_attr, format_zfs_mount_options, normalize_fs_name, validate_open_tree_flags,
-};
+use mount::*;
 
 fn check_mount_capable(task: &crate::process::Task) -> Result<()> {
     crate::process::landlock::deny_topology_change(task)?;
@@ -298,10 +294,18 @@ pub async fn sys_mount_setattr(
     let (attr_set, attr_clr, prop) =
         decode_mount_attr(&raw[..size], flags).map_err(map_mount_err)?;
     let (task, node, _) = resolve_mount_target(ctx, dfd, pathname, flags).await?;
-    let in_user_ns = task.in_user_ns.load(core::sync::atomic::Ordering::Acquire);
+    if task.in_user_ns.load(core::sync::atomic::Ordering::Acquire) {
+        return Err(KernelError::NotPermitted);
+    }
+    let ns_id = task
+        .mount_ns
+        .lock_save_irq()
+        .as_ref()
+        .map(|ns| Arc::as_ptr(ns) as usize as u64)
+        .unwrap_or(0);
     MOUNT_ATTRS
         .lock_save_irq()
-        .apply(node.id().fs_id(), attr_set, attr_clr, prop, in_user_ns)
+        .apply(ns_id, node.id().fs_id(), attr_set, attr_clr, prop, false)
         .map_err(map_mount_err)?;
     Ok(0)
 }

@@ -136,6 +136,161 @@ pub fn normalize_abs_path(base: Option<&str>, raw: &str) -> alloc::string::Strin
     out
 }
 
+/// Outcome of validating final target file type against `openat2(2)` open flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenFinalCheck {
+    /// `O_DIRECTORY` set on non-directory (`ENOTDIR`).
+    NotADirectory,
+    /// `O_WRONLY`/`O_RDWR` set on directory (`EISDIR`).
+    IsADirectory,
+}
+
+/// Validates `O_DIRECTORY` / directory write flags and reports whether `O_TRUNC`
+/// should truncate the target regular file.
+pub const fn openat2_check_final(
+    is_dir: bool,
+    is_reg: bool,
+    o_directory: bool,
+    o_wronly_or_rdwr: bool,
+    o_trunc: bool,
+) -> Result<bool, OpenFinalCheck> {
+    if o_directory && !is_dir {
+        return Err(OpenFinalCheck::NotADirectory);
+    }
+    if is_dir && o_wronly_or_rdwr {
+        return Err(OpenFinalCheck::IsADirectory);
+    }
+    Ok(o_trunc && is_reg && o_wronly_or_rdwr)
+}
+
+/// Maximum symlink expansions allowed during one `openat2(2)` walk (`MAXSYMLINKS`).
+pub const OPENAT2_MAX_SYMLINKS: usize = 40;
+
+/// Action returned by [`openat2_classify_symlink`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SymlinkAction {
+    /// Follow a regular symlink target.
+    Follow,
+    /// Follow a magic link target.
+    FollowMagic,
+}
+
+/// Validates symlink/magic-link traversal rules for `openat2(2)` including
+/// `O_NOFOLLOW`, `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS`, and
+/// `RESOLVE_BENEATH`/`RESOLVE_IN_ROOT` magic-link rejection.
+pub const fn openat2_classify_symlink(
+    resolve: u64,
+    is_last: bool,
+    o_nofollow_set: bool,
+    is_magic: bool,
+    symlinks_followed: usize,
+) -> Result<SymlinkAction, MountOpenError> {
+    if is_last && o_nofollow_set {
+        return Err(MountOpenError::SymlinkDenied);
+    }
+    if (resolve & RESOLVE_NO_SYMLINKS) != 0 {
+        return Err(MountOpenError::SymlinkDenied);
+    }
+    if is_magic {
+        if (resolve & (RESOLVE_BENEATH | RESOLVE_IN_ROOT)) != 0 {
+            return Err(MountOpenError::CrossDevice);
+        }
+        if (resolve & RESOLVE_NO_MAGICLINKS) != 0 {
+            return Err(MountOpenError::SymlinkDenied);
+        }
+    }
+    if symlinks_followed >= OPENAT2_MAX_SYMLINKS {
+        return Err(MountOpenError::SymlinkDenied);
+    }
+    if is_magic {
+        Ok(SymlinkAction::FollowMagic)
+    } else {
+        Ok(SymlinkAction::Follow)
+    }
+}
+
+/// Pure-safe path-component state machine for restricted `openat2(2)` walks.
+pub struct Openat2Walk {
+    resolve: u64,
+    depth: usize,
+    symlinks: usize,
+    comps: alloc::vec::Vec<alloc::string::String>,
+}
+
+/// Next step emitted by [`Openat2Walk::next_component`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum WalkStep {
+    /// Lookup `name` (`is_last` indicates the final path component).
+    Lookup {
+        /// Component name.
+        name: alloc::string::String,
+        /// Whether this component is the final segment.
+        is_last: bool,
+    },
+    /// Clamp traversal back to the `RESOLVE_IN_ROOT` anchor directory.
+    ResetToAnchor,
+    /// Traversal finished at the current inode.
+    Done,
+}
+
+impl Openat2Walk {
+    /// Starts a restricted walk for `path` under `resolve`.
+    pub fn new(path: &str, resolve: u64) -> Self {
+        Self {
+            resolve,
+            depth: 0,
+            symlinks: 0,
+            comps: openat2_split_reversed(path),
+        }
+    }
+
+    /// Advances to the next component requiring VFS lookup.
+    pub fn next_step(&mut self) -> Result<WalkStep, MountOpenError> {
+        while let Some(comp) = self.comps.pop() {
+            let is_last = self.comps.is_empty();
+            if comp == "." {
+                continue;
+            }
+            self.depth = openat2_step_depth(comp == "..", false, self.resolve, self.depth)?;
+            if comp == ".." && (self.resolve & RESOLVE_IN_ROOT) != 0 && self.depth == 0 {
+                return Ok(WalkStep::ResetToAnchor);
+            }
+            return Ok(WalkStep::Lookup {
+                name: comp,
+                is_last,
+            });
+        }
+        Ok(WalkStep::Done)
+    }
+
+    /// Validates and records a symlink expansion, pushing relative/absolute
+    /// components onto the walk stack and returning `true` when the walk must
+    /// reset to its root/anchor.
+    pub fn expand_symlink(
+        &mut self,
+        is_last: bool,
+        o_nofollow: bool,
+        is_magic: bool,
+        link: &str,
+    ) -> Result<bool, MountOpenError> {
+        openat2_classify_symlink(self.resolve, is_last, o_nofollow, is_magic, self.symlinks)?;
+        self.symlinks += 1;
+        if is_magic {
+            self.depth = 0;
+            return Ok(true);
+        }
+        let is_abs = link.starts_with('/');
+        if is_abs && (self.resolve & RESOLVE_BENEATH) != 0 {
+            return Err(MountOpenError::CrossDevice);
+        }
+        self.comps.extend(openat2_split_reversed(link));
+        if is_abs {
+            self.depth = 0;
+        }
+        Ok(is_abs)
+    }
+}
+
 /// Returns `true` when `resolve` requests restricted `openat2(2)` path walking.
 pub const fn openat2_requires_restricted_walk(resolve: u64) -> bool {
     (resolve
@@ -330,6 +485,53 @@ mod tests {
             Err(MountOpenError::CrossDevice)
         );
         assert_eq!(openat2_check_xdev(RESOLVE_NO_XDEV, 7, 7), Ok(()));
+        assert_eq!(
+            openat2_check_final(false, true, true, false, false),
+            Err(OpenFinalCheck::NotADirectory)
+        );
+        assert_eq!(
+            openat2_check_final(true, false, false, true, false),
+            Err(OpenFinalCheck::IsADirectory)
+        );
+        assert_eq!(
+            openat2_check_final(false, true, false, true, true),
+            Ok(true)
+        );
+        assert_eq!(
+            openat2_check_final(false, true, false, false, true),
+            Ok(false)
+        );
+        let mut w = Openat2Walk::new("/../../a", RESOLVE_IN_ROOT);
+        assert_eq!(w.next_step(), Ok(WalkStep::ResetToAnchor));
+        assert_eq!(w.next_step(), Ok(WalkStep::ResetToAnchor));
+        assert_eq!(
+            w.next_step(),
+            Ok(WalkStep::Lookup {
+                name: alloc::string::String::from("a"),
+                is_last: true,
+            })
+        );
+        assert_eq!(
+            w.expand_symlink(true, true, false, "b"),
+            Err(MountOpenError::SymlinkDenied)
+        );
+        assert_eq!(
+            w.expand_symlink(false, false, true, ""),
+            Err(MountOpenError::CrossDevice)
+        );
+        assert_eq!(
+            w.expand_symlink(false, false, false, "/etc/passwd"),
+            Ok(true)
+        );
+        let mut b = Openat2Walk::new("x", RESOLVE_BENEATH);
+        assert_eq!(
+            b.expand_symlink(false, false, true, ""),
+            Err(MountOpenError::CrossDevice)
+        );
+        assert_eq!(
+            b.expand_symlink(false, false, false, "/etc/passwd"),
+            Err(MountOpenError::CrossDevice)
+        );
     }
 }
 

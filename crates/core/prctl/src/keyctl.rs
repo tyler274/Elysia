@@ -131,8 +131,21 @@ pub struct KeyCaller {
     pub uid: u32,
     /// Effective GID.
     pub gid: u32,
-    /// True when caller has `CAP_SYS_ADMIN` or `euid == 0`.
+    /// True when caller holds effective `CAP_SYS_ADMIN`.
     pub has_cap_sys_admin: bool,
+}
+
+/// Maps a [`KeyctlError`] onto a signed Linux errno value (`-errno`).
+pub const fn keyctl_error_errno(err: KeyctlError) -> i32 {
+    match err {
+        KeyctlError::OpNotSupported => -95,
+        KeyctlError::InvalidValue => -22,
+        KeyctlError::QuotaExceeded => -122,
+        KeyctlError::AccessDenied => -1,
+        KeyctlError::KeyRevoked => -128,
+        KeyctlError::NoKey => -126,
+        KeyctlError::SerialExhausted => -28,
+    }
 }
 
 /// Decodes a raw `keyctl(2)` command number into a supported [`KeyctlCmd`].
@@ -347,11 +360,21 @@ impl KeyringStore {
         label: &str,
     ) -> Result<i32, KeyctlError> {
         let Some((owner, default_label)) = Self::special_key(caller, spec) else {
-            return if spec > 0 && self.entries.contains_key(&spec) {
-                Ok(spec)
-            } else {
-                Err(KeyctlError::NoKey)
-            };
+            if spec <= 0 {
+                return Err(KeyctlError::NoKey);
+            }
+            let pos = self.possessed(caller, spec);
+            let entry = self.entries.get(&spec).ok_or(KeyctlError::NoKey)?;
+            check_key_access(
+                entry.perm,
+                pos,
+                entry.uid == caller.uid,
+                entry.gid == caller.gid,
+                caller.has_cap_sys_admin,
+                KEY_PERM_SEARCH,
+                entry.revoked,
+            )?;
+            return Ok(spec);
         };
         if let Some(&serial) = self.special.get(&(spec, owner)) {
             if self.entries.contains_key(&serial) {
@@ -404,9 +427,18 @@ impl KeyringStore {
                 let name = label.unwrap_or("_ses");
                 validate_key_desc_len(name.len())?;
                 let s = self.get_or_create(caller, KEY_SPEC_SESSION_KEYRING, true, name)?;
-                if let Some(entry) = self.entries.get_mut(&s) {
-                    entry.desc = String::from(name);
-                }
+                let pos = self.possessed(caller, s);
+                let entry = self.entries.get_mut(&s).ok_or(KeyctlError::NoKey)?;
+                check_key_access(
+                    entry.perm,
+                    pos,
+                    entry.uid == caller.uid,
+                    entry.gid == caller.gid,
+                    caller.has_cap_sys_admin,
+                    KEY_PERM_SETATTR,
+                    entry.revoked,
+                )?;
+                entry.desc = String::from(name);
                 Ok((s as usize, None))
             }
             KeyctlCmd::Update => {
@@ -644,6 +676,41 @@ mod tests {
         assert_eq!(
             store.execute(owner, KeyctlCmd::Read, serial as i32, 0, None, None),
             Err(KeyctlError::KeyRevoked)
+        );
+        assert_eq!(
+            store.execute(other, KeyctlCmd::GetKeyringId, serial as i32, 0, None, None),
+            Err(KeyctlError::KeyRevoked)
+        );
+        let (ses, _) = store
+            .execute(owner, KeyctlCmd::JoinSessionKeyring, 0, 0, Some("s1"), None)
+            .unwrap();
+        store
+            .execute(owner, KeyctlCmd::Revoke, ses as i32, 0, None, None)
+            .unwrap();
+        assert_eq!(
+            store.execute(owner, KeyctlCmd::JoinSessionKeyring, 0, 0, Some("s2"), None),
+            Err(KeyctlError::KeyRevoked)
+        );
+        let (other_key, _) = store
+            .execute(
+                owner,
+                KeyctlCmd::GetKeyringId,
+                KEY_SPEC_PROCESS_KEYRING,
+                1,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            store.execute(
+                other,
+                KeyctlCmd::GetKeyringId,
+                other_key as i32,
+                0,
+                None,
+                None
+            ),
+            Err(KeyctlError::AccessDenied)
         );
 
         let end = KeySerialEpoch::new(i32::MAX as u32);

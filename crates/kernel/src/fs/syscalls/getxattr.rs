@@ -9,10 +9,7 @@ use elysia_lib::error::{FsError, KernelError, Result};
 use elysia_lib::fs::{Inode, path::Path};
 use elysia_lib::memory::address::{TUA, UA};
 use elysia_lib::proc::caps::CapabilitiesFlags;
-use xattr::{
-    XATTR_ARGS_MAX_SIZE, XATTR_ARGS_SIZE_VER0, XattrError, XattrResolveBase, decode_xattr_args,
-    resolve_base_for_path, validate_xattr_access,
-};
+use xattr::*;
 
 pub(super) const fn map_xattr_err(err: XattrError) -> KernelError {
     match err {
@@ -139,6 +136,7 @@ pub(super) async fn prepare_xattrat(
         UA::from_value(a[4]),
         a[5],
     );
+    crate::process::capsicum::check_global(&ctx.shared().process)?;
     if size < XATTR_ARGS_SIZE_VER0 {
         return Err(KernelError::InvalidValue);
     }
@@ -153,10 +151,11 @@ pub(super) async fn prepare_xattrat(
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut pbuf).await?);
     let name = UserCStr::from_ptr(name).copy_from_user(&mut nbuf).await?;
     let task = ctx.shared().clone();
-    let has_cap = {
-        let c = task.creds.lock_save_irq();
-        u32::from(c.euid()) == 0 || c.caps().is_capable(CapabilitiesFlags::CAP_SYS_ADMIN)
-    };
+    let has_cap = task
+        .creds
+        .lock_save_irq()
+        .caps()
+        .is_capable(CapabilitiesFlags::CAP_SYS_ADMIN);
     validate_xattr_access(name, has_cap, is_set).map_err(map_xattr_err)?;
     let flags = AtFlags::from_bits_truncate(at_flags as i32);
     let start = resolve_at_start_node(ctx, dirfd, path, flags).await?;

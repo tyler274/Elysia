@@ -12,12 +12,7 @@ use elysia_lib::{
     fs::{FileType, OpenFlags, attr::FilePermissions, path::Path, pathbuf::PathBuf},
     memory::address::{TUA, UA},
 };
-use prctl::statmount_openat2::{
-    MountOpenError, OPEN_HOW_MAX_SIZE, OPEN_HOW_SIZE_VER0, RESOLVE_BENEATH, RESOLVE_CACHED,
-    RESOLVE_IN_ROOT, decode_open_how, normalize_abs_path, openat2_check_symlink,
-    openat2_check_xdev, openat2_requires_restricted_walk, openat2_split_reversed,
-    openat2_step_depth, openat2_validate_path,
-};
+use prctl::statmount_openat2::*;
 
 fn fd_flags_for(flags: OpenFlags) -> FdFlags {
     if flags.contains(OpenFlags::O_CLOEXEC) {
@@ -124,29 +119,50 @@ pub async fn sys_openat2(
         let start = resolve_at_start_node(ctx, dirfd, path, AtFlags::empty()).await?;
         VFS.open(path, flags, start, mode, &task).await?
     } else {
-        let mut cur = resolve_at_start_node(ctx, dirfd, path, AtFlags::empty()).await?;
-        let start_fs = cur.id().fs_id();
-        let (mut depth, mut symlinks) = (0usize, 0usize);
-        let mut comps = openat2_split_reversed(path.as_str());
-        while let Some(comp) = comps.pop() {
-            let is_last = comps.is_empty();
-            if comp == "." {
-                continue;
-            }
-            depth = openat2_step_depth(comp == "..", false, how_resolve, depth)
-                .map_err(map_open_how_err)?;
-            if comp == ".." && (how_resolve & RESOLVE_IN_ROOT) != 0 && depth == 0 {
-                continue;
-            }
+        let seed = if (how_resolve & RESOLVE_IN_ROOT) != 0 {
+            Path::new(".")
+        } else {
+            path
+        };
+        let anchor = resolve_at_start_node(ctx, dirfd, seed, AtFlags::empty()).await?;
+        let nf = if cfg!(target_arch = "aarch64") {
+            0o100_000
+        } else {
+            0o400_000
+        };
+        let o_nofollow = (how_flags & nf) != 0;
+        let start_fs = anchor.id().fs_id();
+        let mut cur = anchor.clone();
+        let mut chain = alloc::vec![anchor.clone()];
+        let (mut walk, mut created_new) = (Openat2Walk::new(path.as_str(), how_resolve), false);
+        loop {
+            let (comp, is_last) = match walk.next_step().map_err(map_open_how_err)? {
+                WalkStep::Done => break,
+                WalkStep::ResetToAnchor => {
+                    cur = anchor.clone();
+                    chain = alloc::vec![anchor.clone()];
+                    continue;
+                }
+                WalkStep::Lookup { name, is_last } => (name, is_last),
+            };
             let next = match cur.lookup(&comp).await {
+                Ok(_) if is_last && flags.contains(OpenFlags::O_CREAT | OpenFlags::O_EXCL) => {
+                    return Err(FsError::AlreadyExists.into());
+                }
                 Ok(n) => n,
                 Err(KernelError::Fs(FsError::NotFound))
                     if is_last && flags.contains(OpenFlags::O_CREAT) =>
                 {
+                    if let Some(d) = crate::process::landlock::active(&task) {
+                        let req = security::landlock::MAKE_REG
+                            | security::landlock::open_access(flags.bits(), false);
+                        crate::process::landlock::check(&d, &chain, req).await?;
+                    }
                     let n = cur
                         .create(&comp, FileType::File, mode, Some(crate::fs::date()))
                         .await?;
                     crate::process::inotify::notify_create(cur.id(), &comp, false).await;
+                    created_new = true;
                     n
                 }
                 Err(e) => return Err(e),
@@ -154,34 +170,64 @@ pub async fn sys_openat2(
             openat2_check_xdev(how_resolve, start_fs, next.id().fs_id())
                 .map_err(map_open_how_err)?;
             if next.getattr().await?.file_type == FileType::Symlink {
-                let magic = next.follow_link().await?;
-                openat2_check_symlink(how_resolve, magic.is_some()).map_err(map_open_how_err)?;
-                symlinks += 1;
-                if symlinks > 40 {
+                if is_last && o_nofollow {
                     return Err(FsError::Loop.into());
                 }
+                openat2_check_symlink(how_resolve, false).map_err(map_open_how_err)?;
+                let magic = next.follow_link().await?;
+                let link_str = if magic.is_some() {
+                    String::new()
+                } else {
+                    String::from(next.readlink().await?.as_str())
+                };
+                let reset = walk
+                    .expand_symlink(is_last, o_nofollow, magic.is_some(), &link_str)
+                    .map_err(map_open_how_err)?;
                 if let Some(target) = magic {
                     openat2_check_xdev(how_resolve, start_fs, target.id().fs_id())
                         .map_err(map_open_how_err)?;
-                    cur = target;
-                    continue;
+                    cur = target.clone();
+                    chain = alloc::vec![target];
+                } else if reset {
+                    let r = if (how_resolve & RESOLVE_IN_ROOT) != 0 {
+                        anchor.clone()
+                    } else {
+                        task.root.lock_save_irq().0.clone()
+                    };
+                    cur = r.clone();
+                    chain = alloc::vec![r];
                 }
-                let link = next.readlink().await?;
-                if link.is_absolute() && (how_resolve & RESOLVE_BENEATH) != 0 {
-                    return Err(FsError::CrossDevice.into());
-                }
-                if link.is_absolute() {
-                    depth = 0;
-                    cur = task.root.lock_save_irq().0.clone();
-                }
-                comps.extend(openat2_split_reversed(link.as_str()));
                 continue;
+            }
+            if comp == ".." {
+                if chain.len() > 1 {
+                    chain.pop();
+                }
+            } else {
+                chain.push(next.clone());
             }
             cur = next;
         }
         let ft = cur.getattr().await?.file_type;
-        if flags.contains(OpenFlags::O_DIRECTORY) && ft != FileType::Directory {
-            return Err(FsError::NotADirectory.into());
+        let is_wr = flags.contains(OpenFlags::O_WRONLY) || flags.contains(OpenFlags::O_RDWR);
+        let do_trunc = openat2_check_final(
+            ft == FileType::Directory,
+            ft == FileType::File,
+            flags.contains(OpenFlags::O_DIRECTORY),
+            is_wr,
+            flags.contains(OpenFlags::O_TRUNC),
+        )
+        .map_err(|e| match e {
+            OpenFinalCheck::NotADirectory => FsError::NotADirectory,
+            OpenFinalCheck::IsADirectory => FsError::IsADirectory,
+        })?;
+        if !created_new && let Some(domain) = crate::process::landlock::active(&task) {
+            let req = security::landlock::open_access(flags.bits(), ft == FileType::Directory);
+            crate::process::landlock::check(&domain, &chain, req).await?;
+        }
+        if do_trunc {
+            cur.truncate(0).await?;
+            crate::process::inotify::notify_modify(cur.id()).await;
         }
         let mut of = match ft {
             FileType::Directory => OpenFile::new(Box::new(DirFile::new(cur.clone())), flags),

@@ -244,10 +244,10 @@ pub struct MountAttrState {
     pub propagation: u64,
 }
 
-/// Bounded map of per-filesystem [`MountAttrState`] records (`<= MAX_MOUNTS`).
+/// Bounded map of per-`(ns_id, fs_id)` [`MountAttrState`] records (`<= MAX_MOUNTS`).
 #[derive(Clone, Debug, Default)]
 pub struct MountAttrTable {
-    entries: alloc::collections::BTreeMap<u64, MountAttrState>,
+    entries: alloc::collections::BTreeMap<(u64, u64), MountAttrState>,
 }
 
 impl MountAttrTable {
@@ -258,20 +258,22 @@ impl MountAttrTable {
         }
     }
 
-    /// Validates and updates attributes for `fs_id`, enforcing `MNT_LOCK_*`
-    /// monotonicity and [`MAX_MOUNTS`] capacity.
+    /// Validates and updates attributes for `(ns_id, fs_id)`, enforcing
+    /// `MNT_LOCK_*` monotonicity and [`MAX_MOUNTS`] capacity.
     pub fn apply(
         &mut self,
+        ns_id: u64,
         fs_id: u64,
         attr_set: u64,
         attr_clr: u64,
         propagation: u64,
         in_user_ns: bool,
     ) -> Result<MountAttrState, MountError> {
-        if !self.entries.contains_key(&fs_id) {
+        let key = (ns_id, fs_id);
+        if !self.entries.contains_key(&key) {
             validate_mount_table_insert(self.entries.len())?;
         }
-        let mut state = self.entries.get(&fs_id).copied().unwrap_or_default();
+        let mut state = self.entries.get(&key).copied().unwrap_or_default();
         let locked = if in_user_ns {
             state.locked | MNT_LOCK_READONLY | MNT_LOCK_NOSUID | MNT_LOCK_NODEV | MNT_LOCK_NOEXEC
         } else {
@@ -284,7 +286,7 @@ impl MountAttrTable {
         if propagation != 0 {
             state.propagation = propagation;
         }
-        self.entries.insert(fs_id, state);
+        self.entries.insert(key, state);
         Ok(state)
     }
 }

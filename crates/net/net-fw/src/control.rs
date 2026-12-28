@@ -101,10 +101,10 @@ impl From<NetlinkError> for ControlError {
 
 /// Authorizes a mutating or privileged `NETLINK_NETFILTER` operation.
 ///
-/// Permits callers with effective UID `0` or `CAP_NET_ADMIN` only.
+/// Requires `CAP_NET_ADMIN` strictly (no `euid == 0` bypass).
 #[inline]
-pub const fn authorize_netfilter_op(euid: u32, has_cap_net_admin: bool) -> bool {
-    euid == 0 || has_cap_net_admin
+pub const fn authorize_netfilter_op(has_cap_net_admin: bool) -> bool {
+    has_cap_net_admin
 }
 
 /// Fixed-size object name (`table` / `set`).
