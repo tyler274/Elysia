@@ -9,11 +9,38 @@ use crate::fs::open_file::FileCtx;
 use crate::net::sops::{RecvFlags, SendFlags, SocketOps};
 use crate::net::{AF_NETLINK, SOCK_RAW, SockAddr, SockAddrNl};
 use crate::sync::SpinLock;
-use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
+use alloc::boxed::Box;
+use core::{future::Future, pin::Pin};
 use elysia_lib::error::{FsError, KernelError, Result};
 use elysia_lib::memory::address::UA;
 use net_fw::packet::IfName;
 use net_fw::vnet::{VnetError, VnetIf, VnetTable};
+pub use net_msg::netlink::{
+    DEFAULT_NL_RX_CAP, NetlinkErrKind, NetlinkRxQueue, NlAddr, netlink_errno,
+};
+
+pub(crate) async fn recv_nl_queue(
+    q: &KernelNlRxQueue,
+    buf: UA,
+    count: usize,
+    flags: RecvFlags,
+    peer: Option<SockAddr>,
+) -> Result<(usize, Option<SockAddr>)> {
+    let (msg, copy_len, ret_len) = q
+        .recv_front(
+            count,
+            flags.contains(RecvFlags::MSG_PEEK),
+            flags.contains(RecvFlags::MSG_TRUNC),
+        )
+        .ok_or(KernelError::TryAgain)?;
+    if copy_len > 0 {
+        crate::memory::uaccess::copy_to_user_slice(&msg[..copy_len], buf).await?;
+    }
+    Ok((ret_len, peer))
+}
+
+/// Kernel-instantiated bounded wakeable netlink RX queue.
+pub(crate) type KernelNlRxQueue = NetlinkRxQueue<crate::arch::ArchImpl>;
 
 /// Maximum virtual interfaces tracked in the kernel registry.
 pub const MAX_VNET_IFS: usize = 16;
@@ -94,20 +121,23 @@ pub fn delete_if(ifindex: u32, cap: bool) -> Result<()> {
 
 pub use net_msg::rtnetlink::NETLINK_ROUTE;
 use net_msg::rtnetlink::{
-    DelLinkTarget, NLM_F_ACK, NLMSG_HDR_LEN, NewLinkOp, RTM_DELLINK, RTM_NEWLINK, decode_nlmsg_hdr,
-    encode_nlmsg_error, parse_rtm_dellink, parse_rtm_newlink,
+    DelLinkTarget, NLM_F_ACK, NLM_F_DUMP, NLMSG_HDR_LEN, NewLinkOp, RTM_DELLINK, RTM_GETADDR,
+    RTM_GETLINK, RTM_GETROUTE, RTM_NEWLINK, decode_nlmsg_hdr, encode_nlmsg_done,
+    encode_nlmsg_error_for_req, parse_rtm_dellink, parse_rtm_newlink,
 };
 
 fn kernel_err_to_nlerrno(err: KernelError) -> i32 {
-    match err {
-        KernelError::InvalidValue => -22,
-        KernelError::NotPermitted => -1,
-        KernelError::NoSpace => -28,
-        KernelError::Fs(FsError::NotFound) => -2,
-        KernelError::Fs(FsError::AlreadyExists) => -17,
-        KernelError::Fs(FsError::Busy) => -16,
-        _ => -5,
-    }
+    let kind = match err {
+        KernelError::InvalidValue => NetlinkErrKind::InvalidValue,
+        KernelError::NotPermitted => NetlinkErrKind::PermissionDenied,
+        KernelError::NoSpace => NetlinkErrKind::NoSpace,
+        KernelError::NotSupported => NetlinkErrKind::NotSupported,
+        KernelError::Fs(FsError::NotFound) => NetlinkErrKind::NotFound,
+        KernelError::Fs(FsError::AlreadyExists) => NetlinkErrKind::AlreadyExists,
+        KernelError::Fs(FsError::Busy) => NetlinkErrKind::Busy,
+        _ => NetlinkErrKind::Io,
+    };
+    netlink_errno(kind)
 }
 
 fn caller_has_net_admin() -> bool {
@@ -130,91 +160,30 @@ fn caller_has_net_admin() -> bool {
     .is_ok()
 }
 
-use core::{future::Future, pin::Pin, task::Poll};
-use elysia_lib::sync::waker_set::{OVERFLOW_TOKEN, WakerSet};
-
-type RxInner = SpinLock<(VecDeque<Vec<u8>>, WakerSet)>;
-
 pub(crate) const fn nl_addr(pid: u32) -> SockAddr {
+    let a = NlAddr::new(pid, 0);
     SockAddr::Nl(SockAddrNl {
-        family: AF_NETLINK as u16,
-        pad: 0,
-        pid,
-        groups: 0,
+        family: a.family,
+        pad: a.pad,
+        pid: a.pid,
+        groups: a.groups,
     })
 }
 
-/// Shared bounded netlink reply queue with `WakerSet` readiness notification.
-pub(crate) struct NetlinkRxQueue {
-    inner: Arc<RxInner>,
-}
-
-impl NetlinkRxQueue {
-    pub(crate) fn new() -> Self {
-        Self {
-            inner: Arc::new(SpinLock::new((VecDeque::new(), WakerSet::new()))),
-        }
-    }
-    pub(crate) fn try_push(&self, msg: Vec<u8>, cap: usize) -> Result<()> {
-        let waiters = {
-            let mut g = self.inner.lock_save_irq();
-            if g.0.len() >= cap {
-                return Err(KernelError::BufferFull);
-            }
-            g.0.push_back(msg);
-            g.1.take_all()
-        };
-        for (_, (w, _)) in waiters {
-            w.wake();
-        }
-        Ok(())
-    }
-    pub(crate) fn pop(&self) -> Option<Vec<u8>> {
-        self.inner.lock_save_irq().0.pop_front()
-    }
-    pub(crate) fn len(&self) -> usize {
-        self.inner.lock_save_irq().0.len()
-    }
-    pub(crate) fn poll_read_ready(
-        &self,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
-        let inner = Arc::clone(&self.inner);
-        let mut token = OVERFLOW_TOKEN;
-        Box::pin(core::future::poll_fn(move |cx| {
-            let mut g = inner.lock_save_irq();
-            if !g.0.is_empty() {
-                g.1.remove(token);
-                return Poll::Ready(Ok(()));
-            }
-            match g.1.refresh_or_register(token, cx.waker()) {
-                Some(t) => {
-                    token = t;
-                    Poll::Pending
-                }
-                None => {
-                    drop(g);
-                    cx.waker().wake_by_ref();
-                    Poll::Pending
-                }
-            }
-        }))
-    }
-}
-
 /// Pure-safe `NETLINK_ROUTE` socket supporting `RTM_NEWLINK` (`veth` pairs,
-/// software `bridge` creation, and `IFLA_MASTER` port attachment) and
-/// `RTM_DELLINK`.
+/// software `bridge` creation, and `IFLA_MASTER` port attachment),
+/// `RTM_DELLINK`, and `NLM_F_DUMP` termination for `RTM_GET{LINK,ADDR,ROUTE}`.
 pub struct RtNetlinkSocket {
-    bound_pid: crate::sync::SpinLock<u32>,
-    rx_queue: NetlinkRxQueue,
+    bound_pid: SpinLock<u32>,
+    rx_queue: KernelNlRxQueue,
 }
 
 impl RtNetlinkSocket {
     /// Creates an unbound `NETLINK_ROUTE` socket.
     pub fn new() -> Self {
         Self {
-            bound_pid: crate::sync::SpinLock::new(0),
-            rx_queue: NetlinkRxQueue::new(),
+            bound_pid: SpinLock::new(0),
+            rx_queue: KernelNlRxQueue::new(),
         }
     }
 
@@ -256,41 +225,55 @@ impl RtNetlinkSocket {
         crate::memory::uaccess::copy_from_user_slice(buf, &mut raw).await?;
         let hdr = decode_nlmsg_hdr(&raw).ok_or(KernelError::InvalidValue)?;
         let payload = &raw[NLMSG_HDR_LEN..hdr.len];
-        let res = match hdr.msg_type {
-            RTM_NEWLINK => self.handle_rtm_newlink(payload),
-            RTM_DELLINK => self.handle_rtm_dellink(payload),
-            _ => Err(KernelError::NotSupported),
-        };
-
         let reply_pid = if hdr.pid != 0 {
             hdr.pid
         } else {
             *self.bound_pid.lock_save_irq()
         };
+        if matches!(hdr.msg_type, RTM_GETLINK | RTM_GETADDR | RTM_GETROUTE)
+            && (hdr.flags & NLM_F_DUMP) == NLM_F_DUMP
+        {
+            let _ = self
+                .rx_queue
+                .try_push(encode_nlmsg_done(hdr.seq, reply_pid), DEFAULT_NL_RX_CAP);
+            return Ok(count);
+        }
+        let res = match hdr.msg_type {
+            RTM_NEWLINK => self.handle_rtm_newlink(payload),
+            RTM_DELLINK => self.handle_rtm_dellink(payload),
+            _ => Err(KernelError::NotSupported),
+        };
+        let req_hdr: [u8; NLMSG_HDR_LEN] = raw[..NLMSG_HDR_LEN].try_into().unwrap();
         match res {
             Ok(()) if (hdr.flags & NLM_F_ACK) != 0 => {
-                let _ = self
-                    .rx_queue
-                    .try_push(encode_nlmsg_error(hdr.seq, reply_pid, 0), 64);
+                let _ = self.rx_queue.try_push(
+                    encode_nlmsg_error_for_req(&req_hdr, hdr.seq, reply_pid, 0),
+                    DEFAULT_NL_RX_CAP,
+                );
             }
             Ok(()) => {}
             Err(err) => {
                 let _ = self.rx_queue.try_push(
-                    encode_nlmsg_error(hdr.seq, reply_pid, kernel_err_to_nlerrno(err)),
-                    64,
+                    encode_nlmsg_error_for_req(
+                        &req_hdr,
+                        hdr.seq,
+                        reply_pid,
+                        kernel_err_to_nlerrno(err),
+                    ),
+                    DEFAULT_NL_RX_CAP,
                 );
             }
         }
         Ok(count)
     }
 
-    async fn process_recv(&self, buf: UA, count: usize) -> Result<(usize, Option<SockAddr>)> {
-        let Some(msg) = self.rx_queue.pop() else {
-            return Err(KernelError::TryAgain);
-        };
-        let to_copy = msg.len().min(count);
-        crate::memory::uaccess::copy_to_user_slice(&msg[..to_copy], buf).await?;
-        Ok((to_copy, Some(nl_addr(0))))
+    async fn process_recv(
+        &self,
+        buf: UA,
+        count: usize,
+        flags: RecvFlags,
+    ) -> Result<(usize, Option<SockAddr>)> {
+        recv_nl_queue(&self.rx_queue, buf, count, flags, Some(nl_addr(0))).await
     }
 }
 
@@ -317,9 +300,9 @@ impl SocketOps for RtNetlinkSocket {
         _c: &mut FileCtx,
         b: UA,
         n: usize,
-        _f: RecvFlags,
+        f: RecvFlags,
     ) -> Result<(usize, Option<SockAddr>)> {
-        self.process_recv(b, n).await
+        self.process_recv(b, n, f).await
     }
 
     async fn recvfrom(
@@ -327,10 +310,10 @@ impl SocketOps for RtNetlinkSocket {
         _c: &mut FileCtx,
         b: UA,
         n: usize,
-        _f: RecvFlags,
+        f: RecvFlags,
         _a: Option<SockAddr>,
     ) -> Result<(usize, Option<SockAddr>)> {
-        self.process_recv(b, n).await
+        self.process_recv(b, n, f).await
     }
 
     async fn send(&mut self, _c: &mut FileCtx, b: UA, n: usize, _f: SendFlags) -> Result<usize> {
@@ -365,6 +348,10 @@ impl SocketOps for RtNetlinkSocket {
 
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
         self.rx_queue.poll_read_ready()
+    }
+
+    fn poll_write_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        self.rx_queue.poll_write_ready()
     }
 
     fn as_file(self: Box<Self>) -> Box<dyn crate::fs::fops::FileOps> {

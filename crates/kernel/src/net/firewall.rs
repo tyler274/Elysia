@@ -68,7 +68,7 @@ pub struct NetfilterNetlinkSocket {
     bound_pid: SpinLock<u32>,
     bound_groups: SpinLock<u32>,
     batch_owner: bool,
-    replies: crate::net::vnet::NetlinkRxQueue,
+    replies: crate::net::vnet::KernelNlRxQueue,
 }
 
 impl NetfilterNetlinkSocket {
@@ -77,7 +77,7 @@ impl NetfilterNetlinkSocket {
             bound_pid: SpinLock::new(0),
             bound_groups: SpinLock::new(0),
             batch_owner: false,
-            replies: crate::net::vnet::NetlinkRxQueue::new(),
+            replies: crate::net::vnet::KernelNlRxQueue::new(),
         }
     }
 
@@ -105,23 +105,6 @@ impl NetfilterNetlinkSocket {
             let _ = self.replies.try_push(r.to_vec(), MAX_PENDING_REPLIES);
         });
         Ok(count)
-    }
-
-    async fn process_recv(
-        &mut self,
-        ctx: &mut FileCtx,
-        buf: UA,
-        count: usize,
-    ) -> Result<(usize, Option<SockAddr>)> {
-        let Some(reply) = self.replies.pop() else {
-            let _ = ctx.flags.contains(OpenFlags::O_NONBLOCK);
-            return Err(KernelError::TryAgain);
-        };
-        let to_copy = reply.len().min(count);
-        if to_copy > 0 {
-            copy_to_user_slice(&reply[..to_copy], buf).await?;
-        }
-        Ok((to_copy, Some(crate::net::vnet::nl_addr(0))))
     }
 }
 
@@ -155,19 +138,21 @@ impl SocketOps for NetfilterNetlinkSocket {
         c: &mut FileCtx,
         b: UA,
         n: usize,
-        _f: RecvFlags,
+        f: RecvFlags,
     ) -> Result<(usize, Option<SockAddr>)> {
-        self.process_recv(c, b, n).await
+        let _ = c.flags.contains(OpenFlags::O_NONBLOCK);
+        crate::net::vnet::recv_nl_queue(&self.replies, b, n, f, Some(crate::net::vnet::nl_addr(0)))
+            .await
     }
     async fn recvfrom(
         &mut self,
         c: &mut FileCtx,
         b: UA,
         n: usize,
-        _f: RecvFlags,
+        f: RecvFlags,
         _a: Option<SockAddr>,
     ) -> Result<(usize, Option<SockAddr>)> {
-        self.process_recv(c, b, n).await
+        self.recv(c, b, n, f).await
     }
     async fn send(&mut self, _c: &mut FileCtx, b: UA, n: usize, _f: SendFlags) -> Result<usize> {
         self.process_send(b, n).await
@@ -195,6 +180,11 @@ impl SocketOps for NetfilterNetlinkSocket {
         &self,
     ) -> Pin<Box<dyn core::future::Future<Output = Result<()>> + 'static + Send>> {
         self.replies.poll_read_ready()
+    }
+    fn poll_write_ready(
+        &self,
+    ) -> Pin<Box<dyn core::future::Future<Output = Result<()>> + 'static + Send>> {
+        self.replies.poll_write_ready()
     }
     fn as_file(self: Box<Self>) -> Box<dyn FileOps> {
         self

@@ -13,10 +13,22 @@ pub const NLMSG_HDR_LEN: usize = 16;
 pub const IFINFO_MSG_LEN: usize = 16;
 /// Netlink `NLMSG_ERROR` response type.
 pub const NLMSG_ERROR: u16 = 2;
+/// Netlink `NLMSG_DONE` multipart dump terminator.
+pub const NLMSG_DONE: u16 = 3;
 /// Netlink `RTM_NEWLINK` message type.
 pub const RTM_NEWLINK: u16 = 16;
 /// Netlink `RTM_DELLINK` message type.
 pub const RTM_DELLINK: u16 = 17;
+/// Netlink `RTM_GETLINK` message type.
+pub const RTM_GETLINK: u16 = 18;
+/// Netlink `RTM_NEWADDR` message type.
+pub const RTM_NEWADDR: u16 = 20;
+/// Netlink `RTM_GETADDR` message type.
+pub const RTM_GETADDR: u16 = 22;
+/// Netlink `RTM_NEWROUTE` message type.
+pub const RTM_NEWROUTE: u16 = 24;
+/// Netlink `RTM_GETROUTE` message type.
+pub const RTM_GETROUTE: u16 = 26;
 /// Netlink `IFLA_IFNAME` attribute type.
 pub const IFLA_IFNAME: u16 = 3;
 /// Netlink `IFLA_MASTER` attribute type.
@@ -29,8 +41,12 @@ pub const IFLA_INFO_KIND: u16 = 1;
 pub const IFLA_INFO_DATA: u16 = 2;
 /// Netlink `VETH_INFO_PEER` nested attribute type.
 pub const VETH_INFO_PEER: u16 = 1;
+/// Netlink `NLM_F_MULTI` flag indicating a multipart reply frame.
+pub const NLM_F_MULTI: u16 = 0x0002;
 /// Netlink `NLM_F_ACK` flag.
 pub const NLM_F_ACK: u16 = 0x0004;
+/// Netlink `NLM_F_DUMP` flag combination (`NLM_F_ROOT | NLM_F_MATCH`).
+pub const NLM_F_DUMP: u16 = 0x0300;
 
 /// Decoded `struct nlmsghdr` header fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,16 +149,50 @@ pub fn trim_nul(bytes: &[u8]) -> &[u8] {
     &bytes[..end]
 }
 
-/// Encodes a 20-byte `NLMSG_ERROR` response frame.
+/// Total wire length in bytes of a standard `NLMSG_ERROR` frame
+/// (`sizeof(struct nlmsghdr) + sizeof(struct nlmsgerr) == 16 + 4 + 16`).
+pub const NLMSG_ERROR_LEN: usize = 36;
+const _: () = assert!(NLMSG_ERROR_LEN == NLMSG_HDR_LEN + 4 + NLMSG_HDR_LEN);
+
+/// Encodes a 36-byte `NLMSG_ERROR` response frame containing `struct nlmsghdr`
+/// followed by `struct nlmsgerr` (`i32 error` + 16-byte echoed request header).
 #[must_use]
 pub fn encode_nlmsg_error(seq: u32, pid: u32, err_code: i32) -> Vec<u8> {
-    let total = 20usize;
-    let mut msg = vec![0u8; total];
-    msg[0..4].copy_from_slice(&(total as u32).to_ne_bytes());
+    let mut msg = vec![0u8; NLMSG_ERROR_LEN];
+    msg[0..4].copy_from_slice(&(NLMSG_ERROR_LEN as u32).to_ne_bytes());
     msg[4..6].copy_from_slice(&NLMSG_ERROR.to_ne_bytes());
     msg[8..12].copy_from_slice(&seq.to_ne_bytes());
     msg[12..16].copy_from_slice(&pid.to_ne_bytes());
     msg[16..20].copy_from_slice(&err_code.to_ne_bytes());
+    msg[28..32].copy_from_slice(&seq.to_ne_bytes());
+    msg[32..36].copy_from_slice(&pid.to_ne_bytes());
+    msg
+}
+
+/// Encodes a 36-byte `NLMSG_ERROR` response frame echoing the caller's full
+/// 16-byte request `struct nlmsghdr` inside `struct nlmsgerr.msg`.
+#[must_use]
+pub fn encode_nlmsg_error_for_req(
+    req_hdr: &[u8; NLMSG_HDR_LEN],
+    seq: u32,
+    pid: u32,
+    err_code: i32,
+) -> Vec<u8> {
+    let mut msg = encode_nlmsg_error(seq, pid, err_code);
+    msg[20..36].copy_from_slice(req_hdr);
+    msg
+}
+
+/// Encodes a 20-byte `NLMSG_DONE` multipart dump terminator frame.
+#[must_use]
+pub fn encode_nlmsg_done(seq: u32, pid: u32) -> Vec<u8> {
+    let total = 20usize;
+    let mut msg = vec![0u8; total];
+    msg[0..4].copy_from_slice(&(total as u32).to_ne_bytes());
+    msg[4..6].copy_from_slice(&NLMSG_DONE.to_ne_bytes());
+    msg[6..8].copy_from_slice(&NLM_F_MULTI.to_ne_bytes());
+    msg[8..12].copy_from_slice(&seq.to_ne_bytes());
+    msg[12..16].copy_from_slice(&pid.to_ne_bytes());
     msg
 }
 
@@ -263,5 +313,21 @@ mod tests {
             })
         );
         assert_eq!(decode_nlmsg_hdr(&[0u8; 8]), None);
+    }
+
+    #[test]
+    fn encodes_36_byte_nlmsg_error_with_echoed_header() {
+        let mut req = [0u8; NLMSG_HDR_LEN];
+        req[0..4].copy_from_slice(&40u32.to_ne_bytes());
+        req[4..6].copy_from_slice(&RTM_NEWADDR.to_ne_bytes());
+        req[6..8].copy_from_slice(&0x0005u16.to_ne_bytes());
+        req[8..12].copy_from_slice(&77u32.to_ne_bytes());
+        req[12..16].copy_from_slice(&123u32.to_ne_bytes());
+        let frame = encode_nlmsg_error_for_req(&req, 77, 123, -95);
+        assert_eq!(frame.len(), NLMSG_ERROR_LEN);
+        assert_eq!(decode_nlmsg_hdr(&frame).unwrap().len, 36);
+        assert_eq!(decode_nlmsg_hdr(&frame).unwrap().msg_type, NLMSG_ERROR);
+        assert_eq!(&frame[16..20], &(-95i32).to_ne_bytes());
+        assert_eq!(&frame[20..36], &req);
     }
 }

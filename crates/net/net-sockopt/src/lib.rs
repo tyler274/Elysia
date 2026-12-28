@@ -88,6 +88,10 @@ bitflags! {
     /// Flags accepted by `recv` / `recvfrom` / `recvmsg`.
     #[derive(Copy, Clone, Debug, PartialEq, Eq)]
     pub struct RecvFlags: u32 {
+        /// Peek at incoming message without removing it from the queue.
+        const MSG_PEEK = 0x2;
+        /// Return real message length even when larger than the caller buffer.
+        const MSG_TRUNC = 0x20;
         /// Non-blocking operation.
         const MSG_DONTWAIT = 0x40;
     }
@@ -201,6 +205,13 @@ mod tests {
             validate_netlink_memberships_probe(4, true),
             Err(SockOptError::InvalidValue)
         );
+    }
+
+    #[test]
+    fn recv_flags_peek_and_trunc_values() {
+        assert_eq!(RecvFlags::MSG_PEEK.bits(), 0x2);
+        assert_eq!(RecvFlags::MSG_TRUNC.bits(), 0x20);
+        assert_eq!((RecvFlags::MSG_PEEK | RecvFlags::MSG_TRUNC).bits(), 0x22);
     }
 }
 

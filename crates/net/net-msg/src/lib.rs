@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+pub mod netlink;
 pub mod rtnetlink;
 
 use alloc::vec;

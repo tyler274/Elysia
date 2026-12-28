@@ -28,7 +28,7 @@ pub use net_wg::*;
 
 use crate::fs::fops::FileOps;
 use crate::fs::open_file::FileCtx;
-use crate::memory::uaccess::{copy_from_user_slice, copy_to_user_slice};
+use crate::memory::uaccess::copy_from_user_slice;
 use crate::net::SockAddr;
 use crate::net::sops::{RecvFlags, SendFlags, SocketOps};
 use crate::sched::current_work;
@@ -705,7 +705,7 @@ pub fn device_count() -> usize {
 /// (`CTRL_CMD_GETFAMILY` for `"wireguard"`) and `WG_GENL_FAMILY_ID`
 /// (`WG_CMD_GET_DEVICE` / `WG_CMD_SET_DEVICE`).
 pub struct GenlWgSocket {
-    replies: crate::net::vnet::NetlinkRxQueue,
+    replies: crate::net::vnet::KernelNlRxQueue,
 }
 
 impl Default for GenlWgSocket {
@@ -718,12 +718,14 @@ impl GenlWgSocket {
     /// Creates a new `NETLINK_GENERIC` WireGuard control socket.
     pub fn new() -> Self {
         Self {
-            replies: crate::net::vnet::NetlinkRxQueue::new(),
+            replies: crate::net::vnet::KernelNlRxQueue::new(),
         }
     }
 
     fn enqueue_reply(&self, msg: Vec<u8>) -> Result<()> {
-        self.replies.try_push(msg, MAX_GENL_REPLY_QUEUE)
+        self.replies
+            .try_push(msg, MAX_GENL_REPLY_QUEUE)
+            .map_err(|_| KernelError::BufferFull)
     }
 
     fn process_request(&self, req: &[u8]) -> Result<()> {
@@ -794,12 +796,9 @@ impl SocketOps for GenlWgSocket {
         _ctx: &mut FileCtx,
         buf: UA,
         count: usize,
-        _flags: RecvFlags,
+        flags: RecvFlags,
     ) -> Result<(usize, Option<SockAddr>)> {
-        let msg = self.replies.pop().ok_or(KernelError::TryAgain)?;
-        let to_copy = msg.len().min(count);
-        copy_to_user_slice(&msg[..to_copy], buf).await?;
-        Ok((to_copy, None))
+        crate::net::vnet::recv_nl_queue(&self.replies, buf, count, flags, None).await
     }
 
     async fn recvfrom(
@@ -850,6 +849,10 @@ impl SocketOps for GenlWgSocket {
 
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
         self.replies.poll_read_ready()
+    }
+
+    fn poll_write_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        self.replies.poll_write_ready()
     }
 
     fn as_file(self: Box<Self>) -> Box<dyn FileOps> {

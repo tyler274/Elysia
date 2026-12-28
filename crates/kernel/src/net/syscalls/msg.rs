@@ -221,13 +221,20 @@ pub async fn sys_recvmsg(
     let iovs = read_iovs(msg.msg_iov, msg.msg_iovlen).await?;
     let file = get_sock_file(ctx, sockfd)?;
     let recv_flags = RecvFlags::from_bits_truncate(flags);
-    let (total, peer_addr, rights, cred) = {
+    let (total, peer_addr, rights, cred, trunc_flag) = {
         let (ops, file_ctx) = &mut *file.lock().await;
         let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
-        let (mut total, mut peer_addr) = (0usize, None);
+        let (mut total, mut peer_addr, mut provided_len) = (0usize, None, 0usize);
         if let Some(iov) = iovs.iter().find(|v| v.iov_len > 0) {
+            provided_len = iov.iov_len;
             let (n, peer) = sock
                 .recv(file_ctx, iov.iov_base, iov.iov_len, recv_flags)
+                .await?;
+            total = n;
+            peer_addr = peer;
+        } else if recv_flags.intersects(RecvFlags::MSG_PEEK | RecvFlags::MSG_TRUNC) {
+            let (n, peer) = sock
+                .recv(file_ctx, UA::from_value(0), 0, recv_flags)
                 .await?;
             total = n;
             peer_addr = peer;
@@ -238,11 +245,17 @@ pub async fn sys_recvmsg(
             Vec::new()
         };
         let last_cred = sock.take_last_recv_cred();
+        let trunc_flag = if total > provided_len {
+            RecvFlags::MSG_TRUNC.bits() as i32
+        } else {
+            0
+        };
         (
             total,
             peer_addr,
             rights,
             if sock.passcred() { last_cred } else { None },
+            trunc_flag,
         )
     };
 
@@ -259,7 +272,7 @@ pub async fn sys_recvmsg(
         }
     }
 
-    let (mut out_flags, mut out_controllen) = (0i32, 0usize);
+    let (mut out_flags, mut out_controllen) = (trunc_flag, 0usize);
     if cred.is_some() || !rights.is_empty() {
         let msg_control = UA::from_value(msg.msg_control);
         if msg_control.is_null() {
