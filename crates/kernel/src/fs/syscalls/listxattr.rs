@@ -8,7 +8,6 @@ use elysia_lib::error::{KernelError, Result};
 use elysia_lib::fs::Inode;
 use elysia_lib::fs::path::Path;
 use elysia_lib::memory::address::{TUA, UA};
-use xattr::{XattrResolveBase, resolve_base_for_path};
 
 async fn listxattr(node: Arc<dyn Inode>, ua: UA, size: usize) -> Result<usize> {
     let mut keys = match node.listxattr().await {
@@ -50,11 +49,7 @@ pub async fn sys_listxattr(
 
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
     let task = ctx.shared().clone();
-
-    let base = match resolve_base_for_path(path.is_absolute()) {
-        XattrResolveBase::Root => task.root.lock_save_irq().0.clone(),
-        XattrResolveBase::Cwd => task.cwd.lock_save_irq().0.clone(),
-    };
+    let base = VFS::path_base(path, &task);
     let node = VFS.resolve_path(path, base, &task).await?;
     listxattr(node, list, size).await
 }
@@ -70,11 +65,7 @@ pub async fn sys_llistxattr(
 
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
     let task = ctx.shared().clone();
-
-    let base = match resolve_base_for_path(path.is_absolute()) {
-        XattrResolveBase::Root => task.root.lock_save_irq().0.clone(),
-        XattrResolveBase::Cwd => task.cwd.lock_save_irq().0.clone(),
-    };
+    let base = VFS::path_base(path, &task);
     let node = VFS.resolve_path_nofollow(path, base, &task).await?;
     listxattr(node, list, size).await
 }

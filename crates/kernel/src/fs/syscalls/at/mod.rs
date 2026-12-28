@@ -67,12 +67,8 @@ pub(super) async fn resolve_at_start_node(
             return Err(FsError::NotADirectory.into());
         }
         inode
-    } else if path.is_absolute() {
-        // Absolute path ignores dirfd.
-        task.root.lock_save_irq().0.clone()
-    } else if dirfd.is_atcwd() {
-        // Path is relative to the current working directory.
-        task.cwd.lock_save_irq().0.clone()
+    } else if path.is_absolute() || dirfd.is_atcwd() {
+        VFS::path_base(path, &task)
     } else {
         // Path is relative to the directory specified by dirfd.
         let file = task

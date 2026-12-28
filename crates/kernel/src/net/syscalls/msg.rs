@@ -80,7 +80,7 @@ async fn sendmsg_inner(
     let msg = read_msghdr(msg_ptr).await?;
     validate_sendmsg_lens(msg.msg_iovlen, msg.msg_controllen).map_err(map_cmsg_err)?;
     let iovs = read_iovs(msg.msg_iov, msg.msg_iovlen).await?;
-    let requested: usize = iovs.iter().map(|v| v.iov_len).sum();
+    let requested = net_msg::msghdr::saturating_iov_total(iovs.iter().map(|v| v.iov_len));
     let name_ptr = UA::from_value(msg.msg_name);
     let dest = if !name_ptr.is_null() && msg.msg_namelen > 0 {
         Some(parse_sockaddr(name_ptr, msg.msg_namelen).await?)
@@ -162,7 +162,7 @@ async fn sendmsg_inner(
             sent_any = true;
             match res {
                 Ok(n) => {
-                    total += n;
+                    total = total.saturating_add(n);
                     if n < iov.iov_len {
                         break;
                     }
@@ -202,10 +202,11 @@ pub async fn sys_sendmmsg(
     let count = net_msg::msghdr::clamp_sendmmsg_vlen(vlen) as usize;
     let mut sent = 0usize;
     for i in 0..count {
-        let entry = msgvec.add_bytes(i * net_msg::msghdr::MMSGHDR_SIZE);
-        match sendmsg_inner(ctx, sockfd, entry, flags).await {
+        let (entry_addr, len_addr) = net_msg::msghdr::checked_mmsghdr_entry_addr(msgvec.value(), i)
+            .ok_or(KernelError::Fault)?;
+        match sendmsg_inner(ctx, sockfd, UA::from_value(entry_addr), flags).await {
             Ok((n, req)) => {
-                let len_ptr = entry.add_bytes(net_msg::msghdr::MMSGHDR_LEN_OFFSET);
+                let len_ptr = UA::from_value(len_addr);
                 copy_to_user_slice(&(n as u32).to_ne_bytes(), len_ptr).await?;
                 sent += 1;
                 // On a short write, stop immediately so message i+1 is never

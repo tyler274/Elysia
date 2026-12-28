@@ -643,7 +643,7 @@ impl VFS {
         task: &Arc<Task>,
     ) -> Result<Arc<dyn Inode>> {
         let r = if path.is_absolute() {
-            task.root.lock_save_irq().0.clone()
+            Self::path_base(path, task)
         } else {
             root
         };
@@ -657,7 +657,7 @@ impl VFS {
         task: &Arc<Task>,
     ) -> Result<Arc<dyn Inode>> {
         let r = if path.is_absolute() {
-            task.root.lock_save_irq().0.clone()
+            Self::path_base(path, task)
         } else {
             root
         };
@@ -1064,7 +1064,7 @@ impl VFS {
             Some(_) => self.walk_stable(path, root.clone(), follow, task).await,
             None => {
                 let start = if path.is_absolute() {
-                    task.root.lock_save_irq().0.clone()
+                    Self::path_base(path, task)
                 } else {
                     root.clone()
                 };
@@ -1177,16 +1177,20 @@ impl VFS {
         Ok(())
     }
 
+    pub fn path_base(path: &Path, task: &Arc<Task>) -> Arc<dyn Inode> {
+        let slot = match xattr::resolve_base_for_path(path.is_absolute()) {
+            xattr::XattrResolveBase::Root => &task.root,
+            xattr::XattrResolveBase::Cwd => &task.cwd,
+        };
+        slot.lock_save_irq().0.clone()
+    }
+
     pub async fn create_socket(
         &self,
         path: &Path,
         task: &Arc<Task>,
     ) -> Result<elysia_lib::fs::InodeId> {
-        let root = if path.is_absolute() {
-            task.root.lock_save_irq().0.clone()
-        } else {
-            task.cwd.lock_save_irq().0.clone()
-        };
+        let root = Self::path_base(path, task);
         let (parent, name) = self.resolve_parent_dir(path, root, task).await?;
         let mask = *task.process.umask.lock_save_irq() as u16;
         let mode = FilePermissions::from_bits_retain(0o777 & !mask);

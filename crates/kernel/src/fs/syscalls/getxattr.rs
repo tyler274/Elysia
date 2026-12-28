@@ -52,10 +52,7 @@ pub(super) async fn resolve_xattr_path(
     let (mut pbuf, mut nbuf) = ([0u8; 1024], [0u8; 1024]);
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut pbuf).await?);
     let task = ctx.shared().clone();
-    let base = match resolve_base_for_path(path.is_absolute()) {
-        XattrResolveBase::Root => task.root.lock_save_irq().0.clone(),
-        XattrResolveBase::Cwd => task.cwd.lock_save_irq().0.clone(),
-    };
+    let base = VFS::path_base(path, &task);
     let node = if nofollow {
         VFS.resolve_path_nofollow(path, base, &task).await?
     } else {
