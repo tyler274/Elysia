@@ -217,7 +217,7 @@ pub struct Openat2Walk {
     comps: alloc::vec::Vec<alloc::string::String>,
 }
 
-/// Next step emitted by [`Openat2Walk::next_component`].
+/// Next step emitted by [`Openat2Walk::next_step`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum WalkStep {
     /// Lookup `name` (`is_last` indicates the final path component).

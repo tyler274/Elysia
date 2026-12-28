@@ -337,9 +337,12 @@ impl FsContextState {
         ))
     }
 
-    /// Ensures the context is in `Reconfigure` phase for `FSCONFIG_CMD_RECONFIGURE`.
+    /// Ensures the context is in `Reconfigure` or post-`fsmount` `Mounted` phase for `FSCONFIG_CMD_RECONFIGURE`.
     pub const fn ensure_reconfigurable(&self) -> Result<MountFlags, MountError> {
-        if matches!(self.phase, FsContextPhase::Reconfigure) {
+        if matches!(
+            self.phase,
+            FsContextPhase::Reconfigure | FsContextPhase::Mounted
+        ) {
             Ok(self.flags)
         } else {
             Err(MountError::InvalidValue)
@@ -365,8 +368,10 @@ impl FsContextState {
 
     const fn ensure_configurable(&self) -> Result<(), MountError> {
         match self.phase {
-            FsContextPhase::Configuring | FsContextPhase::Reconfigure => Ok(()),
-            FsContextPhase::Created | FsContextPhase::Mounted => Err(MountError::InvalidValue),
+            FsContextPhase::Configuring | FsContextPhase::Reconfigure | FsContextPhase::Mounted => {
+                Ok(())
+            }
+            FsContextPhase::Created => Err(MountError::InvalidValue),
         }
     }
 
@@ -526,6 +531,12 @@ mod tests {
         assert_eq!(
             ctx.mark_mounted(MountFlags::empty(), false),
             Err(MountError::InvalidValue)
+        );
+        ctx.set_flag("ro").unwrap();
+        assert!(
+            ctx.ensure_reconfigurable()
+                .unwrap()
+                .contains(MountFlags::MS_RDONLY)
         );
 
         let mut pick =

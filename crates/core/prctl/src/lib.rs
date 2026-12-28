@@ -572,6 +572,94 @@ pub const fn decode_elysia_op(
     }
 }
 
+/// Priority target selector: process ID (`PRIO_PROCESS`).
+pub const PRIO_PROCESS: i32 = 0;
+/// Priority target selector: process group ID (`PRIO_PGRP`).
+pub const PRIO_PGRP: i32 = 1;
+/// Priority target selector: user ID (`PRIO_USER`).
+pub const PRIO_USER: i32 = 2;
+/// Lowest (highest scheduling priority) Linux nice value.
+pub const NICE_MIN: i32 = -20;
+/// Highest (lowest scheduling priority) Linux nice value.
+pub const NICE_MAX: i32 = 19;
+
+/// Validates `getpriority(2)` / `setpriority(2)` `which` selector.
+pub const fn validate_priority_which(which: i32) -> Result<i32, PrctlError> {
+    if which == PRIO_PROCESS || which == PRIO_PGRP || which == PRIO_USER {
+        Ok(which)
+    } else {
+        Err(PrctlError::InvalidValue)
+    }
+}
+
+/// Clamps a requested nice value into `[NICE_MIN, NICE_MAX]`.
+#[must_use]
+pub const fn clamp_nice(raw: i32) -> i8 {
+    if raw < NICE_MIN {
+        NICE_MIN as i8
+    } else if raw > NICE_MAX {
+        NICE_MAX as i8
+    } else {
+        raw as i8
+    }
+}
+
+/// Converts a nice value (`-20..=19`) to Linux `getpriority(2)` return encoding (`1..=40`).
+#[must_use]
+pub const fn nice_to_getpriority_ret(nice: i8) -> usize {
+    (20 - clamp_nice(nice as i32) as i32) as usize
+}
+
+/// Maximum entries tracked in [`NiceTable`].
+pub const MAX_NICE_ENTRIES: usize = 4096;
+
+/// Bounded pure-safe per-target nice value table for `getpriority`/`setpriority`.
+pub struct NiceTable {
+    entries: alloc::collections::BTreeMap<u64, i8>,
+}
+
+impl NiceTable {
+    /// Creates an empty nice table.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: alloc::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Reads the nice value for `key` (defaults to `0`).
+    #[must_use]
+    pub fn get(&self, key: u64) -> i8 {
+        self.entries.get(&key).copied().unwrap_or(0)
+    }
+
+    /// Validates and updates the nice value for `key`.
+    pub fn set(&mut self, key: u64, raw_prio: i32, has_cap_sys_nice: bool) -> Result<(), i32> {
+        let new_nice = clamp_nice(raw_prio);
+        let cur = self.get(key);
+        if !can_set_nice(cur, new_nice, has_cap_sys_nice) {
+            return Err(-1);
+        }
+        if self.entries.len() >= MAX_NICE_ENTRIES && !self.entries.contains_key(&key) {
+            return Err(-28);
+        }
+        self.entries.insert(key, new_nice);
+        Ok(())
+    }
+}
+
+impl Default for NiceTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Checks whether lowering a nice value (`new_nice < cur_nice`) is permitted.
+#[must_use]
+pub const fn can_set_nice(cur_nice: i8, new_nice: i8, has_cap_sys_nice: bool) -> bool {
+    new_nice >= cur_nice || has_cap_sys_nice
+}
+
 /// Decodes and validates scalar arguments for `PR_SET_MM`.
 pub fn validate_pr_set_mm_request(arg1: u64, arg2: u64) -> Result<PrSetMmCheck, PrctlError> {
     let subop = PrSetMmOp::try_from(arg1)?;
@@ -648,6 +736,20 @@ mod tests {
         assert!(latch.is_set());
         assert_eq!(latch.set_no_new_privs(0, 0), Err(PrctlError::InvalidValue));
         assert!(latch.is_set());
+
+        assert_eq!(validate_priority_which(PRIO_PROCESS), Ok(PRIO_PROCESS));
+        assert_eq!(validate_priority_which(PRIO_PGRP), Ok(PRIO_PGRP));
+        assert_eq!(validate_priority_which(PRIO_USER), Ok(PRIO_USER));
+        assert_eq!(validate_priority_which(3), Err(PrctlError::InvalidValue));
+        assert_eq!(clamp_nice(-99), -20);
+        assert_eq!(clamp_nice(99), 19);
+        assert_eq!(clamp_nice(9), 9);
+        assert_eq!(nice_to_getpriority_ret(0), 20);
+        assert_eq!(nice_to_getpriority_ret(-20), 40);
+        assert_eq!(nice_to_getpriority_ret(19), 1);
+        assert!(can_set_nice(0, 9, false));
+        assert!(!can_set_nice(0, -1, false));
+        assert!(can_set_nice(0, -1, true));
     }
 }
 
@@ -684,5 +786,24 @@ mod kani_proofs {
         assert_eq!(latch.set_no_new_privs(1, 0), Ok(()));
         let _ = latch.set_no_new_privs(arg1, arg2);
         assert!(latch.is_set());
+    }
+
+    #[kani::proof]
+    fn kani_priority_bounds_and_perm() {
+        let which: i32 = kani::any();
+        assert_eq!(
+            validate_priority_which(which).is_ok(),
+            (0..=2).contains(&which)
+        );
+        let raw: i32 = kani::any();
+        let clamped = clamp_nice(raw);
+        assert!((-20..=19).contains(&clamped));
+        let ret = nice_to_getpriority_ret(clamped);
+        assert!((1..=40).contains(&ret));
+        let cur: i8 = kani::any();
+        let cap: bool = kani::any();
+        if !cap && clamped < cur {
+            assert!(!can_set_nice(cur, clamped, false));
+        }
     }
 }

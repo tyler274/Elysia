@@ -875,6 +875,8 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         143 => sys_sched_getparam(&ctx, arg1 as _, TUA::from_value(arg2 as _)).await,
         144 => sys_sched_setscheduler(&ctx, arg1 as _, arg2 as _, TUA::from_value(arg3 as _)).await,
         145 => sys_sched_getscheduler(arg1 as _),
+        140 => crate::process::prctl::sys_getpriority(&ctx, arg1 as _, arg2 as _),
+        141 => crate::process::prctl::sys_setpriority(&ctx, arg1 as _, arg2 as _, arg3 as _),
         146 => sys_sched_get_priority_max(arg1 as _),
         147 => sys_sched_get_priority_min(arg1 as _),
         157 => sys_prctl(&mut ctx, arg1 as _, arg2, arg3, arg4, arg5).await,
@@ -1070,6 +1072,17 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
                 TUA::from_value(arg2 as _),
                 arg3 as _,
                 arg4 as _,
+            )
+            .await
+        }
+        248 => {
+            crate::process::prctl::sys_add_key(
+                &ctx,
+                TUA::from_value(arg1 as _),
+                TUA::from_value(arg2 as _),
+                UA::from_value(arg3 as _),
+                arg4 as _,
+                arg5 as _,
             )
             .await
         }

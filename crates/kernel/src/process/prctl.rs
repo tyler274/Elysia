@@ -220,7 +220,98 @@ pub async fn sys_prctl(
     }
 }
 
-/// Linux `keyctl(2)` syscall adapter backed by [`KeyringStore`].
+static KEYRINGS: crate::sync::SpinLock<KeyringStore> =
+    crate::sync::SpinLock::new(KeyringStore::new());
+static NICE_VALUES: crate::sync::SpinLock<NiceTable> = crate::sync::SpinLock::new(NiceTable::new());
+
+fn key_entry(ctx: &ProcessCtx) -> Result<KeyCaller> {
+    crate::process::capsicum::check_global(&ctx.shared().process)?;
+    let c = ctx.shared().creds.lock_save_irq();
+    Ok(KeyCaller {
+        tid: ctx.shared().tid.value() as u64,
+        tgid: ctx.shared().process.tgid.value() as u64,
+        uid: c.euid().into(),
+        gid: c.egid().into(),
+        has_cap_sys_admin: c.caps().is_capable(CapabilitiesFlags::CAP_SYS_ADMIN),
+    })
+}
+
+async fn copy_payload(ptr: UA, len: usize) -> Result<Option<alloc::vec::Vec<u8>>> {
+    if prctl::keyctl::validate_key_payload_len(len).is_err() {
+        return Ok(None);
+    }
+    let mut data = alloc::vec![0u8; len];
+    if len > 0 {
+        if ptr.is_null() {
+            return Err(KernelError::Fault);
+        }
+        copy_from_user_slice(ptr, &mut data).await?;
+    }
+    Ok(Some(data))
+}
+
+fn prio_key(ctx: &ProcessCtx, which: i32, who: u32) -> Result<u64> {
+    validate_priority_which(which).map_err(inv)?;
+    Ok(if who == 0 {
+        ctx.shared().process.tgid.value() as u64
+    } else {
+        who as u64
+    })
+}
+
+pub fn sys_getpriority(ctx: &ProcessCtx, which: i32, who: u32) -> Result<usize> {
+    let key = prio_key(ctx, which, who)?;
+    Ok(nice_to_getpriority_ret(
+        NICE_VALUES.lock_save_irq().get(key),
+    ))
+}
+
+pub fn sys_setpriority(ctx: &ProcessCtx, which: i32, who: u32, prio: i32) -> Result<usize> {
+    let key = prio_key(ctx, which, who)?;
+    let cap = ctx
+        .shared()
+        .creds
+        .lock_save_irq()
+        .caps()
+        .is_capable(CapabilitiesFlags::CAP_SYS_NICE);
+    match NICE_VALUES.lock_save_irq().set(key, prio, cap) {
+        Ok(()) => Ok(0),
+        Err(-1) => Err(KernelError::NotPermitted),
+        Err(_) => Err(KernelError::NoSpace),
+    }
+}
+
+pub async fn sys_add_key(
+    ctx: &ProcessCtx,
+    key_type: TUA<c_char>,
+    description: TUA<c_char>,
+    payload_ptr: UA,
+    plen: usize,
+    keyring_id: i32,
+) -> Result<usize> {
+    let caller = key_entry(ctx)?;
+    let (mut tbuf, mut dbuf) = (
+        [0u8; prctl::keyctl::MAX_KEY_TYPE_BYTES + 1],
+        [0u8; MAX_KEY_DESC_BYTES + 1],
+    );
+    let kt = UserCStr::from_ptr(key_type)
+        .copy_from_user(&mut tbuf)
+        .await?;
+    let desc = UserCStr::from_ptr(description)
+        .copy_from_user(&mut dbuf)
+        .await?;
+    let Some(data) = copy_payload(payload_ptr, plen).await? else {
+        return Ok((-122isize) as usize);
+    };
+    match KEYRINGS
+        .lock_save_irq()
+        .add_key(caller, kt, desc, data, keyring_id)
+    {
+        Ok(serial) => Ok(serial as usize),
+        Err(e) => Ok(keyctl_error_errno(e) as isize as usize),
+    }
+}
+
 pub async fn sys_keyctl(
     ctx: &ProcessCtx,
     cmd: usize,
@@ -229,22 +320,9 @@ pub async fn sys_keyctl(
     arg4: usize,
     _arg5: usize,
 ) -> Result<usize> {
-    static KEYRINGS: crate::sync::SpinLock<KeyringStore> =
-        crate::sync::SpinLock::new(KeyringStore::new());
-    crate::process::capsicum::check_global(&ctx.shared().process)?;
+    let caller = key_entry(ctx)?;
     let op =
         prctl::keyctl::validate_keyctl_cmd(cmd as i32).map_err(|_| KernelError::OpNotSupported)?;
-    let caller = {
-        let c = ctx.shared().creds.lock_save_irq();
-        let uid: u32 = c.euid().into();
-        KeyCaller {
-            tid: ctx.shared().tid.value() as u64,
-            tgid: ctx.shared().process.tgid.value() as u64,
-            uid,
-            gid: c.egid().into(),
-            has_cap_sys_admin: c.caps().is_capable(CapabilitiesFlags::CAP_SYS_ADMIN),
-        }
-    };
     let mut dbuf = [0u8; MAX_KEY_DESC_BYTES + 1];
     let label = if op == KeyctlCmd::JoinSessionKeyring && arg2 != 0 {
         Some(
@@ -256,13 +334,9 @@ pub async fn sys_keyctl(
         None
     };
     let payload = if op == KeyctlCmd::Update {
-        if prctl::keyctl::validate_key_payload_len(arg4).is_err() {
+        let Some(data) = copy_payload(UA::from_value(arg3), arg4).await? else {
             return Ok((-122isize) as usize);
-        }
-        let mut data = alloc::vec![0u8; arg4];
-        if arg4 > 0 {
-            copy_from_user_slice(UA::from_value(arg3), &mut data).await?;
-        }
+        };
         Some(data)
     } else {
         None

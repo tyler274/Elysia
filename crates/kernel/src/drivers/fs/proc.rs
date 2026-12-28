@@ -20,7 +20,6 @@ use alloc::{
     boxed::Box,
     string::{String, ToString},
     sync::Arc,
-    vec,
     vec::Vec,
 };
 use async_trait::async_trait;
@@ -35,10 +34,11 @@ use elysia_lib::{
     proc::caps::CapabilitiesFlags,
 };
 use log::warn;
-use proc_fmt::{MountTable, ProcMapError, validate_modprobe_path};
+use proc_fmt::{MountTable, PROC_SYS_KERNEL_ENTRIES, ProcMapError, SysctlKind};
 use root::ProcRootInode;
 
 static MODPROBE_PATH: SpinLock<String> = SpinLock::new(String::new());
+static DOMAINNAME: SpinLock<String> = SpinLock::new(String::new());
 
 pub(crate) fn render_mounts(task: Option<&Task>) -> Vec<u8> {
     MountTable::render_mounts(&VFS.snapshot_mount_records(task))
@@ -94,19 +94,18 @@ impl Inode for ProcSysStaticDir {
         self.id
     }
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
-        match (self.is_kernel, name) {
-            (false, "kernel") => Ok(Arc::new(Self::new(
-                InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["sys", "kernel"])),
-                true,
-            ))),
-            (true, "modprobe") => Ok(Arc::new(ProcModprobeInode {
-                id: InodeId::from_fsid_and_inodeid(
-                    PROCFS_ID,
-                    get_inode_id(&["sys", "kernel", "modprobe"]),
-                ),
-            })),
-            _ => Err(FsError::NotFound.into()),
+        if !self.is_kernel {
+            return (name == "kernel")
+                .then(|| {
+                    let id =
+                        InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["sys", "kernel"]));
+                    Arc::new(Self::new(id, true)) as Arc<dyn Inode>
+                })
+                .ok_or_else(|| FsError::NotFound.into());
         }
+        let kind = SysctlKind::from_name(name).ok_or(FsError::NotFound)?;
+        let id = InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["sys", "kernel", name]));
+        Ok(Arc::new(ProcSysctlFile { id, kind }))
     }
     async fn getattr(&self) -> Result<FileAttr> {
         Ok(FileAttr {
@@ -116,69 +115,83 @@ impl Inode for ProcSysStaticDir {
         })
     }
     async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
-        let (child, ft, segs): (&str, FileType, &[&str]) = if self.is_kernel {
-            ("modprobe", FileType::File, &["sys", "kernel", "modprobe"])
+        let names = if self.is_kernel {
+            PROC_SYS_KERNEL_ENTRIES
         } else {
-            ("kernel", FileType::Directory, &["sys", "kernel"])
+            &["kernel"][..]
         };
-        Ok(Box::new(SimpleDirStream::new(
-            vec![Dirent::new(
-                child.to_string(),
-                InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(segs)),
-                ft,
-                1,
-            )],
-            start_offset,
-        )))
+        let ft = if self.is_kernel {
+            FileType::File
+        } else {
+            FileType::Directory
+        };
+        let entries = names
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| {
+                let s = ["sys", "kernel", n];
+                let k = if self.is_kernel { &s[..] } else { &s[..2] };
+                let id = InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(k));
+                Dirent::new(n.to_string(), id, ft, (i + 1) as u64)
+            })
+            .collect();
+        Ok(Box::new(SimpleDirStream::new(entries, start_offset)))
     }
     fn as_any(&self) -> &dyn Any {
         self
     }
 }
 
-struct ProcModprobeInode {
+struct ProcSysctlFile {
     id: InodeId,
+    kind: SysctlKind,
 }
 
-#[async_trait]
-impl Inode for ProcModprobeInode {
-    fn id(&self) -> InodeId {
-        self.id
-    }
-    async fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
-        let mut out = MODPROBE_PATH.lock_save_irq().clone();
-        out.push('\n');
-        let b = out.as_bytes();
-        let n = b.len().saturating_sub(offset as usize).min(buf.len());
-        if n > 0 {
-            buf[..n].copy_from_slice(&b[offset as usize..offset as usize + n]);
+impl ProcSysctlFile {
+    fn with_slot<R>(k: SysctlKind, f: impl FnOnce(&mut String) -> R) -> R {
+        match k {
+            SysctlKind::Modprobe => f(&mut MODPROBE_PATH.lock_save_irq()),
+            SysctlKind::Domainname => f(&mut DOMAINNAME.lock_save_irq()),
+            SysctlKind::Hostname => {
+                let h = current_work().uts_hostname.lock_save_irq().clone();
+                f(&mut h.lock_save_irq())
+            }
         }
-        Ok(n)
     }
-    async fn write_at(&self, _offset: u64, buf: &[u8]) -> Result<usize> {
+    fn require_admin() -> Result<()> {
         current_work()
             .creds
             .lock_save_irq()
             .caps()
-            .check_capable(CapabilitiesFlags::CAP_SYS_ADMIN)?;
-        let raw = core::str::from_utf8(buf).map_err(|_| KernelError::InvalidValue)?;
-        let val = validate_modprobe_path(raw).map_err(|e| match e {
+            .check_capable(CapabilitiesFlags::CAP_SYS_ADMIN)
+    }
+}
+
+#[async_trait]
+impl Inode for ProcSysctlFile {
+    fn id(&self) -> InodeId {
+        self.id
+    }
+    async fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        Ok(Self::with_slot(self.kind, |s| {
+            self.kind.read_into(s, offset, buf)
+        }))
+    }
+    async fn write_at(&self, _offset: u64, buf: &[u8]) -> Result<usize> {
+        Self::require_admin()?;
+        let val = self.kind.validate_write(buf).map_err(|e| match e {
             ProcMapError::InvalidValue => KernelError::InvalidValue,
             ProcMapError::NotPermitted => KernelError::NotPermitted,
         })?;
-        *MODPROBE_PATH.lock_save_irq() = val;
+        Self::with_slot(self.kind, |s| *s = val);
         Ok(buf.len())
     }
     async fn truncate(&self, len: u64) -> Result<()> {
         if len != 0 {
             return Err(KernelError::InvalidValue);
         }
-        current_work()
-            .creds
-            .lock_save_irq()
-            .caps()
-            .check_capable(CapabilitiesFlags::CAP_SYS_ADMIN)?;
-        MODPROBE_PATH.lock_save_irq().clear();
+        Self::require_admin()?;
+        Self::with_slot(self.kind, String::clear);
         Ok(())
     }
     async fn getattr(&self) -> Result<FileAttr> {

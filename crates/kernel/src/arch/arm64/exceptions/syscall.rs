@@ -1207,6 +1207,19 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        0x8c => crate::process::prctl::sys_setpriority(&ctx, arg1 as _, arg2 as _, arg3 as _),
+        0x8d => crate::process::prctl::sys_getpriority(&ctx, arg1 as _, arg2 as _),
+        0xd9 => {
+            crate::process::prctl::sys_add_key(
+                &ctx,
+                TUA::from_value(arg1 as _),
+                TUA::from_value(arg2 as _),
+                UA::from_value(arg3 as _),
+                arg4 as _,
+                arg5 as _,
+            )
+            .await
+        }
         0xdb => {
             crate::process::prctl::sys_keyctl(
                 &ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _, arg5 as _,

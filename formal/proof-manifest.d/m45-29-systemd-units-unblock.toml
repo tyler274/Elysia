@@ -1,0 +1,34 @@
+[[entry]]
+proof = "formal/verus/m45_29_systemd_units_unblock.rs"
+targets = [
+    "crates/core/prctl/src/keyctl.rs",
+    "crates/core/prctl/src/lib.rs",
+]
+symbols = [
+    "KEYCTL_LINK",
+    "MAX_KEY_TYPE_BYTES",
+    "MAX_NICE_ENTRIES",
+    "PRIO_PROCESS",
+    "PRIO_PGRP",
+    "PRIO_USER",
+    "NICE_MIN",
+    "NICE_MAX",
+]
+constants = { KEYCTL_LINK = 8, MAX_KEY_TYPE_BYTES = 32, MAX_NICE_ENTRIES = 4096, PRIO_PROCESS = 0, PRIO_PGRP = 1, PRIO_USER = 2, NICE_MIN = -20, NICE_MAX = 19 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/M45_29SystemdUnitsUnblock.lean"
+targets = [
+    "crates/core/prctl/src/keyctl.rs",
+    "crates/core/prctl/src/lib.rs",
+]
+symbols = [
+    "KEYCTL_LINK",
+    "MAX_KEY_TYPE_BYTES",
+    "MAX_NICE_ENTRIES",
+    "PRIO_PROCESS",
+    "PRIO_PGRP",
+    "PRIO_USER",
+]
+binding = "model-bound"

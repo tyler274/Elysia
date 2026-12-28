@@ -151,12 +151,15 @@ macro_rules! mount_fops {
 mount_fops!(OpenTreeFile);
 mount_fops!(FsCtxFile);
 
-async fn get_fc(t: &Arc<Task>, fd: usize) -> Result<FsCtxArc> {
-    let f = t
-        .fd_table
+fn get_fd(t: &Arc<Task>, fd: usize) -> Result<Arc<OpenFile>> {
+    t.fd_table
         .lock_save_irq()
         .get(Fd::from(fd as u64))
-        .ok_or(KernelError::BadFd)?;
+        .ok_or(KernelError::BadFd)
+}
+
+async fn get_fc(t: &Arc<Task>, fd: usize) -> Result<FsCtxArc> {
+    let f = get_fd(t, fd)?;
     let mut g = f.lock().await;
     g.0.as_mount_fd()
         .and_then(|a| a.downcast_mut::<FsCtxFile>())
@@ -190,6 +193,21 @@ async fn resolve_tgt(
     ))
 }
 
+fn rec_mnt(k: (u64, u64), f: MountFlags, u: bool) -> Result<()> {
+    MOUNT_SEC
+        .lock_save_irq()
+        .record_mount(k, f, u)
+        .map_err(map_err)
+}
+
+fn rem_mnt(k: (u64, u64), f: MountFlags, c: bool, u: bool) -> Result<()> {
+    MOUNT_SEC
+        .lock_save_irq()
+        .remount(k, f, c, u)
+        .map(|_| ())
+        .map_err(map_err)
+}
+
 fn key_of(n: &Arc<dyn Inode>) -> (u64, u64) {
     (n.id().fs_id(), n.id().inode_id())
 }
@@ -214,10 +232,7 @@ pub async fn sys_mount(
     let mk = key_of(&mp);
     if flags.contains(MountFlags::MS_REMOUNT) {
         let _ = is_remount_fstype_agnostic(fs_ty);
-        MOUNT_SEC
-            .lock_save_irq()
-            .remount(mk, flags, cap, userns)
-            .map_err(map_err)?;
+        rem_mnt(mk, flags, cap, userns)?;
         return Ok(0);
     }
     if flags.contains(MountFlags::MS_BIND) {
@@ -259,10 +274,7 @@ pub async fn sys_mount(
         ctx.shared(),
     )
     .await?;
-    MOUNT_SEC
-        .lock_save_irq()
-        .record_mount(mk, flags, userns)
-        .map_err(map_err)?;
+    rec_mnt(mk, flags, userns)?;
     Ok(0)
 }
 
@@ -380,10 +392,7 @@ pub async fn sys_fsconfig(
                     g.state.ensure_reconfigurable().map_err(map_err)?,
                 )
             };
-            MOUNT_SEC
-                .lock_save_irq()
-                .remount(pk, req, cap, userns)
-                .map_err(map_err)?;
+            rem_mnt(pk, req, cap, userns)?;
         }
         FsConfigCmd::SetFlag if vp.is_null() && aux == 0 => {
             let k = read_str(kp, &mut kb).await?;
@@ -403,13 +412,7 @@ pub async fn sys_fsconfig(
         }
         FsConfigCmd::SetFd if vp.is_null() && (aux as i32) >= 0 => {
             let k = read_str(kp, &mut kb).await?;
-            if t.fd_table
-                .lock_save_irq()
-                .get(Fd::from(aux as u64))
-                .is_none()
-            {
-                return Err(KernelError::BadFd);
-            }
+            let _ = get_fd(&t, aux)?;
             fc.lock_save_irq()
                 .state
                 .set_fd(k, aux as i32)
@@ -440,6 +443,7 @@ pub async fn sys_fsmount(
         )
     };
     let root = fs.root_inode().await?;
+    fc.lock_save_irq().pick = Some(key_of(&root));
     put_fd(
         &t,
         Box::new(OpenTreeFile {
@@ -468,11 +472,7 @@ pub async fn sys_move_mount(
     let from_node = if (f & MOVE_MOUNT_F_EMPTY_PATH) != 0
         && read_str(TUA::from_value(fpath), &mut fb).await?.is_empty()
     {
-        let file = t
-            .fd_table
-            .lock_save_irq()
-            .get(Fd::from(fdfd as u64))
-            .ok_or(KernelError::BadFd)?;
+        let file = get_fd(&t, fdfd)?;
         let mut g = file.lock().await;
         if let Some(ot) =
             g.0.as_mount_fd()
@@ -497,10 +497,7 @@ pub async fn sys_move_mount(
             &t,
         )
         .await?;
-        MOUNT_SEC
-            .lock_save_irq()
-            .record_mount(tk, eff, userns)
-            .map_err(map_err)?;
+        rec_mnt(tk, eff, userns)?;
     } else {
         VFS.bind_mount(to_node, from_node.clone(), &t).await?;
         let sf = MOUNT_SEC
@@ -508,10 +505,7 @@ pub async fn sys_move_mount(
             .get(key_of(&from_node))
             .map(|(fl, _)| fl)
             .unwrap_or(MountFlags::empty());
-        MOUNT_SEC
-            .lock_save_irq()
-            .record_mount(tk, sf, userns)
-            .map_err(map_err)?;
+        rec_mnt(tk, sf, userns)?;
     }
     Ok(0)
 }

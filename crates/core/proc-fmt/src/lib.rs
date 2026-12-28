@@ -744,6 +744,69 @@ pub fn validate_modprobe_bytes(raw: &[u8]) -> Result<&[u8], ProcMapError> {
     Ok(trimmed)
 }
 
+/// Static file names exposed under `/proc/sys/kernel`.
+pub const PROC_SYS_KERNEL_ENTRIES: &[&str] = &["modprobe", "domainname", "hostname"];
+
+/// Supported files under `/proc/sys/kernel`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SysctlKind {
+    /// `/proc/sys/kernel/modprobe`.
+    Modprobe,
+    /// `/proc/sys/kernel/domainname`.
+    Domainname,
+    /// `/proc/sys/kernel/hostname`.
+    Hostname,
+}
+
+impl SysctlKind {
+    /// Maps a `/proc/sys/kernel/<name>` segment to a [`SysctlKind`].
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "modprobe" => Some(Self::Modprobe),
+            "domainname" => Some(Self::Domainname),
+            "hostname" => Some(Self::Hostname),
+            _ => None,
+        }
+    }
+
+    /// Formats a sysctl value with trailing newline and copies the requested slice into `buf`.
+    #[must_use]
+    pub fn read_into(self, cur: &str, offset: u64, buf: &mut [u8]) -> usize {
+        let out = if cur.is_empty() && self == Self::Domainname {
+            String::from("(none)\n")
+        } else {
+            let mut s = String::from(cur);
+            s.push('\n');
+            s
+        };
+        let b = out.as_bytes();
+        let n = b.len().saturating_sub(offset as usize).min(buf.len());
+        if n > 0 {
+            buf[..n].copy_from_slice(&b[offset as usize..offset as usize + n]);
+        }
+        n
+    }
+
+    /// Validates a raw write payload for this sysctl node.
+    pub fn validate_write(self, buf: &[u8]) -> Result<String, ProcMapError> {
+        let raw = core::str::from_utf8(buf).map_err(|_| ProcMapError::InvalidValue)?;
+        match self {
+            Self::Modprobe => validate_modprobe_path(raw),
+            Self::Domainname | Self::Hostname => validate_uts_sysctl_name(raw),
+        }
+    }
+}
+
+/// Validates a `/proc/sys/kernel/{hostname,domainname}` write payload.
+pub fn validate_uts_sysctl_name(raw: &str) -> Result<String, ProcMapError> {
+    let trimmed = raw.trim_end_matches(['\n', '\r']);
+    if trimmed.len() >= 65 || trimmed.bytes().any(|b| b == 0 || b < 0x20 || b == 0x7f) {
+        return Err(ProcMapError::InvalidValue);
+    }
+    Ok(String::from(trimmed))
+}
+
 /// Validates a `/proc/sys/kernel/modprobe` write payload.
 ///
 /// Accepts either an empty string (disabling usermode modprobe helpers) or an
@@ -753,6 +816,54 @@ pub fn validate_modprobe_path(raw: &str) -> Result<String, ProcMapError> {
     let trimmed = validate_modprobe_bytes(raw.as_bytes())?;
     let s = core::str::from_utf8(trimmed).map_err(|_| ProcMapError::InvalidValue)?;
     Ok(String::from(s))
+}
+
+/// Formats `/proc/meminfo` from allocator page counts and page size.
+#[must_use]
+pub fn format_meminfo(total_pages: usize, free_pages: usize, page_size: usize) -> Vec<u8> {
+    let total_kb = total_pages.saturating_mul(page_size) / 1024;
+    let free_kb = free_pages.saturating_mul(page_size) / 1024;
+    alloc::format!("MemTotal: {total_kb} kB\nMemFree: {free_kb} kB\n").into_bytes()
+}
+
+/// Formats `/proc/stat` from per-CPU 10-field counters and process summary stats.
+#[must_use]
+pub fn format_proc_stat(
+    cpu_rows: &[[usize; 10]],
+    ctxt: usize,
+    btime: u64,
+    processes: usize,
+    running: usize,
+    blocked: usize,
+) -> Vec<u8> {
+    use core::fmt::Write as _;
+    let mut total = [0usize; 10];
+    for row in cpu_rows {
+        for (dst, &src) in total.iter_mut().zip(row) {
+            *dst += src;
+        }
+    }
+    let mut out = String::new();
+    let push_row = |s: &mut String, idx: Option<usize>, r: &[usize; 10]| {
+        if let Some(i) = idx {
+            let _ = write!(s, "cpu{i}");
+        } else {
+            s.push_str("cpu");
+        }
+        for &v in r {
+            let _ = write!(s, " {v}");
+        }
+        s.push('\n');
+    };
+    push_row(&mut out, None, &total);
+    for (i, r) in cpu_rows.iter().enumerate() {
+        push_row(&mut out, Some(i), r);
+    }
+    let _ = write!(
+        out,
+        "ctxt {ctxt}\nbtime {btime}\nprocesses {processes}\nprocs_running {running}\nprocs_blocked {blocked}\n"
+    );
+    out.into_bytes()
 }
 
 /// Formats `/sys/module/kvm_amd/parameters/nested` matching actual nested-SVM state.
@@ -1049,6 +1160,49 @@ mod tests {
         let maps_us = t2.elapsed().as_micros();
         std::println!(
             "BENCH proc_id_map_x100k_us={id_us} proc_status_x50k_us={st_us} proc_maps_line_x100k_us={maps_us} id_sum={id_sum} st_sum={st_sum} maps_sum={maps_sum}"
+        );
+    }
+
+    #[test]
+    fn sysctl_meminfo_and_stat_helpers() {
+        assert_eq!(
+            SysctlKind::from_name("modprobe"),
+            Some(SysctlKind::Modprobe)
+        );
+        assert_eq!(
+            SysctlKind::from_name("domainname"),
+            Some(SysctlKind::Domainname)
+        );
+        assert_eq!(
+            SysctlKind::from_name("hostname"),
+            Some(SysctlKind::Hostname)
+        );
+        assert_eq!(SysctlKind::from_name("nope"), None);
+        let mut buf = [0u8; 32];
+        let n = SysctlKind::Domainname.read_into("", 0, &mut buf);
+        assert_eq!(&buf[..n], b"(none)\n");
+        let n2 = SysctlKind::Hostname.read_into("elysia", 0, &mut buf);
+        assert_eq!(&buf[..n2], b"elysia\n");
+        assert_eq!(
+            SysctlKind::Domainname.validate_write(b"local\n"),
+            Ok(String::from("local"))
+        );
+        assert_eq!(
+            SysctlKind::Domainname.validate_write(b"bad\x00name"),
+            Err(ProcMapError::InvalidValue)
+        );
+        assert_eq!(
+            SysctlKind::Domainname.validate_write(&[b'a'; 65]),
+            Err(ProcMapError::InvalidValue)
+        );
+        assert_eq!(
+            format_meminfo(4, 2, 4096),
+            b"MemTotal: 16 kB\nMemFree: 8 kB\n"
+        );
+        let st = format_proc_stat(&[[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]], 11, 12, 13, 14, 15);
+        assert!(st.starts_with(b"cpu 1 2 3 4 5 6 7 8 9 10\ncpu0 1 2 3 4 5 6 7 8 9 10\n"));
+        assert!(
+            st.ends_with(b"ctxt 11\nbtime 12\nprocesses 13\nprocs_running 14\nprocs_blocked 15\n")
         );
     }
 }
