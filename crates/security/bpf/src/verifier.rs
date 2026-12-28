@@ -42,6 +42,8 @@ pub const DEFAULT_MAX_STATES: usize = 200_000;
 pub const DEFAULT_MAX_CALL_DEPTH: usize = 8;
 /// Default maximum iterations verified per monotonic bounded loop back-edge.
 pub const DEFAULT_MAX_BOUNDED_LOOP_ITERS: u32 = 256;
+/// Maximum acyclic visited snapshots retained per PC for sound subsumption pruning.
+const MAX_PRUNE_STATES_PER_PC: usize = 32;
 /// Linux `bpf_map_lookup_elem` helper ID.
 pub const BPF_FUNC_MAP_LOOKUP_ELEM: i32 = 1;
 
@@ -765,6 +767,80 @@ pub const fn consume_timed_may_goto_budget(budget: u32, cost_hint: i32) -> Optio
     }
 }
 
+fn reg_subsumes(prev: &RegSnapshot, cur: &RegSnapshot) -> bool {
+    match (prev.ty, cur.ty) {
+        (RegType::NotInit, _) => true,
+        (RegType::Scalar, RegType::Scalar) => prev.bounds.subsumes(&cur.bounds),
+        (
+            RegType::PtrToArena {
+                nullable: pn,
+                off: po,
+            },
+            RegType::PtrToArena {
+                nullable: cn,
+                off: co,
+            },
+        ) => (pn == cn || (pn && !cn)) && po.subsumes(&co),
+        (
+            RegType::PtrToMapValue {
+                map_id: pm,
+                value_size: pv,
+                read_only: pr,
+                nullable: pn,
+                off: po,
+            },
+            RegType::PtrToMapValue {
+                map_id: cm,
+                value_size: cv,
+                read_only: cr,
+                nullable: cn,
+                off: co,
+            },
+        ) => pm == cm && pv == cv && pr == cr && (pn == cn || (pn && !cn)) && po.subsumes(&co),
+        (a, b) => a == b && prev.bounds.subsumes(&cur.bounds),
+    }
+}
+
+fn state_subsumes(prev: &AbstractState, cur: &AbstractState) -> bool {
+    if prev.pc != cur.pc
+        || prev.may_goto_budget < cur.may_goto_budget
+        || prev.timed_may_goto_budget < cur.timed_may_goto_budget
+        || prev.held_resources != cur.held_resources
+        || prev.stack.len() > cur.stack.len()
+    {
+        return false;
+    }
+    let mut i = 0;
+    while i < NUM_REGS {
+        if !reg_subsumes(&prev.regs[i], &cur.regs[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    for (off, (pw, pcell)) in &prev.stack {
+        let Some((cw, ccell)) = cur.stack.get(off) else {
+            return false;
+        };
+        if pw != cw {
+            return false;
+        }
+        match (pcell, ccell) {
+            (StackCell::Scalar(pb), StackCell::Scalar(cb)) => {
+                if !pb.subsumes(cb) {
+                    return false;
+                }
+            }
+            (StackCell::Ptr(pt), StackCell::Ptr(ct)) => {
+                if pt != ct {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Verify an RFC 9669 BPF program under `cfg`, returning a [`VerifiedProgram`] or structured error.
 pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram, VerifyError> {
     let entry = AbstractState::entry(cfg);
@@ -777,9 +853,24 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
         ..VerifyStats::default()
     };
     let mut worklist = Vec::new();
+    let mut visited: BTreeMap<usize, Vec<AbstractState>> = BTreeMap::new();
     worklist.push(entry);
 
     while let Some(mut state) = worklist.pop() {
+        // Sound acyclic subsumption pruning prevents exponential path blowup on
+        // straight-line rule chains (e.g. systemd BPF_CGROUP_DEVICE allowlists).
+        if state.call_stack.is_empty()
+            && state.visited_back_edges.is_empty()
+            && state.back_edge_progress.is_empty()
+        {
+            let bucket = visited.entry(state.pc).or_default();
+            if bucket.iter().any(|prev| state_subsumes(prev, &state)) {
+                continue;
+            }
+            if bucket.len() < MAX_PRUNE_STATES_PER_PC {
+                bucket.push(state.clone());
+            }
+        }
         stats.states_explored += 1;
         if stats.states_explored > cfg.max_states {
             return Err(state.err(

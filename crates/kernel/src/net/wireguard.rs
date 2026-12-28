@@ -13,7 +13,7 @@
 //! configures a `wg*` interface through `RTNETLINK` or `NETLINK_GENERIC`.
 
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -115,6 +115,12 @@ pub struct WgPeerState {
 }
 
 impl WgPeerState {
+    fn psk_or_zero(&self) -> PresharedKey {
+        self.preshared_key
+            .as_ref()
+            .map_or_else(PresharedKey::zeroed, PresharedKey::clone_secret)
+    }
+
     fn new(cfg: WgPeerConfig) -> Self {
         Self {
             public_key: cfg.public_key,
@@ -387,8 +393,7 @@ impl WgDevice {
     /// Routes a plaintext destination IP address via `AllowedIPs` cryptokey
     /// routing, returning the owning peer's static public key if matched.
     pub fn route_peer_for_dst(&self, dst: IpAddr) -> Option<PublicKey> {
-        let peer_id = self.allowed_ips.lookup(dst)?;
-        self.peer_index.get(&peer_id).copied()
+        self.peer_index.get(&self.allowed_ips.lookup(dst)?).copied()
     }
 
     /// Processes an incoming UDP WireGuard datagram using
@@ -442,10 +447,7 @@ impl WgDevice {
                 let peer_keys: Vec<PublicKey> = self.peers.keys().copied().collect();
                 for pk in peer_keys {
                     let peer = self.peers.get_mut(&pk).expect("peer present");
-                    let psk = peer
-                        .preshared_key
-                        .as_ref()
-                        .map_or_else(PresharedKey::zeroed, PresharedKey::clone_secret);
+                    let psk = peer.psk_or_zero();
                     let eph_pair = Keypair::from_private(&crypto, local_eph.private.clone_secret());
                     if let Ok((resp, kp)) = peer.handshake.respond(
                         &crypto,
@@ -470,10 +472,7 @@ impl WgDevice {
                     if peer.handshake.phase() != HandshakePhase::InitiatorSent {
                         continue;
                     }
-                    let psk = peer
-                        .preshared_key
-                        .as_ref()
-                        .map_or_else(PresharedKey::zeroed, PresharedKey::clone_secret);
+                    let psk = peer.psk_or_zero();
                     if let Ok(kp) = peer.handshake.finalize_initiator(
                         &crypto,
                         local_static,
@@ -582,24 +581,20 @@ impl WgRegistry {
         }
     }
 
+    fn insert_device(&mut self, name: String, mtu: u32) -> Result<u32> {
+        let ifindex = self.next_ifindex;
+        self.next_ifindex = self.next_ifindex.wrapping_add(1).max(100);
+        let dev = WgDevice::new(ifindex, name.clone(), mtu, 0, 0, 0, &self.tailscale)?;
+        self.devices.insert(name, dev);
+        Ok(ifindex)
+    }
+
     /// Ensures the default dormant `wg0` device exists for `genetlink` control.
     pub fn ensure_default_device(&mut self) -> Result<u32> {
         if let Some(dev) = self.devices.get(DEFAULT_WG_IFNAME) {
             return Ok(dev.ifindex);
         }
-        let ifindex = self.next_ifindex;
-        self.next_ifindex = self.next_ifindex.wrapping_add(1).max(100);
-        let dev = WgDevice::new(
-            ifindex,
-            String::from(DEFAULT_WG_IFNAME),
-            DEFAULT_WG_MTU,
-            0,
-            0,
-            0,
-            &self.tailscale,
-        )?;
-        self.devices.insert(String::from(DEFAULT_WG_IFNAME), dev);
-        Ok(ifindex)
+        self.insert_device(String::from(DEFAULT_WG_IFNAME), DEFAULT_WG_MTU)
     }
 
     /// Registers a `wg*` link from encoded `RTNETLINK` `IFLA_*` attributes.
@@ -608,19 +603,7 @@ impl WgRegistry {
         if self.devices.contains_key(&info.ifname) {
             return Err(KernelError::Fs(FsError::AlreadyExists));
         }
-        let ifindex = self.next_ifindex;
-        self.next_ifindex = self.next_ifindex.wrapping_add(1).max(100);
-        let dev = WgDevice::new(
-            ifindex,
-            info.ifname.clone(),
-            info.mtu,
-            0,
-            0,
-            0,
-            &self.tailscale,
-        )?;
-        self.devices.insert(info.ifname, dev);
-        Ok(ifindex)
+        self.insert_device(info.ifname, info.mtu)
     }
 
     /// Encodes `RTNETLINK` link info for an existing `wg*` device.
@@ -655,22 +638,21 @@ impl WgRegistry {
 
         match hdr.cmd {
             WG_CMD_SET_DEVICE => {
-                let dev = self
-                    .devices
+                self.devices
                     .get_mut(&ifname)
-                    .ok_or(KernelError::Fs(FsError::NotFound))?;
-                dev.apply_config(cfg, &self.tailscale)?;
+                    .ok_or(KernelError::Fs(FsError::NotFound))?
+                    .apply_config(cfg, &self.tailscale)?;
                 Ok(None)
             }
             WG_CMD_GET_DEVICE => {
-                let dev = self
+                let snap = self
                     .devices
                     .get(&ifname)
-                    .ok_or(KernelError::Fs(FsError::NotFound))?;
-                let snap = dev.snapshot_config();
-                let reply =
-                    encode_genl_device_cmd(WG_CMD_GET_DEVICE, &snap).map_err(map_wg_error)?;
-                Ok(Some(reply))
+                    .ok_or(KernelError::Fs(FsError::NotFound))?
+                    .snapshot_config();
+                Ok(Some(
+                    encode_genl_device_cmd(WG_CMD_GET_DEVICE, &snap).map_err(map_wg_error)?,
+                ))
             }
             _ => Err(KernelError::InvalidValue),
         }
@@ -687,28 +669,30 @@ impl WgRegistry {
     }
 }
 
+/// Runs `f` against the lazily-initialized global WireGuard registry.
+fn with_wg_reg<R>(f: impl FnOnce(&mut WgRegistry) -> R) -> R {
+    let mut guard = WG_REGISTRY.lock_save_irq();
+    f(guard.get_or_insert_with(WgRegistry::new))
+}
+
 /// Registers a `wg*` interface in the global kernel registry from `RTNETLINK`
 /// attributes.
 pub fn register_link(rtnetlink_buf: &[u8]) -> Result<u32> {
-    let mut guard = WG_REGISTRY.lock_save_irq();
-    let reg = guard.get_or_insert_with(WgRegistry::new);
-    reg.register_link(rtnetlink_buf)
+    with_wg_reg(|r| r.register_link(rtnetlink_buf))
 }
 
 /// Encodes `RTNETLINK` attributes for a registered `wg*` interface.
 pub fn dump_link(ifname: &str) -> Result<Vec<u8>> {
-    let mut guard = WG_REGISTRY.lock_save_irq();
-    let reg = guard.get_or_insert_with(WgRegistry::new);
-    reg.dump_link(ifname)
+    with_wg_reg(|r| r.dump_link(ifname))
 }
 
 /// Dispatches a `genetlink` WireGuard command against the global kernel
 /// registry.
 pub fn handle_genl_cmd(buf: &[u8]) -> Result<Option<Vec<u8>>> {
-    let mut guard = WG_REGISTRY.lock_save_irq();
-    let reg = guard.get_or_insert_with(WgRegistry::new);
-    let _ = reg.ensure_default_device();
-    reg.handle_genl_cmd(buf)
+    with_wg_reg(|r| {
+        let _ = r.ensure_default_device();
+        r.handle_genl_cmd(buf)
+    })
 }
 
 /// Returns the count of currently registered `wg*` interfaces.
@@ -721,7 +705,7 @@ pub fn device_count() -> usize {
 /// (`CTRL_CMD_GETFAMILY` for `"wireguard"`) and `WG_GENL_FAMILY_ID`
 /// (`WG_CMD_GET_DEVICE` / `WG_CMD_SET_DEVICE`).
 pub struct GenlWgSocket {
-    replies: SpinLock<VecDeque<Vec<u8>>>,
+    replies: crate::net::vnet::NetlinkRxQueue,
 }
 
 impl Default for GenlWgSocket {
@@ -732,19 +716,14 @@ impl Default for GenlWgSocket {
 
 impl GenlWgSocket {
     /// Creates a new `NETLINK_GENERIC` WireGuard control socket.
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
-            replies: SpinLock::new(VecDeque::new()),
+            replies: crate::net::vnet::NetlinkRxQueue::new(),
         }
     }
 
     fn enqueue_reply(&self, msg: Vec<u8>) -> Result<()> {
-        let mut q = self.replies.lock_save_irq();
-        if q.len() >= MAX_GENL_REPLY_QUEUE {
-            return Err(KernelError::BufferFull);
-        }
-        q.push_back(msg);
-        Ok(())
+        self.replies.try_push(msg, MAX_GENL_REPLY_QUEUE)
     }
 
     fn process_request(&self, req: &[u8]) -> Result<()> {
@@ -817,11 +796,7 @@ impl SocketOps for GenlWgSocket {
         count: usize,
         _flags: RecvFlags,
     ) -> Result<(usize, Option<SockAddr>)> {
-        let msg = self
-            .replies
-            .lock_save_irq()
-            .pop_front()
-            .ok_or(KernelError::TryAgain)?;
+        let msg = self.replies.pop().ok_or(KernelError::TryAgain)?;
         let to_copy = msg.len().min(count);
         copy_to_user_slice(&msg[..to_copy], buf).await?;
         Ok((to_copy, None))
@@ -874,14 +849,7 @@ impl SocketOps for GenlWgSocket {
     }
 
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
-        let ready = !self.replies.lock_save_irq().is_empty();
-        Box::pin(async move {
-            if ready {
-                Ok(())
-            } else {
-                Err(KernelError::TryAgain)
-            }
-        })
+        self.replies.poll_read_ready()
     }
 
     fn as_file(self: Box<Self>) -> Box<dyn FileOps> {

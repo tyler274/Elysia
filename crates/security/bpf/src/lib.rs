@@ -1096,4 +1096,75 @@ mod tests {
             VerifyErrorKind::InvalidPointerOp
         ));
     }
+
+    #[test]
+    fn verifier_accepts_systemd_16_rule_cgroup_device_program() {
+        use crate::isa::{
+            BPF_ALU, BPF_AND, BPF_JA, BPF_JNE, BPF_K, BPF_REG_4, BPF_REG_5, BPF_RSH, BPF_W, BPF_X,
+        };
+        // Exact prologue from systemd-262.2 bpf_devices_cgroup_init:
+        // R2 = access & 0xffff, R3 = access >> 16, R4 = major, R5 = minor.
+        let mut prog = vec![
+            BpfInsn::new(BPF_LDX | BPF_MEM | BPF_W, BPF_REG_2, BPF_REG_1, 0, 0),
+            BpfInsn::new(BPF_ALU | BPF_AND | BPF_K, BPF_REG_2, 0, 0, 0xffff),
+            BpfInsn::new(BPF_LDX | BPF_MEM | BPF_W, BPF_REG_3, BPF_REG_1, 0, 0),
+            BpfInsn::new(BPF_ALU | BPF_RSH | BPF_K, BPF_REG_3, 0, 0, 16),
+            BpfInsn::new(BPF_LDX | BPF_MEM | BPF_W, BPF_REG_4, BPF_REG_1, 4, 0),
+            BpfInsn::new(BPF_LDX | BPF_MEM | BPF_W, BPF_REG_5, BPF_REG_1, 8, 0),
+        ];
+        // 16 allow_list_device_pattern rules (3^16 = 43M naive paths without pruning).
+        let num_rules = 16usize;
+        let allow_pc = prog.len() + num_rules * 6 + 2;
+        for i in 0..num_rules {
+            let ja_off = (allow_pc - (prog.len() + 5) - 1) as i16;
+            prog.push(BpfInsn::new(
+                BPF_ALU | BPF_MOV | BPF_X,
+                BPF_REG_1,
+                BPF_REG_3,
+                0,
+                0,
+            ));
+            prog.push(BpfInsn::new(BPF_ALU | BPF_AND | BPF_K, BPF_REG_1, 0, 0, 6));
+            prog.push(BpfInsn::new(
+                BPF_JMP | BPF_JNE | BPF_X,
+                BPF_REG_1,
+                BPF_REG_3,
+                3,
+                0,
+            ));
+            prog.push(BpfInsn::new(BPF_JMP | BPF_JNE | BPF_K, BPF_REG_2, 0, 2, 2));
+            prog.push(BpfInsn::new(
+                BPF_JMP | BPF_JNE | BPF_K,
+                BPF_REG_4,
+                0,
+                1,
+                (i + 1) as i32,
+            ));
+            prog.push(BpfInsn::new(BPF_JMP | BPF_JA | BPF_K, 0, 0, ja_off, 0));
+        }
+        prog.push(BpfInsn::new(
+            BPF_ALU64 | BPF_MOV | BPF_K,
+            BPF_REG_0,
+            0,
+            0,
+            0,
+        ));
+        prog.push(BpfInsn::exit());
+        prog.push(BpfInsn::new(
+            BPF_ALU64 | BPF_MOV | BPF_K,
+            BPF_REG_0,
+            0,
+            0,
+            1,
+        ));
+        prog.push(BpfInsn::exit());
+
+        let verified = verify(&prog, &VerifierConfig::default()).unwrap();
+        assert!(verified.stats().states_explored < 1_000);
+
+        // Fail closed if the final allow block attempts an OOB ctx load.
+        let mut bad = prog;
+        bad[allow_pc] = BpfInsn::new(BPF_LDX | BPF_MEM | BPF_W, BPF_REG_0, BPF_REG_1, 512, 0);
+        assert!(verify(&bad, &VerifierConfig::default()).is_err());
+    }
 }

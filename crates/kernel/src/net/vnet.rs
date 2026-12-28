@@ -5,9 +5,13 @@
 #![forbid(unsafe_code)]
 #![allow(dead_code)]
 
+use crate::fs::open_file::FileCtx;
+use crate::net::sops::{RecvFlags, SendFlags, SocketOps};
+use crate::net::{AF_NETLINK, SOCK_RAW, SockAddr, SockAddrNl};
 use crate::sync::SpinLock;
-use alloc::boxed::Box;
+use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
 use elysia_lib::error::{FsError, KernelError, Result};
+use elysia_lib::memory::address::UA;
 use net_fw::packet::IfName;
 use net_fw::vnet::{VnetError, VnetIf, VnetTable};
 
@@ -34,70 +38,57 @@ const fn map_vnet_err(err: VnetError) -> KernelError {
 }
 
 /// Opens or creates a `TUN`/`TAP` virtual interface (`TUNSETIFF`).
-pub fn open_tun_tap(
-    name: &[u8],
-    flags: u16,
-    caller_uid: u32,
-    caller_gid: u32,
-    has_cap_net_admin: bool,
-) -> Result<u32> {
+pub fn open_tun_tap(name: &[u8], flags: u16, uid: u32, gid: u32, cap: bool) -> Result<u32> {
     VNET_TABLE
         .lock_save_irq()
-        .open_tun_tap(name, flags, caller_uid, caller_gid, has_cap_net_admin)
+        .open_tun_tap(name, flags, uid, gid, cap)
         .map_err(map_vnet_err)
 }
 
 /// Creates a paired `veth` interface tuple `(a_ifindex, b_ifindex)`.
-pub fn create_veth_pair(
-    name_a: &[u8],
-    name_b: &[u8],
-    has_cap_net_admin: bool,
-) -> Result<(u32, u32)> {
+pub fn create_veth_pair(a: &[u8], b: &[u8], cap: bool) -> Result<(u32, u32)> {
     VNET_TABLE
         .lock_save_irq()
-        .create_veth_pair(name_a, name_b, has_cap_net_admin)
+        .create_veth_pair(a, b, cap)
         .map_err(map_vnet_err)
 }
 
 /// Creates a software Layer-2 bridge interface.
-pub fn create_bridge(name: &[u8], has_cap_net_admin: bool) -> Result<u32> {
+pub fn create_bridge(name: &[u8], cap: bool) -> Result<u32> {
     VNET_TABLE
         .lock_save_irq()
-        .create_bridge(name, has_cap_net_admin)
+        .create_bridge(name, cap)
         .map_err(map_vnet_err)
 }
 
 /// Attaches a `Tap` or `Veth` interface as a port on a bridge.
-pub fn bridge_add_port(
-    bridge_ifindex: u32,
-    port_ifindex: u32,
-    has_cap_net_admin: bool,
-) -> Result<()> {
+pub fn bridge_add_port(bridge: u32, port: u32, cap: bool) -> Result<()> {
     VNET_TABLE
         .lock_save_irq()
-        .bridge_add_port(bridge_ifindex, port_ifindex, has_cap_net_admin)
+        .bridge_add_port(bridge, port, cap)
         .map_err(map_vnet_err)
 }
 
 /// Updates an interface's administrative `IFF_UP` state (updating `veth` peer carrier).
-pub fn set_admin_up(ifindex: u32, up: bool, has_cap_net_admin: bool) -> Result<()> {
+pub fn set_admin_up(ifindex: u32, up: bool, cap: bool) -> Result<()> {
     VNET_TABLE
         .lock_save_irq()
-        .set_admin_up(ifindex, up, has_cap_net_admin)
+        .set_admin_up(ifindex, up, cap)
         .map_err(map_vnet_err)
 }
 
 /// Looks up a virtual interface by name.
 pub fn get_by_name(name: &str) -> Option<VnetIf> {
-    let if_name = IfName::from_name(name)?;
-    VNET_TABLE.lock_save_irq().get_by_name(if_name)
+    VNET_TABLE
+        .lock_save_irq()
+        .get_by_name(IfName::from_name(name)?)
 }
 
 /// Deletes a virtual interface (and any paired `veth` peer / bridge attachments).
-pub fn delete_if(ifindex: u32, has_cap_net_admin: bool) -> Result<()> {
+pub fn delete_if(ifindex: u32, cap: bool) -> Result<()> {
     VNET_TABLE
         .lock_save_irq()
-        .delete_if(ifindex, has_cap_net_admin)
+        .delete_if(ifindex, cap)
         .map_err(map_vnet_err)
 }
 
@@ -139,12 +130,83 @@ fn caller_has_net_admin() -> bool {
     .is_ok()
 }
 
+use core::{future::Future, pin::Pin, task::Poll};
+use elysia_lib::sync::waker_set::{OVERFLOW_TOKEN, WakerSet};
+
+type RxInner = SpinLock<(VecDeque<Vec<u8>>, WakerSet)>;
+
+pub(crate) const fn nl_addr(pid: u32) -> SockAddr {
+    SockAddr::Nl(SockAddrNl {
+        family: AF_NETLINK as u16,
+        pad: 0,
+        pid,
+        groups: 0,
+    })
+}
+
+/// Shared bounded netlink reply queue with `WakerSet` readiness notification.
+pub(crate) struct NetlinkRxQueue {
+    inner: Arc<RxInner>,
+}
+
+impl NetlinkRxQueue {
+    pub(crate) fn new() -> Self {
+        Self {
+            inner: Arc::new(SpinLock::new((VecDeque::new(), WakerSet::new()))),
+        }
+    }
+    pub(crate) fn try_push(&self, msg: Vec<u8>, cap: usize) -> Result<()> {
+        let waiters = {
+            let mut g = self.inner.lock_save_irq();
+            if g.0.len() >= cap {
+                return Err(KernelError::BufferFull);
+            }
+            g.0.push_back(msg);
+            g.1.take_all()
+        };
+        for (_, (w, _)) in waiters {
+            w.wake();
+        }
+        Ok(())
+    }
+    pub(crate) fn pop(&self) -> Option<Vec<u8>> {
+        self.inner.lock_save_irq().0.pop_front()
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.inner.lock_save_irq().0.len()
+    }
+    pub(crate) fn poll_read_ready(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        let inner = Arc::clone(&self.inner);
+        let mut token = OVERFLOW_TOKEN;
+        Box::pin(core::future::poll_fn(move |cx| {
+            let mut g = inner.lock_save_irq();
+            if !g.0.is_empty() {
+                g.1.remove(token);
+                return Poll::Ready(Ok(()));
+            }
+            match g.1.refresh_or_register(token, cx.waker()) {
+                Some(t) => {
+                    token = t;
+                    Poll::Pending
+                }
+                None => {
+                    drop(g);
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+            }
+        }))
+    }
+}
+
 /// Pure-safe `NETLINK_ROUTE` socket supporting `RTM_NEWLINK` (`veth` pairs,
 /// software `bridge` creation, and `IFLA_MASTER` port attachment) and
 /// `RTM_DELLINK`.
 pub struct RtNetlinkSocket {
     bound_pid: crate::sync::SpinLock<u32>,
-    rx_queue: crate::sync::SpinLock<alloc::collections::VecDeque<alloc::vec::Vec<u8>>>,
+    rx_queue: NetlinkRxQueue,
 }
 
 impl RtNetlinkSocket {
@@ -152,7 +214,7 @@ impl RtNetlinkSocket {
     pub fn new() -> Self {
         Self {
             bound_pid: crate::sync::SpinLock::new(0),
-            rx_queue: crate::sync::SpinLock::new(alloc::collections::VecDeque::new()),
+            rx_queue: NetlinkRxQueue::new(),
         }
     }
 
@@ -186,11 +248,7 @@ impl RtNetlinkSocket {
         }
     }
 
-    async fn process_send(
-        &self,
-        buf: elysia_lib::memory::address::UA,
-        count: usize,
-    ) -> Result<usize> {
+    async fn process_send(&self, buf: UA, count: usize) -> Result<usize> {
         if !(NLMSG_HDR_LEN..=4096).contains(&count) {
             return Err(KernelError::InvalidValue);
         }
@@ -211,39 +269,28 @@ impl RtNetlinkSocket {
         };
         match res {
             Ok(()) if (hdr.flags & NLM_F_ACK) != 0 => {
-                self.rx_queue
-                    .lock_save_irq()
-                    .push_back(encode_nlmsg_error(hdr.seq, reply_pid, 0));
+                let _ = self
+                    .rx_queue
+                    .try_push(encode_nlmsg_error(hdr.seq, reply_pid, 0), 64);
             }
             Ok(()) => {}
             Err(err) => {
-                self.rx_queue.lock_save_irq().push_back(encode_nlmsg_error(
-                    hdr.seq,
-                    reply_pid,
-                    kernel_err_to_nlerrno(err),
-                ));
+                let _ = self.rx_queue.try_push(
+                    encode_nlmsg_error(hdr.seq, reply_pid, kernel_err_to_nlerrno(err)),
+                    64,
+                );
             }
         }
         Ok(count)
     }
 
-    async fn process_recv(
-        &self,
-        buf: elysia_lib::memory::address::UA,
-        count: usize,
-    ) -> Result<(usize, Option<crate::net::SockAddr>)> {
-        let Some(msg) = self.rx_queue.lock_save_irq().pop_front() else {
+    async fn process_recv(&self, buf: UA, count: usize) -> Result<(usize, Option<SockAddr>)> {
+        let Some(msg) = self.rx_queue.pop() else {
             return Err(KernelError::TryAgain);
         };
         let to_copy = msg.len().min(count);
         crate::memory::uaccess::copy_to_user_slice(&msg[..to_copy], buf).await?;
-        let peer = crate::net::SockAddr::Nl(crate::net::SockAddrNl {
-            family: crate::net::AF_NETLINK as u16,
-            pad: 0,
-            pid: 0,
-            groups: 0,
-        });
-        Ok((to_copy, Some(peer)))
+        Ok((to_copy, Some(nl_addr(0))))
     }
 }
 
@@ -254,10 +301,10 @@ impl Default for RtNetlinkSocket {
 }
 
 #[async_trait::async_trait]
-impl crate::net::sops::SocketOps for RtNetlinkSocket {
-    async fn bind(&self, addr: crate::net::SockAddr) -> Result<()> {
+impl SocketOps for RtNetlinkSocket {
+    async fn bind(&self, addr: SockAddr) -> Result<()> {
         match addr {
-            crate::net::SockAddr::Nl(nl) => {
+            SockAddr::Nl(nl) => {
                 *self.bound_pid.lock_save_irq() = nl.pid;
                 Ok(())
             }
@@ -267,64 +314,57 @@ impl crate::net::sops::SocketOps for RtNetlinkSocket {
 
     async fn recv(
         &mut self,
-        _ctx: &mut crate::fs::open_file::FileCtx,
-        buf: elysia_lib::memory::address::UA,
-        count: usize,
-        _flags: crate::net::sops::RecvFlags,
-    ) -> Result<(usize, Option<crate::net::SockAddr>)> {
-        self.process_recv(buf, count).await
+        _c: &mut FileCtx,
+        b: UA,
+        n: usize,
+        _f: RecvFlags,
+    ) -> Result<(usize, Option<SockAddr>)> {
+        self.process_recv(b, n).await
     }
 
     async fn recvfrom(
         &mut self,
-        _ctx: &mut crate::fs::open_file::FileCtx,
-        buf: elysia_lib::memory::address::UA,
-        count: usize,
-        _flags: crate::net::sops::RecvFlags,
-        _addr: Option<crate::net::SockAddr>,
-    ) -> Result<(usize, Option<crate::net::SockAddr>)> {
-        self.process_recv(buf, count).await
+        _c: &mut FileCtx,
+        b: UA,
+        n: usize,
+        _f: RecvFlags,
+        _a: Option<SockAddr>,
+    ) -> Result<(usize, Option<SockAddr>)> {
+        self.process_recv(b, n).await
     }
 
-    async fn send(
-        &mut self,
-        _ctx: &mut crate::fs::open_file::FileCtx,
-        buf: elysia_lib::memory::address::UA,
-        count: usize,
-        _flags: crate::net::sops::SendFlags,
-    ) -> Result<usize> {
-        self.process_send(buf, count).await
+    async fn send(&mut self, _c: &mut FileCtx, b: UA, n: usize, _f: SendFlags) -> Result<usize> {
+        self.process_send(b, n).await
     }
 
     async fn sendto(
         &mut self,
-        _ctx: &mut crate::fs::open_file::FileCtx,
-        buf: elysia_lib::memory::address::UA,
-        count: usize,
-        _flags: crate::net::sops::SendFlags,
-        addr: crate::net::SockAddr,
+        _c: &mut FileCtx,
+        b: UA,
+        n: usize,
+        _f: SendFlags,
+        a: SockAddr,
     ) -> Result<usize> {
-        if !matches!(addr, crate::net::SockAddr::Nl(_)) {
+        if !matches!(a, SockAddr::Nl(_)) {
             return Err(KernelError::InvalidValue);
         }
-        self.process_send(buf, count).await
+        self.process_send(b, n).await
     }
 
     fn socket_domain(&self) -> i32 {
-        crate::net::AF_NETLINK
+        AF_NETLINK
     }
 
     fn socket_type(&self) -> i32 {
-        crate::net::SOCK_RAW
+        SOCK_RAW
     }
 
-    fn local_addr(&self) -> Option<crate::net::SockAddr> {
-        Some(crate::net::SockAddr::Nl(crate::net::SockAddrNl {
-            family: crate::net::AF_NETLINK as u16,
-            pad: 0,
-            pid: *self.bound_pid.lock_save_irq(),
-            groups: 0,
-        }))
+    fn local_addr(&self) -> Option<SockAddr> {
+        Some(nl_addr(*self.bound_pid.lock_save_irq()))
+    }
+
+    fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        self.rx_queue.poll_read_ready()
     }
 
     fn as_file(self: Box<Self>) -> Box<dyn crate::fs::fops::FileOps> {

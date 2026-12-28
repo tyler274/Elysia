@@ -5,20 +5,26 @@ use crate::conntrack::CtQuota;
 use crate::firewall::FirewallEngine;
 use crate::netlink::{
     NFGENMSG_LEN, NFNL_MSG_BATCH_BEGIN, NFNL_MSG_BATCH_END, NFNL_SUBSYS_NFTABLES, NFNL_SUBSYS_NONE,
-    NFTA_RULE_EXPRESSIONS, NLMSG_HDRLEN, NetlinkError, NfGenMsg, NftMsgType, NlAttrIter, NlMsgHdr,
-    parse_nft_message,
+    NFTA_GEN_ID, NFTA_RULE_EXPRESSIONS, NLMSG_HDRLEN, NetlinkError, NfGenMsg, NftMsgBuilder,
+    NftMsgType, NlAttrIter, NlMsgHdr, parse_nft_message,
 };
 use crate::rpfilter::RpFilterMode;
 use crate::rules::{Hook, IpSet, Policy, Rule, Table, Verdict, init_cyrene_table_in_place};
 
 /// Netlink error message type (`NLMSG_ERROR = 2`).
 pub const NLMSG_ERROR: u16 = 2;
+/// Netlink multipart dump terminator (`NLMSG_DONE = 3`).
+pub const NLMSG_DONE: u16 = 3;
 /// Encoded byte length of an `NLMSG_ERROR` ACK/errno frame (`16 + 4 + 16`).
 pub const NLMSG_ERROR_LEN: usize = 36;
 /// Netlink request flag (`NLM_F_REQUEST = 0x1`).
 pub const NLM_F_REQUEST: u16 = 0x0001;
+/// Netlink multipart reply flag (`NLM_F_MULTI = 0x2`).
+pub const NLM_F_MULTI: u16 = 0x0002;
 /// Netlink acknowledgement request flag (`NLM_F_ACK = 0x4`).
 pub const NLM_F_ACK: u16 = 0x0004;
+/// Netlink dump request flags (`NLM_F_ROOT | NLM_F_MATCH = 0x300`).
+pub const NLM_F_DUMP: u16 = 0x0300;
 /// Netlink exclusive create flag (`NLM_F_EXCL = 0x200`).
 pub const NLM_F_EXCL: u16 = 0x0200;
 /// Netlink create flag (`NLM_F_CREATE = 0x400`).
@@ -31,8 +37,8 @@ pub const MAX_PENDING_REPLIES: usize = 64;
 
 /// Maximum length of a table or set name stored by [`NftControlPlane`].
 pub const MAX_OBJ_NAME: usize = 32;
-/// Maximum number of tracked tables.
-pub const MAX_TABLES: usize = 4;
+/// Maximum number of tracked tables (fits IPv4 + IPv6 filter/mangle/nat + defaults).
+pub const MAX_TABLES: usize = 8;
 /// Maximum number of tracked sets.
 pub const MAX_SETS_REGISTRY: usize = 4;
 /// Maximum number of tracked rule handles for `DELRULE`.
@@ -348,6 +354,21 @@ impl NftControlPlane {
         let res = self.dispatch_inner(hdr, msg);
         match res {
             Ok(()) => {
+                if hdr.subsystem() == NFNL_SUBSYS_NFTABLES
+                    && hdr.cmd() == (NftMsgType::GetGen as u8)
+                {
+                    let gen_id = self.stats.batches_committed.min(u32::MAX as u64) as u32;
+                    if let Ok(mut b) =
+                        NftMsgBuilder::start(reply, NftMsgType::NewGen, 0, 0, hdr.seq, hdr.pid)
+                        && b.put_attr(NFTA_GEN_ID, &gen_id.to_be_bytes()).is_ok()
+                    {
+                        return Ok(b.finish());
+                    }
+                }
+                if (hdr.flags & NLM_F_DUMP) == NLM_F_DUMP && hdr.subsystem() == NFNL_SUBSYS_NFTABLES
+                {
+                    return Ok(encode_nlmsg_done(hdr, reply));
+                }
                 let n = encode_nlmsg_error(hdr, 0, reply);
                 let _ = n;
                 Ok(NLMSG_ERROR_LEN)
@@ -479,8 +500,9 @@ impl NftControlPlane {
             | NftMsgType::GetChain
             | NftMsgType::GetRule
             | NftMsgType::GetSet
-            | NftMsgType::GetSetElem => Ok(()),
-            NftMsgType::NewSetElem | NftMsgType::DelSetElem => {
+            | NftMsgType::GetSetElem
+            | NftMsgType::GetGen => Ok(()),
+            NftMsgType::NewSetElem | NftMsgType::DelSetElem | NftMsgType::NewGen => {
                 Err(ControlError::UnsupportedExpression)
             }
         }
@@ -896,6 +918,20 @@ pub fn encode_nlmsg_error(req: NlMsgHdr, errno: i32, out: &mut [u8; NLMSG_ERROR_
     NLMSG_ERROR_LEN
 }
 
+/// Encodes an `NLMSG_DONE` multipart dump terminator (`20` bytes).
+pub fn encode_nlmsg_done(req: NlMsgHdr, out: &mut [u8; NLMSG_ERROR_LEN]) -> usize {
+    let hdr = NlMsgHdr {
+        len: (NLMSG_HDRLEN + 4) as u32,
+        msg_type: NLMSG_DONE,
+        flags: NLM_F_MULTI,
+        seq: req.seq,
+        pid: req.pid,
+    };
+    let _ = hdr.encode(out);
+    out[NLMSG_HDRLEN..NLMSG_HDRLEN + 4].copy_from_slice(&0i32.to_ne_bytes());
+    NLMSG_HDRLEN + 4
+}
+
 /// Encodes an `NFNL_MSG_BATCH_BEGIN` or `NFNL_MSG_BATCH_END` framing message.
 pub fn encode_batch_msg(
     batch_cmd: u16,
@@ -1159,13 +1195,13 @@ impl LiveFirewall {
         }
     }
 
-    /// Handles a netlink message and updates per-socket `batch_owner` state.
+    /// Handles a netlink message, updates per-socket `batch_owner` state, and returns encoded reply length.
     pub fn handle_socket_msg(
         &mut self,
         msg: &[u8],
         reply: &mut [u8; NLMSG_ERROR_LEN],
         batch_owner: &mut bool,
-    ) {
+    ) -> usize {
         let res = self.ctrl.handle_netlink_msg(msg, reply);
         if let Ok(hdr) = NlMsgHdr::parse(msg) {
             if is_batch_begin(hdr) && res.is_ok() {
@@ -1174,16 +1210,17 @@ impl LiveFirewall {
                 *batch_owner = false;
             }
         }
+        res.unwrap_or(NLMSG_ERROR_LEN)
     }
 
     /// Processes one or more 4-byte-aligned concatenated netlink messages in a
-    /// single send buffer, pushing each `NLMSG_ERROR` reply via `emit`.
+    /// single send buffer, pushing each encoded reply slice via `emit`.
     pub fn handle_socket_batch(
         &mut self,
         buf: &[u8],
         max_replies: usize,
         batch_owner: &mut bool,
-        mut emit: impl FnMut([u8; NLMSG_ERROR_LEN]),
+        mut emit: impl FnMut(&[u8]),
     ) {
         let mut off = 0usize;
         let mut emitted = 0usize;
@@ -1191,18 +1228,18 @@ impl LiveFirewall {
             let rem = &buf[off..];
             let mut reply = [0u8; NLMSG_ERROR_LEN];
             let Ok(hdr) = NlMsgHdr::parse(rem) else {
-                self.handle_socket_msg(rem, &mut reply, batch_owner);
-                emit(reply);
+                let n = self.handle_socket_msg(rem, &mut reply, batch_owner);
+                emit(&reply[..n]);
                 break;
             };
             let msg_len = hdr.len as usize;
             if msg_len < NLMSG_HDRLEN || msg_len > rem.len() {
-                self.handle_socket_msg(rem, &mut reply, batch_owner);
-                emit(reply);
+                let n = self.handle_socket_msg(rem, &mut reply, batch_owner);
+                emit(&reply[..n]);
                 break;
             }
-            self.handle_socket_msg(&rem[..msg_len], &mut reply, batch_owner);
-            emit(reply);
+            let n = self.handle_socket_msg(&rem[..msg_len], &mut reply, batch_owner);
+            emit(&reply[..n]);
             emitted = emitted.saturating_add(1);
             let Ok(aligned) = crate::netlink::nla_align4(msg_len) else {
                 break;

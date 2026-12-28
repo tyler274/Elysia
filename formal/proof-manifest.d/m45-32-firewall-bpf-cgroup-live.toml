@@ -1,0 +1,37 @@
+[[entry]]
+proof = "formal/verus/m45_32_firewall_bpf_cgroup_live.rs"
+targets = [
+    "crates/security/bpf/src/tnum.rs",
+    "crates/security/bpf/src/verifier.rs",
+    "crates/net/net-fw/src/control.rs",
+]
+symbols = [
+    "Tnum",
+    "RegBounds",
+    "subsumes",
+    "state_subsumes",
+    "NftControlPlane",
+    "encode_nlmsg_done",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_TABLES = 8
+MAX_PRUNE_STATES_PER_PC = 32
+NLMSG_DONE = 3
+NLM_F_MULTI = 2
+NLM_F_DUMP = 768
+
+[[entry]]
+proof = "formal/lean/M45_32FirewallBpfCgroupLive.lean"
+targets = [
+    "crates/security/bpf/src/tnum.rs",
+    "crates/security/bpf/src/verifier.rs",
+    "crates/net/net-fw/src/control.rs",
+]
+symbols = [
+    "Tnum",
+    "subsumes",
+    "NftControlPlane",
+]
+binding = "model-bound"

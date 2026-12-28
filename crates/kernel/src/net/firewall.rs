@@ -5,7 +5,7 @@
 
 pub use net_fw::*;
 
-use alloc::{boxed::Box, collections::VecDeque, vec, vec::Vec};
+use alloc::{boxed::Box, vec};
 use async_trait::async_trait;
 use core::pin::Pin;
 use elysia_lib::{error::*, fs::OpenFlags, memory::address::UA, proc::caps::CapabilitiesFlags};
@@ -14,7 +14,7 @@ use crate::{
     fs::fops::FileOps,
     fs::open_file::FileCtx,
     memory::uaccess::*,
-    net::{SockAddr, SockAddrNl, sops::*},
+    net::{SockAddr, sops::*},
     sched::current_work,
     sync::SpinLock,
 };
@@ -68,7 +68,7 @@ pub struct NetfilterNetlinkSocket {
     bound_pid: SpinLock<u32>,
     bound_groups: SpinLock<u32>,
     batch_owner: bool,
-    replies: VecDeque<Vec<u8>>,
+    replies: crate::net::vnet::NetlinkRxQueue,
 }
 
 impl NetfilterNetlinkSocket {
@@ -77,7 +77,7 @@ impl NetfilterNetlinkSocket {
             bound_pid: SpinLock::new(0),
             bound_groups: SpinLock::new(0),
             batch_owner: false,
-            replies: VecDeque::new(),
+            replies: crate::net::vnet::NetlinkRxQueue::new(),
         }
     }
 
@@ -92,16 +92,17 @@ impl NetfilterNetlinkSocket {
         if !validate_nlmsg_len(count) {
             return Err(KernelError::TooLarge);
         }
-        if self.replies.len() >= MAX_PENDING_REPLIES {
+        let cur_len = self.replies.len();
+        if cur_len >= MAX_PENDING_REPLIES {
             return Err(KernelError::TryAgain);
         }
         let mut msg = vec![0u8; count];
         if count > 0 {
             copy_from_user_slice(buf, &mut msg).await?;
         }
-        let avail = MAX_PENDING_REPLIES.saturating_sub(self.replies.len());
+        let avail = MAX_PENDING_REPLIES.saturating_sub(cur_len);
         lock_fw().handle_socket_batch(&msg, avail, &mut self.batch_owner, |r| {
-            self.replies.push_back(r.to_vec());
+            let _ = self.replies.try_push(r.to_vec(), MAX_PENDING_REPLIES);
         });
         Ok(count)
     }
@@ -112,7 +113,7 @@ impl NetfilterNetlinkSocket {
         buf: UA,
         count: usize,
     ) -> Result<(usize, Option<SockAddr>)> {
-        let Some(reply) = self.replies.pop_front() else {
+        let Some(reply) = self.replies.pop() else {
             let _ = ctx.flags.contains(OpenFlags::O_NONBLOCK);
             return Err(KernelError::TryAgain);
         };
@@ -120,13 +121,7 @@ impl NetfilterNetlinkSocket {
         if to_copy > 0 {
             copy_to_user_slice(&reply[..to_copy], buf).await?;
         }
-        let nl = SockAddrNl {
-            family: AF_NETLINK as u16,
-            pad: 0,
-            pid: 0,
-            groups: 0,
-        };
-        Ok((to_copy, Some(SockAddr::Nl(nl))))
+        Ok((to_copy, Some(crate::net::vnet::nl_addr(0))))
     }
 }
 
@@ -199,14 +194,7 @@ impl SocketOps for NetfilterNetlinkSocket {
     fn poll_read_ready(
         &self,
     ) -> Pin<Box<dyn core::future::Future<Output = Result<()>> + 'static + Send>> {
-        let ready = !self.replies.is_empty();
-        Box::pin(async move {
-            if ready {
-                Ok(())
-            } else {
-                Err(KernelError::TryAgain)
-            }
-        })
+        self.replies.poll_read_ready()
     }
     fn as_file(self: Box<Self>) -> Box<dyn FileOps> {
         self

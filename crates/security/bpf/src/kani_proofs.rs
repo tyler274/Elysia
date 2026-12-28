@@ -1229,3 +1229,23 @@ fn kani_prog_attach_attr_and_flags_validation() {
         assert!(!((flags & BPF_F_ALLOW_OVERRIDE) != 0 && (flags & BPF_F_ALLOW_MULTI) != 0));
     }
 }
+
+#[kani::proof]
+fn kani_tnum_subsumes_sound() {
+    use crate::tnum::Tnum;
+
+    let pv: u64 = kani::any();
+    let pm: u64 = kani::any();
+    let cv: u64 = kani::any();
+    let cm: u64 = kani::any();
+    let x: u64 = kani::any();
+
+    if let (Some(prev), Some(cur)) = (Tnum::new_checked(pv, pm), Tnum::new_checked(cv, cm)) {
+        // Reflexive on every well-formed Tnum.
+        assert!(prev.subsumes(&prev));
+        // Soundness: if `prev` subsumes `cur`, every concrete value in `cur` is in `prev`.
+        if prev.subsumes(&cur) && cur.contains(x) {
+            assert!(prev.contains(x));
+        }
+    }
+}

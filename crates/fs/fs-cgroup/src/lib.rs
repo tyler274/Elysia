@@ -850,6 +850,20 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> Inode for CgroupControlIn
         Ok(buf.len())
     }
 
+    async fn truncate(&self, _size: u64) -> Result<()> {
+        if matches!(
+            self.kind,
+            CgroupFileKind::Controllers
+                | CgroupFileKind::Events
+                | CgroupFileKind::Stat
+                | CgroupFileKind::PidsCurrent
+        ) {
+            return Err(KernelError::Fs(FsError::ReadOnlyFilesystem));
+        }
+        // In Linux cgroupfs/kernfs, O_TRUNC/truncate on writable control files is a no-op.
+        Ok(())
+    }
+
     async fn getattr(&self) -> Result<FileAttr> {
         Ok(self.attr())
     }
@@ -1748,5 +1762,25 @@ mod tests {
         }
         assert_eq!(admitted, 1);
         assert_eq!(rejected, 7);
+    }
+
+    #[tokio::test]
+    async fn control_truncate_allows_writable_and_rejects_readonly() {
+        let host = Arc::new(MockHost::new());
+        let fs = CgroupFs::<MockCpuOps, _>::new(host);
+        let root = fs.root_inode().await.expect("root");
+        let subtree = root
+            .lookup("cgroup.subtree_control")
+            .await
+            .expect("subtree_control");
+        assert!(subtree.truncate(0).await.is_ok());
+        let controllers = root
+            .lookup("cgroup.controllers")
+            .await
+            .expect("controllers");
+        assert!(matches!(
+            controllers.truncate(0).await,
+            Err(KernelError::Fs(FsError::ReadOnlyFilesystem))
+        ));
     }
 }

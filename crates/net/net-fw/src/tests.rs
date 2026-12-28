@@ -957,7 +957,7 @@ fn socket_batch_processes_multiple_aligned_messages() {
     let mut bad_type = false;
     fw.handle_socket_batch(&batch, 8, &mut owner, |r| {
         rcount += 1;
-        if NlMsgHdr::parse(&r).unwrap().msg_type != NLMSG_ERROR {
+        if NlMsgHdr::parse(r).unwrap().msg_type != NLMSG_ERROR {
             bad_type = true;
         }
     });
@@ -970,4 +970,67 @@ fn socket_batch_processes_multiple_aligned_messages() {
     fw.handle_socket_batch(&batch[..24], 8, &mut owner, |_| bad_rcount += 1);
     assert_eq!(bad_rcount, 2);
     assert!(owner);
+}
+
+#[test]
+fn nft_getgen_dump_and_six_tables() {
+    use crate::control::{
+        MAX_TABLES, NLM_F_DUMP, NLM_F_MULTI, NLM_F_REQUEST, NLMSG_DONE, NLMSG_ERROR_LEN,
+        NftControlPlane,
+    };
+    use crate::netlink::{NFPROTO_IPV4, NFPROTO_IPV6, NFTA_GEN_ID, NFTA_TABLE_NAME};
+
+    const { assert!(MAX_TABLES >= 6) };
+    let mut ctrl = NftControlPlane::new_empty();
+    let mut buf = [0u8; 128];
+    let mut reply = [0u8; NLMSG_ERROR_LEN];
+
+    // NFT_MSG_GETGEN returns NFT_MSG_NEWGEN with NFTA_GEN_ID.
+    let b = NftMsgBuilder::start(&mut buf, NftMsgType::GetGen, 0, NLM_F_REQUEST, 1, 7).unwrap();
+    let n = b.finish();
+    let rlen = ctrl.handle_netlink_msg(&buf[..n], &mut reply).unwrap();
+    let msg = parse_nft_message(&reply[..rlen]).unwrap();
+    assert_eq!(msg.msg_type, NftMsgType::NewGen);
+    let mut saw_gen_id = false;
+    for a in NlAttrIter::new(msg.attrs) {
+        let a = a.unwrap();
+        if a.attr_type() == NFTA_GEN_ID {
+            assert_eq!(a.as_be_u32().unwrap(), 0);
+            saw_gen_id = true;
+        }
+    }
+    assert!(saw_gen_id);
+
+    // NLM_F_DUMP on GETTABLE terminates with NLMSG_DONE | NLM_F_MULTI.
+    let b = NftMsgBuilder::start(
+        &mut buf,
+        NftMsgType::GetTable,
+        0,
+        NLM_F_REQUEST | NLM_F_DUMP,
+        2,
+        7,
+    )
+    .unwrap();
+    let n = b.finish();
+    let rlen = ctrl.handle_netlink_msg(&buf[..n], &mut reply).unwrap();
+    let hdr = NlMsgHdr::parse(&reply[..rlen]).unwrap();
+    assert_eq!(hdr.msg_type, NLMSG_DONE);
+    assert_eq!(hdr.flags & NLM_F_MULTI, NLM_F_MULTI);
+
+    // IPv4 + IPv6 filter, mangle, and nat tables all fit (6 tables).
+    for (fam, name) in [
+        (NFPROTO_IPV4, b"filter\0".as_slice()),
+        (NFPROTO_IPV6, b"filter\0".as_slice()),
+        (NFPROTO_IPV4, b"mangle\0".as_slice()),
+        (NFPROTO_IPV6, b"mangle\0".as_slice()),
+        (NFPROTO_IPV4, b"nat\0".as_slice()),
+        (NFPROTO_IPV6, b"nat\0".as_slice()),
+    ] {
+        let mut b =
+            NftMsgBuilder::start(&mut buf, NftMsgType::NewTable, fam, NLM_F_REQUEST, 3, 7).unwrap();
+        b.put_attr(NFTA_TABLE_NAME, name).unwrap();
+        let n = b.finish();
+        assert!(ctrl.handle_netlink_msg(&buf[..n], &mut reply).is_ok());
+    }
+    assert_eq!(ctrl.table_count(), 6);
 }

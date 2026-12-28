@@ -296,6 +296,13 @@ impl Tnum {
         }
     }
 
+    /// True if every concrete `u64` matching `other` also matches `self` (sound superset).
+    #[inline]
+    pub const fn subsumes(&self, other: &Self) -> bool {
+        (self.mask | other.mask) == self.mask
+            && (self.value & !self.mask) == (other.value & !self.mask)
+    }
+
     /// Sound bitwise intersection (meet). Returns `None` if known bits contradict.
     #[inline]
     pub const fn intersect(self, other: Self) -> Option<Self> {
@@ -450,6 +457,20 @@ impl RegBounds {
             && x32 <= self.u32_max_value
             && sx32 >= self.s32_min_value
             && sx32 <= self.s32_max_value
+    }
+
+    /// True if every concrete `u64` allowed by `other` is also allowed by `self`.
+    #[inline]
+    pub const fn subsumes(&self, other: &Self) -> bool {
+        self.var_off.subsumes(&other.var_off)
+            && self.umin_value <= other.umin_value
+            && self.umax_value >= other.umax_value
+            && self.smin_value <= other.smin_value
+            && self.smax_value >= other.smax_value
+            && self.u32_min_value <= other.u32_min_value
+            && self.u32_max_value >= other.u32_max_value
+            && self.s32_min_value <= other.s32_min_value
+            && self.s32_max_value >= other.s32_max_value
     }
 
     /// True if this bound represents a single known constant value.

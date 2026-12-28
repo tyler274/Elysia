@@ -76,6 +76,9 @@ pub const NFTA_SET_KEY_TYPE: u16 = 4;
 /// `NFTA_SET_KEY_LEN` attribute type.
 pub const NFTA_SET_KEY_LEN: u16 = 5;
 
+/// `NFTA_GEN_ID` attribute type (inside `NFT_MSG_NEWGEN`).
+pub const NFTA_GEN_ID: u16 = 1;
+
 /// `nftables` netlink message command IDs (`enum nf_tables_msg_types`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -110,6 +113,10 @@ pub enum NftMsgType {
     GetSetElem = 13,
     /// `NFT_MSG_DELSETELEM` (`14`).
     DelSetElem = 14,
+    /// `NFT_MSG_NEWGEN` (`15`).
+    NewGen = 15,
+    /// `NFT_MSG_GETGEN` (`16`).
+    GetGen = 16,
 }
 
 impl NftMsgType {
@@ -131,6 +138,8 @@ impl NftMsgType {
             12 => Some(Self::NewSetElem),
             13 => Some(Self::GetSetElem),
             14 => Some(Self::DelSetElem),
+            15 => Some(Self::NewGen),
+            16 => Some(Self::GetGen),
             _ => None,
         }
     }
@@ -475,6 +484,7 @@ pub fn parse_nft_message(buf: &[u8]) -> Result<NftMessage<'_>, NetlinkError> {
                 NFTA_SET_FLAGS => flags = Some(attr.as_be_u32()?),
                 _ => {}
             },
+            NftMsgType::NewGen | NftMsgType::GetGen => {}
         }
     }
 
