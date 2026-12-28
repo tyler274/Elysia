@@ -15,11 +15,11 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::isa::{
-    BPF_ALU, BPF_ALU64, BPF_ATOMIC, BPF_CALL, BPF_EXIT, BPF_FUNC_THROW, BPF_JA, BPF_JCOND, BPF_JEQ,
-    BPF_JGE, BPF_JGT, BPF_JLE, BPF_JLT, BPF_JMP, BPF_JMP32, BPF_JNE, BPF_JSET, BPF_JSGE, BPF_JSGT,
-    BPF_JSLE, BPF_JSLT, BPF_LD, BPF_LDX, BPF_MOV, BPF_PSEUDO_CALL, BPF_PSEUDO_KFUNC_CALL,
-    BPF_REG_0, BPF_REG_1, BPF_REG_FP, BPF_ST, BPF_STX, BPF_X, BpfInsn, IsaError, NUM_REGS,
-    compute_jump_target, validate_program_encoding,
+    BPF_ADD, BPF_ALU, BPF_ALU64, BPF_ATOMIC, BPF_CALL, BPF_EXIT, BPF_FUNC_THROW, BPF_JA, BPF_JCOND,
+    BPF_JEQ, BPF_JGE, BPF_JGT, BPF_JLE, BPF_JLT, BPF_JMP, BPF_JMP32, BPF_JNE, BPF_JSET, BPF_JSGE,
+    BPF_JSGT, BPF_JSLE, BPF_JSLT, BPF_K, BPF_LD, BPF_LDX, BPF_MOV, BPF_PSEUDO_CALL,
+    BPF_PSEUDO_KFUNC_CALL, BPF_REG_0, BPF_REG_1, BPF_REG_FP, BPF_ST, BPF_STX, BPF_SUB, BPF_X,
+    BpfInsn, IsaError, NUM_REGS, compute_jump_target, validate_program_encoding,
 };
 use crate::pcc::sha256_program;
 
@@ -37,6 +37,104 @@ pub const GEO_MAX_BLOCKS: usize = 16_384;
 pub const GEO_MAX_INSNS: usize = 65_536;
 /// Fixed-point fractional shift used for `mean_cut_width_q16` (zero floats).
 pub const Q16_SHIFT: u32 = 16;
+/// Maximum iteration bound admitted for statically proven counted induction loops.
+pub const MAX_BOUNDED_LOOP_ITERS: u32 = 256;
+
+/// Returns `true` when the cycle `[header_pc..=latch_pc]` has a single monotonic
+/// constant-step induction register paired with a matching conditional exit branch.
+///
+/// Unconditional back-edges (`BPF_JA`), non-constant updates, clobbered induction
+/// registers (including caller-saved `R1..=R5` across a `BPF_CALL`), and bounds
+/// exceeding [`MAX_BOUNDED_LOOP_ITERS`] return `None` (fail-closed).
+pub fn is_bounded_induction_cycle(
+    insns: &[BpfInsn],
+    header_pc: usize,
+    latch_pc: usize,
+) -> Option<u32> {
+    if header_pc >= latch_pc || latch_pc >= insns.len() {
+        return None;
+    }
+    let latch = insns[latch_pc];
+    let lclass = latch.class();
+    if (lclass != BPF_JMP && lclass != BPF_JMP32) || latch.source() != BPF_K {
+        return None;
+    }
+    let op = latch.op();
+    let is_up_branch = matches!(op, BPF_JLT | BPF_JLE | BPF_JSLT | BPF_JSLE | BPF_JNE);
+    let is_down_branch = matches!(op, BPF_JGT | BPF_JGE | BPF_JSGT | BPF_JSGE | BPF_JNE);
+    if !is_up_branch && !is_down_branch {
+        return None;
+    }
+    let ind_reg = latch.dst_reg();
+    if (ind_reg as usize) >= NUM_REGS || ind_reg == BPF_REG_FP {
+        return None;
+    }
+
+    let mut step: i64 = 0;
+    let mut updates = 0u32;
+    let mut saw_call = false;
+    let mut cur = header_pc;
+    while cur < latch_pc {
+        let insn = insns[cur];
+        let stride = if insn.is_wide() { 2 } else { 1 };
+        let class = insn.class();
+        if (class == BPF_JMP || class == BPF_JMP32) && insn.op() == BPF_CALL {
+            saw_call = true;
+        }
+        let writes_ind = match class {
+            BPF_LD | BPF_LDX => insn.dst_reg() == ind_reg,
+            BPF_ALU | BPF_ALU64 => insn.dst_reg() == ind_reg,
+            BPF_STX => insn.mode() == BPF_ATOMIC && insn.src_reg() == ind_reg,
+            _ => false,
+        };
+        if writes_ind {
+            if class != BPF_ALU && class != BPF_ALU64 {
+                return None;
+            }
+            if insn.source() != BPF_K {
+                return None;
+            }
+            let delta = match insn.op() {
+                BPF_ADD => insn.imm as i64,
+                BPF_SUB => (insn.imm as i64).checked_neg()?,
+                _ => return None,
+            };
+            if delta == 0 {
+                return None;
+            }
+            updates = updates.saturating_add(1);
+            step = step.checked_add(delta)?;
+        }
+        cur += stride;
+    }
+    if saw_call && ind_reg <= 5 {
+        return None;
+    }
+    if updates != 1 || step == 0 {
+        return None;
+    }
+    let bound = latch.imm as i64;
+    if step > 0 {
+        if !is_up_branch || bound < 0 {
+            return None;
+        }
+        let span = if matches!(op, BPF_JLE | BPF_JSLE) {
+            bound.checked_add(1)?
+        } else {
+            bound
+        };
+        let iters = (span as u64).div_ceil(step as u64);
+        if iters == 0 || iters > (MAX_BOUNDED_LOOP_ITERS as u64) {
+            return None;
+        }
+        Some(iters as u32)
+    } else {
+        if !is_down_branch || bound < 0 {
+            return None;
+        }
+        Some(MAX_BOUNDED_LOOP_ITERS)
+    }
+}
 
 /// Policy bounds enforced by [`precheck_complexity`] and [`verify_geo_cost_certificate`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -440,6 +538,7 @@ struct BlockInfo {
     defs_mask: u16,
     uses_mask: u16,
     succs: Vec<usize>,
+    bounded_back_edges: Vec<(usize, usize)>,
     has_may_goto: bool,
 }
 
@@ -611,6 +710,7 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
         let mut insn_count = 0u32;
         let mut has_may_goto = false;
         let mut succs = Vec::new();
+        let mut succ_pcs = Vec::new();
         let mut terminated = false;
 
         let mut cur = start;
@@ -630,8 +730,10 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
                         let t = compute_jump_target(cur, insn.off as i64, n)
                             .map_err(ComplexityError::Isa)?;
                         succs.push(pc_to_block[t]);
+                        succ_pcs.push((cur, t));
                         if cur + stride < n {
                             succs.push(pc_to_block[cur + stride]);
+                            succ_pcs.push((cur, cur + stride));
                         }
                         terminated = true;
                     }
@@ -643,6 +745,7 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
                         };
                         let t = compute_jump_target(cur, delta, n).map_err(ComplexityError::Isa)?;
                         succs.push(pc_to_block[t]);
+                        succ_pcs.push((cur, t));
                         terminated = true;
                     }
                     BPF_JEQ | BPF_JGT | BPF_JGE | BPF_JSET | BPF_JNE | BPF_JSGT | BPF_JSGE
@@ -650,8 +753,10 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
                         let t = compute_jump_target(cur, insn.off as i64, n)
                             .map_err(ComplexityError::Isa)?;
                         succs.push(pc_to_block[t]);
+                        succ_pcs.push((cur, t));
                         if cur + stride < n {
                             succs.push(pc_to_block[cur + stride]);
+                            succ_pcs.push((cur, cur + stride));
                         }
                         terminated = true;
                     }
@@ -659,8 +764,10 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
                         let t = compute_jump_target(cur, insn.imm as i64, n)
                             .map_err(ComplexityError::Isa)?;
                         succs.push(pc_to_block[t]);
+                        succ_pcs.push((cur, t));
                         if cur + stride < n {
                             succs.push(pc_to_block[cur + stride]);
+                            succ_pcs.push((cur, cur + stride));
                         }
                         terminated = true;
                     }
@@ -680,6 +787,7 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
         }
         if !terminated && end < n {
             succs.push(pc_to_block[end]);
+            succ_pcs.push((end.saturating_sub(1), end));
         }
         // Only count defs from non-entry blocks strictly? Keeping entry live R1/R10 is sound.
         if bi > 0 {
@@ -694,12 +802,19 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
                 cur2 += stride;
             }
         }
+        let mut bounded_back_edges = Vec::new();
+        for &(from_pc, to_pc) in &succ_pcs {
+            if to_pc <= from_pc && is_bounded_induction_cycle(insns, to_pc, from_pc).is_some() {
+                bounded_back_edges.push((from_pc, to_pc));
+            }
+        }
         blocks.push(BlockInfo {
             start_pc: start,
             insn_count,
             defs_mask: defs_mask & VALID_REG_MASK,
             uses_mask: uses_mask & VALID_REG_MASK,
             succs,
+            bounded_back_edges,
             has_may_goto,
         });
     }
@@ -719,10 +834,14 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
             } else {
                 back_edge_count = back_edge_count.saturating_add(1);
                 if cfg.reject_unbounded_cycles && !any_may_goto {
-                    return Err(ComplexityError::UnboundedCycle {
-                        from_pc: b.start_pc,
-                        to_pc: blocks[v].start_pc,
-                    });
+                    let target_pc = blocks[v].start_pc;
+                    let is_bounded = b.bounded_back_edges.iter().any(|&(_, t)| t == target_pc);
+                    if !is_bounded {
+                        return Err(ComplexityError::UnboundedCycle {
+                            from_pc: b.start_pc,
+                            to_pc: target_pc,
+                        });
+                    }
                 }
                 if v < u {
                     back_diff[v] += 1;

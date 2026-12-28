@@ -105,10 +105,11 @@ pub use uapi::{
     BPF_F_NO_USER_CONV, BPF_F_RB_OVERWRITE, BPF_F_RDONLY_PROG, BPF_F_SEGV_ON_FAULT,
     BPF_F_STREAM_NONBLOCK, BPF_F_WRONLY_PROG, BPF_LINK_CREATE_ATTR_SIZE_V1,
     BPF_MAP_CREATE_ATTR_SIZE_V1, BPF_MAP_ELEM_ATTR_SIZE_V1, BPF_NOEXIST, BPF_OBJ_ATTR_SIZE_V1,
-    BPF_OBJ_NAME_LEN, BPF_PROG_LOAD_ATTR_SIZE_V1, BPF_PROG_STREAM_OPEN_ATTR_SIZE_V1,
-    BPF_PROG_STREAM_READ_ATTR_SIZE_V1, BPF_PROG_TEST_RUN_ATTR_SIZE_V1, BPF_PROG_TYPE_LSM,
-    BPF_PROG_TYPE_STRUCT_OPS, BPF_TOKEN_CREATE_ATTR_SIZE_V1, BpfCmd, BpfCommonAttr, BpfError,
-    BpfJitGateMode, BpfLinkCreateAttr, BpfMapCreateAttr, BpfMapElemAttr, BpfMapType, BpfObjAttr,
+    BPF_OBJ_NAME_LEN, BPF_PROG_DETACH_ATTR_SIZE_V1, BPF_PROG_LOAD_ATTR_SIZE_V1,
+    BPF_PROG_STREAM_OPEN_ATTR_SIZE_V1, BPF_PROG_STREAM_READ_ATTR_SIZE_V1,
+    BPF_PROG_TEST_RUN_ATTR_SIZE_V1, BPF_PROG_TYPE_LSM, BPF_PROG_TYPE_STRUCT_OPS,
+    BPF_TOKEN_CREATE_ATTR_SIZE_V1, BpfCmd, BpfCommonAttr, BpfError, BpfJitGateMode,
+    BpfLinkCreateAttr, BpfMapCreateAttr, BpfMapElemAttr, BpfMapType, BpfObjAttr, BpfProgDetachAttr,
     BpfProgLoadAttr, BpfProgStreamOpenAttr, BpfProgStreamReadAttr, BpfProgTestRunAttr,
     BpfSyscallRequest, BpfTokenCreateAttr, MAX_BPF_ATTR_SIZE, MAX_BPF_LOG_SIZE, MAX_BPF_PROG_INSNS,
     MAX_BPF_STREAM_READ_LEN, MAX_BPF_TEST_RUN_CTX_SIZE, MAX_BPF_TEST_RUN_DATA_SIZE,
@@ -116,8 +117,9 @@ pub use uapi::{
     check_jit_exec_gate, check_lsm_attach_policy, check_scx_rt_isolation, validate_extensible_attr,
 };
 pub use verifier::{
-    HeldResource, KfuncArgKind, KfuncFlags, KfuncMeta, RegSnapshot, RegType, ResourceKind,
-    VerifiedProgram, VerifierConfig, VerifyError, VerifyErrorKind, VerifyStats, verify,
+    BPF_FUNC_MAP_LOOKUP_ELEM, DEFAULT_MAX_BOUNDED_LOOP_ITERS, HeldResource, KfuncArgKind,
+    KfuncFlags, KfuncMeta, RegSnapshot, RegType, ResourceKind, VerifiedProgram, VerifierConfig,
+    VerifierMapInfo, VerifyError, VerifyErrorKind, VerifyStats, collect_referenced_map_fds, verify,
 };
 
 #[cfg(test)]
@@ -885,6 +887,165 @@ mod tests {
         assert!(matches!(
             validate_program_encoding(&bad_func_mid),
             Err(IsaError::InvalidJumpTarget { pc: 0, target: 3 })
+        ));
+    }
+
+    #[test]
+    fn prog_detach_attr_rejects_negative_fd_with_ebadf() {
+        use crate::uapi::{BPF_PROG_DETACH_ATTR_SIZE_V1, BpfCmd, BpfError, BpfProgDetachAttr};
+        assert_eq!(BpfCmd::from_raw(9), Ok(BpfCmd::ProgDetach));
+        let mut raw = [0u8; BPF_PROG_DETACH_ATTR_SIZE_V1];
+        raw[0..4].copy_from_slice(&(-1i32).to_le_bytes());
+        let attr = BpfProgDetachAttr::decode(&raw).unwrap();
+        assert_eq!(attr.target_fd, -1);
+        assert_eq!(attr.validate(), Err(BpfError::BadFd));
+        assert_eq!(BpfError::BadFd.to_errno(), -9);
+
+        raw[0..4].copy_from_slice(&7i32.to_le_bytes());
+        let ok = BpfProgDetachAttr::decode(&raw).unwrap();
+        assert_eq!(ok.validate(), Ok(()));
+    }
+
+    #[test]
+    fn verifier_accepts_bounded_counted_loop_and_rejects_unbounded() {
+        use crate::complexity::{ComplexityConfig, ComplexityError, precheck_complexity};
+        use crate::isa::BPF_JLT;
+        use crate::verifier::{VerifierConfig, VerifyErrorKind, verify};
+
+        // sd_bind4-style bounded loop: for (r6 = 0; r6 < 4; r6 += 1) { r0 += r6; }
+        let bounded = [
+            BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_0, 0, 0, 0),
+            BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, 6, 0, 0, 0),
+            BpfInsn::new(BPF_ALU64 | BPF_ADD | BPF_X, BPF_REG_0, 6, 0, 0),
+            BpfInsn::new(BPF_ALU64 | BPF_ADD | BPF_K, 6, 0, 0, 1),
+            BpfInsn::new(BPF_JMP | BPF_JLT | BPF_K, 6, 0, -3, 4),
+            BpfInsn::exit(),
+        ];
+        precheck_complexity(&bounded, &ComplexityConfig::default()).unwrap();
+        verify(&bounded, &VerifierConfig::default()).unwrap();
+
+        // Loop without monotonic step (r6 += 0) must still fail closed.
+        let non_prog = [
+            BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_0, 0, 0, 0),
+            BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, 6, 0, 0, 0),
+            BpfInsn::new(BPF_ALU64 | BPF_ADD | BPF_K, 6, 0, 0, 0),
+            BpfInsn::new(BPF_JMP | BPF_JLT | BPF_K, 6, 0, -2, 4),
+            BpfInsn::exit(),
+        ];
+        assert!(matches!(
+            precheck_complexity(&non_prog, &ComplexityConfig::default()),
+            Err(ComplexityError::UnboundedCycle { .. })
+        ));
+        assert!(matches!(
+            verify(&non_prog, &VerifierConfig::default())
+                .unwrap_err()
+                .kind,
+            VerifyErrorKind::UnboundedLoop
+        ));
+
+        // Caller-saved induction reg clobbered by BPF_CALL must fail complexity precheck.
+        let call_clobber = [
+            BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_1, 0, 0, 0),
+            BpfInsn::new(BPF_JMP | BPF_CALL, 0, 0, 0, 1),
+            BpfInsn::new(BPF_ALU64 | BPF_ADD | BPF_K, BPF_REG_1, 0, 0, 1),
+            BpfInsn::new(BPF_JMP | BPF_JLT | BPF_K, BPF_REG_1, 0, -3, 4),
+            BpfInsn::exit(),
+        ];
+        assert!(matches!(
+            precheck_complexity(&call_clobber, &ComplexityConfig::default()),
+            Err(ComplexityError::UnboundedCycle { .. })
+        ));
+    }
+
+    #[test]
+    fn verifier_map_fd_and_map_value_bounds_and_null_checks() {
+        use crate::isa::{BPF_ST, BPF_W};
+        use crate::verifier::{
+            BPF_FUNC_MAP_LOOKUP_ELEM, VerifierConfig, VerifierMapInfo, VerifyErrorKind,
+            collect_referenced_map_fds, verify,
+        };
+
+        let [fd_lo, fd_hi] = BpfInsn::ld_map_fd(BPF_REG_1, 3);
+        let [val_lo, val_hi] = BpfInsn::ld_map_value(BPF_REG_2, 4, 8);
+        assert_eq!(
+            collect_referenced_map_fds(&[fd_lo, fd_hi, val_lo, val_hi]),
+            [3, 4]
+        );
+
+        let cfg = VerifierConfig {
+            maps: alloc::vec![
+                VerifierMapInfo {
+                    fd: 3,
+                    value_size: 8,
+                    read_only: false,
+                },
+                VerifierMapInfo {
+                    fd: 4,
+                    value_size: 16,
+                    read_only: true,
+                },
+            ],
+            ..VerifierConfig::default()
+        };
+
+        // sd_bind_interface pattern: LD_MAP_VALUE(R2, 4, 8) + bounded read at offset 0.
+        let bind_if = [
+            val_lo,
+            val_hi,
+            BpfInsn::new(BPF_LDX | BPF_MEM | BPF_W, BPF_REG_0, BPF_REG_2, 0, 0),
+            BpfInsn::exit(),
+        ];
+        verify(&bind_if, &cfg).unwrap();
+
+        // Writing to read-only map value must fail closed.
+        let ro_write = [
+            val_lo,
+            val_hi,
+            BpfInsn::new(BPF_ST | BPF_MEM | BPF_W, BPF_REG_2, 0, 0, 1),
+            BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_0, 0, 0, 0),
+            BpfInsn::exit(),
+        ];
+        assert!(matches!(
+            verify(&ro_write, &cfg).unwrap_err().kind,
+            VerifyErrorKind::InvalidPointerOp
+        ));
+
+        // OOB read past value_size must fail closed.
+        let oob_read = [
+            val_lo,
+            val_hi,
+            BpfInsn::new(BPF_LDX | BPF_MEM | BPF_W, BPF_REG_0, BPF_REG_2, 8, 0),
+            BpfInsn::exit(),
+        ];
+        assert!(matches!(
+            verify(&oob_read, &cfg).unwrap_err().kind,
+            VerifyErrorKind::InvalidPointerOp
+        ));
+
+        // sd_restrictif_e pattern: LD_MAP_FD -> bpf_map_lookup_elem -> null check -> deref.
+        let restrict_if = [
+            fd_lo,
+            fd_hi,
+            BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_2, 0, 0, 0),
+            BpfInsn::new(BPF_JMP | BPF_CALL, 0, 0, 0, BPF_FUNC_MAP_LOOKUP_ELEM),
+            BpfInsn::new(BPF_JMP | BPF_JEQ | BPF_K, BPF_REG_0, 0, 2, 0),
+            BpfInsn::new(BPF_LDX | BPF_MEM | BPF_W, BPF_REG_0, BPF_REG_0, 0, 0),
+            BpfInsn::exit(),
+            BpfInsn::exit(),
+        ];
+        verify(&restrict_if, &cfg).unwrap();
+
+        // Dereferencing bpf_map_lookup_elem result without null check must fail closed.
+        let unchecked = [
+            fd_lo,
+            fd_hi,
+            BpfInsn::new(BPF_JMP | BPF_CALL, 0, 0, 0, BPF_FUNC_MAP_LOOKUP_ELEM),
+            BpfInsn::new(BPF_LDX | BPF_MEM | BPF_W, BPF_REG_0, BPF_REG_0, 0, 0),
+            BpfInsn::exit(),
+        ];
+        assert!(matches!(
+            verify(&unchecked, &cfg).unwrap_err().kind,
+            VerifyErrorKind::InvalidPointerOp
         ));
     }
 }

@@ -1,0 +1,30 @@
+[[entry]]
+proof = "formal/verus/m45_28_bpf_verifier_parity.rs"
+targets = [
+    "crates/security/bpf/src/uapi.rs",
+    "crates/security/bpf/src/complexity.rs",
+    "crates/security/bpf/src/verifier.rs",
+]
+symbols = [
+    "BpfProgDetachAttr",
+    "is_bounded_induction_cycle",
+    "VerifierMapInfo",
+    "collect_referenced_map_fds",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_BOUNDED_LOOP_ITERS = 256
+BPF_PROG_DETACH_ATTR_SIZE_V1 = 20
+
+[[entry]]
+proof = "formal/lean/M45_28BpfVerifierParity.lean"
+targets = [
+    "crates/security/bpf/src/uapi.rs",
+    "crates/security/bpf/src/verifier.rs",
+]
+symbols = [
+    "BpfProgDetachAttr",
+    "VerifierMapInfo",
+]
+binding = "model-bound"

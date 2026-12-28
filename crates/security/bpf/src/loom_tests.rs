@@ -36,20 +36,20 @@ fn loom_bpf_stream_spsc_ordered_bytes() {
         let s = Arc::new(BpfStream::with_capacity(BpfStreamId::Stdout, 8).unwrap());
         let prod = Arc::clone(&s);
         let t = thread::spawn(move || {
-            assert_eq!(prod.write(b"elysia").unwrap(), 4);
+            assert_eq!(prod.write(b"elysia").unwrap(), 6);
         });
-        let mut out = [0u8; 4];
+        let mut out = [0u8; 6];
         let mut got = 0;
-        for _ in 0..6 {
+        for _ in 0..8 {
             let r = s.read(&mut out[got..]).unwrap();
             got += r.bytes_read;
-            if got == 4 {
+            if got == 6 {
                 break;
             }
             thread::yield_now();
         }
         t.join().unwrap();
-        while got < 4 {
+        while got < 6 {
             let r = s.read(&mut out[got..]).unwrap();
             got += r.bytes_read;
             if r.bytes_read == 0 {

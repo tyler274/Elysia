@@ -1179,3 +1179,17 @@ fn kani_ld_imm64_pseudo_src_and_fp_bounds() {
         assert_eq!(stride, 2);
     }
 }
+
+#[kani::proof]
+fn kani_prog_detach_attr_negative_fd_ebadf() {
+    use crate::uapi::{BPF_PROG_DETACH_ATTR_SIZE_V1, BpfError, BpfProgDetachAttr};
+    let mut raw = [0u8; BPF_PROG_DETACH_ATTR_SIZE_V1];
+    let target_fd: i32 = kani::any();
+    raw[0..4].copy_from_slice(&target_fd.to_le_bytes());
+    let attr = BpfProgDetachAttr::decode(&raw).unwrap();
+    if target_fd < 0 {
+        assert_eq!(attr.validate(), Err(BpfError::BadFd));
+    } else {
+        assert_eq!(attr.validate(), Ok(()));
+    }
+}

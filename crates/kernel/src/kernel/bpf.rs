@@ -23,14 +23,16 @@ use bpf::{
         authorize_signed_bpf_load_verified,
     },
     uapi::{
-        BPF_OBJ_NAME_LEN, BPF_PROG_TYPE_LSM, BPF_PROG_TYPE_STRUCT_OPS, BpfCmd, BpfCommonAttr,
-        BpfError, BpfJitGateMode, BpfLinkCreateAttr, BpfMapCreateAttr, BpfMapElemAttr, BpfMapType,
-        BpfObjAttr, BpfProgLoadAttr, BpfProgStreamOpenAttr, BpfProgStreamReadAttr,
-        BpfProgTestRunAttr, BpfSyscallRequest, BpfTokenCreateAttr, MAX_BPF_ATTR_SIZE,
-        MAX_SCX_SLICE_NS, ScxDispatchRequest, check_jit_exec_gate, check_lsm_attach_policy,
-        check_scx_rt_isolation,
+        BPF_F_RDONLY_PROG, BPF_OBJ_NAME_LEN, BPF_PROG_TYPE_LSM, BPF_PROG_TYPE_STRUCT_OPS, BpfCmd,
+        BpfCommonAttr, BpfError, BpfJitGateMode, BpfLinkCreateAttr, BpfMapCreateAttr,
+        BpfMapElemAttr, BpfMapType, BpfObjAttr, BpfProgDetachAttr, BpfProgLoadAttr,
+        BpfProgStreamOpenAttr, BpfProgStreamReadAttr, BpfProgTestRunAttr, BpfSyscallRequest,
+        BpfTokenCreateAttr, MAX_BPF_ATTR_SIZE, MAX_SCX_SLICE_NS, ScxDispatchRequest,
+        check_jit_exec_gate, check_lsm_attach_policy, check_scx_rt_isolation,
     },
-    verifier::{VerifiedProgram, VerifierConfig, verify},
+    verifier::{
+        VerifiedProgram, VerifierConfig, VerifierMapInfo, collect_referenced_map_fds, verify,
+    },
 };
 use bpf_jit::{
     BpfJitPolicy, DispatchPlan, JitArch, JitConfig, JitError, WxJitSlot, WxSealState,
@@ -653,6 +655,7 @@ async fn dispatch_bpf(
         BpfCmd::ProgLoad => handle_prog_load(ctx, raw, common).await,
         BpfCmd::ObjPin => handle_obj_pin(ctx, raw).await,
         BpfCmd::ObjGet => handle_obj_get(ctx, raw).await,
+        BpfCmd::ProgDetach => handle_prog_detach(ctx, raw),
         BpfCmd::ProgRun => handle_prog_run(ctx, attr_ua, raw).await,
         BpfCmd::TokenCreate => handle_token_create(ctx, raw),
         BpfCmd::LinkCreate => handle_link_create(ctx, raw),
@@ -931,7 +934,19 @@ async fn handle_prog_load(ctx: &ProcessCtx, raw: &[u8], common: BpfCommonAttr) -
         return Err(KernelError::InvalidValue);
     }
 
-    let verified = match verify(&insns, &VerifierConfig::default()) {
+    let mut vcfg = VerifierConfig::default();
+    for fd in collect_referenced_map_fds(&insns) {
+        if let Ok(BpfObjectRef::Map(mid)) = resolve_bpf_fd(ctx, fd as u32)
+            && let Some(m) = BPF_STATE.lock_save_irq().maps.get(&mid)
+        {
+            vcfg.maps.push(VerifierMapInfo {
+                fd,
+                value_size: m.value_size(),
+                read_only: (m.map_flags() & BPF_F_RDONLY_PROG) != 0,
+            });
+        }
+    }
+    let verified = match verify(&insns, &vcfg) {
         Ok(prog) => prog,
         Err(err) => {
             let msg = format!("bpf verify error at pc {}: {:?}", err.pc, err.kind);
@@ -956,6 +971,19 @@ async fn handle_prog_load(ctx: &ProcessCtx, raw: &[u8], common: BpfCommonAttr) -
         state.streams.insert(id, streams);
     }
     install_bpf_fd(ctx, BpfObjectRef::Prog(id))
+}
+
+fn handle_prog_detach(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
+    require_bpf_privilege(ctx, BpfCapRights::CAP_BPF_ATTACH_NET)?;
+    let attr = BpfProgDetachAttr::decode(raw).map_err(bpf_err_to_kernel)?;
+    attr.validate().map_err(bpf_err_to_kernel)?;
+    let _ = ctx
+        .shared()
+        .fd_table
+        .lock_save_irq()
+        .get(Fd(attr.target_fd))
+        .ok_or(KernelError::BadFd)?;
+    Err(KernelError::Fs(FsError::NotFound))
 }
 
 /// Copy a bounded NUL-terminated `bpffs` path once from userspace using

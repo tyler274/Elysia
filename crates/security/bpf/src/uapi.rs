@@ -29,6 +29,8 @@ pub const BPF_TOKEN_CREATE_ATTR_SIZE_V1: usize = 8;
 pub const BPF_LINK_CREATE_ATTR_SIZE_V1: usize = 24;
 /// Base v1 byte size of `BPF_OBJ_PIN` / `BPF_OBJ_GET` attributes.
 pub const BPF_OBJ_ATTR_SIZE_V1: usize = 24;
+/// Base v1 byte size of `BPF_PROG_DETACH` attributes (`target_fd`..=`replace_bpf_fd`).
+pub const BPF_PROG_DETACH_ATTR_SIZE_V1: usize = 20;
 /// Base v1 byte size of `BPF_PROG_RUN` (`BPF_PROG_TEST_RUN`) attributes.
 pub const BPF_PROG_TEST_RUN_ATTR_SIZE_V1: usize = 64;
 /// Base v1 byte size of `BPF_PROG_STREAM_READ_BY_FD` attributes.
@@ -184,6 +186,8 @@ pub enum BpfCmd {
     ObjPin = 6,
     /// `BPF_OBJ_GET` (7).
     ObjGet = 7,
+    /// `BPF_PROG_DETACH` (9).
+    ProgDetach = 9,
     /// `BPF_PROG_RUN` / `BPF_PROG_TEST_RUN` (10).
     ProgRun = 10,
     /// `BPF_LINK_CREATE` (28).
@@ -209,6 +213,7 @@ impl BpfCmd {
             5 => Ok(Self::ProgLoad),
             6 => Ok(Self::ObjPin),
             7 => Ok(Self::ObjGet),
+            9 => Ok(Self::ProgDetach),
             10 => Ok(Self::ProgRun),
             28 => Ok(Self::LinkCreate),
             36 => Ok(Self::TokenCreate),
@@ -945,6 +950,43 @@ impl BpfLinkCreateAttr {
             i += 1;
         }
         out
+    }
+}
+
+/// Decoded `BPF_PROG_DETACH` attribute prefix (`20` bytes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BpfProgDetachAttr {
+    /// Target cgroup/object file descriptor (`>= 0`; negative returns `EBADF`).
+    pub target_fd: i32,
+    /// Attached BPF program FD.
+    pub attach_bpf_fd: i32,
+    /// Attach type discriminant.
+    pub attach_type: u32,
+    /// Attach flags.
+    pub attach_flags: u32,
+    /// Optional replacement BPF program FD.
+    pub replace_bpf_fd: i32,
+}
+
+impl BpfProgDetachAttr {
+    /// Decode `BPF_PROG_DETACH` bytes under the extensible-`uattr` rule.
+    pub fn decode(raw: &[u8]) -> Result<Self, BpfError> {
+        let prefix = validate_extensible_attr(raw, BPF_PROG_DETACH_ATTR_SIZE_V1)?;
+        Ok(Self {
+            target_fd: read_u32_le_zero_ext(prefix, 0) as i32,
+            attach_bpf_fd: read_u32_le_zero_ext(prefix, 4) as i32,
+            attach_type: read_u32_le_zero_ext(prefix, 8),
+            attach_flags: read_u32_le_zero_ext(prefix, 12),
+            replace_bpf_fd: read_u32_le_zero_ext(prefix, 16) as i32,
+        })
+    }
+
+    /// Validate `target_fd` (negative FD fails closed with [`BpfError::BadFd`]).
+    pub const fn validate(&self) -> Result<(), BpfError> {
+        if self.target_fd < 0 {
+            return Err(BpfError::BadFd);
+        }
+        Ok(())
     }
 }
 

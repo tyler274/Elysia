@@ -20,8 +20,9 @@ use crate::isa::{
     BPF_CALL_HELPER, BPF_END, BPF_EXIT, BPF_JA, BPF_JCOND, BPF_JEQ, BPF_JGE, BPF_JGT, BPF_JLE,
     BPF_JLT, BPF_JMP, BPF_JMP32, BPF_JNE, BPF_JSET, BPF_JSGE, BPF_JSGT, BPF_JSLE, BPF_JSLT, BPF_K,
     BPF_LD, BPF_LDX, BPF_MEMSX, BPF_MOV, BPF_NEG, BPF_PSEUDO_CALL, BPF_PSEUDO_IMM64,
-    BPF_PSEUDO_KFUNC_CALL, BPF_REG_0, BPF_REG_1, BPF_REG_5, BPF_REG_FP, BPF_ST, BPF_STX, BPF_SUB,
-    BPF_X, BpfInsn, IsaError, NUM_REGS, compute_jump_target, validate_program_encoding,
+    BPF_PSEUDO_KFUNC_CALL, BPF_PSEUDO_MAP_FD, BPF_PSEUDO_MAP_VALUE, BPF_REG_0, BPF_REG_1,
+    BPF_REG_5, BPF_REG_FP, BPF_ST, BPF_STX, BPF_SUB, BPF_X, BpfInsn, IsaError, NUM_REGS,
+    compute_jump_target, validate_program_encoding,
 };
 use crate::tnum::RegBounds;
 
@@ -39,6 +40,40 @@ pub const DEFAULT_MAX_TIMED_MAY_GOTO_BUDGET: u32 = 100_000;
 pub const DEFAULT_MAX_STATES: usize = 200_000;
 /// Default maximum BPF-to-BPF subprogram call stack depth.
 pub const DEFAULT_MAX_CALL_DEPTH: usize = 8;
+/// Default maximum iterations verified per monotonic bounded loop back-edge.
+pub const DEFAULT_MAX_BOUNDED_LOOP_ITERS: u32 = 256;
+/// Linux `bpf_map_lookup_elem` helper ID.
+pub const BPF_FUNC_MAP_LOOKUP_ELEM: i32 = 1;
+
+/// Verified metadata for a referenced BPF map (`BPF_PSEUDO_MAP_FD` / `BPF_PSEUDO_MAP_VALUE`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VerifierMapInfo {
+    /// Map file descriptor referenced by `insn.imm`.
+    pub fd: i32,
+    /// Exact map value size in bytes.
+    pub value_size: u32,
+    /// True when the map value is read-only from the BPF program (`BPF_F_RDONLY_PROG`).
+    pub read_only: bool,
+}
+
+/// Collect unique non-negative map FDs referenced by `BPF_PSEUDO_MAP_FD` / `BPF_PSEUDO_MAP_VALUE`.
+pub fn collect_referenced_map_fds(insns: &[BpfInsn]) -> Vec<i32> {
+    let mut out = Vec::new();
+    let mut pc = 0;
+    while pc < insns.len() {
+        let insn = insns[pc];
+        if insn.class() == BPF_LD
+            && insn.is_ld_imm64()
+            && matches!(insn.src_reg(), BPF_PSEUDO_MAP_FD | BPF_PSEUDO_MAP_VALUE)
+            && insn.imm >= 0
+            && !out.contains(&insn.imm)
+        {
+            out.push(insn.imm);
+        }
+        pc += if insn.is_wide() { 2 } else { 1 };
+    }
+    out
+}
 
 /// Kernel function (`kfunc`) metadata flag bits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -166,12 +201,16 @@ pub struct VerifierConfig {
     pub max_timed_may_goto_budget: u32,
     /// Maximum BPF-to-BPF subprogram call depth.
     pub max_call_depth: usize,
+    /// Maximum iterations permitted for monotonic bounded-loop back-edges.
+    pub max_bounded_loop_iters: u32,
     /// Whether non-throw kernel helper calls (`src_reg == 0`) are permitted.
     pub allow_helpers: bool,
     /// Optional kfunc BTF ID treated as `bpf_throw`.
     pub bpf_throw_kfunc_id: Option<u32>,
     /// Registered kfunc descriptors.
     pub kfuncs: Vec<KfuncMeta>,
+    /// Verified metadata for maps referenced by `BPF_PSEUDO_MAP_FD` / `BPF_PSEUDO_MAP_VALUE`.
+    pub maps: Vec<VerifierMapInfo>,
 }
 
 impl Default for VerifierConfig {
@@ -184,9 +223,11 @@ impl Default for VerifierConfig {
             max_may_goto_depth: DEFAULT_MAX_MAY_GOTO_DEPTH,
             max_timed_may_goto_budget: DEFAULT_MAX_TIMED_MAY_GOTO_BUDGET,
             max_call_depth: DEFAULT_MAX_CALL_DEPTH,
+            max_bounded_loop_iters: DEFAULT_MAX_BOUNDED_LOOP_ITERS,
             allow_helpers: true,
             bpf_throw_kfunc_id: None,
             kfuncs: Vec::new(),
+            maps: Vec::new(),
         }
     }
 }
@@ -228,6 +269,28 @@ pub enum RegType {
         lock_id: u32,
         /// True if acquisition may have returned NULL.
         nullable: bool,
+    },
+    /// Opaque BPF map descriptor loaded via `BPF_PSEUDO_MAP_FD` (not directly dereferenceable).
+    PtrToMapFd {
+        /// Map FD / identifier.
+        map_id: u32,
+        /// Map value size in bytes.
+        value_size: u32,
+        /// True if the map value is read-only from the BPF program.
+        read_only: bool,
+    },
+    /// Pointer into a BPF map value with strict bounds checking (`[0..value_size)`).
+    PtrToMapValue {
+        /// Owning map identifier.
+        map_id: u32,
+        /// Map value size in bytes.
+        value_size: u32,
+        /// True if writes through this pointer must be rejected.
+        read_only: bool,
+        /// True for `bpf_map_lookup_elem` return values prior to a null check.
+        nullable: bool,
+        /// Byte offset bounds from start of the map value.
+        off: RegBounds,
     },
 }
 
@@ -451,6 +514,8 @@ struct AbstractState {
     timed_may_goto_budget: u32,
     /// Track back-edge PCs visited since last budget decrement to catch unannotated loops.
     visited_back_edges: Vec<usize>,
+    /// Track monotonic progress `(dst_reg, umin, umax, hits)` per bounded-loop back-edge target.
+    back_edge_progress: BTreeMap<usize, (usize, u64, u64, u32)>,
 }
 
 impl AbstractState {
@@ -474,6 +539,7 @@ impl AbstractState {
             may_goto_budget: cfg.max_may_goto_depth,
             timed_may_goto_budget: cfg.max_timed_may_goto_budget,
             visited_back_edges: Vec::new(),
+            back_edge_progress: BTreeMap::new(),
         }
     }
 
@@ -566,6 +632,49 @@ impl AbstractState {
                 },
                 format!(
                     "arena access [smin={}, umax={}+{size}) outside [0..{max_arena})",
+                    offset.smin_value, offset.umax_value
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_map_value_range(
+        &self,
+        nullable: bool,
+        offset: RegBounds,
+        size: usize,
+        value_size: u32,
+        read_only: bool,
+        is_write: bool,
+    ) -> Result<(), VerifyError> {
+        if nullable {
+            return Err(self.err(
+                VerifyErrorKind::InvalidPointerOp,
+                String::from("dereference of nullable map value pointer without null check"),
+            ));
+        }
+        if is_write && read_only {
+            return Err(self.err(
+                VerifyErrorKind::InvalidPointerOp,
+                String::from("write to read-only BPF map value"),
+            ));
+        }
+        let max_val = value_size as u64;
+        let Some(end) = offset.umax_value.checked_add(size as u64) else {
+            return Err(self.err(
+                VerifyErrorKind::InvalidPointerOp,
+                format!(
+                    "map value access offset overflow umax={} size={size}",
+                    offset.umax_value
+                ),
+            ));
+        };
+        if offset.smin_value < 0 || end > max_val {
+            return Err(self.err(
+                VerifyErrorKind::InvalidPointerOp,
+                format!(
+                    "map value access [smin={}, umax={}+{size}) outside [0..{max_val})",
                     offset.smin_value, offset.umax_value
                 ),
             ));
@@ -706,17 +815,64 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
                     )
                 })?;
                 let imm64 = ((insn.imm as u32) as u64) | (((tail.imm as u32) as u64) << 32);
-                // Pseudo LD_IMM64 relocations (map FD/value, BTF ID, callback, map idx) are
-                // opaque until loader relocation; keep bounds unknown and non-dereferenceable.
-                let bounds = if insn.src_reg() == BPF_PSEUDO_IMM64 {
-                    RegBounds::constant(imm64)
-                } else {
-                    RegBounds::unknown()
+                let snap = match insn.src_reg() {
+                    BPF_PSEUDO_IMM64 => RegSnapshot {
+                        ty: RegType::Scalar,
+                        bounds: RegBounds::constant(imm64),
+                    },
+                    BPF_PSEUDO_MAP_FD => {
+                        if let Some(info) = cfg.maps.iter().find(|m| m.fd == insn.imm) {
+                            RegSnapshot {
+                                ty: RegType::PtrToMapFd {
+                                    map_id: info.fd as u32,
+                                    value_size: info.value_size,
+                                    read_only: info.read_only,
+                                },
+                                bounds: RegBounds::constant(0),
+                            }
+                        } else {
+                            // Unregistered map FD stays opaque and non-dereferenceable.
+                            RegSnapshot {
+                                ty: RegType::Scalar,
+                                bounds: RegBounds::unknown(),
+                            }
+                        }
+                    }
+                    BPF_PSEUDO_MAP_VALUE => {
+                        if let Some(info) = cfg.maps.iter().find(|m| m.fd == insn.imm) {
+                            let val_off = tail.imm as u64;
+                            if info.value_size == 0 || val_off >= (info.value_size as u64) {
+                                return Err(state.err(
+                                    VerifyErrorKind::InvalidPointerOp,
+                                    format!(
+                                        "map value offset {val_off} outside value_size {}",
+                                        info.value_size
+                                    ),
+                                ));
+                            }
+                            RegSnapshot {
+                                ty: RegType::PtrToMapValue {
+                                    map_id: info.fd as u32,
+                                    value_size: info.value_size,
+                                    read_only: info.read_only,
+                                    nullable: false,
+                                    off: RegBounds::constant(val_off),
+                                },
+                                bounds: RegBounds::constant(val_off),
+                            }
+                        } else {
+                            RegSnapshot {
+                                ty: RegType::Scalar,
+                                bounds: RegBounds::unknown(),
+                            }
+                        }
+                    }
+                    _ => RegSnapshot {
+                        ty: RegType::Scalar,
+                        bounds: RegBounds::unknown(),
+                    },
                 };
-                state.regs[dst] = RegSnapshot {
-                    ty: RegType::Scalar,
-                    bounds,
-                };
+                state.regs[dst] = snap;
                 state.pc = pc + 2;
                 worklist.push(state);
             }
@@ -799,6 +955,26 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
                             0,
                         );
                         state.check_arena_range(nullable, access_off, size, cfg)?;
+                        state.regs[dst] = RegSnapshot {
+                            ty: RegType::Scalar,
+                            bounds: load_width_bounds(size, sign_extend),
+                        };
+                    }
+                    RegType::PtrToMapValue {
+                        value_size,
+                        read_only,
+                        nullable,
+                        off,
+                        ..
+                    } => {
+                        let access_off = off.apply_alu64(
+                            BPF_ADD,
+                            RegBounds::constant(insn.off as i64 as u64),
+                            0,
+                        );
+                        state.check_map_value_range(
+                            nullable, access_off, size, value_size, read_only, false,
+                        )?;
                         state.regs[dst] = RegSnapshot {
                             ty: RegType::Scalar,
                             bounds: load_width_bounds(size, sign_extend),
@@ -919,6 +1095,34 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
                             0,
                         );
                         state.check_arena_range(nullable, access_off, size, cfg)?;
+                        if insn.mode() == BPF_ATOMIC && (insn.imm & BPF_ATOMIC_FETCH) != 0 {
+                            state.regs[src] = RegSnapshot {
+                                ty: RegType::Scalar,
+                                bounds: load_width_bounds(size, false),
+                            };
+                            if insn.imm == BPF_ATOMIC_CMPXCHG {
+                                state.regs[BPF_REG_0 as usize] = RegSnapshot {
+                                    ty: RegType::Scalar,
+                                    bounds: load_width_bounds(size, false),
+                                };
+                            }
+                        }
+                    }
+                    RegType::PtrToMapValue {
+                        value_size,
+                        read_only,
+                        nullable,
+                        off,
+                        ..
+                    } => {
+                        let access_off = off.apply_alu64(
+                            BPF_ADD,
+                            RegBounds::constant(insn.off as i64 as u64),
+                            0,
+                        );
+                        state.check_map_value_range(
+                            nullable, access_off, size, value_size, read_only, true,
+                        )?;
                         if insn.mode() == BPF_ATOMIC && (insn.imm & BPF_ATOMIC_FETCH) != 0 {
                             state.regs[src] = RegSnapshot {
                                 ty: RegType::Scalar,
@@ -1098,6 +1302,36 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
                             worklist.push(state);
                             continue;
                         }
+                        RegType::PtrToMapValue {
+                            map_id,
+                            value_size,
+                            read_only,
+                            nullable,
+                            off,
+                        } => {
+                            if nullable {
+                                return Err(state.err(
+                                    VerifyErrorKind::InvalidPointerOp,
+                                    String::from(
+                                        "pointer arithmetic on unchecked nullable map value pointer",
+                                    ),
+                                ));
+                            }
+                            let new_off = off.apply_alu64(op, rhs_snap.bounds, 0);
+                            state.regs[dst] = RegSnapshot {
+                                ty: RegType::PtrToMapValue {
+                                    map_id,
+                                    value_size,
+                                    read_only,
+                                    nullable: false,
+                                    off: new_off,
+                                },
+                                bounds: new_off,
+                            };
+                            state.pc = pc + 1;
+                            worklist.push(state);
+                            continue;
+                        }
                         _ => {}
                     }
                 }
@@ -1214,13 +1448,34 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
                                         format!("helper {} disallowed by config", insn.imm),
                                     ));
                                 }
-                                // Caller-saved R1..R5 invalidated; R0 becomes unknown scalar.
+                                // Preserve exact nullable map value type for `bpf_map_lookup_elem`.
+                                let ret = if insn.imm == BPF_FUNC_MAP_LOOKUP_ELEM
+                                    && let RegType::PtrToMapFd {
+                                        map_id,
+                                        value_size,
+                                        read_only,
+                                    } = state.regs[BPF_REG_1 as usize].ty
+                                {
+                                    RegSnapshot {
+                                        ty: RegType::PtrToMapValue {
+                                            map_id,
+                                            value_size,
+                                            read_only,
+                                            nullable: true,
+                                            off: RegBounds::constant(0),
+                                        },
+                                        bounds: RegBounds::constant(0),
+                                    }
+                                } else {
+                                    RegSnapshot {
+                                        ty: RegType::Scalar,
+                                        bounds: RegBounds::unknown(),
+                                    }
+                                };
+                                // Caller-saved R1..R5 invalidated; R0 receives helper return.
                                 state.regs[BPF_REG_1 as usize..=BPF_REG_5 as usize]
                                     .fill(RegSnapshot::default());
-                                state.regs[BPF_REG_0 as usize] = RegSnapshot {
-                                    ty: RegType::Scalar,
-                                    bounds: RegBounds::unknown(),
-                                };
+                                state.regs[BPF_REG_0 as usize] = ret;
                                 state.pc = pc + 1;
                                 worklist.push(state);
                             }
@@ -1493,6 +1748,7 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
                             && matches!(
                                 lhs.ty,
                                 RegType::PtrToArena { nullable: true, .. }
+                                    | RegType::PtrToMapValue { nullable: true, .. }
                                     | RegType::PtrToRef { nullable: true, .. }
                                     | RegType::PtrToLock { nullable: true, .. }
                             )
@@ -1500,6 +1756,19 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
                             let mut non_null_state = state.clone();
                             non_null_state.regs[dst].ty = match lhs.ty {
                                 RegType::PtrToArena { off, .. } => RegType::PtrToArena {
+                                    nullable: false,
+                                    off,
+                                },
+                                RegType::PtrToMapValue {
+                                    map_id,
+                                    value_size,
+                                    read_only,
+                                    off,
+                                    ..
+                                } => RegType::PtrToMapValue {
+                                    map_id,
+                                    value_size,
+                                    read_only,
                                     nullable: false,
                                     off,
                                 },
@@ -1554,13 +1823,50 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
                                 taken.regs[dst].bounds = tb;
                             }
                             if target <= pc {
-                                if taken.visited_back_edges.contains(&target) {
-                                    return Err(taken.err(
-                                        VerifyErrorKind::UnboundedLoop,
-                                        format!("unbounded back-edge from pc {pc} to pc {target}"),
-                                    ));
+                                if lhs.ty == RegType::Scalar && cfg.max_bounded_loop_iters > 0 {
+                                    let umin = tb.umin_value;
+                                    let umax = tb.umax_value;
+                                    match taken.back_edge_progress.get(&target).copied() {
+                                        None => {
+                                            taken
+                                                .back_edge_progress
+                                                .insert(target, (dst, umin, umax, 1));
+                                            taken.visited_back_edges.push(target);
+                                        }
+                                        Some((prev_reg, prev_umin, prev_umax, hits)) => {
+                                            let up_progress = umin > prev_umin
+                                                && umin <= umax
+                                                && (umin == umax || umax <= prev_umax);
+                                            let down_progress = umax < prev_umax
+                                                && umin <= umax
+                                                && (umin == umax || umin >= prev_umin);
+                                            if prev_reg != dst
+                                                || hits >= cfg.max_bounded_loop_iters
+                                                || (!up_progress && !down_progress)
+                                            {
+                                                return Err(taken.err(
+                                                    VerifyErrorKind::UnboundedLoop,
+                                                    format!(
+                                                        "unbounded back-edge from pc {pc} to pc {target}"
+                                                    ),
+                                                ));
+                                            }
+                                            taken
+                                                .back_edge_progress
+                                                .insert(target, (dst, umin, umax, hits + 1));
+                                        }
+                                    }
+                                } else {
+                                    if taken.visited_back_edges.contains(&target) {
+                                        return Err(taken.err(
+                                            VerifyErrorKind::UnboundedLoop,
+                                            format!(
+                                                "unbounded back-edge from pc {pc} to pc {target}"
+                                            ),
+                                        ));
+                                    }
+                                    taken.visited_back_edges.push(target);
                                 }
-                                taken.visited_back_edges.push(target);
                             }
                             taken.pc = target;
                             worklist.push(taken);
