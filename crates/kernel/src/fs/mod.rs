@@ -812,6 +812,15 @@ impl VFS {
         mode: FilePermissions,
         task: &Arc<Task>,
     ) -> Result<Arc<OpenFile>> {
+        let flags = if flags.contains(OpenFlags::O_PATH) {
+            flags
+                & !(OpenFlags::O_CREAT
+                    | OpenFlags::O_EXCL
+                    | OpenFlags::O_TRUNC
+                    | OpenFlags::O_ACCMODE)
+        } else {
+            flags
+        };
         let landlock = landlock::active(task);
         let follow = !(flags.contains(OpenFlags::O_PATH) && flags.contains(OpenFlags::O_NOFOLLOW));
         let resolve_result = match &landlock {
@@ -905,6 +914,12 @@ impl VFS {
             return Err(FsError::IsADirectory.into());
         }
 
+        if flags.contains(OpenFlags::O_PATH) {
+            let mut of = OpenFile::new(Box::new(syscalls::mount::OpenTreeFile::empty()), flags);
+            of.update(target_inode, path.to_owned());
+            return Ok(Arc::new(of));
+        }
+
         if flags.contains(OpenFlags::O_TRUNC)
             && attr.file_type == FileType::File
             && (flags.contains(OpenFlags::O_WRONLY) || flags.contains(OpenFlags::O_RDWR))
@@ -912,12 +927,6 @@ impl VFS {
             // TODO: Check for write permissions on the inode itself.
             target_inode.truncate(0).await?;
             notify_modify(target_inode.id()).await;
-        }
-
-        if flags.contains(OpenFlags::O_PATH) {
-            let mut of = OpenFile::new(Box::new(syscalls::mount::OpenTreeFile::empty()), flags);
-            of.update(target_inode, path.to_owned());
-            return Ok(Arc::new(of));
         }
 
         match attr.file_type {

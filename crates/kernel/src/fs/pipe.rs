@@ -349,10 +349,11 @@ pub(crate) async fn open_fifo(key: (u64, u64), flags: OpenFlags) -> Result<Box<d
     let acc = flags & OpenFlags::O_ACCMODE;
     let (can_read, can_write) = (acc != OpenFlags::O_WRONLY, acc != OpenFlags::O_RDONLY);
     let nonblock = flags.contains(OpenFlags::O_NONBLOCK);
+    let mut action = FifoOpenAction::Ready;
     let chan = {
         let mut map = FIFOS.lock_save_irq();
-        if let Some(c) = map.get(&key) {
-            c.clone()
+        let (c, inserted) = if let Some(existing) = map.get(&key) {
+            (existing.clone(), false)
         } else {
             if map.len() >= MAX_NAMED_FIFOS {
                 map.retain(|_, v| {
@@ -367,37 +368,28 @@ pub(crate) async fn open_fifo(key: (u64, u64), flags: OpenFlags) -> Result<Box<d
                     return Err(KernelError::NoSpace);
                 }
             }
-            let c = Arc::new(PipeChan {
+            let fresh = Arc::new(PipeChan {
                 buf: KPipe::new()?,
                 counts: CondVar::new(FifoCounts::default()),
             });
-            map.insert(key, c.clone());
-            c
-        }
-    };
-    let mut action = FifoOpenAction::Ready;
-    chan.counts.update(|c| {
-        action = try_open_fifo(c, can_read, can_write, nonblock);
-        if action == FifoOpenAction::NoReaderEnxio {
-            WakeupType::None
-        } else {
-            WakeupType::All
-        }
-    });
-    if action == FifoOpenAction::NoReaderEnxio {
-        let mut map = FIFOS.lock_save_irq();
-        if map.get(&key).is_some_and(|e| Arc::ptr_eq(e, &chan)) {
-            let mut idle = false;
-            chan.counts.update(|c| {
-                idle = c.readers == 0 && c.writers == 0;
+            (fresh, true)
+        };
+        c.counts.update(|cnt| {
+            action = try_open_fifo(cnt, can_read, can_write, nonblock);
+            if action == FifoOpenAction::NoReaderEnxio {
                 WakeupType::None
-            });
-            if idle {
-                map.remove(&key);
+            } else {
+                WakeupType::All
             }
+        });
+        if action == FifoOpenAction::NoReaderEnxio {
+            return Err(FsError::NoDeviceOrAddress.into());
         }
-        return Err(FsError::NoDeviceOrAddress.into());
-    }
+        if inserted {
+            map.insert(key, c.clone());
+        }
+        c
+    };
     let end = PipeEnd {
         chan: chan.clone(),
         fifo_key: Some(key),
