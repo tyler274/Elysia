@@ -465,7 +465,7 @@ impl NftControlPlane {
                     .table_name
                     .and_then(ObjName::from_bytes)
                     .ok_or(ControlError::InvalidArg)?;
-                self.apply_del_table(tname)
+                self.apply_del_table(tname, parsed.nfgen.family)
             }
             NftMsgType::NewChain => {
                 let tname = parsed
@@ -742,7 +742,7 @@ impl NftControlPlane {
         Err(ControlError::NoSpace)
     }
 
-    fn apply_del_table(&mut self, name: ObjName) -> Result<(), ControlError> {
+    fn apply_del_table(&mut self, name: ObjName, family: u8) -> Result<(), ControlError> {
         let (table, tables, sets, handles, compat_chains, compat_rules) = if self.batch_active {
             (
                 &mut self.staged.table,
@@ -763,13 +763,12 @@ impl NftControlPlane {
             )
         };
         let mut found = false;
-        let mut deleted_family = 0u8;
         let mut is_primary = false;
         for (idx, slot) in tables.iter_mut().enumerate() {
             if let Some(rec) = slot
                 && rec.name == name
+                && rec.family == family
             {
-                deleted_family = rec.family;
                 *slot = None;
                 found = true;
                 is_primary = idx == 0;
@@ -779,27 +778,32 @@ impl NftControlPlane {
         if !found {
             return Err(ControlError::NotFound);
         }
-        for slot in sets.iter_mut() {
-            if let Some(rec) = slot
-                && rec.table == name
-            {
-                *slot = None;
+        let still_has_name = tables
+            .iter()
+            .any(|slot| slot.is_some_and(|r| r.name == name));
+        if !still_has_name {
+            for slot in sets.iter_mut() {
+                if let Some(rec) = slot
+                    && rec.table == name
+                {
+                    *slot = None;
+                }
             }
-        }
-        for slot in handles.iter_mut() {
-            if let Some(rec) = slot
-                && rec.table == name
-            {
-                *slot = None;
+            for slot in handles.iter_mut() {
+                if let Some(rec) = slot
+                    && rec.table == name
+                {
+                    *slot = None;
+                }
             }
         }
         for slot in compat_chains.iter_mut() {
-            if slot.is_some_and(|c| c.family == deleted_family && c.table == name) {
+            if slot.is_some_and(|c| c.family == family && c.table == name) {
                 *slot = None;
             }
         }
         for slot in compat_rules.iter_mut() {
-            if slot.is_some_and(|r| r.family == deleted_family && r.table == name) {
+            if slot.is_some_and(|r| r.family == family && r.table == name) {
                 *slot = None;
             }
         }

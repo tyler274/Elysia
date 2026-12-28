@@ -1348,3 +1348,178 @@ fn nft_expr_compiler_and_ip46tables_compat_chains() {
 
     let _ = NF_ACCEPT;
 }
+
+#[test]
+fn nft_sec_regressions_fail_closed_and_family_scoped_deltable() {
+    extern crate std;
+    use crate::conntrack::CtStateMask;
+    use crate::control::{ControlError, NLM_F_REQUEST, NLMSG_ERROR_LEN, NftControlPlane};
+    use crate::expr::{
+        CompiledMatch, CompiledRule, ExprError, NFT_CMP_NEQ, NFT_CT_STATE, NFTA_BITWISE_DREG,
+        NFTA_BITWISE_LEN, NFTA_BITWISE_MASK, NFTA_BITWISE_SREG, NFTA_BITWISE_XOR, NFTA_CMP_DATA,
+        NFTA_CMP_OP, NFTA_CMP_SREG, NFTA_CT_DREG, NFTA_CT_KEY, NFTA_DATA_VALUE, NFTA_EXPR_DATA,
+        NFTA_EXPR_NAME, NFTA_LIST_ELEM, compile_nft_expressions,
+    };
+    use crate::netlink::{
+        NFPROTO_INET, NFPROTO_IPV4, NFPROTO_IPV6, NFTA_CHAIN_NAME, NFTA_CHAIN_TABLE,
+        NFTA_RULE_CHAIN, NFTA_RULE_TABLE, NLA_F_NESTED,
+    };
+    use crate::rules::{Chain, Hook, Match, Policy};
+
+    fn nla(out: &mut std::vec::Vec<u8>, ty: u16, nested: bool, payload: &[u8]) {
+        let len = (4 + payload.len()) as u16;
+        let raw_ty = if nested { ty | NLA_F_NESTED } else { ty };
+        out.extend_from_slice(&len.to_ne_bytes());
+        out.extend_from_slice(&raw_ty.to_ne_bytes());
+        out.extend_from_slice(payload);
+        let pad = (4 - (payload.len() & 3)) & 3;
+        out.resize(out.len() + pad, 0);
+    }
+
+    fn expr_elem(out: &mut std::vec::Vec<u8>, name: &[u8], data: &[u8]) {
+        let mut inner = std::vec::Vec::new();
+        nla(&mut inner, NFTA_EXPR_NAME, false, name);
+        if !data.is_empty() {
+            nla(&mut inner, NFTA_EXPR_DATA, true, data);
+        }
+        nla(out, NFTA_LIST_ELEM, true, &inner);
+    }
+
+    fn ct_state_expr(mask: u32, xor: Option<u32>, cmp_val: &[u8]) -> std::vec::Vec<u8> {
+        let mut exprs = std::vec::Vec::new();
+        let mut ct = std::vec::Vec::new();
+        nla(&mut ct, NFTA_CT_DREG, false, &1u32.to_be_bytes());
+        nla(&mut ct, NFTA_CT_KEY, false, &NFT_CT_STATE.to_be_bytes());
+        expr_elem(&mut exprs, b"ct\0", &ct);
+
+        let mut mask_data = std::vec::Vec::new();
+        nla(&mut mask_data, NFTA_DATA_VALUE, false, &mask.to_ne_bytes());
+        let mut bw = std::vec::Vec::new();
+        nla(&mut bw, NFTA_BITWISE_SREG, false, &1u32.to_be_bytes());
+        nla(&mut bw, NFTA_BITWISE_DREG, false, &1u32.to_be_bytes());
+        nla(&mut bw, NFTA_BITWISE_LEN, false, &4u32.to_be_bytes());
+        nla(&mut bw, NFTA_BITWISE_MASK, true, &mask_data);
+        if let Some(x) = xor {
+            let mut xor_data = std::vec::Vec::new();
+            nla(&mut xor_data, NFTA_DATA_VALUE, false, &x.to_ne_bytes());
+            nla(&mut bw, NFTA_BITWISE_XOR, true, &xor_data);
+        }
+        expr_elem(&mut exprs, b"bitwise\0", &bw);
+
+        let mut cmp_data = std::vec::Vec::new();
+        nla(&mut cmp_data, NFTA_DATA_VALUE, false, cmp_val);
+        let mut cmp = std::vec::Vec::new();
+        nla(&mut cmp, NFTA_CMP_SREG, false, &1u32.to_be_bytes());
+        nla(&mut cmp, NFTA_CMP_OP, false, &NFT_CMP_NEQ.to_be_bytes());
+        nla(&mut cmp, NFTA_CMP_DATA, true, &cmp_data);
+        expr_elem(&mut exprs, b"cmp\0", &cmp);
+        exprs
+    }
+
+    // 1. to_rule4 must fail closed on every non-RuleMatch predicate.
+    for pred in [
+        CompiledMatch::RpFilter,
+        CompiledMatch::PktType {
+            pkt_type: 1,
+            invert: false,
+        },
+        CompiledMatch::IcmpType(8),
+        CompiledMatch::ValidatedOp,
+    ] {
+        let mut rule = CompiledRule::new();
+        rule.matches[0] = Some(pred);
+        rule.match_count = 1;
+        assert_eq!(rule.to_rule4(|_| None), Err(ExprError::Unsupported));
+    }
+
+    // 2. CtState NEQ accepts exact zero val and u8 mask, rejects nonzero val and wide mask.
+    let ok =
+        compile_nft_expressions(&ct_state_expr(0x02, None, &[0, 0, 0, 0]), NFPROTO_INET).unwrap();
+    assert_eq!(
+        ok.matches[0],
+        Some(CompiledMatch::RuleMatch(Match::CtState(CtStateMask(0x02))))
+    );
+    assert_eq!(
+        compile_nft_expressions(
+            &ct_state_expr(0x02, None, &0x02u32.to_ne_bytes()),
+            NFPROTO_INET
+        ),
+        Err(ExprError::Unsupported)
+    );
+    assert_eq!(
+        compile_nft_expressions(&ct_state_expr(0x100, None, &[0, 0, 0, 0]), NFPROTO_INET),
+        Err(ExprError::Unsupported)
+    );
+    assert_eq!(
+        compile_nft_expressions(
+            &ct_state_expr(0x02, Some(0x01), &[0, 0, 0, 0]),
+            NFPROTO_INET
+        ),
+        Err(ExprError::Unsupported)
+    );
+
+    // 3. Family-scoped DELTABLE deletes only the requested (family, name) table.
+    let mut ctrl = NftControlPlane::new_empty();
+    let mut buf = [0u8; 256];
+    let mut reply = [0u8; NLMSG_ERROR_LEN];
+    for fam in [NFPROTO_IPV4, NFPROTO_IPV6] {
+        let mut b =
+            NftMsgBuilder::start(&mut buf, NftMsgType::NewTable, fam, NLM_F_REQUEST, 1, 7).unwrap();
+        b.put_cstr(NFTA_TABLE_NAME, "filter").unwrap();
+        let n = b.finish();
+        assert!(ctrl.handle_netlink_msg(&buf[..n], &mut reply).is_ok());
+
+        let mut b =
+            NftMsgBuilder::start(&mut buf, NftMsgType::NewChain, fam, NLM_F_REQUEST, 2, 7).unwrap();
+        b.put_cstr(NFTA_CHAIN_TABLE, "filter").unwrap();
+        b.put_cstr(NFTA_CHAIN_NAME, "nixos-fw").unwrap();
+        let n = b.finish();
+        assert!(ctrl.handle_netlink_msg(&buf[..n], &mut reply).is_ok());
+
+        let mut b =
+            NftMsgBuilder::start(&mut buf, NftMsgType::NewRule, fam, NLM_F_REQUEST, 3, 7).unwrap();
+        b.put_cstr(NFTA_RULE_TABLE, "filter").unwrap();
+        b.put_cstr(NFTA_RULE_CHAIN, "nixos-fw").unwrap();
+        let n = b.finish();
+        assert!(ctrl.handle_netlink_msg(&buf[..n], &mut reply).is_ok());
+    }
+    let _ = ctrl
+        .engine
+        .table
+        .add_chain(Chain::new_base("primary", Hook::Input, 0, Policy::Accept));
+    assert_eq!(ctrl.engine.table.chain_count(), 1);
+    assert_eq!(ctrl.table_count(), 2);
+
+    // Delete (ip6, "filter"): (ip, "filter") in slot 0 and primary Cyrene table must stay intact.
+    let mut b = NftMsgBuilder::start(
+        &mut buf,
+        NftMsgType::DelTable,
+        NFPROTO_IPV6,
+        NLM_F_REQUEST,
+        4,
+        7,
+    )
+    .unwrap();
+    b.put_cstr(NFTA_TABLE_NAME, "filter").unwrap();
+    let n = b.finish();
+    assert!(ctrl.handle_netlink_msg(&buf[..n], &mut reply).is_ok());
+
+    assert_eq!(ctrl.table_count(), 1);
+    assert_eq!(ctrl.engine.table.chain_count(), 1);
+    assert!(
+        ctrl.compat_chain_meta(NFPROTO_IPV4, b"filter", b"nixos-fw")
+            .is_some()
+    );
+    assert!(
+        ctrl.compat_chain_meta(NFPROTO_IPV6, b"filter", b"nixos-fw")
+            .is_none()
+    );
+    assert!(ctrl.compat_rule(NFPROTO_IPV4, b"filter", 1).is_some());
+    assert!(ctrl.compat_rule(NFPROTO_IPV6, b"filter", 2).is_none());
+
+    // Deleting (ip6, "filter") again fails with NotFound.
+    assert_eq!(
+        ctrl.handle_netlink_msg(&buf[..n], &mut reply),
+        Err(ControlError::NotFound)
+    );
+}

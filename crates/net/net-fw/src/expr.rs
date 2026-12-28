@@ -293,10 +293,14 @@ impl CompiledRule {
         let mut rule = Rule::new(action);
         let mut i = 0;
         while i < self.match_count {
-            if let Some(CompiledMatch::RuleMatch(m)) = self.matches[i]
-                && !rule.add_match(m)
-            {
-                return Err(ExprError::LimitExceeded);
+            match self.matches[i] {
+                Some(CompiledMatch::RuleMatch(m)) => {
+                    if !rule.add_match(m) {
+                        return Err(ExprError::LimitExceeded);
+                    }
+                }
+                None => {}
+                Some(_) => return Err(ExprError::Unsupported),
             }
             i += 1;
         }
@@ -496,6 +500,7 @@ fn compile_bitwise(data: &[u8], family: u8, regs: &mut RegFile) -> Result<(), Ex
     let mut dreg: Option<u32> = None;
     let mut len: Option<u32> = None;
     let mut mask_bytes: Option<&[u8]> = None;
+    let mut xor_bytes: Option<&[u8]> = None;
     for attr_res in NlAttrIter::new(data) {
         let attr = attr_res?;
         match attr.attr_type() {
@@ -503,9 +508,7 @@ fn compile_bitwise(data: &[u8], family: u8, regs: &mut RegFile) -> Result<(), Ex
             NFTA_BITWISE_DREG => dreg = Some(attr.as_be_u32()?),
             NFTA_BITWISE_LEN => len = Some(attr.as_be_u32()?),
             NFTA_BITWISE_MASK => mask_bytes = Some(parse_data_value(attr.payload)?),
-            NFTA_BITWISE_XOR => {
-                let _ = parse_data_value(attr.payload)?;
-            }
+            NFTA_BITWISE_XOR => xor_bytes = Some(parse_data_value(attr.payload)?),
             _ => {}
         }
     }
@@ -553,6 +556,12 @@ fn compile_bitwise(data: &[u8], family: u8, regs: &mut RegFile) -> Result<(), Ex
         (RegSource::Ct(NFT_CT_STATE), _) => MaskedKind::CtState,
         _ => MaskedKind::Other,
     };
+    if inner_kind != MaskedKind::Other
+        && let Some(xor_raw) = xor_bytes
+        && xor_raw.iter().any(|&b| b != 0)
+    {
+        return Err(ExprError::Unsupported);
+    }
     let mut mask = [0u8; MAX_REG_BYTES];
     mask[..len].copy_from_slice(&mask_raw[..len]);
     regs.set(
@@ -795,8 +804,14 @@ fn compile_cmp(
             },
             NFT_CMP_NEQ,
         ) => {
-            let bits = u32::from_ne_bytes([mask[0], mask[1], mask[2], mask[3]]) as u8;
-            CompiledMatch::RuleMatch(Match::CtState(CtStateMask(bits)))
+            if val.len() < 4 || val.iter().any(|&b| b != 0) {
+                return Err(ExprError::Unsupported);
+            }
+            let raw = u32::from_ne_bytes([mask[0], mask[1], mask[2], mask[3]]);
+            if raw > u8::MAX as u32 {
+                return Err(ExprError::Unsupported);
+            }
+            CompiledMatch::RuleMatch(Match::CtState(CtStateMask(raw as u8)))
         }
         _ => CompiledMatch::ValidatedOp,
     };
