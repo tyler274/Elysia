@@ -955,6 +955,25 @@ mod tests {
             precheck_complexity(&call_clobber, &ComplexityConfig::default()),
             Err(ComplexityError::UnboundedCycle { .. })
         ));
+
+        // BPF_ATOMIC_CMPXCHG implicitly overwrites R0, so R0 cannot be an induction reg.
+        let cmpxchg_clobber = [
+            BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_0, 0, 0, 0),
+            BpfInsn::new(
+                crate::isa::BPF_STX | crate::isa::BPF_ATOMIC | crate::isa::BPF_DW,
+                BPF_REG_FP,
+                BPF_REG_1,
+                -8,
+                crate::isa::BPF_ATOMIC_CMPXCHG,
+            ),
+            BpfInsn::new(BPF_ALU64 | BPF_ADD | BPF_K, BPF_REG_0, 0, 0, 1),
+            BpfInsn::new(BPF_JMP | BPF_JLT | BPF_K, BPF_REG_0, 0, -3, 4),
+            BpfInsn::exit(),
+        ];
+        assert!(matches!(
+            precheck_complexity(&cmpxchg_clobber, &ComplexityConfig::default()),
+            Err(ComplexityError::UnboundedCycle { .. })
+        ));
     }
 
     #[test]
@@ -1045,6 +1064,22 @@ mod tests {
         ];
         assert!(matches!(
             verify(&unchecked, &cfg).unwrap_err().kind,
+            VerifyErrorKind::InvalidPointerOp
+        ));
+
+        // 32-bit JMP32 null check must NOT refine a 64-bit nullable map value pointer.
+        let jmp32_null = [
+            fd_lo,
+            fd_hi,
+            BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_2, 0, 0, 0),
+            BpfInsn::new(BPF_JMP | BPF_CALL, 0, 0, 0, BPF_FUNC_MAP_LOOKUP_ELEM),
+            BpfInsn::new(crate::isa::BPF_JMP32 | BPF_JEQ | BPF_K, BPF_REG_0, 0, 2, 0),
+            BpfInsn::new(BPF_LDX | BPF_MEM | BPF_W, BPF_REG_0, BPF_REG_0, 0, 0),
+            BpfInsn::exit(),
+            BpfInsn::exit(),
+        ];
+        assert!(matches!(
+            verify(&jmp32_null, &cfg).unwrap_err().kind,
             VerifyErrorKind::InvalidPointerOp
         ));
     }

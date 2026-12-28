@@ -15,11 +15,12 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::isa::{
-    BPF_ADD, BPF_ALU, BPF_ALU64, BPF_ATOMIC, BPF_CALL, BPF_EXIT, BPF_FUNC_THROW, BPF_JA, BPF_JCOND,
-    BPF_JEQ, BPF_JGE, BPF_JGT, BPF_JLE, BPF_JLT, BPF_JMP, BPF_JMP32, BPF_JNE, BPF_JSET, BPF_JSGE,
-    BPF_JSGT, BPF_JSLE, BPF_JSLT, BPF_K, BPF_LD, BPF_LDX, BPF_MOV, BPF_PSEUDO_CALL,
-    BPF_PSEUDO_KFUNC_CALL, BPF_REG_0, BPF_REG_1, BPF_REG_FP, BPF_ST, BPF_STX, BPF_SUB, BPF_X,
-    BpfInsn, IsaError, NUM_REGS, compute_jump_target, validate_program_encoding,
+    BPF_ADD, BPF_ALU, BPF_ALU64, BPF_ATOMIC, BPF_ATOMIC_CMPXCHG, BPF_CALL, BPF_EXIT,
+    BPF_FUNC_THROW, BPF_JA, BPF_JCOND, BPF_JEQ, BPF_JGE, BPF_JGT, BPF_JLE, BPF_JLT, BPF_JMP,
+    BPF_JMP32, BPF_JNE, BPF_JSET, BPF_JSGE, BPF_JSGT, BPF_JSLE, BPF_JSLT, BPF_K, BPF_LD, BPF_LDX,
+    BPF_MOV, BPF_PSEUDO_CALL, BPF_PSEUDO_KFUNC_CALL, BPF_REG_0, BPF_REG_1, BPF_REG_FP, BPF_ST,
+    BPF_STX, BPF_SUB, BPF_X, BpfInsn, IsaError, NUM_REGS, compute_jump_target,
+    validate_program_encoding,
 };
 use crate::pcc::sha256_program;
 
@@ -84,7 +85,11 @@ pub fn is_bounded_induction_cycle(
         let writes_ind = match class {
             BPF_LD | BPF_LDX => insn.dst_reg() == ind_reg,
             BPF_ALU | BPF_ALU64 => insn.dst_reg() == ind_reg,
-            BPF_STX => insn.mode() == BPF_ATOMIC && insn.src_reg() == ind_reg,
+            BPF_STX => {
+                insn.mode() == BPF_ATOMIC
+                    && (insn.src_reg() == ind_reg
+                        || (insn.imm == BPF_ATOMIC_CMPXCHG && ind_reg == BPF_REG_0))
+            }
             _ => false,
         };
         if writes_ind {

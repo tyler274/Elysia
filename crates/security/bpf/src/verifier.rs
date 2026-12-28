@@ -1741,8 +1741,9 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
                             s.bounds
                         };
 
-                        // Null-check refinement for `__arena__nullable`, ref, and lock pointers.
-                        if insn.source() == BPF_K
+                        // Null-check refinement requires a full 64-bit comparison (`!is_jmp32`).
+                        if !is_jmp32
+                            && insn.source() == BPF_K
                             && insn.imm == 0
                             && (op == BPF_JEQ || op == BPF_JNE)
                             && matches!(
