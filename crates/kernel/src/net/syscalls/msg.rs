@@ -27,9 +27,9 @@ use crate::{
 use elysia_lib::proc::caps::CapabilitiesFlags;
 
 use net_msg::{
-    CMSGHDR_SIZE, CmsgError, MSG_CMSG_CLOEXEC, MSG_CTRUNC, UserCred, encode_ancillary_cmsgs,
-    parse_scm_credentials, parse_scm_rights_fds, validate_recvmsg_iovlen, validate_sendmsg_lens,
-    verify_sender_ucred,
+    CmsgError, MSG_CMSG_CLOEXEC, MSG_CTRUNC, UserCred, encode_ancillary_cmsgs,
+    parse_scm_credentials, parse_scm_rights_fds, scm_rights_capacity_after_cred,
+    validate_recvmsg_iovlen, validate_sendmsg_lens, verify_sender_ucred,
 };
 
 fn map_cmsg_err(err: CmsgError) -> KernelError {
@@ -54,15 +54,6 @@ pub struct RawUserMsgHdr {
     pub _pad1: i32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod)]
-#[pod(crate = elysia_lib)]
-struct UserCMsgHdr {
-    cmsg_len: usize,
-    cmsg_level: i32,
-    cmsg_type: i32,
-}
-
 const _: () = {
     assert!(size_of::<RawUserMsgHdr>() == 56);
     assert!(offset_of!(RawUserMsgHdr, msg_name) == 0);
@@ -72,14 +63,9 @@ const _: () = {
     assert!(offset_of!(RawUserMsgHdr, msg_control) == 32);
     assert!(offset_of!(RawUserMsgHdr, msg_controllen) == 40);
     assert!(offset_of!(RawUserMsgHdr, msg_flags) == 48);
-
-    assert!(size_of::<UserCMsgHdr>() == CMSGHDR_SIZE);
-    assert!(offset_of!(UserCMsgHdr, cmsg_len) == 0);
-    assert!(offset_of!(UserCMsgHdr, cmsg_level) == 8);
-    assert!(offset_of!(UserCMsgHdr, cmsg_type) == 12);
 };
 
-crate::impl_user_copyable_pod!(RawUserMsgHdr, UserCMsgHdr);
+crate::impl_user_copyable_pod!(RawUserMsgHdr);
 
 /// Typed kernel view of Linux 64-bit `struct msghdr`.
 pub type UserMsgHdr = RawUserMsgHdr;
@@ -129,11 +115,10 @@ pub async fn sys_sendmsg(
     validate_sendmsg_lens(msg.msg_iovlen, msg.msg_controllen).map_err(map_cmsg_err)?;
     let iovs = read_iovs(msg.msg_iov, msg.msg_iovlen).await?;
     let name_ptr = UA::from_value(msg.msg_name);
-    let dest = (!name_ptr.is_null() && msg.msg_namelen > 0)
-        .then(|| parse_sockaddr(name_ptr, msg.msg_namelen));
-    let dest = match dest {
-        Some(fut) => Some(fut.await?),
-        None => None,
+    let dest = if !name_ptr.is_null() && msg.msg_namelen > 0 {
+        Some(parse_sockaddr(name_ptr, msg.msg_namelen).await?)
+    } else {
+        None
     };
 
     let (rights, requested_cred) = if msg.msg_controllen > 0 {
@@ -173,36 +158,55 @@ pub async fn sys_sendmsg(
 
     let mut total = 0usize;
     let mut sent_any = false;
+    let mut send_res = Ok(());
     for iov in &iovs {
         if iov.iov_len == 0 {
             continue;
         }
         sock.set_pending_sender_cred(Some(verified_cred));
-        let n = if !sent_any && let Some(ref addr) = dest {
-            sock.sendto(
-                file_ctx,
-                iov.iov_base,
-                iov.iov_len,
-                send_flags,
-                addr.clone(),
-            )
-            .await?
-        } else {
-            sock.send(file_ctx, iov.iov_base, iov.iov_len, send_flags)
-                .await?
+        let res = match dest.as_ref() {
+            Some(addr) => {
+                sock.sendto(
+                    file_ctx,
+                    iov.iov_base,
+                    iov.iov_len,
+                    send_flags,
+                    addr.clone(),
+                )
+                .await
+            }
+            None => {
+                sock.send(file_ctx, iov.iov_base, iov.iov_len, send_flags)
+                    .await
+            }
         };
         sent_any = true;
-        total += n;
-        if n < iov.iov_len {
-            break;
+        match res {
+            Ok(n) => {
+                total += n;
+                if n < iov.iov_len {
+                    break;
+                }
+            }
+            Err(e) => {
+                send_res = Err(e);
+                break;
+            }
         }
     }
-    if !sent_any && let Some(ref addr) = dest {
+    if send_res.is_ok()
+        && !sent_any
+        && let Some(ref addr) = dest
+    {
         sock.set_pending_sender_cred(Some(verified_cred));
-        sock.sendto(file_ctx, UA::from_value(0), 0, send_flags, addr.clone())
-            .await?;
+        send_res = sock
+            .sendto(file_ctx, UA::from_value(0), 0, send_flags, addr.clone())
+            .await
+            .map(|_| ());
     }
+    // Always clear pending sender credentials, including on early I/O errors.
     sock.set_pending_sender_cred(None);
+    send_res?;
     Ok(total)
 }
 
@@ -266,10 +270,15 @@ pub async fn sys_recvmsg(
             } else {
                 FdFlags::empty()
             };
-            let mut installed_fds = Vec::with_capacity(rights.len());
-            if !rights.is_empty() {
+            let max_fds = scm_rights_capacity_after_cred(cred.is_some(), msg.msg_controllen);
+            let fit_count = rights.len().min(max_fds);
+            if fit_count < rights.len() {
+                out_flags |= MSG_CTRUNC;
+            }
+            let mut installed_fds = Vec::with_capacity(fit_count);
+            if fit_count > 0 {
                 let mut fd_table = ctx.shared().fd_table.lock_save_irq();
-                for f in rights {
+                for f in rights.into_iter().take(fit_count) {
                     match fd_table.insert_passed(f, fd_flags) {
                         Ok(new_fd) => installed_fds.push(new_fd.as_raw()),
                         Err(_) => {
@@ -285,7 +294,16 @@ pub async fn sys_recvmsg(
                 out_flags |= MSG_CTRUNC;
             }
             if !out_ctrl.is_empty() {
-                copy_to_user_slice(&out_ctrl, msg_control).await?;
+                if let Err(e) = copy_to_user_slice(&out_ctrl, msg_control).await {
+                    let mut tbl = ctx.shared().fd_table.lock_save_irq();
+                    let rm: Vec<_> = installed_fds
+                        .into_iter()
+                        .filter_map(|fd| tbl.remove(Fd(fd)))
+                        .collect();
+                    drop(tbl);
+                    drop(rm);
+                    return Err(e);
+                }
                 out_controllen = out_ctrl.len();
             }
         }

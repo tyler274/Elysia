@@ -277,6 +277,35 @@ pub fn encode_scm_credentials_cmsg(cred: UserCred, msg_controllen: usize) -> Vec
     out
 }
 
+/// Returns the maximum number of `SCM_RIGHTS` descriptors that fit into a
+/// receive control buffer of `msg_controllen` bytes after accounting for an
+/// optional preceding `SCM_CREDENTIALS` header.
+#[must_use]
+pub const fn scm_rights_capacity_after_cred(has_cred: bool, msg_controllen: usize) -> usize {
+    let remaining = if has_cred {
+        let cred_len = cmsg_align(CMSGHDR_SIZE) + UCRED_SIZE;
+        let cred_aligned = match checked_cmsg_align(cred_len) {
+            Some(v) => v,
+            None => return 0,
+        };
+        if msg_controllen < cred_len {
+            return 0;
+        }
+        let used = if cred_aligned < msg_controllen {
+            cred_aligned
+        } else {
+            msg_controllen
+        };
+        msg_controllen - used
+    } else {
+        msg_controllen
+    };
+    match scm_rights_fd_capacity(remaining) {
+        Some(n) => n,
+        None => 0,
+    }
+}
+
 /// Encodes optional `SCM_CREDENTIALS` followed by optional `SCM_RIGHTS` into a
 /// single receive control buffer bounded by `msg_controllen`.
 ///
@@ -453,6 +482,15 @@ mod tests {
             encode_ancillary_cmsgs(Some(actual), &[3, 7], cmsg_align(CMSGHDR_SIZE + UCRED_SIZE));
         assert_eq!(parse_scm_credentials(&cred_only), Ok(Some(actual)));
         assert!(cred_trunc);
+        assert_eq!(
+            scm_rights_capacity_after_cred(true, cmsg_align(CMSGHDR_SIZE + UCRED_SIZE)),
+            0
+        );
+        assert_eq!(
+            scm_rights_capacity_after_cred(true, cmsg_align(CMSGHDR_SIZE + UCRED_SIZE) + 20),
+            1
+        );
+        assert_eq!(scm_rights_capacity_after_cred(false, 20), 1);
     }
 
     #[test]
