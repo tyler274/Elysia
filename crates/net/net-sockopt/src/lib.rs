@@ -51,6 +51,10 @@ pub const SO_PASSRIGHTS: i32 = 83;
 pub const IPPROTO_TCP: i32 = 6;
 /// Disable Nagle's algorithm (`TCP_NODELAY`).
 pub const TCP_NODELAY: i32 = 1;
+/// Netlink socket option level (`SOL_NETLINK`).
+pub const SOL_NETLINK: i32 = 270;
+/// Query netlink multicast group memberships (`NETLINK_LIST_MEMBERSHIPS`).
+pub const NETLINK_LIST_MEMBERSHIPS: i32 = 9;
 
 /// Default socket buffer size reported when not overridden.
 pub const DEFAULT_SOCKBUF: usize = 212_992;
@@ -145,6 +149,20 @@ pub fn encode_ucred_bytes(pid: i32, uid: u32, gid: u32) -> [u8; UCRED_SIZE] {
     out
 }
 
+/// Validates a `getsockopt(SOL_NETLINK, NETLINK_LIST_MEMBERSHIPS)` probe.
+///
+/// Linux permits `optval == NULL` when `*optlen == 0` to query required size;
+/// returns `Err(SockOptError::InvalidValue)` when `optval == NULL` with `req_len > 0`.
+pub const fn validate_netlink_memberships_probe(
+    req_len: usize,
+    optval_is_null: bool,
+) -> Result<usize, SockOptError> {
+    if optval_is_null && req_len > 0 {
+        return Err(SockOptError::InvalidValue);
+    }
+    Ok(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,6 +189,19 @@ mod tests {
         assert_eq!(opt_copy_len(2, UCRED_SIZE), 2);
         assert_eq!(opt_copy_len(64, UCRED_SIZE), UCRED_SIZE);
     }
+
+    #[test]
+    fn netlink_memberships_probe_validation() {
+        assert_eq!(SOL_NETLINK, 270);
+        assert_eq!(NETLINK_LIST_MEMBERSHIPS, 9);
+        assert_eq!(validate_netlink_memberships_probe(0, true), Ok(0));
+        assert_eq!(validate_netlink_memberships_probe(0, false), Ok(0));
+        assert_eq!(validate_netlink_memberships_probe(4, false), Ok(0));
+        assert_eq!(
+            validate_netlink_memberships_probe(4, true),
+            Err(SockOptError::InvalidValue)
+        );
+    }
 }
 
 #[cfg(kani)]
@@ -186,6 +217,20 @@ mod kani_proofs {
                 assert!(raw > 0);
                 assert!(v >= MIN_SOCKBUF && v <= MAX_SOCKBUF);
             }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_netlink_memberships_probe() {
+        let req_len: usize = kani::any();
+        let is_null: bool = kani::any();
+        match validate_netlink_memberships_probe(req_len, is_null) {
+            Ok(olen) => {
+                assert_eq!(olen, 0);
+                assert!(!is_null || req_len == 0);
+            }
+            Err(SockOptError::InvalidValue) => assert!(is_null && req_len > 0),
+            Err(_) => unreachable!(),
         }
     }
 }

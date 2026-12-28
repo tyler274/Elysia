@@ -34,7 +34,7 @@ pub async fn sys_readlinkat(
     let name = path.file_name().ok_or(FsError::InvalidInput)?;
 
     let parent = if let Some(p) = path.parent() {
-        VFS.resolve_path_nofollow(p, start.clone(), &task).await?
+        VFS.resolve_path(p, start.clone(), &task).await?
     } else {
         start
     };

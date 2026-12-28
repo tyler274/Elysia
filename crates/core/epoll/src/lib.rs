@@ -12,7 +12,6 @@ extern crate alloc;
 pub mod uring74;
 
 use alloc::collections::BTreeMap;
-use alloc::collections::btree_map::Entry;
 use alloc::vec::Vec;
 
 /// Upper exclusive bound for the `O(1)` dense FD slab in [`EpollTable`].
@@ -30,6 +29,59 @@ pub const EPOLL_CTL_DEL: i32 = 2;
 pub const EPOLL_CTL_MOD: i32 = 3;
 /// Close-on-exec flag for `epoll_create1`.
 pub const EPOLL_CLOEXEC: u32 = 0x80000;
+/// Error condition bit (always reported even if not requested).
+pub const EPOLLERR: u32 = 0x0008;
+/// Hangup bit (always reported even if not requested).
+pub const EPOLLHUP: u32 = 0x0010;
+/// Event bits always monitored regardless of the requested mask.
+pub const EPOLL_ALWAYS_MASK: u32 = EPOLLERR | EPOLLHUP;
+/// Disable watch after delivering one event until re-armed by `EPOLL_CTL_MOD`.
+pub const EPOLLONESHOT: u32 = 1 << 30;
+/// Edge-triggered readiness reporting (`EPOLLET`).
+pub const EPOLLET: u32 = 1 << 31;
+
+/// Pure-safe per-watch readiness delivery state (`EPOLLET` / `EPOLLONESHOT`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct WatchState {
+    epoch: u64,
+    edge_latched: u32,
+    disarmed: bool,
+}
+
+/// Evaluates whether a poll observation (`ready_bits == 0` when pending)
+/// should deliver events to userspace, updating `edge_latched` / `disarmed`.
+///
+/// Pure-safe state transition shared by runtime code and formal proofs.
+#[must_use]
+pub const fn eval_watch_delivery(
+    reg_events: u32,
+    ready_bits: u32,
+    edge_latched: u32,
+    disarmed: bool,
+) -> (u32, u32, bool) {
+    if disarmed {
+        return (0, edge_latched, true);
+    }
+    if ready_bits == 0 {
+        return (0, 0, false);
+    }
+    let interesting = ready_bits & (reg_events | EPOLL_ALWAYS_MASK);
+    if interesting == 0 {
+        return (0, edge_latched, false);
+    }
+    if (reg_events & EPOLLET) != 0 {
+        let edge_new = interesting & !edge_latched;
+        let next_latched = edge_latched | interesting;
+        if edge_new == 0 {
+            return (0, next_latched, false);
+        }
+        let next_disarmed = (reg_events & EPOLLONESHOT) != 0;
+        (interesting, next_latched, next_disarmed)
+    } else {
+        let next_disarmed = (reg_events & EPOLLONESHOT) != 0;
+        (interesting, edge_latched, next_disarmed)
+    }
+}
 
 /// Errors returned by pure-safe `epoll` control operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,10 +147,11 @@ impl EpollEventDesc {
 /// (`O(1)` `add`/`modify`/`remove`/`contains` and bitmap-accelerated `iter`), and
 /// a single-lookup `BTreeMap` overflow map for sparse or negative descriptors.
 pub struct EpollTable<T> {
-    dense: Vec<Option<(EpollEventDesc, T)>>,
+    dense: Vec<Option<(EpollEventDesc, T, WatchState)>>,
     dense_used: Vec<u64>,
-    overflow: BTreeMap<i32, (EpollEventDesc, T)>,
+    overflow: BTreeMap<i32, (EpollEventDesc, T, WatchState)>,
     count: usize,
+    next_gen: u64,
 }
 
 impl<T> Default for EpollTable<T> {
@@ -116,6 +169,17 @@ impl<T> EpollTable<T> {
             dense_used: Vec::new(),
             overflow: BTreeMap::new(),
             count: 0,
+            next_gen: 1,
+        }
+    }
+
+    fn alloc_state(&mut self) -> WatchState {
+        let epoch = self.next_gen;
+        self.next_gen = self.next_gen.wrapping_add(1).max(1);
+        WatchState {
+            epoch,
+            edge_latched: 0,
+            disarmed: false,
         }
     }
 
@@ -187,15 +251,64 @@ impl<T> EpollTable<T> {
     pub fn remove(&mut self, fd: i32) -> Result<(EpollEventDesc, T), EpollError> {
         if let Some(idx) = Self::dense_index(fd) {
             let slot = self.dense.get_mut(idx).ok_or(EpollError::NotFound)?;
-            let prev = slot.take().ok_or(EpollError::NotFound)?;
+            let (ev, h, _st) = slot.take().ok_or(EpollError::NotFound)?;
             self.clear_used(idx);
             self.count -= 1;
-            Ok(prev)
+            Ok((ev, h))
         } else {
-            let prev = self.overflow.remove(&fd).ok_or(EpollError::NotFound)?;
+            let (ev, h, _st) = self.overflow.remove(&fd).ok_or(EpollError::NotFound)?;
             self.count -= 1;
-            Ok(prev)
+            Ok((ev, h))
         }
+    }
+
+    /// Replaces the watch event and handle for an existing `fd`, returning the previous handle.
+    pub fn modify_replace(
+        &mut self,
+        fd: i32,
+        event: EpollEventDesc,
+        handle: T,
+    ) -> Result<T, EpollError> {
+        if let Some(idx) = Self::dense_index(fd) {
+            if !self.dense.get(idx).is_some_and(Option::is_some) {
+                return Err(EpollError::NotFound);
+            }
+            let st = self.alloc_state();
+            let old = self.dense[idx].replace((event, handle, st));
+            Ok(old.expect("checked occupied").1)
+        } else {
+            if !self.overflow.contains_key(&fd) {
+                return Err(EpollError::NotFound);
+            }
+            let st = self.alloc_state();
+            Ok(self
+                .overflow
+                .insert(fd, (event, handle, st))
+                .expect("checked occupied")
+                .1)
+        }
+    }
+
+    /// Records a poll outcome (`ready_bits == 0` when pending) for a snapshot watch generation.
+    ///
+    /// Returns the event mask to deliver to userspace (`0` if suppressed, stale, or disarmed).
+    pub fn record_poll_outcome(&mut self, fd: i32, expected_gen: u64, ready_bits: u32) -> u32 {
+        let entry = if let Some(idx) = Self::dense_index(fd) {
+            self.dense.get_mut(idx).and_then(|s| s.as_mut())
+        } else {
+            self.overflow.get_mut(&fd)
+        };
+        let Some((desc, _h, st)) = entry else {
+            return 0;
+        };
+        if st.epoch != expected_gen {
+            return 0;
+        }
+        let (deliver, next_latched, next_disarmed) =
+            eval_watch_delivery(desc.events, ready_bits, st.edge_latched, st.disarmed);
+        st.edge_latched = next_latched;
+        st.disarmed = next_disarmed;
+        deliver
     }
 
     /// Applies an `EPOLL_CTL_{ADD,MOD,DEL}` operation, lazily invoking
@@ -212,42 +325,42 @@ impl<T> EpollTable<T> {
                     if self.contains(fd) {
                         return Err(EpollError::AlreadyExists);
                     }
-                    let entry = make_entry()?;
+                    let (ev, h) = make_entry()?;
+                    let st = self.alloc_state();
                     self.ensure_dense(idx);
-                    self.dense[idx] = Some(entry);
+                    self.dense[idx] = Some((ev, h, st));
                     self.set_used(idx);
                     self.count += 1;
                     Ok(())
                 } else {
-                    match self.overflow.entry(fd) {
-                        Entry::Occupied(_) => Err(EpollError::AlreadyExists),
-                        Entry::Vacant(v) => {
-                            let entry = make_entry()?;
-                            v.insert(entry);
-                            self.count += 1;
-                            Ok(())
-                        }
+                    if self.overflow.contains_key(&fd) {
+                        return Err(EpollError::AlreadyExists);
                     }
+                    let (ev, h) = make_entry()?;
+                    let st = self.alloc_state();
+                    self.overflow.insert(fd, (ev, h, st));
+                    self.count += 1;
+                    Ok(())
                 }
             }
             EPOLL_CTL_MOD => {
                 if let Some(idx) = Self::dense_index(fd) {
-                    let Some(slot) = self.dense.get_mut(idx) else {
-                        return Err(EpollError::NotFound);
-                    };
-                    if slot.is_none() {
+                    let has = self.dense.get(idx).is_some_and(Option::is_some);
+                    if !has {
                         return Err(EpollError::NotFound);
                     }
-                    *slot = Some(make_entry()?);
+                    let (ev, h) = make_entry()?;
+                    let st = self.alloc_state();
+                    self.dense[idx] = Some((ev, h, st));
                     Ok(())
                 } else {
-                    match self.overflow.entry(fd) {
-                        Entry::Vacant(_) => Err(EpollError::NotFound),
-                        Entry::Occupied(mut o) => {
-                            o.insert(make_entry()?);
-                            Ok(())
-                        }
+                    if !self.overflow.contains_key(&fd) {
+                        return Err(EpollError::NotFound);
                     }
+                    let (ev, h) = make_entry()?;
+                    let st = self.alloc_state();
+                    self.overflow.insert(fd, (ev, h, st));
+                    Ok(())
                 }
             }
             EPOLL_CTL_DEL => {
@@ -260,7 +373,21 @@ impl<T> EpollTable<T> {
 
     /// Iterates over all registered `(fd, event, handle)` triples in ascending `fd` order.
     pub fn iter(&self) -> impl Iterator<Item = (i32, EpollEventDesc, &T)> {
-        let neg = self.overflow.range(..0).map(|(&fd, (ev, h))| (fd, *ev, h));
+        self.iter_with_state().map(|(fd, ev, h, _st)| (fd, ev, h))
+    }
+
+    /// Iterates over all armed `(fd, event, generation, handle)` entries in ascending `fd` order.
+    pub fn active_watches(&self) -> impl Iterator<Item = (i32, EpollEventDesc, u64, &T)> {
+        self.iter_with_state()
+            .filter(|(_, _, _, st)| !st.disarmed)
+            .map(|(fd, ev, h, st)| (fd, ev, st.epoch, h))
+    }
+
+    fn iter_with_state(&self) -> impl Iterator<Item = (i32, EpollEventDesc, &T, WatchState)> {
+        let neg = self
+            .overflow
+            .range(..0)
+            .map(|(&fd, (ev, h, st))| (fd, *ev, h, *st));
         let dense = DenseIter {
             dense: &self.dense,
             used: &self.dense_used,
@@ -270,20 +397,20 @@ impl<T> EpollTable<T> {
         let pos = self
             .overflow
             .range(DENSE_FD_LIMIT..)
-            .map(|(&fd, (ev, h))| (fd, *ev, h));
+            .map(|(&fd, (ev, h, st))| (fd, *ev, h, *st));
         neg.chain(dense).chain(pos)
     }
 }
 
 struct DenseIter<'a, T> {
-    dense: &'a [Option<(EpollEventDesc, T)>],
+    dense: &'a [Option<(EpollEventDesc, T, WatchState)>],
     used: &'a [u64],
     word_idx: usize,
     cur_word: u64,
 }
 
 impl<'a, T> Iterator for DenseIter<'a, T> {
-    type Item = (i32, EpollEventDesc, &'a T);
+    type Item = (i32, EpollEventDesc, &'a T, WatchState);
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
@@ -291,8 +418,8 @@ impl<'a, T> Iterator for DenseIter<'a, T> {
                 let bit = self.cur_word.trailing_zeros() as usize;
                 self.cur_word &= self.cur_word - 1;
                 let idx = self.word_idx * 64 + bit;
-                if let Some(Some((ev, h))) = self.dense.get(idx) {
-                    return Some((idx as i32, *ev, h));
+                if let Some(Some((ev, h, st))) = self.dense.get(idx) {
+                    return Some((idx as i32, *ev, h, *st));
                 }
             } else {
                 self.word_idx += 1;
@@ -385,6 +512,46 @@ mod tests {
         assert!(!tbl.contains(64));
         assert_eq!(tbl.len(), fds.len() - 1);
     }
+
+    #[test]
+    fn edge_triggered_and_oneshot_delivery_semantics() {
+        let mut tbl = EpollTable::new();
+        let ev_et = EpollEventDesc {
+            events: EPOLLET | 0x1,
+            data: 11,
+        };
+        tbl.add(13, ev_et, 1u32).unwrap();
+        let g1 = tbl.active_watches().next().unwrap().2;
+        assert_eq!(tbl.record_poll_outcome(13, g1, 0x1), 0x1);
+        assert_eq!(tbl.record_poll_outcome(13, g1, 0x1), 0);
+        assert_eq!(tbl.record_poll_outcome(13, g1, 0x4), 0);
+        assert_eq!(
+            tbl.record_poll_outcome(13, g1, 0x1 | EPOLLHUP),
+            0x1 | EPOLLHUP
+        );
+        assert_eq!(tbl.record_poll_outcome(13, g1, 0x1 | EPOLLHUP), 0);
+        assert_eq!(tbl.record_poll_outcome(13, g1, 0), 0);
+        assert_eq!(tbl.record_poll_outcome(13, g1, 0x1), 0x1);
+        assert_eq!(tbl.record_poll_outcome(13, g1, 0x1), 0);
+        assert_eq!(tbl.modify_replace(13, ev_et, 2u32).unwrap(), 1u32);
+        let g2 = tbl.active_watches().next().unwrap().2;
+        assert_ne!(g1, g2);
+        assert_eq!(tbl.record_poll_outcome(13, g1, 0x1), 0);
+        assert_eq!(tbl.record_poll_outcome(13, g2, 0x1), 0x1);
+
+        let ev_os = EpollEventDesc {
+            events: EPOLLONESHOT | 0x1,
+            data: 22,
+        };
+        tbl.add(14, ev_os, 3u32).unwrap();
+        let go1 = tbl.active_watches().find(|(fd, ..)| *fd == 14).unwrap().2;
+        assert_eq!(tbl.record_poll_outcome(14, go1, 0x1), 0x1);
+        assert!(tbl.active_watches().all(|(fd, ..)| fd != 14));
+        assert_eq!(tbl.record_poll_outcome(14, go1, 0x1), 0);
+        tbl.modify_replace(14, ev_os, 4u32).unwrap();
+        let go2 = tbl.active_watches().find(|(fd, ..)| *fd == 14).unwrap().2;
+        assert_eq!(tbl.record_poll_outcome(14, go2, 0x1), 0x1);
+    }
 }
 
 #[cfg(kani)]
@@ -430,5 +597,35 @@ mod kani_proofs {
             u64::from_le_bytes([a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]]),
             data
         );
+    }
+
+    #[kani::proof]
+    fn kani_epoll_eval_watch_delivery_soundness() {
+        let reg_events: u32 = kani::any();
+        let ready_bits: u32 = kani::any();
+        let edge_latched: u32 = kani::any();
+        let disarmed: bool = kani::any();
+        let (deliver, next_latched, next_disarmed) =
+            eval_watch_delivery(reg_events, ready_bits, edge_latched, disarmed);
+        assert_eq!(
+            deliver & !(ready_bits & (reg_events | EPOLL_ALWAYS_MASK)),
+            0
+        );
+        if disarmed {
+            assert_eq!(deliver, 0);
+            assert!(next_disarmed);
+        } else if ready_bits == 0 {
+            assert_eq!(deliver, 0);
+            assert_eq!(next_latched, 0);
+            assert!(!next_disarmed);
+        } else if (reg_events & EPOLLET) != 0 && deliver != 0 {
+            let (d2, l2, _) =
+                eval_watch_delivery(reg_events, ready_bits, next_latched, next_disarmed);
+            assert_eq!(d2, 0);
+            assert_eq!(l2, next_latched);
+        }
+        if !disarmed && (reg_events & EPOLLONESHOT) != 0 && deliver != 0 {
+            assert!(next_disarmed);
+        }
     }
 }

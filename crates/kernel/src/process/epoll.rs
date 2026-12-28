@@ -29,7 +29,7 @@ use crate::{
         thread_group::signal::{InterruptResult, Interruptable, SigSet},
     },
     sched::syscall_ctx::ProcessCtx,
-    sync::Mutex,
+    sync::SpinLock,
 };
 
 #[cfg_attr(target_arch = "x86_64", repr(C, packed))]
@@ -83,7 +83,7 @@ pub trait EpollOps: Send + Sync {
 }
 
 pub struct Epoll {
-    watches: Mutex<EpollTable<Arc<OpenFile>>>,
+    watches: Arc<SpinLock<EpollTable<Arc<OpenFile>>>>,
 }
 
 impl Default for Epoll {
@@ -95,7 +95,7 @@ impl Default for Epoll {
 impl Epoll {
     pub fn new() -> Self {
         Self {
-            watches: Mutex::new(EpollTable::new()),
+            watches: Arc::new(SpinLock::new(EpollTable::new())),
         }
     }
 }
@@ -149,6 +149,17 @@ pub async fn sys_epoll_create1(ctx: &ProcessCtx, flags: u32) -> Result<usize> {
     Ok(fd.as_raw() as usize)
 }
 
+async fn epoll_watches(epoll_file: &OpenFile) -> Result<Arc<SpinLock<EpollTable<Arc<OpenFile>>>>> {
+    let mut lock = epoll_file.lock().await;
+    Ok(lock
+        .0
+        .as_epoll()
+        .ok_or(KernelError::InvalidValue)?
+        .get_epoll()
+        .watches
+        .clone())
+}
+
 pub async fn sys_epoll_ctl(
     ctx: &ProcessCtx,
     epfd: Fd,
@@ -157,46 +168,36 @@ pub async fn sys_epoll_ctl(
     event_ptr: TUA<EpollEvent>,
 ) -> Result<usize> {
     let task = ctx.shared();
-    let epoll_file = task
-        .fd_table
-        .lock_save_irq()
-        .get(epfd)
-        .ok_or(KernelError::BadFd)?;
-    let target_file = task
-        .fd_table
-        .lock_save_irq()
-        .get(fd)
-        .ok_or(KernelError::BadFd)?;
-
-    let mut lock = epoll_file.lock().await;
-    let ops = &mut lock.0;
-    let epoll = ops.as_epoll().ok_or(KernelError::InvalidValue)?.get_epoll();
-    let mut watches = epoll.watches.lock().await;
-
-    match op {
-        EPOLL_CTL_ADD => {
-            if watches.contains(fd.as_raw()) {
-                return Err(FsError::AlreadyExists.into());
-            }
-            let event = copy_from_user(event_ptr).await?;
-            watches
-                .add(fd.as_raw(), event.to_desc(), target_file)
-                .map_err(map_err)?;
-        }
-        EPOLL_CTL_MOD => {
-            if !watches.contains(fd.as_raw()) {
-                return Err(FsError::NotFound.into());
-            }
-            let event = copy_from_user(event_ptr).await?;
-            watches
-                .modify(fd.as_raw(), event.to_desc(), target_file)
-                .map_err(map_err)?;
-        }
-        EPOLL_CTL_DEL => {
-            watches.remove(fd.as_raw()).map_err(map_err)?;
-        }
+    let (epoll_file, target_file) = {
+        let fds = task.fd_table.lock_save_irq();
+        (
+            fds.get(epfd).ok_or(KernelError::BadFd)?,
+            fds.get(fd).ok_or(KernelError::BadFd)?,
+        )
+    };
+    let event = match op {
+        EPOLL_CTL_ADD | EPOLL_CTL_MOD => Some(copy_from_user(event_ptr).await?),
+        EPOLL_CTL_DEL => None,
         _ => return Err(KernelError::InvalidValue),
-    }
+    };
+    let watches = epoll_watches(&epoll_file).await?;
+    let dropped = {
+        let mut tbl = watches.lock_save_irq();
+        match op {
+            EPOLL_CTL_ADD => {
+                tbl.add(fd.as_raw(), event.unwrap().to_desc(), target_file)
+                    .map_err(map_err)?;
+                None
+            }
+            EPOLL_CTL_MOD => Some(
+                tbl.modify_replace(fd.as_raw(), event.unwrap().to_desc(), target_file)
+                    .map_err(map_err)?,
+            ),
+            EPOLL_CTL_DEL => Some(tbl.remove(fd.as_raw()).map_err(map_err)?.1),
+            _ => unreachable!(),
+        }
+    };
+    drop(dropped);
     Ok(0)
 }
 
@@ -268,40 +269,41 @@ async fn epoll_pwait_inner(
     let immediate = timeout.is_some_and(|d| d.is_zero());
     let mut timeout_fut = timeout.filter(|d| !d.is_zero()).map(|d| Box::pin(sleep(d)));
 
-    let fds_and_events: Vec<(EpollEvent, Arc<OpenFile>, PollFlags)> = {
-        let mut lock = epoll_file.lock().await;
-        let ops = &mut lock.0;
-        let epoll = ops.as_epoll().ok_or(KernelError::InvalidValue)?.get_epoll();
-        let watches = epoll.watches.lock().await;
-        watches
-            .iter()
-            .map(|(_fd, desc, file)| {
-                let flags = PollFlags::from_bits_truncate(desc.events as _);
-                (EpollEvent::from_desc(desc), file.clone(), flags)
-            })
-            .collect()
-    };
+    let watches = epoll_watches(&epoll_file).await?;
+    let fds_and_events: Vec<(i32, u64, EpollEvent, Arc<OpenFile>, PollFlags)> = watches
+        .lock_save_irq()
+        .active_watches()
+        .map(|(fd, desc, wgen, file)| {
+            let flags = PollFlags::from_bits_truncate(desc.events as _);
+            (fd, wgen, EpollEvent::from_desc(desc), file.clone(), flags)
+        })
+        .collect();
 
     type PollFut = Pin<Box<dyn Future<Output = Result<PollFlags>> + Send>>;
-    let mut poll_futs: Vec<(EpollEvent, PollFlags, Option<PollFut>)> =
+    let mut poll_futs: Vec<(i32, u64, EpollEvent, bool, Option<PollFut>)> =
         Vec::with_capacity(fds_and_events.len());
-    for (event, file, poll_flags) in fds_and_events {
+    for (wfd, wgen, event, file, poll_flags) in fds_and_events {
         let inner_fut = file.poll(poll_flags).await;
-        poll_futs.push((event, poll_flags, Some(Box::pin(inner_fut))));
+        poll_futs.push((wfd, wgen, event, false, Some(Box::pin(inner_fut))));
     }
 
     let mut ready_events: Vec<EpollEvent> = Vec::new();
     let wait_res = poll_fn(|cx| {
-        for (event, poll_flags, fut_slot) in poll_futs.iter_mut() {
+        for (wfd, wgen, event, cleared, fut_slot) in poll_futs.iter_mut() {
             let Some(fut) = fut_slot.as_mut() else {
                 continue;
             };
             match fut.as_mut().poll(cx) {
                 Poll::Ready(Ok(revents)) => {
                     *fut_slot = None;
-                    if revents.intersects(*poll_flags) || !revents.is_empty() {
+                    let deliver = watches.lock_save_irq().record_poll_outcome(
+                        *wfd,
+                        *wgen,
+                        revents.bits() as u32,
+                    );
+                    if deliver != 0 {
                         let mut out_event = *event;
-                        out_event.events = revents.bits() as u32;
+                        out_event.events = deliver;
                         ready_events.push(out_event);
                         if ready_events.len() == max_ev {
                             break;
@@ -309,7 +311,12 @@ async fn epoll_pwait_inner(
                     }
                 }
                 Poll::Ready(Err(_)) => *fut_slot = None,
-                Poll::Pending => {}
+                Poll::Pending => {
+                    if !*cleared {
+                        *cleared = true;
+                        watches.lock_save_irq().record_poll_outcome(*wfd, *wgen, 0);
+                    }
+                }
             }
         }
 

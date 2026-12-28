@@ -1052,7 +1052,7 @@ impl VFS {
         root: Arc<dyn Inode>,
         task: &Arc<Task>,
     ) -> Result<()> {
-        match self.resolve_path(link, root.clone(), task).await {
+        match self.resolve_path_nofollow(link, root.clone(), task).await {
             Ok(_) => Err(FsError::AlreadyExists.into()),
             Err(KernelError::Fs(FsError::NotFound)) => {
                 let (parent_inode, name) =

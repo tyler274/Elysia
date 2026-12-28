@@ -1,0 +1,34 @@
+[[entry]]
+proof = "formal/verus/m45_27_systemd_boot_unblock.rs"
+targets = [
+    "crates/core/epoll/src/lib.rs",
+    "crates/net/net-sockopt/src/lib.rs",
+]
+symbols = [
+    "EPOLLERR",
+    "EPOLLHUP",
+    "EPOLL_ALWAYS_MASK",
+    "EPOLLONESHOT",
+    "EPOLLET",
+    "SOL_NETLINK",
+    "NETLINK_LIST_MEMBERSHIPS",
+]
+constants = { EPOLLERR = 8, EPOLLHUP = 16, SOL_NETLINK = 270, NETLINK_LIST_MEMBERSHIPS = 9 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/M45_27SystemdBootUnblock.lean"
+targets = [
+    "crates/core/epoll/src/lib.rs",
+    "crates/net/net-sockopt/src/lib.rs",
+]
+symbols = [
+    "EPOLLERR",
+    "EPOLLHUP",
+    "EPOLL_ALWAYS_MASK",
+    "EPOLLONESHOT",
+    "EPOLLET",
+    "SOL_NETLINK",
+    "NETLINK_LIST_MEMBERSHIPS",
+]
+binding = "model-bound"
