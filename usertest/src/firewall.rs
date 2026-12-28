@@ -29,6 +29,9 @@ const NFTA_RULE_TABLE: u16 = 1;
 const NFTA_RULE_CHAIN: u16 = 2;
 const NFTA_RULE_HANDLE: u16 = 3;
 const NFTA_RULE_EXPRESSIONS: u16 = 4;
+const NFTA_LIST_ELEM: u16 = 1;
+const NFTA_EXPR_NAME: u16 = 1;
+const NLA_F_NESTED: u16 = 1 << 15;
 const NLA_F_NET_BYTEORDER: u16 = 1 << 14;
 
 const ENOENT: i32 = 2;
@@ -169,14 +172,27 @@ fn test_netlink_netfilter_batch_and_rollback() {
         send_and_read_errno(fd, &build_header(nft_msg_type(NFT_MSG_NEWCHAIN), 3, &attrs));
     assert_eq!((seq, err), (3, 0));
 
-    // Unparsed raw rule expression fails closed with -EOPNOTSUPP.
+    // Malformed NFTA_RULE_EXPRESSIONS bytes fail closed with -EINVAL.
     let mut attrs = Vec::new();
     push_cstr_attr(&mut attrs, NFTA_RULE_TABLE, "ut_fw");
     push_cstr_attr(&mut attrs, NFTA_RULE_CHAIN, "ut_in");
     push_raw_attr(&mut attrs, NFTA_RULE_EXPRESSIONS, &[1, 2, 3, 4]);
     let (seq, err) =
         send_and_read_errno(fd, &build_header(nft_msg_type(NFT_MSG_NEWRULE), 4, &attrs));
-    assert_eq!((seq, err), (4, -EOPNOTSUPP));
+    assert_eq!((seq, err), (4, -EINVAL));
+
+    // Well-formed unsupported expression fails closed with -EOPNOTSUPP.
+    let mut expr_inner = Vec::new();
+    push_cstr_attr(&mut expr_inner, NFTA_EXPR_NAME, "bogus");
+    let mut expr_list = Vec::new();
+    push_raw_attr(&mut expr_list, NFTA_LIST_ELEM | NLA_F_NESTED, &expr_inner);
+    let mut attrs = Vec::new();
+    push_cstr_attr(&mut attrs, NFTA_RULE_TABLE, "ut_fw");
+    push_cstr_attr(&mut attrs, NFTA_RULE_CHAIN, "ut_in");
+    push_raw_attr(&mut attrs, NFTA_RULE_EXPRESSIONS | NLA_F_NESTED, &expr_list);
+    let (seq, err) =
+        send_and_read_errno(fd, &build_header(nft_msg_type(NFT_MSG_NEWRULE), 5, &attrs));
+    assert_eq!((seq, err), (5, -EOPNOTSUPP));
 
     // Empty-expression handle reservation succeeds.
     let mut attrs = Vec::new();
@@ -184,52 +200,54 @@ fn test_netlink_netfilter_batch_and_rollback() {
     push_cstr_attr(&mut attrs, NFTA_RULE_CHAIN, "ut_in");
     push_be_u64_attr(&mut attrs, NFTA_RULE_HANDLE, 101);
     let (seq, err) =
-        send_and_read_errno(fd, &build_header(nft_msg_type(NFT_MSG_NEWRULE), 5, &attrs));
-    assert_eq!((seq, err), (5, 0));
-
-    let (seq, err) = send_and_read_errno(fd, &build_batch_msg(NFNL_MSG_BATCH_END, 6));
+        send_and_read_errno(fd, &build_header(nft_msg_type(NFT_MSG_NEWRULE), 6, &attrs));
     assert_eq!((seq, err), (6, 0));
+
+    let (seq, err) = send_and_read_errno(fd, &build_batch_msg(NFNL_MSG_BATCH_END, 7));
+    assert_eq!((seq, err), (7, 0));
 
     // DELRULE by handle succeeds once and returns -ENOENT on repeat.
     let mut attrs = Vec::new();
     push_cstr_attr(&mut attrs, NFTA_RULE_TABLE, "ut_fw");
     push_be_u64_attr(&mut attrs, NFTA_RULE_HANDLE, 101);
     let (seq, err) =
-        send_and_read_errno(fd, &build_header(nft_msg_type(NFT_MSG_DELRULE), 7, &attrs));
-    assert_eq!((seq, err), (7, 0));
-    let (seq, err) =
         send_and_read_errno(fd, &build_header(nft_msg_type(NFT_MSG_DELRULE), 8, &attrs));
-    assert_eq!((seq, err), (8, -ENOENT));
+    assert_eq!((seq, err), (8, 0));
+    let (seq, err) =
+        send_and_read_errno(fd, &build_header(nft_msg_type(NFT_MSG_DELRULE), 9, &attrs));
+    assert_eq!((seq, err), (9, -ENOENT));
 
     // Clean up temporary table.
     let mut attrs = Vec::new();
     push_cstr_attr(&mut attrs, NFTA_TABLE_NAME, "ut_fw");
-    let (seq, err) =
-        send_and_read_errno(fd, &build_header(nft_msg_type(NFT_MSG_DELTABLE), 9, &attrs));
-    assert_eq!((seq, err), (9, 0));
+    let (seq, err) = send_and_read_errno(
+        fd,
+        &build_header(nft_msg_type(NFT_MSG_DELTABLE), 10, &attrs),
+    );
+    assert_eq!((seq, err), (10, 0));
 
     // Uncommitted batch deleting "cyrene" rolls back automatically on close(fd).
-    let (seq, err) = send_and_read_errno(fd, &build_batch_msg(NFNL_MSG_BATCH_BEGIN, 10));
-    assert_eq!((seq, err), (10, 0));
+    let (seq, err) = send_and_read_errno(fd, &build_batch_msg(NFNL_MSG_BATCH_BEGIN, 11));
+    assert_eq!((seq, err), (11, 0));
     let mut attrs = Vec::new();
     push_cstr_attr(&mut attrs, NFTA_TABLE_NAME, "cyrene");
     let (seq, err) = send_and_read_errno(
         fd,
-        &build_header(nft_msg_type(NFT_MSG_DELTABLE), 11, &attrs),
+        &build_header(nft_msg_type(NFT_MSG_DELTABLE), 12, &attrs),
     );
-    assert_eq!((seq, err), (11, 0));
+    assert_eq!((seq, err), (12, 0));
     unsafe { libc::close(fd) };
 
     // Reopen socket and confirm "cyrene" still exists (batch was rolled back).
     let fd2 = unsafe { libc::socket(AF_NETLINK, SOCK_RAW, NETLINK_NETFILTER) };
     assert!(fd2 >= 0);
-    let (seq, err) = send_and_read_errno(fd2, &build_batch_msg(NFNL_MSG_BATCH_BEGIN, 12));
-    assert_eq!((seq, err), (12, 0));
+    let (seq, err) = send_and_read_errno(fd2, &build_batch_msg(NFNL_MSG_BATCH_BEGIN, 13));
+    assert_eq!((seq, err), (13, 0));
     let (seq, err) = send_and_read_errno(
         fd2,
-        &build_header(nft_msg_type(NFT_MSG_DELTABLE), 13, &attrs),
+        &build_header(nft_msg_type(NFT_MSG_DELTABLE), 14, &attrs),
     );
-    assert_eq!((seq, err), (13, 0));
+    assert_eq!((seq, err), (14, 0));
     // Close without BATCH_END so "cyrene" stays live for the rest of the boot.
     unsafe { libc::close(fd2) };
 }
