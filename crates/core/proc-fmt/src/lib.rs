@@ -639,13 +639,15 @@ impl MountTable {
 
     /// Inserts or updates a mount record, bounded to [`MAX_MOUNTINFO_ENTRIES`].
     pub fn record(&mut self, meta: MountMeta<'_>) {
-        if !self.records.contains_key(&meta.mount_point_key)
-            && self.records.len() >= MAX_MOUNTINFO_ENTRIES
-        {
+        let existing_id = self.records.get(&meta.mount_point_key).map(|r| r.mount_id);
+        if existing_id.is_none() && self.records.len() >= MAX_MOUNTINFO_ENTRIES {
             return;
         }
-        let mount_id = self.next_mount_id;
-        self.next_mount_id = self.next_mount_id.saturating_add(1);
+        let mount_id = existing_id.unwrap_or_else(|| {
+            let id = self.next_mount_id;
+            self.next_mount_id = self.next_mount_id.saturating_add(1);
+            id
+        });
         let parent_id = if meta.mount_point == Some("/") { 0 } else { 1 };
         let ft = meta
             .fstype
@@ -723,6 +725,18 @@ impl MountTable {
         }
         out.into_bytes()
     }
+}
+
+/// Extracts the numeric descriptor from `/proc/self/fd/<n>` or `/proc/thread-self/fd/<n>`.
+#[must_use]
+pub fn parse_proc_fd_link(raw: &str) -> Option<u32> {
+    let rest = raw
+        .strip_prefix("/proc/self/fd/")
+        .or_else(|| raw.strip_prefix("/proc/thread-self/fd/"))?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse::<u32>().ok().filter(|&n| n <= i32::MAX as u32)
 }
 
 /// Validates a raw `/proc/sys/kernel/modprobe` byte payload without allocation.
@@ -938,6 +952,13 @@ mod tests {
         assert_eq!(full.len(), MAX_MOUNTINFO_BYTES);
 
         assert_eq!(infer_fstype_from_magic(0x9fa0), "proc");
+        assert_eq!(parse_proc_fd_link("/proc/self/fd/4"), Some(4));
+        assert_eq!(parse_proc_fd_link("/proc/thread-self/fd/12"), Some(12));
+        assert_eq!(parse_proc_fd_link("/proc/self/fd/"), None);
+        assert_eq!(parse_proc_fd_link("/proc/self/fd/+4"), None);
+        assert_eq!(parse_proc_fd_link("/proc/self/fd/4/sub"), None);
+        assert_eq!(parse_proc_fd_link("/proc/self/fd/2147483648"), None);
+        assert_eq!(parse_proc_fd_link("/run/wrappers"), None);
         assert_eq!(infer_fstype_from_magic(0x6265_6572), "sysfs");
         assert_eq!(infer_fstype_from_magic(0x0102_1994), "tmpfs");
         assert_eq!(infer_fstype_from_magic(0x1373), "devtmpfs");
@@ -1006,6 +1027,19 @@ mod tests {
         let mi_txt = String::from_utf8(MountTable::render_mountinfo(&snap)).unwrap();
         assert!(mi_txt.contains("1 0 0:1 / / rw - tmpfs root rw\n"));
         assert!(mi_txt.contains("2 1 0:2 / /proc rw,noexec - proc proc rw\n"));
+        // Updating an existing mount preserves its mount_id (root stays 1).
+        table.record(MountMeta {
+            mount_point_key: (1, 1),
+            fs_id: 1,
+            magic: 0x0102_1994,
+            fstype: Some("ext4"),
+            mount_point: Some("/"),
+            source: Some("ext4"),
+            noexec: false,
+        });
+        let snap2 = table.snapshot(|_, _| true);
+        assert_eq!(snap2[0].mount_id, 1);
+        assert_eq!(snap2[0].fstype, "ext4");
         table.remove(&(2, 1));
         assert!(!table.contains(&(2, 1)));
     }

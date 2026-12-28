@@ -5,7 +5,101 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+extern crate alloc;
+
+use alloc::{borrow::ToOwned, collections::BTreeMap, string::String, vec::Vec};
 use bitflags::bitflags;
+
+/// POSIX `ENODATA` (`No data available`, `-61` on Linux x86_64/arm64).
+pub const ENODATA_RET: usize = (-61isize) as usize;
+
+/// Error returned by [`FallbackXattrStore`] operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XattrStoreError {
+    /// Attribute already exists and `XATTR_CREATE` was set.
+    AlreadyExists,
+    /// Attribute or inode entry does not exist.
+    NotFound,
+}
+
+/// Pure-safe in-memory fallback xattr store keyed by `(fs_id, inode_id)`.
+#[derive(Debug, Default)]
+pub struct FallbackXattrStore {
+    entries: BTreeMap<(u64, u64), BTreeMap<String, Vec<u8>>>,
+}
+
+impl FallbackXattrStore {
+    /// Creates an empty fallback xattr store.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+        }
+    }
+
+    /// Sets `name` to `value` on `key`, respecting `create` and `replace`.
+    pub fn set(
+        &mut self,
+        key: (u64, u64),
+        name: &str,
+        value: &[u8],
+        create: bool,
+        replace: bool,
+    ) -> Result<(), XattrStoreError> {
+        let map = self.entries.entry(key).or_default();
+        if let Some(slot) = map.get_mut(name) {
+            if create {
+                return Err(XattrStoreError::AlreadyExists);
+            }
+            *slot = value.to_vec();
+            Ok(())
+        } else {
+            if replace {
+                return Err(XattrStoreError::NotFound);
+            }
+            map.insert(name.to_owned(), value.to_vec());
+            Ok(())
+        }
+    }
+
+    /// Fetches the value of `name` on `key`.
+    pub fn get(&self, key: (u64, u64), name: &str) -> Result<Vec<u8>, XattrStoreError> {
+        self.entries
+            .get(&key)
+            .and_then(|map| map.get(name))
+            .cloned()
+            .ok_or(XattrStoreError::NotFound)
+    }
+
+    /// Lists attribute names stored on `key`.
+    #[must_use]
+    pub fn list(&self, key: (u64, u64)) -> Vec<String> {
+        self.entries
+            .get(&key)
+            .map(|map| map.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Removes `name` from `key`, pruning empty inode maps.
+    pub fn remove(&mut self, key: (u64, u64), name: &str) -> Result<(), XattrStoreError> {
+        let map = self
+            .entries
+            .get_mut(&key)
+            .ok_or(XattrStoreError::NotFound)?;
+        if map.remove(name).is_none() {
+            return Err(XattrStoreError::NotFound);
+        }
+        if map.is_empty() {
+            self.entries.remove(&key);
+        }
+        Ok(())
+    }
+
+    /// Clears all fallback attributes recorded for `key`.
+    pub fn clear_inode(&mut self, key: (u64, u64)) {
+        self.entries.remove(&key);
+    }
+}
 
 /// Maximum Linux xattr attribute name length in bytes (excluding NUL).
 pub const MAX_XATTR_NAME_LEN: usize = 255;
@@ -419,6 +513,30 @@ mod tests {
             ),
             Err(XattrError::RangeError)
         );
+    }
+    #[test]
+    fn fallback_xattr_store_lifecycle() {
+        let mut s = FallbackXattrStore::new();
+        let k = (1, 42);
+        assert_eq!(s.get(k, "user.a"), Err(XattrStoreError::NotFound));
+        assert_eq!(
+            s.set(k, "user.a", b"v1", false, true),
+            Err(XattrStoreError::NotFound)
+        );
+        s.set(k, "user.a", b"v1", true, false).unwrap();
+        assert_eq!(
+            s.set(k, "user.a", b"v2", true, false),
+            Err(XattrStoreError::AlreadyExists)
+        );
+        s.set(k, "user.a", b"v2", false, true).unwrap();
+        assert_eq!(s.get(k, "user.a"), Ok(b"v2".to_vec()));
+        assert_eq!(s.list(k), alloc::vec![String::from("user.a")]);
+        s.remove(k, "user.a").unwrap();
+        assert!(s.list(k).is_empty());
+        assert_eq!(s.remove(k, "user.a"), Err(XattrStoreError::NotFound));
+        s.set(k, "user.b", b"x", false, false).unwrap();
+        s.clear_inode(k);
+        assert!(s.list(k).is_empty());
     }
 }
 

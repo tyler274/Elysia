@@ -133,11 +133,19 @@ struct FsCtx {
 struct FsCtxFile(FsCtxArc);
 
 macro_rules! mount_fops {
-    ($t:ty) => {
+    ($t:ty, $r:expr) => {
         #[async_trait]
         impl FileOps for $t {
+            async fn read(
+                &mut self,
+                _: &mut crate::fs::open_file::FileCtx,
+                _: UA,
+                _: usize,
+            ) -> Result<usize> {
+                $r
+            }
             async fn readat(&mut self, _: UA, _: usize, _: u64) -> Result<usize> {
-                Err(KernelError::BadFd)
+                $r
             }
             async fn writeat(&mut self, _: UA, _: usize, _: u64) -> Result<usize> {
                 Err(KernelError::BadFd)
@@ -148,8 +156,8 @@ macro_rules! mount_fops {
         }
     };
 }
-mount_fops!(OpenTreeFile);
-mount_fops!(FsCtxFile);
+mount_fops!(OpenTreeFile, Err(KernelError::BadFd));
+mount_fops!(FsCtxFile, Ok(xattr::ENODATA_RET));
 
 fn get_fd(t: &Arc<Task>, fd: usize) -> Result<Arc<OpenFile>> {
     t.fd_table
@@ -193,6 +201,19 @@ async fn resolve_tgt(
     ))
 }
 
+fn display_mount_path(t: &Arc<Task>, raw: &str) -> String {
+    if let Some(n) = proc_fmt::parse_proc_fd_link(raw)
+        && let Some(p) = t
+            .fd_table
+            .lock_save_irq()
+            .get(Fd(n as i32))
+            .and_then(|f| f.path().map(|p| String::from(p.as_str())))
+    {
+        return p;
+    }
+    raw.to_owned()
+}
+
 fn rec_mnt(k: (u64, u64), f: MountFlags, u: bool) -> Result<()> {
     MOUNT_SEC
         .lock_save_irq()
@@ -227,7 +248,11 @@ pub async fn sys_mount(
     }
     let (mut db, mut tb, mut optb) = ([0u8; 1024], [0u8; 1024], [0u8; 2048]);
     let dev = read_opt(dev, &mut db).await?;
-    let mp = res_path(dir, ctx.shared()).await?;
+    let mut dir_buf = [0u8; 1024];
+    let dir_path = read_str(dir, &mut dir_buf).await?;
+    let mp = VFS
+        .resolve_path(Path::new(dir_path), VFS.root_inode(), ctx.shared())
+        .await?;
     let fs_ty = read_opt(ty, &mut tb).await?;
     let mk = key_of(&mp);
     if flags.contains(MountFlags::MS_REMOUNT) {
@@ -265,11 +290,15 @@ pub async fn sys_mount(
     } else {
         read_opt(dp, &mut optb).await?
     };
-    VFS.mount_with_options_and_flags(
+    let disp_dir = display_mount_path(ctx.shared(), dir_path);
+    let fs = VFS
+        .create_fs_instance_with_options(name, blkdev_opt(dev), opts)
+        .await?;
+    VFS.attach_fs_at(
         mp,
-        name,
-        blkdev_opt(dev),
-        opts,
+        fs,
+        Some(name),
+        Some(&disp_dir),
         flags.contains(MountFlags::MS_NOEXEC),
         ctx.shared(),
     )
@@ -466,7 +495,7 @@ pub async fn sys_move_mount(
     let (_, userns) = cap_ok(ctx)?;
     let f = flags as u32;
     validate_move_mount_flags(f).map_err(map_err)?;
-    let (t, to_node, _) = resolve_tgt(ctx, tdfd, tpath, move_mount_to_at_flags(f)).await?;
+    let (t, to_node, to_path) = resolve_tgt(ctx, tdfd, tpath, move_mount_to_at_flags(f)).await?;
     let mut det = None;
     let mut fb = [0u8; 1024];
     let from_node = if (f & MOVE_MOUNT_F_EMPTY_PATH) != 0
@@ -489,10 +518,12 @@ pub async fn sys_move_mount(
     };
     let tk = key_of(&to_node);
     if let Some((fs, eff, name)) = det {
+        let disp_to = display_mount_path(&t, &to_path);
         VFS.attach_fs_at(
             to_node,
             fs,
             Some(&name),
+            Some(&disp_to),
             eff.contains(MountFlags::MS_NOEXEC),
             &t,
         )

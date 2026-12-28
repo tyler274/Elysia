@@ -361,6 +361,7 @@ impl VFS {
         mount_point: Arc<dyn Inode>,
         fs: Arc<dyn Filesystem>,
         driver_name: Option<&str>,
+        mount_path: Option<&str>,
         noexec: bool,
         task: &Arc<Task>,
     ) -> Result<()> {
@@ -374,7 +375,7 @@ impl VFS {
         if noexec {
             st.noexec_fs_ids.insert(fs_id);
         }
-        st.record_mount(mp_id, fs_id, magic, driver_name, None);
+        st.record_mount(mp_id, fs_id, magic, driver_name, mount_path);
         if let Some(ns) = ns_opt {
             st.filesystems.insert(fs_id, fs);
             drop(st);
@@ -390,22 +391,6 @@ impl VFS {
             );
         }
         Ok(())
-    }
-
-    pub async fn mount_with_options_and_flags(
-        &self,
-        mount_point: Arc<dyn Inode>,
-        driver_name: &str,
-        blkdev: Option<Box<dyn BlockDevice>>,
-        options: Option<&str>,
-        noexec: bool,
-        task: &Arc<Task>,
-    ) -> Result<()> {
-        let fs = self
-            .create_fs_instance_with_options(driver_name, blkdev, options)
-            .await?;
-        self.attach_fs_at(mount_point, fs, Some(driver_name), noexec, task)
-            .await
     }
 
     /// Returns `true` if `fs_id` was mounted with `MS_NOEXEC`.

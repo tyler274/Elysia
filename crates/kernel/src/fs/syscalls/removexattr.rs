@@ -74,19 +74,9 @@ pub async fn sys_lremovexattr(
 }
 
 pub async fn sys_fremovexattr(ctx: &ProcessCtx, fd: Fd, name: TUA<c_char>) -> Result<usize> {
-    let node = {
-        let task = ctx.shared().clone();
-        let file = task
-            .fd_table
-            .lock_save_irq()
-            .get(fd)
-            .ok_or(KernelError::BadFd)?;
-
-        file.inode().ok_or(KernelError::BadFd)?
-    };
     let mut buf = [0; 1024];
     removexattr(
-        node,
+        super::getxattr::fd_inode(ctx, fd)?,
         UserCStr::from_ptr(name).copy_from_user(&mut buf).await?,
     )
     .await

@@ -86,17 +86,9 @@ pub async fn sys_fsetxattr(
     size: usize,
     flags: i32,
 ) -> Result<usize> {
-    let node = ctx
-        .shared()
-        .fd_table
-        .lock_save_irq()
-        .get(fd)
-        .ok_or(KernelError::BadFd)?
-        .inode()
-        .ok_or(KernelError::BadFd)?;
     let mut buf = [0u8; 1024];
     setxattr(
-        node,
+        super::getxattr::fd_inode(ctx, fd)?,
         UserCStr::from_ptr(name).copy_from_user(&mut buf).await?,
         value,
         size,

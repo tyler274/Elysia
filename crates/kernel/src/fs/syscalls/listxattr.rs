@@ -80,15 +80,5 @@ pub async fn sys_llistxattr(
 }
 
 pub async fn sys_flistxattr(ctx: &ProcessCtx, fd: Fd, list: UA, size: usize) -> Result<usize> {
-    let node = {
-        let task = ctx.shared().clone();
-        let file = task
-            .fd_table
-            .lock_save_irq()
-            .get(fd)
-            .ok_or(KernelError::BadFd)?;
-
-        file.inode().ok_or(KernelError::BadFd)?
-    };
-    listxattr(node, list, size).await
+    listxattr(super::getxattr::fd_inode(ctx, fd)?, list, size).await
 }

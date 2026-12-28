@@ -12,7 +12,7 @@ use core::{
 };
 use elysia_lib::{
     error::Result,
-    fs::{Inode, OpenFlags, path::Path, pathbuf::PathBuf},
+    fs::{FileType, Inode, OpenFlags, path::Path, pathbuf::PathBuf},
 };
 
 static NEXT_OPEN_FILE_ID: AtomicU64 = AtomicU64::new(1);
@@ -31,16 +31,25 @@ impl FileCtx {
 pub struct OpenFile {
     id: u64,
     has_flock: AtomicBool,
+    file_type: FileType,
     inode: Option<Arc<dyn Inode>>,
     path: Option<PathBuf>,
     state: Mutex<(Box<dyn FileOps>, FileCtx)>,
 }
 
 impl OpenFile {
-    pub fn new(ops: Box<dyn FileOps>, flags: OpenFlags) -> Self {
+    pub fn new(mut ops: Box<dyn FileOps>, flags: OpenFlags) -> Self {
+        let file_type = if ops.is_pipe() {
+            FileType::Fifo
+        } else if ops.as_socket().is_some() {
+            FileType::Socket
+        } else {
+            FileType::File
+        };
         Self {
             id: NEXT_OPEN_FILE_ID.fetch_add(1, Ordering::Relaxed),
             has_flock: AtomicBool::new(false),
+            file_type,
             state: Mutex::new((ops, FileCtx::new(flags))),
             inode: None,
             path: None,
@@ -99,6 +108,10 @@ impl OpenFile {
 
     pub async fn lock(&self) -> AsyncMutexGuard<'_, (Box<dyn FileOps>, FileCtx)> {
         self.state.lock().await
+    }
+
+    pub fn file_type(&self) -> FileType {
+        self.file_type
     }
 
     pub async fn poll(
