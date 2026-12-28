@@ -250,30 +250,32 @@ async fn copy_payload(ptr: UA, len: usize) -> Result<Option<alloc::vec::Vec<u8>>
     Ok(Some(data))
 }
 
-fn prio_key(ctx: &ProcessCtx, which: i32, who: u32) -> Result<u64> {
+fn prio_target(ctx: &ProcessCtx, which: i32, who: u32) -> Result<(u64, bool, bool)> {
     validate_priority_which(which).map_err(inv)?;
-    Ok(if who == 0 {
-        ctx.shared().process.tgid.value() as u64
-    } else {
-        who as u64
-    })
+    let t = ctx.shared();
+    let c = t.creds.lock_save_irq();
+    let self_id = match which {
+        prctl::PRIO_USER => u32::from(c.euid()),
+        prctl::PRIO_PGRP => t.pgid().value(),
+        _ => t.process.tgid.value(),
+    };
+    let cap = c.caps().is_capable(CapabilitiesFlags::CAP_SYS_NICE);
+    let id = if who == 0 { self_id } else { who };
+    Ok((((which as u64) << 32) | (id as u64), id == self_id, cap))
 }
 
 pub fn sys_getpriority(ctx: &ProcessCtx, which: i32, who: u32) -> Result<usize> {
-    let key = prio_key(ctx, which, who)?;
+    let (key, _, _) = prio_target(ctx, which, who)?;
     Ok(nice_to_getpriority_ret(
         NICE_VALUES.lock_save_irq().get(key),
     ))
 }
 
 pub fn sys_setpriority(ctx: &ProcessCtx, which: i32, who: u32, prio: i32) -> Result<usize> {
-    let key = prio_key(ctx, which, who)?;
-    let cap = ctx
-        .shared()
-        .creds
-        .lock_save_irq()
-        .caps()
-        .is_capable(CapabilitiesFlags::CAP_SYS_NICE);
+    let (key, is_self, cap) = prio_target(ctx, which, who)?;
+    if !is_self && !cap {
+        return Err(KernelError::NotPermitted);
+    }
     match NICE_VALUES.lock_save_irq().set(key, prio, cap) {
         Ok(()) => Ok(0),
         Err(-1) => Err(KernelError::NotPermitted),

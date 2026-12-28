@@ -495,11 +495,22 @@ impl KeyringStore {
                     .is_some_and(|e| e.desc == desc && !e.revoked)
             })
         }) {
-            if let Some(e) = self.entries.get_mut(&existing) {
-                e.payload = payload;
-            }
+            let e_pos = self.possessed(caller, existing);
+            let e = self.entries.get_mut(&existing).ok_or(KeyctlError::NoKey)?;
+            check_key_access(
+                e.perm,
+                e_pos,
+                e.uid == caller.uid,
+                e.gid == caller.gid,
+                caller.has_cap_sys_admin,
+                KEY_PERM_WRITE,
+                e.revoked,
+            )?;
+            e.payload = payload;
             return Ok(existing);
         }
+        let dst_len = self.links.get(&dst).map_or(0, Vec::len);
+        validate_keyring_insert(dst_len)?;
         validate_keyring_insert(self.entries.len())?;
         let serial = self.serials.try_alloc_serial()?;
         self.entries.insert(
@@ -513,10 +524,7 @@ impl KeyringStore {
                 payload,
             },
         );
-        let list = self.links.entry(dst).or_default();
-        if list.len() < MAX_KEYRING_ENTRIES {
-            list.push(serial);
-        }
+        self.links.entry(dst).or_default().push(serial);
         Ok(serial)
     }
 
@@ -896,6 +904,71 @@ mod tests {
             ),
             Err(KeyctlError::InvalidValue)
         );
+    }
+
+    #[test]
+    fn add_key_checks_existing_key_write_perm_and_dst_capacity() {
+        let mut store = KeyringStore::new();
+        let owner = KeyCaller {
+            tid: 1,
+            tgid: 1,
+            uid: 1000,
+            gid: 1000,
+            has_cap_sys_admin: false,
+        };
+        let other = KeyCaller {
+            tid: 2,
+            tgid: 2,
+            uid: 2000,
+            gid: 2000,
+            has_cap_sys_admin: false,
+        };
+        let (kr, _) = store
+            .execute(
+                owner,
+                KeyctlCmd::GetKeyringId,
+                KEY_SPEC_USER_KEYRING,
+                1,
+                None,
+                None,
+            )
+            .unwrap();
+        let kr_id = kr as i32;
+        store.entries.get_mut(&kr_id).unwrap().perm |= u32::from(KEY_PERM_WRITE); // other write
+        let k = store
+            .add_key(owner, "user", "ro_key", alloc::vec![9u8; 4], kr_id)
+            .unwrap();
+        // Existing key is owned by `owner` with no `other` write permission.
+        assert_eq!(
+            store.add_key(other, "user", "ro_key", alloc::vec![7u8; 4], kr_id),
+            Err(KeyctlError::AccessDenied)
+        );
+        assert_eq!(
+            store.execute(owner, KeyctlCmd::Read, k, 0, None, None),
+            Ok((4, Some(alloc::vec![9u8; 4])))
+        );
+        // Full destination keyring rejects before inserting an unlinked entry.
+        let mut cap_store = KeyringStore::new();
+        let (ckr, _) = cap_store
+            .execute(
+                owner,
+                KeyctlCmd::GetKeyringId,
+                KEY_SPEC_USER_KEYRING,
+                1,
+                None,
+                None,
+            )
+            .unwrap();
+        let ckr_id = ckr as i32;
+        cap_store
+            .links
+            .insert(ckr_id, (0..MAX_KEYRING_ENTRIES as i32).collect());
+        let before = cap_store.entries.len();
+        assert_eq!(
+            cap_store.add_key(owner, "user", "overflow", alloc::vec![1u8], ckr_id),
+            Err(KeyctlError::QuotaExceeded)
+        );
+        assert_eq!(cap_store.entries.len(), before);
     }
 }
 
