@@ -11,10 +11,25 @@ use elysia_core::CpuOps;
 
 use super::spinlock::SpinLockIrq;
 
-/// A set of registered [`Waker`]s that can be selectively or collectively woken.
+/// Default upper bound on distinct wakers stored in a single [`WakerSet`].
+///
+/// Repeated polls from the same task are deduplicated via [`Waker::will_wake`]
+/// and never consume extra slots; distinct waiters past this cap trigger a
+/// lock-free overflow self-wake so no wakeup can be lost while memory stays
+/// strictly bounded.
+pub const DEFAULT_MAX_WAKERS: usize = 64;
+
+/// Sentinel token returned when [`WakerSet::register`] overflows its cap and
+/// self-wakes the caller instead of allocating another slot.
+pub const OVERFLOW_TOKEN: u64 = u64::MAX;
+
+/// A bounded, deduplicating set of registered [`Waker`]s that can be
+/// selectively or collectively woken without losing wakeups on overflow.
 pub struct WakerSet<T = ()> {
     waiters: BTreeMap<u64, (Waker, T)>,
     next_id: u64,
+    max_wakers: usize,
+    overflow: bool,
 }
 
 impl Default for WakerSet {
@@ -24,50 +39,91 @@ impl Default for WakerSet {
 }
 
 impl<T> WakerSet<T> {
-    /// Creates a new, empty waker set.
+    /// Creates a new, empty waker set capped at [`DEFAULT_MAX_WAKERS`].
     pub fn new() -> Self {
+        Self::with_capacity(DEFAULT_MAX_WAKERS)
+    }
+
+    /// Creates a new, empty waker set capped at `max_wakers` distinct entries.
+    pub fn with_capacity(max_wakers: usize) -> Self {
         Self {
             waiters: BTreeMap::new(),
             next_id: 0,
+            max_wakers,
+            overflow: false,
         }
+    }
+
+    /// Creates a new, empty waker set without an entry cap for subsystems
+    /// whose waiters carry unique per-waiter state (such as futex wait cells)
+    /// that cannot be coalesced or re-polled on overflow.
+    pub fn unbounded() -> Self {
+        Self::with_capacity(usize::MAX)
     }
 
     fn allocate_id(&mut self) -> u64 {
         let id = self.next_id;
 
-        // Use wrapping_add to prevent panic on overflow, though it's
-        // astronomically unlikely.
-        self.next_id = self.next_id.wrapping_add(1);
+        // Skip `OVERFLOW_TOKEN` and wrap cleanly to avoid overflow panics.
+        let next = self.next_id.wrapping_add(1);
+        self.next_id = if next == OVERFLOW_TOKEN { 0 } else { next };
 
         id
     }
 
+    /// Returns the configured distinct-waker capacity limit.
+    pub fn max_wakers(&self) -> usize {
+        self.max_wakers
+    }
+
+    /// Returns `true` if at least one distinct waiter overflowed the cap since
+    /// the last drain/broadcast wakeup.
+    pub fn is_overflowed(&self) -> bool {
+        self.overflow
+    }
+
     /// Returns `true` if the given token is still registered in the set.
     pub fn contains_token(&self, token: u64) -> bool {
-        self.waiters.contains_key(&token)
+        token != OVERFLOW_TOKEN && self.waiters.contains_key(&token)
     }
 
     /// Removes a waker using its token and returns it so callers can drop it
     /// after releasing any enclosing spinlock.
     pub fn take_token(&mut self, token: u64) -> Option<(Waker, T)> {
+        if token == OVERFLOW_TOKEN {
+            return None;
+        }
         self.waiters.remove(&token)
     }
 
     /// Removes and returns all registered wakers so callers can wake or drop
     /// them after releasing any enclosing spinlock.
     pub fn take_all(&mut self) -> BTreeMap<u64, (Waker, T)> {
+        self.overflow = false;
         core::mem::take(&mut self.waiters)
     }
 
     /// Removes a waker using its token.
     pub fn remove(&mut self, token: u64) {
-        self.waiters.remove(&token);
+        if token != OVERFLOW_TOKEN {
+            self.waiters.remove(&token);
+        }
     }
 
-    /// Wakes one waiting task, if any.
+    /// Wakes one waiting task, if any. When the set previously overflowed,
+    /// drains and wakes all registered waiters to prevent lost wakeups.
     ///
-    /// Returns `true` if a waker was awoken, `false` otherwise.
+    /// Returns `true` if at least one waiter was awoken (or overflowed),
+    /// `false` otherwise.
     pub fn wake_one(&mut self) -> bool {
+        if self.overflow {
+            self.overflow = false;
+            let drained = core::mem::take(&mut self.waiters);
+            for (_, waker) in drained {
+                waker.0.wake();
+            }
+            return true;
+        }
         if let Some((_, waker)) = self.waiters.pop_first() {
             waker.0.wake();
             true
@@ -76,8 +132,9 @@ impl<T> WakerSet<T> {
         }
     }
 
-    /// Wakes all waiting tasks.
+    /// Wakes all waiting tasks and clears the overflow flag.
     pub fn wake_all(&mut self) {
+        self.overflow = false;
         for (_, waker) in core::mem::take(&mut self.waiters) {
             waker.0.wake();
         }
@@ -146,10 +203,53 @@ impl<T> WakerSet<T> {
 }
 
 impl WakerSet<()> {
-    /// Registers a waker, returning a drop-aware token. When the token is
-    /// dropped, the waker is removed from the queue.
+    /// Attempts to register `waker` with [`Waker::will_wake`] deduplication
+    /// and strict bounding at `max_wakers`.
+    ///
+    /// Returns `Some(token)` if `waker` matched an existing entry or was
+    /// inserted within capacity. Returns `None` without allocating if the
+    /// set is full of distinct wakers; in that case the overflow flag is set
+    /// and the caller MUST wake `waker` after releasing any enclosing lock.
+    pub fn register_bounded(&mut self, waker: &Waker) -> Option<u64> {
+        if let Some((&id, _)) = self
+            .waiters
+            .iter()
+            .find(|(_, (existing, ()))| existing.will_wake(waker))
+        {
+            return Some(id);
+        }
+        if self.waiters.len() >= self.max_wakers {
+            self.overflow = true;
+            return None;
+        }
+        Some(self.insert(waker.clone(), ()))
+    }
+
+    /// Updates `existing_token` in place if it is still registered and
+    /// `waker` has changed, otherwise delegates to [`Self::register_bounded`].
+    pub fn refresh_or_register(&mut self, existing_token: u64, waker: &Waker) -> Option<u64> {
+        if existing_token != OVERFLOW_TOKEN
+            && let Some((existing, ())) = self.waiters.get_mut(&existing_token)
+        {
+            if !existing.will_wake(waker) {
+                *existing = waker.clone();
+            }
+            return Some(existing_token);
+        }
+        self.register_bounded(waker)
+    }
+
+    /// Registers a waker with [`Waker::will_wake`] deduplication and bounded
+    /// capacity. When full of distinct wakers, sets the overflow flag,
+    /// self-wakes `waker` to prevent a lost wakeup, and returns
+    /// [`OVERFLOW_TOKEN`].
     pub fn register(&mut self, waker: &Waker) -> u64 {
-        self.register_with_data(waker, ())
+        if let Some(id) = self.register_bounded(waker) {
+            id
+        } else {
+            waker.wake_by_ref();
+            OVERFLOW_TOKEN
+        }
     }
 }
 
@@ -218,13 +318,32 @@ where
 
         // Re-register if we have no token OR if a prior `wake_all()`/`wake_one()`
         // consumed our entry from the set while the predicate was still `None`
-        // (spurious/shared-condvar wakeup). Leaving `this.token = Some(old_id)`
-        // without an entry in `waker_set` would strand the sleeping task forever.
+        // (spurious/shared-condvar wakeup). Reuse our slot in place when still
+        // present and self-wake outside the lock if the set is saturated.
         let waker_set = (this.get_waker_set)(&mut inner);
-        let old = this.token.and_then(|old_id| waker_set.take_token(old_id));
-        this.token = Some(waker_set.register(cx.waker()));
+        let overflow = match this.token {
+            Some(old_id) => match waker_set.refresh_or_register(old_id, cx.waker()) {
+                Some(new_id) => {
+                    this.token = Some(new_id);
+                    false
+                }
+                None => {
+                    this.token = None;
+                    true
+                }
+            },
+            None => match waker_set.register_bounded(cx.waker()) {
+                Some(new_id) => {
+                    this.token = Some(new_id);
+                    false
+                }
+                None => true,
+            },
+        };
         drop(inner);
-        drop(old);
+        if overflow {
+            cx.waker().wake_by_ref();
+        }
 
         Poll::Pending
     }
@@ -296,6 +415,94 @@ mod waker_set_tests {
         assert!(set.contains_token(token));
         set.remove(token);
         assert!(set.is_empty());
+    }
+
+    fn counting_waker(counter: Arc<core::sync::atomic::AtomicUsize>) -> Waker {
+        use core::task::{RawWaker, RawWakerVTable};
+        unsafe fn clone(p: *const ()) -> RawWaker {
+            // SAFETY: `p` originates from `Arc::into_raw` for `AtomicUsize`.
+            let arc = unsafe { Arc::from_raw(p as *const core::sync::atomic::AtomicUsize) };
+            let cloned = arc.clone();
+            let _ = Arc::into_raw(arc);
+            RawWaker::new(Arc::into_raw(cloned) as *const (), &VTABLE)
+        }
+        unsafe fn wake(p: *const ()) {
+            // SAFETY: `p` originates from `Arc::into_raw` and is consumed once.
+            let arc = unsafe { Arc::from_raw(p as *const core::sync::atomic::AtomicUsize) };
+            arc.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        }
+        unsafe fn wake_by_ref(p: *const ()) {
+            // SAFETY: `p` remains owned by the caller.
+            let r = unsafe { &*(p as *const core::sync::atomic::AtomicUsize) };
+            r.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        }
+        unsafe fn drop_waker(p: *const ()) {
+            // SAFETY: `p` originates from `Arc::into_raw` and is dropped once.
+            let _ = unsafe { Arc::from_raw(p as *const core::sync::atomic::AtomicUsize) };
+        }
+        static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, wake, wake_by_ref, drop_waker);
+        let raw = RawWaker::new(Arc::into_raw(counter) as *const (), &VTABLE);
+        // SAFETY: `VTABLE` upholds all `RawWaker` ownership contracts.
+        unsafe { Waker::from_raw(raw) }
+    }
+
+    #[test]
+    fn repeated_poll_deduplicates_and_stays_strictly_bounded() {
+        let mut set = WakerSet::new();
+        let c = Arc::new(core::sync::atomic::AtomicUsize::new(0));
+        let w = counting_waker(c.clone());
+        let first = set.register(&w);
+        // Simulate 120_000 repeated epoll_pwait polls from the same task (bounded under Miri interpreter).
+        #[cfg(not(miri))]
+        const POLL_ITERS: usize = 120_000;
+        #[cfg(miri)]
+        const POLL_ITERS: usize = 256;
+        for _ in 0..POLL_ITERS {
+            let tok = set.register(&w);
+            assert_eq!(tok, first);
+            assert_eq!(set.len(), 1);
+        }
+        assert!(!set.is_overflowed());
+        assert_eq!(c.load(core::sync::atomic::Ordering::SeqCst), 0);
+        set.wake_all();
+        assert_eq!(c.load(core::sync::atomic::Ordering::SeqCst), 1);
+        assert!(set.is_empty());
+    }
+
+    #[test]
+    fn overflow_caps_memory_and_never_loses_wakeup() {
+        let mut set = WakerSet::with_capacity(2);
+        let c1 = Arc::new(core::sync::atomic::AtomicUsize::new(0));
+        let c2 = Arc::new(core::sync::atomic::AtomicUsize::new(0));
+        let c3 = Arc::new(core::sync::atomic::AtomicUsize::new(0));
+        let w1 = counting_waker(c1.clone());
+        let w2 = counting_waker(c2.clone());
+        let w3 = counting_waker(c3.clone());
+
+        assert_ne!(set.register(&w1), OVERFLOW_TOKEN);
+        assert_ne!(set.register(&w2), OVERFLOW_TOKEN);
+        assert_eq!(set.len(), 2);
+
+        // Distinct third waiter must NOT grow the set and MUST self-wake.
+        assert_eq!(set.register(&w3), OVERFLOW_TOKEN);
+        assert_eq!(set.len(), 2);
+        assert!(set.is_overflowed());
+        assert_eq!(c3.load(core::sync::atomic::Ordering::SeqCst), 1);
+
+        // `wake_one` after overflow drains ALL registered waiters and clears flag.
+        assert!(set.wake_one());
+        assert!(!set.is_overflowed());
+        assert!(set.is_empty());
+        assert_eq!(c1.load(core::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(c2.load(core::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn overflow_token_is_ignored_by_lookup_and_removal() {
+        let mut set: WakerSet = WakerSet::with_capacity(1);
+        assert!(!set.contains_token(OVERFLOW_TOKEN));
+        assert!(set.take_token(OVERFLOW_TOKEN).is_none());
+        set.remove(OVERFLOW_TOKEN);
     }
 }
 

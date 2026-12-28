@@ -193,3 +193,38 @@ fn kani_take_once_zeroed_single_consume() {
     assert!(cell.take_zeroed().is_none());
     assert!(cell.try_init(v2).is_err());
 }
+
+#[kani::proof]
+fn kani_waker_set_bounded_and_overflow_drains_all() {
+    use crate::waker_set::{DEFAULT_MAX_WAKERS, OVERFLOW_TOKEN, WakerSet};
+    use core::task::Waker;
+
+    let set: WakerSet = WakerSet::new();
+    assert_eq!(set.max_wakers(), DEFAULT_MAX_WAKERS);
+    assert!(set.is_empty());
+    assert!(!set.is_overflowed());
+    assert!(!set.contains_token(OVERFLOW_TOKEN));
+
+    let mut zero: WakerSet = WakerSet::with_capacity(0);
+    assert_eq!(zero.register(Waker::noop()), OVERFLOW_TOKEN);
+    assert_eq!(zero.len(), 0);
+    assert!(zero.is_overflowed());
+    assert!(zero.wake_one());
+    assert!(!zero.is_overflowed());
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn kani_waker_set_zero_capacity_overflows_without_growth() {
+    use crate::waker_set::{OVERFLOW_TOKEN, WakerSet};
+    use core::task::Waker;
+
+    let mut set: WakerSet = WakerSet::with_capacity(0);
+    assert_eq!(set.register_bounded(Waker::noop()), None);
+    assert_eq!(set.len(), 0);
+    assert!(set.is_overflowed());
+    assert!(!set.contains_token(OVERFLOW_TOKEN));
+    assert!(set.take_token(OVERFLOW_TOKEN).is_none());
+    assert!(set.wake_one());
+    assert!(!set.is_overflowed());
+}

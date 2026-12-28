@@ -29,6 +29,14 @@ use net_unix::{
     UnixSocketType, extract_unix_path,
 };
 
+fn finish_wait<T, R>(guard: T, overflow: bool, waker: &Waker) -> Poll<R> {
+    drop(guard);
+    if overflow {
+        waker.wake_by_ref();
+    }
+    Poll::Pending
+}
+
 fn map_err(err: UnixError) -> KernelError {
     match err {
         UnixError::InvalidValue => KernelError::InvalidValue,
@@ -218,18 +226,15 @@ impl Inbox {
             }
             Inbox::Datagram(ch) => {
                 let ch = ch.clone();
-                Box::pin(async move {
-                    poll_fn(|cx| {
-                        let q = ch.queue.lock_save_irq();
-                        if !q.is_empty() || q.is_peer_closed() {
-                            return Poll::Ready(Ok(()));
-                        }
-                        drop(q);
-                        ch.wakers.lock_save_irq().register(cx.waker());
-                        Poll::Pending
-                    })
-                    .await
-                })
+                Box::pin(poll_fn(move |cx| {
+                    let q = ch.queue.lock_save_irq();
+                    if !q.is_empty() || q.is_peer_closed() {
+                        return Poll::Ready(Ok(()));
+                    }
+                    drop(q);
+                    ch.wakers.lock_save_irq().register(cx.waker());
+                    Poll::Pending
+                }))
             }
         }
     }
@@ -401,10 +406,9 @@ impl SocketOps for UnixSocket {
             match reg.dequeue_pending(&path) {
                 Ok(Some(sock)) => Poll::Ready(Ok(sock)),
                 Ok(None) => {
-                    if let Err(e) = reg.push_waiter(&path, cx.waker().clone()) {
-                        Poll::Ready(Err(map_err(e)))
-                    } else {
-                        Poll::Pending
+                    match reg.push_waiter_dedup(&path, cx.waker().clone(), Waker::will_wake) {
+                        Ok(ov) => finish_wait(reg, ov, cx.waker()),
+                        Err(e) => Poll::Ready(Err(map_err(e))),
                     }
                 }
                 Err(e) => Poll::Ready(Err(map_err(e))),
@@ -524,21 +528,18 @@ impl SocketOps for UnixSocket {
                 .as_ref()
                 .and_then(Self::path_bytes)
         {
-            return Box::pin(async move {
-                poll_fn(|cx| {
-                    let mut reg = endpoints().lock_save_irq();
-                    let Some(ep) = reg.get_mut(&path) else {
-                        return Poll::Ready(Ok(()));
-                    };
-                    if !ep.pending.is_empty() {
-                        Poll::Ready(Ok(()))
-                    } else {
-                        ep.waiters.push(cx.waker().clone());
-                        Poll::Pending
-                    }
-                })
-                .await
-            });
+            return Box::pin(poll_fn(move |cx| {
+                let mut reg = endpoints().lock_save_irq();
+                let Some(ep) = reg.get_mut(&path) else {
+                    return Poll::Ready(Ok(()));
+                };
+                if !ep.pending.is_empty() {
+                    Poll::Ready(Ok(()))
+                } else {
+                    let ov = ep.push_waiter_dedup(cx.waker().clone(), Waker::will_wake);
+                    finish_wait(reg, ov, cx.waker())
+                }
+            }));
         }
         self.inbox.poll_read_ready()
     }

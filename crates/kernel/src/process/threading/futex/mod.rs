@@ -42,7 +42,7 @@ fn get_or_create_queue(key: FutexKey) -> FutexQueue {
     table
         .lock_save_irq()
         .entry(key)
-        .or_insert_with(|| Arc::new(SpinLock::new(WakerSet::new())))
+        .or_insert_with(|| Arc::new(SpinLock::new(WakerSet::unbounded())))
         .clone()
 }
 

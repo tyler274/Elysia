@@ -60,7 +60,11 @@ impl<S, C: CpuOps> CondVar<S, C> {
             match updater(&mut inner.state) {
                 WakeupType::None => (),
                 WakeupType::One => {
-                    one = inner.wakers.take_first();
+                    if inner.wakers.is_overflowed() {
+                        all = Some(inner.wakers.take_all());
+                    } else {
+                        one = inner.wakers.take_first();
+                    }
                 }
                 WakeupType::All => {
                     all = Some(inner.wakers.take_all());

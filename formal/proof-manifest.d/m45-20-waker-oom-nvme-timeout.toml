@@ -1,0 +1,41 @@
+[[entry]]
+proof = "formal/verus/m45_20_waker_oom_nvme_timeout.rs"
+targets = [
+    "crates/core/sync/src/waker_set.rs",
+    "crates/net/net-unix/src/lib.rs",
+    "crates/drivers/nvme/src/lib.rs",
+    "crates/fs/fs-ext4/src/lib.rs",
+]
+symbols = [
+    "WakerSet",
+    "DEFAULT_MAX_WAKERS",
+    "OVERFLOW_TOKEN",
+    "DEFAULT_MAX_WAITERS",
+    "UnixEndpointTable",
+    "NVME_TIMEOUT_RETRY_ROUNDS",
+    "EXT4_IO_TIMEOUT_RETRIES",
+]
+binding = "model-bound"
+
+[entry.constants]
+DEFAULT_MAX_WAKERS = 64
+DEFAULT_MAX_WAITERS = 64
+NVME_TIMEOUT_RETRY_ROUNDS = 3
+EXT4_IO_TIMEOUT_RETRIES = 3
+
+[[entry]]
+proof = "formal/lean/M45_20WakerOomNvmeTimeout.lean"
+targets = [
+    "crates/core/sync/src/waker_set.rs",
+    "crates/net/net-unix/src/lib.rs",
+    "crates/drivers/nvme/src/lib.rs",
+    "crates/fs/fs-ext4/src/lib.rs",
+]
+symbols = [
+    "WakerSet",
+    "DEFAULT_MAX_WAKERS",
+    "DEFAULT_MAX_WAITERS",
+    "NVME_TIMEOUT_RETRY_ROUNDS",
+    "EXT4_IO_TIMEOUT_RETRIES",
+]
+binding = "model-bound"

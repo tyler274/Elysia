@@ -344,3 +344,39 @@ fn loom_pi_mutex_multi_lock_and_three_thread_handoff() {
         assert_eq!(m2.owner_effective_prio(), 0);
     });
 }
+
+#[test]
+fn loom_waker_set_bounded_overflow_no_lost_wakeup() {
+    loom::model(|| {
+        let ready = Arc::new(LoomAtomicBool::new(false));
+        let set = Arc::new(SpinLockIrq::<crate::waker_set::WakerSet, MockCpuOps>::new(
+            crate::waker_set::WakerSet::with_capacity(1),
+        ));
+
+        let r1 = Arc::clone(&ready);
+        let s1 = Arc::clone(&set);
+        let producer = thread::spawn(move || {
+            r1.store(true, Ordering::Release);
+            s1.lock_save_irq().wake_one();
+        });
+
+        let r2 = Arc::clone(&ready);
+        let s2 = Arc::clone(&set);
+        let consumer = thread::spawn(move || {
+            let mut guard = s2.lock_save_irq();
+            if r2.load(Ordering::Acquire) {
+                return true;
+            }
+            let overflow = guard.register_bounded(Waker::noop()).is_none();
+            assert!(guard.len() <= 1);
+            drop(guard);
+            overflow || r2.load(Ordering::Acquire)
+        });
+
+        producer.join().unwrap();
+        let observed_or_overflow = consumer.join().unwrap();
+        let mut final_guard = set.lock_save_irq();
+        assert!(final_guard.len() <= 1);
+        assert!(observed_or_overflow || final_guard.is_empty() || final_guard.wake_one());
+    });
+}

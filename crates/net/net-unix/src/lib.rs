@@ -18,6 +18,8 @@ use alloc::{
 
 /// Default listen backlog when callers pass `backlog <= 0`.
 pub const DEFAULT_UNIX_BACKLOG: usize = 4096;
+/// Default upper bound on distinct accept/readiness waiters per endpoint.
+pub const DEFAULT_MAX_WAITERS: usize = 64;
 /// Default `SO_SNDBUF` / `SO_RCVBUF` size for Unix sockets.
 pub const DEFAULT_UNIX_BUF_SIZE: usize = 212_992;
 /// Maximum file descriptors permitted in a single `SCM_RIGHTS` control message
@@ -199,8 +201,28 @@ pub struct UnixEndpoint<I, S, W> {
     pub backlog_max: usize,
     /// Pending server-side sockets waiting for `accept(2)`.
     pub pending: VecDeque<S>,
-    /// Wakers awaiting incoming connections.
+    /// Bounded deduplicated wakers awaiting incoming connections.
     pub waiters: Vec<W>,
+    /// Whether at least one distinct waiter overflowed [`DEFAULT_MAX_WAITERS`].
+    pub waiters_overflow: bool,
+}
+
+impl<I, S, W> UnixEndpoint<I, S, W> {
+    /// Registers `waker` if no matching waiter is present and capacity remains.
+    ///
+    /// Returns `true` when the endpoint is saturated with distinct waiters so
+    /// the caller can wake `waker` after dropping any lock.
+    pub fn push_waiter_dedup(&mut self, waker: W, same: impl Fn(&W, &W) -> bool) -> bool {
+        if self.waiters.iter().any(|existing| same(existing, &waker)) {
+            return false;
+        }
+        if self.waiters.len() >= DEFAULT_MAX_WAITERS {
+            self.waiters_overflow = true;
+            return true;
+        }
+        self.waiters.push(waker);
+        false
+    }
 }
 
 /// Pure-safe registry mapping Unix socket path bytes to [`UnixEndpoint`] records.
@@ -236,6 +258,7 @@ impl<I, S, W> UnixEndpointTable<I, S, W> {
                 backlog_max: DEFAULT_UNIX_BACKLOG,
                 pending: VecDeque::new(),
                 waiters: Vec::new(),
+                waiters_overflow: false,
             },
         );
         Ok(())
@@ -274,6 +297,7 @@ impl<I, S, W> UnixEndpointTable<I, S, W> {
             return Err(UnixError::TryAgain);
         }
         ep.pending.push_back(sock);
+        ep.waiters_overflow = false;
         if ep.waiters.is_empty() {
             Ok(Vec::new())
         } else {
@@ -298,6 +322,22 @@ impl<I, S, W> UnixEndpointTable<I, S, W> {
             .ok_or(UnixError::InvalidValue)?;
         ep.waiters.push(waker);
         Ok(())
+    }
+
+    /// Registers a waiter with deduplication and strict [`DEFAULT_MAX_WAITERS`]
+    /// bounding. Returns `Ok(true)` on overflow so the caller can self-wake
+    /// after dropping any lock.
+    pub fn push_waiter_dedup(
+        &mut self,
+        path: &[u8],
+        waker: W,
+        same: impl Fn(&W, &W) -> bool,
+    ) -> Result<bool, UnixError> {
+        let ep = self
+            .endpoints
+            .get_mut(path)
+            .ok_or(UnixError::InvalidValue)?;
+        Ok(ep.push_waiter_dedup(waker, same))
     }
 
     /// Number of currently bound endpoints.
@@ -368,6 +408,53 @@ mod tests {
         assert_eq!(table.dequeue_pending(b"/run/a"), Ok(Some(10)));
         assert_eq!(table.dequeue_pending(b"/run/a"), Ok(Some(20)));
         assert_eq!(table.dequeue_pending(b"/run/a"), Ok(None));
+    }
+
+    #[test]
+    fn endpoint_waiter_dedup_and_bound_under_repeated_polls() {
+        let mut table: UnixEndpointTable<u32, u32, u32> = UnixEndpointTable::new();
+        table.bind(b"/run/poll".to_vec(), 1).unwrap();
+        table.listen(b"/run/poll", 8).unwrap();
+
+        // 120_000 repeated polls with the same waiter must stay at len == 1 (bounded under Miri interpreter).
+        #[cfg(not(miri))]
+        const POLL_ITERS: usize = 120_000;
+        #[cfg(miri)]
+        const POLL_ITERS: usize = 256;
+        for _ in 0..POLL_ITERS {
+            assert_eq!(
+                table.push_waiter_dedup(b"/run/poll", 7, |a, b| a == b),
+                Ok(false)
+            );
+        }
+        assert_eq!(table.get(b"/run/poll").unwrap().waiters.len(), 1);
+        assert!(!table.get(b"/run/poll").unwrap().waiters_overflow);
+
+        // Fill remaining slots up to DEFAULT_MAX_WAITERS with distinct waiters.
+        for id in 100..(100 + DEFAULT_MAX_WAITERS as u32 - 1) {
+            assert_eq!(
+                table.push_waiter_dedup(b"/run/poll", id, |a, b| a == b),
+                Ok(false)
+            );
+        }
+        assert_eq!(
+            table.get(b"/run/poll").unwrap().waiters.len(),
+            DEFAULT_MAX_WAITERS
+        );
+        // Next distinct waiter reports overflow without growing the vector.
+        assert_eq!(
+            table.push_waiter_dedup(b"/run/poll", 9999, |a, b| a == b),
+            Ok(true)
+        );
+        assert_eq!(
+            table.get(b"/run/poll").unwrap().waiters.len(),
+            DEFAULT_MAX_WAITERS
+        );
+        assert!(table.get(b"/run/poll").unwrap().waiters_overflow);
+
+        let woken = table.enqueue_pending(b"/run/poll", 42).unwrap();
+        assert_eq!(woken.len(), DEFAULT_MAX_WAITERS);
+        assert!(!table.get(b"/run/poll").unwrap().waiters_overflow);
     }
 
     #[test]

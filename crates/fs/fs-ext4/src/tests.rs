@@ -42,6 +42,77 @@ async fn extent_guard_precedes_block_io() {
     }
 }
 
+#[tokio::test]
+async fn transient_timeout_retries_and_ext4_err_preserves_kernel_error() {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    struct FlakyDev {
+        reads: AtomicU32,
+        writes: AtomicU32,
+        fail_until: u32,
+    }
+    #[async_trait]
+    impl BlockDevice for FlakyDev {
+        async fn read(&self, _block: u64, bytes: &mut [u8]) -> Result<()> {
+            if self.reads.fetch_add(1, Ordering::SeqCst) < self.fail_until {
+                return Err(KernelError::TimedOut);
+            }
+            bytes.fill(0x5a);
+            Ok(())
+        }
+        async fn write(&self, _block: u64, _bytes: &[u8]) -> Result<()> {
+            if self.writes.fetch_add(1, Ordering::SeqCst) < self.fail_until {
+                return Err(KernelError::TimedOut);
+            }
+            Ok(())
+        }
+        fn block_size(&self) -> usize {
+            512
+        }
+        async fn sync(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let ok_dev = Ext4Device::<MockCpuOps> {
+        buffer: BlockBuffer::new(Box::new(FlakyDev {
+            reads: AtomicU32::new(0),
+            writes: AtomicU32::new(0),
+            fail_until: 2,
+        })),
+        fs_bytes: 4096,
+        writes: Mutex::new(()),
+    };
+    let mut buf = [0u8; 4];
+    ok_dev.read_at(0, &mut buf).await.unwrap();
+    assert_eq!(buf, [0x5a; 4]);
+    ok_dev.write_at(0, &[1, 2, 3, 4]).await.unwrap();
+
+    let dead_dev = Ext4Device::<MockCpuOps> {
+        buffer: BlockBuffer::new(Box::new(FlakyDev {
+            reads: AtomicU32::new(0),
+            writes: AtomicU32::new(0),
+            fail_until: 99,
+        })),
+        fs_bytes: 4096,
+        writes: Mutex::new(()),
+    };
+    assert_eq!(
+        dead_dev.read_at(0, &mut buf).await,
+        Err(KernelError::TimedOut)
+    );
+
+    assert_eq!(
+        ext4_err(Ext4Error::Io(Box::new(KernelError::TimedOut))),
+        KernelError::TimedOut
+    );
+    assert_eq!(
+        ext4_err(Ext4Error::Io(Box::new(KernelError::Io(
+            elysia_core::error::IoError::MetadataCorruption
+        )))),
+        KernelError::Io(elysia_core::error::IoError::MetadataCorruption)
+    );
+}
+
 struct ImageDevice(fs::File);
 
 #[async_trait]

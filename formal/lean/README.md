@@ -37,6 +37,9 @@ below against real files and symbols in `crates/` and `formal/verus/`.
 | `formal/lean/Fat16MbrSeedBounds.lean` | `mbr_valid_within_disk` | `crates/drivers/nvme-core/src/gpt.rs` | `parse_mbr_partitions` |
 | `formal/lean/Fat16MbrSeedBounds.lean` | `fat16_next_range_valid` | `crates/fs/fs-fat32/src/fat.rs` | `FatEntry` |
 | `formal/lean/Fat16MbrSeedBounds.lean` | `fat16_root_precedes_data` | `crates/fs/fs-fat32/src/bpb.rs` | `BiosParameterBlock` |
+| `formal/lean/M45_20WakerOomNvmeTimeout.lean` | `register_preserves_inv` | `formal/verus/m45_20_waker_oom_nvme_timeout.rs` | `lemma_register_preserves_inv_and_dedup` |
+| `formal/lean/M45_20WakerOomNvmeTimeout.lean` | `wake_one_after_overflow_drains` | `formal/verus/m45_20_waker_oom_nvme_timeout.rs` | `lemma_wake_one_after_overflow_drains_and_clears` |
+| `formal/lean/M45_20WakerOomNvmeTimeout.lean` | `nvme_retry_rounds_total` | `crates/drivers/nvme/src/lib.rs` | `NVME_TIMEOUT_RETRY_ROUNDS` |
 
 ## Checking Locally
 

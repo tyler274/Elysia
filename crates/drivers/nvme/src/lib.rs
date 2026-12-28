@@ -188,6 +188,10 @@ pub trait NvmeMmio {
     fn write32(&self, offset: usize, val: u32) -> Result<()>;
 }
 
+/// Additional bounded poll rounds performed after an initial spin timeout
+/// before returning [`KernelError::TimedOut`].
+pub const NVME_TIMEOUT_RETRY_ROUNDS: u32 = 3;
+
 /// Platform operations for polling and constructing NVMe DMA/MMIO state.
 pub trait NvmePlatform {
     /// Concrete DMA buffer type.
@@ -204,6 +208,10 @@ pub trait NvmePlatform {
     /// Spin limit for CQE phase polling.
     fn cmd_spin_limit() -> u32 {
         5_000_000
+    }
+    /// Number of additional retry poll rounds after a transient spin timeout.
+    fn timeout_retry_rounds() -> u32 {
+        NVME_TIMEOUT_RETRY_ROUNDS
     }
 }
 
@@ -365,29 +373,38 @@ impl<P: NvmePlatform> NvmeController<P> {
         bar0.write32(off, val as u32)
     }
 
-    /// Spins until `CSTS.RDY` matches `expect_ready`, failing closed on
-    /// `0xFFFF_FFFF` bus-fault/hot-unplug poison or `CSTS.CFS`.
+    /// Spins until `CSTS.RDY` matches `expect_ready`, retrying across up to
+    /// `P::timeout_retry_rounds()` additional poll rounds on transient timeouts
+    /// while failing closed immediately on `0xFFFF_FFFF` poison or `CSTS.CFS`.
     pub fn wait_ready(&self, expect_ready: bool) -> Result<()> {
-        for _ in 0..P::ready_spin_limit() {
-            let csts = self.read32(NVME_REG_CSTS)?;
-            if is_mmio_poison32(csts) {
-                return Err(KernelError::Io(IoError::MetadataCorruption));
+        let spin_limit = P::ready_spin_limit();
+        let total_rounds = 1u32.saturating_add(P::timeout_retry_rounds());
+        for round in 0..total_rounds {
+            for _ in 0..spin_limit {
+                let csts = self.read32(NVME_REG_CSTS)?;
+                if is_mmio_poison32(csts) {
+                    return Err(KernelError::Io(IoError::MetadataCorruption));
+                }
+                let rdy = (csts & 1) != 0;
+                if (csts & (1 << 1)) != 0 {
+                    return Err(KernelError::Io(IoError::OutOfBounds));
+                }
+                if rdy == expect_ready {
+                    return Ok(());
+                }
+                P::pause();
             }
-            let rdy = (csts & 1) != 0;
-            if (csts & (1 << 1)) != 0 {
-                return Err(KernelError::Io(IoError::OutOfBounds));
+            if round + 1 < total_rounds {
+                P::pause();
             }
-            if rdy == expect_ready {
-                return Ok(());
-            }
-            P::pause();
         }
         Err(KernelError::TimedOut)
     }
 
     /// Submits `sqe` on `q`, rings the submission doorbell, and polls until its
-    /// matching completion arrives (rejecting poisoned CQEs and bounding CQ
-    /// phase-bit storms).
+    /// matching completion arrives (rejecting poisoned CQEs, bounding CQ
+    /// phase-bit storms, and continuing to poll the same `(slot, cid)` across
+    /// `P::timeout_retry_rounds()` extra rounds without double-submitting).
     pub fn submit_sync(
         q: &mut NvmeQueuePair<P::Dma>,
         bar0: &P::Mmio,
@@ -400,32 +417,39 @@ impl<P: NvmePlatform> NvmeController<P> {
 
         Self::ring_doorbell(bar0, db_stride_bytes, q.qid, false, q.ring.sq_tail)?;
 
+        let spin_limit = P::cmd_spin_limit();
+        let total_rounds = 1u32.saturating_add(P::timeout_retry_rounds());
         let mut mismatched: u32 = 0;
-        for _ in 0..P::cmd_spin_limit() {
-            fence(Ordering::SeqCst);
-            let cqe = q.read_cqe(q.ring.cq_head)?;
-            if is_cqe_poisoned(cqe) {
-                return Err(KernelError::Io(IoError::MetadataCorruption));
-            }
-            let phase = ((cqe.cid_status >> 16) & 1) != 0;
-            if phase == q.ring.cq_phase {
-                let cqe_cid = (cqe.cid_status & 0xFFFF) as u16;
-                let next_head = q.ring.advance_cq_head();
-                Self::ring_doorbell(bar0, db_stride_bytes, q.qid, true, next_head)?;
-                if cqe_cid != cid {
-                    mismatched = mismatched.saturating_add(1);
-                    if mismatched > MAX_MISMATCHED_CQES {
-                        return Err(KernelError::Io(IoError::MetadataCorruption));
+        for round in 0..total_rounds {
+            for _ in 0..spin_limit {
+                fence(Ordering::SeqCst);
+                let cqe = q.read_cqe(q.ring.cq_head)?;
+                if is_cqe_poisoned(cqe) {
+                    return Err(KernelError::Io(IoError::MetadataCorruption));
+                }
+                let phase = ((cqe.cid_status >> 16) & 1) != 0;
+                if phase == q.ring.cq_phase {
+                    let cqe_cid = (cqe.cid_status & 0xFFFF) as u16;
+                    let next_head = q.ring.advance_cq_head();
+                    Self::ring_doorbell(bar0, db_stride_bytes, q.qid, true, next_head)?;
+                    if cqe_cid != cid {
+                        mismatched = mismatched.saturating_add(1);
+                        if mismatched > MAX_MISMATCHED_CQES {
+                            return Err(KernelError::Io(IoError::MetadataCorruption));
+                        }
+                        continue;
                     }
-                    continue;
+                    let status_code = (cqe.cid_status >> 17) & 0x7FFF;
+                    if status_code != 0 {
+                        return Err(KernelError::Io(IoError::OutOfBounds));
+                    }
+                    return Ok(cqe);
                 }
-                let status_code = (cqe.cid_status >> 17) & 0x7FFF;
-                if status_code != 0 {
-                    return Err(KernelError::Io(IoError::OutOfBounds));
-                }
-                return Ok(cqe);
+                P::pause();
             }
-            P::pause();
+            if round + 1 < total_rounds {
+                P::pause();
+            }
         }
 
         Err(KernelError::TimedOut)
@@ -865,6 +889,67 @@ mod tests {
             ctrl_cfs.wait_ready(true),
             Err(KernelError::Io(IoError::OutOfBounds))
         );
+    }
+
+    #[test]
+    fn wait_ready_and_submit_sync_recover_on_transient_timeout_retry() {
+        use core::sync::atomic::{AtomicU32, Ordering as AOrd};
+
+        static READS: AtomicU32 = AtomicU32::new(0);
+        struct DelayedReadyMmio {
+            writes: RefCell<Vec<(usize, u32)>>,
+        }
+        impl NvmeMmio for DelayedReadyMmio {
+            fn read32(&self, off: usize) -> Result<u32> {
+                assert_eq!(off, NVME_REG_CSTS);
+                let n = READS.fetch_add(1, AOrd::SeqCst);
+                Ok(if n >= 6 { 1 } else { 0 })
+            }
+            fn write32(&self, off: usize, val: u32) -> Result<()> {
+                self.writes.borrow_mut().push((off, val));
+                Ok(())
+            }
+        }
+        struct DelayedReadyPlatform;
+        impl NvmePlatform for DelayedReadyPlatform {
+            type Dma = MockDma;
+            type Mmio = DelayedReadyMmio;
+            fn pause() {}
+            fn ready_spin_limit() -> u32 {
+                4
+            }
+            fn cmd_spin_limit() -> u32 {
+                4
+            }
+            fn timeout_retry_rounds() -> u32 {
+                2
+            }
+        }
+        READS.store(0, AOrd::SeqCst);
+        let ctrl: NvmeController<DelayedReadyPlatform> = NvmeController {
+            bar0: DelayedReadyMmio {
+                writes: RefCell::new(Vec::new()),
+            },
+            db_stride_bytes: 4,
+            admin_q: NvmeQueuePair::new(0).expect("admin q"),
+            io_q: NvmeQueuePair::new(1).expect("io q"),
+            prp_list_buf: MockDma::alloc_zeroed(PAGE_SIZE).expect("prp buf"),
+            hmb: None,
+        };
+        assert_eq!(ctrl.wait_ready(true), Ok(()));
+        assert_eq!(READS.load(AOrd::SeqCst), 7);
+
+        // Persistent timeout still fails closed after all retry rounds.
+        let mut stale = make_ctrl(1);
+        assert_eq!(
+            stale.io_cmd(NvmeSqe {
+                cdw0: 0x02,
+                ..Default::default()
+            }),
+            Err(KernelError::TimedOut)
+        );
+        // Must NOT double-submit the SQ doorbell on retry rounds.
+        assert_eq!(stale.bar0.writes.borrow().len(), 1);
     }
 
     #[test]

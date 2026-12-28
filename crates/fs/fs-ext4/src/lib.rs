@@ -56,6 +56,10 @@ mod tests;
 use cache::InodeCache;
 use disk::DiskLayout;
 
+/// Maximum number of retry attempts after a transient [`KernelError::TimedOut`]
+/// on idempotent block-buffer I/O.
+const EXT4_IO_TIMEOUT_RETRIES: u32 = 3;
+
 // BlockBuffer performs sector read/modify/write. Serialize those writes even
 // for distinct inodes, which may occupy the same device sector.
 struct Ext4Device<CPU: CpuOps> {
@@ -69,7 +73,15 @@ impl<CPU: CpuOps> Ext4Device<CPU> {
         if !extent::fits(offset, bytes.len() as u64, self.fs_bytes) {
             return Err(FsError::InvalidFs.into());
         }
-        self.buffer.read_at(offset, bytes).await
+        let mut attempt = 0u32;
+        loop {
+            match self.buffer.read_at(offset, bytes).await {
+                Err(KernelError::TimedOut) if attempt < EXT4_IO_TIMEOUT_RETRIES => {
+                    attempt += 1;
+                }
+                res => return res,
+            }
+        }
     }
 
     async fn write_at(&self, offset: u64, bytes: &[u8]) -> Result<()> {
@@ -77,7 +89,15 @@ impl<CPU: CpuOps> Ext4Device<CPU> {
             return Err(FsError::InvalidFs.into());
         }
         let _write = self.writes.lock().await;
-        self.buffer.write_at(offset, bytes).await
+        let mut attempt = 0u32;
+        loop {
+            match self.buffer.write_at(offset, bytes).await {
+                Err(KernelError::TimedOut) if attempt < EXT4_IO_TIMEOUT_RETRIES => {
+                    attempt += 1;
+                }
+                res => return res,
+            }
+        }
     }
 }
 
@@ -111,6 +131,14 @@ fn ext4_err(err: Ext4Error) -> KernelError {
         Ext4Error::Corrupt(c) => {
             error!("Corrupt EXT4 filesystem: {c}, likely a bug");
             KernelError::Fs(FsError::InvalidFs)
+        }
+        Ext4Error::Io(io_err) => {
+            if let Some(kerr) = io_err.downcast_ref::<KernelError>() {
+                kerr.clone()
+            } else {
+                error!("Unmapped EXT4 I/O error: {io_err:?}");
+                KernelError::Other("EXT4 I/O error")
+            }
         }
         e => {
             error!("Unmapped EXT4 error: {e:?}");
