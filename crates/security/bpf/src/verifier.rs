@@ -803,8 +803,8 @@ fn reg_subsumes(prev: &RegSnapshot, cur: &RegSnapshot) -> bool {
 
 fn state_subsumes(prev: &AbstractState, cur: &AbstractState) -> bool {
     if prev.pc != cur.pc
-        || prev.may_goto_budget < cur.may_goto_budget
-        || prev.timed_may_goto_budget < cur.timed_may_goto_budget
+        || prev.may_goto_budget != cur.may_goto_budget
+        || prev.timed_may_goto_budget != cur.timed_may_goto_budget
         || prev.held_resources != cur.held_resources
         || prev.stack.len() > cur.stack.len()
     {
