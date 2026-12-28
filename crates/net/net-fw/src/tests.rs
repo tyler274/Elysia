@@ -938,3 +938,36 @@ fn batch_predicates_and_length_guard() {
     assert!(!is_batch_begin(eh));
     assert!(is_batch_end(eh));
 }
+
+#[test]
+fn socket_batch_processes_multiple_aligned_messages() {
+    use crate::control::{LiveFirewall, NLMSG_ERROR, encode_batch_msg};
+    use crate::netlink::{NFNL_MSG_BATCH_BEGIN, NFNL_MSG_BATCH_END};
+
+    let mut fw = LiveFirewall::new_const();
+    fw.ensure_init();
+    let mut batch = [0u8; 40];
+    let n1 = encode_batch_msg(NFNL_MSG_BATCH_BEGIN, 1, 7, &mut batch[..20]).unwrap();
+    let n2 = encode_batch_msg(NFNL_MSG_BATCH_END, 2, 7, &mut batch[20..]).unwrap();
+    assert_eq!(n1, 20);
+    assert_eq!(n2, 20);
+
+    let mut owner = false;
+    let mut rcount = 0usize;
+    let mut bad_type = false;
+    fw.handle_socket_batch(&batch, 8, &mut owner, |r| {
+        rcount += 1;
+        if NlMsgHdr::parse(&r).unwrap().msg_type != NLMSG_ERROR {
+            bad_type = true;
+        }
+    });
+    assert_eq!(rcount, 2);
+    assert!(!bad_type);
+    assert!(!owner);
+
+    // Truncated trailing frame emits one error reply without panicking.
+    let mut bad_rcount = 0usize;
+    fw.handle_socket_batch(&batch[..24], 8, &mut owner, |_| bad_rcount += 1);
+    assert_eq!(bad_rcount, 2);
+    assert!(owner);
+}

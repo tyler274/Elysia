@@ -1193,3 +1193,39 @@ fn kani_prog_detach_attr_negative_fd_ebadf() {
         assert_eq!(attr.validate(), Ok(()));
     }
 }
+
+#[kani::proof]
+fn kani_prog_attach_attr_and_flags_validation() {
+    use crate::cgroup_attach::{
+        BPF_F_ALLOW_MULTI, BPF_F_ALLOW_OVERRIDE, BPF_F_REPLACE, is_supported_cgroup_attach_type,
+        validate_cgroup_attach_flags,
+    };
+    use crate::uapi::{BPF_PROG_ATTACH_ATTR_SIZE_V1, BpfError, BpfProgAttachAttr};
+
+    let target_fd: i32 = kani::any();
+    let prog_fd: i32 = kani::any();
+    let attach_type: u32 = kani::any();
+    let flags: u32 = kani::any();
+    let replace_fd: i32 = kani::any();
+
+    let mut raw = [0u8; BPF_PROG_ATTACH_ATTR_SIZE_V1];
+    raw[0..4].copy_from_slice(&target_fd.to_le_bytes());
+    raw[4..8].copy_from_slice(&prog_fd.to_le_bytes());
+    raw[8..12].copy_from_slice(&attach_type.to_le_bytes());
+    raw[12..16].copy_from_slice(&flags.to_le_bytes());
+    raw[16..20].copy_from_slice(&replace_fd.to_le_bytes());
+
+    let attr = BpfProgAttachAttr::decode(&raw).unwrap();
+    let res = attr.validate();
+    if target_fd < 0 || prog_fd < 0 {
+        assert_eq!(res, Err(BpfError::BadFd));
+    } else if !is_supported_cgroup_attach_type(attach_type) || !validate_cgroup_attach_flags(flags)
+    {
+        assert_eq!(res, Err(BpfError::InvalidArg));
+    } else if (flags & BPF_F_REPLACE) != 0 && replace_fd < 0 {
+        assert_eq!(res, Err(BpfError::BadFd));
+    } else {
+        assert_eq!(res, Ok(()));
+        assert!(!((flags & BPF_F_ALLOW_OVERRIDE) != 0 && (flags & BPF_F_ALLOW_MULTI) != 0));
+    }
+}

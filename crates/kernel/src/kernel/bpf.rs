@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use bpf::{
     arena::{ARENA_PAGE_SIZE, ArenaMap, ArenaStats},
     bpffs::{BPFFS_MAX_PATH_LEN, BpffsObject, BpffsTable},
+    cgroup_attach::{BPF_F_REPLACE, CgroupBpfAttachTable},
     complexity::{ComplexityConfig, precheck_complexity},
     hooks::{BpfHookProfile, TraceHookKind},
     interp::{ExecContext, ExecResult, NoopDispatcher, execute},
@@ -25,10 +26,10 @@ use bpf::{
     uapi::{
         BPF_F_RDONLY_PROG, BPF_OBJ_NAME_LEN, BPF_PROG_TYPE_LSM, BPF_PROG_TYPE_STRUCT_OPS, BpfCmd,
         BpfCommonAttr, BpfError, BpfJitGateMode, BpfLinkCreateAttr, BpfMapCreateAttr,
-        BpfMapElemAttr, BpfMapType, BpfObjAttr, BpfProgDetachAttr, BpfProgLoadAttr,
-        BpfProgStreamOpenAttr, BpfProgStreamReadAttr, BpfProgTestRunAttr, BpfSyscallRequest,
-        BpfTokenCreateAttr, MAX_BPF_ATTR_SIZE, MAX_SCX_SLICE_NS, ScxDispatchRequest,
-        check_jit_exec_gate, check_lsm_attach_policy, check_scx_rt_isolation,
+        BpfMapElemAttr, BpfMapType, BpfObjAttr, BpfProgAttachAttr, BpfProgDetachAttr,
+        BpfProgLoadAttr, BpfProgStreamOpenAttr, BpfProgStreamReadAttr, BpfProgTestRunAttr,
+        BpfSyscallRequest, BpfTokenCreateAttr, MAX_BPF_ATTR_SIZE, MAX_SCX_SLICE_NS,
+        ScxDispatchRequest, check_jit_exec_gate, check_lsm_attach_policy, check_scx_rt_isolation,
     },
     verifier::{
         VerifiedProgram, VerifierConfig, VerifierMapInfo, collect_referenced_map_fds, verify,
@@ -260,6 +261,7 @@ struct BpfState {
     progs: BTreeMap<u64, BpfProgEntry>,
     tokens: BTreeMap<u64, BpfTokenEntry>,
     links: BTreeMap<u64, BpfLinkEntry>,
+    cgroup_attaches: CgroupBpfAttachTable,
     streams: BTreeMap<u64, BpfStreamSet>,
     bpffs: BpffsTable,
     /// Maps `OpenFile::id()` to the owning [`BpfObjectRef`].
@@ -281,6 +283,7 @@ impl BpfState {
             progs: BTreeMap::new(),
             tokens: BTreeMap::new(),
             links: BTreeMap::new(),
+            cgroup_attaches: CgroupBpfAttachTable::new(),
             streams: BTreeMap::new(),
             bpffs: BpffsTable::new(),
             fd_map: BTreeMap::new(),
@@ -337,6 +340,7 @@ impl BpfState {
             BpfObjectRef::Prog(id) => {
                 self.progs.remove(&id);
                 self.streams.remove(&id);
+                self.cgroup_attaches.remove_by_prog(id);
             }
             BpfObjectRef::Token(id) => {
                 self.tokens.remove(&id);
@@ -648,13 +652,14 @@ async fn dispatch_bpf(
 ) -> Result<usize> {
     match cmd {
         BpfCmd::MapCreate => handle_map_create(ctx, raw).await,
-        BpfCmd::MapLookupElem => handle_map_lookup(ctx, raw).await,
-        BpfCmd::MapUpdateElem => handle_map_update(ctx, raw).await,
-        BpfCmd::MapDeleteElem => handle_map_delete(ctx, raw).await,
-        BpfCmd::MapGetNextKey => handle_map_get_next_key(ctx, raw).await,
+        BpfCmd::MapLookupElem
+        | BpfCmd::MapUpdateElem
+        | BpfCmd::MapDeleteElem
+        | BpfCmd::MapGetNextKey => handle_map_elem(ctx, cmd, raw).await,
         BpfCmd::ProgLoad => handle_prog_load(ctx, raw, common).await,
         BpfCmd::ObjPin => handle_obj_pin(ctx, raw).await,
         BpfCmd::ObjGet => handle_obj_get(ctx, raw).await,
+        BpfCmd::ProgAttach => handle_prog_attach(ctx, raw),
         BpfCmd::ProgDetach => handle_prog_detach(ctx, raw),
         BpfCmd::ProgRun => handle_prog_run(ctx, attr_ua, raw).await,
         BpfCmd::TokenCreate => handle_token_create(ctx, raw),
@@ -703,161 +708,103 @@ async fn handle_map_create(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
     install_bpf_fd(ctx, obj)
 }
 
-async fn handle_map_lookup(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
-    capsicum::check_bpf_rights(
-        &ctx.shared().process,
-        BpfCapRights::ALL,
-        BpfCapRights::ALL,
-        BpfCapRights::CAP_MODE_DEFAULT_CEILING,
-        BpfCapRights::CAP_BPF_MAP_READ,
-    )?;
-    let decoded = BpfMapElemAttr::decode_lookup(raw).map_err(bpf_err_to_kernel)?;
-    let attr = validate_single_fetch(decoded, |_| Ok(()))?;
-    let map_id = match resolve_bpf_fd(ctx, attr.map_fd)? {
-        BpfObjectRef::Map(id) => id,
-        BpfObjectRef::Arena(_) => return Err(KernelError::NotSupported),
-        _ => return Err(KernelError::InvalidValue),
-    };
-
-    let key_size = {
-        let state = BPF_STATE.lock_save_irq();
-        let map = state.maps.get(&map_id).ok_or(KernelError::BadFd)?;
-        map.key_size() as usize
-    };
-    let mut key = Vec::new();
-    key.try_reserve_exact(key_size)
+async fn copy_map_buf(ptr: u64, len: usize) -> Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len)
         .map_err(|_| KernelError::NoMemory)?;
-    key.resize(key_size, 0);
-    copy_from_user_slice(UA::from_value(attr.key as usize), &mut key).await?;
-
-    let val = {
-        let mut state = BPF_STATE.lock_save_irq();
-        let map = state.maps.get_mut(&map_id).ok_or(KernelError::BadFd)?;
-        map.lookup(&key).map_err(bpf_err_to_kernel)?
-    };
-    let Some(bytes) = val else {
-        return Err(KernelError::Fs(FsError::NotFound));
-    };
-    copy_to_user_slice(&bytes, UA::from_value(attr.value_or_next_key as usize)).await?;
-    Ok(0)
+    buf.resize(len, 0);
+    copy_from_user_slice(UA::from_value(ptr as usize), &mut buf).await?;
+    Ok(buf)
 }
 
-async fn handle_map_update(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
+fn check_map_op(ctx: &ProcessCtx, right: BpfCapRights, map_fd: u32) -> Result<u64> {
     capsicum::check_bpf_rights(
         &ctx.shared().process,
         BpfCapRights::ALL,
         BpfCapRights::ALL,
         BpfCapRights::CAP_MODE_DEFAULT_CEILING,
-        BpfCapRights::CAP_BPF_MAP_WRITE,
+        right,
     )?;
-    let decoded = BpfMapElemAttr::decode_update(raw).map_err(bpf_err_to_kernel)?;
-    let attr = validate_single_fetch(decoded, |_| Ok(()))?;
-    let map_id = match resolve_bpf_fd(ctx, attr.map_fd)? {
-        BpfObjectRef::Map(id) => id,
-        BpfObjectRef::Arena(_) => return Err(KernelError::NotSupported),
-        _ => return Err(KernelError::InvalidValue),
-    };
+    match resolve_bpf_fd(ctx, map_fd)? {
+        BpfObjectRef::Map(id) => Ok(id),
+        BpfObjectRef::Arena(_) => Err(KernelError::NotSupported),
+        _ => Err(KernelError::InvalidValue),
+    }
+}
 
+async fn handle_map_elem(ctx: &ProcessCtx, cmd: BpfCmd, raw: &[u8]) -> Result<usize> {
+    let (decoded, right) = match cmd {
+        BpfCmd::MapLookupElem => (
+            BpfMapElemAttr::decode_lookup(raw),
+            BpfCapRights::CAP_BPF_MAP_READ,
+        ),
+        BpfCmd::MapUpdateElem => (
+            BpfMapElemAttr::decode_update(raw),
+            BpfCapRights::CAP_BPF_MAP_WRITE,
+        ),
+        BpfCmd::MapDeleteElem => (
+            BpfMapElemAttr::decode_delete(raw),
+            BpfCapRights::CAP_BPF_MAP_WRITE,
+        ),
+        _ => (
+            BpfMapElemAttr::decode_get_next_key(raw),
+            BpfCapRights::CAP_BPF_MAP_READ,
+        ),
+    };
+    let attr = validate_single_fetch(decoded.map_err(bpf_err_to_kernel)?, |_| Ok(()))?;
+    let map_id = check_map_op(ctx, right, attr.map_fd)?;
     let (key_size, value_size) = {
         let state = BPF_STATE.lock_save_irq();
         let map = state.maps.get(&map_id).ok_or(KernelError::BadFd)?;
         (map.key_size() as usize, map.value_size() as usize)
     };
-    let mut key = Vec::new();
-    key.try_reserve_exact(key_size)
-        .map_err(|_| KernelError::NoMemory)?;
-    key.resize(key_size, 0);
-    copy_from_user_slice(UA::from_value(attr.key as usize), &mut key).await?;
-
-    let mut value = Vec::new();
-    value
-        .try_reserve_exact(value_size)
-        .map_err(|_| KernelError::NoMemory)?;
-    value.resize(value_size, 0);
-    copy_from_user_slice(UA::from_value(attr.value_or_next_key as usize), &mut value).await?;
-
-    let mut state = BPF_STATE.lock_save_irq();
-    let map = state.maps.get_mut(&map_id).ok_or(KernelError::BadFd)?;
-    map.update(&key, &value, attr.flags)
-        .map_err(bpf_err_to_kernel)?;
-    Ok(0)
-}
-
-async fn handle_map_delete(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
-    capsicum::check_bpf_rights(
-        &ctx.shared().process,
-        BpfCapRights::ALL,
-        BpfCapRights::ALL,
-        BpfCapRights::CAP_MODE_DEFAULT_CEILING,
-        BpfCapRights::CAP_BPF_MAP_WRITE,
-    )?;
-    let decoded = BpfMapElemAttr::decode_delete(raw).map_err(bpf_err_to_kernel)?;
-    let attr = validate_single_fetch(decoded, |_| Ok(()))?;
-    let map_id = match resolve_bpf_fd(ctx, attr.map_fd)? {
-        BpfObjectRef::Map(id) => id,
-        BpfObjectRef::Arena(_) => return Err(KernelError::NotSupported),
-        _ => return Err(KernelError::InvalidValue),
-    };
-
-    let key_size = {
-        let state = BPF_STATE.lock_save_irq();
-        let map = state.maps.get(&map_id).ok_or(KernelError::BadFd)?;
-        map.key_size() as usize
-    };
-    let mut key = Vec::new();
-    key.try_reserve_exact(key_size)
-        .map_err(|_| KernelError::NoMemory)?;
-    key.resize(key_size, 0);
-    copy_from_user_slice(UA::from_value(attr.key as usize), &mut key).await?;
-
-    let mut state = BPF_STATE.lock_save_irq();
-    let map = state.maps.get_mut(&map_id).ok_or(KernelError::BadFd)?;
-    map.delete(&key).map_err(bpf_err_to_kernel)?;
-    Ok(0)
-}
-
-async fn handle_map_get_next_key(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
-    capsicum::check_bpf_rights(
-        &ctx.shared().process,
-        BpfCapRights::ALL,
-        BpfCapRights::ALL,
-        BpfCapRights::CAP_MODE_DEFAULT_CEILING,
-        BpfCapRights::CAP_BPF_MAP_READ,
-    )?;
-    let decoded = BpfMapElemAttr::decode_get_next_key(raw).map_err(bpf_err_to_kernel)?;
-    let attr = validate_single_fetch(decoded, |_| Ok(()))?;
-    let map_id = match resolve_bpf_fd(ctx, attr.map_fd)? {
-        BpfObjectRef::Map(id) => id,
-        BpfObjectRef::Arena(_) => return Err(KernelError::NotSupported),
-        _ => return Err(KernelError::InvalidValue),
-    };
-
-    let key_size = {
-        let state = BPF_STATE.lock_save_irq();
-        let map = state.maps.get(&map_id).ok_or(KernelError::BadFd)?;
-        map.key_size() as usize
-    };
-    let cur_key = if attr.key != 0 {
-        let mut key = Vec::new();
-        key.try_reserve_exact(key_size)
-            .map_err(|_| KernelError::NoMemory)?;
-        key.resize(key_size, 0);
-        copy_from_user_slice(UA::from_value(attr.key as usize), &mut key).await?;
-        Some(key)
-    } else {
+    let key = if cmd == BpfCmd::MapGetNextKey && attr.key == 0 {
         None
+    } else {
+        Some(copy_map_buf(attr.key, key_size).await?)
     };
-
-    let next = {
-        let state = BPF_STATE.lock_save_irq();
-        let map = state.maps.get(&map_id).ok_or(KernelError::BadFd)?;
-        map.get_next_key(cur_key.as_deref())
+    let out = match cmd {
+        BpfCmd::MapUpdateElem => {
+            let value = copy_map_buf(attr.value_or_next_key, value_size).await?;
+            BPF_STATE
+                .lock_save_irq()
+                .maps
+                .get_mut(&map_id)
+                .ok_or(KernelError::BadFd)?
+                .update(key.as_deref().unwrap_or(&[]), &value, attr.flags)
+                .map_err(bpf_err_to_kernel)?;
+            None
+        }
+        BpfCmd::MapDeleteElem => {
+            BPF_STATE
+                .lock_save_irq()
+                .maps
+                .get_mut(&map_id)
+                .ok_or(KernelError::BadFd)?
+                .delete(key.as_deref().unwrap_or(&[]))
+                .map_err(bpf_err_to_kernel)?;
+            None
+        }
+        BpfCmd::MapLookupElem => BPF_STATE
+            .lock_save_irq()
+            .maps
+            .get_mut(&map_id)
+            .ok_or(KernelError::BadFd)?
+            .lookup(key.as_deref().unwrap_or(&[]))
             .map_err(bpf_err_to_kernel)?
+            .map_or(Err(KernelError::Fs(FsError::NotFound)), |v| Ok(Some(v)))?,
+        _ => BPF_STATE
+            .lock_save_irq()
+            .maps
+            .get(&map_id)
+            .ok_or(KernelError::BadFd)?
+            .get_next_key(key.as_deref())
+            .map_err(bpf_err_to_kernel)?
+            .map_or(Err(KernelError::Fs(FsError::NotFound)), |v| Ok(Some(v)))?,
     };
-    let Some(bytes) = next else {
-        return Err(KernelError::Fs(FsError::NotFound));
-    };
-    copy_to_user_slice(&bytes, UA::from_value(attr.value_or_next_key as usize)).await?;
+    if let Some(bytes) = out {
+        copy_to_user_slice(&bytes, UA::from_value(attr.value_or_next_key as usize)).await?;
+    }
     Ok(0)
 }
 
@@ -973,17 +920,68 @@ async fn handle_prog_load(ctx: &ProcessCtx, raw: &[u8], common: BpfCommonAttr) -
     install_bpf_fd(ctx, BpfObjectRef::Prog(id))
 }
 
-fn handle_prog_detach(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
+fn handle_prog_attach(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
     require_bpf_privilege(ctx, BpfCapRights::CAP_BPF_ATTACH_NET)?;
-    let attr = BpfProgDetachAttr::decode(raw).map_err(bpf_err_to_kernel)?;
+    let attr = BpfProgAttachAttr::decode(raw).map_err(bpf_err_to_kernel)?;
     attr.validate().map_err(bpf_err_to_kernel)?;
-    let _ = ctx
+    let target_fid = ctx
         .shared()
         .fd_table
         .lock_save_irq()
         .get(Fd(attr.target_fd))
-        .ok_or(KernelError::BadFd)?;
-    Err(KernelError::Fs(FsError::NotFound))
+        .ok_or(KernelError::BadFd)?
+        .id();
+    let prog_id = match resolve_bpf_fd(ctx, attr.attach_bpf_fd as u32)? {
+        BpfObjectRef::Prog(id) => id,
+        _ => return Err(KernelError::InvalidValue),
+    };
+    let replace_id = if (attr.attach_flags & BPF_F_REPLACE) != 0 {
+        match resolve_bpf_fd(ctx, attr.replace_bpf_fd as u32)? {
+            BpfObjectRef::Prog(id) => Some(id),
+            _ => return Err(KernelError::InvalidValue),
+        }
+    } else {
+        None
+    };
+    BPF_STATE
+        .lock_save_irq()
+        .cgroup_attaches
+        .attach(
+            target_fid,
+            attr.attach_type,
+            prog_id,
+            attr.attach_flags,
+            replace_id,
+        )
+        .map_err(bpf_err_to_kernel)?;
+    Ok(0)
+}
+
+fn handle_prog_detach(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
+    require_bpf_privilege(ctx, BpfCapRights::CAP_BPF_ATTACH_NET)?;
+    let attr = BpfProgDetachAttr::decode(raw).map_err(bpf_err_to_kernel)?;
+    attr.validate().map_err(bpf_err_to_kernel)?;
+    let target_fid = ctx
+        .shared()
+        .fd_table
+        .lock_save_irq()
+        .get(Fd(attr.target_fd))
+        .ok_or(KernelError::BadFd)?
+        .id();
+    let prog_id = if attr.attach_bpf_fd > 0 {
+        match resolve_bpf_fd(ctx, attr.attach_bpf_fd as u32)? {
+            BpfObjectRef::Prog(id) => Some(id),
+            _ => return Err(KernelError::InvalidValue),
+        }
+    } else {
+        None
+    };
+    BPF_STATE
+        .lock_save_irq()
+        .cgroup_attaches
+        .detach(target_fid, attr.attach_type, prog_id)
+        .map_err(bpf_err_to_kernel)?;
+    Ok(0)
 }
 
 /// Copy a bounded NUL-terminated `bpffs` path once from userspace using

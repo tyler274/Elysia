@@ -95,7 +95,69 @@ pub fn parse_memory_max(text: &str) -> Result<CgroupLimit> {
     CgroupLimit::parse(text.trim())
 }
 
-const AVAILABLE_CONTROLLERS: &[&str] = &["pids"];
+const AVAILABLE_CONTROLLERS: &[&str] = &["cpu", "io", "memory", "pids"];
+
+/// Returns the bit position assigned to a supported cgroup v2 controller name.
+pub fn controller_bit(name: &str) -> Option<u32> {
+    match name {
+        "cpu" => Some(1 << 0),
+        "io" => Some(1 << 1),
+        "memory" => Some(1 << 2),
+        "pids" => Some(1 << 3),
+        _ => None,
+    }
+}
+
+fn mask_to_controllers(mask: u32) -> BTreeSet<&'static str> {
+    let mut out = BTreeSet::new();
+    for &ctrl in AVAILABLE_CONTROLLERS {
+        if let Some(bit) = controller_bit(ctrl)
+            && (mask & bit) != 0
+        {
+            out.insert(ctrl);
+        }
+    }
+    out
+}
+
+fn controllers_to_mask(set: &BTreeSet<&'static str>) -> u32 {
+    let mut mask = 0u32;
+    for &ctrl in set {
+        if let Some(bit) = controller_bit(ctrl) {
+            mask |= bit;
+        }
+    }
+    mask
+}
+
+/// Parses and applies a `cgroup.subtree_control` write (`+cpu -io +memory +pids`),
+/// enforcing monotonic delegation against `parent_mask` for non-root cgroups.
+pub fn apply_subtree_control_update(
+    parent_mask: u32,
+    current_mask: u32,
+    value: &str,
+    is_root: bool,
+) -> Result<u32> {
+    let mut next = current_mask;
+    if !value.is_empty() {
+        for token in value.split_ascii_whitespace() {
+            if token.len() < 2 {
+                return Err(KernelError::InvalidValue);
+            }
+            let (op, name) = token.split_at(1);
+            let bit = controller_bit(name).ok_or(KernelError::InvalidValue)?;
+            match op {
+                "+" => next |= bit,
+                "-" => next &= !bit,
+                _ => return Err(KernelError::InvalidValue),
+            }
+        }
+    }
+    if !is_root {
+        validate_controller_delegation(parent_mask, next)?;
+    }
+    Ok(next)
+}
 
 /// Returns `true` when admitting one more thread group satisfies `limit`.
 #[must_use]
@@ -709,31 +771,25 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> Inode for CgroupControlIn
                 fs.move_thread_group(tgid, self.node.clone())?;
             }
             CgroupFileKind::SubtreeControl => {
-                let mut requested = self.node.state.lock_save_irq().subtree_control.clone();
-                if !value.is_empty() {
-                    for token in value.split_ascii_whitespace() {
-                        if token.len() < 2 {
-                            return Err(KernelError::InvalidValue);
-                        }
-                        let (op, controller_name) = token.split_at(1);
-                        let controller = AVAILABLE_CONTROLLERS
-                            .iter()
-                            .copied()
-                            .find(|controller| *controller == controller_name)
-                            .ok_or(KernelError::InvalidValue)?;
-                        match op {
-                            "+" => {
-                                requested.insert(controller);
-                            }
-                            "-" => {
-                                requested.remove(controller);
-                            }
-                            _ => return Err(KernelError::InvalidValue),
-                        }
-                    }
-                }
-
-                self.node.state.lock_save_irq().subtree_control = requested;
+                let is_root = self.node.is_root();
+                let parent_mask = if is_root {
+                    u32::MAX
+                } else if let Some(parent) = self
+                    .node
+                    .parent
+                    .lock_save_irq()
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                {
+                    controllers_to_mask(&parent.state.lock_save_irq().subtree_control)
+                } else {
+                    0
+                };
+                let mut state = self.node.state.lock_save_irq();
+                let cur_mask = controllers_to_mask(&state.subtree_control);
+                let next_mask =
+                    apply_subtree_control_update(parent_mask, cur_mask, value, is_root)?;
+                state.subtree_control = mask_to_controllers(next_mask);
             }
             CgroupFileKind::MaxDescendants => {
                 self.node.state.lock_save_irq().max_descendants = CgroupLimit::parse(value)?;
@@ -1540,7 +1596,47 @@ mod tests {
             .await
             .expect("controllers");
         let n = ctrls.read_at(0, &mut buf).await.expect("read controllers");
-        assert_eq!(core::str::from_utf8(&buf[..n]).expect("utf8"), "pids\n");
+        assert_eq!(
+            core::str::from_utf8(&buf[..n]).expect("utf8"),
+            "cpu io memory pids\n"
+        );
+
+        let root_sc = root
+            .lookup("cgroup.subtree_control")
+            .await
+            .expect("root subtree_control");
+        root_sc
+            .write_at(0, b"+cpu +io +memory +pids\n")
+            .await
+            .expect("enable controllers on root");
+        let n = root_sc.read_at(0, &mut buf).await.expect("read root sc");
+        assert_eq!(
+            core::str::from_utf8(&buf[..n]).expect("utf8"),
+            "cpu io memory pids\n"
+        );
+        root_sc
+            .write_at(0, b"-io\n")
+            .await
+            .expect("disable io on root");
+
+        let child = root
+            .create(
+                "svc.slice",
+                FileType::Directory,
+                FilePermissions::from_bits_retain(0o755),
+                None,
+            )
+            .await
+            .expect("child");
+        let child_sc = child
+            .lookup("cgroup.subtree_control")
+            .await
+            .expect("child sc");
+        child_sc
+            .write_at(0, b"+cpu +memory +pids\n")
+            .await
+            .expect("delegated controllers");
+        assert!(child_sc.write_at(0, b"+io\n").await.is_err());
 
         let grp = root
             .create("svc", FileType::Directory, FilePermissions::empty(), None)

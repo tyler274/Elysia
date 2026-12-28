@@ -99,9 +99,10 @@ impl NetfilterNetlinkSocket {
         if count > 0 {
             copy_from_user_slice(buf, &mut msg).await?;
         }
-        let mut reply = [0u8; NLMSG_ERROR_LEN];
-        lock_fw().handle_socket_msg(&msg, &mut reply, &mut self.batch_owner);
-        self.replies.push_back(reply.to_vec());
+        let avail = MAX_PENDING_REPLIES.saturating_sub(self.replies.len());
+        lock_fw().handle_socket_batch(&msg, avail, &mut self.batch_owner, |r| {
+            self.replies.push_back(r.to_vec());
+        });
         Ok(count)
     }
 

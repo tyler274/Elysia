@@ -1175,6 +1175,44 @@ impl LiveFirewall {
             }
         }
     }
+
+    /// Processes one or more 4-byte-aligned concatenated netlink messages in a
+    /// single send buffer, pushing each `NLMSG_ERROR` reply via `emit`.
+    pub fn handle_socket_batch(
+        &mut self,
+        buf: &[u8],
+        max_replies: usize,
+        batch_owner: &mut bool,
+        mut emit: impl FnMut([u8; NLMSG_ERROR_LEN]),
+    ) {
+        let mut off = 0usize;
+        let mut emitted = 0usize;
+        while off < buf.len() && emitted < max_replies {
+            let rem = &buf[off..];
+            let mut reply = [0u8; NLMSG_ERROR_LEN];
+            let Ok(hdr) = NlMsgHdr::parse(rem) else {
+                self.handle_socket_msg(rem, &mut reply, batch_owner);
+                emit(reply);
+                break;
+            };
+            let msg_len = hdr.len as usize;
+            if msg_len < NLMSG_HDRLEN || msg_len > rem.len() {
+                self.handle_socket_msg(rem, &mut reply, batch_owner);
+                emit(reply);
+                break;
+            }
+            self.handle_socket_msg(&rem[..msg_len], &mut reply, batch_owner);
+            emit(reply);
+            emitted = emitted.saturating_add(1);
+            let Ok(aligned) = crate::netlink::nla_align4(msg_len) else {
+                break;
+            };
+            if aligned == 0 || aligned > rem.len() {
+                break;
+            }
+            off = off.saturating_add(aligned);
+        }
+    }
 }
 
 /// Returns `true` if `hdr` represents an `NFNL_MSG_BATCH_END` framing message.

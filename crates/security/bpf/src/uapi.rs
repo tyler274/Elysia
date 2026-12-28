@@ -29,6 +29,8 @@ pub const BPF_TOKEN_CREATE_ATTR_SIZE_V1: usize = 8;
 pub const BPF_LINK_CREATE_ATTR_SIZE_V1: usize = 24;
 /// Base v1 byte size of `BPF_OBJ_PIN` / `BPF_OBJ_GET` attributes.
 pub const BPF_OBJ_ATTR_SIZE_V1: usize = 24;
+/// Base v1 byte size of `BPF_PROG_ATTACH` attributes (`target_fd`..=`replace_bpf_fd`).
+pub const BPF_PROG_ATTACH_ATTR_SIZE_V1: usize = 20;
 /// Base v1 byte size of `BPF_PROG_DETACH` attributes (`target_fd`..=`replace_bpf_fd`).
 pub const BPF_PROG_DETACH_ATTR_SIZE_V1: usize = 20;
 /// Base v1 byte size of `BPF_PROG_RUN` (`BPF_PROG_TEST_RUN`) attributes.
@@ -186,6 +188,8 @@ pub enum BpfCmd {
     ObjPin = 6,
     /// `BPF_OBJ_GET` (7).
     ObjGet = 7,
+    /// `BPF_PROG_ATTACH` (8).
+    ProgAttach = 8,
     /// `BPF_PROG_DETACH` (9).
     ProgDetach = 9,
     /// `BPF_PROG_RUN` / `BPF_PROG_TEST_RUN` (10).
@@ -213,6 +217,7 @@ impl BpfCmd {
             5 => Ok(Self::ProgLoad),
             6 => Ok(Self::ObjPin),
             7 => Ok(Self::ObjGet),
+            8 => Ok(Self::ProgAttach),
             9 => Ok(Self::ProgDetach),
             10 => Ok(Self::ProgRun),
             28 => Ok(Self::LinkCreate),
@@ -950,6 +955,52 @@ impl BpfLinkCreateAttr {
             i += 1;
         }
         out
+    }
+}
+
+/// Decoded `BPF_PROG_ATTACH` attribute prefix (`20` bytes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BpfProgAttachAttr {
+    /// Target cgroup/object file descriptor (`>= 0`; negative returns `EBADF`).
+    pub target_fd: i32,
+    /// BPF program FD to attach (`>= 0`; negative returns `EBADF`).
+    pub attach_bpf_fd: i32,
+    /// Linux `enum bpf_attach_type` discriminant.
+    pub attach_type: u32,
+    /// Attach flags (`BPF_F_ALLOW_OVERRIDE`, `BPF_F_ALLOW_MULTI`, `BPF_F_REPLACE`).
+    pub attach_flags: u32,
+    /// Replacement BPF program FD when `BPF_F_REPLACE` is set.
+    pub replace_bpf_fd: i32,
+}
+
+impl BpfProgAttachAttr {
+    /// Decode `BPF_PROG_ATTACH` bytes under the extensible-`uattr` rule.
+    pub fn decode(raw: &[u8]) -> Result<Self, BpfError> {
+        let prefix = validate_extensible_attr(raw, BPF_PROG_ATTACH_ATTR_SIZE_V1)?;
+        Ok(Self {
+            target_fd: read_u32_le_zero_ext(prefix, 0) as i32,
+            attach_bpf_fd: read_u32_le_zero_ext(prefix, 4) as i32,
+            attach_type: read_u32_le_zero_ext(prefix, 8),
+            attach_flags: read_u32_le_zero_ext(prefix, 12),
+            replace_bpf_fd: read_u32_le_zero_ext(prefix, 16) as i32,
+        })
+    }
+
+    /// Validate `target_fd`, `attach_bpf_fd`, `attach_type`, and `attach_flags`.
+    pub const fn validate(&self) -> Result<(), BpfError> {
+        if self.target_fd < 0 || self.attach_bpf_fd < 0 {
+            return Err(BpfError::BadFd);
+        }
+        if !crate::cgroup_attach::is_supported_cgroup_attach_type(self.attach_type)
+            || !crate::cgroup_attach::validate_cgroup_attach_flags(self.attach_flags)
+        {
+            return Err(BpfError::InvalidArg);
+        }
+        let is_replace = (self.attach_flags & crate::cgroup_attach::BPF_F_REPLACE) != 0;
+        if is_replace && self.replace_bpf_fd < 0 {
+            return Err(BpfError::BadFd);
+        }
+        Ok(())
     }
 }
 

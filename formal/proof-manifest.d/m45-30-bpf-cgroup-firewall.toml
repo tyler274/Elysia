@@ -1,0 +1,35 @@
+[[entry]]
+proof = "formal/verus/m45_30_bpf_cgroup_firewall.rs"
+targets = [
+    "crates/security/bpf/src/cgroup_attach.rs",
+    "crates/security/bpf/src/uapi.rs",
+    "crates/fs/fs-cgroup/src/lib.rs",
+]
+symbols = [
+    "CgroupBpfAttachTable",
+    "validate_cgroup_attach_flags",
+    "BpfProgAttachAttr",
+    "apply_subtree_control_update",
+    "validate_controller_delegation",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_CGROUP_ATTACHES = 256
+BPF_F_ALLOW_OVERRIDE = 1
+BPF_F_ALLOW_MULTI = 2
+BPF_F_REPLACE = 4
+BPF_CGROUP_ATTACH_FLAGS_MASK = 7
+
+[[entry]]
+proof = "formal/lean/M45_30BpfCgroupFirewall.lean"
+targets = [
+    "crates/security/bpf/src/cgroup_attach.rs",
+    "crates/fs/fs-cgroup/src/lib.rs",
+]
+symbols = [
+    "CgroupBpfAttachTable",
+    "validate_cgroup_attach_flags",
+    "apply_subtree_control_update",
+]
+binding = "model-bound"
