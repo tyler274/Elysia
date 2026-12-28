@@ -20,6 +20,11 @@ use async_trait::async_trait;
 use core::any::Any;
 #[cfg(not(all(test, loom)))]
 use core::sync::atomic::{AtomicU64, Ordering};
+use core::time::Duration;
+
+/// Bounded `devpts` pseudo-filesystem for `/dev/pts`.
+pub mod devpts;
+pub use devpts::{DEVPTS_FS_ID, DEVPTS_MAGIC, DEVPTS_MAX_PTYS, DevPtsFs, PTMX_DEV};
 use elysia_core::{
     CpuOps,
     driver::CharDevDescriptor,
@@ -73,7 +78,7 @@ pub struct DevFs<C: CpuOps> {
 }
 
 impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
-    /// Creates a new [`DevFs`] populated with `/shm` and `/fd -> /proc/self/fd`.
+    /// Creates a new [`DevFs`] populated with `/shm`, `/pts`, and `/fd -> /proc/self/fd`.
     #[must_use]
     pub fn new() -> Arc<Self> {
         let shm = DevFsINode {
@@ -95,9 +100,20 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             }),
             kind: InodeKind::Symlink("/proc/self/fd".to_string()),
         };
+        let pts = DevFsINode {
+            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 3),
+            attr: SpinLock::new(FileAttr {
+                id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 3),
+                file_type: FileType::Directory,
+                permissions: FilePermissions::from_bits_retain(0o755),
+                ..FileAttr::default()
+            }),
+            kind: InodeKind::Directory(SpinLock::new(BTreeMap::new())),
+        };
         let mut root_children = BTreeMap::new();
         root_children.insert("shm".to_string(), Arc::new(shm));
         root_children.insert("fd".to_string(), Arc::new(fd_link));
+        root_children.insert("pts".to_string(), Arc::new(pts));
         let root_inode = Arc::new(DevFsINode {
             id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 0),
             attr: SpinLock::new(FileAttr {
@@ -110,8 +126,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
 
         Arc::new(Self {
             root: root_inode,
-            next_inode_id: AtomicU64::new(3),
-            node_count: AtomicU64::new(3),
+            next_inode_id: AtomicU64::new(4),
+            node_count: AtomicU64::new(4),
         })
     }
 
@@ -433,6 +449,35 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for DevFsINode<C> {
         }
     }
 
+    async fn setattr(&self, attr: FileAttr) -> Result<()> {
+        let mut cur = self.attr.lock_save_irq();
+        cur.permissions = attr.permissions;
+        cur.uid = attr.uid;
+        cur.gid = attr.gid;
+        Ok(())
+    }
+
+    async fn create(
+        &self,
+        name: &str,
+        _file_type: FileType,
+        _permissions: FilePermissions,
+        _time: Option<Duration>,
+    ) -> Result<Arc<dyn Inode>> {
+        match &self.kind {
+            InodeKind::Directory(children) => {
+                validate_dev_name(name)?;
+                if children.lock_save_irq().contains_key(name) {
+                    return Err(FsError::AlreadyExists.into());
+                }
+                Err(KernelError::NotPermitted)
+            }
+            InodeKind::CharDevice { .. } | InodeKind::Symlink(_) => {
+                Err(FsError::NotADirectory.into())
+            }
+        }
+    }
+
     async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
         match &self.kind {
             InodeKind::Directory(children) => {
@@ -471,6 +516,40 @@ mod tests {
         assert_eq!(
             shm.getattr().await.expect("attr").file_type,
             FileType::Directory
+        );
+        let pts = root.lookup("pts").await.expect("pts");
+        assert_eq!(
+            pts.getattr().await.expect("attr").file_type,
+            FileType::Directory
+        );
+        assert_eq!(
+            root.create(
+                "pts",
+                FileType::Directory,
+                FilePermissions::from_bits_retain(0o755),
+                None,
+            )
+            .await
+            .err(),
+            Some(FsError::AlreadyExists.into())
+        );
+        assert_eq!(
+            root.create(
+                "newdir",
+                FileType::Directory,
+                FilePermissions::from_bits_retain(0o755),
+                None,
+            )
+            .await
+            .err(),
+            Some(KernelError::NotPermitted)
+        );
+        let mut attr = pts.getattr().await.expect("pts attr");
+        attr.permissions = FilePermissions::from_bits_retain(0o700);
+        pts.setattr(attr).await.expect("pts setattr");
+        assert_eq!(
+            pts.getattr().await.expect("pts attr2").permissions.bits(),
+            0o700
         );
     }
 
@@ -558,11 +637,15 @@ mod tests {
         while let Some(d) = s.next_entry().await.expect("next") {
             names.push(d.name);
         }
-        assert_eq!(names, alloc::vec!["alpha", "fd", "shm"]);
+        assert_eq!(names, alloc::vec!["alpha", "fd", "pts", "shm"]);
         let mut s2 = root.readdir(1).await.expect("readdir offset 1");
         assert_eq!(
             s2.next_entry().await.expect("next").map(|d| d.name),
             Some("fd".to_string())
+        );
+        assert_eq!(
+            s2.next_entry().await.expect("next").map(|d| d.name),
+            Some("pts".to_string())
         );
         assert_eq!(
             s2.next_entry().await.expect("next").map(|d| d.name),

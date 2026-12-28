@@ -1,0 +1,37 @@
+[[entry]]
+proof = "formal/verus/m45_17_pseudofs_mount_parity_invariants.rs"
+targets = [
+    "crates/fs/mount/src/lib.rs",
+    "crates/fs/fs-dev/src/lib.rs",
+    "crates/fs/fs-dev/src/devpts.rs",
+    "crates/fs/fs-cgroup/src/lib.rs",
+    "crates/fs/vfs/src/lib.rs",
+]
+symbols = [
+    "is_remount_fstype_agnostic",
+    "allows_suid_mount",
+    "validate_suid_remount",
+    "resolve_driver_name",
+    "RamfsQuota",
+    "AtomicRamfsQuota",
+    "DevPtsFs",
+    "pids_admission_allowed",
+]
+constants = { DEVPTS_MAGIC = 0x1CD1, DEVPTS_MAX_PTYS = 1024, RAMFS_MAGIC = 0x858458F6, RAMFS_DEFAULT_MAX_BYTES = 16777216, RAMFS_MAX_INODES = 4096, MAX_DEVFS_NODES = 4096 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/PseudofsMountParity.lean"
+targets = [
+    "crates/fs/mount/src/lib.rs",
+    "crates/fs/fs-dev/src/devpts.rs",
+    "crates/fs/fs-cgroup/src/lib.rs",
+    "formal/verus/m45_17_pseudofs_mount_parity_invariants.rs",
+]
+symbols = [
+    "allows_suid_mount",
+    "validate_suid_remount",
+    "RamfsQuota",
+    "pids_admission_allowed",
+]
+binding = "model-bound"

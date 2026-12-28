@@ -21,17 +21,38 @@ use elysia_lib::{
 };
 use mount::*;
 
-fn check_mount_capable(task: &crate::process::Task) -> Result<()> {
-    crate::process::landlock::deny_topology_change(task)?;
-    let ns_allowed = task.in_user_ns.load(core::sync::atomic::Ordering::Acquire)
-        && task.mount_ns.lock_save_irq().is_some();
-    if ns_allowed {
-        return Ok(());
+async fn read_opt_cstr(ptr: TUA<c_char>, buf: &mut [u8]) -> Result<Option<&str>> {
+    if ptr.is_null() {
+        Ok(None)
+    } else {
+        Ok(Some(UserCStr::from_ptr(ptr).copy_from_user(buf).await?))
     }
-    task.creds
+}
+
+fn map_mount_err(err: MountError) -> KernelError {
+    match err {
+        MountError::PermissionDenied | MountError::LockedFlagViolation => {
+            elysia_lib::error::FsError::PermissionDenied.into()
+        }
+        MountError::InvalidValue => KernelError::InvalidValue,
+        MountError::OpNotSupported => KernelError::OpNotSupported,
+        MountError::MountLimitExceeded | MountError::QuotaExceeded => KernelError::NoSpace,
+        MountError::BindCycle => elysia_lib::error::FsError::Loop.into(),
+    }
+}
+
+fn check_mount_capable(task: &crate::process::Task) -> Result<(bool, bool)> {
+    crate::process::landlock::deny_topology_change(task)?;
+    let in_user_ns = task.in_user_ns.load(core::sync::atomic::Ordering::Acquire);
+    let has_cap = task
+        .creds
         .lock_save_irq()
         .caps()
-        .check_capable(CapabilitiesFlags::CAP_SYS_ADMIN)
+        .is_capable(CapabilitiesFlags::CAP_SYS_ADMIN);
+    if !(has_cap || (in_user_ns && task.mount_ns.lock_save_irq().is_some())) {
+        return Err(KernelError::NotPermitted);
+    }
+    Ok((has_cap, in_user_ns))
 }
 
 pub async fn sys_mount(
@@ -43,93 +64,56 @@ pub async fn sys_mount(
     data: UA,
 ) -> Result<usize> {
     crate::process::capsicum::check_global(&ctx.shared().process)?;
-    check_mount_capable(ctx.shared())?;
+    let (has_cap, in_user_ns) = check_mount_capable(ctx.shared())?;
     let flags = MountFlags::from_bits_truncate(flags as u64);
     if classify_mount_flags(flags) == MountAction::NoopPropagation {
         return Ok(0);
     }
-    let mut dev_buf = [0u8; 1024];
-    let dev_name = if dev_name.is_null() {
-        None
-    } else {
-        Some(
-            UserCStr::from_ptr(dev_name)
-                .copy_from_user(&mut dev_buf)
-                .await?,
-        )
-    };
-    let mut dir_buf = [0u8; 1024];
+    let (mut dev_buf, mut dir_buf, mut type_buf) = ([0u8; 1024], [0u8; 1024], [0u8; 1024]);
+    let dev_name = read_opt_cstr(dev_name, &mut dev_buf).await?;
     let dir_name = UserCStr::from_ptr(dir_name)
         .copy_from_user(&mut dir_buf)
         .await?;
     let mount_point = VFS
         .resolve_path(Path::new(dir_name), VFS.root_inode(), ctx.shared())
         .await?;
-
+    let fs_type = read_opt_cstr(type_, &mut type_buf).await?;
+    if flags.contains(MountFlags::MS_REMOUNT) {
+        let _ = is_remount_fstype_agnostic(fs_type);
+        validate_suid_remount(0, MountFlags::MS_NOSUID, flags, has_cap, in_user_ns)
+            .map_err(map_mount_err)?;
+        return Ok(0);
+    }
     if flags.contains(MountFlags::MS_BIND) {
-        if flags.contains(MountFlags::MS_REMOUNT) {
-            return Ok(0);
-        }
-        let src_path = dev_name.ok_or(KernelError::InvalidValue)?;
+        let src = dev_name.ok_or(KernelError::InvalidValue)?;
         let src_inode = VFS
-            .resolve_path(Path::new(src_path), VFS.root_inode(), ctx.shared())
+            .resolve_path(Path::new(src), VFS.root_inode(), ctx.shared())
             .await?;
         VFS.bind_mount(mount_point, src_inode, ctx.shared()).await?;
         return Ok(0);
     }
-
-    let mut type_buf = [0u8; 1024];
-    let fs_type = if type_.is_null() {
-        None
-    } else {
-        Some(
-            UserCStr::from_ptr(type_)
-                .copy_from_user(&mut type_buf)
-                .await?,
-        )
-    };
-
-    let fs_name = normalize_fs_name(fs_type.or(dev_name).ok_or(KernelError::NotSupported)?);
-
+    if !allows_suid_mount(flags, has_cap, in_user_ns) {
+        return Err(elysia_lib::error::FsError::PermissionDenied.into());
+    }
+    let fs_name = resolve_driver_name(fs_type.or(dev_name).ok_or(KernelError::NotSupported)?);
     let mut data_buf = [0u8; 2048];
     let zfs_options;
+    let data_ptr = TUA::<c_char>::from_value(data.value());
     let mount_options = if fs_name == "zfs" {
-        let data = if data.is_null() {
-            ""
+        let raw = if data.is_null() {
+            &[][..]
         } else {
-            let raw = UserCStr::from_ptr(TUA::<c_char>::from_value(data.value()))
+            UserCStr::from_ptr(data_ptr)
                 .copy_raw_from_user(&mut data_buf)
-                .await?;
-            core::str::from_utf8(raw).map_err(|_| KernelError::OpNotSupported)?
+                .await?
         };
-        let in_user_ns = ctx
-            .shared()
-            .in_user_ns
-            .load(core::sync::atomic::Ordering::Acquire);
-        zfs_options = format_zfs_mount_options(
-            dev_name,
-            data,
-            flags.contains(MountFlags::MS_RDONLY),
-            in_user_ns,
-        )
-        .map_err(|err| match err {
-            MountError::PermissionDenied | MountError::LockedFlagViolation => {
-                elysia_lib::error::FsError::PermissionDenied.into()
-            }
-            MountError::InvalidValue => KernelError::InvalidValue,
-            MountError::OpNotSupported => KernelError::OpNotSupported,
-            MountError::MountLimitExceeded => KernelError::NoSpace,
-            MountError::BindCycle => elysia_lib::error::FsError::Loop.into(),
-        })?;
+        let s = core::str::from_utf8(raw).map_err(|_| KernelError::OpNotSupported)?;
+        let ro = flags.contains(MountFlags::MS_RDONLY);
+        zfs_options =
+            format_zfs_mount_options(dev_name, s, ro, in_user_ns).map_err(map_mount_err)?;
         zfs_options.as_deref()
-    } else if data.is_null() {
-        None
     } else {
-        Some(
-            UserCStr::from_ptr(TUA::<c_char>::from_value(data.value()))
-                .copy_from_user(&mut data_buf)
-                .await?,
-        )
+        read_opt_cstr(data_ptr, &mut data_buf).await?
     };
 
     #[cfg(target_arch = "x86_64")]

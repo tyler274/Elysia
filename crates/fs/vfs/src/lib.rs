@@ -265,7 +265,7 @@ pub trait Inode: Send + Sync + Any {
 
     /// Sets the metadata for this inode.
     async fn setattr(&self, _attr: FileAttr) -> Result<()> {
-        Err(KernelError::NotSupported)
+        Err(FsError::ReadOnlyFilesystem.into())
     }
 
     /// Gets an extended attribute.
@@ -309,7 +309,7 @@ pub trait Inode: Send + Sync + Any {
         _permissions: FilePermissions,
         _time: Option<Duration>,
     ) -> Result<Arc<dyn Inode>> {
-        Err(KernelError::NotSupported)
+        Err(FsError::ReadOnlyFilesystem.into())
     }
 
     /// Removes a link to an inode from a directory.

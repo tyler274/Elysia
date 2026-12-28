@@ -997,6 +997,7 @@ name = "elysia-mount"
 version = "0.1.1"
 dependencies = [
  "bitflags 2.11.1",
+ "loom",
 ]
 
 [[package]]

@@ -79,6 +79,10 @@ pub fn cgroupfs() -> Arc<CgroupFs> {
         .clone()
 }
 
+pub fn check_pids_admission(parent: Option<&Arc<ThreadGroup>>) -> Result<()> {
+    cgroupfs().check_pids_admission(parent.map(|p| p.tgid.value()))
+}
+
 pub fn register_thread_group(tg: &Arc<ThreadGroup>, parent: Option<&Arc<ThreadGroup>>) {
     cgroupfs().register_tgid(tg.tgid.value(), parent.map(|p| p.tgid.value()));
 }

@@ -20,13 +20,20 @@ use crate::{
 /// In-memory `devfs` bound to the kernel's CPU interrupt-save ops.
 pub type DevFs = fs_dev::DevFs<ArchImpl>;
 
-/// The driver for the `devfs` filesystem itself.
-pub struct DevFsDriver {}
+/// The driver for the `devfs` and `devpts` virtual filesystems.
+pub struct DevFsDriver {
+    pts: bool,
+}
 
 impl DevFsDriver {
     #[must_use]
     pub fn new() -> Self {
-        Self {}
+        Self { pts: false }
+    }
+
+    #[must_use]
+    pub fn devpts() -> Self {
+        Self { pts: true }
     }
 }
 
@@ -38,7 +45,7 @@ impl Default for DevFsDriver {
 
 impl Driver for DevFsDriver {
     fn name(&self) -> &'static str {
-        "devfs"
+        if self.pts { "devpts" } else { "devfs" }
     }
 
     fn as_filesystem_driver(self: Arc<Self>) -> Option<Arc<dyn FilesystemDriver>> {
@@ -56,6 +63,9 @@ impl FilesystemDriver for DevFsDriver {
         if device.is_some() {
             warn!("devfs should have no backing store");
             return Err(KernelError::InvalidValue);
+        }
+        if self.pts {
+            return Ok(fs_dev::DevPtsFs::<ArchImpl>::new());
         }
         Ok(devfs())
     }

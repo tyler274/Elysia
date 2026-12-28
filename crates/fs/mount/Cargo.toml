@@ -15,5 +15,8 @@ path = "src/lib.rs"
 [dependencies]
 bitflags = { workspace = true }
 
+[target.'cfg(loom)'.dependencies]
+loom = { workspace = true }
+
 [lints]
 workspace = true

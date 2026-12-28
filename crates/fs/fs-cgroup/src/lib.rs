@@ -95,7 +95,16 @@ pub fn parse_memory_max(text: &str) -> Result<CgroupLimit> {
     CgroupLimit::parse(text.trim())
 }
 
-const AVAILABLE_CONTROLLERS: &[&str] = &[];
+const AVAILABLE_CONTROLLERS: &[&str] = &["pids"];
+
+/// Returns `true` when admitting one more thread group satisfies `limit`.
+#[must_use]
+pub const fn pids_admission_allowed(current_count: u64, limit: CgroupLimit) -> bool {
+    match limit {
+        CgroupLimit::Max => true,
+        CgroupLimit::Value(max) => current_count < max,
+    }
+}
 
 /// Host process-table operations consumed by [`CgroupFs`].
 pub trait CgroupHost: Send + Sync + 'static {
@@ -128,6 +137,8 @@ enum CgroupFileKind {
     Kill,
     CpuUclampMin,
     CpuUclampMax,
+    PidsMax,
+    PidsCurrent,
 }
 
 impl CgroupFileKind {
@@ -146,6 +157,8 @@ impl CgroupFileKind {
             Self::Kill => "cgroup.kill",
             Self::CpuUclampMin => "cpu.uclamp.min",
             Self::CpuUclampMax => "cpu.uclamp.max",
+            Self::PidsMax => "pids.max",
+            Self::PidsCurrent => "pids.current",
         }
     }
 
@@ -156,6 +169,8 @@ impl CgroupFileKind {
             Self::CpuUclampMin,
             Self::MaxDepth,
             Self::MaxDescendants,
+            Self::PidsCurrent,
+            Self::PidsMax,
             Self::Procs,
             Self::Stat,
             Self::SubtreeControl,
@@ -173,6 +188,8 @@ impl CgroupFileKind {
             Self::Kill,
             Self::MaxDepth,
             Self::MaxDescendants,
+            Self::PidsCurrent,
+            Self::PidsMax,
             Self::Procs,
             Self::Stat,
             Self::SubtreeControl,
@@ -184,7 +201,7 @@ impl CgroupFileKind {
     const fn permissions(self) -> FilePermissions {
         match self {
             Self::Kill => FilePermissions::from_bits_retain(0o200),
-            Self::Controllers | Self::Events | Self::Stat => {
+            Self::Controllers | Self::Events | Self::Stat | Self::PidsCurrent => {
                 FilePermissions::from_bits_retain(0o444)
             }
             Self::Type
@@ -195,7 +212,8 @@ impl CgroupFileKind {
             | Self::MaxDepth
             | Self::Freeze
             | Self::CpuUclampMin
-            | Self::CpuUclampMax => FilePermissions::from_bits_retain(0o644),
+            | Self::CpuUclampMax
+            | Self::PidsMax => FilePermissions::from_bits_retain(0o644),
         }
     }
 }
@@ -247,6 +265,7 @@ struct CgroupNodeState {
     frozen: bool,
     max_descendants: CgroupLimit,
     max_depth: CgroupLimit,
+    pids_max: CgroupLimit,
     subtree_control: BTreeSet<&'static str>,
     uclamp_min_scale: u32,
     uclamp_min_bps: u32,
@@ -260,6 +279,7 @@ impl Default for CgroupNodeState {
             frozen: false,
             max_descendants: CgroupLimit::default(),
             max_depth: CgroupLimit::default(),
+            pids_max: CgroupLimit::default(),
             subtree_control: BTreeSet::new(),
             uclamp_min_scale: 0,
             uclamp_min_bps: 0,
@@ -603,6 +623,13 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupControlInode<C, H> 
                 );
                 buf[..n].to_vec()
             }
+            CgroupFileKind::PidsMax => {
+                let state = self.node.state.lock_save_irq();
+                format!("{}\n", state.pids_max.as_string()).into_bytes()
+            }
+            CgroupFileKind::PidsCurrent => {
+                format!("{}\n", fs.subtree_tgids(&self.node).len()).into_bytes()
+            }
         };
 
         Ok(data)
@@ -753,6 +780,12 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> Inode for CgroupControlIn
                 state.uclamp_max_scale = scale;
                 state.uclamp_max_bps = bps;
             }
+            CgroupFileKind::PidsMax => {
+                self.node.state.lock_save_irq().pids_max = CgroupLimit::parse(value)?;
+            }
+            CgroupFileKind::PidsCurrent => {
+                return Err(KernelError::NotPermitted);
+            }
             CgroupFileKind::Controllers | CgroupFileKind::Events | CgroupFileKind::Stat => {
                 return Err(KernelError::NotSupported);
             }
@@ -825,6 +858,34 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
             .get(&parent_id)
             .and_then(Weak::upgrade)
             .unwrap_or_else(|| self.root.clone())
+    }
+
+    /// Checks every ancestor's `pids.max` limit before admitting a new thread
+    /// group inherited from `parent_tgid`. Returns [`KernelError::TryAgain`]
+    /// (`EAGAIN`) when any ancestor is already at or above its configured cap.
+    pub fn check_pids_admission(&self, parent_tgid: Option<u32>) -> Result<()> {
+        let start = self.inherited_node(parent_tgid);
+        let memberships = self.memberships.lock_save_irq();
+        let mut current = Some(start);
+        while let Some(node) = current {
+            let limit = node.state.lock_save_irq().pids_max;
+            if limit != CgroupLimit::Max {
+                let count = memberships
+                    .iter()
+                    .filter(|(tgid, membership)| {
+                        membership
+                            .upgrade()
+                            .is_some_and(|m| m.is_same_or_descendant_of(&node))
+                            && self.host.tgid_exists(**tgid)
+                    })
+                    .count() as u64;
+                if !pids_admission_allowed(count, limit) {
+                    return Err(KernelError::TryAgain);
+                }
+            }
+            current = node.parent.lock_save_irq().as_ref().and_then(Weak::upgrade);
+        }
+        Ok(())
     }
 
     /// Registers thread group `tgid`, inheriting its parent's cgroup (or root).
@@ -1395,5 +1456,64 @@ mod tests {
             .await
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn pids_max_read_write_and_fork_admission() {
+        let host = Arc::new(MockHost::new());
+        let fs = CgroupFs::<MockCpuOps, _>::new(host);
+        let root = fs.root_inode().await.expect("root");
+
+        let mut buf = [0u8; 32];
+        let ctrls = root
+            .lookup("cgroup.controllers")
+            .await
+            .expect("controllers");
+        let n = ctrls.read_at(0, &mut buf).await.expect("read controllers");
+        assert_eq!(core::str::from_utf8(&buf[..n]).expect("utf8"), "pids\n");
+
+        let grp = root
+            .create("svc", FileType::Directory, FilePermissions::empty(), None)
+            .await
+            .expect("svc");
+        let child = grp
+            .create(
+                "worker",
+                FileType::Directory,
+                FilePermissions::empty(),
+                None,
+            )
+            .await
+            .expect("worker");
+
+        let pmax = grp.lookup("pids.max").await.expect("pids.max");
+        let n = pmax.read_at(0, &mut buf).await.expect("read pids.max");
+        assert_eq!(core::str::from_utf8(&buf[..n]).expect("utf8"), "max\n");
+        assert!(pmax.write_at(0, b"-5").await.is_err());
+        assert!(pmax.write_at(0, b"nope").await.is_err());
+        pmax.write_at(0, b"1").await.expect("write pids.max=1");
+        let n = pmax.read_at(0, &mut buf).await.expect("read pids.max");
+        assert_eq!(core::str::from_utf8(&buf[..n]).expect("utf8"), "1\n");
+
+        let pcur = grp.lookup("pids.current").await.expect("pids.current");
+        assert_eq!(pcur.write_at(0, b"0").await, Err(KernelError::NotPermitted));
+        assert_eq!(fs.check_pids_admission(Some(10)), Ok(()));
+
+        child
+            .lookup("cgroup.procs")
+            .await
+            .expect("procs")
+            .write_at(0, b"10")
+            .await
+            .expect("move 10");
+        let n = pcur.read_at(0, &mut buf).await.expect("read pids.current");
+        assert_eq!(core::str::from_utf8(&buf[..n]).expect("utf8"), "1\n");
+        assert_eq!(
+            fs.check_pids_admission(Some(10)),
+            Err(KernelError::TryAgain)
+        );
+
+        pmax.write_at(0, b"max").await.expect("reset max");
+        assert_eq!(fs.check_pids_admission(Some(10)), Ok(()));
     }
 }

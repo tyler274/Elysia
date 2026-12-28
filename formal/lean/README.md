@@ -42,6 +42,11 @@ below against real files and symbols in `crates/` and `formal/verus/`.
 | `formal/lean/M45_20WakerOomNvmeTimeout.lean` | `nvme_retry_rounds_total` | `crates/drivers/nvme/src/lib.rs` | `NVME_TIMEOUT_RETRY_ROUNDS` |
 | `formal/lean/M45_21SdNotifyCredsInotify.lean` | `unprivileged_cannot_spoof` | `formal/verus/m45_21_sd_notify_creds_inotify.rs` | `lemma_unprivileged_cannot_spoof_ucred` |
 | `formal/lean/M45_21SdNotifyCredsInotify.lean` | `max_scm_rights_bytes_bounded` | `crates/net/net-msg/src/lib.rs` | `MAX_SCM_RIGHTS` |
+| `formal/lean/PseudofsMountParity.lean` | `remount_suid_requires_cap` | `crates/fs/mount/src/lib.rs` | `allows_suid_mount` |
+| `formal/lean/PseudofsMountParity.lean` | `clearing_nosuid_requires_unlocked_and_init_cap` | `crates/fs/mount/src/lib.rs` | `validate_suid_remount` |
+| `formal/lean/PseudofsMountParity.lean` | `ramfs_quota_bounded` | `crates/fs/mount/src/lib.rs` | `RamfsQuota` |
+| `formal/lean/PseudofsMountParity.lean` | `pids_max_admission_sound` | `crates/fs/fs-cgroup/src/lib.rs` | `pids_admission_allowed` |
+| `formal/lean/PseudofsMountParity.lean` | `devpts_alloc_below_cap` | `crates/fs/fs-dev/src/devpts.rs` | `DEVPTS_MAX_PTYS` |
 
 ## Checking Locally
 
