@@ -730,7 +730,11 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
             insn_count = insn_count.saturating_add(1);
 
             let class = insn.class();
-            if d != 0 || (class != BPF_JMP && class != BPF_JMP32) || insn.op() == BPF_CALL {
+            if d != 0
+                || (class != BPF_JMP && class != BPF_JMP32)
+                || insn.op() == BPF_CALL
+                || insn.op() == BPF_JCOND
+            {
                 mutates_state = true;
             }
             if class == BPF_JMP || class == BPF_JMP32 {
@@ -908,13 +912,19 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
     let mean_q16 = mean_cut_width_q16(integrated_cut_rank, cut_count as u32);
 
     // Pass 4: DAG path/state bound via forward DP with checked multiplication for guarded loops.
-    // Sound deduplication: pure non-mutating guard blocks sharing the same incoming state
-    // origin cannot produce distinct abstract states at a common forward join block (for
-    // example, short-circuit BPF_CGROUP_DEVICE allowlist rule chains).
+    // Sound 3-state origin lattice: only deduplicate an edge u -> v when u is non-mutating
+    // and both u and v carry the exact same Single(origin). Any merge of distinct origins
+    // transitions to Mixed so downstream joins never drop mutating path counts.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum OriginState {
+        Unseen,
+        Single(usize),
+        Mixed,
+    }
     let mut paths = vec![0u64; bcount];
-    let mut pure_origin: Vec<usize> = (0..bcount).collect();
-    let mut last_pure_origin: Vec<Option<usize>> = vec![None; bcount];
+    let mut origin = vec![OriginState::Unseen; bcount];
     paths[0] = 1;
+    origin[0] = OriginState::Single(0);
     let mut estimated_states = 0u64;
     let mut estimated_insns = 0u64;
     for u in 0..bcount {
@@ -929,20 +939,29 @@ fn analyze_program(insns: &[BpfInsn], cfg: &ComplexityConfig) -> Result<Analysis
             });
         }
         let next_orig = if blocks[u].mutates_state {
-            u
+            OriginState::Single(u)
         } else {
-            pure_origin[u]
+            match origin[u] {
+                OriginState::Single(o) => OriginState::Single(o),
+                OriginState::Unseen | OriginState::Mixed => OriginState::Mixed,
+            }
         };
         for &v in &blocks[u].succs {
             if v > u {
-                if !blocks[u].mutates_state && last_pure_origin[v] == Some(next_orig) {
+                if !blocks[u].mutates_state
+                    && let OriginState::Single(o) = next_orig
+                    && origin[v] == OriginState::Single(o)
+                {
                     continue;
                 }
                 paths[v] = paths[v].saturating_add(p);
-                if last_pure_origin[v].is_none() {
-                    last_pure_origin[v] = Some(next_orig);
-                    pure_origin[v] = next_orig;
-                }
+                origin[v] = match (origin[v], next_orig) {
+                    (OriginState::Unseen, next) => next,
+                    (OriginState::Single(a), OriginState::Single(b)) if a == b => {
+                        OriginState::Single(a)
+                    }
+                    _ => OriginState::Mixed,
+                };
             }
         }
     }
@@ -1240,6 +1259,80 @@ mod tests {
         let cfg = ComplexityConfig::default();
         let report = precheck_complexity(&prog, &cfg).unwrap();
         assert!(report.estimated_states <= 64);
+    }
+
+    #[test]
+    fn mixed_origin_pure_join_still_rejects_state_explosion() {
+        use crate::isa::BPF_JNE;
+        // Origin 0 seeds pure join `v` first (and also jumps straight to downstream `w`),
+        // then a mutating diamond chain feeds `v` with many distinct states before `v`
+        // jumps to `w`. `origin[v]` must transition to Mixed so `w` still sees all states.
+        let mut prog = Vec::new();
+        // b0: mutating prologue (origin 0).
+        prog.push(BpfInsn::new(
+            BPF_ALU64 | BPF_MOV | BPF_K,
+            BPF_REG_0,
+            0,
+            0,
+            0,
+        ));
+        // Jump distances computed relative to final layout.
+        let diamonds = 15usize;
+        let diamond_insns = diamonds * 4;
+        // b1: if r1 != 0 jump directly to `v` (skipping diamonds), seeding origin[v] = Single(0).
+        prog.push(BpfInsn::new(
+            BPF_JMP | BPF_JNE | BPF_K,
+            BPF_REG_1,
+            0,
+            (diamond_insns + 1) as i16,
+            0,
+        ));
+        // b2: if r1 == 0 jump directly to `w` (skipping diamonds and `v`), seeding origin[w] = Single(0).
+        prog.push(BpfInsn::new(
+            BPF_JMP | BPF_JEQ | BPF_K,
+            BPF_REG_1,
+            0,
+            (diamond_insns + 1) as i16,
+            0,
+        ));
+        // Mutating diamond chain (2^15 = 32768 paths).
+        for _ in 0..diamonds {
+            prog.push(BpfInsn::new(BPF_JMP | BPF_JEQ | BPF_K, BPF_REG_1, 0, 2, 0));
+            prog.push(BpfInsn::new(
+                BPF_ALU64 | BPF_ADD | BPF_K,
+                BPF_REG_0,
+                0,
+                0,
+                1,
+            ));
+            prog.push(BpfInsn::new(BPF_JMP | BPF_JA | BPF_K, 0, 0, 1, 0));
+            prog.push(BpfInsn::new(
+                BPF_ALU64 | BPF_ADD | BPF_K,
+                BPF_REG_0,
+                0,
+                0,
+                2,
+            ));
+        }
+        // Pure join block `v` -> unconditional jump to `w`.
+        prog.push(BpfInsn::new(BPF_JMP | BPF_JA | BPF_K, 0, 0, 0, 0));
+        // Downstream join `w`: exit.
+        prog.push(BpfInsn::new(BPF_JMP | BPF_EXIT, 0, 0, 0, 0));
+
+        // Even with a raised ceiling, verify mixed-origin propagation counts all paths through `v` -> `w`.
+        let mut cfg = ComplexityConfig::default();
+        assert!(matches!(
+            precheck_complexity(&prog, &cfg),
+            Err(ComplexityError::StateExplosion { .. })
+        ));
+        cfg.max_estimated_states = u64::MAX;
+        let report = precheck_complexity(&prog, &cfg).unwrap();
+        assert!(
+            report.estimated_states >= (1u64 << (diamonds + 1)),
+            "expected >= {} states, got {}",
+            1u64 << (diamonds + 1),
+            report.estimated_states
+        );
     }
 
     #[test]
