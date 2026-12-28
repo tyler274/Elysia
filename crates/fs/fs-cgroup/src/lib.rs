@@ -808,7 +808,37 @@ pub struct CgroupFs<C: CpuOps, H: CgroupHost> {
     host: H,
     root: Arc<CgroupDirInode<C, H>>,
     next_inode_id: AtomicU64,
+    // Lock order: `memberships -> pending_pids -> parent -> state -> host(TG_LIST)`.
     memberships: SpinLock<BTreeMap<u32, Weak<CgroupDirInode<C, H>>>, C>,
+    pending_pids: SpinLock<BTreeSet<u32>, C>,
+}
+
+/// RAII reservation guard returned by [`CgroupFs::try_reserve_tgid`].
+///
+/// Rolls back the reserved slot on drop unless [`Self::commit`] is called.
+pub struct PidsReservationGuard<C: CpuOps + Send + Sync + 'static, H: CgroupHost> {
+    fs: Arc<CgroupFs<C, H>>,
+    tgid: u32,
+    committed: bool,
+}
+
+impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> PidsReservationGuard<C, H> {
+    /// Commits the reserved thread group slot, leaving it active in `memberships`.
+    pub fn commit(mut self) {
+        self.committed = true;
+        let _memberships = self.fs.memberships.lock_save_irq();
+        self.fs.pending_pids.lock_save_irq().remove(&self.tgid);
+    }
+}
+
+impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> Drop for PidsReservationGuard<C, H> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let mut memberships = self.fs.memberships.lock_save_irq();
+            memberships.remove(&self.tgid);
+            self.fs.pending_pids.lock_save_irq().remove(&self.tgid);
+        }
+    }
 }
 
 impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
@@ -824,6 +854,7 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
                 root,
                 next_inode_id: AtomicU64::new(2),
                 memberships: SpinLock::new(BTreeMap::new()),
+                pending_pids: SpinLock::new(BTreeSet::new()),
             }
         });
         let _ = root_slot;
@@ -860,13 +891,13 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
             .unwrap_or_else(|| self.root.clone())
     }
 
-    /// Checks every ancestor's `pids.max` limit before admitting a new thread
-    /// group inherited from `parent_tgid`. Returns [`KernelError::TryAgain`]
-    /// (`EAGAIN`) when any ancestor is already at or above its configured cap.
-    pub fn check_pids_admission(&self, parent_tgid: Option<u32>) -> Result<()> {
-        let start = self.inherited_node(parent_tgid);
-        let memberships = self.memberships.lock_save_irq();
-        let mut current = Some(start);
+    fn check_admission_locked(
+        &self,
+        start: &Arc<CgroupDirInode<C, H>>,
+        memberships: &BTreeMap<u32, Weak<CgroupDirInode<C, H>>>,
+        pending: &BTreeSet<u32>,
+    ) -> Result<()> {
+        let mut current = Some(start.clone());
         while let Some(node) = current {
             let limit = node.state.lock_save_irq().pids_max;
             if limit != CgroupLimit::Max {
@@ -876,7 +907,7 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
                         membership
                             .upgrade()
                             .is_some_and(|m| m.is_same_or_descendant_of(&node))
-                            && self.host.tgid_exists(**tgid)
+                            && (pending.contains(*tgid) || self.host.tgid_exists(**tgid))
                     })
                     .count() as u64;
                 if !pids_admission_allowed(count, limit) {
@@ -886,6 +917,43 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
             current = node.parent.lock_save_irq().as_ref().and_then(Weak::upgrade);
         }
         Ok(())
+    }
+
+    /// Checks every ancestor's `pids.max` limit before admitting a new thread
+    /// group inherited from `parent_tgid`. Returns [`KernelError::TryAgain`]
+    /// (`EAGAIN`) when any ancestor is already at or above its configured cap.
+    pub fn check_pids_admission(&self, parent_tgid: Option<u32>) -> Result<()> {
+        let memberships = self.memberships.lock_save_irq();
+        let pending = self.pending_pids.lock_save_irq();
+        let start = parent_tgid
+            .and_then(|pid| memberships.get(&pid).and_then(Weak::upgrade))
+            .unwrap_or_else(|| self.root.clone());
+        self.check_admission_locked(&start, &memberships, &pending)
+    }
+
+    /// Atomically checks every ancestor's `pids.max` limit and reserves `tgid`
+    /// under a single `memberships` lock hold, eliminating the check-then-insert
+    /// TOCTOU race across concurrent `clone()` calls.
+    pub fn try_reserve_tgid(
+        self: &Arc<Self>,
+        tgid: u32,
+        parent_tgid: Option<u32>,
+    ) -> Result<PidsReservationGuard<C, H>> {
+        let mut memberships = self.memberships.lock_save_irq();
+        let mut pending = self.pending_pids.lock_save_irq();
+        let start = parent_tgid
+            .and_then(|pid| memberships.get(&pid).and_then(Weak::upgrade))
+            .unwrap_or_else(|| self.root.clone());
+        self.check_admission_locked(&start, &memberships, &pending)?;
+        memberships.insert(tgid, Arc::downgrade(&start));
+        pending.insert(tgid);
+        drop(pending);
+        drop(memberships);
+        Ok(PidsReservationGuard {
+            fs: Arc::clone(self),
+            tgid,
+            committed: false,
+        })
     }
 
     /// Registers thread group `tgid`, inheriting its parent's cgroup (or root).
@@ -898,7 +966,9 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
 
     /// Removes thread group `tgid` from membership tracking.
     pub fn unregister_tgid(&self, tgid: u32) {
-        self.memberships.lock_save_irq().remove(&tgid);
+        let mut memberships = self.memberships.lock_save_irq();
+        memberships.remove(&tgid);
+        self.pending_pids.lock_save_irq().remove(&tgid);
     }
 
     fn move_thread_group(&self, tgid: u32, destination: Arc<CgroupDirInode<C, H>>) -> Result<()> {
@@ -1166,7 +1236,7 @@ mod tests {
     #[tokio::test]
     async fn max_depth_and_max_descendants_enforced() {
         let host = Arc::new(MockHost::new());
-        let fs = CgroupFs::<MockCpuOps, _>::new(host);
+        let fs = CgroupFs::<MockCpuOps, _>::new(Arc::clone(&host));
         let root = fs.root_inode().await.expect("root");
 
         let max_depth = root.lookup("cgroup.max.depth").await.expect("max.depth");
@@ -1196,7 +1266,7 @@ mod tests {
     #[tokio::test]
     async fn membership_inheritance_move_and_busy_unlink() {
         let host = Arc::new(MockHost::new());
-        let fs = CgroupFs::<MockCpuOps, _>::new(host);
+        let fs = CgroupFs::<MockCpuOps, _>::new(Arc::clone(&host));
         let root = fs.root_inode().await.expect("root");
         let grp = root
             .create("work", FileType::Directory, FilePermissions::empty(), None)
@@ -1283,7 +1353,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_creates_and_writes_fail_closed() {
         let host = Arc::new(MockHost::new());
-        let fs = CgroupFs::<MockCpuOps, _>::new(host);
+        let fs = CgroupFs::<MockCpuOps, _>::new(Arc::clone(&host));
         let root = fs.root_inode().await.expect("root");
 
         assert!(
@@ -1327,7 +1397,7 @@ mod tests {
     #[tokio::test]
     async fn readdir_sorts_entries_and_paginates() {
         let host = Arc::new(MockHost::new());
-        let fs = CgroupFs::<MockCpuOps, _>::new(host);
+        let fs = CgroupFs::<MockCpuOps, _>::new(Arc::clone(&host));
         let root = fs.root_inode().await.expect("root");
         root.create("zeta", FileType::Directory, FilePermissions::empty(), None)
             .await
@@ -1346,7 +1416,7 @@ mod tests {
     #[tokio::test]
     async fn thread_move_and_type_validation() {
         let host = Arc::new(MockHost::new());
-        let fs = CgroupFs::<MockCpuOps, _>::new(host);
+        let fs = CgroupFs::<MockCpuOps, _>::new(Arc::clone(&host));
         let root = fs.root_inode().await.expect("root");
         let grp = root
             .create("svc", FileType::Directory, FilePermissions::empty(), None)
@@ -1378,7 +1448,7 @@ mod tests {
     #[tokio::test]
     async fn cpu_uclamp_min_max_read_write_and_bounds() {
         let host = Arc::new(MockHost::new());
-        let fs = CgroupFs::<MockCpuOps, _>::new(host);
+        let fs = CgroupFs::<MockCpuOps, _>::new(Arc::clone(&host));
         let root = fs.root_inode().await.expect("root");
         let grp = root
             .create("rt", FileType::Directory, FilePermissions::empty(), None)
@@ -1434,7 +1504,7 @@ mod tests {
 
         // Control chars / backslash must be rejected on directory creation.
         let host = Arc::new(MockHost::new());
-        let fs = CgroupFs::<MockCpuOps, _>::new(host);
+        let fs = CgroupFs::<MockCpuOps, _>::new(Arc::clone(&host));
         let root = fs.root_inode().await.expect("root");
         assert!(
             root.create(
@@ -1461,7 +1531,7 @@ mod tests {
     #[tokio::test]
     async fn pids_max_read_write_and_fork_admission() {
         let host = Arc::new(MockHost::new());
-        let fs = CgroupFs::<MockCpuOps, _>::new(host);
+        let fs = CgroupFs::<MockCpuOps, _>::new(Arc::clone(&host));
         let root = fs.root_inode().await.expect("root");
 
         let mut buf = [0u8; 32];
@@ -1515,5 +1585,72 @@ mod tests {
 
         pmax.write_at(0, b"max").await.expect("reset max");
         assert_eq!(fs.check_pids_admission(Some(10)), Ok(()));
+
+        // Atomic reservation closes the concurrent clone() TOCTOU race.
+        pmax.write_at(0, b"2").await.expect("write pids.max=2");
+        let g1 = fs
+            .try_reserve_tgid(200, Some(10))
+            .expect("reserve 200 (1 existing + 1 reserved == 2)");
+        assert!(matches!(
+            fs.try_reserve_tgid(201, Some(10)),
+            Err(KernelError::TryAgain)
+        ));
+        // Uncommitted guard drop rolls back the reservation cleanly.
+        drop(g1);
+        let g2 = fs
+            .try_reserve_tgid(202, Some(10))
+            .expect("reserve after rollback");
+        assert!(matches!(
+            fs.try_reserve_tgid(203, Some(10)),
+            Err(KernelError::TryAgain)
+        ));
+        host.state
+            .lock_save_irq()
+            .procs
+            .insert(202, alloc::vec![202]);
+        g2.commit();
+        assert!(matches!(
+            fs.try_reserve_tgid(204, Some(10)),
+            Err(KernelError::TryAgain)
+        ));
+        fs.unregister_tgid(202);
+        host.state.lock_save_irq().procs.remove(&202);
+        assert!(fs.try_reserve_tgid(205, Some(10)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn concurrent_try_reserve_tgid_never_exceeds_pids_max() {
+        let host = Arc::new(MockHost::new());
+        let fs = CgroupFs::<MockCpuOps, _>::new(Arc::clone(&host));
+        let root = fs.root_inode().await.expect("root");
+        let pmax = root.lookup("pids.max").await.expect("pids.max");
+        pmax.write_at(0, b"1").await.expect("pids.max=1");
+
+        let mut handles = Vec::new();
+        for i in 0..8u32 {
+            let fs_c = Arc::clone(&fs);
+            let host_c = Arc::clone(&host);
+            handles.push(std::thread::spawn(move || {
+                fs_c.try_reserve_tgid(500 + i, None).map(|g| {
+                    host_c
+                        .state
+                        .lock_save_irq()
+                        .procs
+                        .insert(500 + i, alloc::vec![500 + i]);
+                    g.commit();
+                })
+            }));
+        }
+        let mut admitted = 0usize;
+        let mut rejected = 0usize;
+        for h in handles {
+            match h.join().expect("thread join") {
+                Ok(()) => admitted += 1,
+                Err(KernelError::TryAgain) => rejected += 1,
+                Err(other) => panic!("unexpected err: {other:?}"),
+            }
+        }
+        assert_eq!(admitted, 1);
+        assert_eq!(rejected, 7);
     }
 }

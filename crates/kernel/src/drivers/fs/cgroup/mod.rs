@@ -79,8 +79,11 @@ pub fn cgroupfs() -> Arc<CgroupFs> {
         .clone()
 }
 
-pub fn check_pids_admission(parent: Option<&Arc<ThreadGroup>>) -> Result<()> {
-    cgroupfs().check_pids_admission(parent.map(|p| p.tgid.value()))
+pub fn try_reserve_tgid(
+    tgid: u32,
+    parent: Option<&Arc<ThreadGroup>>,
+) -> Result<fs_cgroup::PidsReservationGuard<ArchImpl, KernelCgroupHost>> {
+    cgroupfs().try_reserve_tgid(tgid, parent.map(|p| p.tgid.value()))
 }
 
 pub fn register_thread_group(tg: &Arc<ThreadGroup>, parent: Option<&Arc<ThreadGroup>>) {

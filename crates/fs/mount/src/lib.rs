@@ -7,6 +7,7 @@
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use bitflags::bitflags;
@@ -198,6 +199,129 @@ pub enum MountError {
     BindCycle,
     /// Bounded `ramfs` byte or inode quota exhausted (`ENOSPC`).
     QuotaExceeded,
+}
+
+/// Returns effective mount flags after applying user-namespace security coercions.
+///
+/// Inside a user namespace Linux always forces `MS_NOSUID` on newly created
+/// mounts instead of failing the mount syscall, and locks `MNT_LOCK_NOSUID`.
+#[must_use]
+pub const fn effective_mount_flags(flags: MountFlags, in_user_ns: bool) -> MountFlags {
+    if in_user_ns {
+        flags.union(MountFlags::MS_NOSUID)
+    } else {
+        flags
+    }
+}
+
+/// Computes the `MNT_LOCK_*` bitmask locked when a mount is created inside a user namespace.
+#[must_use]
+pub const fn lock_mask_for_user_ns(flags: MountFlags, in_user_ns: bool) -> u64 {
+    if !in_user_ns {
+        return 0;
+    }
+    let mut locked = 0u64;
+    if flags.contains(MountFlags::MS_RDONLY) {
+        locked |= MNT_LOCK_READONLY;
+    }
+    if flags.contains(MountFlags::MS_NOSUID) {
+        locked |= MNT_LOCK_NOSUID;
+    }
+    if flags.contains(MountFlags::MS_NODEV) {
+        locked |= MNT_LOCK_NODEV;
+    }
+    if flags.contains(MountFlags::MS_NOEXEC) {
+        locked |= MNT_LOCK_NOEXEC;
+    }
+    if flags.contains(MountFlags::MS_NOATIME) {
+        locked |= MNT_LOCK_ATIME;
+    }
+    locked
+}
+
+/// Per-mount `(MountFlags, locked_mask)` security state table keyed by `(fs_id, inode_id)`.
+#[derive(Clone, Debug, Default)]
+pub struct MountSecurityTable {
+    entries: BTreeMap<(u64, u64), (MountFlags, u64)>,
+}
+
+impl MountSecurityTable {
+    /// Creates an empty [`MountSecurityTable`].
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+        }
+    }
+
+    /// Records effective flags and user-namespace locks for a mount point.
+    pub fn record_mount(
+        &mut self,
+        key: (u64, u64),
+        flags: MountFlags,
+        in_user_ns: bool,
+    ) -> Result<(), MountError> {
+        if !self.entries.contains_key(&key) {
+            validate_mount_table_insert(self.entries.len())?;
+        }
+        let effective = effective_mount_flags(flags, in_user_ns);
+        let locked = lock_mask_for_user_ns(effective, in_user_ns);
+        self.entries.insert(key, (effective, locked));
+        Ok(())
+    }
+
+    /// Validates and applies a remount against the real stored `(flags, locked)` pair.
+    ///
+    /// When `key` has no recorded entry (for example an early boot mount), an
+    /// in-user-ns remount fails closed as `(MS_NOSUID, MNT_LOCK_NOSUID)` while
+    /// an initial-namespace remount starts from `(empty, 0)`.
+    pub fn remount(
+        &mut self,
+        key: (u64, u64),
+        requested: MountFlags,
+        has_cap_sys_admin: bool,
+        in_user_ns: bool,
+    ) -> Result<MountFlags, MountError> {
+        let (current, locked) = self.entries.get(&key).copied().unwrap_or(if in_user_ns {
+            (MountFlags::MS_NOSUID, MNT_LOCK_NOSUID)
+        } else {
+            (MountFlags::empty(), 0)
+        });
+        validate_suid_remount(locked, current, requested, has_cap_sys_admin, in_user_ns)?;
+        if !self.entries.contains_key(&key) {
+            validate_mount_table_insert(self.entries.len())?;
+        }
+        let new_locked = locked | lock_mask_for_user_ns(requested, in_user_ns);
+        self.entries.insert(key, (requested, new_locked));
+        Ok(requested)
+    }
+
+    /// Returns stored `(MountFlags, locked_mask)` for `key`, if recorded.
+    #[must_use]
+    pub fn get(&self, key: (u64, u64)) -> Option<(MountFlags, u64)> {
+        self.entries.get(&key).copied()
+    }
+
+    /// Returns `true` when `key` has `MS_NOSUID` set.
+    #[must_use]
+    pub fn is_nosuid(&self, key: (u64, u64)) -> bool {
+        self.entries
+            .get(&key)
+            .is_some_and(|(f, _)| f.contains(MountFlags::MS_NOSUID))
+    }
+
+    /// Returns `true` when `key` has `MS_NOEXEC` set.
+    #[must_use]
+    pub fn is_noexec(&self, key: (u64, u64)) -> bool {
+        self.entries
+            .get(&key)
+            .is_some_and(|(f, _)| f.contains(MountFlags::MS_NOEXEC))
+    }
+
+    /// Removes stored state for an unmounted `key`.
+    pub fn remove(&mut self, key: (u64, u64)) {
+        self.entries.remove(&key);
+    }
 }
 
 /// Validates that inserting one more mount keeps the table within [`MAX_MOUNTS`].
@@ -845,6 +969,61 @@ mod tests {
     }
 
     #[test]
+    fn mount_security_table_enforces_locked_nosuid_even_for_cap_sys_admin() {
+        let mut tbl = MountSecurityTable::new();
+        let key = (7, 42);
+        let init_flags = MountFlags::MS_NOSUID | MountFlags::MS_NOEXEC;
+        tbl.record_mount(key, init_flags, true)
+            .expect("record userns mount");
+        assert!(tbl.is_nosuid(key));
+        assert!(tbl.is_noexec(key));
+        assert_eq!(
+            tbl.get(key).expect("entry").1,
+            MNT_LOCK_NOSUID | MNT_LOCK_NOEXEC
+        );
+        // Even CAP_SYS_ADMIN in init user-ns cannot clear a locked MNT_LOCK_NOSUID bit.
+        assert_eq!(
+            tbl.remount(key, MountFlags::MS_NOEXEC, true, false),
+            Err(MountError::LockedFlagViolation)
+        );
+        assert!(tbl.is_nosuid(key));
+        // Adding MS_RDONLY while preserving locked bits succeeds and updates stored flags.
+        let updated = tbl
+            .remount(key, init_flags | MountFlags::MS_RDONLY, true, false)
+            .expect("tighten remount");
+        assert!(updated.contains(MountFlags::MS_RDONLY));
+        assert!(tbl.is_nosuid(key));
+
+        // Unlocked init-ns mount allows CAP_SYS_ADMIN in init user-ns to clear MS_NOSUID.
+        let key2 = (8, 1);
+        tbl.record_mount(key2, MountFlags::MS_NOSUID, false)
+            .expect("record init mount");
+        assert_eq!(
+            tbl.remount(key2, MountFlags::empty(), false, false),
+            Err(MountError::PermissionDenied)
+        );
+        assert_eq!(
+            tbl.remount(key2, MountFlags::empty(), true, false),
+            Ok(MountFlags::empty())
+        );
+        assert!(!tbl.is_nosuid(key2));
+        tbl.remove(key2);
+        assert_eq!(tbl.get(key2), None);
+
+        // Inside a user namespace, flags=0 (e.g. unprivileged overlay) succeeds
+        // with MS_NOSUID forced and MNT_LOCK_NOSUID locked.
+        let key3 = (9, 3);
+        tbl.record_mount(key3, MountFlags::empty(), true)
+            .expect("record userns overlay flags=0");
+        assert!(tbl.is_nosuid(key3));
+        assert_eq!(tbl.get(key3).expect("entry3").1, MNT_LOCK_NOSUID);
+        assert_eq!(
+            tbl.remount(key3, MountFlags::empty(), true, false),
+            Err(MountError::LockedFlagViolation)
+        );
+    }
+
+    #[test]
     fn zfs_mount_option_validation() {
         assert_eq!(
             format_zfs_mount_options(Some("raidz:/dev/a"), "", true, true),
@@ -1068,6 +1247,26 @@ mod kani_proofs {
             }
         } else {
             assert_eq!(q.used_bytes(), 0);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_lock_mask_for_user_ns_locks_nosuid() {
+        let flags = MountFlags::from_bits_truncate(kani::any::<u64>());
+        let in_user_ns: bool = kani::any();
+        let locked = lock_mask_for_user_ns(flags, in_user_ns);
+        if in_user_ns && flags.contains(MountFlags::MS_NOSUID) {
+            assert!((locked & MNT_LOCK_NOSUID) != 0);
+            let req = MountFlags::from_bits_truncate(kani::any::<u64>());
+            if !req.contains(MountFlags::MS_NOSUID) {
+                assert_eq!(
+                    validate_suid_remount(locked, flags, req, true, false),
+                    Err(MountError::LockedFlagViolation)
+                );
+            }
+        }
+        if !in_user_ns {
+            assert_eq!(locked, 0);
         }
     }
 }

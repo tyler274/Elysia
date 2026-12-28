@@ -850,6 +850,7 @@ dependencies = [
  "async-trait",
  "elysia-core",
  "elysia-memory",
+ "elysia-mount",
  "elysia-sync",
  "elysia-vfs",
  "proptest",

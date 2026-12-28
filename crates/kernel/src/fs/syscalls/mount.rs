@@ -15,11 +15,13 @@ use async_trait::async_trait;
 use core::ffi::c_char;
 use elysia_lib::{
     error::{FsError, KernelError, Result},
-    fs::{OpenFlags, path::Path},
+    fs::{Inode, OpenFlags, path::Path},
     memory::address::{TUA, UA},
     proc::caps::CapabilitiesFlags,
 };
 use mount::*;
+
+static MOUNT_SEC: SpinLock<MountSecurityTable> = SpinLock::new(MountSecurityTable::new());
 
 async fn read_opt_cstr(ptr: TUA<c_char>, buf: &mut [u8]) -> Result<Option<&str>> {
     if ptr.is_null() {
@@ -29,15 +31,24 @@ async fn read_opt_cstr(ptr: TUA<c_char>, buf: &mut [u8]) -> Result<Option<&str>>
     }
 }
 
+async fn resolve_user_path(
+    ptr: TUA<c_char>,
+    task: &Arc<crate::process::Task>,
+) -> Result<Arc<dyn Inode>> {
+    let mut buf = [0u8; 1024];
+    let p = UserCStr::from_ptr(ptr).copy_from_user(&mut buf).await?;
+    VFS.resolve_path(Path::new(p), VFS.root_inode(), task).await
+}
+
 fn map_mount_err(err: MountError) -> KernelError {
     match err {
         MountError::PermissionDenied | MountError::LockedFlagViolation => {
-            elysia_lib::error::FsError::PermissionDenied.into()
+            FsError::PermissionDenied.into()
         }
         MountError::InvalidValue => KernelError::InvalidValue,
         MountError::OpNotSupported => KernelError::OpNotSupported,
         MountError::MountLimitExceeded | MountError::QuotaExceeded => KernelError::NoSpace,
-        MountError::BindCycle => elysia_lib::error::FsError::Loop.into(),
+        MountError::BindCycle => FsError::Loop.into(),
     }
 }
 
@@ -66,21 +77,19 @@ pub async fn sys_mount(
     crate::process::capsicum::check_global(&ctx.shared().process)?;
     let (has_cap, in_user_ns) = check_mount_capable(ctx.shared())?;
     let flags = MountFlags::from_bits_truncate(flags as u64);
-    if classify_mount_flags(flags) == MountAction::NoopPropagation {
+    if mount::classify_mount_flags(flags) == MountAction::NoopPropagation {
         return Ok(0);
     }
-    let (mut dev_buf, mut dir_buf, mut type_buf) = ([0u8; 1024], [0u8; 1024], [0u8; 1024]);
+    let (mut dev_buf, mut type_buf) = ([0u8; 1024], [0u8; 1024]);
     let dev_name = read_opt_cstr(dev_name, &mut dev_buf).await?;
-    let dir_name = UserCStr::from_ptr(dir_name)
-        .copy_from_user(&mut dir_buf)
-        .await?;
-    let mount_point = VFS
-        .resolve_path(Path::new(dir_name), VFS.root_inode(), ctx.shared())
-        .await?;
+    let mount_point = resolve_user_path(dir_name, ctx.shared()).await?;
     let fs_type = read_opt_cstr(type_, &mut type_buf).await?;
+    let mp_key = (mount_point.id().fs_id(), mount_point.id().inode_id());
     if flags.contains(MountFlags::MS_REMOUNT) {
-        let _ = is_remount_fstype_agnostic(fs_type);
-        validate_suid_remount(0, MountFlags::MS_NOSUID, flags, has_cap, in_user_ns)
+        let _ = mount::is_remount_fstype_agnostic(fs_type);
+        MOUNT_SEC
+            .lock_save_irq()
+            .remount(mp_key, flags, has_cap, in_user_ns)
             .map_err(map_mount_err)?;
         return Ok(0);
     }
@@ -92,10 +101,11 @@ pub async fn sys_mount(
         VFS.bind_mount(mount_point, src_inode, ctx.shared()).await?;
         return Ok(0);
     }
-    if !allows_suid_mount(flags, has_cap, in_user_ns) {
-        return Err(elysia_lib::error::FsError::PermissionDenied.into());
+    let eff = mount::effective_mount_flags(flags, in_user_ns);
+    if !allows_suid_mount(eff, has_cap, in_user_ns) {
+        return Err(FsError::PermissionDenied.into());
     }
-    let fs_name = resolve_driver_name(fs_type.or(dev_name).ok_or(KernelError::NotSupported)?);
+    let fs_name = mount::normalize_fs_name(fs_type.or(dev_name).ok_or(KernelError::NotSupported)?);
     let mut data_buf = [0u8; 2048];
     let zfs_options;
     let data_ptr = TUA::<c_char>::from_value(data.value());
@@ -108,9 +118,13 @@ pub async fn sys_mount(
                 .await?
         };
         let s = core::str::from_utf8(raw).map_err(|_| KernelError::OpNotSupported)?;
-        let ro = flags.contains(MountFlags::MS_RDONLY);
-        zfs_options =
-            format_zfs_mount_options(dev_name, s, ro, in_user_ns).map_err(map_mount_err)?;
+        zfs_options = mount::format_zfs_mount_options(
+            dev_name,
+            s,
+            flags.contains(MountFlags::MS_RDONLY),
+            in_user_ns,
+        )
+        .map_err(map_mount_err)?;
         zfs_options.as_deref()
     } else {
         read_opt_cstr(data_ptr, &mut data_buf).await?
@@ -119,12 +133,9 @@ pub async fn sys_mount(
     #[cfg(target_arch = "x86_64")]
     let blkdev = dev_name.and_then(|name| {
         crate::drivers::virtio::block_device_by_name(name).or_else(|| {
-            let short = name.strip_prefix("/dev/").unwrap_or(name);
-            if short == "nvme0n1" {
-                crate::drivers::nvme::primary_nvme_block_device()
-            } else {
-                None
-            }
+            (name.strip_prefix("/dev/").unwrap_or(name) == "nvme0n1")
+                .then(crate::drivers::nvme::primary_nvme_block_device)
+                .flatten()
         })
     });
     #[cfg(not(target_arch = "x86_64"))]
@@ -138,18 +149,20 @@ pub async fn sys_mount(
         ctx.shared(),
     )
     .await?;
+    MOUNT_SEC
+        .lock_save_irq()
+        .record_mount(mp_key, flags, in_user_ns)
+        .map_err(map_mount_err)?;
     Ok(0)
 }
 
 pub async fn sys_umount2(ctx: &ProcessCtx, target: TUA<c_char>, _flags: i32) -> Result<usize> {
     crate::process::capsicum::check_global(&ctx.shared().process)?;
     check_mount_capable(ctx.shared())?;
-    let mut buf = [0u8; 1024];
-    let target_path = UserCStr::from_ptr(target).copy_from_user(&mut buf).await?;
-    let target_inode = VFS
-        .resolve_path(Path::new(target_path), VFS.root_inode(), ctx.shared())
-        .await?;
+    let target_inode = resolve_user_path(target, ctx.shared()).await?;
+    let key = (target_inode.id().fs_id(), target_inode.id().inode_id());
     VFS.unmount(target_inode, ctx.shared()).await?;
+    MOUNT_SEC.lock_save_irq().remove(key);
     Ok(0)
 }
 
@@ -176,16 +189,6 @@ impl FileOps for OpenTreeFile {
     }
     async fn writeat(&mut self, _b: UA, _c: usize, _o: u64) -> Result<usize> {
         Err(KernelError::BadFd)
-    }
-}
-
-const fn map_mount_err(err: MountError) -> KernelError {
-    match err {
-        MountError::PermissionDenied | MountError::LockedFlagViolation => KernelError::NotPermitted,
-        MountError::InvalidValue => KernelError::InvalidValue,
-        MountError::OpNotSupported => KernelError::OpNotSupported,
-        MountError::MountLimitExceeded => KernelError::NoSpace,
-        MountError::BindCycle => KernelError::Fs(FsError::Loop),
     }
 }
 

@@ -16,6 +16,7 @@ path = "src/lib.rs"
 async-trait = { workspace = true }
 elysia-core = { workspace = true }
 memory = { workspace = true, features = ["alloc"] }
+mount = { workspace = true }
 sync = { workspace = true }
 vfs = { workspace = true }
 

@@ -111,8 +111,11 @@ pub async fn sys_clone(
                 current_task.process.clone()
             };
 
-            crate::drivers::fs::cgroup::check_pids_admission(Some(&tgid_parent))?;
-            tgid_parent.new_child(flags.contains(CloneFlags::CLONE_SIGHAND), tid)
+            let pids_guard =
+                crate::drivers::fs::cgroup::try_reserve_tgid(tid.value(), Some(&tgid_parent))?;
+            let child = tgid_parent.new_child(flags.contains(CloneFlags::CLONE_SIGHAND), tid);
+            pids_guard.commit();
+            child
         };
 
         let vm = if flags.contains(CloneFlags::CLONE_VM) {

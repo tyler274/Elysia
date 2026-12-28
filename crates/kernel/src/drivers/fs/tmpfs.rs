@@ -1,30 +1,28 @@
-use crate::{
-    arch::ArchImpl,
-    drivers::Driver,
-    fs::FilesystemDriver,
-    memory::{PageOffsetTranslator, page::PgAllocGetter},
-};
+use crate::memory::{PageOffsetTranslator, page::PgAllocGetter};
+use crate::{arch::ArchImpl, drivers::Driver, fs::FilesystemDriver};
 use alloc::{boxed::Box, sync::Arc};
 use async_trait::async_trait;
-use elysia_lib::{
-    error::{KernelError, Result},
-    fs::{BlockDevice, Filesystem},
-};
-use log::warn;
+use elysia_lib::error::{KernelError, Result};
+use elysia_lib::fs::{BlockDevice, Filesystem, filesystems::tmpfs::TmpFs};
 
-pub struct TmpFsDriver {}
+type KTmpFs = TmpFs<ArchImpl, PgAllocGetter, PageOffsetTranslator>;
+
+pub struct TmpFsDriver(bool);
 
 impl TmpFsDriver {
     pub fn new() -> Self {
-        Self {}
+        Self(false)
+    }
+
+    pub fn ramfs() -> Self {
+        Self(true)
     }
 }
 
 impl Driver for TmpFsDriver {
     fn name(&self) -> &'static str {
-        "tmpfs"
+        if self.0 { "ramfs" } else { "tmpfs" }
     }
-
     fn as_filesystem_driver(self: Arc<Self>) -> Option<Arc<dyn FilesystemDriver>> {
         Some(self)
     }
@@ -34,19 +32,17 @@ impl Driver for TmpFsDriver {
 impl FilesystemDriver for TmpFsDriver {
     async fn construct(
         &self,
-        fs_id: u64,
-        device: Option<Box<dyn BlockDevice>>,
+        id: u64,
+        dev: Option<Box<dyn BlockDevice>>,
     ) -> Result<Arc<dyn Filesystem>> {
-        match device {
-            Some(_) => {
-                warn!("Unexpected block device for tmpfs");
-                Err(KernelError::InvalidValue)
-            }
-            None => Ok(elysia_lib::fs::filesystems::tmpfs::TmpFs::<
-                ArchImpl,
-                PgAllocGetter,
-                PageOffsetTranslator,
-            >::new(fs_id)),
+        if dev.is_some() {
+            log::warn!("Unexpected block device for tmpfs/ramfs");
+            return Err(KernelError::InvalidValue);
         }
+        Ok(if self.0 {
+            KTmpFs::new_ramfs(id, mount::RAMFS_DEFAULT_MAX_BYTES, mount::RAMFS_MAX_INODES)
+        } else {
+            KTmpFs::new(id)
+        })
     }
 }

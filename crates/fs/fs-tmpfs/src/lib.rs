@@ -53,6 +53,20 @@ where
 {
     blocks: Vec<ClaimedPage<C, G, T>>,
     size: usize,
+    quota: Option<Arc<mount::AtomicRamfsQuota>>,
+}
+
+impl<C, G, T> Drop for TmpFsRegInner<C, G, T>
+where
+    C: CpuOps,
+    G: PageAllocGetter<C>,
+    T: AddressTranslator<()>,
+{
+    fn drop(&mut self) {
+        if let Some(q) = &self.quota {
+            q.free_bytes(self.blocks.len() as u64 * BLOCK_SZ as u64);
+        }
+    }
 }
 
 impl<C, G, T> TmpFsRegInner<C, G, T>
@@ -68,8 +82,19 @@ where
         // Ensure no discontinuity. If we write to block 5, blocks 0-4 must exist.
         // We allocate and push up to and including the target block_idx.
         while self.blocks.len() <= block_idx {
-            let new_page = ClaimedPage::<C, G, T>::alloc_zeroed()?;
-            self.blocks.push(new_page);
+            if let Some(q) = &self.quota {
+                q.try_alloc_bytes(BLOCK_SZ as u64)
+                    .map_err(|_| KernelError::NoSpace)?;
+            }
+            match ClaimedPage::<C, G, T>::alloc_zeroed() {
+                Ok(new_page) => self.blocks.push(new_page),
+                Err(err) => {
+                    if let Some(q) = &self.quota {
+                        q.free_bytes(BLOCK_SZ as u64);
+                    }
+                    return Err(err);
+                }
+            }
         }
 
         Ok(&mut self.blocks[block_idx])
@@ -93,7 +118,11 @@ where
     G: PageAllocGetter<C>,
     T: AddressTranslator<()>,
 {
-    fn new(id: InodeId, permissions: FilePermissions) -> Result<Self> {
+    fn new(
+        id: InodeId,
+        permissions: FilePermissions,
+        quota: Option<Arc<mount::AtomicRamfsQuota>>,
+    ) -> Result<Self> {
         Ok(Self {
             id,
             attr: SpinLockIrq::new(FileAttr {
@@ -107,6 +136,7 @@ where
             inner: SpinLockIrq::new(TmpFsRegInner {
                 blocks: Vec::new(),
                 size: 0,
+                quota,
             }),
         })
     }
@@ -232,7 +262,13 @@ where
             let new_blk_count = new_size.div_ceil(BLOCK_SZ);
 
             // Drop excess ClaimedPage entries to return frames to the allocator.
+            let old_blk_count = inner.blocks.len();
             inner.blocks.truncate(new_blk_count);
+            if old_blk_count > new_blk_count
+                && let Some(q) = &inner.quota
+            {
+                q.free_bytes((old_blk_count - new_blk_count) as u64 * BLOCK_SZ as u64);
+            }
 
             // Zero out trailing data in the last retained page. This is POSIX
             // behavior: bytes past the new EOF must appear as zero if we extend
@@ -398,17 +434,33 @@ where
         }
 
         let fs = self.fs.upgrade().ok_or(FsError::InvalidFs)?;
+        if let Some(q) = &fs.quota {
+            q.try_alloc_inode().map_err(|_| KernelError::NoSpace)?;
+        }
         let new_id = fs.alloc_inode_id();
         let inode_id = InodeId::from_fsid_and_inodeid(fs.id(), new_id);
 
         let inode: Arc<dyn Inode> = match file_type {
-            FileType::File => Arc::new(TmpFsReg::<C, G, T>::new(inode_id, mode)?),
+            FileType::File => match TmpFsReg::<C, G, T>::new(inode_id, mode, fs.quota.clone()) {
+                Ok(reg) => Arc::new(reg),
+                Err(err) => {
+                    if let Some(q) = &fs.quota {
+                        q.free_inode();
+                    }
+                    return Err(err);
+                }
+            },
             FileType::Directory => {
                 let dir = TmpFsDirInode::<C, G, T>::new(new_id, self.fs.clone(), mode);
                 *dir.case_sensitivity.lock_save_irq() = case_mode;
                 dir
             }
-            _ => return Err(KernelError::NotSupported),
+            _ => {
+                if let Some(q) = &fs.quota {
+                    q.free_inode();
+                }
+                return Err(KernelError::NotSupported);
+            }
         };
 
         entries.push(TmpFsDirEnt {
@@ -436,6 +488,12 @@ where
 
         if let Ok(mut attr) = removed_inode.getattr().await {
             attr.nlinks = attr.nlinks.saturating_sub(1);
+            if attr.nlinks == 0
+                && let Some(fs) = self.fs.upgrade()
+                && let Some(q) = &fs.quota
+            {
+                q.free_inode();
+            }
             let _ = removed_inode.setattr(attr).await;
         }
         Ok(())
@@ -495,6 +553,9 @@ where
         }
 
         let fs = self.fs.upgrade().ok_or(FsError::InvalidFs)?;
+        if let Some(q) = &fs.quota {
+            q.try_alloc_inode().map_err(|_| KernelError::NoSpace)?;
+        }
         let new_id = fs.alloc_inode_id();
         let inode_id = InodeId::from_fsid_and_inodeid(fs.id(), new_id);
 
@@ -818,6 +879,8 @@ where
     T: AddressTranslator<()>,
 {
     id: u64,
+    magic: u64,
+    quota: Option<Arc<mount::AtomicRamfsQuota>>,
     next_inode_id: AtomicU64,
     root: Arc<TmpFsDirInode<C, G, T>>,
     pg_allocator: PhantomData<G>,
@@ -832,12 +895,30 @@ where
 {
     /// Creates a new tmpfs instance with the given filesystem ID.
     pub fn new(fs_id: u64) -> Arc<Self> {
+        Self::new_inner(fs_id, 0x0102_1994, None)
+    }
+
+    /// Creates a bounded quota-capped `ramfs` instance enforcing `max_bytes`
+    /// and `max_inodes` via [`mount::AtomicRamfsQuota`].
+    pub fn new_ramfs(fs_id: u64, max_bytes: u64, max_inodes: u64) -> Arc<Self> {
+        Self::new_inner(
+            fs_id,
+            mount::RAMFS_MAGIC,
+            Some(Arc::new(mount::AtomicRamfsQuota::new(
+                max_bytes, max_inodes,
+            ))),
+        )
+    }
+
+    fn new_inner(fs_id: u64, magic: u64, quota: Option<Arc<mount::AtomicRamfsQuota>>) -> Arc<Self> {
         Arc::new_cyclic(|weak_fs| {
             let root =
                 TmpFsDirInode::new(1, weak_fs.clone(), FilePermissions::from_bits_retain(0o766));
 
             Self {
                 id: fs_id,
+                magic,
+                quota,
                 next_inode_id: AtomicU64::new(2),
                 root,
                 pg_allocator: PhantomData,
@@ -868,7 +949,7 @@ where
     }
 
     fn magic(&self) -> u64 {
-        0x01021994 // Tmpfs magic number
+        self.magic
     }
 }
 
@@ -932,6 +1013,7 @@ mod tests {
         let reg = TmpFsReg::new(
             InodeId::from_fsid_and_inodeid(0, 1024),
             FilePermissions::all(),
+            None,
         )
         .unwrap();
         (fs, reg)
@@ -1469,5 +1551,67 @@ mod tests {
             Err(KernelError::Fs(FsError::AlreadyExists))
         ));
         assert_eq!(f.getattr().await.unwrap().nlinks, before);
+    }
+
+    #[tokio::test]
+    async fn ramfs_enforces_byte_and_inode_quotas() {
+        init_allocator();
+        let fs = TestTmpFs::new_ramfs(42, BLOCK_SZ as u64 * 2, 2);
+        assert_eq!(fs.magic(), mount::RAMFS_MAGIC);
+        let root = fs.root_inode().await.expect("root");
+        let f1 = root
+            .create(
+                "k1",
+                FileType::File,
+                FilePermissions::from_bits_retain(0o600),
+                None,
+            )
+            .await
+            .expect("create k1");
+        let f2 = root
+            .create(
+                "k2",
+                FileType::File,
+                FilePermissions::from_bits_retain(0o600),
+                None,
+            )
+            .await
+            .expect("create k2");
+        assert!(matches!(
+            root.create(
+                "k3",
+                FileType::File,
+                FilePermissions::from_bits_retain(0o600),
+                None
+            )
+            .await,
+            Err(KernelError::NoSpace)
+        ));
+        let page = vec![0x5Au8; BLOCK_SZ];
+        assert_eq!(f1.write_at(0, &page).await.expect("blk0"), BLOCK_SZ);
+        assert_eq!(
+            f1.write_at(BLOCK_SZ as u64, &page).await.expect("blk1"),
+            BLOCK_SZ
+        );
+        assert!(matches!(
+            f2.write_at(0, &page).await,
+            Err(KernelError::NoSpace)
+        ));
+        f1.truncate(BLOCK_SZ as u64).await.expect("shrink f1");
+        assert_eq!(
+            f2.write_at(0, &page).await.expect("f2 fits after shrink"),
+            BLOCK_SZ
+        );
+        root.unlink("k2").await.expect("unlink k2");
+        assert!(
+            root.create(
+                "k3",
+                FileType::File,
+                FilePermissions::from_bits_retain(0o600),
+                None
+            )
+            .await
+            .is_ok()
+        );
     }
 }
