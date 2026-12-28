@@ -1214,6 +1214,31 @@ fn test_proc_fd_magic_link_semantics() {
             assert!(fd >= 0, "{label}: {:?}", std::io::Error::last_os_error());
             assert_eq!(libc::close(fd), 0);
         }
+        let d = CString::new("/tmp").unwrap();
+        let l = CString::new("/dev/m45_25_stdin").unwrap();
+        let t = CString::new("/proc/self/fd/0").unwrap();
+        assert_eq!(libc::symlink(t.as_ptr(), l.as_ptr()), 0);
+        assert_eq!(
+            fs::read_link("/dev/m45_25_stdin").unwrap().to_str(),
+            Some("/proc/self/fd/0")
+        );
+        assert_eq!(
+            fs::read_link("/tmp").unwrap_err().raw_os_error(),
+            Some(libc::EINVAL)
+        );
+        assert_eq!(
+            libc::openat(
+                libc::AT_FDCWD,
+                d.as_ptr(),
+                libc::O_TMPFILE | libc::O_RDWR | libc::O_CLOEXEC,
+                0o644
+            ),
+            -1
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::EOPNOTSUPP)
+        );
         let child = libc::fork();
         assert!(child >= 0);
         if child == 0 {

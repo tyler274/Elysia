@@ -580,13 +580,26 @@ where
     async fn readlink(&self) -> Result<PathBuf> {
         let inner = self.inner.lock().await;
         if inner.file_type() != ext4plus::FileType::Symlink {
-            return Err(KernelError::NotSupported);
+            return Err(FsError::InvalidInput.into());
+        }
+        let size = inner.size_in_bytes();
+        if size == 0 {
+            return Err(FsError::InvalidInput.into());
         }
         let fs = self.fs_ref.upgrade().unwrap();
-        // Conversion has to ensure path is valid UTF-8 (O(n) time).
-        let target = inner.symlink_target(&fs.inner).await.map_err(ext4_err)?;
-        let target_str = target.to_str().map_err(|_| KernelError::InvalidValue)?;
-        Ok(PathBuf::from(target_str))
+        match inner.symlink_target(&fs.inner).await {
+            Ok(target) => {
+                let target_str = target.to_str().map_err(|_| KernelError::InvalidValue)?;
+                Ok(PathBuf::from(target_str))
+            }
+            Err(Ext4Error::Corrupt(_)) if size == 60 => {
+                if let Some(target) = fs.disk.read_fast_symlink_60(&fs.dev, self.id).await? {
+                    return Ok(target);
+                }
+                Err(FsError::InvalidFs.into())
+            }
+            Err(err) => Err(ext4_err(err)),
+        }
     }
 
     async fn rename_from(

@@ -70,67 +70,12 @@ pub fn validate_dev_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// In-memory device virtual filesystem parameterized over CPU interrupt-save ops.
-pub struct DevFs<C: CpuOps> {
-    root: Arc<DevFsINode<C>>,
+struct DevFsCounters {
     next_inode_id: AtomicU64,
     node_count: AtomicU64,
 }
 
-impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
-    /// Creates a new [`DevFs`] populated with `/shm`, `/pts`, and `/fd -> /proc/self/fd`.
-    #[must_use]
-    pub fn new() -> Arc<Self> {
-        let shm = DevFsINode {
-            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 1),
-            attr: SpinLock::new(FileAttr {
-                file_type: FileType::Directory,
-                permissions: FilePermissions::from_bits_retain(0o755),
-                ..FileAttr::default()
-            }),
-            kind: InodeKind::Directory(SpinLock::new(BTreeMap::new())),
-        };
-        let fd_link = DevFsINode {
-            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 2),
-            attr: SpinLock::new(FileAttr {
-                id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 2),
-                file_type: FileType::Symlink,
-                permissions: FilePermissions::from_bits_retain(0o777),
-                ..FileAttr::default()
-            }),
-            kind: InodeKind::Symlink("/proc/self/fd".to_string()),
-        };
-        let pts = DevFsINode {
-            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 3),
-            attr: SpinLock::new(FileAttr {
-                id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 3),
-                file_type: FileType::Directory,
-                permissions: FilePermissions::from_bits_retain(0o755),
-                ..FileAttr::default()
-            }),
-            kind: InodeKind::Directory(SpinLock::new(BTreeMap::new())),
-        };
-        let mut root_children = BTreeMap::new();
-        root_children.insert("shm".to_string(), Arc::new(shm));
-        root_children.insert("fd".to_string(), Arc::new(fd_link));
-        root_children.insert("pts".to_string(), Arc::new(pts));
-        let root_inode = Arc::new(DevFsINode {
-            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 0),
-            attr: SpinLock::new(FileAttr {
-                file_type: FileType::Directory,
-                permissions: FilePermissions::from_bits_retain(0o755),
-                ..FileAttr::default()
-            }),
-            kind: InodeKind::Directory(SpinLock::new(root_children)),
-        });
-
-        Arc::new(Self {
-            root: root_inode,
-            next_inode_id: AtomicU64::new(4),
-            node_count: AtomicU64::new(4),
-        })
-    }
-
+impl DevFsCounters {
     fn alloc_inode_id(&self) -> Result<InodeId> {
         let mut cur = self.next_inode_id.load(Ordering::Acquire);
         loop {
@@ -182,6 +127,86 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             }
         }
     }
+}
+
+/// In-memory device virtual filesystem parameterized over CPU interrupt-save ops.
+pub struct DevFs<C: CpuOps> {
+    root: Arc<DevFsINode<C>>,
+    counters: Arc<DevFsCounters>,
+}
+
+impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
+    /// Creates a new [`DevFs`] populated with `/shm`, `/pts`, and `/fd -> /proc/self/fd`.
+    #[must_use]
+    pub fn new() -> Arc<Self> {
+        let counters = Arc::new(DevFsCounters {
+            next_inode_id: AtomicU64::new(4),
+            node_count: AtomicU64::new(4),
+        });
+        let shm = DevFsINode {
+            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 1),
+            attr: SpinLock::new(FileAttr {
+                file_type: FileType::Directory,
+                permissions: FilePermissions::from_bits_retain(0o755),
+                ..FileAttr::default()
+            }),
+            kind: InodeKind::Directory(SpinLock::new(BTreeMap::new())),
+            counters: counters.clone(),
+        };
+        let fd_link = DevFsINode {
+            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 2),
+            attr: SpinLock::new(FileAttr {
+                id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 2),
+                file_type: FileType::Symlink,
+                permissions: FilePermissions::from_bits_retain(0o777),
+                ..FileAttr::default()
+            }),
+            kind: InodeKind::Symlink("/proc/self/fd".to_string()),
+            counters: counters.clone(),
+        };
+        let pts = DevFsINode {
+            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 3),
+            attr: SpinLock::new(FileAttr {
+                id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 3),
+                file_type: FileType::Directory,
+                permissions: FilePermissions::from_bits_retain(0o755),
+                ..FileAttr::default()
+            }),
+            kind: InodeKind::Directory(SpinLock::new(BTreeMap::new())),
+            counters: counters.clone(),
+        };
+        let mut root_children = BTreeMap::new();
+        root_children.insert("shm".to_string(), Arc::new(shm));
+        root_children.insert("fd".to_string(), Arc::new(fd_link));
+        root_children.insert("pts".to_string(), Arc::new(pts));
+        let root_inode = Arc::new(DevFsINode {
+            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 0),
+            attr: SpinLock::new(FileAttr {
+                file_type: FileType::Directory,
+                permissions: FilePermissions::from_bits_retain(0o755),
+                ..FileAttr::default()
+            }),
+            kind: InodeKind::Directory(SpinLock::new(root_children)),
+            counters: counters.clone(),
+        });
+
+        Arc::new(Self {
+            root: root_inode,
+            counters,
+        })
+    }
+
+    fn alloc_inode_id(&self) -> Result<InodeId> {
+        self.counters.alloc_inode_id()
+    }
+
+    fn reserve_node_slot(&self) -> Result<()> {
+        self.counters.reserve_node_slot()
+    }
+
+    fn release_node_slot(&self) {
+        self.counters.release_node_slot();
+    }
 
     /// Creates a symbolic link at `/dev/<name>` pointing to `target`.
     pub fn symlink(&self, name: String, target: String) -> Result<()> {
@@ -214,6 +239,7 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
                 ..FileAttr::default()
             }),
             kind: InodeKind::Symlink(target),
+            counters: self.counters.clone(),
         });
 
         children.insert(name, new_inode);
@@ -255,6 +281,7 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
                 ..FileAttr::default()
             }),
             kind: InodeKind::CharDevice { device_id },
+            counters: self.counters.clone(),
         });
 
         children.insert(name, new_inode);
@@ -298,6 +325,7 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
                         ..FileAttr::default()
                     }),
                     kind: InodeKind::Directory(SpinLock::new(BTreeMap::new())),
+                    counters: self.counters.clone(),
                 });
                 root_map.insert(dir_name.to_string(), created.clone());
                 created
@@ -330,6 +358,7 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
                 ..FileAttr::default()
             }),
             kind: InodeKind::CharDevice { device_id },
+            counters: self.counters.clone(),
         });
         children.insert(name.to_string(), new_inode);
         Ok(())
@@ -409,6 +438,7 @@ struct DevFsINode<C: CpuOps> {
     id: InodeId,
     attr: SpinLock<FileAttr, C>,
     kind: InodeKind<C>,
+    counters: Arc<DevFsCounters>,
 }
 
 #[async_trait]
@@ -445,8 +475,41 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for DevFsINode<C> {
     async fn readlink(&self) -> Result<PathBuf> {
         match &self.kind {
             InodeKind::Symlink(target) => Ok(PathBuf::from(target.as_str())),
-            _ => Err(KernelError::InvalidValue),
+            _ => Err(FsError::InvalidInput.into()),
         }
+    }
+
+    async fn symlink(&self, name: &str, target: &vfs::path::Path) -> Result<()> {
+        validate_dev_name(name)?;
+        validate_symlink_target(target.as_str())?;
+        let InodeKind::Directory(ref children) = self.kind else {
+            return Err(FsError::NotADirectory.into());
+        };
+        let mut children = children.lock_save_irq();
+        if children.contains_key(name) {
+            return Err(FsError::AlreadyExists.into());
+        }
+        self.counters.reserve_node_slot()?;
+        let id = match self.counters.alloc_inode_id() {
+            Ok(id) => id,
+            Err(err) => {
+                self.counters.release_node_slot();
+                return Err(err);
+            }
+        };
+        let node = Arc::new(DevFsINode {
+            id,
+            attr: SpinLock::new(FileAttr {
+                id,
+                file_type: FileType::Symlink,
+                permissions: FilePermissions::from_bits_retain(0o777),
+                ..FileAttr::default()
+            }),
+            kind: InodeKind::Symlink(target.as_str().to_string()),
+            counters: self.counters.clone(),
+        });
+        children.insert(name.to_string(), node);
+        Ok(())
     }
 
     async fn setattr(&self, attr: FileAttr) -> Result<()> {
@@ -696,6 +759,26 @@ mod tests {
             stderr.readlink().await.expect("readlink").as_str(),
             "/proc/self/fd/2"
         );
+        // VFS Inode::symlink works directly on /dev directories (for systemd /dev/stdin).
+        root.symlink("stdin", vfs::path::Path::new("/proc/self/fd/0"))
+            .await
+            .expect("inode symlink stdin");
+        assert_eq!(
+            root.lookup("stdin")
+                .await
+                .expect("stdin")
+                .readlink()
+                .await
+                .expect("readlink stdin")
+                .as_str(),
+            "/proc/self/fd/0"
+        );
+        assert_eq!(
+            root.symlink("stdin", vfs::path::Path::new("/proc/self/fd/0"))
+                .await,
+            Err(FsError::AlreadyExists.into())
+        );
+        assert_eq!(root.readlink().await, Err(FsError::InvalidInput.into()));
     }
 
     #[test]
@@ -722,7 +805,9 @@ mod loom_tests {
         loom::model(|| {
             let fs = Arc::new(DevFs::<MockCpuOps>::new());
             // Start near MAX_DEVFS_NODES to exhaustively test concurrent cap race.
-            fs.node_count.store(MAX_DEVFS_NODES - 1, Ordering::Release);
+            fs.counters
+                .node_count
+                .store(MAX_DEVFS_NODES - 1, Ordering::Release);
             let f1 = Arc::clone(&fs);
             let f2 = Arc::clone(&fs);
             let t1 = thread::spawn(move || {
@@ -744,7 +829,10 @@ mod loom_tests {
             let (id1, _) = t1.join().expect("t1");
             let (id2, _) = t2.join().expect("t2");
             assert_ne!(id1, id2);
-            assert_eq!(fs.node_count.load(Ordering::Acquire), MAX_DEVFS_NODES - 1);
+            assert_eq!(
+                fs.counters.node_count.load(Ordering::Acquire),
+                MAX_DEVFS_NODES - 1
+            );
         });
     }
 }

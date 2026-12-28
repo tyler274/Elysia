@@ -837,6 +837,9 @@ impl VFS {
         mode: FilePermissions,
         task: &Arc<Task>,
     ) -> Result<Arc<OpenFile>> {
+        if flags.contains(OpenFlags::O_TMPFILE) {
+            return Err(KernelError::OpNotSupported);
+        }
         // Keep O_ACCMODE so musl's O_ACCMODE (0o10000003 = O_PATH|3) stays checked by Landlock.
         let flags = if flags.contains(OpenFlags::O_PATH) {
             flags & !(OpenFlags::O_CREAT | OpenFlags::O_EXCL | OpenFlags::O_TRUNC)

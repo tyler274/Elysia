@@ -10,8 +10,8 @@ use core::{
 
 use elysia_lib::{
     arch::x86_64::tsc::{
-        Cpuid15Leaf, Cpuid16Leaf, MonotonicClockGuard, TscFreqSource, clamp_tsc_delta,
-        cycles_to_ns_sat, resolve_tsc_frequency,
+        Cpuid15Leaf, Cpuid16Leaf, MonotonicClockGuard, TscFreqSource, clamp_apic_oneshot_ticks,
+        clamp_timer_deadline, clamp_tsc_delta, cycles_to_ns_sat, resolve_tsc_frequency,
     },
     cpu_features::{CpuFeatureFlags, OneShotTimerMode},
     error::{KernelError, Result},
@@ -254,11 +254,7 @@ impl HwTimer for X86_64ApicTimer {
                 return;
             };
             let now_ticks = cpu_ops::rdtsc();
-            let target = if deadline.ticks <= now_ticks {
-                now_ticks.saturating_add(1)
-            } else {
-                deadline.ticks
-            };
+            let target = clamp_timer_deadline(deadline.ticks, now_ticks, self.tsc_freq_hz);
             apic::arm_timer_tsc_deadline(target);
             return;
         }
@@ -269,15 +265,9 @@ impl HwTimer for X86_64ApicTimer {
         };
 
         let now_ticks = cpu_ops::rdtsc();
-        if deadline.ticks <= now_ticks {
-            apic::arm_timer_oneshot(1);
-            return;
-        }
-
-        let delta_tsc = deadline.ticks - now_ticks;
-        let apic_ticks = ((delta_tsc as u128 * self.apic_ticks_per_sec as u128)
-            / self.tsc_freq_hz as u128)
-            .clamp(1, u32::MAX as u128) as u32;
+        let delta_tsc = deadline.ticks.saturating_sub(now_ticks);
+        let apic_ticks =
+            clamp_apic_oneshot_ticks(delta_tsc, self.apic_ticks_per_sec, self.tsc_freq_hz);
         apic::arm_timer_oneshot(apic_ticks);
     }
 }

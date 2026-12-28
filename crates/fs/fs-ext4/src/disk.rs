@@ -237,6 +237,34 @@ impl DiskLayout {
         Ok(saved)
     }
 
+    /// Reads a 60-byte Linux fast symlink stored inline in `i_block[0..15]`.
+    ///
+    /// `ext4plus` treats `size <= 59` as inline and `size >= 60` as block-backed,
+    /// so valid 60-byte fast symlinks created by Linux or `mkfs.ext4` fail in
+    /// `ext4plus::Inode::symlink_target`.
+    pub async fn read_fast_symlink_60<CPU: CpuOps>(
+        &self,
+        dev: &Ext4Device<CPU>,
+        id: NonZeroU32,
+    ) -> Result<Option<PathBuf>> {
+        let (_, bytes) = self.read_inode(dev, id).await?;
+        if u16_at(&bytes, 0) & 0xf000 != 0xa000
+            || u32_at(&bytes, 0x20) & 0x80000 != 0
+            || u32_at(&bytes, 4) != 60
+            || u32_at(&bytes, 0x6c) != 0
+            || u32_at(&bytes, 0x1c) != 0
+            || u16_at(&bytes, 0x74) != 0
+        {
+            return Ok(None);
+        }
+        let target = &bytes[0x28..0x64];
+        if target.contains(&0) {
+            return Err(FsError::InvalidInput.into());
+        }
+        let target_str = core::str::from_utf8(target).map_err(|_| KernelError::InvalidValue)?;
+        Ok(Some(PathBuf::from(target_str)))
+    }
+
     /// Change only the existing ".." record, preserving a directory's htree.
     pub async fn reparent<CPU: CpuOps>(
         &self,

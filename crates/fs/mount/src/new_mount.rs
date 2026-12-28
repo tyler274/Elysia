@@ -290,11 +290,22 @@ impl FsContextState {
         self.insert_option(key, "")
     }
 
+    /// Returns `true` when `fs_name` accepts `FSCONFIG_SET_FD` options.
+    pub fn supports_fsconfig_fd(fs_name: &str) -> bool {
+        !matches!(
+            fs_name,
+            "cgroup" | "cgroup2" | "proc" | "sysfs" | "devtmpfs" | "devpts" | "ramfs" | "tmpfs"
+        )
+    }
+
     /// Records a validated `FSCONFIG_SET_FD` option.
     pub fn set_fd(&mut self, key: &str, raw_fd: i32) -> Result<(), MountError> {
         self.ensure_configurable()?;
         validate_config_key(key)?;
         if raw_fd < 0 {
+            return Err(MountError::InvalidValue);
+        }
+        if !Self::supports_fsconfig_fd(&self.fs_name) {
             return Err(MountError::InvalidValue);
         }
         let formatted = alloc::format!("{raw_fd}");
@@ -529,6 +540,9 @@ mod tests {
         let mut ctx = FsContextState::new_create(String::from("tmpfs"));
         assert_eq!(ctx.set_flag(""), Err(MountError::InvalidValue));
         assert_eq!(ctx.set_fd("fd", -1), Err(MountError::InvalidValue));
+        assert_eq!(ctx.set_fd("fd", 3), Err(MountError::InvalidValue));
+        let mut cg2 = FsContextState::new_create(String::from("cgroup2"));
+        assert_eq!(cg2.set_fd("fd", 3), Err(MountError::InvalidValue));
         assert_eq!(ctx.set_binary("bin", &[]), Err(MountError::InvalidValue));
         for i in 0..MAX_FS_CONFIG_ENTRIES {
             ctx.set_string(&alloc::format!("k{i}"), "v").unwrap();

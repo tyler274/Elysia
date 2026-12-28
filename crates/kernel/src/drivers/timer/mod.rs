@@ -219,12 +219,13 @@ impl InterruptHandler for SysTimer {
                 WakeupKind::Task(waker) => waker.wake(),
                 WakeupKind::Timer(tid, timer_id, callback) => {
                     if let Some(next_instant) = callback(tid, timer_id) {
+                        let min_next = self.driver.now() + Duration::from_micros(10);
+                        let safe_next = next_instant.max(min_next);
                         let id = NEXT_WAKE_ID.fetch_add(1, Ordering::Relaxed);
                         let mut wake_q = WAKEUP_Q.get().lock_save_irq();
-                        wake_q.events.insert(
-                            (next_instant, id),
-                            WakeupKind::Timer(tid, timer_id, callback),
-                        );
+                        wake_q
+                            .events
+                            .insert((safe_next, id), WakeupKind::Timer(tid, timer_id, callback));
                         if let Some(next_deadline) = wake_q.earliest_deadline() {
                             self.driver.schedule_interrupt(Some(next_deadline));
                         }

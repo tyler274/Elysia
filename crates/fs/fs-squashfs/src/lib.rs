@@ -994,7 +994,7 @@ impl Inode for SquashFsInode {
 
     async fn readlink(&self) -> Result<PathBuf> {
         let SquashInodeKind::Symlink { target } = &self.inode.kind else {
-            return Err(KernelError::NotSupported);
+            return Err(FsError::InvalidInput.into());
         };
         Ok(PathBuf::from(target.as_str()))
     }

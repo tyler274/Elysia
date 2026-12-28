@@ -13,6 +13,62 @@ pub const MIN_TSC_HZ: u64 = 1_000_000;
 /// Maximum accepted plausible TSC frequency (20 GHz).
 pub const MAX_TSC_HZ: u64 = 20_000_000_000;
 
+/// Minimum forward floor in microseconds when arming a hardware one-shot timer
+/// so expired or near-zero deadlines cannot trigger a 1-cycle IRQ storm.
+pub const MIN_TIMER_DEADLINE_US: u64 = 10;
+
+/// Fallback minimum TSC cycle delta when the TSC frequency is zero/unknown.
+pub const MIN_TIMER_DEADLINE_CYCLES_FALLBACK: u64 = 10_000;
+
+/// Clamps an absolute TSC-deadline value to at least `MIN_TIMER_DEADLINE_US`
+/// ahead of `now_ticks` (using `u128` mul-div and saturating addition).
+#[inline]
+pub const fn clamp_timer_deadline(deadline_ticks: u64, now_ticks: u64, tsc_freq_hz: u64) -> u64 {
+    let min_delta = if tsc_freq_hz == 0 {
+        MIN_TIMER_DEADLINE_CYCLES_FALLBACK
+    } else {
+        let computed = ((tsc_freq_hz as u128) * (MIN_TIMER_DEADLINE_US as u128)) / 1_000_000;
+        let capped = if computed > (u64::MAX as u128) {
+            u64::MAX
+        } else {
+            computed as u64
+        };
+        if capped < 1_000 { 1_000 } else { capped }
+    };
+    let floor = now_ticks.saturating_add(min_delta);
+    if deadline_ticks < floor {
+        floor
+    } else {
+        deadline_ticks
+    }
+}
+
+/// Converts a TSC delta into a Local APIC one-shot initial count with a
+/// minimum `MIN_TIMER_DEADLINE_US` floor (clamped to `1..=u32::MAX`).
+#[inline]
+pub const fn clamp_apic_oneshot_ticks(
+    delta_tsc: u64,
+    apic_ticks_per_sec: u64,
+    tsc_freq_hz: u64,
+) -> u32 {
+    let min_apic = ((apic_ticks_per_sec as u128) * (MIN_TIMER_DEADLINE_US as u128)) / 1_000_000;
+    let floor = if min_apic < 1 { 1 } else { min_apic };
+    if tsc_freq_hz == 0 || delta_tsc == 0 {
+        return if floor > (u32::MAX as u128) {
+            u32::MAX
+        } else {
+            floor as u32
+        };
+    }
+    let raw = ((delta_tsc as u128) * (apic_ticks_per_sec as u128)) / (tsc_freq_hz as u128);
+    let clamped = if raw < floor { floor } else { raw };
+    if clamped > (u32::MAX as u128) {
+        u32::MAX
+    } else {
+        clamped as u32
+    }
+}
+
 /// Raw `CPUID.0x15` TSC / Core Crystal Clock leaf.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cpuid15Leaf {
@@ -312,6 +368,18 @@ mod kani_proofs {
             assert!(sample.warped_backward);
         }
     }
+
+    #[kani::proof]
+    fn kani_timer_deadline_floor_never_arms_past() {
+        let deadline: u64 = kani::any();
+        let now: u64 = kani::any();
+        let freq: u64 = 2_000_000_000;
+        let out = clamp_timer_deadline(deadline, now, freq);
+        assert!(out >= now.saturating_add(20_000));
+        assert!(out >= deadline);
+        let apic = clamp_apic_oneshot_ticks(0, 62_500_000, freq);
+        assert!(apic >= 625);
+    }
 }
 
 #[cfg(all(test, not(target_os = "none"), not(miri), not(loom)))]
@@ -409,5 +477,35 @@ mod tests {
         let guard = MonotonicClockGuard::new(500);
         assert_eq!(guard.advance_ns(420), 500);
         assert_eq!(guard.advance_ns(750), 750);
+    }
+
+    #[test]
+    fn timer_deadline_floor_prevents_one_cycle_storm() {
+        // 2 GHz TSC -> 10 us = 20_000 cycles.
+        assert_eq!(clamp_timer_deadline(0, 1_000_000, 2_000_000_000), 1_020_000);
+        assert_eq!(
+            clamp_timer_deadline(1_000_000, 1_000_000, 2_000_000_000),
+            1_020_000
+        );
+        assert_eq!(
+            clamp_timer_deadline(1_500_000, 1_000_000, 2_000_000_000),
+            1_500_000
+        );
+        assert_eq!(
+            clamp_timer_deadline(0, u64::MAX - 5, 2_000_000_000),
+            u64::MAX
+        );
+        assert_eq!(
+            clamp_timer_deadline(0, 500, 0),
+            500 + MIN_TIMER_DEADLINE_CYCLES_FALLBACK
+        );
+
+        // 62.5 MHz APIC div-16 -> 10 us = 625 ticks.
+        assert_eq!(clamp_apic_oneshot_ticks(0, 62_500_000, 2_000_000_000), 625);
+        assert_eq!(clamp_apic_oneshot_ticks(1, 62_500_000, 2_000_000_000), 625);
+        assert_eq!(
+            clamp_apic_oneshot_ticks(2_000_000, 62_500_000, 2_000_000_000),
+            62_500
+        );
     }
 }

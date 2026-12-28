@@ -113,6 +113,9 @@ pub async fn sys_openat2(
         return Err(KernelError::TryAgain);
     }
     let flags = OpenFlags::from_bits_truncate(how_flags as u32);
+    if flags.contains(OpenFlags::O_TMPFILE) {
+        return Err(KernelError::OpNotSupported);
+    }
     let flags = if flags.contains(OpenFlags::O_PATH) {
         flags & !(OpenFlags::O_CREAT | OpenFlags::O_EXCL | OpenFlags::O_TRUNC)
     } else {

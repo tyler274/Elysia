@@ -1,0 +1,27 @@
+[[entry]]
+proof = "formal/verus/m45_25_epoll_apic_spin_vfs_parity.rs"
+targets = [
+    "crates/core/arch/src/x86_64/tsc.rs",
+    "crates/fs/fs-dev/src/lib.rs",
+    "crates/fs/vfs/src/lib.rs",
+]
+symbols = [
+    "MIN_TIMER_DEADLINE_US",
+    "MIN_TIMER_DEADLINE_CYCLES_FALLBACK",
+    "MAX_DEVFS_NODES",
+]
+constants = { MIN_TIMER_DEADLINE_US = 10, MIN_TIMER_DEADLINE_CYCLES_FALLBACK = 10000, MAX_DEVFS_NODES = 4096 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/M45_25EpollApicSpinVfsParity.lean"
+targets = [
+    "crates/core/arch/src/x86_64/tsc.rs",
+    "crates/fs/fs-dev/src/lib.rs",
+    "crates/fs/vfs/src/lib.rs",
+]
+symbols = [
+    "MIN_TIMER_DEADLINE_US",
+    "MAX_DEVFS_NODES",
+]
+binding = "model-bound"
