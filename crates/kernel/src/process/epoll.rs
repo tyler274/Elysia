@@ -86,12 +86,6 @@ pub struct Epoll {
     watches: Arc<SpinLock<EpollTable<Arc<OpenFile>>>>,
 }
 
-impl Default for Epoll {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Epoll {
     pub fn new() -> Self {
         Self {
@@ -108,48 +102,55 @@ impl EpollOps for Epoll {
 
 type PollFut = Pin<Box<dyn Future<Output = Result<PollFlags>> + Send>>;
 
+fn snapshot_watches(
+    watches: &SpinLock<EpollTable<Arc<OpenFile>>>,
+) -> Vec<(i32, u64, EpollEvent, Arc<OpenFile>, PollFlags)> {
+    watches
+        .lock_save_irq()
+        .active_watches()
+        .map(|(fd, desc, wgen, file)| {
+            (
+                fd,
+                wgen,
+                EpollEvent::from_desc(desc),
+                file.clone(),
+                PollFlags::from_bits_truncate(desc.events as _),
+            )
+        })
+        .collect()
+}
+
 fn poll_nested_epoll(
-    watches: Arc<SpinLock<EpollTable<Arc<OpenFile>>>>,
-    depth: usize,
+    root: Arc<SpinLock<EpollTable<Arc<OpenFile>>>>,
 ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'static>> {
-    if depth >= epoll::MAX_EPOLL_NEST_DEPTH {
-        return Box::pin(core::future::pending());
-    }
     Box::pin(async move {
-        let items: Vec<(Arc<OpenFile>, PollFlags)> = watches
-            .lock_save_irq()
-            .active_watches()
-            .map(|(_fd, desc, _gen, file)| {
-                (
-                    file.clone(),
-                    PollFlags::from_bits_truncate(desc.events as _),
-                )
-            })
-            .collect();
-        let mut futs: Vec<Option<PollFut>> = Vec::with_capacity(items.len());
-        for (file, flags) in items {
-            let nested_watches = file.lock().await.0.as_epoll_watches();
-            if let Some(inner) = nested_watches {
-                let inner_fut = poll_nested_epoll(inner, depth + 1);
-                futs.push(Some(Box::pin(async move {
-                    inner_fut.await.map(|()| PollFlags::POLLIN)
-                })));
-            } else {
-                futs.push(Some(Box::pin(file.poll_peek(flags).await)));
+        let mut budget = epoll::EpollNestBudget::default();
+        let mut queue = Vec::new();
+        if budget.enter_table(Arc::as_ptr(&root) as usize, 0) {
+            queue.push((root, 0usize));
+        }
+        let mut futs: Vec<PollFut> = Vec::new();
+        while let Some((watches, depth)) = queue.pop() {
+            for (_fd, _g, _ev, file, flags) in snapshot_watches(&watches) {
+                if let Some(tbl) = file.lock().await.0.as_epoll_watches() {
+                    if budget.enter_table(Arc::as_ptr(&tbl) as usize, depth + 1) {
+                        queue.push((tbl, depth + 1));
+                    }
+                } else if budget.take_leaf(Arc::as_ptr(&file) as usize) {
+                    futs.push(Box::pin(file.poll_peek(flags).await));
+                }
             }
         }
         poll_fn(move |cx| {
-            for slot in futs.iter_mut() {
-                let Some(fut) = slot.as_mut() else {
-                    continue;
-                };
-                match fut.as_mut().poll(cx) {
-                    Poll::Ready(Ok(revents)) if !revents.is_empty() => return Poll::Ready(Ok(())),
-                    Poll::Ready(_) => *slot = None,
-                    Poll::Pending => {}
+            let mut ready = false;
+            futs.retain_mut(|fut| match fut.as_mut().poll(cx) {
+                Poll::Ready(res) => {
+                    ready |= res.is_ok_and(|r| !r.is_empty());
+                    false
                 }
-            }
-            Poll::Pending
+                Poll::Pending => true,
+            });
+            ready.then_some(Ok(())).map_or(Poll::Pending, Poll::Ready)
         })
         .await
     })
@@ -176,7 +177,7 @@ impl FileOps for Epoll {
     }
 
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
-        poll_nested_epoll(self.watches.clone(), 0)
+        poll_nested_epoll(self.watches.clone())
     }
 
     fn as_epoll_watches(&self) -> Option<Arc<SpinLock<EpollTable<Arc<OpenFile>>>>> {
@@ -233,7 +234,12 @@ pub async fn sys_epoll_ctl(
         )
     };
     let event = match op {
-        EPOLL_CTL_ADD | EPOLL_CTL_MOD => Some(copy_from_user(event_ptr).await?),
+        EPOLL_CTL_ADD | EPOLL_CTL_MOD => {
+            if Arc::ptr_eq(&epoll_file, &target_file) {
+                return Err(KernelError::InvalidValue);
+            }
+            Some(copy_from_user(event_ptr).await?)
+        }
         EPOLL_CTL_DEL => None,
         _ => return Err(KernelError::InvalidValue),
     };
@@ -327,14 +333,7 @@ async fn epoll_pwait_inner(
     let mut timeout_fut = timeout.filter(|d| !d.is_zero()).map(|d| Box::pin(sleep(d)));
 
     let watches = epoll_watches(&epoll_file).await?;
-    let fds_and_events: Vec<(i32, u64, EpollEvent, Arc<OpenFile>, PollFlags)> = watches
-        .lock_save_irq()
-        .active_watches()
-        .map(|(fd, desc, wgen, file)| {
-            let flags = PollFlags::from_bits_truncate(desc.events as _);
-            (fd, wgen, EpollEvent::from_desc(desc), file.clone(), flags)
-        })
-        .collect();
+    let fds_and_events = snapshot_watches(&watches);
 
     let mut poll_futs: Vec<(i32, u64, EpollEvent, bool, Option<PollFut>)> =
         Vec::with_capacity(fds_and_events.len());

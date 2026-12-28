@@ -1,5 +1,5 @@
+use crate::drivers::fs::proc::proc_id;
 use crate::drivers::fs::proc::task::ProcTaskInode;
-use crate::drivers::fs::proc::{get_inode_id, procfs};
 use crate::process::{Tid, find_task_by_tid};
 use alloc::boxed::Box;
 use alloc::string::ToString;
@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use async_trait::async_trait;
 use elysia_lib::error::FsError;
 use elysia_lib::fs::attr::FileAttr;
-use elysia_lib::fs::{DirStream, Dirent, FileType, Filesystem, Inode, InodeId, SimpleDirStream};
+use elysia_lib::fs::{DirStream, Dirent, FileType, Inode, InodeId, SimpleDirStream};
 
 pub struct ProcTaskDirInode {
     id: InodeId,
@@ -45,11 +45,7 @@ impl Inode for ProcTaskDirInode {
             Ok(tid) => Tid(tid),
             Err(_) => return Err(FsError::NotFound.into()),
         };
-        let fs = procfs();
-        let inode_id = InodeId::from_fsid_and_inodeid(
-            fs.id(),
-            get_inode_id(&[&self.tid.value().to_string(), &tid.value().to_string()]),
-        );
+        let inode_id = proc_id(&[&self.tid.value().to_string(), &tid.value().to_string()]);
         find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
         Ok(Arc::new(ProcTaskInode::new(self.tid, true, inode_id)))
     }
@@ -62,10 +58,7 @@ impl Inode for ProcTaskDirInode {
             let Some(task) = task.upgrade() else {
                 continue;
             };
-            let id = InodeId::from_fsid_and_inodeid(
-                procfs().id(),
-                get_inode_id(&[&self.tid.value().to_string(), &task.tid.value().to_string()]),
-            );
+            let id = proc_id(&[&self.tid.value().to_string(), &task.tid.value().to_string()]);
             entries.push(Dirent {
                 id,
                 offset: (i + 1) as u64,

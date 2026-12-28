@@ -1,6 +1,6 @@
 use crate::drivers::fs::proc::{
-    ProcSysStaticDir, ProcTextFile, elysia_trace::ProcElysiaWireInode, get_inode_id,
-    kdebug::read_kdebug, nvidia::ProcDriverDirInode, task::ProcTaskInode,
+    ProcSysStaticDir, ProcTextFile, elysia_trace::ProcElysiaWireInode, kdebug::read_kdebug,
+    nvidia::ProcDriverDirInode, proc_id, task::ProcTaskInode,
 };
 use crate::process::{TASK_LIST, TaskDescriptor, Tid, find_task_by_tid, thread_group::pid::PidT};
 use crate::sched::{
@@ -125,7 +125,7 @@ impl Inode for ProcRootInode {
 
     async fn lookup(&self, name: &str) -> error::Result<Arc<dyn Inode>> {
         let current = current_work();
-        let id = |seg: &str| InodeId::from_fsid_and_inodeid(self.id.fs_id(), get_inode_id(&[seg]));
+        let id = |seg: &str| proc_id(&[seg]);
         let text = |seg, r| Ok(ProcTextFile::new(id(seg), 0o444, r) as Arc<dyn Inode>);
         let desc = match parse_proc_root_entry(name).ok_or(FsError::NotFound)? {
             ProcRootEntry::Self_ => {
@@ -136,9 +136,7 @@ impl Inode for ProcRootInode {
             ProcRootEntry::Meminfo => return text("meminfo", read_meminfo),
             ProcRootEntry::Cmdline => return text("cmdline", read_cmdline),
             ProcRootEntry::Devices => return text("devices", proc_fmt::format_proc_devices),
-            ProcRootEntry::Mounts => {
-                return Ok(ProcTextFile::new_mounts(id("mounts")));
-            }
+            ProcRootEntry::Mounts => return Ok(ProcTextFile::new_mounts(id("mounts"))),
             ProcRootEntry::Sys => return Ok(Arc::new(ProcSysStaticDir::new(id("sys"), false))),
             ProcRootEntry::Kmsg => return text("kmsg", read_kmsg),
             ProcRootEntry::Kdebug => {
@@ -171,9 +169,8 @@ impl Inode for ProcRootInode {
     async fn readdir(&self, start_offset: u64) -> error::Result<Box<dyn DirStream>> {
         let mut entries = Vec::new();
         let mut push = |name: alloc::string::String, key: &str, ft| {
-            let iid = InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[key]));
             let off = (entries.len() + 1) as u64;
-            entries.push(Dirent::new(name, iid, ft, off));
+            entries.push(Dirent::new(name, proc_id(&[key]), ft, off));
         };
         for (tid, _) in TASK_LIST
             .lock_save_irq()

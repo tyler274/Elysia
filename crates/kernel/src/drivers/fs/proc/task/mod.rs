@@ -4,8 +4,8 @@ pub(crate) mod fd;
 mod task;
 pub(crate) mod task_file;
 
+use crate::drivers::fs::proc::proc_id;
 use crate::drivers::fs::proc::task::task_file::{ProcTaskFileInode, TaskFileType};
-use crate::drivers::fs::proc::{get_inode_id, procfs};
 use crate::process::Tid;
 use alloc::boxed::Box;
 use alloc::string::ToString;
@@ -16,9 +16,7 @@ use core::any::Any;
 use core::str::FromStr;
 use elysia_lib::error::FsError;
 use elysia_lib::fs::attr::{FileAttr, FilePermissions};
-use elysia_lib::fs::{
-    DirStream, Dirent, FileType, Filesystem, Inode, InodeId, PROCFS_ID, SimpleDirStream,
-};
+use elysia_lib::fs::{DirStream, Dirent, FileType, Inode, InodeId, SimpleDirStream};
 
 pub struct ProcTaskInode {
     id: InodeId,
@@ -49,11 +47,7 @@ impl Inode for ProcTaskInode {
     }
 
     async fn lookup(&self, name: &str) -> elysia_lib::error::Result<Arc<dyn Inode>> {
-        let fs = procfs();
-        let inode_id = InodeId::from_fsid_and_inodeid(
-            fs.id(),
-            get_inode_id(&[&self.tid.value().to_string(), name]),
-        );
+        let inode_id = proc_id(&[&self.tid.value().to_string(), name]);
         let kind = match name {
             "fdinfo" => Some(true),
             "fd" => Some(false),
@@ -90,7 +84,7 @@ impl Inode for ProcTaskInode {
             };
             entries.push(Dirent::new(
                 name.to_string(),
-                InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, name])),
+                proc_id(&[&initial_str, name]),
                 ft,
                 (idx + 1) as u64,
             ));
@@ -98,7 +92,7 @@ impl Inode for ProcTaskInode {
         if !self.is_task_dir {
             entries.push(Dirent::new(
                 "task".to_string(),
-                InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&[&initial_str, "task"])),
+                proc_id(&[&initial_str, "task"]),
                 FileType::Directory,
                 16,
             ));

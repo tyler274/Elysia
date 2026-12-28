@@ -100,12 +100,11 @@ impl Future for MountinfoPriFuture {
                 }),
             None => mount_wakers().lock_save_irq().register(cx.waker()),
         };
-        let old_removed = self
-            .token
-            .replace(new_tok)
-            .filter(|&old| old != new_tok)
-            .and_then(|old| mount_wakers().lock_save_irq().take_token(old));
-        drop(old_removed);
+        if let Some(old) = self.token.replace(new_tok)
+            && old != new_tok
+        {
+            take_mount_token(&mut Some(old));
+        }
         if MOUNT_GEN.poll_cursor(&self.cursor, self.consume).is_some() {
             take_mount_token(&mut self.token);
             return Poll::Ready(Ok(()));
@@ -230,16 +229,14 @@ impl Inode for ProcSysStaticDir {
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
         if !self.is_kernel {
             return (name == "kernel")
-                .then(|| {
-                    let id =
-                        InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["sys", "kernel"]));
-                    Arc::new(Self::new(id, true)) as Arc<dyn Inode>
-                })
+                .then(|| Arc::new(Self::new(proc_id(&["sys", "kernel"]), true)) as Arc<dyn Inode>)
                 .ok_or_else(|| FsError::NotFound.into());
         }
         let kind = SysctlKind::from_name(name).ok_or(FsError::NotFound)?;
-        let id = InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(&["sys", "kernel", name]));
-        Ok(Arc::new(ProcSysctlFile { id, kind }))
+        Ok(Arc::new(ProcSysctlFile {
+            id: proc_id(&["sys", "kernel", name]),
+            kind,
+        }))
     }
     async fn getattr(&self) -> Result<FileAttr> {
         Ok(FileAttr {
@@ -260,8 +257,7 @@ impl Inode for ProcSysStaticDir {
             .enumerate()
             .map(|(i, &n)| {
                 let s = ["sys", "kernel", n];
-                let k = if self.is_kernel { &s[..] } else { &s[..2] };
-                let id = InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(k));
+                let id = proc_id(if is_dir { &s[..2] } else { &s[..] });
                 Dirent::new(n.to_string(), id, ft, (i + 1) as u64)
             })
             .collect();
@@ -337,6 +333,11 @@ impl Inode for ProcSysctlFile {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+/// Returns the deterministic procfs [`InodeId`] for `path_segments`.
+pub(super) fn proc_id(path_segments: &[&str]) -> InodeId {
+    InodeId::from_fsid_and_inodeid(PROCFS_ID, get_inode_id(path_segments))
 }
 
 /// Deterministically generates an inode ID for the given path segments within the procfs filesystem.
