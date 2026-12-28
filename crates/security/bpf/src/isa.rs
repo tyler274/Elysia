@@ -178,6 +178,36 @@ pub const BPF_PSEUDO_CALL: u8 = 1;
 /// Call kernel kfunc by BTF type ID in `imm` (with optional module offset in `off`).
 pub const BPF_PSEUDO_KFUNC_CALL: u8 = 2;
 
+// `LD_IMM64` (`BPF_LD | BPF_DW | BPF_IMM`) `src_reg` discriminants (RFC 9669 / Linux UAPI).
+/// Plain 64-bit immediate load (`imm64 = (hi.imm << 32) | lo.imm`).
+pub const BPF_PSEUDO_IMM64: u8 = 0;
+/// Load map pointer from map file descriptor in `imm` (`tail.imm` must be `0`).
+pub const BPF_PSEUDO_MAP_FD: u8 = 1;
+/// Load pointer to map value at byte offset `tail.imm` from map FD in `imm`.
+pub const BPF_PSEUDO_MAP_VALUE: u8 = 2;
+/// Load BTF type ID descriptor (`imm > 0`, `tail.imm >= 0`).
+pub const BPF_PSEUDO_BTF_ID: u8 = 3;
+/// Load pointer to local BPF subprogram callback at `pc + 1 + imm` (`tail.imm` must be `0`).
+pub const BPF_PSEUDO_FUNC: u8 = 4;
+/// Load map pointer by `fd_array` index in `imm` (`tail.imm` must be `0`).
+pub const BPF_PSEUDO_MAP_IDX: u8 = 5;
+/// Load pointer to map value at byte offset `tail.imm` from `fd_array` index in `imm`.
+pub const BPF_PSEUDO_MAP_IDX_VALUE: u8 = 6;
+
+/// Return true if `src` is a valid RFC 9669 / Linux `LD_IMM64` `src_reg` discriminant.
+pub const fn is_valid_ld_imm64_src(src: u8) -> bool {
+    matches!(
+        src,
+        BPF_PSEUDO_IMM64
+            | BPF_PSEUDO_MAP_FD
+            | BPF_PSEUDO_MAP_VALUE
+            | BPF_PSEUDO_BTF_ID
+            | BPF_PSEUDO_FUNC
+            | BPF_PSEUDO_MAP_IDX
+            | BPF_PSEUDO_MAP_IDX_VALUE
+    )
+}
+
 /// Reserved helper ID sentinel representing `bpf_throw` exception unwinding.
 pub const BPF_FUNC_THROW: i32 = 0x7FFF_0001;
 
@@ -247,8 +277,32 @@ impl BpfInsn {
     #[inline]
     pub const fn ld_imm64(dst: u8, value: u64) -> [Self; 2] {
         [
-            Self::new(BPF_LD | BPF_DW | BPF_IMM, dst, 0, 0, value as i32),
+            Self::new(
+                BPF_LD | BPF_DW | BPF_IMM,
+                dst,
+                BPF_PSEUDO_IMM64,
+                0,
+                value as i32,
+            ),
             Self::new(0, 0, 0, 0, (value >> 32) as i32),
+        ]
+    }
+
+    /// Construct a pair of slots encoding `BPF_LD_MAP_FD(dst, fd)`.
+    #[inline]
+    pub const fn ld_map_fd(dst: u8, fd: i32) -> [Self; 2] {
+        [
+            Self::new(BPF_LD | BPF_DW | BPF_IMM, dst, BPF_PSEUDO_MAP_FD, 0, fd),
+            Self::new(0, 0, 0, 0, 0),
+        ]
+    }
+
+    /// Construct a pair of slots encoding `BPF_LD_MAP_VALUE(dst, fd, off)`.
+    #[inline]
+    pub const fn ld_map_value(dst: u8, fd: i32, off: i32) -> [Self; 2] {
+        [
+            Self::new(BPF_LD | BPF_DW | BPF_IMM, dst, BPF_PSEUDO_MAP_VALUE, 0, fd),
+            Self::new(0, 0, 0, 0, off),
         ]
     }
 
@@ -559,7 +613,7 @@ pub fn validate_instruction(insns: &[BpfInsn], pc: usize) -> Result<usize, IsaEr
             if dst == BPF_REG_FP {
                 return Err(IsaError::InvalidRegister { pc, dst, src });
             }
-            if src != 0 {
+            if !is_valid_ld_imm64_src(src) {
                 return Err(IsaError::InvalidRegister { pc, dst, src });
             }
             if insn.off != 0 {
@@ -570,6 +624,42 @@ pub fn validate_instruction(insns: &[BpfInsn], pc: usize) -> Result<usize, IsaEr
                 .ok_or(IsaError::TruncatedWideInsn { pc })?;
             if tail.code != 0 || tail.regs != 0 || tail.off != 0 {
                 return Err(IsaError::InvalidWideTail { pc: pc + 1 });
+            }
+            match src {
+                BPF_PSEUDO_IMM64 => {}
+                BPF_PSEUDO_MAP_FD | BPF_PSEUDO_MAP_IDX => {
+                    if insn.imm < 0 {
+                        return Err(IsaError::InvalidImmediate { pc, imm: insn.imm });
+                    }
+                    if tail.imm != 0 {
+                        return Err(IsaError::InvalidWideTail { pc: pc + 1 });
+                    }
+                }
+                BPF_PSEUDO_MAP_VALUE | BPF_PSEUDO_MAP_IDX_VALUE => {
+                    if insn.imm < 0 {
+                        return Err(IsaError::InvalidImmediate { pc, imm: insn.imm });
+                    }
+                    if tail.imm < 0 {
+                        return Err(IsaError::InvalidWideTail { pc: pc + 1 });
+                    }
+                }
+                BPF_PSEUDO_BTF_ID => {
+                    if insn.imm <= 0 {
+                        return Err(IsaError::InvalidImmediate { pc, imm: insn.imm });
+                    }
+                    if tail.imm < 0 {
+                        return Err(IsaError::InvalidWideTail { pc: pc + 1 });
+                    }
+                }
+                BPF_PSEUDO_FUNC => {
+                    if tail.imm != 0 {
+                        return Err(IsaError::InvalidWideTail { pc: pc + 1 });
+                    }
+                    let _ = compute_jump_target(pc, insn.imm as i64, insns.len())?;
+                }
+                _ => {
+                    return Err(IsaError::InvalidRegister { pc, dst, src });
+                }
             }
             Ok(2)
         }
@@ -838,6 +928,15 @@ pub fn validate_program_encoding(insns: &[BpfInsn]) -> Result<(), IsaError> {
     while pc < insns.len() {
         let insn = insns[pc];
         let class = insn.class();
+        if class == BPF_LD && insn.is_ld_imm64() && insn.src_reg() == BPF_PSEUDO_FUNC {
+            let t = compute_jump_target(pc, insn.imm as i64, insns.len())?;
+            if !is_head[t] {
+                return Err(IsaError::InvalidJumpTarget {
+                    pc,
+                    target: t as i64,
+                });
+            }
+        }
         if class == BPF_JMP || class == BPF_JMP32 {
             let op = insn.op();
             let target = match op {

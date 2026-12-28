@@ -33,9 +33,9 @@ use bpf::isa::{
     BPF_CALL, BPF_CALL_HELPER, BPF_DIV, BPF_DW, BPF_END, BPF_EXIT, BPF_H, BPF_JA, BPF_JCOND,
     BPF_JEQ, BPF_JGE, BPF_JGT, BPF_JLE, BPF_JLT, BPF_JMP, BPF_JMP32, BPF_JNE, BPF_JSET, BPF_JSGE,
     BPF_JSGT, BPF_JSLE, BPF_JSLT, BPF_K, BPF_LD, BPF_LDX, BPF_LSH, BPF_MEM, BPF_MEMSX, BPF_MOD,
-    BPF_MOV, BPF_MUL, BPF_NEG, BPF_OR, BPF_PSEUDO_CALL, BPF_PSEUDO_KFUNC_CALL, BPF_RSH, BPF_ST,
-    BPF_STX, BPF_SUB, BPF_TO_BE, BPF_W, BPF_X, BPF_XOR, BpfInsn, compute_jump_target,
-    validate_program_encoding,
+    BPF_MOV, BPF_MUL, BPF_NEG, BPF_OR, BPF_PSEUDO_CALL, BPF_PSEUDO_IMM64, BPF_PSEUDO_KFUNC_CALL,
+    BPF_RSH, BPF_ST, BPF_STX, BPF_SUB, BPF_TO_BE, BPF_W, BPF_X, BPF_XOR, BpfInsn,
+    compute_jump_target, validate_program_encoding,
 };
 
 use crate::backend::{
@@ -550,7 +550,7 @@ impl Emitter {
         let class = insn.class();
         match class {
             BPF_LD => {
-                if insn.is_ld_imm64() {
+                if insn.is_ld_imm64() && insn.src_reg() == BPF_PSEUDO_IMM64 {
                     let tail = insns[pc + 1];
                     let imm = (insn.imm as u32 as u64) | ((tail.imm as u32 as u64) << 32);
                     let dst = bpf_reg(insn.dst_reg());

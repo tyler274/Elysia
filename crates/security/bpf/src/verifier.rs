@@ -19,9 +19,9 @@ use crate::isa::{
     BPF_ADD, BPF_ALU, BPF_ALU64, BPF_ATOMIC, BPF_ATOMIC_CMPXCHG, BPF_ATOMIC_FETCH, BPF_CALL,
     BPF_CALL_HELPER, BPF_END, BPF_EXIT, BPF_JA, BPF_JCOND, BPF_JEQ, BPF_JGE, BPF_JGT, BPF_JLE,
     BPF_JLT, BPF_JMP, BPF_JMP32, BPF_JNE, BPF_JSET, BPF_JSGE, BPF_JSGT, BPF_JSLE, BPF_JSLT, BPF_K,
-    BPF_LD, BPF_LDX, BPF_MEMSX, BPF_MOV, BPF_NEG, BPF_PSEUDO_CALL, BPF_PSEUDO_KFUNC_CALL,
-    BPF_REG_0, BPF_REG_1, BPF_REG_5, BPF_REG_FP, BPF_ST, BPF_STX, BPF_SUB, BPF_X, BpfInsn,
-    IsaError, NUM_REGS, compute_jump_target, validate_program_encoding,
+    BPF_LD, BPF_LDX, BPF_MEMSX, BPF_MOV, BPF_NEG, BPF_PSEUDO_CALL, BPF_PSEUDO_IMM64,
+    BPF_PSEUDO_KFUNC_CALL, BPF_REG_0, BPF_REG_1, BPF_REG_5, BPF_REG_FP, BPF_ST, BPF_STX, BPF_SUB,
+    BPF_X, BpfInsn, IsaError, NUM_REGS, compute_jump_target, validate_program_encoding,
 };
 use crate::tnum::RegBounds;
 
@@ -706,9 +706,16 @@ pub fn verify(insns: &[BpfInsn], cfg: &VerifierConfig) -> Result<VerifiedProgram
                     )
                 })?;
                 let imm64 = ((insn.imm as u32) as u64) | (((tail.imm as u32) as u64) << 32);
+                // Pseudo LD_IMM64 relocations (map FD/value, BTF ID, callback, map idx) are
+                // opaque until loader relocation; keep bounds unknown and non-dereferenceable.
+                let bounds = if insn.src_reg() == BPF_PSEUDO_IMM64 {
+                    RegBounds::constant(imm64)
+                } else {
+                    RegBounds::unknown()
+                };
                 state.regs[dst] = RegSnapshot {
                     ty: RegType::Scalar,
-                    bounds: RegBounds::constant(imm64),
+                    bounds,
                 };
                 state.pc = pc + 2;
                 worklist.push(state);

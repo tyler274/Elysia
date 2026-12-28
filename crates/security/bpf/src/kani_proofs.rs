@@ -1143,3 +1143,39 @@ fn kani_geo_cost_cert_decode_rejects_bad_magic_and_reserved() {
         assert!(matches!(mr, Ok(m) if m == mask));
     }
 }
+
+#[kani::proof]
+fn kani_ld_imm64_pseudo_src_and_fp_bounds() {
+    use crate::isa::{
+        BPF_DW, BPF_IMM, BPF_LD, BPF_PSEUDO_MAP_FD, BPF_PSEUDO_MAP_VALUE, BPF_REG_FP, BpfInsn,
+        NUM_REGS, is_valid_ld_imm64_src, validate_instruction,
+    };
+
+    let dst: u8 = kani::any();
+    let src: u8 = kani::any();
+    let off: i16 = kani::any();
+    let imm: i32 = kani::any();
+    let tail_imm: i32 = kani::any();
+    let insns = [
+        BpfInsn::new(BPF_LD | BPF_DW | BPF_IMM, dst, src, off, imm),
+        BpfInsn::new(0, 0, 0, 0, tail_imm),
+        BpfInsn::exit(),
+    ];
+    let res = validate_instruction(&insns, 0);
+    let dst_n = dst & 0x0F;
+    let src_n = src & 0x0F;
+
+    if (dst_n as usize) >= NUM_REGS || (src_n as usize) >= NUM_REGS || dst_n == BPF_REG_FP {
+        assert!(res.is_err());
+    } else if !is_valid_ld_imm64_src(src_n) {
+        assert!(res.is_err());
+    } else if off != 0 {
+        assert!(res.is_err());
+    } else if src_n == BPF_PSEUDO_MAP_FD && (imm < 0 || tail_imm != 0) {
+        assert!(res.is_err());
+    } else if src_n == BPF_PSEUDO_MAP_VALUE && (imm < 0 || tail_imm < 0) {
+        assert!(res.is_err());
+    } else if let Ok(stride) = res {
+        assert_eq!(stride, 2);
+    }
+}

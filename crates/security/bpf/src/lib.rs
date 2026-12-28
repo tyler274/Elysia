@@ -674,4 +674,217 @@ mod tests {
             ExecResult::Threw(BPF_FUNC_THROW as u64)
         );
     }
+
+    #[test]
+    fn ld_imm64_systemd_cgroup_pseudo_encodings_and_fail_closed_guards() {
+        use crate::interp::InterpError;
+        use crate::isa::{
+            BPF_DW, BPF_IMM, BPF_LD, BPF_PSEUDO_BTF_ID, BPF_PSEUDO_FUNC, BPF_PSEUDO_MAP_FD,
+            BPF_PSEUDO_MAP_IDX, BPF_PSEUDO_MAP_IDX_VALUE, BPF_PSEUDO_MAP_VALUE, BPF_W,
+            is_valid_ld_imm64_src,
+        };
+        use crate::pcc::{PccConfig, PccError, emit_pcc_certificate_for_linear_prog};
+        use crate::verifier::{VerifierConfig, VerifyErrorKind, verify};
+
+        // systemd-262.2 cgroup filters: sd_bind4 (dst=1, src=1), sd_restrictif_e (dst=1, src=1),
+        // and sd_bind_interface (dst=2, src=2).
+        let [fd_lo, fd_hi] = BpfInsn::ld_map_fd(BPF_REG_1, 3);
+        let [val_lo, val_hi] = BpfInsn::ld_map_value(BPF_REG_2, 4, 8);
+        let prog = [
+            fd_lo,
+            fd_hi,
+            val_lo,
+            val_hi,
+            BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_0, 0, 0, 1),
+            BpfInsn::exit(),
+        ];
+        validate_program_encoding(&prog).unwrap();
+        let verified = verify(&prog, &VerifierConfig::default()).unwrap();
+        assert_eq!(verified.insns().len(), prog.len());
+
+        // Dereferencing an unresolved pseudo map/value load must fail closed in verifier.
+        let deref_prog = [
+            val_lo,
+            val_hi,
+            BpfInsn::new(BPF_LDX | BPF_MEM | BPF_W, BPF_REG_0, BPF_REG_2, 0, 0),
+            BpfInsn::exit(),
+        ];
+        validate_program_encoding(&deref_prog).unwrap();
+        let v_err = verify(&deref_prog, &VerifierConfig::default()).unwrap_err();
+        assert!(matches!(v_err.kind, VerifyErrorKind::InvalidPointerOp));
+
+        // Interpreter and PCC builder must refuse unresolved pseudo LD_IMM64 relocations.
+        let mut ctx = [0u8; 16];
+        let mut arena = [0u8; 16];
+        let mut env = ExecContext::new(&mut ctx, &mut arena);
+        assert!(matches!(
+            execute(&prog, &mut env, &mut NoopDispatcher),
+            Err(InterpError::Isa(IsaError::InvalidRegister {
+                pc: 0,
+                dst: 1,
+                src: BPF_PSEUDO_MAP_FD
+            }))
+        ));
+        assert!(matches!(
+            emit_pcc_certificate_for_linear_prog(&prog, &PccConfig::default()),
+            Err(PccError::Isa(IsaError::InvalidRegister {
+                pc: 0,
+                dst: 1,
+                src: BPF_PSEUDO_MAP_FD
+            }))
+        ));
+
+        // Accept other valid RFC 9669 / Linux UAPI LD_IMM64 src_reg values.
+        let btf = [
+            BpfInsn::new(
+                BPF_LD | BPF_DW | BPF_IMM,
+                BPF_REG_1,
+                BPF_PSEUDO_BTF_ID,
+                0,
+                42,
+            ),
+            BpfInsn::new(0, 0, 0, 0, 0),
+            BpfInsn::exit(),
+        ];
+        let map_idx = [
+            BpfInsn::new(
+                BPF_LD | BPF_DW | BPF_IMM,
+                BPF_REG_1,
+                BPF_PSEUDO_MAP_IDX,
+                0,
+                0,
+            ),
+            BpfInsn::new(0, 0, 0, 0, 0),
+            BpfInsn::exit(),
+        ];
+        let map_idx_val = [
+            BpfInsn::new(
+                BPF_LD | BPF_DW | BPF_IMM,
+                BPF_REG_2,
+                BPF_PSEUDO_MAP_IDX_VALUE,
+                0,
+                1,
+            ),
+            BpfInsn::new(0, 0, 0, 0, 16),
+            BpfInsn::exit(),
+        ];
+        let func_cb = [
+            BpfInsn::new(BPF_LD | BPF_DW | BPF_IMM, BPF_REG_2, BPF_PSEUDO_FUNC, 0, 1),
+            BpfInsn::new(0, 0, 0, 0, 0),
+            BpfInsn::exit(),
+        ];
+        for p in [&btf, &map_idx, &map_idx_val, &func_cb] {
+            validate_program_encoding(p).unwrap();
+        }
+
+        // Fail-closed negative cases: out-of-range src/dst, R10 write, bad tail/imm/target.
+        for bad_src in [7u8, 8, 9, 10, 11, 15] {
+            assert!(!is_valid_ld_imm64_src(bad_src));
+            let bad = [
+                BpfInsn::new(BPF_LD | BPF_DW | BPF_IMM, BPF_REG_1, bad_src, 0, 1),
+                BpfInsn::new(0, 0, 0, 0, 0),
+                BpfInsn::exit(),
+            ];
+            assert!(matches!(
+                validate_program_encoding(&bad),
+                Err(IsaError::InvalidRegister { pc: 0, .. })
+            ));
+        }
+
+        let bad_fp = [
+            BpfInsn::new(
+                BPF_LD | BPF_DW | BPF_IMM,
+                BPF_REG_FP,
+                BPF_PSEUDO_MAP_FD,
+                0,
+                1,
+            ),
+            BpfInsn::new(0, 0, 0, 0, 0),
+            BpfInsn::exit(),
+        ];
+        assert!(matches!(
+            validate_program_encoding(&bad_fp),
+            Err(IsaError::InvalidRegister {
+                pc: 0,
+                dst: BPF_REG_FP,
+                src: BPF_PSEUDO_MAP_FD
+            })
+        ));
+
+        let bad_off = [
+            BpfInsn::new(
+                BPF_LD | BPF_DW | BPF_IMM,
+                BPF_REG_1,
+                BPF_PSEUDO_MAP_FD,
+                4,
+                1,
+            ),
+            BpfInsn::new(0, 0, 0, 0, 0),
+            BpfInsn::exit(),
+        ];
+        assert!(matches!(
+            validate_program_encoding(&bad_off),
+            Err(IsaError::InvalidOffset { pc: 0, off: 4 })
+        ));
+
+        let bad_fd_tail = [
+            BpfInsn::new(
+                BPF_LD | BPF_DW | BPF_IMM,
+                BPF_REG_1,
+                BPF_PSEUDO_MAP_FD,
+                0,
+                1,
+            ),
+            BpfInsn::new(0, 0, 0, 0, 9),
+            BpfInsn::exit(),
+        ];
+        assert!(matches!(
+            validate_program_encoding(&bad_fd_tail),
+            Err(IsaError::InvalidWideTail { pc: 1 })
+        ));
+
+        let bad_neg_fd = [
+            BpfInsn::new(
+                BPF_LD | BPF_DW | BPF_IMM,
+                BPF_REG_1,
+                BPF_PSEUDO_MAP_FD,
+                0,
+                -1,
+            ),
+            BpfInsn::new(0, 0, 0, 0, 0),
+            BpfInsn::exit(),
+        ];
+        assert!(matches!(
+            validate_program_encoding(&bad_neg_fd),
+            Err(IsaError::InvalidImmediate { pc: 0, imm: -1 })
+        ));
+
+        let bad_neg_val_off = [
+            BpfInsn::new(
+                BPF_LD | BPF_DW | BPF_IMM,
+                BPF_REG_2,
+                BPF_PSEUDO_MAP_VALUE,
+                0,
+                2,
+            ),
+            BpfInsn::new(0, 0, 0, 0, -4),
+            BpfInsn::exit(),
+        ];
+        assert!(matches!(
+            validate_program_encoding(&bad_neg_val_off),
+            Err(IsaError::InvalidWideTail { pc: 1 })
+        ));
+
+        let bad_func_mid = [
+            BpfInsn::new(BPF_LD | BPF_DW | BPF_IMM, BPF_REG_2, BPF_PSEUDO_FUNC, 0, 2),
+            BpfInsn::new(0, 0, 0, 0, 0),
+            fd_lo,
+            fd_hi,
+            BpfInsn::exit(),
+        ];
+        assert!(matches!(
+            validate_program_encoding(&bad_func_mid),
+            Err(IsaError::InvalidJumpTarget { pc: 0, target: 3 })
+        ));
+    }
 }

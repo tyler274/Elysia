@@ -1,0 +1,45 @@
+[[entry]]
+proof = "formal/verus/m45_26_ebpf_ld_imm64_invariants.rs"
+targets = [
+    "crates/security/bpf/src/isa.rs",
+    "crates/security/bpf/src/verifier.rs",
+    "crates/security/bpf/src/interp.rs",
+    "crates/security/bpf/src/pcc.rs",
+]
+symbols = [
+    "is_valid_ld_imm64_src",
+    "validate_instruction",
+    "BPF_PSEUDO_IMM64",
+    "BPF_PSEUDO_MAP_FD",
+    "BPF_PSEUDO_MAP_VALUE",
+    "BPF_PSEUDO_BTF_ID",
+    "BPF_PSEUDO_FUNC",
+    "BPF_PSEUDO_MAP_IDX",
+    "BPF_PSEUDO_MAP_IDX_VALUE",
+]
+binding = "model-bound"
+
+[entry.constants]
+NUM_REGS = 11
+BPF_REG_FP = 10
+BPF_PSEUDO_IMM64 = 0
+BPF_PSEUDO_MAP_FD = 1
+BPF_PSEUDO_MAP_VALUE = 2
+BPF_PSEUDO_BTF_ID = 3
+BPF_PSEUDO_FUNC = 4
+BPF_PSEUDO_MAP_IDX = 5
+BPF_PSEUDO_MAP_IDX_VALUE = 6
+
+[[entry]]
+proof = "formal/lean/M45_26EbpfLdImm64.lean"
+targets = [
+    "crates/security/bpf/src/isa.rs",
+    "formal/verus/m45_26_ebpf_ld_imm64_invariants.rs",
+]
+symbols = [
+    "is_valid_ld_imm64_src",
+    "validate_instruction",
+    "BPF_PSEUDO_MAP_FD",
+    "BPF_PSEUDO_MAP_VALUE",
+]
+binding = "model-bound"

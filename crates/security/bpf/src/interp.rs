@@ -10,9 +10,9 @@ use crate::isa::{
     BPF_CALL_HELPER, BPF_DIV, BPF_DW, BPF_END, BPF_EXIT, BPF_JA, BPF_JCOND, BPF_JEQ, BPF_JGE,
     BPF_JGT, BPF_JLE, BPF_JLT, BPF_JMP, BPF_JMP32, BPF_JNE, BPF_JSET, BPF_JSGE, BPF_JSGT, BPF_JSLE,
     BPF_JSLT, BPF_K, BPF_LD, BPF_LDX, BPF_LSH, BPF_MEMSX, BPF_MOD, BPF_MOV, BPF_MUL, BPF_NEG,
-    BPF_OR, BPF_PSEUDO_CALL, BPF_PSEUDO_KFUNC_CALL, BPF_REG_0, BPF_REG_1, BPF_REG_FP, BPF_RSH,
-    BPF_ST, BPF_STX, BPF_SUB, BPF_TO_BE, BPF_XOR, BpfInsn, IsaError, NUM_REGS, compute_jump_target,
-    validate_program_encoding,
+    BPF_OR, BPF_PSEUDO_CALL, BPF_PSEUDO_IMM64, BPF_PSEUDO_KFUNC_CALL, BPF_REG_0, BPF_REG_1,
+    BPF_REG_FP, BPF_RSH, BPF_ST, BPF_STX, BPF_SUB, BPF_TO_BE, BPF_XOR, BpfInsn, IsaError, NUM_REGS,
+    compute_jump_target, validate_program_encoding,
 };
 use crate::verifier::{
     DEFAULT_MAX_MAY_GOTO_DEPTH, DEFAULT_MAX_STACK_SIZE, DEFAULT_MAX_TIMED_MAY_GOTO_BUDGET,
@@ -418,6 +418,13 @@ pub fn execute<D: KfuncDispatcher>(
 
         match class {
             BPF_LD => {
+                if insn.src_reg() != BPF_PSEUDO_IMM64 {
+                    return Err(InterpError::Isa(IsaError::InvalidRegister {
+                        pc,
+                        dst: dst as u8,
+                        src: src as u8,
+                    }));
+                }
                 let tail =
                     *insns
                         .get(pc + 1)

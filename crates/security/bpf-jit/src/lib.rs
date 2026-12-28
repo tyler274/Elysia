@@ -1051,4 +1051,24 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn jit_rejects_unresolved_pseudo_ld_imm64() {
+        let [fd_lo, fd_hi] = BpfInsn::ld_map_fd(BPF_REG_1, 3);
+        let [val_lo, val_hi] = BpfInsn::ld_map_value(BPF_REG_2, 4, 8);
+        let backend = X86_64JitBackend::new();
+        let cfg = JitConfig::strict(7);
+        for pair in [[fd_lo, fd_hi], [val_lo, val_hi]] {
+            let prog = verify_prog(&[
+                pair[0],
+                pair[1],
+                BpfInsn::new(BPF_ALU64 | BPF_MOV | BPF_K, BPF_REG_0, 0, 0, 1),
+                BpfInsn::exit(),
+            ]);
+            assert!(matches!(
+                backend.compile_verified(&prog, &cfg),
+                Err(JitError::UnsupportedInsn { pc: 0, .. })
+            ));
+        }
+    }
 }

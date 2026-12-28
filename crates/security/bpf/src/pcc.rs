@@ -21,8 +21,8 @@ use crate::isa::{
     BPF_CALL_HELPER, BPF_END, BPF_EXIT, BPF_FUNC_THROW, BPF_JA, BPF_JCOND, BPF_JEQ, BPF_JGE,
     BPF_JGT, BPF_JLE, BPF_JLT, BPF_JMP, BPF_JMP32, BPF_JNE, BPF_JSET, BPF_JSGE, BPF_JSGT, BPF_JSLE,
     BPF_JSLT, BPF_K, BPF_LD, BPF_LDX, BPF_MEMSX, BPF_MOV, BPF_NEG, BPF_PSEUDO_CALL,
-    BPF_PSEUDO_KFUNC_CALL, BPF_REG_0, BPF_REG_1, BPF_REG_FP, BPF_ST, BPF_STX, BPF_SUB, BPF_X,
-    BpfInsn, IsaError, NUM_REGS, compute_jump_target, validate_program_encoding,
+    BPF_PSEUDO_IMM64, BPF_PSEUDO_KFUNC_CALL, BPF_REG_0, BPF_REG_1, BPF_REG_FP, BPF_ST, BPF_STX,
+    BPF_SUB, BPF_X, BpfInsn, IsaError, NUM_REGS, compute_jump_target, validate_program_encoding,
 };
 use crate::tnum::RegBounds;
 use crate::verifier::{
@@ -1077,6 +1077,13 @@ pub fn check_pcc_certificate_with_config(
 
         match class {
             BPF_LD if insn.is_ld_imm64() => {
+                if insn.src_reg() != BPF_PSEUDO_IMM64 {
+                    return Err(PccError::Isa(IsaError::InvalidRegister {
+                        pc,
+                        dst: dst as u8,
+                        src: src as u8,
+                    }));
+                }
                 let next_pc = pc + 2;
                 if next_pc >= prog.len() {
                     return Err(PccError::Isa(IsaError::TruncatedWideInsn { pc }));
@@ -1918,6 +1925,13 @@ pub fn emit_pcc_certificate_for_linear_prog(
 
         match class {
             BPF_LD if insn.is_ld_imm64() => {
+                if insn.src_reg() != BPF_PSEUDO_IMM64 {
+                    return Err(PccError::Isa(IsaError::InvalidRegister {
+                        pc,
+                        dst: dst as u8,
+                        src: src as u8,
+                    }));
+                }
                 let next_pc = pc + 2;
                 let hi_insn = prog[pc + 1];
                 let imm64 = ((insn.imm as u32) as u64) | (((hi_insn.imm as u32) as u64) << 32);
