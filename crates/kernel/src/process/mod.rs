@@ -300,6 +300,8 @@ pub struct Task {
     pub hardening: SpinLock<security::mitigations::ArchHardeningState>,
     /// Linux `/proc/<pid>/oom_score_adj` adjustment (`-1000..=1000`, inherited on fork/clone).
     pub oom_score_adj: core::sync::atomic::AtomicI32,
+    /// Linux `personality(2)` execution domain and modifier flags (inherited on fork/clone).
+    pub personality: SpinLock<u32>,
 }
 
 /// Per-user-namespace UID/GID mapping and `setgroups` denial state (`M7.3`).

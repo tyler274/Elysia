@@ -8,6 +8,7 @@
 extern crate alloc;
 
 pub mod keyctl;
+pub mod personality;
 pub mod statmount_openat2;
 
 /// Set parent-death signal.

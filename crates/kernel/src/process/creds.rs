@@ -26,6 +26,7 @@ pub struct Credentials {
     egid: Gid,
     sgid: Gid,
     sup_groups: alloc::vec::Vec<Gid>,
+    securebits: u32,
     pub(super) caps: Capabilities,
 }
 
@@ -39,8 +40,33 @@ impl Credentials {
             egid: Gid::new_root_group(),
             sgid: Gid::new_root_group(),
             sup_groups: alloc::vec::Vec::new(),
+            securebits: 0,
             caps: Capabilities::new_root(),
         }
+    }
+
+    pub fn keepcaps(&self) -> bool {
+        (self.securebits & prctl::personality::SECBIT_KEEP_CAPS) != 0
+    }
+
+    pub fn set_keepcaps(&mut self, keepcaps: bool) {
+        if keepcaps {
+            self.securebits |= prctl::personality::SECBIT_KEEP_CAPS;
+        } else {
+            self.securebits &= !prctl::personality::SECBIT_KEEP_CAPS;
+        }
+    }
+
+    pub fn securebits(&self) -> u32 {
+        self.securebits
+    }
+
+    pub fn set_securebits(&mut self, bits: u32) {
+        self.securebits = bits;
+    }
+
+    pub fn clear_keepcaps_on_exec(&mut self) {
+        self.securebits = prctl::personality::clear_keepcaps_on_exec(self.securebits);
     }
 
     pub fn uid(&self) -> Uid {
@@ -124,9 +150,16 @@ fn adjust_caps_on_uid_change(
     let root_uid = Uid::new_root();
     let has_root = creds.uid == root_uid || creds.euid == root_uid || creds.suid == root_uid;
     if had_root && !has_root {
+        let perm =
+            if prctl::personality::keepcaps_retains_permitted(had_root, has_root, creds.keepcaps())
+            {
+                creds.caps.permitted()
+            } else {
+                CapabilitiesFlags::empty()
+            };
         creds.caps = Capabilities::new(
             CapabilitiesFlags::empty(),
-            CapabilitiesFlags::empty(),
+            perm,
             creds.caps.inheritable(),
             CapabilitiesFlags::empty(),
             creds.caps.bounding(),
@@ -155,240 +188,77 @@ fn adjust_caps_on_uid_change(
 }
 
 pub fn sys_setuid(ctx: &ProcessCtx, uid: usize) -> Result<usize> {
-    let mut creds = ctx.shared().creds.lock_save_irq();
-    let new_uid = Uid::new(uid as u32);
-    let root_uid = Uid::new_root();
-    let had_root = creds.uid == root_uid || creds.euid == root_uid || creds.suid == root_uid;
-    let old_euid = creds.euid;
-
-    if creds.caps.is_capable(CapabilitiesFlags::CAP_SETUID) {
-        creds.uid = new_uid;
-        creds.euid = new_uid;
-        creds.suid = new_uid;
-    } else if new_uid == creds.uid || new_uid == creds.suid {
-        creds.euid = new_uid;
+    let cap = ctx
+        .shared()
+        .creds
+        .lock_save_irq()
+        .caps
+        .is_capable(CapabilitiesFlags::CAP_SETUID);
+    if cap {
+        apply_uid_triple(ctx, uid, uid, Some(uid))
     } else {
-        return Err(KernelError::NotPermitted);
+        apply_uid_triple(ctx, u32::MAX as usize, uid, Some(u32::MAX as usize))
     }
-
-    adjust_caps_on_uid_change(ctx.shared(), &mut creds, old_euid, had_root);
-
-    Ok(0)
 }
 
 pub fn sys_setgid(ctx: &ProcessCtx, gid: usize) -> Result<usize> {
-    let mut creds = ctx.shared().creds.lock_save_irq();
-    let new_gid = Gid::new(gid as u32);
-
-    if creds.caps.is_capable(CapabilitiesFlags::CAP_SETGID) {
-        creds.gid = new_gid;
-        creds.egid = new_gid;
-        creds.sgid = new_gid;
+    let cap = ctx
+        .shared()
+        .creds
+        .lock_save_irq()
+        .caps
+        .is_capable(CapabilitiesFlags::CAP_SETGID);
+    if cap {
+        apply_gid_triple(ctx, gid, gid, Some(gid))
     } else {
-        if new_gid == creds.gid || new_gid == creds.sgid {
-            creds.egid = new_gid;
-        } else {
-            return Err(KernelError::NotPermitted);
-        }
+        apply_gid_triple(ctx, u32::MAX as usize, gid, Some(u32::MAX as usize))
     }
+}
 
+fn apply_uid_triple(ctx: &ProcessCtx, r: usize, e: usize, s: Option<usize>) -> Result<usize> {
+    let mut c = ctx.shared().creds.lock_save_irq();
+    let cap = c.caps.is_capable(CapabilitiesFlags::CAP_SETUID);
+    let (cr, ce, cs) = (u32::from(c.uid), u32::from(c.euid), u32::from(c.suid));
+    let (nr, ne, ns) = match s {
+        Some(rs) => prctl::personality::resolve_res_ids(cr, ce, cs, r, e, rs, cap),
+        None => prctl::personality::resolve_re_ids(cr, ce, cs, r, e, cap),
+    }
+    .map_err(|_| KernelError::NotPermitted)?;
+    let root = Uid::new_root();
+    let had_root = c.uid == root || c.euid == root || c.suid == root;
+    let old_euid = c.euid;
+    (c.uid, c.euid, c.suid) = (Uid::new(nr), Uid::new(ne), Uid::new(ns));
+    adjust_caps_on_uid_change(ctx.shared(), &mut c, old_euid, had_root);
+    Ok(0)
+}
+
+fn apply_gid_triple(ctx: &ProcessCtx, r: usize, e: usize, s: Option<usize>) -> Result<usize> {
+    let mut c = ctx.shared().creds.lock_save_irq();
+    let cap = c.caps.is_capable(CapabilitiesFlags::CAP_SETGID);
+    let (cr, ce, cs) = (u32::from(c.gid), u32::from(c.egid), u32::from(c.sgid));
+    let (nr, ne, ns) = match s {
+        Some(rs) => prctl::personality::resolve_res_ids(cr, ce, cs, r, e, rs, cap),
+        None => prctl::personality::resolve_re_ids(cr, ce, cs, r, e, cap),
+    }
+    .map_err(|_| KernelError::NotPermitted)?;
+    (c.gid, c.egid, c.sgid) = (Gid::new(nr), Gid::new(ne), Gid::new(ns));
     Ok(0)
 }
 
 pub fn sys_setreuid(ctx: &ProcessCtx, ruid: usize, euid: usize) -> Result<usize> {
-    let mut creds = ctx.shared().creds.lock_save_irq();
-    let ruid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(ruid);
-    let euid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(euid);
-    let new_ruid = Uid::new(net_sockopt::tcp_liveness::resolve_id_param(
-        ruid,
-        u32::from(creds.uid),
-    ));
-    let new_euid = Uid::new(net_sockopt::tcp_liveness::resolve_id_param(
-        euid,
-        u32::from(creds.euid),
-    ));
-
-    let capable = creds.caps.is_capable(CapabilitiesFlags::CAP_SETUID);
-
-    if !capable {
-        if !ruid_unchanged
-            && new_ruid != creds.uid
-            && new_ruid != creds.euid
-            && new_ruid != creds.suid
-        {
-            return Err(KernelError::NotPermitted);
-        }
-        if !euid_unchanged
-            && new_euid != creds.uid
-            && new_euid != creds.euid
-            && new_euid != creds.suid
-        {
-            return Err(KernelError::NotPermitted);
-        }
-    }
-
-    let root_uid = Uid::new_root();
-    let had_root = creds.uid == root_uid || creds.euid == root_uid || creds.suid == root_uid;
-    let old_euid = creds.euid;
-
-    if !ruid_unchanged || (!euid_unchanged && new_euid != creds.uid) {
-        creds.suid = new_euid;
-    }
-
-    creds.uid = new_ruid;
-    creds.euid = new_euid;
-    adjust_caps_on_uid_change(ctx.shared(), &mut creds, old_euid, had_root);
-
-    Ok(0)
+    apply_uid_triple(ctx, ruid, euid, None)
 }
 
 pub fn sys_setregid(ctx: &ProcessCtx, rgid: usize, egid: usize) -> Result<usize> {
-    let mut creds = ctx.shared().creds.lock_save_irq();
-    let rgid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(rgid);
-    let egid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(egid);
-    let new_rgid = Gid::new(net_sockopt::tcp_liveness::resolve_id_param(
-        rgid,
-        u32::from(creds.gid),
-    ));
-    let new_egid = Gid::new(net_sockopt::tcp_liveness::resolve_id_param(
-        egid,
-        u32::from(creds.egid),
-    ));
-
-    let capable = creds.caps.is_capable(CapabilitiesFlags::CAP_SETGID);
-
-    if !capable {
-        if !rgid_unchanged
-            && new_rgid != creds.gid
-            && new_rgid != creds.egid
-            && new_rgid != creds.sgid
-        {
-            return Err(KernelError::NotPermitted);
-        }
-        if !egid_unchanged
-            && new_egid != creds.gid
-            && new_egid != creds.egid
-            && new_egid != creds.sgid
-        {
-            return Err(KernelError::NotPermitted);
-        }
-    }
-
-    if !rgid_unchanged || (!egid_unchanged && new_egid != creds.gid) {
-        creds.sgid = new_egid;
-    }
-
-    creds.gid = new_rgid;
-    creds.egid = new_egid;
-
-    Ok(0)
+    apply_gid_triple(ctx, rgid, egid, None)
 }
 
 pub fn sys_setresuid(ctx: &ProcessCtx, ruid: usize, euid: usize, suid: usize) -> Result<usize> {
-    let mut creds = ctx.shared().creds.lock_save_irq();
-    let ruid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(ruid);
-    let euid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(euid);
-    let suid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(suid);
-    let new_ruid = Uid::new(net_sockopt::tcp_liveness::resolve_id_param(
-        ruid,
-        u32::from(creds.uid),
-    ));
-    let new_euid = Uid::new(net_sockopt::tcp_liveness::resolve_id_param(
-        euid,
-        u32::from(creds.euid),
-    ));
-    let new_suid = Uid::new(net_sockopt::tcp_liveness::resolve_id_param(
-        suid,
-        u32::from(creds.suid),
-    ));
-
-    let capable = creds.caps.is_capable(CapabilitiesFlags::CAP_SETUID);
-
-    if !capable {
-        if !ruid_unchanged
-            && new_ruid != creds.uid
-            && new_ruid != creds.euid
-            && new_ruid != creds.suid
-        {
-            return Err(KernelError::NotPermitted);
-        }
-        if !euid_unchanged
-            && new_euid != creds.uid
-            && new_euid != creds.euid
-            && new_euid != creds.suid
-        {
-            return Err(KernelError::NotPermitted);
-        }
-        if !suid_unchanged
-            && new_suid != creds.uid
-            && new_suid != creds.euid
-            && new_suid != creds.suid
-        {
-            return Err(KernelError::NotPermitted);
-        }
-    }
-
-    let root_uid = Uid::new_root();
-    let had_root = creds.uid == root_uid || creds.euid == root_uid || creds.suid == root_uid;
-    let old_euid = creds.euid;
-
-    creds.uid = new_ruid;
-    creds.euid = new_euid;
-    creds.suid = new_suid;
-    adjust_caps_on_uid_change(ctx.shared(), &mut creds, old_euid, had_root);
-
-    Ok(0)
+    apply_uid_triple(ctx, ruid, euid, Some(suid))
 }
 
 pub fn sys_setresgid(ctx: &ProcessCtx, rgid: usize, egid: usize, sgid: usize) -> Result<usize> {
-    let mut creds = ctx.shared().creds.lock_save_irq();
-    let rgid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(rgid);
-    let egid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(egid);
-    let sgid_unchanged = net_sockopt::tcp_liveness::is_id_unchanged(sgid);
-    let new_rgid = Gid::new(net_sockopt::tcp_liveness::resolve_id_param(
-        rgid,
-        u32::from(creds.gid),
-    ));
-    let new_egid = Gid::new(net_sockopt::tcp_liveness::resolve_id_param(
-        egid,
-        u32::from(creds.egid),
-    ));
-    let new_sgid = Gid::new(net_sockopt::tcp_liveness::resolve_id_param(
-        sgid,
-        u32::from(creds.sgid),
-    ));
-
-    let capable = creds.caps.is_capable(CapabilitiesFlags::CAP_SETGID);
-
-    if !capable {
-        if !rgid_unchanged
-            && new_rgid != creds.gid
-            && new_rgid != creds.egid
-            && new_rgid != creds.sgid
-        {
-            return Err(KernelError::NotPermitted);
-        }
-        if !egid_unchanged
-            && new_egid != creds.gid
-            && new_egid != creds.egid
-            && new_egid != creds.sgid
-        {
-            return Err(KernelError::NotPermitted);
-        }
-        if !sgid_unchanged
-            && new_sgid != creds.gid
-            && new_sgid != creds.egid
-            && new_sgid != creds.sgid
-        {
-            return Err(KernelError::NotPermitted);
-        }
-    }
-
-    creds.gid = new_rgid;
-    creds.egid = new_egid;
-    creds.sgid = new_sgid;
-
-    Ok(0)
+    apply_gid_triple(ctx, rgid, egid, Some(sgid))
 }
 
 pub fn sys_setfsuid(ctx: &ProcessCtx, _new_id: usize) -> core::result::Result<usize, Infallible> {

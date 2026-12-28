@@ -79,11 +79,63 @@ pub fn extract_unix_path_slice(sun_path: &[u8]) -> Option<&[u8]> {
     }
 }
 
+/// Validates a Linux `struct sockaddr_un` byte length and returns its
+/// `sun_path` payload length (`total_len - sizeof(sa_family_t)`).
+pub const fn unix_path_len(total_len: usize) -> Result<usize, UnixError> {
+    if total_len < 2 || total_len > 110 {
+        Err(UnixError::InvalidValue)
+    } else {
+        Ok(total_len - 2)
+    }
+}
+
+/// Extracts a pathname or abstract `AF_UNIX` registry key from `sun_path[..path_len]`.
+#[must_use]
+pub fn extract_unix_addr_key_with_len(sun_path: &[u8], path_len: usize) -> Option<Vec<u8>> {
+    let n = path_len.min(sun_path.len());
+    if n == 0 {
+        return None;
+    }
+    let slice = &sun_path[..n];
+    if slice[0] == 0 {
+        if n == 1 { None } else { Some(slice.to_vec()) }
+    } else {
+        extract_unix_path(slice)
+    }
+}
+
+/// Extracts a pathname or abstract `AF_UNIX` registry key from a fixed-size
+/// `sun_path` buffer (trailing NUL bytes are trimmed for abstract names).
+#[must_use]
+pub fn extract_unix_addr_key(sun_path: &[u8]) -> Option<Vec<u8>> {
+    if sun_path.is_empty() {
+        return None;
+    }
+    if sun_path[0] == 0 {
+        let end = sun_path.iter().rposition(|&b| b != 0)?;
+        Some(sun_path[..=end].to_vec())
+    } else {
+        extract_unix_path(sun_path)
+    }
+}
+
 /// Extracts the NUL-terminated path slice from a `sun_path` byte array.
 /// Returns `None` if the path starts with NUL (empty).
 #[must_use]
 pub fn extract_unix_path(sun_path: &[u8]) -> Option<Vec<u8>> {
     extract_unix_path_slice(sun_path).map(<[u8]>::to_vec)
+}
+
+/// Validates total byte length of a coalesced `SOCK_DGRAM` scatter-gather payload.
+pub fn checked_dgram_total_len(lens: impl IntoIterator<Item = usize>) -> Result<usize, UnixError> {
+    let mut total = 0usize;
+    for len in lens {
+        total = total
+            .checked_add(len)
+            .filter(|&n| n <= DEFAULT_UNIX_BUF_SIZE)
+            .ok_or(UnixError::InvalidValue)?;
+    }
+    Ok(total)
 }
 
 /// Validates that an `SCM_RIGHTS` descriptor count stays within [`MAX_SCM_RIGHTS_FDS`].
@@ -163,6 +215,12 @@ impl<A> UnixDgramQueue<A> {
     /// Dequeues the oldest datagram.
     pub fn pop(&mut self) -> Option<UnixDatagram<A>> {
         self.queue.pop_front()
+    }
+
+    /// Peeks at the oldest datagram without removing it.
+    #[must_use]
+    pub fn front(&self) -> Option<&UnixDatagram<A>> {
+        self.queue.front()
     }
 
     /// Returns whether no datagrams are queued.
@@ -390,6 +448,38 @@ mod tests {
         );
         assert_eq!(extract_unix_path(b"\0ignored"), None);
         assert_eq!(extract_unix_path(b"no-nul"), Some(b"no-nul".to_vec()));
+        assert_eq!(unix_path_len(1), Err(UnixError::InvalidValue));
+        assert_eq!(unix_path_len(2), Ok(0));
+        assert_eq!(unix_path_len(22), Ok(20));
+        assert_eq!(unix_path_len(110), Ok(108));
+        assert_eq!(unix_path_len(111), Err(UnixError::InvalidValue));
+        assert_eq!(
+            extract_unix_addr_key_with_len(b"/run/systemd/notifyX", 19),
+            Some(b"/run/systemd/notify".to_vec())
+        );
+        assert_eq!(
+            extract_unix_addr_key_with_len(b"\0/org/freedesktop/plymouthd", 27),
+            Some(b"\0/org/freedesktop/plymouthd".to_vec())
+        );
+        assert_eq!(
+            extract_unix_addr_key_with_len(b"\0foo\0", 5),
+            Some(b"\0foo\0".to_vec())
+        );
+        assert_eq!(extract_unix_addr_key_with_len(b"\0", 1), None);
+        assert_eq!(
+            extract_unix_addr_key(b"\0/org/freedesktop/plymouthd\0\0"),
+            Some(b"\0/org/freedesktop/plymouthd".to_vec())
+        );
+        assert_eq!(extract_unix_addr_key(b"\0\0\0"), None);
+        assert_eq!(checked_dgram_total_len([4, 25]), Ok(29));
+        assert_eq!(
+            checked_dgram_total_len([DEFAULT_UNIX_BUF_SIZE, 1]),
+            Err(UnixError::InvalidValue)
+        );
+        assert_eq!(
+            checked_dgram_total_len([usize::MAX, 1]),
+            Err(UnixError::InvalidValue)
+        );
         assert_eq!(validate_scm_rights_count(0), Ok(()));
         assert_eq!(validate_scm_rights_count(MAX_SCM_RIGHTS_FDS), Ok(()));
         assert_eq!(
@@ -575,6 +665,32 @@ mod kani_proofs {
             Ok(()) => assert!(count <= MAX_SCM_RIGHTS_FDS),
             Err(UnixError::InvalidValue) => assert!(count > MAX_SCM_RIGHTS_FDS),
             Err(_) => panic!("unexpected error variant"),
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn kani_unix_path_len_and_addr_key() {
+        let total_len: usize = kani::any();
+        match unix_path_len(total_len) {
+            Ok(plen) => {
+                assert!((2..=110).contains(&total_len));
+                assert_eq!(plen, total_len - 2);
+                assert!(plen <= 108);
+            }
+            Err(UnixError::InvalidValue) => {
+                assert!(total_len < 2 || total_len > 110);
+            }
+            Err(_) => panic!("unexpected error variant"),
+        }
+        let buf: [u8; 8] = kani::any();
+        let req_len: usize = kani::any();
+        if let Some(k) = extract_unix_addr_key_with_len(&buf, req_len) {
+            assert!(!k.is_empty());
+            assert!(k.len() <= buf.len());
+            if buf[0] == 0 {
+                assert!(req_len >= 2);
+            }
         }
     }
 }

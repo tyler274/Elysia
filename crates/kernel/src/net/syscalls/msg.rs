@@ -159,38 +159,51 @@ pub async fn sys_sendmsg(
     let mut total = 0usize;
     let mut sent_any = false;
     let mut send_res = Ok(());
-    for iov in &iovs {
-        if iov.iov_len == 0 {
-            continue;
-        }
+    if crate::net::sops::has_multi_dgram_iov(sock, &iovs) {
+        let coalesced = crate::net::sops::coalesce_dgram_iovs(&iovs).await?;
         sock.set_pending_sender_cred(Some(verified_cred));
-        let res = match dest.as_ref() {
-            Some(addr) => {
-                sock.sendto(
-                    file_ctx,
-                    iov.iov_base,
-                    iov.iov_len,
-                    send_flags,
-                    addr.clone(),
-                )
-                .await
-            }
-            None => {
-                sock.send(file_ctx, iov.iov_base, iov.iov_len, send_flags)
-                    .await
-            }
-        };
         sent_any = true;
-        match res {
-            Ok(n) => {
-                total += n;
-                if n < iov.iov_len {
+        match sock
+            .send_bytes_to(file_ctx, coalesced, send_flags, dest.clone())
+            .await
+        {
+            Ok(n) => total = n,
+            Err(e) => send_res = Err(e),
+        }
+    } else {
+        for iov in &iovs {
+            if iov.iov_len == 0 {
+                continue;
+            }
+            sock.set_pending_sender_cred(Some(verified_cred));
+            let res = match dest.as_ref() {
+                Some(addr) => {
+                    sock.sendto(
+                        file_ctx,
+                        iov.iov_base,
+                        iov.iov_len,
+                        send_flags,
+                        addr.clone(),
+                    )
+                    .await
+                }
+                None => {
+                    sock.send(file_ctx, iov.iov_base, iov.iov_len, send_flags)
+                        .await
+                }
+            };
+            sent_any = true;
+            match res {
+                Ok(n) => {
+                    total += n;
+                    if n < iov.iov_len {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    send_res = Err(e);
                     break;
                 }
-            }
-            Err(e) => {
-                send_res = Err(e);
-                break;
             }
         }
     }
@@ -225,7 +238,17 @@ pub async fn sys_recvmsg(
         let (ops, file_ctx) = &mut *file.lock().await;
         let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
         let (mut total, mut peer_addr, mut provided_len) = (0usize, None, 0usize);
-        if let Some(iov) = iovs.iter().find(|v| v.iov_len > 0) {
+        if crate::net::sops::has_multi_dgram_iov(sock, &iovs) {
+            let (data, peer) = sock.recv_bytes(file_ctx, recv_flags).await?;
+            let (off, cap) = crate::net::sops::scatter_dgram_iovs(&data, &iovs).await?;
+            provided_len = cap;
+            total = if recv_flags.contains(RecvFlags::MSG_TRUNC) {
+                data.len()
+            } else {
+                off
+            };
+            peer_addr = peer;
+        } else if let Some(iov) = iovs.iter().find(|v| v.iov_len > 0) {
             provided_len = iov.iov_len;
             let (n, peer) = sock
                 .recv(file_ctx, iov.iov_base, iov.iov_len, recv_flags)

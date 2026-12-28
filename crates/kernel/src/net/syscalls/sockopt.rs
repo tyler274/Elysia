@@ -164,8 +164,10 @@ pub async fn sys_getsockopt(
 
     match optname {
         SO_PEERCRED => {
-            let task = ctx.shared();
-            let raw = {
+            let raw = if let Some(c) = sock.peer_cred() {
+                encode_ucred_bytes(c.pid, c.uid, c.gid)
+            } else {
+                let task = ctx.shared();
                 let creds = task.creds.lock_save_irq();
                 encode_ucred_bytes(
                     task.process.tgid.value() as i32,

@@ -109,6 +109,7 @@ impl OwnedTask {
             sud_armed: AtomicBool::new(false),
             sud: SpinLock::new(None),
             hardening: SpinLock::new(security::mitigations::ArchHardeningState::default()),
+            personality: SpinLock::new(prctl::personality::PER_LINUX),
             oom_score_adj: core::sync::atomic::AtomicI32::new(0),
         };
 
@@ -171,6 +172,7 @@ impl OwnedTask {
             sud_armed: AtomicBool::new(false),
             sud: SpinLock::new(None),
             hardening: SpinLock::new(security::mitigations::ArchHardeningState::default()),
+            personality: SpinLock::new(prctl::personality::PER_LINUX),
             oom_score_adj: core::sync::atomic::AtomicI32::new(0),
         };
 

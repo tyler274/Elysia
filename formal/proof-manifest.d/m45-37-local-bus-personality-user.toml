@@ -1,0 +1,52 @@
+[[entry]]
+proof = "formal/verus/m45_37_local_bus_personality_user.rs"
+targets = [
+    "crates/core/prctl/src/personality.rs",
+    "crates/net/net-unix/src/lib.rs",
+]
+symbols = [
+    "PERSONALITY_QUERY",
+    "PER_LINUX",
+    "PER_LINUX32",
+    "PER_MASK",
+    "SECBIT_KEEP_CAPS",
+    "SECBIT_KEEP_CAPS_LOCKED",
+    "SECURE_ALL_LOCKS",
+    "SECUREBITS_MASK",
+    "DEFAULT_UNIX_BUF_SIZE",
+    "unix_path_len",
+    "validate_keepcaps",
+    "keepcaps_retains_permitted",
+    "apply_securebits",
+    "clear_keepcaps_on_exec",
+    "is_id_unchanged",
+    "resolve_res_ids",
+]
+binding = "model-bound"
+
+[entry.constants]
+PER_LINUX = 0
+PER_LINUX32 = 8
+PER_MASK = 255
+SECBIT_KEEP_CAPS = 16
+SECBIT_KEEP_CAPS_LOCKED = 32
+SECURE_ALL_LOCKS = 170
+SECUREBITS_MASK = 255
+DEFAULT_UNIX_BUF_SIZE = 212992
+
+[[entry]]
+proof = "formal/lean/M45_37LocalBusPersonalityUser.lean"
+targets = [
+    "crates/core/prctl/src/personality.rs",
+    "crates/net/net-unix/src/lib.rs",
+]
+symbols = [
+    "unix_path_len",
+    "clear_keepcaps_on_exec",
+    "DEFAULT_UNIX_BUF_SIZE",
+    "SECBIT_KEEP_CAPS",
+    "SECBIT_KEEP_CAPS_LOCKED",
+    "SECURE_ALL_LOCKS",
+    "SECUREBITS_MASK",
+]
+binding = "model-bound"

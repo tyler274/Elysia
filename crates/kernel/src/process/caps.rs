@@ -61,7 +61,7 @@ pub async fn sys_capget(
 ) -> Result<usize> {
     let mut header = copy_from_user(hdrp).await?;
 
-    let task = if is_self_cap_target(header.pid) {
+    let task = if is_self_cap_target(header.pid) || header.pid == ctx.shared().tid.value() as i32 {
         ctx.shared().clone()
     } else {
         find_task_by_tid(Tid::from_pid_t(header.pid))
@@ -96,7 +96,7 @@ pub async fn sys_capset(
     let mut header = copy_from_user(hdrp).await?;
 
     let caller_caps = ctx.shared().creds.lock_save_irq().caps();
-    let task = if is_self_cap_target(header.pid) {
+    let task = if is_self_cap_target(header.pid) || header.pid == ctx.shared().tid.value() as i32 {
         ctx.shared().clone()
     } else {
         caller_caps.check_capable(CapabilitiesFlags::CAP_SETPCAP)?;

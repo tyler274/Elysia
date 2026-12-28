@@ -634,6 +634,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         }
         0x5a => sys_capget(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
         0x5b => sys_capset(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
+        0x5c => crate::process::prctl::sys_personality(&ctx, arg1),
         0x5d => {
             let _ = sys_exit(&mut ctx, arg1 as _).await;
 

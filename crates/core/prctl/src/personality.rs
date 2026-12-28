@@ -1,0 +1,359 @@
+//! Pure-safe Linux `personality(2)` and `PR_GET_KEEPCAPS`/`PR_SET_KEEPCAPS`
+//! validation and state transitions.
+
+use crate::PrctlError;
+
+/// Set securebits flags (`prctl(PR_SET_SECUREBITS, bits)`).
+pub const PR_SET_SECUREBITS: i32 = 28;
+/// Retain permitted caps across root-to-nonroot UID transitions (`SECBIT_KEEP_CAPS`).
+pub const SECBIT_KEEP_CAPS: u32 = 1 << 4;
+/// Lock bit for `SECBIT_KEEP_CAPS` (`SECBIT_KEEP_CAPS_LOCKED`).
+pub const SECBIT_KEEP_CAPS_LOCKED: u32 = 1 << 5;
+/// Mask of all Linux `securebits` lock bits.
+pub const SECURE_ALL_LOCKS: u32 = 0xaa;
+/// Mask of all valid Linux `securebits` bits (value + lock pairs).
+pub const SECUREBITS_MASK: u32 = 0xff;
+
+/// Error returned when updating thread `securebits`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecureBitsError {
+    /// Caller lacks `CAP_SETPCAP` or tried to modify a locked bit (`EPERM`).
+    NotPermitted,
+    /// Caller supplied unknown bits (`EINVAL`).
+    InvalidValue,
+}
+
+/// Validates and applies `prctl(PR_SET_SECUREBITS, requested)`.
+pub const fn apply_securebits(
+    current: u32,
+    requested: u64,
+    has_cap_setpcap: bool,
+) -> Result<u32, SecureBitsError> {
+    if !has_cap_setpcap {
+        return Err(SecureBitsError::NotPermitted);
+    }
+    if requested > SECUREBITS_MASK as u64 {
+        return Err(SecureBitsError::InvalidValue);
+    }
+    let next = requested as u32;
+    let locked = current & SECURE_ALL_LOCKS;
+    let immutable = locked | (locked >> 1);
+    if ((current ^ next) & immutable) != 0 {
+        return Err(SecureBitsError::NotPermitted);
+    }
+    Ok(next)
+}
+
+/// Updates `securebits` on `execve(2)`, clearing `SECBIT_KEEP_CAPS` unless locked.
+#[must_use]
+pub const fn clear_keepcaps_on_exec(current: u32) -> u32 {
+    if (current & SECBIT_KEEP_CAPS_LOCKED) != 0 {
+        current
+    } else {
+        current & !SECBIT_KEEP_CAPS
+    }
+}
+
+/// Query current thread's `keepcaps` flag (`prctl(PR_GET_KEEPCAPS)`).
+pub const PR_GET_KEEPCAPS: i32 = 7;
+/// Set current thread's `keepcaps` flag (`prctl(PR_SET_KEEPCAPS, 0|1)`).
+pub const PR_SET_KEEPCAPS: i32 = 8;
+
+/// Sentinel passed to `personality(2)` to query without modifying.
+pub const PERSONALITY_QUERY: u32 = 0xffff_ffff;
+/// Default Linux execution domain (`PER_LINUX`).
+pub const PER_LINUX: u32 = 0x0000;
+/// 32-bit Linux execution domain (`PER_LINUX32`).
+pub const PER_LINUX32: u32 = 0x0008;
+/// Mask extracting the execution domain byte (`PER_MASK`).
+pub const PER_MASK: u32 = 0x00ff;
+
+/// Report 2.6.x kernel release in `uname(2)`.
+pub const UNAME26: u32 = 0x002_0000;
+/// Disable address space layout randomization.
+pub const ADDR_NO_RANDOMIZE: u32 = 0x004_0000;
+/// FDPIC function descriptors.
+pub const FDPIC_FUNCPTRS: u32 = 0x008_0000;
+/// Map page zero as readable.
+pub const MMAP_PAGE_ZERO: u32 = 0x010_0000;
+/// Legacy mmap layout.
+pub const ADDR_COMPAT_LAYOUT: u32 = 0x020_0000;
+/// `PROT_READ` implies `PROT_EXEC`.
+pub const READ_IMPLIES_EXEC: u32 = 0x040_0000;
+/// Limit user virtual addresses to 32 bits.
+pub const ADDR_LIMIT_32BIT: u32 = 0x080_0000;
+/// Short inode numbers.
+pub const SHORT_INODE: u32 = 0x100_0000;
+/// Whole-second timestamps.
+pub const WHOLE_SECONDS: u32 = 0x200_0000;
+/// Sticky `select(2)` timeouts.
+pub const STICKY_TIMEOUTS: u32 = 0x400_0000;
+/// Limit user virtual addresses to 3 GiB.
+pub const ADDR_LIMIT_3GB: u32 = 0x800_0000;
+
+/// Bitmask of recognized Linux `personality(2)` modifier flags.
+pub const SUPPORTED_PERSONALITY_FLAGS: u32 = UNAME26
+    | ADDR_NO_RANDOMIZE
+    | FDPIC_FUNCPTRS
+    | MMAP_PAGE_ZERO
+    | ADDR_COMPAT_LAYOUT
+    | READ_IMPLIES_EXEC
+    | ADDR_LIMIT_32BIT
+    | SHORT_INODE
+    | WHOLE_SECONDS
+    | STICKY_TIMEOUTS
+    | ADDR_LIMIT_3GB;
+
+/// Validates `prctl(PR_SET_KEEPCAPS, arg1)`.
+pub const fn validate_keepcaps(arg1: u64) -> Result<bool, PrctlError> {
+    match arg1 {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(PrctlError::InvalidValue),
+    }
+}
+
+/// Returns whether permitted capabilities should be retained across a
+/// root-to-nonroot UID transition.
+#[must_use]
+pub const fn keepcaps_retains_permitted(had_root: bool, has_root: bool, keepcaps: bool) -> bool {
+    had_root && !has_root && keepcaps
+}
+
+/// Returns whether a raw UID/GID syscall parameter equals the `-1` unchanged sentinel.
+#[must_use]
+pub const fn is_id_unchanged(raw: usize) -> bool {
+    (raw as u32) == u32::MAX
+}
+
+/// Validates and computes `(new_r, new_e, new_s)` for `setresuid(2)`/`setresgid(2)`.
+pub const fn resolve_res_ids(
+    cur_r: u32,
+    cur_e: u32,
+    cur_s: u32,
+    req_r: usize,
+    req_e: usize,
+    req_s: usize,
+    capable: bool,
+) -> Result<(u32, u32, u32), PrctlError> {
+    let ru = is_id_unchanged(req_r);
+    let eu = is_id_unchanged(req_e);
+    let su = is_id_unchanged(req_s);
+    let nr = if ru { cur_r } else { req_r as u32 };
+    let ne = if eu { cur_e } else { req_e as u32 };
+    let ns = if su { cur_s } else { req_s as u32 };
+    if !capable {
+        if !ru && nr != cur_r && nr != cur_e && nr != cur_s {
+            return Err(PrctlError::InvalidValue);
+        }
+        if !eu && ne != cur_r && ne != cur_e && ne != cur_s {
+            return Err(PrctlError::InvalidValue);
+        }
+        if !su && ns != cur_r && ns != cur_e && ns != cur_s {
+            return Err(PrctlError::InvalidValue);
+        }
+    }
+    Ok((nr, ne, ns))
+}
+
+/// Validates and computes `(new_r, new_e, new_s)` for `setreuid(2)`/`setregid(2)`.
+pub const fn resolve_re_ids(
+    cur_r: u32,
+    cur_e: u32,
+    cur_s: u32,
+    req_r: usize,
+    req_e: usize,
+    capable: bool,
+) -> Result<(u32, u32, u32), PrctlError> {
+    let Ok((nr, ne, _)) = resolve_res_ids(
+        cur_r,
+        cur_e,
+        cur_s,
+        req_r,
+        req_e,
+        u32::MAX as usize,
+        capable,
+    ) else {
+        return Err(PrctlError::InvalidValue);
+    };
+    let ns = if !is_id_unchanged(req_r) || (!is_id_unchanged(req_e) && ne != cur_r) {
+        ne
+    } else {
+        cur_s
+    };
+    Ok((nr, ne, ns))
+}
+
+/// Validates and applies a `personality(2)` request, returning `(old, new)`.
+pub const fn apply_personality(current: u32, requested: u64) -> Result<(u32, u32), PrctlError> {
+    let raw = requested as u32;
+    if raw == PERSONALITY_QUERY {
+        return Ok((current, current));
+    }
+    let domain = raw & PER_MASK;
+    if domain != PER_LINUX && domain != PER_LINUX32 {
+        return Err(PrctlError::InvalidValue);
+    }
+    if (raw & !(PER_MASK | SUPPORTED_PERSONALITY_FLAGS)) != 0 {
+        return Err(PrctlError::InvalidValue);
+    }
+    Ok((current, raw))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keepcaps_and_personality_match_linux_semantics() {
+        assert_eq!(validate_keepcaps(0), Ok(false));
+        assert_eq!(validate_keepcaps(1), Ok(true));
+        assert_eq!(validate_keepcaps(2), Err(PrctlError::InvalidValue));
+
+        assert!(keepcaps_retains_permitted(true, false, true));
+        assert!(!keepcaps_retains_permitted(true, false, false));
+        assert!(!keepcaps_retains_permitted(true, true, true));
+        assert!(!keepcaps_retains_permitted(false, false, true));
+
+        assert_eq!(
+            apply_personality(PER_LINUX, u64::from(PERSONALITY_QUERY)),
+            Ok((PER_LINUX, PER_LINUX))
+        );
+        assert_eq!(
+            apply_personality(PER_LINUX | ADDR_NO_RANDOMIZE, u64::MAX),
+            Ok((PER_LINUX | ADDR_NO_RANDOMIZE, PER_LINUX | ADDR_NO_RANDOMIZE))
+        );
+        assert_eq!(
+            apply_personality(PER_LINUX, u64::from(PER_LINUX | ADDR_NO_RANDOMIZE)),
+            Ok((PER_LINUX, PER_LINUX | ADDR_NO_RANDOMIZE))
+        );
+        assert_eq!(
+            apply_personality(PER_LINUX, u64::from(PER_LINUX32)),
+            Ok((PER_LINUX, PER_LINUX32))
+        );
+        assert_eq!(
+            apply_personality(PER_LINUX, 0x0001),
+            Err(PrctlError::InvalidValue)
+        );
+        assert_eq!(
+            apply_personality(PER_LINUX, 0x1000_0000),
+            Err(PrctlError::InvalidValue)
+        );
+
+        assert_eq!(
+            resolve_res_ids(
+                1000,
+                1000,
+                0,
+                u32::MAX as usize,
+                0,
+                u32::MAX as usize,
+                false
+            ),
+            Ok((1000, 0, 0))
+        );
+        assert_eq!(
+            resolve_res_ids(1000, 1000, 1000, 0, 0, 0, false),
+            Err(PrctlError::InvalidValue)
+        );
+        assert_eq!(
+            resolve_res_ids(1000, 1000, 1000, 500, 500, 500, true),
+            Ok((500, 500, 500))
+        );
+        assert_eq!(
+            resolve_re_ids(0, 0, 0, u32::MAX as usize, 999, true),
+            Ok((0, 999, 999))
+        );
+
+        assert_eq!(
+            apply_securebits(0, SECBIT_KEEP_CAPS as u64, false),
+            Err(SecureBitsError::NotPermitted)
+        );
+        assert_eq!(
+            apply_securebits(0, 0x100, true),
+            Err(SecureBitsError::InvalidValue)
+        );
+        let locked = SECBIT_KEEP_CAPS | SECBIT_KEEP_CAPS_LOCKED;
+        assert_eq!(apply_securebits(0, locked as u64, true), Ok(locked));
+        assert_eq!(
+            apply_securebits(locked, 0, true),
+            Err(SecureBitsError::NotPermitted)
+        );
+        assert_eq!(clear_keepcaps_on_exec(SECBIT_KEEP_CAPS), 0);
+        assert_eq!(clear_keepcaps_on_exec(locked), locked);
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_apply_personality_query_and_domain() {
+        let cur: u32 = kani::any();
+        let req: u64 = kani::any();
+        match apply_personality(cur, req) {
+            Ok((old, next)) => {
+                assert_eq!(old, cur);
+                let raw = req as u32;
+                if raw == PERSONALITY_QUERY {
+                    assert_eq!(next, cur);
+                } else {
+                    assert_eq!(next, raw);
+                    let domain = next & PER_MASK;
+                    assert!(domain == PER_LINUX || domain == PER_LINUX32);
+                    assert_eq!(next & !(PER_MASK | SUPPORTED_PERSONALITY_FLAGS), 0);
+                }
+            }
+            Err(PrctlError::InvalidValue) => {
+                let raw = req as u32;
+                assert_ne!(raw, PERSONALITY_QUERY);
+                let domain = raw & PER_MASK;
+                assert!(
+                    (domain != PER_LINUX && domain != PER_LINUX32)
+                        || (raw & !(PER_MASK | SUPPORTED_PERSONALITY_FLAGS)) != 0
+                );
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_keepcaps_validation_and_policy() {
+        let arg1: u64 = kani::any();
+        assert_eq!(validate_keepcaps(arg1).is_ok(), arg1 <= 1);
+        let had: bool = kani::any();
+        let has: bool = kani::any();
+        let kc: bool = kani::any();
+        assert_eq!(keepcaps_retains_permitted(had, has, kc), had && !has && kc);
+    }
+
+    #[kani::proof]
+    fn kani_unprivileged_res_ids_stay_in_set() {
+        let cr: u32 = kani::any();
+        let ce: u32 = kani::any();
+        let cs: u32 = kani::any();
+        let rr: usize = kani::any();
+        let re: usize = kani::any();
+        let rs: usize = kani::any();
+        if let Ok((nr, ne, ns)) = resolve_res_ids(cr, ce, cs, rr, re, rs, false) {
+            assert!(nr == cr || nr == ce || nr == cs);
+            assert!(ne == cr || ne == ce || ne == cs);
+            assert!(ns == cr || ns == ce || ns == cs);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_securebits_lock_monotonicity() {
+        let cur: u32 = kani::any();
+        let req: u64 = kani::any();
+        let cap: bool = kani::any();
+        if let Ok(next) = apply_securebits(cur, req, cap) {
+            assert!(cap);
+            assert!(req <= SECUREBITS_MASK as u64);
+            let locked = cur & SECURE_ALL_LOCKS;
+            let immutable = locked | (locked >> 1);
+            assert_eq!((cur ^ next) & immutable, 0);
+            assert_eq!(next & locked, locked);
+        }
+    }
+}

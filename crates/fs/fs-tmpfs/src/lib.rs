@@ -341,6 +341,7 @@ where
     attrs: SpinLockIrq<FileAttr, C>,
     case_sensitivity: SpinLockIrq<CaseSensitivity, C>,
     id: u64,
+    fs_id: u64,
     fs: Weak<TmpFs<C, G, T>>,
     this: Weak<Self>,
 }
@@ -389,7 +390,7 @@ where
     T: AddressTranslator<()>,
 {
     fn id(&self) -> vfs::InodeId {
-        InodeId::from_fsid_and_inodeid(self.fs.upgrade().unwrap().id(), self.id)
+        InodeId::from_fsid_and_inodeid(self.fs_id, self.id)
     }
 
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
@@ -451,7 +452,7 @@ where
                 }
             },
             FileType::Directory => {
-                let dir = TmpFsDirInode::<C, G, T>::new(new_id, self.fs.clone(), mode);
+                let dir = TmpFsDirInode::<C, G, T>::new(new_id, self.fs_id, self.fs.clone(), mode);
                 *dir.case_sensitivity.lock_save_irq() = case_mode;
                 dir
             }
@@ -756,11 +757,13 @@ where
     G: PageAllocGetter<C>,
     T: AddressTranslator<()>,
 {
-    pub fn new(id: u64, fs: Weak<TmpFs<C, G, T>>, permissions: FilePermissions) -> Arc<Self> {
-        let inode_id = fs
-            .upgrade()
-            .map(|f| InodeId::from_fsid_and_inodeid(f.id(), id))
-            .unwrap_or_else(InodeId::dummy);
+    pub fn new(
+        id: u64,
+        fs_id: u64,
+        fs: Weak<TmpFs<C, G, T>>,
+        permissions: FilePermissions,
+    ) -> Arc<Self> {
+        let inode_id = InodeId::from_fsid_and_inodeid(fs_id, id);
         Arc::new_cyclic(|weak_this| Self {
             entries: SpinLockIrq::new(Vec::new()),
             attrs: SpinLockIrq::new(FileAttr {
@@ -773,6 +776,7 @@ where
             }),
             case_sensitivity: SpinLockIrq::new(CaseSensitivity::Sensitive),
             id,
+            fs_id,
             fs,
             this: weak_this.clone(),
         })
@@ -912,8 +916,12 @@ where
 
     fn new_inner(fs_id: u64, magic: u64, quota: Option<Arc<mount::AtomicRamfsQuota>>) -> Arc<Self> {
         Arc::new_cyclic(|weak_fs| {
-            let root =
-                TmpFsDirInode::new(1, weak_fs.clone(), FilePermissions::from_bits_retain(0o766));
+            let root = TmpFsDirInode::new(
+                1,
+                fs_id,
+                weak_fs.clone(),
+                FilePermissions::from_bits_retain(0o766),
+            );
 
             Self {
                 id: fs_id,
@@ -1613,5 +1621,28 @@ mod tests {
             .await
             .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn dir_inode_id_survives_fs_drop() {
+        init_allocator();
+        let fs = TestTmpFs::new(42);
+        let root = fs.root_inode().await.expect("root");
+        let sub = root
+            .create(
+                "sub",
+                FileType::Directory,
+                FilePermissions::from_bits_retain(0o755),
+                None,
+            )
+            .await
+            .expect("create sub");
+        let root_id = root.id();
+        let sub_id = sub.id();
+        drop(fs);
+        assert_eq!(root.id(), root_id);
+        assert_eq!(sub.id(), sub_id);
+        assert_eq!(root_id.fs_id(), 42);
+        assert_eq!(sub_id.fs_id(), 42);
     }
 }
