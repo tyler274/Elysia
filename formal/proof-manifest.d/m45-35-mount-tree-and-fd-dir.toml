@@ -1,0 +1,37 @@
+[[entry]]
+proof = "formal/verus/m45_35_mount_tree_and_fd_dir.rs"
+targets = [
+    "crates/fs/mount/src/tree.rs",
+    "crates/core/fd-table/src/lib.rs",
+    "crates/fs/stat/src/lib.rs",
+]
+symbols = [
+    "MountNode",
+    "MountTree",
+    "MountMap",
+    "MknodKind",
+    "classify_mknod_mode",
+    "rebase_mount_path",
+    "open_fds",
+    "StatX",
+    "build_statx",
+]
+constants = { ROOT_MOUNT_ID = 1, STATX_BYTES_LEN = 240 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/M45_35MountTreeAndFdDir.lean"
+targets = [
+    "crates/fs/mount/src/tree.rs",
+    "crates/core/fd-table/src/lib.rs",
+    "crates/fs/stat/src/lib.rs",
+    "formal/verus/m45_35_mount_tree_and_fd_dir.rs",
+]
+symbols = [
+    "MountTree",
+    "MknodKind",
+    "classify_mknod_mode",
+    "open_fds",
+    "StatX",
+]
+binding = "model-bound"

@@ -9,6 +9,11 @@ extern crate alloc;
 
 pub mod new_mount;
 pub use new_mount::*;
+pub mod tree;
+pub use tree::{
+    MknodKind, MountMap, MountMetaEntry, MountNode, MountTree, ROOT_MOUNT_ID, classify_mknod_mode,
+    fallback_mount_point, rebase_mount_path, resolve_open_tree_abs_path,
+};
 
 use alloc::collections::BTreeMap;
 use alloc::format;

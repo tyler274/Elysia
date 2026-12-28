@@ -211,7 +211,11 @@ fn display_mount_path(t: &Arc<Task>, raw: &str) -> String {
     {
         return p;
     }
-    raw.to_owned()
+    if raw.starts_with('/') {
+        return raw.to_owned();
+    }
+    let cwd = String::from(t.cwd.lock_save_irq().1.as_str());
+    prctl::statmount_openat2::normalize_abs_path(Some(&cwd), raw)
 }
 
 fn rec_mnt(k: (u64, u64), f: MountFlags, u: bool) -> Result<()> {
@@ -250,25 +254,42 @@ pub async fn sys_mount(
     let dev = read_opt(dev, &mut db).await?;
     let mut dir_buf = [0u8; 1024];
     let dir_path = read_str(dir, &mut dir_buf).await?;
-    let mp = VFS
-        .resolve_path(Path::new(dir_path), VFS.root_inode(), ctx.shared())
+    let disp_dir = display_mount_path(ctx.shared(), dir_path);
+    let (mp, mp_mnt) = VFS
+        .resolve_with_mnt(Path::new(&disp_dir), ctx.shared(), false)
         .await?;
     let fs_ty = read_opt(ty, &mut tb).await?;
-    let mk = key_of(&mp);
     if flags.contains(MountFlags::MS_REMOUNT) {
         let _ = is_remount_fstype_agnostic(fs_ty);
-        rem_mnt(mk, flags, cap, userns)?;
+        let (rem_node, mid) = VFS
+            .resolve_with_mnt(Path::new(&disp_dir), ctx.shared(), true)
+            .await?;
+        rem_mnt(key_of(&rem_node), flags, cap, userns)?;
+        VFS.set_mount_read_only(mid, flags.contains(MountFlags::MS_RDONLY), ctx.shared());
+        return Ok(0);
+    }
+    if flags.contains(MountFlags::MS_MOVE) {
+        let src_path = dev.ok_or(KernelError::InvalidValue)?;
+        let disp_src = display_mount_path(ctx.shared(), src_path);
+        let (_, src_mnt) = VFS
+            .resolve_with_mnt(Path::new(&disp_src), ctx.shared(), true)
+            .await?;
+        if disp_dir == "/" && src_mnt != ROOT_MOUNT_ID {
+            VFS.pivot_to_root(src_mnt, ctx.shared())?;
+        } else {
+            VFS.move_mount(src_mnt, mp_mnt, mp, Some(&disp_dir), ctx.shared())
+                .await?;
+        }
         return Ok(0);
     }
     if flags.contains(MountFlags::MS_BIND) {
-        let src = VFS
-            .resolve_path(
-                Path::new(dev.ok_or(KernelError::InvalidValue)?),
-                VFS.root_inode(),
-                ctx.shared(),
-            )
+        let disp_src = display_mount_path(ctx.shared(), dev.ok_or(KernelError::InvalidValue)?);
+        let (src, src_mnt) = VFS
+            .resolve_with_mnt(Path::new(&disp_src), ctx.shared(), true)
             .await?;
-        VFS.bind_mount(mp, src, ctx.shared()).await?;
+        let rec = flags.contains(MountFlags::MS_REC);
+        VFS.bind_mount(mp_mnt, mp, src_mnt, src, rec, Some(&disp_dir), ctx.shared())
+            .await?;
         return Ok(0);
     }
     if !allows_suid_mount(effective_mount_flags(flags, userns), cap, userns) {
@@ -290,11 +311,12 @@ pub async fn sys_mount(
     } else {
         read_opt(dp, &mut optb).await?
     };
-    let disp_dir = display_mount_path(ctx.shared(), dir_path);
     let fs = VFS
         .create_fs_instance_with_options(name, blkdev_opt(dev), opts)
         .await?;
+    let root_key = key_of(&fs.root_inode().await?);
     VFS.attach_fs_at(
+        mp_mnt,
         mp,
         fs,
         Some(name),
@@ -303,7 +325,7 @@ pub async fn sys_mount(
         ctx.shared(),
     )
     .await?;
-    rec_mnt(mk, flags, userns)?;
+    rec_mnt(root_key, flags, userns)?;
     Ok(0)
 }
 
@@ -516,10 +538,16 @@ pub async fn sys_move_mount(
             .await?
             .1
     };
-    let tk = key_of(&to_node);
+    let disp_to = display_mount_path(&t, &to_path);
+    let to_mnt = VFS
+        .resolve_with_mnt(Path::new(&disp_to), &t, false)
+        .await
+        .map(|(_, m)| m)
+        .unwrap_or(ROOT_MOUNT_ID);
     if let Some((fs, eff, name)) = det {
-        let disp_to = display_mount_path(&t, &to_path);
+        let root_key = key_of(&fs.root_inode().await?);
         VFS.attach_fs_at(
+            to_mnt,
             to_node,
             fs,
             Some(&name),
@@ -528,15 +556,18 @@ pub async fn sys_move_mount(
             &t,
         )
         .await?;
-        rec_mnt(tk, eff, userns)?;
+        rec_mnt(root_key, eff, userns)?;
     } else {
-        VFS.bind_mount(to_node, from_node.clone(), &t).await?;
-        let sf = MOUNT_SEC
-            .lock_save_irq()
-            .get(key_of(&from_node))
-            .map(|(fl, _)| fl)
-            .unwrap_or(MountFlags::empty());
-        rec_mnt(tk, sf, userns)?;
+        VFS.bind_mount(
+            to_mnt,
+            to_node,
+            ROOT_MOUNT_ID,
+            from_node,
+            false,
+            Some(&disp_to),
+            &t,
+        )
+        .await?;
     }
     Ok(0)
 }
@@ -551,11 +582,26 @@ pub async fn sys_open_tree(
     let f = flags as u32;
     validate_open_tree_flags(f).map_err(map_err)?;
     let (t, node, raw) = resolve_tgt(ctx, dfd, path, f).await?;
+    let abs = resolve_open_tree_abs_path(
+        &raw,
+        if raw.starts_with('/') {
+            None
+        } else if (dfd as i32) == -100 {
+            Some(String::from(t.cwd.lock_save_irq().1.as_str()))
+        } else {
+            t.fd_table
+                .lock_save_irq()
+                .get(Fd::from(dfd as u64))
+                .and_then(|file| file.path().map(|p| String::from(p.as_str())))
+        }
+        .as_deref(),
+        prctl::statmount_openat2::normalize_abs_path,
+    );
     put_fd(
         &t,
         Box::new(OpenTreeFile::empty()),
         Some(node),
-        &raw,
+        &abs,
         (f & OPEN_TREE_CLOEXEC) != 0,
     )
 }

@@ -3,84 +3,20 @@ use crate::{
         VFS,
         syscalls::at::{resolve_at_start_node, resolve_path_flags},
     },
-    memory::uaccess::{copy_to_user, cstr::UserCStr},
+    memory::uaccess::{copy_to_user_slice, cstr::UserCStr},
     process::fd_table::Fd,
     sched::syscall_ctx::ProcessCtx,
 };
-use core::{ffi::c_char, time::Duration};
-use elysia_lib::{error::Result, fs::path::Path, memory::address::TUA, pod::Pod};
+use alloc::borrow::ToOwned;
+use core::ffi::c_char;
+use elysia_lib::{
+    error::Result,
+    fs::path::Path,
+    memory::address::{TUA, UA},
+};
 
 use super::AtFlags;
-pub use stat::{StatXAttr, StatXMask};
-use stat::{duration_to_statx_ts, statx_mode_for_mask};
-
-#[repr(C)]
-#[derive(Debug, Default, Clone, Copy, Pod)]
-#[pod(crate = elysia_lib)]
-pub struct StatX {
-    pub stx_mask: u32,             // Mask of supported fields
-    pub stx_blksize: u32,          // Block size
-    pub stx_attributes: u64,       // Attributes
-    pub stx_nlink: u32,            // Link count
-    pub stx_uid: u32,              // User ID of owner
-    pub stx_gid: u32,              // Group ID of group
-    pub stx_mode: u16,             // File mode
-    pub __pad1: u16,               // Padding
-    pub stx_ino: u64,              // Inode number
-    pub stx_size: u64,             // Size
-    pub stx_blocks: u64,           // Number of blocks allocated
-    pub stx_attributes_mask: u64,  // Mask of supported attributes
-    pub stx_atime: StatXTimestamp, // Access time
-    pub stx_btime: StatXTimestamp, // Creation time
-    pub stx_ctime: StatXTimestamp, // Change time
-    pub stx_mtime: StatXTimestamp, // Modification time
-    pub stx_mnt_id: u64,           // Mount ID
-
-    // Currently not supported on any current filesystems
-    pub stx_rdev_major: u32,                // Device major ID
-    pub stx_rdev_minor: u32,                // Device minor ID
-    pub stx_dev_major: u32,                 // Filesystem major ID
-    pub stx_dev_minor: u32,                 // Filesystem minor ID
-    pub stx_dio_mem_align: u32,             // Alignment of memory for direct I/O
-    pub stx_dio_offset_align: u32,          // Alignment of offset for direct I/O
-    pub stx_subvol: u64,                    // Subvolume ID
-    pub stx_atomic_write_unit_min: u32,     // Minimum atomic write direct I/O size
-    pub stx_atomic_write_unit_max: u32,     // Maximum atomic write direct I/O size
-    pub stx_atomic_write_segments_max: u32, // Maximum number of segments for atomic writes
-    pub stx_dio_read_offset_align: u32,     // Alignment of offset for direct I/O read
-    pub stx_atomic_write_unit_max_opt: u32, // Maximum size optimized for atomic writes
-    pub __pad2: u32,                        // Explicit padding before 8-byte aligned __unused1
-
-    // Unused
-    pub __unused1: u64,
-    pub __unused2: u64,
-    pub __unused3: u64,
-    pub __unused4: u64,
-    pub __unused5: u64,
-    pub __unused6: u64,
-}
-
-#[repr(C)]
-#[derive(Debug, Default, Clone, Copy, Pod)]
-#[pod(crate = elysia_lib)]
-pub struct StatXTimestamp {
-    pub tv_sec: i64,
-    pub tv_nsec: u32,
-    pub __pad1: i32,
-}
-
-impl From<Duration> for StatXTimestamp {
-    fn from(duration: Duration) -> Self {
-        let (tv_sec, tv_nsec) = duration_to_statx_ts(duration);
-        Self {
-            tv_sec,
-            tv_nsec,
-            __pad1: 0,
-        }
-    }
-}
-
-crate::impl_user_copyable_pod!(StatX);
+pub use stat::{StatX, StatXInput, StatXMask, build_statx};
 
 pub async fn sys_statx(
     ctx: &ProcessCtx,
@@ -91,7 +27,6 @@ pub async fn sys_statx(
     statbuf: TUA<StatX>,
 ) -> Result<usize> {
     let mut buf = [0; 1024];
-
     let task = ctx.shared().clone();
     let flags = AtFlags::from_bits_truncate(flags);
     let mask = StatXMask::from_bits_truncate(mask);
@@ -99,80 +34,50 @@ pub async fn sys_statx(
 
     let start_node = resolve_at_start_node(ctx, dirfd, path, flags).await?;
     let node = resolve_path_flags(dirfd, path, start_node, &task, flags).await?;
-
     let attr = node.getattr().await?;
 
-    let mut stat_x = StatX::default();
+    let abs_fd =
+        (flags.contains(AtFlags::AT_EMPTY_PATH) && path.as_str().is_empty() && !dirfd.is_atcwd())
+            .then(|| {
+                task.fd_table
+                    .lock_save_irq()
+                    .get(dirfd)
+                    .and_then(|f| f.path().filter(|p| p.is_absolute()).map(ToOwned::to_owned))
+            })
+            .flatten();
+    let (mnt_id, is_mnt_root) = if let Some(abs) = abs_fd
+        && let Ok((n, mid)) = VFS.resolve_with_mnt(&abs, &task, true).await
+    {
+        (mid, VFS.is_mount_root_in(n.id(), mid, Some(&task)))
+    } else if path.is_absolute()
+        && let Ok((n, mid)) = VFS
+            .resolve_with_mnt(path, &task, !flags.contains(AtFlags::AT_SYMLINK_NOFOLLOW))
+            .await
+    {
+        (mid, VFS.is_mount_root_in(n.id(), mid, Some(&task)))
+    } else {
+        VFS.mount_info_for_inode(attr.id, Some(&task))
+    };
 
-    // TODO: right now, the attr is applied unconditionally even if the data is not supported, as
-    // long as the input mask is set. at some point, the fs should be checked if these attributes
-    // are supported and will return useful data.
-    let (mode_mask, mode_val) =
-        statx_mode_for_mask(mask, u32::from(attr.file_type), attr.mode().bits().into());
-    stat_x.stx_mask |= mode_mask;
-    stat_x.stx_mode = mode_val;
-
-    if mask.contains(StatXMask::STATX_NLINK) {
-        stat_x.stx_mask |= StatXMask::STATX_NLINK.bits();
-        stat_x.stx_nlink = attr.nlinks;
-    }
-
-    if mask.contains(StatXMask::STATX_UID) {
-        stat_x.stx_mask |= StatXMask::STATX_UID.bits();
-        stat_x.stx_uid = attr.uid.into();
-    }
-
-    if mask.contains(StatXMask::STATX_GID) {
-        stat_x.stx_mask |= StatXMask::STATX_GID.bits();
-        stat_x.stx_gid = attr.gid.into();
-    }
-
-    if mask.contains(StatXMask::STATX_ATIME) {
-        stat_x.stx_mask |= StatXMask::STATX_ATIME.bits();
-        stat_x.stx_atime = attr.atime.into();
-    }
-
-    if mask.contains(StatXMask::STATX_MTIME) {
-        stat_x.stx_mask |= StatXMask::STATX_MTIME.bits();
-        stat_x.stx_mtime = attr.mtime.into();
-    }
-
-    if mask.contains(StatXMask::STATX_CTIME) {
-        stat_x.stx_mask |= StatXMask::STATX_CTIME.bits();
-        stat_x.stx_ctime = attr.ctime.into();
-    }
-
-    if mask.contains(StatXMask::STATX_INO) {
-        stat_x.stx_mask |= StatXMask::STATX_INO.bits();
-        stat_x.stx_ino = attr.id.inode_id();
-    }
-
-    if mask.contains(StatXMask::STATX_SIZE) {
-        stat_x.stx_mask |= StatXMask::STATX_SIZE.bits();
-        stat_x.stx_size = attr.size;
-    }
-
-    if mask.contains(StatXMask::STATX_BLOCKS) {
-        stat_x.stx_mask |= StatXMask::STATX_BLOCKS.bits();
-        stat_x.stx_blocks = attr.blocks;
-    }
-
-    if mask.contains(StatXMask::STATX_BTIME) {
-        stat_x.stx_mask |= StatXMask::STATX_BTIME.bits();
-        stat_x.stx_btime = attr.btime.into();
-    }
-
-    if mask.contains(StatXMask::STATX_MNT_ID) {
-        stat_x.stx_mask |= StatXMask::STATX_MNT_ID.bits();
-        stat_x.stx_mnt_id = attr.id.fs_id();
-    }
-
-    stat_x.stx_attributes_mask = StatXAttr::STATX_ATTR_MOUNT_ROOT.bits();
-    if VFS.is_mount_root(attr.id) {
-        stat_x.stx_attributes |= StatXAttr::STATX_ATTR_MOUNT_ROOT.bits();
-    }
-
-    copy_to_user(statbuf, stat_x).await?;
-
+    let bytes = build_statx(StatXInput {
+        mask,
+        file_type_bits: u32::from(attr.file_type),
+        perm_bits: attr.mode().bits().into(),
+        nlink: attr.nlinks,
+        uid: attr.uid.into(),
+        gid: attr.gid.into(),
+        ino: attr.id.inode_id(),
+        fs_id: attr.id.fs_id(),
+        size: attr.size,
+        blocks: attr.blocks,
+        atime: attr.atime,
+        mtime: attr.mtime,
+        ctime: attr.ctime,
+        btime: attr.btime,
+        mnt_id,
+        is_mnt_root,
+    })
+    .to_le_bytes();
+    copy_to_user_slice(&bytes, UA::from_value(statbuf.value())).await?;
     Ok(0)
 }

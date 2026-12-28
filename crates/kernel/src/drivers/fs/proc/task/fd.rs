@@ -79,10 +79,7 @@ impl Inode for ProcFdInode {
         let task = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
         let fd_table = task.fd_table.lock_save_irq();
         let mut entries = Vec::new();
-        for fd in 0..fd_table.len() {
-            if fd_table.get(Fd(fd as i32)).is_none() {
-                continue;
-            }
+        for fd in fd_table.open_fds() {
             let fd_str = fd.to_string();
             let next_offset = (entries.len() + 1) as u64;
             entries.push(Dirent {
@@ -91,7 +88,11 @@ impl Inode for ProcFdInode {
                     get_inode_id(&[&self.tid.value().to_string(), self.dir_name(), &fd_str]),
                 ),
                 offset: next_offset,
-                file_type: FileType::File,
+                file_type: if self.fd_info {
+                    FileType::File
+                } else {
+                    FileType::Symlink
+                },
                 name: fd_str,
             });
         }

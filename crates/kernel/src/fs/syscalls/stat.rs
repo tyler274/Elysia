@@ -1,5 +1,4 @@
-use super::at::stat::Stat;
-use crate::memory::uaccess::copy_to_user;
+use super::at::stat::{Stat, write_stat};
 use crate::{process::fd_table::Fd, sched::syscall_ctx::ProcessCtx};
 use elysia_lib::{
     error::Result,
@@ -24,7 +23,7 @@ pub async fn sys_fstat(ctx: &ProcessCtx, fd: Fd, statbuf: TUA<Stat>) -> Result<u
         }
     };
 
-    copy_to_user(statbuf, attr.into()).await?;
+    write_stat(statbuf, attr).await?;
 
     Ok(0)
 }

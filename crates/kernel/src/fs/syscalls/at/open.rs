@@ -133,6 +133,26 @@ pub async fn sys_openat2(
             path
         };
         let anchor = resolve_at_start_node(ctx, dirfd, seed, AtFlags::empty()).await?;
+        let anchor_mnt = if (how_resolve & RESOLVE_IN_ROOT) != 0 && !dirfd.is_atcwd() {
+            let p = task.fd_table.lock_save_irq().get(dirfd).and_then(|f| {
+                f.path()
+                    .filter(|p| p.is_absolute())
+                    .map(alloc::borrow::ToOwned::to_owned)
+            });
+            if let Some(abs) = p
+                && let Ok((_, mid)) = VFS.resolve_with_mnt(&abs, &task, true).await
+            {
+                mid
+            } else {
+                mount::ROOT_MOUNT_ID
+            }
+        } else if seed.is_absolute()
+            && let Ok((_, mid)) = VFS.resolve_with_mnt(seed, &task, true).await
+        {
+            mid
+        } else {
+            mount::ROOT_MOUNT_ID
+        };
         let nf = if cfg!(target_arch = "aarch64") {
             0o100_000
         } else {
@@ -141,6 +161,7 @@ pub async fn sys_openat2(
         let o_nofollow = (how_flags & nf) != 0;
         let start_fs = anchor.id().fs_id();
         let mut cur = anchor.clone();
+        let mut cur_mnt = anchor_mnt;
         let mut chain = alloc::vec![anchor.clone()];
         let (mut walk, mut created_new) = (Openat2Walk::new(path.as_str(), how_resolve), false);
         let mut magic_file = None;
@@ -149,11 +170,13 @@ pub async fn sys_openat2(
                 WalkStep::Done => break,
                 WalkStep::ResetToAnchor => {
                     cur = anchor.clone();
+                    cur_mnt = anchor_mnt;
                     chain = alloc::vec![anchor.clone()];
                     continue;
                 }
                 WalkStep::Lookup { name, is_last } => (name, is_last),
             };
+            cur = VFS.enter_mount(cur, &mut cur_mnt, &mut chain, Some(&task));
             let next = match cur.lookup(&comp).await {
                 Ok(_) if is_last && flags.contains(OpenFlags::O_CREAT | OpenFlags::O_EXCL) => {
                     return Err(FsError::AlreadyExists.into());
@@ -220,8 +243,10 @@ pub async fn sys_openat2(
                     chain = alloc::vec![target];
                 } else if reset {
                     let r = if (how_resolve & RESOLVE_IN_ROOT) != 0 {
+                        cur_mnt = anchor_mnt;
                         anchor.clone()
                     } else {
+                        cur_mnt = mount::ROOT_MOUNT_ID;
                         task.root.lock_save_irq().0.clone()
                     };
                     cur = r.clone();
@@ -238,6 +263,7 @@ pub async fn sys_openat2(
             }
             cur = next;
         }
+        cur = VFS.enter_mount(cur, &mut cur_mnt, &mut chain, Some(&task));
         let ft = cur.getattr().await?.file_type;
         let is_wr = flags.contains(OpenFlags::O_WRONLY) || flags.contains(OpenFlags::O_RDWR);
         let do_trunc = openat2_check_final(

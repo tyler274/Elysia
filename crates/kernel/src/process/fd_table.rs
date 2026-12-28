@@ -263,4 +263,8 @@ impl FileDescriptorTable {
     pub fn len(&self) -> usize {
         self.inner.len()
     }
+
+    pub fn open_fds(&self) -> Vec<i32> {
+        self.inner.open_fds()
+    }
 }

@@ -511,6 +511,29 @@ impl<F> FdTable<F> {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// Returns all currently installed descriptor numbers in ascending order.
+    ///
+    /// Unlike [`Self::len`], which returns the count of installed descriptors,
+    /// this includes sparse descriptors whose numeric value is `>= len()`.
+    #[must_use]
+    pub fn open_fds(&self) -> Vec<i32> {
+        let mut out = Vec::with_capacity(self.open_count);
+        for (word_idx, &word) in self.used_bits.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let idx = (word_idx << 6) + bit;
+                if let Some(Some(_)) = self.entries.get(idx)
+                    && let Ok(fd) = i32::try_from(idx)
+                {
+                    out.push(fd);
+                }
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -695,5 +718,30 @@ mod tests {
         assert!(t.is_free(64));
         assert_eq!(t.insert_above(60, 1005, FdRights::UNLIMITED), Ok(64));
         assert_eq!(t.len(), 131);
+    }
+
+    #[test]
+    fn open_fds_returns_sparse_descriptors_above_len() {
+        let mut t = FdTable::new();
+        t.set_nofile_limit(200);
+        for fd in [0, 1, 2, 6, 81, 130] {
+            t.try_insert_at(
+                fd,
+                FdSlot {
+                    file: fd as u32,
+                    flags: FdFlags::empty(),
+                    rights: FdRights::UNLIMITED,
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(t.len(), 6);
+        assert_eq!(t.open_fds(), alloc::vec![0, 1, 2, 6, 81, 130]);
+
+        // Reservations must not appear in open_fds().
+        let tok = t.reserve().unwrap();
+        assert_eq!(tok.idx(), 3);
+        assert_eq!(t.open_fds(), alloc::vec![0, 1, 2, 6, 81, 130]);
+        t.unreserve(tok);
     }
 }

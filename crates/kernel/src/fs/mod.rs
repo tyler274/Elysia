@@ -59,8 +59,8 @@ impl Inode for DummyInode {
     }
 }
 
-/// Per-task private mount namespace (`mount_point InodeId -> target root Inode`).
-pub type MountNamespace = BTreeMap<InodeId, Arc<dyn Inode>>;
+/// Per-task private mount namespace backed by [`mount::MountMap`].
+pub type MountNamespace = mount::MountMap<Arc<dyn Inode>>;
 
 /// Represents a mounted filesystem.
 struct Mount {
@@ -89,18 +89,11 @@ pub trait FilesystemDriver: Driver + Send + Sync {
     }
 }
 
-/// The internal state of the VFS.
-///
-/// This struct consolidates the filesystem-wide collections (the list of all
-/// registered filesystem instances and the mapping of mount points).
 struct VfsState {
-    /// A map from an InodeId of a directory to the Mount that is mounted there.
-    mounts: BTreeMap<InodeId, Mount>,
-    /// A map from a filesystem ID to the corresponding filesystem instance.
+    /// Hierarchy of global mounts keyed by `(parent_mount_id, mountpoint_inode_key)`.
+    mounts: mount::MountMap<Mount>,
     filesystems: BTreeMap<u64, Arc<dyn Filesystem>>,
-    /// Filesystem IDs mounted with `MS_NOEXEC`.
     noexec_fs_ids: BTreeSet<u64>,
-    /// Bounded mount metadata for `/proc/mounts` and `/proc/<pid>/mountinfo`.
     mount_table: MountTable,
 }
 
@@ -112,7 +105,7 @@ impl VfsState {
     /// Creates a new, empty VfsState.
     const fn new() -> Self {
         Self {
-            mounts: BTreeMap::new(),
+            mounts: mount::MountMap::new(),
             filesystems: BTreeMap::new(),
             noexec_fs_ids: BTreeSet::new(),
             mount_table: MountTable::new(),
@@ -139,36 +132,61 @@ impl VfsState {
         });
     }
 
-    fn add_mount(&mut self, mount_point_id: InodeId, mount: Mount) {
+    fn set_root_mount(&mut self, root_id: InodeId, mount: Mount) {
         let (fs_id, magic) = (mount.fs.id(), mount.fs.magic());
         self.filesystems.insert(fs_id, mount.fs.clone());
-        self.mounts.insert(mount_point_id, mount);
-        if !self.mount_table.contains(&mp_key(mount_point_id)) {
-            self.record_mount(mount_point_id, fs_id, magic, None, None);
+        if let Ok(id) = self.mounts.set_root(mp_key(root_id), mount) {
+            self.mounts.set_meta(
+                id,
+                mount::MountMetaEntry::new_fs("/", "root", "root", fs_id, false, false),
+            );
+        }
+        self.record_mount(root_id, fs_id, magic, None, Some("/"));
+    }
+
+    fn add_mount(
+        &mut self,
+        parent_mnt: u64,
+        mp_id: InodeId,
+        mount: Mount,
+        fstype: Option<&str>,
+        mount_path: Option<&str>,
+    ) {
+        let (fs_id, magic) = (mount.fs.id(), mount.fs.magic());
+        let root_key = mp_key(mount.root_inode.id());
+        self.filesystems.insert(fs_id, mount.fs.clone());
+        let meta = mount::MountMetaEntry::from_fs_driver(
+            mount_path,
+            fstype,
+            fs_id,
+            self.noexec_fs_ids.contains(&fs_id),
+        );
+        let _ =
+            self.mounts
+                .attach_with_meta(parent_mnt, mp_key(mp_id), root_key, mount, false, meta);
+        if !self.mount_table.contains(&mp_key(mp_id)) {
+            self.record_mount(mp_id, fs_id, magic, fstype, mount_path);
         }
     }
 
     fn remove_mount_by_target(&mut self, target_id: InodeId) -> Option<()> {
-        let key = if self.mounts.contains_key(&target_id) {
-            target_id
-        } else {
-            *self
-                .mounts
-                .iter()
-                .find(|(_, m)| m.root_inode.id() == target_id)?
-                .0
-        };
-        let mount = self.mounts.remove(&key)?;
-        self.mount_table.remove(&mp_key(key));
-        let fs_id = mount.fs.id();
-        if !mount.is_bind && !self.mounts.values().any(|m| m.fs.id() == fs_id) {
-            self.filesystems.remove(&fs_id);
+        let dropped = self.mounts.remove_by_mp_or_root(mp_key(target_id));
+        if dropped.is_empty() {
+            return None;
+        }
+        self.mount_table.remove(&mp_key(target_id));
+        for m in dropped {
+            let fs_id = m.fs.id();
+            if !m.is_bind && !self.mounts.values().any(|x| x.fs.id() == fs_id) {
+                self.filesystems.remove(&fs_id);
+            }
         }
         Some(())
     }
 
-    fn get_mount_root(&self, inode_id: &InodeId) -> Option<Arc<dyn Inode>> {
-        self.mounts.get(inode_id).map(|m| m.root_inode.clone())
+    fn get_mount_root(&self, parent_mnt: u64, inode_id: &InodeId) -> Option<(u64, Arc<dyn Inode>)> {
+        let (cid, m) = self.mounts.child(parent_mnt, mp_key(*inode_id))?;
+        Some((cid, m.root_inode.clone()))
     }
 
     fn get_fs(&self, inode_id: InodeId) -> Option<Arc<dyn Filesystem>> {
@@ -259,9 +277,8 @@ impl VFS {
 
     pub async fn mount_root_fs(&self, fs: Arc<dyn Filesystem>) -> Result<()> {
         let root_inode = fs.root_inode().await?;
-        let (fs_id, magic) = (fs.id(), fs.magic());
         let mut st = self.state.lock_save_irq();
-        st.add_mount(
+        st.set_root_mount(
             root_inode.id(),
             Mount {
                 fs,
@@ -269,7 +286,6 @@ impl VFS {
                 is_bind: false,
             },
         );
-        st.record_mount(root_inode.id(), fs_id, magic, None, Some("/"));
         drop(st);
         crate::drivers::fs::proc::notify_mountinfo_changed();
         *self.root_inode.lock_save_irq() = Some(root_inode);
@@ -287,48 +303,70 @@ impl VFS {
         self.state
             .lock_save_irq()
             .mounts
-            .iter()
-            .map(|(&k, m)| (k, m.root_inode.clone()))
-            .collect()
+            .map_values(|m| m.root_inode.clone())
     }
 
     /// Updates the display path and source recorded for `mount_point_id`.
     #[cfg(target_arch = "x86_64")]
     pub fn set_mount_label(&self, mount_point_id: InodeId, mount_point: &str, source: &str) {
-        self.state.lock_save_irq().mount_table.set_label(
-            &mp_key(mount_point_id),
-            mount_point,
-            source,
-        );
+        let mut st = self.state.lock_save_irq();
+        st.mount_table
+            .set_label(&mp_key(mount_point_id), mount_point, source);
+        st.mounts
+            .set_label_for_mp(mp_key(mount_point_id), mount_point, source);
+        drop(st);
         crate::drivers::fs::proc::notify_mountinfo_changed();
     }
 
     /// Snapshots mount records visible to `task` (respecting private `CLONE_NEWNS`).
     pub fn snapshot_mount_records(&self, task: Option<&Task>) -> Vec<MountRecord> {
-        let ns_keys: Option<BTreeSet<(u64, u64)>> = task.and_then(|t| {
-            let ns = t.mount_ns.lock_save_irq().as_ref().cloned()?;
-            Some(ns.lock_save_irq().keys().copied().map(mp_key).collect())
-        });
-        self.state
-            .lock_save_irq()
-            .mount_table
-            .snapshot(|key, mp| match &ns_keys {
-                Some(keys) => mp == "/" || keys.contains(key),
-                None => true,
-            })
+        let base = self.state.lock_save_irq().mount_table.snapshot(|_, _| true);
+        let Some(ns) = task.and_then(|t| t.mount_ns.lock_save_irq().as_ref().cloned()) else {
+            return base;
+        };
+        let by_mp: BTreeMap<(u64, u64), &MountRecord> =
+            base.iter().map(|r| (r.mount_point_key, r)).collect();
+        let out = ns.lock_save_irq().project_records(
+            |n, m| MountRecord {
+                mount_id: n.id,
+                parent_id: n.parent_id,
+                fs_id: m.fs_id,
+                mount_point_key: n.mp_key,
+                mount_point: m.mount_point.clone(),
+                source: m.source.clone(),
+                fstype: m.fstype.clone(),
+                read_only: m.read_only,
+                noexec: m.noexec,
+            },
+            |n| {
+                by_mp.get(&n.mp_key).map(|r| {
+                    let mut c = (*r).clone();
+                    c.mount_id = n.id;
+                    c.parent_id = n.parent_id;
+                    c
+                })
+            },
+        );
+        if out.is_empty() { base } else { out }
     }
 
     fn lookup_mount_root(
         &self,
+        parent_mnt: u64,
         inode_id: &InodeId,
         task: Option<&Arc<Task>>,
-    ) -> Option<Arc<dyn Inode>> {
+    ) -> Option<(u64, Arc<dyn Inode>)> {
         if let Some(task) = task
             && let Some(ns) = task.mount_ns.lock_save_irq().as_ref().cloned()
         {
-            return ns.lock_save_irq().get(inode_id).cloned();
+            return ns
+                .lock_save_irq()
+                .child(parent_mnt, mp_key(*inode_id))
+                .map(|(cid, n)| (cid, n.clone()));
         }
-        self.state.lock_save_irq().get_mount_root(inode_id)
+        self.state
+            .lock_save_irq()
+            .get_mount_root(parent_mnt, inode_id)
     }
 
     pub async fn mount(
@@ -347,12 +385,15 @@ impl VFS {
         let root_inode = fs.root_inode().await?;
         let mut st = self.state.lock_save_irq();
         st.add_mount(
+            mount::ROOT_MOUNT_ID,
             mp_id,
             Mount {
                 fs,
                 root_inode,
                 is_bind: false,
             },
+            Some(driver_name),
+            None,
         );
         st.record_mount(mp_id, fs_id, magic, Some(driver_name), None);
         drop(st);
@@ -360,8 +401,10 @@ impl VFS {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn attach_fs_at(
         &self,
+        parent_mnt: u64,
         mount_point: Arc<dyn Inode>,
         fs: Arc<dyn Filesystem>,
         driver_name: Option<&str>,
@@ -374,24 +417,34 @@ impl VFS {
         }
         let (fs_id, magic, mp_id) = (fs.id(), fs.magic(), mount_point.id());
         let root_inode = fs.root_inode().await?;
+        let root_key = mp_key(root_inode.id());
         let ns_opt = task.mount_ns.lock_save_irq().as_ref().cloned();
         let mut st = self.state.lock_save_irq();
         if noexec {
             st.noexec_fs_ids.insert(fs_id);
         }
-        st.record_mount(mp_id, fs_id, magic, driver_name, mount_path);
         if let Some(ns) = ns_opt {
             st.filesystems.insert(fs_id, fs);
             drop(st);
-            ns.lock_save_irq().insert(mp_id, root_inode);
+            let meta = mount_path.map(|mp| {
+                let ft = driver_name.unwrap_or("none");
+                mount::MountMetaEntry::new_fs(mp, ft, ft, fs_id, false, noexec)
+            });
+            ns.lock_save_irq()
+                .attach_with_meta(parent_mnt, mp_key(mp_id), root_key, root_inode, false, meta)
+                .map_err(|_| KernelError::NoSpace)?;
         } else {
+            st.record_mount(mp_id, fs_id, magic, driver_name, mount_path);
             st.add_mount(
+                parent_mnt,
                 mp_id,
                 Mount {
                     fs,
                     root_inode,
                     is_bind: false,
                 },
+                driver_name,
+                mount_path,
             );
             drop(st);
         }
@@ -405,21 +458,43 @@ impl VFS {
         self.state.lock_save_irq().noexec_fs_ids.contains(&fs_id)
     }
 
-    /// Creates a bind mount (`MS_BIND`) from `target_inode` onto `mount_point`.
+    fn task_mount_ns(task: &Task) -> Option<Arc<SpinLock<MountNamespace>>> {
+        task.mount_ns.lock_save_irq().as_ref().cloned()
+    }
+
+    /// Creates a bind mount (`MS_BIND`) from `target_inode` onto `(parent_mnt, mount_point)`.
+    #[allow(clippy::too_many_arguments)]
     pub async fn bind_mount(
         &self,
+        parent_mnt: u64,
         mount_point: Arc<dyn Inode>,
+        src_mnt: u64,
         target_inode: Arc<dyn Inode>,
+        recursive: bool,
+        mount_path: Option<&str>,
         task: &Arc<Task>,
     ) -> Result<()> {
-        let mount_point_id = mount_point.id();
-        let ns_opt = task.mount_ns.lock_save_irq().as_ref().cloned();
-        if let Some(ns) = ns_opt {
-            ns.lock_save_irq().insert(mount_point_id, target_inode);
+        let (mp_k, dst_k) = (mp_key(mount_point.id()), mp_key(target_inode.id()));
+        let dm = mount_path.map(|mp| mount::MountMetaEntry::new_bind(mp, dst_k.0));
+        if let Some(ns) = Self::task_mount_ns(task) {
+            ns.lock_save_irq()
+                .bind_from_with_path(
+                    src_mnt,
+                    parent_mnt,
+                    mp_k,
+                    dst_k,
+                    target_inode,
+                    recursive,
+                    dm,
+                    mount_path,
+                    Arc::clone,
+                )
+                .map_err(|_| KernelError::NoSpace)?;
+            crate::drivers::fs::proc::notify_mountinfo_changed();
             return Ok(());
         }
         let fs = self.get_fs(target_inode.clone()).await?;
-        let mount = Mount {
+        let m = Mount {
             fs,
             root_inode: target_inode,
             is_bind: true,
@@ -427,7 +502,81 @@ impl VFS {
         self.state
             .lock_save_irq()
             .mounts
-            .insert(mount_point_id, mount);
+            .bind_from_with_path(
+                src_mnt,
+                parent_mnt,
+                mp_k,
+                dst_k,
+                m,
+                recursive,
+                dm,
+                mount_path,
+                |x| Mount {
+                    fs: x.fs.clone(),
+                    root_inode: x.root_inode.clone(),
+                    is_bind: true,
+                },
+            )
+            .map_err(|_| KernelError::NoSpace)?;
+        crate::drivers::fs::proc::notify_mountinfo_changed();
+        Ok(())
+    }
+
+    /// Updates the `read_only` flag recorded for `mnt_id` in `task`'s view.
+    pub(crate) fn set_mount_read_only(&self, mnt_id: u64, read_only: bool, task: &Arc<Task>) {
+        match Self::task_mount_ns(task) {
+            Some(ns) => {
+                ns.lock_save_irq().set_read_only(mnt_id, read_only);
+            }
+            None => {
+                self.state
+                    .lock_save_irq()
+                    .mounts
+                    .set_read_only(mnt_id, read_only);
+            }
+        }
+        crate::drivers::fs::proc::notify_mountinfo_changed();
+    }
+
+    /// Atomically moves `src_mnt` onto `(parent_mnt, mount_point)`.
+    pub async fn move_mount(
+        &self,
+        src_mnt: u64,
+        parent_mnt: u64,
+        mount_point: Arc<dyn Inode>,
+        mount_path: Option<&str>,
+        task: &Arc<Task>,
+    ) -> Result<()> {
+        let k = mp_key(mount_point.id());
+        let map_mv = |e| match e {
+            mount::MountError::BindCycle | mount::MountError::InvalidValue => {
+                KernelError::InvalidValue
+            }
+            _ => KernelError::NoSpace,
+        };
+        let r = match Self::task_mount_ns(task) {
+            Some(ns) => ns
+                .lock_save_irq()
+                .move_mount_to(src_mnt, parent_mnt, k, mount_path)
+                .map(|_| ()),
+            None => self
+                .state
+                .lock_save_irq()
+                .mounts
+                .move_mount_to(src_mnt, parent_mnt, k, mount_path)
+                .map(|_| ()),
+        };
+        r.map_err(map_mv)?;
+        crate::drivers::fs::proc::notify_mountinfo_changed();
+        Ok(())
+    }
+
+    /// Promotes `src_mnt` to `ROOT_MOUNT_ID` inside a task's private mount namespace.
+    pub(crate) fn pivot_to_root(&self, src_mnt: u64, task: &Arc<Task>) -> Result<()> {
+        let ns = Self::task_mount_ns(task).ok_or(KernelError::InvalidValue)?;
+        ns.lock_save_irq()
+            .pivot_to_root(src_mnt)
+            .map_err(|_| KernelError::InvalidValue)?;
         crate::drivers::fs::proc::notify_mountinfo_changed();
         Ok(())
     }
@@ -435,31 +584,20 @@ impl VFS {
     /// Unmounts a filesystem or bind mount matching `target_inode`.
     pub async fn unmount(&self, target_inode: Arc<dyn Inode>, task: &Arc<Task>) -> Result<()> {
         let _ = self.sync(target_inode.clone()).await;
-        let target_id = target_inode.id();
-        let ns_opt = task.mount_ns.lock_save_irq().as_ref().cloned();
-        if let Some(ns) = ns_opt {
-            let mut ns_guard = ns.lock_save_irq();
-            if ns_guard.remove(&target_id).is_some() {
-                return Ok(());
+        if let Some(ns) = task.mount_ns.lock_save_irq().as_ref().cloned() {
+            let removed = ns
+                .lock_save_irq()
+                .remove_by_mp_or_root(mp_key(target_inode.id()));
+            if removed.is_empty() {
+                return Err(FsError::NotFound.into());
             }
-            if let Some(key) = ns_guard
-                .iter()
-                .find(|(_, root)| root.id() == target_id)
-                .map(|(k, _)| *k)
-            {
-                ns_guard.remove(&key);
-                drop(ns_guard);
-                crate::drivers::fs::proc::notify_mountinfo_changed();
-                return Ok(());
-            }
-            return Err(FsError::NotFound.into());
+            crate::drivers::fs::proc::notify_mountinfo_changed();
+            return Ok(());
         }
-
         self.state
             .lock_save_irq()
-            .remove_mount_by_target(target_id)
+            .remove_mount_by_target(target_inode.id())
             .ok_or(FsError::NotFound)?;
-
         crate::drivers::fs::proc::notify_mountinfo_changed();
         Ok(())
     }
@@ -528,13 +666,64 @@ impl VFS {
         Ok(chain.pop().unwrap())
     }
 
-    fn enter_mount(
+    pub(crate) async fn resolve_with_mnt(
+        &self,
+        path: &Path,
+        task: &Arc<Task>,
+        enter_final: bool,
+    ) -> Result<(Arc<dyn Inode>, u64)> {
+        let r = task.root.lock_save_irq().0.clone();
+        let (mut chain, _, mnt_id) = self
+            .walk_raw(path, r, true, enter_final, Some(task))
+            .await?;
+        Ok((chain.pop().unwrap(), mnt_id))
+    }
+
+    pub(crate) fn mount_info_for_inode(
+        &self,
+        id: InodeId,
+        task: Option<&Arc<Task>>,
+    ) -> (u64, bool) {
+        let key = mp_key(id);
+        if let Some(t) = task
+            && let Some(ns) = Self::task_mount_ns(t)
+            && let Some(info) = ns.lock_save_irq().mount_info_for_root(key)
+        {
+            return info;
+        }
+        self.state
+            .lock_save_irq()
+            .mounts
+            .mount_info_for_root(key)
+            .unwrap_or((id.fs_id(), false))
+    }
+
+    pub(crate) fn is_mount_root_in(
+        &self,
+        id: InodeId,
+        mnt_id: u64,
+        task: Option<&Arc<Task>>,
+    ) -> bool {
+        let key = mp_key(id);
+        match task.and_then(|t| Self::task_mount_ns(t)) {
+            Some(ns) => ns.lock_save_irq().is_mount_root_in(key, mnt_id),
+            None => self
+                .state
+                .lock_save_irq()
+                .mounts
+                .is_mount_root_in(key, mnt_id),
+        }
+    }
+
+    pub(crate) fn enter_mount(
         &self,
         cur: Arc<dyn Inode>,
+        cur_mnt: &mut u64,
         chain: &mut Vec<Arc<dyn Inode>>,
         task: Option<&Arc<Task>>,
     ) -> Arc<dyn Inode> {
-        if let Some(mr) = self.lookup_mount_root(&cur.id(), task) {
+        if let Some((cid, mr)) = self.lookup_mount_root(*cur_mnt, &cur.id(), task) {
+            *cur_mnt = cid;
             if !Arc::ptr_eq(&mr, &cur) {
                 chain.push(cur);
             }
@@ -559,14 +748,29 @@ impl VFS {
         follow_last_sym: bool,
         task: Option<&Arc<Task>>,
     ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>)> {
+        let (chain, magic, _) = self
+            .walk_raw(path, root, follow_last_sym, true, task)
+            .await?;
+        Ok((chain, magic))
+    }
+
+    async fn walk_raw(
+        &self,
+        path: &Path,
+        root: Arc<dyn Inode>,
+        follow_last_sym: bool,
+        enter_final: bool,
+        task: Option<&Arc<Task>>,
+    ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>, u64)> {
         let mut chain = Vec::new();
         let mut current_inode = root;
+        let mut cur_mnt = mount::ROOT_MOUNT_ID;
         let mut symlink_count = 0;
         let mut components = Vec::new();
         Self::push_split_rev(&mut components, path.as_str());
 
         while let Some(component) = components.pop() {
-            current_inode = self.enter_mount(current_inode, &mut chain, task);
+            current_inode = self.enter_mount(current_inode, &mut cur_mnt, &mut chain, task);
             if current_inode.getattr().await?.file_type != FileType::Directory {
                 return Err(FsError::NotADirectory.into());
             }
@@ -594,12 +798,12 @@ impl VFS {
                         if trailing && target.getattr().await?.file_type != FileType::Directory {
                             return Err(FsError::NotADirectory.into());
                         }
-                        return Ok((alloc::vec![target], Some(file)));
+                        return Ok((alloc::vec![target], Some(file), cur_mnt));
                     }
                     if trailing {
                         return Err(FsError::NotADirectory.into());
                     }
-                    return Ok((alloc::vec![next_inode], Some(file)));
+                    return Ok((alloc::vec![next_inode], Some(file), cur_mnt));
                 }
                 if let Some(target) = next_inode.follow_link().await? {
                     chain.clear();
@@ -613,6 +817,7 @@ impl VFS {
                 Self::push_split_rev(&mut components, target.as_str());
                 if target.is_absolute() {
                     chain.clear();
+                    cur_mnt = mount::ROOT_MOUNT_ID;
                     current_inode = self.root_inode();
                 }
                 continue;
@@ -624,14 +829,16 @@ impl VFS {
             }
             current_inode = next_inode;
         }
-        current_inode = self.enter_mount(current_inode, &mut chain, task);
+        if enter_final {
+            current_inode = self.enter_mount(current_inode, &mut cur_mnt, &mut chain, task);
+        }
         if path.as_str().ends_with('/')
             && current_inode.getattr().await?.file_type != FileType::Directory
         {
             return Err(FsError::NotADirectory.into());
         }
         chain.push(current_inode);
-        Ok((chain, None))
+        Ok((chain, None, cur_mnt))
     }
 
     pub(crate) async fn walk_stable(
@@ -1081,13 +1288,6 @@ impl VFS {
             .await
     }
 
-    pub fn is_mount_root(&self, id: InodeId) -> bool {
-        self.state
-            .lock_save_irq()
-            .mounts
-            .values()
-            .any(|mount| mount.root_inode.id() == id)
-    }
     pub async fn sync_all(&self) -> Result<()> {
         let filesystems: Vec<_> = self
             .state

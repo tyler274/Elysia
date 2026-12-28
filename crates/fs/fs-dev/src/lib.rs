@@ -136,12 +136,12 @@ pub struct DevFs<C: CpuOps> {
 }
 
 impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
-    /// Creates a new [`DevFs`] populated with `/shm`, `/pts`, and `/fd -> /proc/self/fd`.
+    /// Creates a new [`DevFs`] populated with `/shm`, `/pts`, `/fd -> /proc/self/fd`, and `/ptmx -> pts/ptmx`.
     #[must_use]
     pub fn new() -> Arc<Self> {
         let counters = Arc::new(DevFsCounters {
-            next_inode_id: AtomicU64::new(4),
-            node_count: AtomicU64::new(4),
+            next_inode_id: AtomicU64::new(5),
+            node_count: AtomicU64::new(5),
         });
         let shm = DevFsINode {
             id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 1),
@@ -175,10 +175,22 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             kind: InodeKind::Directory(SpinLock::new(BTreeMap::new())),
             counters: counters.clone(),
         };
+        let ptmx_link = DevFsINode {
+            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 4),
+            attr: SpinLock::new(FileAttr {
+                id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 4),
+                file_type: FileType::Symlink,
+                permissions: FilePermissions::from_bits_retain(0o777),
+                ..FileAttr::default()
+            }),
+            kind: InodeKind::Symlink("pts/ptmx".to_string()),
+            counters: counters.clone(),
+        };
         let mut root_children = BTreeMap::new();
         root_children.insert("shm".to_string(), Arc::new(shm));
         root_children.insert("fd".to_string(), Arc::new(fd_link));
         root_children.insert("pts".to_string(), Arc::new(pts));
+        root_children.insert("ptmx".to_string(), Arc::new(ptmx_link));
         let root_inode = Arc::new(DevFsINode {
             id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 0),
             attr: SpinLock::new(FileAttr {
@@ -585,6 +597,15 @@ mod tests {
             pts.getattr().await.expect("attr").file_type,
             FileType::Directory
         );
+        let ptmx = root.lookup("ptmx").await.expect("ptmx");
+        assert_eq!(
+            ptmx.getattr().await.expect("ptmx attr").file_type,
+            FileType::Symlink
+        );
+        assert_eq!(
+            ptmx.readlink().await.expect("ptmx link").as_str(),
+            "pts/ptmx"
+        );
         assert_eq!(
             root.create(
                 "pts",
@@ -700,11 +721,15 @@ mod tests {
         while let Some(d) = s.next_entry().await.expect("next") {
             names.push(d.name);
         }
-        assert_eq!(names, alloc::vec!["alpha", "fd", "pts", "shm"]);
+        assert_eq!(names, alloc::vec!["alpha", "fd", "ptmx", "pts", "shm"]);
         let mut s2 = root.readdir(1).await.expect("readdir offset 1");
         assert_eq!(
             s2.next_entry().await.expect("next").map(|d| d.name),
             Some("fd".to_string())
+        );
+        assert_eq!(
+            s2.next_entry().await.expect("next").map(|d| d.name),
+            Some("ptmx".to_string())
         );
         assert_eq!(
             s2.next_entry().await.expect("next").map(|d| d.name),
