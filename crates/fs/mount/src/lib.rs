@@ -109,6 +109,64 @@ pub const MNT_LOCK_ATIME: u64 = 0x10;
 pub const MNT_LOCK_MASK: u64 =
     MNT_LOCK_READONLY | MNT_LOCK_NOSUID | MNT_LOCK_NODEV | MNT_LOCK_NOEXEC | MNT_LOCK_ATIME;
 
+/// `open_tree(2)` clone flag (`OPEN_TREE_CLONE`).
+pub const OPEN_TREE_CLONE: u32 = 1;
+/// `open_tree(2)` close-on-exec flag (`O_CLOEXEC`).
+pub const OPEN_TREE_CLOEXEC: u32 = 0o2_000_000;
+/// `AT_SYMLINK_NOFOLLOW` bit for `open_tree(2)` and `mount_setattr(2)`.
+pub const AT_SYMLINK_NOFOLLOW_RAW: u32 = 0x100;
+/// `AT_NO_AUTOMOUNT` bit for `mount_setattr(2)`.
+pub const AT_NO_AUTOMOUNT_RAW: u32 = 0x800;
+/// `AT_EMPTY_PATH` bit for `open_tree(2)` and `mount_setattr(2)`.
+pub const AT_EMPTY_PATH_RAW: u32 = 0x1000;
+/// `AT_RECURSIVE` bit for `open_tree(2)` and `mount_setattr(2)`.
+pub const AT_RECURSIVE_RAW: u32 = 0x8000;
+/// Valid flag mask accepted by `open_tree(2)`.
+pub const OPEN_TREE_VALID_FLAGS: u32 = OPEN_TREE_CLONE
+    | OPEN_TREE_CLOEXEC
+    | AT_SYMLINK_NOFOLLOW_RAW
+    | AT_EMPTY_PATH_RAW
+    | AT_RECURSIVE_RAW;
+
+/// Minimum `struct mount_attr` size (`MOUNT_ATTR_SIZE_VER0`).
+pub const MOUNT_ATTR_SIZE_VER0: usize = 32;
+/// Maximum accepted extensible `struct mount_attr` size.
+pub const MOUNT_ATTR_MAX_SIZE: usize = 256;
+/// `MOUNT_ATTR_RDONLY`.
+pub const MOUNT_ATTR_RDONLY: u64 = 0x0000_0001;
+/// `MOUNT_ATTR_NOSUID`.
+pub const MOUNT_ATTR_NOSUID: u64 = 0x0000_0002;
+/// `MOUNT_ATTR_NODEV`.
+pub const MOUNT_ATTR_NODEV: u64 = 0x0000_0004;
+/// `MOUNT_ATTR_NOEXEC`.
+pub const MOUNT_ATTR_NOEXEC: u64 = 0x0000_0008;
+/// `MOUNT_ATTR__ATIME` mask.
+pub const MOUNT_ATTR_ATIME_MASK: u64 = 0x0000_0070;
+/// `MOUNT_ATTR_RELATIME`.
+pub const MOUNT_ATTR_RELATIME: u64 = 0x0000_0000;
+/// `MOUNT_ATTR_NOATIME`.
+pub const MOUNT_ATTR_NOATIME: u64 = 0x0000_0010;
+/// `MOUNT_ATTR_STRICTATIME`.
+pub const MOUNT_ATTR_STRICTATIME: u64 = 0x0000_0020;
+/// `MOUNT_ATTR_NODIRATIME`.
+pub const MOUNT_ATTR_NODIRATIME: u64 = 0x0000_0080;
+/// `MOUNT_ATTR_IDMAP`.
+pub const MOUNT_ATTR_IDMAP: u64 = 0x0010_0000;
+/// `MOUNT_ATTR_NOSYMFOLLOW`.
+pub const MOUNT_ATTR_NOSYMFOLLOW: u64 = 0x0020_0000;
+/// Valid `MOUNT_ATTR_*` bitmask supported by `mount_setattr(2)`.
+pub const MOUNT_ATTR_VALID_MASK: u64 = MOUNT_ATTR_RDONLY
+    | MOUNT_ATTR_NOSUID
+    | MOUNT_ATTR_NODEV
+    | MOUNT_ATTR_NOEXEC
+    | MOUNT_ATTR_ATIME_MASK
+    | MOUNT_ATTR_NODIRATIME
+    | MOUNT_ATTR_IDMAP
+    | MOUNT_ATTR_NOSYMFOLLOW;
+/// Valid `flags` bitmask accepted by `mount_setattr(2)`.
+pub const MOUNT_SETATTR_VALID_FLAGS: u32 =
+    AT_SYMLINK_NOFOLLOW_RAW | AT_NO_AUTOMOUNT_RAW | AT_EMPTY_PATH_RAW | AT_RECURSIVE_RAW;
+
 /// Error returned by ZFS mount option and mount-security validation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MountError {
@@ -173,6 +231,167 @@ pub const fn validate_remount_flags(
         return Err(MountError::LockedFlagViolation);
     }
     Ok(())
+}
+
+/// Per-mount attributes tracked across `mount_setattr(2)` calls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MountAttrState {
+    /// Active `MOUNT_ATTR_*` bits.
+    pub attrs: u64,
+    /// Irreversible `MNT_LOCK_*` bits enforced on updates.
+    pub locked: u64,
+    /// Propagation mode (`MS_PRIVATE`, `MS_SHARED`, `MS_SLAVE`, `MS_UNBINDABLE`).
+    pub propagation: u64,
+}
+
+/// Bounded map of per-filesystem [`MountAttrState`] records (`<= MAX_MOUNTS`).
+#[derive(Clone, Debug, Default)]
+pub struct MountAttrTable {
+    entries: alloc::collections::BTreeMap<u64, MountAttrState>,
+}
+
+impl MountAttrTable {
+    /// Creates an empty mount attribute table.
+    pub const fn new() -> Self {
+        Self {
+            entries: alloc::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Validates and updates attributes for `fs_id`, enforcing `MNT_LOCK_*`
+    /// monotonicity and [`MAX_MOUNTS`] capacity.
+    pub fn apply(
+        &mut self,
+        fs_id: u64,
+        attr_set: u64,
+        attr_clr: u64,
+        propagation: u64,
+        in_user_ns: bool,
+    ) -> Result<MountAttrState, MountError> {
+        if !self.entries.contains_key(&fs_id) {
+            validate_mount_table_insert(self.entries.len())?;
+        }
+        let mut state = self.entries.get(&fs_id).copied().unwrap_or_default();
+        let locked = if in_user_ns {
+            state.locked | MNT_LOCK_READONLY | MNT_LOCK_NOSUID | MNT_LOCK_NODEV | MNT_LOCK_NOEXEC
+        } else {
+            state.locked
+        };
+        state.attrs = apply_mount_setattr(locked, state.attrs, attr_set, attr_clr)?;
+        if in_user_ns {
+            state.locked = locked;
+        }
+        if propagation != 0 {
+            state.propagation = propagation;
+        }
+        self.entries.insert(fs_id, state);
+        Ok(state)
+    }
+}
+
+/// Decodes and validates a raw little-endian `struct mount_attr` buffer.
+pub fn decode_mount_attr(raw: &[u8], flags: u32) -> Result<(u64, u64, u64), MountError> {
+    let size = raw.len();
+    if !(MOUNT_ATTR_SIZE_VER0..=MOUNT_ATTR_MAX_SIZE).contains(&size) {
+        return Err(MountError::InvalidValue);
+    }
+    if raw[MOUNT_ATTR_SIZE_VER0..].iter().any(|&b| b != 0) {
+        return Err(MountError::InvalidValue);
+    }
+    let attr_set = u64::from_le_bytes(raw[0..8].try_into().unwrap());
+    let attr_clr = u64::from_le_bytes(raw[8..16].try_into().unwrap());
+    let propagation = u64::from_le_bytes(raw[16..24].try_into().unwrap());
+    validate_mount_setattr_req(flags, size, attr_set, attr_clr, propagation)?;
+    Ok((attr_set, attr_clr, propagation))
+}
+
+/// Validates `open_tree(2)` flags against [`OPEN_TREE_VALID_FLAGS`].
+pub const fn validate_open_tree_flags(flags: u32) -> Result<(), MountError> {
+    if (flags & !OPEN_TREE_VALID_FLAGS) != 0 {
+        return Err(MountError::InvalidValue);
+    }
+    Ok(())
+}
+
+/// Validates `mount_setattr(2)` request flags, extensible struct size,
+/// attribute masks, and propagation mode.
+pub const fn validate_mount_setattr_req(
+    flags: u32,
+    struct_size: usize,
+    attr_set: u64,
+    attr_clr: u64,
+    propagation: u64,
+) -> Result<(), MountError> {
+    if (flags & !MOUNT_SETATTR_VALID_FLAGS) != 0 {
+        return Err(MountError::InvalidValue);
+    }
+    if struct_size < MOUNT_ATTR_SIZE_VER0 || struct_size > MOUNT_ATTR_MAX_SIZE {
+        return Err(MountError::InvalidValue);
+    }
+    if ((attr_set | attr_clr) & !MOUNT_ATTR_VALID_MASK) != 0 {
+        return Err(MountError::InvalidValue);
+    }
+    if ((attr_set | attr_clr) & MOUNT_ATTR_IDMAP) != 0 {
+        return Err(MountError::OpNotSupported);
+    }
+    let set_atime = attr_set & MOUNT_ATTR_ATIME_MASK;
+    if set_atime != MOUNT_ATTR_RELATIME
+        && set_atime != MOUNT_ATTR_NOATIME
+        && set_atime != MOUNT_ATTR_STRICTATIME
+    {
+        return Err(MountError::InvalidValue);
+    }
+    let prop_mask = MountFlags::MS_UNBINDABLE.bits()
+        | MountFlags::MS_PRIVATE.bits()
+        | MountFlags::MS_SLAVE.bits()
+        | MountFlags::MS_SHARED.bits();
+    if propagation != 0 && ((propagation & !prop_mask) != 0 || propagation.count_ones() != 1) {
+        return Err(MountError::InvalidValue);
+    }
+    Ok(())
+}
+
+const fn mount_attr_to_flags(attrs: u64) -> MountFlags {
+    let mut bits = 0u64;
+    if (attrs & MOUNT_ATTR_RDONLY) != 0 {
+        bits |= MountFlags::MS_RDONLY.bits();
+    }
+    if (attrs & MOUNT_ATTR_NOSUID) != 0 {
+        bits |= MountFlags::MS_NOSUID.bits();
+    }
+    if (attrs & MOUNT_ATTR_NODEV) != 0 {
+        bits |= MountFlags::MS_NODEV.bits();
+    }
+    if (attrs & MOUNT_ATTR_NOEXEC) != 0 {
+        bits |= MountFlags::MS_NOEXEC.bits();
+    }
+    if (attrs & MOUNT_ATTR_ATIME_MASK) == MOUNT_ATTR_NOATIME {
+        bits |= MountFlags::MS_NOATIME.bits();
+    }
+    if (attrs & MOUNT_ATTR_NODIRATIME) != 0 {
+        bits |= MountFlags::MS_NODIRATIME.bits();
+    }
+    if (attrs & MOUNT_ATTR_NOSYMFOLLOW) != 0 {
+        bits |= MountFlags::NOSYMFOLLOW.bits();
+    }
+    MountFlags::from_bits_truncate(bits)
+}
+
+/// Applies `attr_clr` / `attr_set` onto `current_attrs` while enforcing
+/// `MNT_LOCK_*` monotonicity (locked security bits can never be cleared).
+pub const fn apply_mount_setattr(
+    locked: u64,
+    current_attrs: u64,
+    attr_set: u64,
+    attr_clr: u64,
+) -> Result<u64, MountError> {
+    let next = (current_attrs & !attr_clr) | attr_set;
+    let cur_flags = mount_attr_to_flags(current_attrs);
+    let next_flags = mount_attr_to_flags(next);
+    if let Err(err) = validate_remount_flags(locked, cur_flags, next_flags) {
+        return Err(err);
+    }
+    Ok(next)
 }
 
 /// Detects whether bind-mounting `src_path` onto `dst_path` would create a
@@ -357,6 +576,52 @@ mod tests {
         assert!(!would_create_bind_cycle("/a", ""));
         assert!(!would_create_bind_cycle("/a", "/ab"));
         assert!(!would_create_bind_cycle("/a/b", "/a/c"));
+
+        assert_eq!(
+            validate_open_tree_flags(OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_EMPTY_PATH_RAW),
+            Ok(())
+        );
+        assert_eq!(
+            validate_open_tree_flags(0x10000),
+            Err(MountError::InvalidValue)
+        );
+        assert_eq!(
+            validate_mount_setattr_req(
+                AT_EMPTY_PATH_RAW | AT_RECURSIVE_RAW,
+                MOUNT_ATTR_SIZE_VER0,
+                MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID,
+                0,
+                MountFlags::MS_PRIVATE.bits(),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_mount_setattr_req(0, MOUNT_ATTR_SIZE_VER0, MOUNT_ATTR_IDMAP, 0, 0),
+            Err(MountError::OpNotSupported)
+        );
+        assert_eq!(
+            validate_mount_setattr_req(
+                0,
+                MOUNT_ATTR_SIZE_VER0,
+                0,
+                0,
+                MountFlags::MS_PRIVATE.bits() | MountFlags::MS_SHARED.bits(),
+            ),
+            Err(MountError::InvalidValue)
+        );
+        assert_eq!(
+            apply_mount_setattr(
+                MNT_LOCK_READONLY | MNT_LOCK_NOEXEC,
+                MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOEXEC,
+                0,
+                MOUNT_ATTR_RDONLY,
+            ),
+            Err(MountError::LockedFlagViolation)
+        );
+        assert_eq!(
+            apply_mount_setattr(MNT_LOCK_READONLY, MOUNT_ATTR_RDONLY, MOUNT_ATTR_NOSUID, 0,),
+            Ok(MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID)
+        );
     }
 }
 
@@ -405,6 +670,28 @@ mod kani_proofs {
             Ok(()) => assert!(count < MAX_MOUNTS),
             Err(MountError::MountLimitExceeded) => assert!(count >= MAX_MOUNTS),
             Err(_) => panic!("unexpected error"),
+        }
+    }
+
+    #[kani::proof]
+    fn kani_apply_mount_setattr_preserves_locked_bits() {
+        let locked: u64 = kani::any();
+        let cur: u64 = kani::any();
+        let attr_set: u64 = kani::any();
+        let attr_clr: u64 = kani::any();
+        if let Ok(next) = apply_mount_setattr(locked, cur, attr_set, attr_clr) {
+            if (locked & MNT_LOCK_READONLY) != 0 && (cur & MOUNT_ATTR_RDONLY) != 0 {
+                assert!((next & MOUNT_ATTR_RDONLY) != 0);
+            }
+            if (locked & MNT_LOCK_NOSUID) != 0 && (cur & MOUNT_ATTR_NOSUID) != 0 {
+                assert!((next & MOUNT_ATTR_NOSUID) != 0);
+            }
+            if (locked & MNT_LOCK_NODEV) != 0 && (cur & MOUNT_ATTR_NODEV) != 0 {
+                assert!((next & MOUNT_ATTR_NODEV) != 0);
+            }
+            if (locked & MNT_LOCK_NOEXEC) != 0 && (cur & MOUNT_ATTR_NOEXEC) != 0 {
+                assert!((next & MOUNT_ATTR_NOEXEC) != 0);
+            }
         }
     }
 }

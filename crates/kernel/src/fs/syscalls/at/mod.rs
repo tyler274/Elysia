@@ -38,7 +38,7 @@ bitflags::bitflags! {
 
 /// Given the paraters to one of the sys_{action}at syscalls, resolve the
 /// arguments to a start node to which path should be applied.
-async fn resolve_at_start_node(
+pub(super) async fn resolve_at_start_node(
     ctx: &ProcessCtx,
     dirfd: Fd,
     path: &Path,
@@ -93,7 +93,7 @@ async fn resolve_at_start_node(
     Ok(start_node)
 }
 
-async fn resolve_path_flags(
+pub(super) async fn resolve_path_flags(
     dirfd: Fd,
     path: &Path,
     root: Arc<dyn Inode>,

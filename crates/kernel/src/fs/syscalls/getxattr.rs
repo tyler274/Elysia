@@ -1,15 +1,27 @@
+use crate::fs::syscalls::at::{AtFlags, resolve_at_start_node, resolve_path_flags};
 use crate::fs::{VFS, xattr_fallback};
-use crate::memory::uaccess::copy_to_user_slice;
-use crate::memory::uaccess::cstr::UserCStr;
+use crate::memory::uaccess::{copy_from_user_slice, copy_to_user_slice, cstr::UserCStr};
 use crate::process::fd_table::Fd;
 use crate::sched::syscall_ctx::ProcessCtx;
 use alloc::sync::Arc;
 use core::ffi::c_char;
 use elysia_lib::error::{FsError, KernelError, Result};
-use elysia_lib::fs::Inode;
-use elysia_lib::fs::path::Path;
+use elysia_lib::fs::{Inode, path::Path};
 use elysia_lib::memory::address::{TUA, UA};
-use xattr::{XattrResolveBase, resolve_base_for_path};
+use elysia_lib::proc::caps::CapabilitiesFlags;
+use xattr::{
+    XATTR_ARGS_MAX_SIZE, XATTR_ARGS_SIZE_VER0, XattrError, XattrResolveBase, decode_xattr_args,
+    resolve_base_for_path, validate_xattr_access,
+};
+
+pub(super) const fn map_xattr_err(err: XattrError) -> KernelError {
+    match err {
+        XattrError::InvalidValue => KernelError::InvalidValue,
+        XattrError::RangeError => KernelError::RangeError,
+        XattrError::PermissionDenied => KernelError::NotPermitted,
+        XattrError::InvalidNamespace => KernelError::OpNotSupported,
+    }
+}
 
 async fn getxattr(node: Arc<dyn Inode>, name: &str, ua: UA, size: usize) -> Result<usize> {
     let value = match node.getxattr(name).await {
@@ -33,6 +45,41 @@ async fn getxattr(node: Arc<dyn Inode>, name: &str, ua: UA, size: usize) -> Resu
     }
 }
 
+pub(super) async fn resolve_xattr_path(
+    ctx: &ProcessCtx,
+    path: TUA<c_char>,
+    name: TUA<c_char>,
+    nofollow: bool,
+) -> Result<(Arc<dyn Inode>, alloc::string::String)> {
+    crate::process::capsicum::check_global(&ctx.shared().process)?;
+    let (mut pbuf, mut nbuf) = ([0u8; 1024], [0u8; 1024]);
+    let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut pbuf).await?);
+    let task = ctx.shared().clone();
+    let base = match resolve_base_for_path(path.is_absolute()) {
+        XattrResolveBase::Root => task.root.lock_save_irq().0.clone(),
+        XattrResolveBase::Cwd => task.cwd.lock_save_irq().0.clone(),
+    };
+    let node = if nofollow {
+        VFS.resolve_path_nofollow(path, base, &task).await?
+    } else {
+        VFS.resolve_path(path, base, &task).await?
+    };
+    let n = UserCStr::from_ptr(name).copy_from_user(&mut nbuf).await?;
+    Ok((node, n.into()))
+}
+
+async fn getxattr_path(
+    ctx: &ProcessCtx,
+    path: TUA<c_char>,
+    name: TUA<c_char>,
+    value: UA,
+    size: usize,
+    nofollow: bool,
+) -> Result<usize> {
+    let (node, n) = resolve_xattr_path(ctx, path, name, nofollow).await?;
+    getxattr(node, &n, value, size).await
+}
+
 pub async fn sys_getxattr(
     ctx: &ProcessCtx,
     path: TUA<c_char>,
@@ -40,25 +87,7 @@ pub async fn sys_getxattr(
     value: UA,
     size: usize,
 ) -> Result<usize> {
-    crate::process::capsicum::check_global(&ctx.shared().process)?;
-    let mut buf = [0; 1024];
-
-    let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
-    let task = ctx.shared().clone();
-
-    let base = match resolve_base_for_path(path.is_absolute()) {
-        XattrResolveBase::Root => task.root.lock_save_irq().0.clone(),
-        XattrResolveBase::Cwd => task.cwd.lock_save_irq().0.clone(),
-    };
-    let node = VFS.resolve_path(path, base, &task).await?;
-    let mut buf = [0; 1024];
-    getxattr(
-        node,
-        UserCStr::from_ptr(name).copy_from_user(&mut buf).await?,
-        value,
-        size,
-    )
-    .await
+    getxattr_path(ctx, path, name, value, size, false).await
 }
 
 pub async fn sys_lgetxattr(
@@ -68,25 +97,7 @@ pub async fn sys_lgetxattr(
     value: UA,
     size: usize,
 ) -> Result<usize> {
-    crate::process::capsicum::check_global(&ctx.shared().process)?;
-    let mut buf = [0; 1024];
-
-    let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
-    let task = ctx.shared().clone();
-
-    let base = match resolve_base_for_path(path.is_absolute()) {
-        XattrResolveBase::Root => task.root.lock_save_irq().0.clone(),
-        XattrResolveBase::Cwd => task.cwd.lock_save_irq().0.clone(),
-    };
-    let node = VFS.resolve_path_nofollow(path, base, &task).await?;
-    let mut buf = [0; 1024];
-    getxattr(
-        node,
-        UserCStr::from_ptr(name).copy_from_user(&mut buf).await?,
-        value,
-        size,
-    )
-    .await
+    getxattr_path(ctx, path, name, value, size, true).await
 }
 
 pub async fn sys_fgetxattr(
@@ -96,17 +107,15 @@ pub async fn sys_fgetxattr(
     value: UA,
     size: usize,
 ) -> Result<usize> {
-    let node = {
-        let task = ctx.shared().clone();
-        let file = task
-            .fd_table
-            .lock_save_irq()
-            .get(fd)
-            .ok_or(KernelError::BadFd)?;
-
-        file.inode().ok_or(KernelError::BadFd)?
-    };
-    let mut buf = [0; 1024];
+    let node = ctx
+        .shared()
+        .fd_table
+        .lock_save_irq()
+        .get(fd)
+        .ok_or(KernelError::BadFd)?
+        .inode()
+        .ok_or(KernelError::BadFd)?;
+    let mut buf = [0u8; 1024];
     getxattr(
         node,
         UserCStr::from_ptr(name).copy_from_user(&mut buf).await?,
@@ -114,4 +123,55 @@ pub async fn sys_fgetxattr(
         size,
     )
     .await
+}
+
+/// Shared decoder + access check for `getxattrat` and `setxattrat`.
+pub(super) async fn prepare_xattrat(
+    ctx: &ProcessCtx,
+    a: [usize; 6],
+    is_set: bool,
+) -> Result<(Arc<dyn Inode>, alloc::string::String, UA, usize, i32)> {
+    let (dirfd, path, at_flags, name, uargs, size) = (
+        Fd::from(a[0] as u64),
+        TUA::<c_char>::from_value(a[1]),
+        a[2] as u32,
+        TUA::<c_char>::from_value(a[3]),
+        UA::from_value(a[4]),
+        a[5],
+    );
+    if size < XATTR_ARGS_SIZE_VER0 {
+        return Err(KernelError::InvalidValue);
+    }
+    if size > XATTR_ARGS_MAX_SIZE {
+        return Err(KernelError::TooLarge);
+    }
+    let mut raw = [0u8; XATTR_ARGS_MAX_SIZE];
+    copy_from_user_slice(uargs, &mut raw[..size]).await?;
+    let (vptr, vsize, xflags) =
+        decode_xattr_args(&raw[..size], at_flags, is_set).map_err(map_xattr_err)?;
+    let (mut pbuf, mut nbuf) = ([0u8; 1024], [0u8; 1024]);
+    let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut pbuf).await?);
+    let name = UserCStr::from_ptr(name).copy_from_user(&mut nbuf).await?;
+    let task = ctx.shared().clone();
+    let has_cap = {
+        let c = task.creds.lock_save_irq();
+        u32::from(c.euid()) == 0 || c.caps().is_capable(CapabilitiesFlags::CAP_SYS_ADMIN)
+    };
+    validate_xattr_access(name, has_cap, is_set).map_err(map_xattr_err)?;
+    let flags = AtFlags::from_bits_truncate(at_flags as i32);
+    let start = resolve_at_start_node(ctx, dirfd, path, flags).await?;
+    let node = resolve_path_flags(dirfd, path, start, &task, flags).await?;
+    Ok((
+        node,
+        name.into(),
+        UA::from_value(vptr as usize),
+        vsize as usize,
+        xflags as i32,
+    ))
+}
+
+/// Linux `getxattrat(2)` syscall handler (x86_64/arm64 nr=464).
+pub async fn sys_getxattrat(ctx: &ProcessCtx, a: [usize; 6]) -> Result<usize> {
+    let (node, name, ua, vsz, _) = prepare_xattrat(ctx, a, false).await?;
+    getxattr(node, &name, ua, vsz).await
 }

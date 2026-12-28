@@ -99,6 +99,14 @@ impl From<NetlinkError> for ControlError {
     }
 }
 
+/// Authorizes a mutating or privileged `NETLINK_NETFILTER` operation.
+///
+/// Permits callers with effective UID `0` or `CAP_NET_ADMIN` only.
+#[inline]
+pub const fn authorize_netfilter_op(euid: u32, has_cap_net_admin: bool) -> bool {
+    euid == 0 || has_cap_net_admin
+}
+
 /// Fixed-size object name (`table` / `set`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ObjName {
@@ -925,6 +933,248 @@ pub const fn validate_nlmsg_len(len: usize) -> bool {
 #[inline]
 pub const fn is_batch_begin(hdr: NlMsgHdr) -> bool {
     hdr.subsystem() == NFNL_SUBSYS_NONE && (hdr.cmd() as u16) == NFNL_MSG_BATCH_BEGIN
+}
+
+/// Live packet-filtering counters accumulated by firewall hooks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FirewallStats {
+    /// Accepted ingress packets.
+    pub rx_accepted: u64,
+    /// Dropped ingress packets (policy, `rpfilter`, conntrack quota, or malformed).
+    pub rx_dropped: u64,
+    /// Ingress packets dropped because header parsing failed.
+    pub rx_malformed: u64,
+    /// Accepted forwarded packets.
+    pub fwd_accepted: u64,
+    /// Dropped forwarded packets.
+    pub fwd_dropped: u64,
+    /// Accepted egress/postrouting packets.
+    pub tx_accepted: u64,
+    /// Dropped egress/postrouting packets.
+    pub tx_dropped: u64,
+    /// Control-plane `NETLINK_NETFILTER` statistics.
+    pub control: ControlStats,
+    /// Connection tracking statistics.
+    pub conntrack: crate::conntrack::CtStats,
+}
+
+/// Fail-closed drop decision for unparseable or invalid interface names.
+pub const fn fail_closed_drop(
+    parse_error: Option<crate::packet::PacketError>,
+) -> crate::firewall::FirewallDecision {
+    crate::firewall::FirewallDecision {
+        verdict: crate::rules::EvalVerdict::Drop,
+        ct_state: crate::conntrack::CtState::Invalid,
+        nat: None,
+        dir: crate::nat::CtDir::Original,
+        malformed: parse_error.is_some(),
+        parse_error,
+        rpfilter: crate::rpfilter::RpFilterResult::Pass,
+        ct_error: None,
+        nat_error: None,
+        loop_or_depth_exceeded: false,
+    }
+}
+
+/// Stateful firewall engine bundled with live packet counters and lazy init flag.
+pub struct LiveFirewall {
+    /// Underlying `nftables` control plane and packet engine.
+    pub ctrl: NftControlPlane,
+    initialized: bool,
+    rx_accepted: u64,
+    rx_dropped: u64,
+    rx_malformed: u64,
+    fwd_accepted: u64,
+    fwd_dropped: u64,
+    tx_accepted: u64,
+    tx_dropped: u64,
+}
+
+impl LiveFirewall {
+    /// Creates an uninitialized firewall suitable for static `.bss` storage.
+    pub const fn new_const() -> Self {
+        Self {
+            ctrl: NftControlPlane::new_empty(),
+            initialized: false,
+            rx_accepted: 0,
+            rx_dropped: 0,
+            rx_malformed: 0,
+            fwd_accepted: 0,
+            fwd_dropped: 0,
+            tx_accepted: 0,
+            tx_dropped: 0,
+        }
+    }
+
+    /// Lazily installs the default Cyrene policy table.
+    pub fn ensure_init(&mut self) {
+        if !self.initialized {
+            self.ctrl.init_cyrene_in_place();
+            self.initialized = true;
+        }
+    }
+
+    /// Evaluates an ingress packet and updates RX counters.
+    pub fn filter_ingress(
+        &mut self,
+        in_if: &str,
+        pkt: &[u8],
+        now_ms: u64,
+    ) -> crate::firewall::FirewallDecision {
+        let Some(if_name) = crate::packet::IfName::from_name(in_if) else {
+            self.rx_dropped = self.rx_dropped.saturating_add(1);
+            self.rx_malformed = self.rx_malformed.saturating_add(1);
+            return fail_closed_drop(Some(crate::packet::PacketError::Truncated));
+        };
+        let d = self.ctrl.engine.process_packet_bytes(
+            Hook::Input,
+            if_name,
+            crate::packet::IfName::EMPTY,
+            pkt,
+            now_ms,
+        );
+        if d.malformed {
+            self.rx_malformed = self.rx_malformed.saturating_add(1);
+        }
+        if d.verdict == crate::rules::EvalVerdict::Accept {
+            self.rx_accepted = self.rx_accepted.saturating_add(1);
+        } else {
+            self.rx_dropped = self.rx_dropped.saturating_add(1);
+        }
+        d
+    }
+
+    /// Evaluates a forwarded packet and updates forward counters.
+    pub fn filter_forward(
+        &mut self,
+        in_if: &str,
+        out_if: &str,
+        pkt: &[u8],
+        now_ms: u64,
+    ) -> crate::firewall::FirewallDecision {
+        let (Some(i), Some(o)) = (
+            crate::packet::IfName::from_name(in_if),
+            crate::packet::IfName::from_name(out_if),
+        ) else {
+            self.fwd_dropped = self.fwd_dropped.saturating_add(1);
+            return fail_closed_drop(Some(crate::packet::PacketError::Truncated));
+        };
+        let d = self
+            .ctrl
+            .engine
+            .process_packet_bytes(Hook::Forward, i, o, pkt, now_ms);
+        if d.verdict == crate::rules::EvalVerdict::Accept {
+            self.fwd_accepted = self.fwd_accepted.saturating_add(1);
+        } else {
+            self.fwd_dropped = self.fwd_dropped.saturating_add(1);
+        }
+        d
+    }
+
+    /// Evaluates an egress packet and updates TX counters.
+    pub fn filter_egress(
+        &mut self,
+        out_if: &str,
+        pkt: &[u8],
+        now_ms: u64,
+    ) -> crate::firewall::FirewallDecision {
+        let Some(o) = crate::packet::IfName::from_name(out_if) else {
+            self.tx_dropped = self.tx_dropped.saturating_add(1);
+            return fail_closed_drop(Some(crate::packet::PacketError::Truncated));
+        };
+        let d = self.ctrl.engine.process_packet_bytes(
+            Hook::Output,
+            crate::packet::IfName::EMPTY,
+            o,
+            pkt,
+            now_ms,
+        );
+        if d.verdict == crate::rules::EvalVerdict::Accept {
+            self.tx_accepted = self.tx_accepted.saturating_add(1);
+        } else {
+            self.tx_dropped = self.tx_dropped.saturating_add(1);
+        }
+        d
+    }
+
+    /// Evaluates a postrouting packet with in-place NAT rewrite and updates TX counters.
+    pub fn filter_postrouting(
+        &mut self,
+        in_if: &str,
+        out_if: &str,
+        pkt: &mut [u8],
+        now_ms: u64,
+    ) -> crate::firewall::FirewallDecision {
+        let (Some(i), Some(o)) = (
+            crate::packet::IfName::from_name(in_if),
+            crate::packet::IfName::from_name(out_if),
+        ) else {
+            self.tx_dropped = self.tx_dropped.saturating_add(1);
+            return fail_closed_drop(Some(crate::packet::PacketError::Truncated));
+        };
+        let d = self
+            .ctrl
+            .engine
+            .process_and_rewrite(Hook::Postrouting, i, o, pkt, now_ms);
+        if d.verdict == crate::rules::EvalVerdict::Accept {
+            self.tx_accepted = self.tx_accepted.saturating_add(1);
+        } else {
+            self.tx_dropped = self.tx_dropped.saturating_add(1);
+        }
+        d
+    }
+
+    /// Appends an `Accept` rule for inbound TCP traffic on `in_if:dst_port`.
+    pub fn allow_input_tcp_port(&mut self, in_if: &str, dst_port: u16) -> bool {
+        let Some(pat) = crate::rules::IfPattern::from_str(in_if) else {
+            return false;
+        };
+        let Some(idx) = self.ctrl.engine.table.find_chain_by_name(b"input") else {
+            return false;
+        };
+        let Some(input) = self.ctrl.engine.table.chain_mut(idx) else {
+            return false;
+        };
+        input
+            .add_rule(Rule::new(Verdict::Accept).with_matches(&[
+                crate::rules::Match::InIf(pat),
+                crate::rules::Match::Proto(crate::packet::L4Proto::Tcp),
+                crate::rules::Match::DstPort(crate::rules::PortRange::exact(dst_port)),
+            ]))
+            .is_some()
+    }
+
+    /// Returns a consistent snapshot of packet, control, and conntrack statistics.
+    pub fn stats(&self) -> FirewallStats {
+        FirewallStats {
+            rx_accepted: self.rx_accepted,
+            rx_dropped: self.rx_dropped,
+            rx_malformed: self.rx_malformed,
+            fwd_accepted: self.fwd_accepted,
+            fwd_dropped: self.fwd_dropped,
+            tx_accepted: self.tx_accepted,
+            tx_dropped: self.tx_dropped,
+            control: self.ctrl.stats(),
+            conntrack: self.ctrl.engine.conntrack.stats(),
+        }
+    }
+
+    /// Handles a netlink message and updates per-socket `batch_owner` state.
+    pub fn handle_socket_msg(
+        &mut self,
+        msg: &[u8],
+        reply: &mut [u8; NLMSG_ERROR_LEN],
+        batch_owner: &mut bool,
+    ) {
+        let res = self.ctrl.handle_netlink_msg(msg, reply);
+        if let Ok(hdr) = NlMsgHdr::parse(msg) {
+            if is_batch_begin(hdr) && res.is_ok() {
+                *batch_owner = true;
+            } else if is_batch_end(hdr) && res.is_ok() {
+                *batch_owner = false;
+            }
+        }
+    }
 }
 
 /// Returns `true` if `hdr` represents an `NFNL_MSG_BATCH_END` framing message.

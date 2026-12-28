@@ -5,6 +5,9 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+extern crate alloc;
+
+pub mod keyctl;
 pub mod statmount_openat2;
 
 /// Set parent-death signal.
@@ -298,6 +301,287 @@ pub const fn validate_cache_exclusive(
         1 => Ok(true),
         _ => Err(PrctlError::InvalidValue),
     }
+}
+
+/// Ensures all supplied reserved trailing `prctl(2)` arguments are zero.
+pub const fn require_zero_args(a: u64, b: u64, c: u64) -> Result<(), PrctlError> {
+    if (a | b | c) != 0 {
+        Err(PrctlError::InvalidValue)
+    } else {
+        Ok(())
+    }
+}
+
+/// Safely narrows a `u64` `prctl(2)` argument to `u32`.
+pub const fn narrow_u32(val: u64) -> Result<u32, PrctlError> {
+    if val > u32::MAX as u64 {
+        Err(PrctlError::InvalidValue)
+    } else {
+        Ok(val as u32)
+    }
+}
+
+/// Safely narrows a `u64` `prctl(2)` argument to `u16`.
+pub const fn narrow_u16(val: u64) -> Result<u16, PrctlError> {
+    if val > u16::MAX as u64 {
+        Err(PrctlError::InvalidValue)
+    } else {
+        Ok(val as u16)
+    }
+}
+
+/// Validated `PR_ELYSIA_SET_PARTITION_QOS` parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartitionQosArgs {
+    /// Class of Service ID.
+    pub clos: u16,
+    /// Resource Monitoring ID.
+    pub rmid: u16,
+    /// Cache Bitmask.
+    pub cbm: u32,
+    /// Memory Bandwidth Allocation percentage.
+    pub mba: u16,
+}
+
+/// Validates `PR_ELYSIA_SET_PARTITION_QOS` scalar arguments.
+pub const fn validate_partition_qos(
+    arg1: u64,
+    arg2: u64,
+    arg3: u64,
+    arg4: u64,
+) -> Result<PartitionQosArgs, PrctlError> {
+    let clos = match narrow_u16(arg1) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let rmid = match narrow_u16(arg2) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let cbm = match narrow_u32(arg3) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mba = match narrow_u16(arg4) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(PartitionQosArgs {
+        clos,
+        rmid,
+        cbm,
+        mba,
+    })
+}
+
+/// Validated `PR_SET_MM` request action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrSetMmCheck {
+    /// Query `PR_SET_MM_MAP_SIZE`.
+    MapSize,
+    /// Privileged mm-bound mutation (validated, requires `CAP_SYS_RESOURCE`).
+    Privileged(PrSetMmOp),
+}
+
+/// Validated hardening `prctl(2)` command (`SHSTK`, `PAC`, `TAGGED_ADDR`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HardeningPrctlOp {
+    /// `PR_GET_SHADOW_STACK_STATUS`.
+    GetShstk,
+    /// `PR_SET_SHADOW_STACK_STATUS`.
+    SetShstk(u64),
+    /// `PR_LOCK_SHADOW_STACK_STATUS`.
+    LockShstk(u64),
+    /// `PR_PAC_RESET_KEYS`.
+    PacResetKeys(u64),
+    /// `PR_PAC_SET_ENABLED_KEYS`.
+    PacSetEnabledKeys(u64, u64),
+    /// `PR_PAC_GET_ENABLED_KEYS`.
+    PacGetEnabledKeys,
+    /// `PR_SET_TAGGED_ADDR_CTRL`.
+    SetTaggedAddr(u64),
+    /// `PR_GET_TAGGED_ADDR_CTRL`.
+    GetTaggedAddr,
+}
+
+/// Decodes and validates trailing-zero invariants for hardening `prctl(2)` ops.
+pub const fn decode_hardening_op(
+    op: i32,
+    arg1: u64,
+    arg2: u64,
+    arg3: u64,
+    arg4: u64,
+) -> Result<Option<HardeningPrctlOp>, PrctlError> {
+    match op {
+        PR_GET_SHADOW_STACK_STATUS => {
+            if (arg2 | arg3 | arg4) != 0 {
+                Err(PrctlError::InvalidValue)
+            } else {
+                Ok(Some(HardeningPrctlOp::GetShstk))
+            }
+        }
+        PR_SET_SHADOW_STACK_STATUS => {
+            if (arg2 | arg3 | arg4) != 0 {
+                Err(PrctlError::InvalidValue)
+            } else {
+                Ok(Some(HardeningPrctlOp::SetShstk(arg1)))
+            }
+        }
+        PR_LOCK_SHADOW_STACK_STATUS => {
+            if (arg2 | arg3 | arg4) != 0 {
+                Err(PrctlError::InvalidValue)
+            } else {
+                Ok(Some(HardeningPrctlOp::LockShstk(arg1)))
+            }
+        }
+        PR_PAC_RESET_KEYS => {
+            if (arg2 | arg3 | arg4) != 0 {
+                Err(PrctlError::InvalidValue)
+            } else {
+                Ok(Some(HardeningPrctlOp::PacResetKeys(arg1)))
+            }
+        }
+        PR_PAC_SET_ENABLED_KEYS => {
+            if (arg3 | arg4) != 0 {
+                Err(PrctlError::InvalidValue)
+            } else {
+                Ok(Some(HardeningPrctlOp::PacSetEnabledKeys(arg1, arg2)))
+            }
+        }
+        PR_PAC_GET_ENABLED_KEYS => {
+            if (arg1 | arg2 | arg3 | arg4) != 0 {
+                Err(PrctlError::InvalidValue)
+            } else {
+                Ok(Some(HardeningPrctlOp::PacGetEnabledKeys))
+            }
+        }
+        PR_SET_TAGGED_ADDR_CTRL => {
+            if (arg2 | arg3 | arg4) != 0 {
+                Err(PrctlError::InvalidValue)
+            } else {
+                Ok(Some(HardeningPrctlOp::SetTaggedAddr(arg1)))
+            }
+        }
+        PR_GET_TAGGED_ADDR_CTRL => {
+            if (arg1 | arg2 | arg3 | arg4) != 0 {
+                Err(PrctlError::InvalidValue)
+            } else {
+                Ok(Some(HardeningPrctlOp::GetTaggedAddr))
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Validated `PR_ELYSIA_*` security/partition control operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ElysiaPrctlOp {
+    /// `PR_ELYSIA_SET_FAULT_POLICY`.
+    SetFaultPolicy(u32, u64, u64, u64),
+    /// `PR_ELYSIA_GET_FAULT_POLICY`.
+    GetFaultPolicy,
+    /// `PR_ELYSIA_SET_CHECKPOINT`.
+    SetCheckpoint(u64, u64),
+    /// `PR_ELYSIA_SET_PARTITION_QOS`.
+    SetPartitionQos(PartitionQosArgs),
+    /// `PR_ELYSIA_PARTITION_ACL`.
+    PartitionAcl(u32, u32),
+    /// `PR_ELYSIA_SET_CBS_BUDGET`.
+    SetCbsBudget(u64, u64),
+    /// `PR_ELYSIA_SET_CACHE_EXCLUSIVE`.
+    SetCacheExclusive(bool),
+    /// `PR_ELYSIA_CAP_ENTER`.
+    CapEnter,
+    /// `PR_ELYSIA_CAP_GETMODE`.
+    CapGetMode,
+    /// `PR_ELYSIA_CAP_RIGHTS_LIMIT`.
+    CapRightsLimit(u64, u64),
+    /// `PR_ELYSIA_CAP_IOCTLS_LIMIT`.
+    CapIoctlsLimit(u64, u64, u64),
+    /// `PR_ELYSIA_CAP_RIGHTS_GET`.
+    CapRightsGet(u64),
+    /// `PR_ELYSIA_SET_MEMGUARD`.
+    SetMemguard(usize, u64, u64, u64),
+    /// `PR_ELYSIA_OCI_SANDBOX_OP`.
+    OciSandbox(u32, u64, u64, u64),
+    /// `PR_ELYSIA_ZFS_LEASE_OP`.
+    ZfsLease(u32, u64, u64, u64),
+    /// `PR_ELYSIA_EAC_LOCKDOWN_OP`.
+    EacLockdown(u32, u64, u64, u64),
+    /// `PR_ELYSIA_VMM_NESTED_PROBE`.
+    VmmNestedProbe(u32, u64, u64, u64),
+    /// `PR_ELYSIA_SECURITY_SELFTEST`.
+    SecuritySelftest(u32),
+}
+
+/// Decodes and validates scalar arguments for `PR_ELYSIA_*` prctl ops.
+pub const fn decode_elysia_op(
+    op: i32,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64,
+) -> Result<Option<ElysiaPrctlOp>, PrctlError> {
+    match op {
+        PR_ELYSIA_SET_FAULT_POLICY => match narrow_u32(a1) {
+            Ok(p) => Ok(Some(ElysiaPrctlOp::SetFaultPolicy(p, a2, a3, a4))),
+            Err(e) => Err(e),
+        },
+        PR_ELYSIA_GET_FAULT_POLICY => Ok(Some(ElysiaPrctlOp::GetFaultPolicy)),
+        PR_ELYSIA_SET_CHECKPOINT => Ok(Some(ElysiaPrctlOp::SetCheckpoint(a1, a2))),
+        PR_ELYSIA_SET_PARTITION_QOS => match validate_partition_qos(a1, a2, a3, a4) {
+            Ok(q) => Ok(Some(ElysiaPrctlOp::SetPartitionQos(q))),
+            Err(e) => Err(e),
+        },
+        PR_ELYSIA_PARTITION_ACL => match (narrow_u32(a1), narrow_u32(a2)) {
+            (Ok(x), Ok(y)) => Ok(Some(ElysiaPrctlOp::PartitionAcl(x, y))),
+            _ => Err(PrctlError::InvalidValue),
+        },
+        PR_ELYSIA_SET_CBS_BUDGET => Ok(Some(ElysiaPrctlOp::SetCbsBudget(a1, a2))),
+        PR_ELYSIA_SET_CACHE_EXCLUSIVE => match validate_cache_exclusive(a1, a2, a3, a4) {
+            Ok(ex) => Ok(Some(ElysiaPrctlOp::SetCacheExclusive(ex))),
+            Err(e) => Err(e),
+        },
+        PR_ELYSIA_CAP_ENTER => Ok(Some(ElysiaPrctlOp::CapEnter)),
+        PR_ELYSIA_CAP_GETMODE => Ok(Some(ElysiaPrctlOp::CapGetMode)),
+        PR_ELYSIA_CAP_RIGHTS_LIMIT => Ok(Some(ElysiaPrctlOp::CapRightsLimit(a1, a2))),
+        PR_ELYSIA_CAP_IOCTLS_LIMIT => Ok(Some(ElysiaPrctlOp::CapIoctlsLimit(a1, a2, a3))),
+        PR_ELYSIA_CAP_RIGHTS_GET => Ok(Some(ElysiaPrctlOp::CapRightsGet(a1))),
+        PR_ELYSIA_SET_MEMGUARD => Ok(Some(ElysiaPrctlOp::SetMemguard(a1 as usize, a2, a3, a4))),
+        PR_ELYSIA_OCI_SANDBOX_OP => match narrow_u32(a1) {
+            Ok(s) => Ok(Some(ElysiaPrctlOp::OciSandbox(s, a2, a3, a4))),
+            Err(e) => Err(e),
+        },
+        PR_ELYSIA_ZFS_LEASE_OP => match narrow_u32(a1) {
+            Ok(s) => Ok(Some(ElysiaPrctlOp::ZfsLease(s, a2, a3, a4))),
+            Err(e) => Err(e),
+        },
+        PR_ELYSIA_EAC_LOCKDOWN_OP => match narrow_u32(a1) {
+            Ok(s) => Ok(Some(ElysiaPrctlOp::EacLockdown(s, a2, a3, a4))),
+            Err(e) => Err(e),
+        },
+        PR_ELYSIA_VMM_NESTED_PROBE => match narrow_u32(a1) {
+            Ok(s) => Ok(Some(ElysiaPrctlOp::VmmNestedProbe(s, a2, a3, a4))),
+            Err(e) => Err(e),
+        },
+        PR_ELYSIA_SECURITY_SELFTEST => match narrow_u32(a1) {
+            Ok(s) => Ok(Some(ElysiaPrctlOp::SecuritySelftest(s))),
+            Err(e) => Err(e),
+        },
+        _ => Ok(None),
+    }
+}
+
+/// Decodes and validates scalar arguments for `PR_SET_MM`.
+pub fn validate_pr_set_mm_request(arg1: u64, arg2: u64) -> Result<PrSetMmCheck, PrctlError> {
+    let subop = PrSetMmOp::try_from(arg1)?;
+    if subop == PrSetMmOp::MapSize {
+        return Ok(PrSetMmCheck::MapSize);
+    }
+    if subop != PrSetMmOp::ExeFile {
+        validate_pr_set_mm_addr(arg2, 0x0000_8000_0000_0000)?;
+    }
+    Ok(PrSetMmCheck::Privileged(subop))
 }
 
 #[cfg(test)]

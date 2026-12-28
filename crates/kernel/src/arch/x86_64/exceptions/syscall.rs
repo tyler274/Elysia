@@ -43,12 +43,12 @@ use crate::{
         syscalls::{
             at::{
                 access::{sys_faccessat, sys_faccessat2},
-                chmod::sys_fchmodat,
+                chmod::{sys_fchmodat, sys_fchmodat2},
                 chown::sys_fchownat,
                 handle::sys_name_to_handle_at,
                 link::sys_linkat,
                 mkdir::{sys_mkdirat, sys_mknodat},
-                open::sys_openat,
+                open::{sys_openat, sys_openat2},
                 readlink::sys_readlinkat,
                 rename::{sys_renameat, sys_renameat2},
                 stat::sys_newfstatat,
@@ -63,15 +63,15 @@ use crate::{
             close::{sys_close, sys_close_range},
             copy_file_range::sys_copy_file_range,
             flock::sys_flock,
-            getxattr::{sys_fgetxattr, sys_getxattr, sys_lgetxattr},
+            getxattr::{sys_fgetxattr, sys_getxattr, sys_getxattrat, sys_lgetxattr},
             ioctl::sys_ioctl,
             iov::{sys_preadv, sys_preadv2, sys_pwritev, sys_pwritev2, sys_readv, sys_writev},
             listxattr::{sys_flistxattr, sys_listxattr, sys_llistxattr},
-            mount::{sys_fsopen, sys_mount, sys_umount2},
+            mount::{sys_fsopen, sys_mount, sys_mount_setattr, sys_open_tree, sys_umount2},
             removexattr::{sys_fremovexattr, sys_lremovexattr, sys_removexattr},
             rw::{sys_pread64, sys_pwrite64, sys_read, sys_write},
             seek::sys_lseek,
-            setxattr::{sys_fsetxattr, sys_lsetxattr, sys_setxattr},
+            setxattr::{sys_fsetxattr, sys_lsetxattr, sys_setxattr, sys_setxattrat},
             splice::{sys_sendfile, sys_splice},
             stat::sys_fstat,
             statfs::{sys_fstatfs, sys_statfs},
@@ -1070,6 +1070,12 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        250 => {
+            crate::process::prctl::sys_keyctl(
+                &ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _, arg5 as _,
+            )
+            .await
+        }
         258 => sys_mkdirat(&ctx, arg1.into(), TUA::from_value(arg2 as _), arg3 as _).await,
         259 => {
             sys_mknodat(
@@ -1480,7 +1486,11 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        428 => sys_open_tree(&ctx, arg1 as _, arg2 as _, arg3 as _).await,
+        437 => sys_openat2(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _).await,
+        442 => sys_mount_setattr(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _, arg5 as _).await,
         447 => sys_memfd_secret(&ctx, arg1 as _),
+        452 => sys_fchmodat2(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _).await,
         454 => sys_futex_wake(&ctx, arg1, arg2, arg3 as _, arg4 as _),
         455 => {
             sys_futex_wait(
@@ -1505,6 +1515,24 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             .await
         }
         462 => sys_mseal(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3 as _),
+        463 => {
+            sys_setxattrat(
+                &ctx,
+                [
+                    arg1 as _, arg2 as _, arg3 as _, arg4 as _, arg5 as _, arg6 as _,
+                ],
+            )
+            .await
+        }
+        464 => {
+            sys_getxattrat(
+                &ctx,
+                [
+                    arg1 as _, arg2 as _, arg3 as _, arg4 as _, arg5 as _, arg6 as _,
+                ],
+            )
+            .await
+        }
         _ => {
             use core::sync::atomic::{AtomicU64, Ordering};
             const TRACKED_SYSCALLS: usize = 512;

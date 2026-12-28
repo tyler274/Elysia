@@ -2,7 +2,7 @@ use core::ffi::c_char;
 
 use elysia_lib::{
     error::{KernelError, Result},
-    fs::{attr::FilePermissions, path::Path},
+    fs::{FileType, attr::FilePermissions, path::Path},
     memory::address::TUA,
     proc::{caps::CapabilitiesFlags, ids::Uid},
 };
@@ -20,25 +20,27 @@ pub fn can_chmod(task: Arc<Task>, uid: Uid) -> bool {
     creds.caps().is_capable(CapabilitiesFlags::CAP_FOWNER) || creds.uid() == uid
 }
 
-pub async fn sys_fchmodat(
+async fn fchmodat_inner(
     ctx: &ProcessCtx,
     dirfd: Fd,
     path: TUA<c_char>,
     mode: u16,
-    flags: i32,
+    flags: AtFlags,
+    reject_symlink: bool,
 ) -> Result<usize> {
-    let flags = AtFlags::from_bits_retain(flags);
-
-    let mut buf = [0; 1024];
-
+    let mut buf = [0u8; 1024];
     let task = ctx.shared().clone();
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
     let start_node = resolve_at_start_node(ctx, dirfd, path, flags).await?;
     let mut mode = FilePermissions::from_bits_truncate(mode);
-
     let node = resolve_path_flags(dirfd, path, start_node, &task, flags).await?;
     let mut attr = node.getattr().await?;
-
+    if reject_symlink
+        && flags.contains(AtFlags::AT_SYMLINK_NOFOLLOW)
+        && attr.file_type == FileType::Symlink
+    {
+        return Err(KernelError::OpNotSupported);
+    }
     if !can_chmod(task.clone(), attr.uid) {
         return Err(KernelError::NotPermitted);
     }
@@ -48,10 +50,50 @@ pub async fn sys_fchmodat(
             mode.remove(FilePermissions::S_ISGID);
         }
     }
-
     attr.permissions = mode;
     node.setattr(attr).await?;
     notify_attrib(node.id()).await;
-
     Ok(0)
+}
+
+pub async fn sys_fchmodat(
+    ctx: &ProcessCtx,
+    dirfd: Fd,
+    path: TUA<c_char>,
+    mode: u16,
+    flags: i32,
+) -> Result<usize> {
+    fchmodat_inner(
+        ctx,
+        dirfd,
+        path,
+        mode,
+        AtFlags::from_bits_retain(flags),
+        false,
+    )
+    .await
+}
+
+pub async fn sys_fchmodat2(
+    ctx: &ProcessCtx,
+    d: usize,
+    p: usize,
+    m: usize,
+    f: usize,
+) -> Result<usize> {
+    let f = f as i32;
+    let ok = AtFlags::AT_SYMLINK_NOFOLLOW | AtFlags::AT_EMPTY_PATH;
+    if (f & !ok.bits()) != 0 {
+        return Err(KernelError::InvalidValue);
+    }
+    let af = AtFlags::from_bits_truncate(f);
+    fchmodat_inner(
+        ctx,
+        Fd::from(d as u64),
+        TUA::from_value(p),
+        m as u16,
+        af,
+        true,
+    )
+    .await
 }

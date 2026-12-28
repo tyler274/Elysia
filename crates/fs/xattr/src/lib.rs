@@ -16,6 +16,21 @@ pub const MAX_XATTR_VALUE_SIZE: usize = 2 * 1024 * 1024;
 /// Maximum Linux `listxattr(2)` buffer size (`XATTR_LIST_MAX`, 64 KiB).
 pub const MAX_XATTR_LIST_SIZE: usize = 64 * 1024;
 
+/// Minimum `struct xattr_args` size (`XATTR_ARGS_SIZE_VER0`).
+pub const XATTR_ARGS_SIZE_VER0: usize = 16;
+
+/// Maximum accepted extensible `struct xattr_args` size.
+pub const XATTR_ARGS_MAX_SIZE: usize = 256;
+
+/// `AT_SYMLINK_NOFOLLOW` bit accepted by `setxattrat(2)` / `getxattrat(2)`.
+pub const AT_SYMLINK_NOFOLLOW_XATTR: u32 = 0x100;
+
+/// `AT_EMPTY_PATH` bit accepted by `setxattrat(2)` / `getxattrat(2)`.
+pub const AT_EMPTY_PATH_XATTR: u32 = 0x1000;
+
+/// Valid `at_flags` mask accepted by `setxattrat(2)` / `getxattrat(2)`.
+pub const XATTRAT_VALID_AT_FLAGS: u32 = AT_SYMLINK_NOFOLLOW_XATTR | AT_EMPTY_PATH_XATTR;
+
 bitflags! {
     /// Flags accepted by `setxattr(2)`.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +171,58 @@ pub const fn validate_xattr_value_size(size: usize) -> Result<(), XattrError> {
     Ok(())
 }
 
+/// Decodes and validates a raw little-endian `struct xattr_args` buffer.
+pub fn decode_xattr_args(
+    raw: &[u8],
+    at_flags: u32,
+    is_set: bool,
+) -> Result<(u64, u32, u32), XattrError> {
+    let size = raw.len();
+    if size < XATTR_ARGS_SIZE_VER0 {
+        return Err(XattrError::InvalidValue);
+    }
+    if size > XATTR_ARGS_MAX_SIZE {
+        return Err(XattrError::RangeError);
+    }
+    if raw[XATTR_ARGS_SIZE_VER0..].iter().any(|&b| b != 0) {
+        return Err(XattrError::RangeError);
+    }
+    let value_ptr = u64::from_le_bytes(raw[0..8].try_into().unwrap());
+    let value_size = u32::from_le_bytes(raw[8..12].try_into().unwrap());
+    let xattr_flags = u32::from_le_bytes(raw[12..16].try_into().unwrap());
+    validate_xattrat_args(size, at_flags, xattr_flags, value_size as u64, is_set)?;
+    Ok((value_ptr, value_size, xattr_flags))
+}
+
+/// Validates scalar arguments for `setxattrat(2)` and `getxattrat(2)`.
+pub const fn validate_xattrat_args(
+    args_size: usize,
+    at_flags: u32,
+    raw_xattr_flags: u32,
+    value_size: u64,
+    is_set: bool,
+) -> Result<SetXattrFlags, XattrError> {
+    if args_size < XATTR_ARGS_SIZE_VER0 || args_size > XATTR_ARGS_MAX_SIZE {
+        return Err(XattrError::InvalidValue);
+    }
+    if (at_flags & !XATTRAT_VALID_AT_FLAGS) != 0 {
+        return Err(XattrError::InvalidValue);
+    }
+    if value_size > MAX_XATTR_VALUE_SIZE as u64 {
+        return Err(XattrError::RangeError);
+    }
+    if is_set {
+        if raw_xattr_flags > 2 {
+            return Err(XattrError::InvalidValue);
+        }
+        decode_setxattr_flags(raw_xattr_flags as i32)
+    } else if raw_xattr_flags != 0 {
+        Err(XattrError::InvalidValue)
+    } else {
+        Ok(SetXattrFlags::empty())
+    }
+}
+
 /// Validates all scalar arguments of a `setxattr(2)` call.
 pub const fn validate_setxattr_request(
     name_len: usize,
@@ -291,6 +358,42 @@ mod tests {
             validate_xattr_access("unknown.foo", true, true),
             Err(XattrError::InvalidNamespace)
         );
+        assert_eq!(
+            validate_xattrat_args(XATTR_ARGS_SIZE_VER0, AT_EMPTY_PATH_XATTR, 1, 64, true),
+            Ok(SetXattrFlags::CREATE)
+        );
+        assert_eq!(
+            validate_xattrat_args(
+                XATTR_ARGS_SIZE_VER0,
+                AT_SYMLINK_NOFOLLOW_XATTR,
+                0,
+                64,
+                false
+            ),
+            Ok(SetXattrFlags::empty())
+        );
+        assert_eq!(
+            validate_xattrat_args(XATTR_ARGS_SIZE_VER0, 0, 1, 64, false),
+            Err(XattrError::InvalidValue)
+        );
+        assert_eq!(
+            validate_xattrat_args(8, 0, 0, 64, true),
+            Err(XattrError::InvalidValue)
+        );
+        assert_eq!(
+            validate_xattrat_args(XATTR_ARGS_SIZE_VER0, 0x4000, 0, 64, true),
+            Err(XattrError::InvalidValue)
+        );
+        assert_eq!(
+            validate_xattrat_args(
+                XATTR_ARGS_SIZE_VER0,
+                0,
+                0,
+                MAX_XATTR_VALUE_SIZE as u64 + 1,
+                true,
+            ),
+            Err(XattrError::RangeError)
+        );
     }
 }
 
@@ -338,6 +441,26 @@ mod kani_proofs {
         match resolve_base_for_path(is_abs) {
             XattrResolveBase::Root => assert!(is_abs),
             XattrResolveBase::Cwd => assert!(!is_abs),
+        }
+    }
+
+    #[kani::proof]
+    fn kani_validate_xattrat_args_sound() {
+        let size: usize = kani::any();
+        let at_flags: u32 = kani::any();
+        let raw_flags: u32 = kani::any();
+        let val_size: u64 = kani::any();
+        let is_set: bool = kani::any();
+        if let Ok(decoded) = validate_xattrat_args(size, at_flags, raw_flags, val_size, is_set) {
+            assert!(size >= XATTR_ARGS_SIZE_VER0 && size <= XATTR_ARGS_MAX_SIZE);
+            assert_eq!(at_flags & !XATTRAT_VALID_AT_FLAGS, 0);
+            assert!(val_size <= MAX_XATTR_VALUE_SIZE as u64);
+            if !is_set {
+                assert_eq!(raw_flags, 0);
+                assert_eq!(decoded, SetXattrFlags::empty());
+            } else {
+                assert!(raw_flags <= 2);
+            }
         }
     }
 }

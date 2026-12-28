@@ -509,3 +509,12 @@ fn kani_conntrack_hint_record_bounds_safe() {
         assert!(tbl[b] == idx2 as u16 || tbl[next] == idx2 as u16);
     }
 }
+
+#[kani::proof]
+#[kani::solver(cadical)]
+fn kani_authorize_netfilter_op_exact() {
+    use crate::control::authorize_netfilter_op;
+    let euid: u32 = kani::any();
+    let has_cap: bool = kani::any();
+    assert_eq!(authorize_netfilter_op(euid, has_cap), euid == 0 || has_cap);
+}

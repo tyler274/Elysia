@@ -1,100 +1,101 @@
-use crate::memory::uaccess::copy_to_user_slice;
-use crate::memory::uaccess::cstr::UserCStr;
+use crate::memory::uaccess::{copy_from_user_slice, copy_to_user_slice, cstr::UserCStr};
 use crate::process::Comm;
 use crate::sched::syscall_ctx::ProcessCtx;
 use bitflags::Flags;
 use core::ffi::c_char;
+use core::sync::atomic::Ordering;
 use elysia_lib::error::{KernelError, Result};
-use elysia_lib::memory::address::TUA;
+use elysia_lib::memory::address::{TUA, UA};
 use elysia_lib::proc::caps::CapabilitiesFlags;
+use prctl::{
+    AmbientCapOp, ElysiaPrctlOp, HardeningPrctlOp, PR_CAP_AMBIENT, PR_CAPBSET_DROP,
+    PR_CAPBSET_READ, PR_GET_DUMPABLE, PR_GET_NAME, PR_GET_NO_NEW_PRIVS, PR_GET_PDEATHSIG,
+    PR_GET_SECCOMP, PR_GET_SECUREBITS, PR_SET_DUMPABLE, PR_SET_MM, PR_SET_MM_MAP_SIZE_BYTES,
+    PR_SET_NAME, PR_SET_NO_NEW_PRIVS, PR_SET_PDEATHSIG, PR_SET_SECCOMP, PrSetMmCheck,
+    capability_bit_mask, decode_elysia_op, decode_hardening_op,
+    keyctl::{KeyCaller, KeyctlCmd, KeyctlError, KeyringStore, MAX_KEY_DESC_BYTES},
+    validate_dumpable, validate_no_new_privs, validate_pdeathsig, validate_pr_set_mm_request,
+};
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use security::sud::{PR_SET_SYSCALL_USER_DISPATCH, SudConfig};
 
-use prctl::{
-    AmbientCapOp, PR_CAP_AMBIENT, PR_CAPBSET_DROP, PR_CAPBSET_READ, PR_ELYSIA_CAP_ENTER,
-    PR_ELYSIA_CAP_GETMODE, PR_ELYSIA_CAP_IOCTLS_LIMIT, PR_ELYSIA_CAP_RIGHTS_GET,
-    PR_ELYSIA_CAP_RIGHTS_LIMIT, PR_ELYSIA_EAC_LOCKDOWN_OP, PR_ELYSIA_GET_FAULT_POLICY,
-    PR_ELYSIA_OCI_SANDBOX_OP, PR_ELYSIA_PARTITION_ACL, PR_ELYSIA_SECURITY_SELFTEST,
-    PR_ELYSIA_SET_CACHE_EXCLUSIVE, PR_ELYSIA_SET_CBS_BUDGET, PR_ELYSIA_SET_CHECKPOINT,
-    PR_ELYSIA_SET_FAULT_POLICY, PR_ELYSIA_SET_MEMGUARD, PR_ELYSIA_SET_PARTITION_QOS,
-    PR_ELYSIA_VMM_NESTED_PROBE, PR_ELYSIA_ZFS_LEASE_OP, PR_GET_DUMPABLE, PR_GET_NAME,
-    PR_GET_NO_NEW_PRIVS, PR_GET_PDEATHSIG, PR_GET_SECCOMP, PR_GET_SECUREBITS,
-    PR_GET_SHADOW_STACK_STATUS, PR_GET_TAGGED_ADDR_CTRL, PR_LOCK_SHADOW_STACK_STATUS,
-    PR_PAC_GET_ENABLED_KEYS, PR_PAC_RESET_KEYS, PR_PAC_SET_ENABLED_KEYS, PR_SET_DUMPABLE,
-    PR_SET_MM, PR_SET_MM_MAP_SIZE_BYTES, PR_SET_NAME, PR_SET_NO_NEW_PRIVS, PR_SET_PDEATHSIG,
-    PR_SET_SECCOMP, PR_SET_SHADOW_STACK_STATUS, PR_SET_TAGGED_ADDR_CTRL, PrSetMmOp,
-    capability_bit_mask, validate_cache_exclusive, validate_dumpable, validate_no_new_privs,
-    validate_pdeathsig, validate_pr_set_mm_addr,
-};
+fn inv<T>(_: T) -> KernelError {
+    KernelError::InvalidValue
+}
 
 fn cap_flag(what: u64) -> Result<CapabilitiesFlags> {
-    let bit = capability_bit_mask(what).map_err(|_| KernelError::InvalidValue)?;
-    CapabilitiesFlags::from_bits(bit).ok_or(KernelError::InvalidValue)
+    CapabilitiesFlags::from_bits(capability_bit_mask(what).map_err(inv)?)
+        .ok_or(KernelError::InvalidValue)
 }
 
-fn pr_read_capbset(ctx: &ProcessCtx, what: usize) -> Result<usize> {
-    let what = cap_flag(what as u64)?;
-    let task = ctx.shared();
-    let creds = task.creds.lock_save_irq();
-    Ok(creds.caps.bounding().contains(what) as _)
-}
-
-async fn pr_drop_capbset(ctx: &ProcessCtx, what: usize) -> Result<usize> {
-    let what = cap_flag(what as u64)?;
-    let task = ctx.shared();
-    let mut creds = task.creds.lock_save_irq();
-    creds.caps.bounding_mut().remove(what);
-    Ok(0)
-}
-
-async fn pr_get_name(ctx: &ProcessCtx, str: TUA<c_char>) -> Result<usize> {
-    let task = ctx.shared();
-    let comm = task.comm.lock_save_irq().0;
-    copy_to_user_slice(&comm, str.to_untyped()).await?;
-    Ok(0)
-}
-
-async fn pr_set_name(ctx: &ProcessCtx, str: TUA<c_char>) -> Result<usize> {
-    let task = ctx.shared();
-    let mut buf: [u8; 64] = [0; 64];
-    let name = UserCStr::from_ptr(str).copy_from_user(&mut buf).await?;
-    *task.comm.lock_save_irq() = Comm::new(name);
-    Ok(0)
-}
-
-async fn pr_cap_ambient(ctx: &ProcessCtx, op: u64, arg1: u64) -> Result<usize> {
-    let op = AmbientCapOp::try_from(op).map_err(|_| KernelError::InvalidValue)?;
-    let task = ctx.shared();
-    match op {
-        AmbientCapOp::ClearAll => {
-            let mut creds = task.creds.lock_save_irq();
-            creds.caps.ambient_mut().clear();
-            Ok(0)
+async fn pr_elysia(ctx: &mut ProcessCtx, eop: ElysiaPrctlOp) -> Result<usize> {
+    let task = ctx.task();
+    let caller = || {
+        let c = task.creds.lock_save_irq();
+        security_wire::CallerCreds {
+            pid: ctx.shared().process.tgid.value(),
+            uid: u32::from(c.uid()),
+            gid: u32::from(c.gid()),
+            is_cap_sys_admin: c
+                .caps()
+                .check_capable(CapabilitiesFlags::CAP_SYS_ADMIN)
+                .is_ok(),
         }
-        AmbientCapOp::IsSet => {
-            let what = cap_flag(arg1)?;
-            let creds = task.creds.lock_save_irq();
-            let is_set = creds.caps.ambient().contains(what);
-            Ok(is_set as _)
+    };
+    let snap = || {
+        #[allow(clippy::clone_on_copy)]
+        let s = task.ctx.user().clone();
+        s
+    };
+    match eop {
+        ElysiaPrctlOp::SetFaultPolicy(p, a2, a3, a4) => {
+            crate::process::partition::configure_fault_policy(task, snap(), p, a2, a3, a4)
         }
-        AmbientCapOp::Lower => {
-            let what = cap_flag(arg1)?;
-            let mut creds = task.creds.lock_save_irq();
-            creds.caps.ambient_mut().remove(what);
-            Ok(0)
+        ElysiaPrctlOp::GetFaultPolicy => Ok(task.fault_recovery.lock_save_irq().policy as usize),
+        ElysiaPrctlOp::SetCheckpoint(a1, a2) => {
+            crate::process::partition::arm_checkpoint(task, snap(), a1, a2)
         }
-        AmbientCapOp::Raise => {
-            let what = cap_flag(arg1)?;
-            let mut creds = task.creds.lock_save_irq();
-            if !creds.caps.inheritable().contains(what) {
-                return Err(KernelError::NotPermitted);
-            }
-            if !creds.caps.bounding().contains(what) {
-                return Err(KernelError::NotPermitted);
-            }
-            creds.caps.ambient_mut().insert(what);
-            Ok(0)
+        ElysiaPrctlOp::SetPartitionQos(q) => {
+            crate::process::partition::configure_partition_qos(task, q.clos, q.rmid, q.cbm, q.mba)
         }
+        ElysiaPrctlOp::PartitionAcl(a, b) => {
+            crate::process::partition::partition_acl_op(task, a, b)
+        }
+        ElysiaPrctlOp::SetCbsBudget(a, b) => {
+            crate::process::partition::configure_partition_cbs(task, a, b)
+        }
+        ElysiaPrctlOp::SetCacheExclusive(ex) => {
+            crate::process::partition::configure_cache_exclusive(task, ex)
+        }
+        ElysiaPrctlOp::CapEnter => crate::process::capsicum::cap_enter(ctx),
+        ElysiaPrctlOp::CapGetMode => crate::process::capsicum::cap_getmode(ctx),
+        ElysiaPrctlOp::CapRightsLimit(a, b) => {
+            crate::process::capsicum::cap_rights_limit(ctx, a, b)
+        }
+        ElysiaPrctlOp::CapIoctlsLimit(a, b, c) => {
+            crate::process::capsicum::cap_ioctls_limit(ctx, a, b, c).await
+        }
+        ElysiaPrctlOp::CapRightsGet(a) => crate::process::capsicum::cap_rights_get(ctx, a),
+        ElysiaPrctlOp::SetMemguard(core, a2, a3, a4) => {
+            task.creds
+                .lock_save_irq()
+                .caps()
+                .check_capable(CapabilitiesFlags::CAP_SYS_ADMIN)?;
+            crate::kernel::memguard::configure_core(core, a2, a3, a4)
+        }
+        ElysiaPrctlOp::OciSandbox(s, a2, a3, a4) => {
+            crate::kernel::security_wire::oci_sandbox_op(caller(), s, a2, a3, a4)
+        }
+        ElysiaPrctlOp::ZfsLease(s, a2, a3, a4) => {
+            crate::kernel::security_wire::zfs_lease_op(caller(), s, a2, a3, a4)
+        }
+        ElysiaPrctlOp::EacLockdown(s, a2, a3, a4) => {
+            crate::kernel::security_wire::eac_lockdown_op(caller().is_cap_sys_admin, s, a2, a3, a4)
+        }
+        ElysiaPrctlOp::VmmNestedProbe(s, a2, a3, a4) => {
+            crate::kernel::security_wire::vmm_nested_probe(s, a2, a3, a4)
+        }
+        ElysiaPrctlOp::SecuritySelftest(s) => crate::kernel::security_wire::security_selftest(s),
     }
 }
 
@@ -106,289 +107,206 @@ pub async fn sys_prctl(
     arg3: u64,
     arg4: u64,
 ) -> Result<usize> {
-    match op {
-        PR_SET_PDEATHSIG => {
-            validate_pdeathsig(arg1).map_err(|_| KernelError::InvalidValue)?;
-            Ok(0)
+    if let Some(eop) = decode_elysia_op(op, arg1, arg2, arg3, arg4).map_err(inv)? {
+        return pr_elysia(ctx, eop).await;
+    }
+    let shared = ctx.shared();
+    if let Some(hop) = decode_hardening_op(op, arg1, arg2, arg3, arg4).map_err(inv)? {
+        if matches!(hop, HardeningPrctlOp::GetShstk) {
+            let s = shared.hardening.lock_save_irq().shstk.status();
+            copy_to_user_slice(&s.to_ne_bytes(), UA::from_value(arg1 as usize)).await?;
+            return Ok(0);
         }
-        PR_GET_PDEATHSIG => {
-            let zero: i32 = 0;
-            copy_to_user_slice(
-                &zero.to_ne_bytes(),
-                TUA::<i32>::from_value(arg1 as usize).to_untyped(),
-            )
-            .await?;
-            Ok(0)
-        }
-        PR_GET_DUMPABLE => Ok(ctx
-            .shared()
-            .dumpable
-            .load(core::sync::atomic::Ordering::Acquire) as usize),
-        PR_SET_DUMPABLE => {
-            let raw = validate_dumpable(arg1).map_err(|_| KernelError::InvalidValue)?;
-            let state =
-                security::ptrace::DumpableState::from_raw(raw).ok_or(KernelError::InvalidValue)?;
-            ctx.shared()
-                .dumpable
-                .store(state as u8, core::sync::atomic::Ordering::Release);
-            Ok(0)
-        }
-        PR_SET_NAME => pr_set_name(ctx, TUA::from_value(arg1 as usize)).await,
-        PR_GET_NAME => pr_get_name(ctx, TUA::from_value(arg1 as usize)).await,
-        PR_CAPBSET_READ => pr_read_capbset(ctx, arg1 as usize),
-        PR_CAPBSET_DROP => pr_drop_capbset(ctx, arg1 as usize).await,
-        PR_GET_SECUREBITS => Ok(0),
-        PR_GET_SECCOMP => Ok(ctx
-            .shared()
-            .seccomp_mode
-            .load(core::sync::atomic::Ordering::Acquire) as usize),
-        PR_SET_SECCOMP => {
-            if arg1 == 1 {
-                crate::process::seccomp::enable_strict_mode(ctx)?;
-                Ok(0)
-            } else if arg1 == 2 {
-                crate::process::seccomp::install_filter_from_user(ctx, TUA::from_value(arg2 as _))
-                    .await?;
-                Ok(0)
-            } else {
-                Err(KernelError::InvalidValue)
+        let mut h = shared.hardening.lock_save_irq();
+        let me = crate::memory::uaccess::map_sec_err;
+        return match hop {
+            HardeningPrctlOp::GetShstk => Ok(0),
+            HardeningPrctlOp::SetShstk(v) => h.shstk.set_status(v).map(|_| 0).map_err(me),
+            HardeningPrctlOp::LockShstk(v) => h.shstk.lock_status(v).map(|_| 0).map_err(me),
+            HardeningPrctlOp::PacResetKeys(v) => {
+                security::mitigations::PacBtiControl::validate_reset_keys(v)
+                    .map(|_| 0)
+                    .map_err(me)
             }
+            HardeningPrctlOp::PacSetEnabledKeys(a, b) => {
+                h.pac.set_enabled_keys(a, b).map(|_| 0).map_err(me)
+            }
+            HardeningPrctlOp::PacGetEnabledKeys => Ok(h.pac.enabled_keys() as usize),
+            HardeningPrctlOp::SetTaggedAddr(v) => {
+                h.pac.set_tagged_addr_ctrl(v).map(|_| 0).map_err(me)
+            }
+            HardeningPrctlOp::GetTaggedAddr => Ok(h.pac.tagged_addr_ctrl() as usize),
+        };
+    }
+    match op {
+        PR_SET_PDEATHSIG => validate_pdeathsig(arg1).map(|_| 0).map_err(inv),
+        PR_GET_PDEATHSIG => {
+            copy_to_user_slice(&0i32.to_ne_bytes(), UA::from_value(arg1 as usize)).await?;
+            Ok(0)
+        }
+        PR_GET_DUMPABLE => Ok(shared.dumpable.load(Ordering::Acquire) as usize),
+        PR_SET_DUMPABLE => {
+            let raw = validate_dumpable(arg1).map_err(inv)?;
+            let st = security::ptrace::DumpableState::from_raw(raw).ok_or(inv(()))?;
+            shared.dumpable.store(st as u8, Ordering::Release);
+            Ok(0)
+        }
+        PR_SET_NAME => {
+            let mut buf = [0u8; 64];
+            let s = UserCStr::from_ptr(TUA::<c_char>::from_value(arg1 as usize))
+                .copy_from_user(&mut buf)
+                .await?;
+            *shared.comm.lock_save_irq() = Comm::new(s);
+            Ok(0)
+        }
+        PR_GET_NAME => {
+            let comm = shared.comm.lock_save_irq().0;
+            copy_to_user_slice(&comm, UA::from_value(arg1 as usize)).await?;
+            Ok(0)
+        }
+        PR_CAPBSET_READ => Ok(shared
+            .creds
+            .lock_save_irq()
+            .caps
+            .bounding()
+            .contains(cap_flag(arg1)?) as usize),
+        PR_CAPBSET_DROP => {
+            shared
+                .creds
+                .lock_save_irq()
+                .caps
+                .bounding_mut()
+                .remove(cap_flag(arg1)?);
+            Ok(0)
+        }
+        PR_GET_SECUREBITS => Ok(0),
+        PR_GET_SECCOMP => Ok(shared.seccomp_mode.load(Ordering::Acquire) as usize),
+        PR_SET_SECCOMP if arg1 == 1 => crate::process::seccomp::enable_strict_mode(ctx).map(|_| 0),
+        PR_SET_SECCOMP if arg1 == 2 => {
+            crate::process::seccomp::install_filter_from_user(ctx, TUA::from_value(arg2 as _))
+                .await
+                .map(|_| 0)
         }
         PR_SET_NO_NEW_PRIVS => {
-            validate_no_new_privs(arg1, arg2).map_err(|_| KernelError::InvalidValue)?;
-            ctx.shared()
-                .no_new_privs
-                .store(true, core::sync::atomic::Ordering::Release);
+            validate_no_new_privs(arg1, arg2).map_err(inv)?;
+            shared.no_new_privs.store(true, Ordering::Release);
             Ok(0)
         }
-        PR_GET_NO_NEW_PRIVS => Ok(ctx
-            .shared()
-            .no_new_privs
-            .load(core::sync::atomic::Ordering::Acquire)
-            as usize),
-        PR_CAP_AMBIENT => pr_cap_ambient(ctx, arg1, arg2).await,
-        PR_GET_SHADOW_STACK_STATUS => {
-            if (arg2 | arg3 | arg4) != 0 {
-                return Err(KernelError::InvalidValue);
-            }
-            let status = ctx.shared().hardening.lock_save_irq().shstk.status();
-            copy_to_user_slice(
-                &status.to_ne_bytes(),
-                TUA::<u64>::from_value(arg1 as usize).to_untyped(),
-            )
-            .await?;
-            Ok(0)
-        }
-        PR_SET_SHADOW_STACK_STATUS => {
-            if (arg2 | arg3 | arg4) != 0 {
-                return Err(KernelError::InvalidValue);
-            }
-            ctx.shared()
-                .hardening
-                .lock_save_irq()
-                .shstk
-                .set_status(arg1)
-                .map_err(crate::memory::uaccess::map_sec_err)?;
-            Ok(0)
-        }
-        PR_LOCK_SHADOW_STACK_STATUS => {
-            if (arg2 | arg3 | arg4) != 0 {
-                return Err(KernelError::InvalidValue);
-            }
-            ctx.shared()
-                .hardening
-                .lock_save_irq()
-                .shstk
-                .lock_status(arg1)
-                .map_err(crate::memory::uaccess::map_sec_err)?;
-            Ok(0)
-        }
-        PR_PAC_RESET_KEYS => {
-            if (arg2 | arg3 | arg4) != 0 {
-                return Err(KernelError::InvalidValue);
-            }
-            security::mitigations::PacBtiControl::validate_reset_keys(arg1)
-                .map_err(crate::memory::uaccess::map_sec_err)?;
-            Ok(0)
-        }
-        PR_PAC_SET_ENABLED_KEYS => {
-            if (arg3 | arg4) != 0 {
-                return Err(KernelError::InvalidValue);
-            }
-            ctx.shared()
-                .hardening
-                .lock_save_irq()
-                .pac
-                .set_enabled_keys(arg1, arg2)
-                .map_err(crate::memory::uaccess::map_sec_err)?;
-            Ok(0)
-        }
-        PR_PAC_GET_ENABLED_KEYS => {
-            if (arg1 | arg2 | arg3 | arg4) != 0 {
-                return Err(KernelError::InvalidValue);
-            }
-            Ok(ctx.shared().hardening.lock_save_irq().pac.enabled_keys() as usize)
-        }
-        PR_SET_TAGGED_ADDR_CTRL => {
-            if (arg2 | arg3 | arg4) != 0 {
-                return Err(KernelError::InvalidValue);
-            }
-            ctx.shared()
-                .hardening
-                .lock_save_irq()
-                .pac
-                .set_tagged_addr_ctrl(arg1)
-                .map_err(crate::memory::uaccess::map_sec_err)?;
-            Ok(0)
-        }
-        PR_GET_TAGGED_ADDR_CTRL => {
-            if (arg1 | arg2 | arg3 | arg4) != 0 {
-                return Err(KernelError::InvalidValue);
-            }
-            Ok(ctx
-                .shared()
-                .hardening
-                .lock_save_irq()
-                .pac
-                .tagged_addr_ctrl() as usize)
-        }
-        PR_ELYSIA_SET_FAULT_POLICY => {
-            let policy = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
-            #[allow(clippy::clone_on_copy)]
-            let snapshot = ctx.task().ctx.user().clone();
-            crate::process::partition::configure_fault_policy(
-                ctx.task(),
-                snapshot,
-                policy,
-                arg2,
-                arg3,
-                arg4,
-            )
-        }
-        PR_ELYSIA_GET_FAULT_POLICY => Ok(ctx.task().fault_recovery.lock_save_irq().policy as usize),
-        PR_ELYSIA_SET_CHECKPOINT => {
-            #[allow(clippy::clone_on_copy)]
-            let snapshot = ctx.task().ctx.user().clone();
-            crate::process::partition::arm_checkpoint(ctx.task(), snapshot, arg1, arg2)
-        }
-        PR_ELYSIA_SET_PARTITION_QOS => {
-            let clos = u16::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
-            let rmid = u16::try_from(arg2).map_err(|_| KernelError::InvalidValue)?;
-            let cbm = u32::try_from(arg3).map_err(|_| KernelError::InvalidValue)?;
-            let mba = u16::try_from(arg4).map_err(|_| KernelError::InvalidValue)?;
-            crate::process::partition::configure_partition_qos(ctx.task(), clos, rmid, cbm, mba)
-        }
-        PR_ELYSIA_PARTITION_ACL => {
-            let acl_op = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
-            let dst_part = u32::try_from(arg2).map_err(|_| KernelError::InvalidValue)?;
-            crate::process::partition::partition_acl_op(ctx.task(), acl_op, dst_part)
-        }
-        PR_ELYSIA_SET_CBS_BUDGET => {
-            crate::process::partition::configure_partition_cbs(ctx.task(), arg1, arg2)
-        }
-        PR_ELYSIA_SET_CACHE_EXCLUSIVE => {
-            let exclusive = validate_cache_exclusive(arg1, arg2, arg3, arg4)
-                .map_err(|_| KernelError::InvalidValue)?;
-            crate::process::partition::configure_cache_exclusive(ctx.task(), exclusive)
-        }
-        PR_ELYSIA_CAP_ENTER => crate::process::capsicum::cap_enter(ctx),
-        PR_ELYSIA_CAP_GETMODE => crate::process::capsicum::cap_getmode(ctx),
-        PR_ELYSIA_CAP_RIGHTS_LIMIT => crate::process::capsicum::cap_rights_limit(ctx, arg1, arg2),
-        PR_ELYSIA_CAP_IOCTLS_LIMIT => {
-            crate::process::capsicum::cap_ioctls_limit(ctx, arg1, arg2, arg3).await
-        }
-        PR_ELYSIA_CAP_RIGHTS_GET => crate::process::capsicum::cap_rights_get(ctx, arg1),
-        PR_ELYSIA_SET_MEMGUARD => {
-            {
-                let creds = ctx.task().creds.lock_save_irq();
-                creds
-                    .caps()
-                    .check_capable(CapabilitiesFlags::CAP_SYS_ADMIN)?;
-            }
-            let core = usize::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
-            crate::kernel::memguard::configure_core(core, arg2, arg3, arg4)
-        }
-        PR_ELYSIA_OCI_SANDBOX_OP | PR_ELYSIA_ZFS_LEASE_OP | PR_ELYSIA_EAC_LOCKDOWN_OP => {
-            let caller = {
-                let creds = ctx.task().creds.lock_save_irq();
-                security_wire::CallerCreds {
-                    pid: ctx.shared().process.tgid.value(),
-                    uid: u32::from(creds.uid()),
-                    gid: u32::from(creds.gid()),
-                    is_cap_sys_admin: creds
-                        .caps()
-                        .check_capable(CapabilitiesFlags::CAP_SYS_ADMIN)
-                        .is_ok(),
+        PR_GET_NO_NEW_PRIVS => Ok(shared.no_new_privs.load(Ordering::Acquire) as usize),
+        PR_CAP_AMBIENT => {
+            let aop = AmbientCapOp::try_from(arg1).map_err(inv)?;
+            let mut creds = shared.creds.lock_save_irq();
+            match aop {
+                AmbientCapOp::ClearAll => creds.caps.ambient_mut().clear(),
+                AmbientCapOp::IsSet => {
+                    return Ok(creds.caps.ambient().contains(cap_flag(arg2)?) as usize);
                 }
-            };
-            let sub_op = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
-            match op {
-                PR_ELYSIA_OCI_SANDBOX_OP => {
-                    crate::kernel::security_wire::oci_sandbox_op(caller, sub_op, arg2, arg3, arg4)
-                }
-                PR_ELYSIA_ZFS_LEASE_OP => {
-                    crate::kernel::security_wire::zfs_lease_op(caller, sub_op, arg2, arg3, arg4)
-                }
-                _ => crate::kernel::security_wire::eac_lockdown_op(
-                    caller.is_cap_sys_admin,
-                    sub_op,
-                    arg2,
-                    arg3,
-                    arg4,
-                ),
-            }
-        }
-        PR_ELYSIA_VMM_NESTED_PROBE => {
-            let op = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
-            crate::kernel::security_wire::vmm_nested_probe(op, arg2, arg3, arg4)
-        }
-        PR_ELYSIA_SECURITY_SELFTEST => {
-            let op = u32::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
-            crate::kernel::security_wire::security_selftest(op)
-        }
-        PR_SET_MM => {
-            let subop = PrSetMmOp::try_from(arg1).map_err(|_| KernelError::InvalidValue)?;
-            match subop {
-                PrSetMmOp::MapSize => {
-                    copy_to_user_slice(
-                        &PR_SET_MM_MAP_SIZE_BYTES.to_ne_bytes(),
-                        TUA::<u32>::from_value(arg2 as usize).to_untyped(),
-                    )
-                    .await?;
-                    Ok(0)
-                }
-                _ => {
-                    let is_cap_sys_resource = ctx
-                        .shared()
-                        .creds
-                        .lock_save_irq()
-                        .caps
-                        .effective()
-                        .contains(CapabilitiesFlags::CAP_SYS_RESOURCE);
-                    if !is_cap_sys_resource {
+                AmbientCapOp::Lower => creds.caps.ambient_mut().remove(cap_flag(arg2)?),
+                AmbientCapOp::Raise => {
+                    let w = cap_flag(arg2)?;
+                    if !creds.caps.inheritable().contains(w) || !creds.caps.bounding().contains(w) {
                         return Err(KernelError::NotPermitted);
                     }
-                    if subop != PrSetMmOp::ExeFile {
-                        validate_pr_set_mm_addr(arg2, 0x0000_8000_0000_0000)
-                            .map_err(|_| KernelError::InvalidValue)?;
-                    }
-                    // Mutating mm_struct bounds beyond validation is not yet tracked.
-                    Err(KernelError::InvalidValue)
+                    creds.caps.ambient_mut().insert(w);
                 }
             }
-        }
-        // riscv64 has no dispatch hook yet, so it still reports the option as
-        // unsupported.
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-        PR_SET_SYSCALL_USER_DISPATCH => {
-            let config = SudConfig::configure(arg1, arg2, arg3, arg4)
-                .map_err(crate::memory::uaccess::map_sec_err)?;
-            ctx.shared().set_sud(config);
             Ok(0)
         }
-        _ => {
-            log::debug!("Unsupported prctl op: {op}");
-            Err(KernelError::InvalidValue)
+        PR_SET_MM => match validate_pr_set_mm_request(arg1, arg2).map_err(inv)? {
+            PrSetMmCheck::MapSize => {
+                let b = PR_SET_MM_MAP_SIZE_BYTES.to_ne_bytes();
+                copy_to_user_slice(&b, UA::from_value(arg2 as usize)).await?;
+                Ok(0)
+            }
+            PrSetMmCheck::Privileged(_)
+                if !shared
+                    .creds
+                    .lock_save_irq()
+                    .caps
+                    .effective()
+                    .contains(CapabilitiesFlags::CAP_SYS_RESOURCE) =>
+            {
+                Err(KernelError::NotPermitted)
+            }
+            PrSetMmCheck::Privileged(_) => Err(KernelError::InvalidValue),
+        },
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        PR_SET_SYSCALL_USER_DISPATCH => {
+            let cfg = SudConfig::configure(arg1, arg2, arg3, arg4)
+                .map_err(crate::memory::uaccess::map_sec_err)?;
+            shared.set_sud(cfg);
+            Ok(0)
         }
+        _ => Err(KernelError::InvalidValue),
     }
+}
+
+/// Linux `keyctl(2)` syscall adapter backed by [`KeyringStore`].
+pub async fn sys_keyctl(
+    ctx: &ProcessCtx,
+    cmd: usize,
+    arg2: usize,
+    arg3: usize,
+    arg4: usize,
+    _arg5: usize,
+) -> Result<usize> {
+    static KEYRINGS: crate::sync::SpinLock<KeyringStore> =
+        crate::sync::SpinLock::new(KeyringStore::new());
+    crate::process::capsicum::check_global(&ctx.shared().process)?;
+    let op =
+        prctl::keyctl::validate_keyctl_cmd(cmd as i32).map_err(|_| KernelError::OpNotSupported)?;
+    let caller = {
+        let c = ctx.shared().creds.lock_save_irq();
+        let uid: u32 = c.euid().into();
+        KeyCaller {
+            tid: ctx.shared().tid.value() as u64,
+            tgid: ctx.shared().process.tgid.value() as u64,
+            uid,
+            gid: c.egid().into(),
+            has_cap_sys_admin: uid == 0 || c.caps().is_capable(CapabilitiesFlags::CAP_SYS_ADMIN),
+        }
+    };
+    let mut dbuf = [0u8; MAX_KEY_DESC_BYTES + 1];
+    let label = if op == KeyctlCmd::JoinSessionKeyring && arg2 != 0 {
+        Some(
+            UserCStr::from_ptr(TUA::<c_char>::from_value(arg2))
+                .copy_from_user(&mut dbuf)
+                .await?,
+        )
+    } else {
+        None
+    };
+    let payload = if op == KeyctlCmd::Update {
+        if prctl::keyctl::validate_key_payload_len(arg4).is_err() {
+            return Ok((-122isize) as usize);
+        }
+        let mut data = alloc::vec![0u8; arg4];
+        if arg4 > 0 {
+            copy_from_user_slice(UA::from_value(arg3), &mut data).await?;
+        }
+        Some(data)
+    } else {
+        None
+    };
+    let (ret, bytes) =
+        match KEYRINGS
+            .lock_save_irq()
+            .execute(caller, op, arg2 as i32, arg3 as u64, label, payload)
+        {
+            Ok(v) => v,
+            Err(KeyctlError::OpNotSupported) => return Err(KernelError::OpNotSupported),
+            Err(KeyctlError::InvalidValue) => return Err(KernelError::InvalidValue),
+            Err(KeyctlError::QuotaExceeded) => return Ok((-122isize) as usize),
+            Err(KeyctlError::AccessDenied) => return Err(KernelError::NotPermitted),
+            Err(KeyctlError::KeyRevoked) => return Ok((-128isize) as usize),
+            Err(KeyctlError::NoKey) => return Ok((-126isize) as usize),
+            Err(KeyctlError::SerialExhausted) => return Err(KernelError::NoSpace),
+        };
+    if let Some(buf) = bytes
+        && arg3 != 0
+        && arg4 > 0
+    {
+        copy_to_user_slice(&buf[..arg4.min(buf.len())], UA::from_value(arg3)).await?;
+    }
+    Ok(ret)
 }

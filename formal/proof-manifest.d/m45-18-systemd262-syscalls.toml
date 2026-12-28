@@ -1,0 +1,73 @@
+[[entry]]
+proof = "formal/verus/m45_18_systemd262_syscalls.rs"
+targets = [
+    "crates/core/prctl/src/statmount_openat2.rs",
+    "crates/core/prctl/src/keyctl.rs",
+    "crates/fs/mount/src/lib.rs",
+    "crates/fs/xattr/src/lib.rs",
+    "crates/net/net-fw/src/control.rs",
+]
+symbols = [
+    "RESOLVE_NO_XDEV",
+    "RESOLVE_NO_MAGICLINKS",
+    "RESOLVE_NO_SYMLINKS",
+    "RESOLVE_BENEATH",
+    "RESOLVE_IN_ROOT",
+    "openat2_step_depth",
+    "openat2_check_symlink",
+    "openat2_check_xdev",
+    "openat2_validate_path",
+    "OPEN_TREE_VALID_FLAGS",
+    "MOUNT_ATTR_SIZE_VER0",
+    "MOUNT_ATTR_MAX_SIZE",
+    "MOUNT_ATTR_RDONLY",
+    "MOUNT_ATTR_NOSUID",
+    "MOUNT_ATTR_NODEV",
+    "MOUNT_ATTR_NOEXEC",
+    "MNT_LOCK_READONLY",
+    "MNT_LOCK_NOSUID",
+    "MNT_LOCK_NODEV",
+    "MNT_LOCK_NOEXEC",
+    "validate_open_tree_flags",
+    "validate_mount_setattr_req",
+    "apply_mount_setattr",
+    "XATTR_ARGS_SIZE_VER0",
+    "XATTR_ARGS_MAX_SIZE",
+    "MAX_XATTR_VALUE_SIZE",
+    "XATTRAT_VALID_AT_FLAGS",
+    "validate_xattrat_args",
+    "KEY_PERM_VALID_MASK",
+    "MAX_KEYRING_ENTRIES",
+    "MAX_KEY_PAYLOAD_BYTES",
+    "MAX_KEY_DESC_BYTES",
+    "KeySerialEpoch",
+    "validate_keyctl_cmd",
+    "validate_key_perm",
+    "validate_key_desc_len",
+    "validate_key_payload_len",
+    "validate_keyring_insert",
+    "check_key_access",
+    "authorize_netfilter_op",
+]
+constants = { RESOLVE_NO_XDEV = 1, RESOLVE_NO_MAGICLINKS = 2, RESOLVE_NO_SYMLINKS = 4, RESOLVE_BENEATH = 8, RESOLVE_IN_ROOT = 16, MNT_LOCK_READONLY = 1, MNT_LOCK_NOSUID = 2, MNT_LOCK_NODEV = 4, MNT_LOCK_NOEXEC = 8, MOUNT_ATTR_SIZE_VER0 = 32, MOUNT_ATTR_MAX_SIZE = 256, XATTR_ARGS_SIZE_VER0 = 16, XATTR_ARGS_MAX_SIZE = 256, MAX_XATTR_VALUE_SIZE = 2097152, MAX_KEYRING_ENTRIES = 64, MAX_KEY_PAYLOAD_BYTES = 4096, MAX_KEY_DESC_BYTES = 128 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/M45_18Systemd262Syscalls.lean"
+targets = [
+    "crates/core/prctl/src/statmount_openat2.rs",
+    "crates/core/prctl/src/keyctl.rs",
+    "crates/fs/mount/src/lib.rs",
+    "crates/fs/xattr/src/lib.rs",
+    "crates/net/net-fw/src/control.rs",
+    "formal/verus/m45_18_systemd262_syscalls.rs",
+]
+symbols = [
+    "openat2_step_depth",
+    "apply_mount_setattr",
+    "validate_xattrat_args",
+    "check_key_access",
+    "validate_keyring_insert",
+    "authorize_netfilter_op",
+]
+binding = "model-bound"

@@ -1,17 +1,15 @@
-use crate::fs::{VFS, xattr_fallback};
-use crate::memory::uaccess::copy_from_user_slice;
-use crate::memory::uaccess::cstr::UserCStr;
+use crate::fs::syscalls::getxattr::{map_xattr_err, prepare_xattrat, resolve_xattr_path};
+use crate::fs::xattr_fallback;
+use crate::memory::uaccess::{copy_from_user_slice, cstr::UserCStr};
 use crate::process::{fd_table::Fd, inotify::notify_attrib};
 use crate::sched::syscall_ctx::ProcessCtx;
-use alloc::sync::Arc;
-use alloc::vec;
+use alloc::{sync::Arc, vec};
 use core::ffi::c_char;
 use elysia_lib::error::{FsError, KernelError, Result};
 use elysia_lib::fs::Inode;
-use elysia_lib::fs::path::Path;
 use elysia_lib::memory::address::{TUA, UA};
 pub use xattr::SetXattrFlags;
-use xattr::{XattrError, XattrResolveBase, resolve_base_for_path, validate_setxattr_request};
+use xattr::validate_setxattr_request;
 
 async fn setxattr(
     node: Arc<dyn Inode>,
@@ -20,18 +18,15 @@ async fn setxattr(
     size: usize,
     flags: i32,
 ) -> Result<usize> {
-    let flags = validate_setxattr_request(name.len(), size, flags).map_err(|err| match err {
-        XattrError::InvalidValue => KernelError::InvalidValue,
-        XattrError::RangeError => KernelError::RangeError,
-        XattrError::PermissionDenied => FsError::PermissionDenied.into(),
-        XattrError::InvalidNamespace => KernelError::OpNotSupported,
-    })?;
+    let flags = validate_setxattr_request(name.len(), size, flags).map_err(map_xattr_err)?;
     let mut value_vec = vec![0u8; size];
     if size > 0 {
         copy_from_user_slice(value, &mut value_vec[..]).await?;
     }
-    let create = flags.contains(SetXattrFlags::CREATE);
-    let replace = flags.contains(SetXattrFlags::REPLACE);
+    let (create, replace) = (
+        flags.contains(SetXattrFlags::CREATE),
+        flags.contains(SetXattrFlags::REPLACE),
+    );
     match node.setxattr(name, &value_vec, create, replace).await {
         Ok(()) => {}
         Err(KernelError::NotSupported) => {
@@ -48,6 +43,19 @@ async fn setxattr(
     Ok(0)
 }
 
+async fn setxattr_path(
+    ctx: &ProcessCtx,
+    path: TUA<c_char>,
+    name: TUA<c_char>,
+    value: UA,
+    size: usize,
+    flags: i32,
+    nofollow: bool,
+) -> Result<usize> {
+    let (node, n) = resolve_xattr_path(ctx, path, name, nofollow).await?;
+    setxattr(node, &n, value, size, flags).await
+}
+
 pub async fn sys_setxattr(
     ctx: &ProcessCtx,
     path: TUA<c_char>,
@@ -56,26 +64,7 @@ pub async fn sys_setxattr(
     size: usize,
     flags: i32,
 ) -> Result<usize> {
-    crate::process::capsicum::check_global(&ctx.shared().process)?;
-    let mut buf = [0; 1024];
-
-    let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
-    let task = ctx.shared().clone();
-
-    let base = match resolve_base_for_path(path.is_absolute()) {
-        XattrResolveBase::Root => task.root.lock_save_irq().0.clone(),
-        XattrResolveBase::Cwd => task.cwd.lock_save_irq().0.clone(),
-    };
-    let node = VFS.resolve_path(path, base, &task).await?;
-    let mut buf = [0; 1024];
-    setxattr(
-        node,
-        UserCStr::from_ptr(name).copy_from_user(&mut buf).await?,
-        value,
-        size,
-        flags,
-    )
-    .await
+    setxattr_path(ctx, path, name, value, size, flags, false).await
 }
 
 pub async fn sys_lsetxattr(
@@ -86,26 +75,7 @@ pub async fn sys_lsetxattr(
     size: usize,
     flags: i32,
 ) -> Result<usize> {
-    crate::process::capsicum::check_global(&ctx.shared().process)?;
-    let mut buf = [0; 1024];
-
-    let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
-    let task = ctx.shared().clone();
-
-    let base = match resolve_base_for_path(path.is_absolute()) {
-        XattrResolveBase::Root => task.root.lock_save_irq().0.clone(),
-        XattrResolveBase::Cwd => task.cwd.lock_save_irq().0.clone(),
-    };
-    let node = VFS.resolve_path_nofollow(path, base, &task).await?;
-    let mut buf = [0; 1024];
-    setxattr(
-        node,
-        UserCStr::from_ptr(name).copy_from_user(&mut buf).await?,
-        value,
-        size,
-        flags,
-    )
-    .await
+    setxattr_path(ctx, path, name, value, size, flags, true).await
 }
 
 pub async fn sys_fsetxattr(
@@ -116,17 +86,15 @@ pub async fn sys_fsetxattr(
     size: usize,
     flags: i32,
 ) -> Result<usize> {
-    let node = {
-        let task = ctx.shared().clone();
-        let file = task
-            .fd_table
-            .lock_save_irq()
-            .get(fd)
-            .ok_or(KernelError::BadFd)?;
-
-        file.inode().ok_or(KernelError::BadFd)?
-    };
-    let mut buf = [0; 1024];
+    let node = ctx
+        .shared()
+        .fd_table
+        .lock_save_irq()
+        .get(fd)
+        .ok_or(KernelError::BadFd)?
+        .inode()
+        .ok_or(KernelError::BadFd)?;
+    let mut buf = [0u8; 1024];
     setxattr(
         node,
         UserCStr::from_ptr(name).copy_from_user(&mut buf).await?,
@@ -135,4 +103,10 @@ pub async fn sys_fsetxattr(
         flags,
     )
     .await
+}
+
+/// Linux `setxattrat(2)` syscall handler (x86_64/arm64 nr=463).
+pub async fn sys_setxattrat(ctx: &ProcessCtx, a: [usize; 6]) -> Result<usize> {
+    let (node, name, ua, vsz, xf) = prepare_xattrat(ctx, a, true).await?;
+    setxattr(node, &name, ua, vsz, xf).await
 }

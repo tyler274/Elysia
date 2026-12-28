@@ -1,14 +1,28 @@
-use crate::fs::VFS;
-use crate::memory::uaccess::cstr::UserCStr;
-use crate::sched::syscall_ctx::ProcessCtx;
+use crate::{
+    fs::{
+        VFS,
+        fops::FileOps,
+        open_file::OpenFile,
+        syscalls::at::{AtFlags, resolve_at_start_node, resolve_path_flags},
+    },
+    memory::uaccess::{copy_from_user_slice, cstr::UserCStr},
+    process::fd_table::{Fd, FdFlags},
+    sched::syscall_ctx::ProcessCtx,
+    sync::SpinLock,
+};
+use alloc::{borrow::ToOwned, boxed::Box, sync::Arc};
+use async_trait::async_trait;
 use core::ffi::c_char;
-use elysia_lib::error::{KernelError, Result};
-use elysia_lib::fs::path::Path;
-use elysia_lib::memory::address::{TUA, UA};
-use elysia_lib::proc::caps::CapabilitiesFlags;
+use elysia_lib::{
+    error::{FsError, KernelError, Result},
+    fs::{OpenFlags, path::Path},
+    memory::address::{TUA, UA},
+    proc::caps::CapabilitiesFlags,
+};
 use mount::{
-    MountAction, MountError, MountFlags, classify_mount_flags, format_zfs_mount_options,
-    normalize_fs_name,
+    AT_EMPTY_PATH_RAW, AT_SYMLINK_NOFOLLOW_RAW, MOUNT_ATTR_MAX_SIZE, MOUNT_ATTR_SIZE_VER0,
+    MountAction, MountAttrTable, MountError, MountFlags, OPEN_TREE_CLOEXEC, classify_mount_flags,
+    decode_mount_attr, format_zfs_mount_options, normalize_fs_name, validate_open_tree_flags,
 };
 
 fn check_mount_capable(task: &crate::process::Task) -> Result<()> {
@@ -169,4 +183,125 @@ pub async fn sys_fsopen(_ctx: &ProcessCtx, fs_name: TUA<c_char>, flags: u32) -> 
     let mut buf = [0u8; 64];
     let _ = UserCStr::from_ptr(fs_name).copy_from_user(&mut buf).await?;
     Err(KernelError::NotSupported)
+}
+
+static MOUNT_ATTRS: SpinLock<MountAttrTable> = SpinLock::new(MountAttrTable::new());
+
+struct OpenTreeFile;
+
+#[async_trait]
+impl FileOps for OpenTreeFile {
+    async fn readat(&mut self, _b: UA, _c: usize, _o: u64) -> Result<usize> {
+        Err(KernelError::BadFd)
+    }
+    async fn writeat(&mut self, _b: UA, _c: usize, _o: u64) -> Result<usize> {
+        Err(KernelError::BadFd)
+    }
+}
+
+const fn map_mount_err(err: MountError) -> KernelError {
+    match err {
+        MountError::PermissionDenied | MountError::LockedFlagViolation => KernelError::NotPermitted,
+        MountError::InvalidValue => KernelError::InvalidValue,
+        MountError::OpNotSupported => KernelError::OpNotSupported,
+        MountError::MountLimitExceeded => KernelError::NoSpace,
+        MountError::BindCycle => KernelError::Fs(FsError::Loop),
+    }
+}
+
+async fn resolve_mount_target(
+    ctx: &ProcessCtx,
+    dfd: Fd,
+    pathname: TUA<c_char>,
+    flags: u32,
+) -> Result<(
+    Arc<crate::process::Task>,
+    Arc<dyn elysia_lib::fs::Inode>,
+    alloc::string::String,
+)> {
+    let mut buf = [0u8; 1024];
+    let raw = UserCStr::from_ptr(pathname)
+        .copy_from_user(&mut buf)
+        .await?;
+    let path = Path::new(raw);
+    let mut at = AtFlags::empty();
+    if (flags & AT_SYMLINK_NOFOLLOW_RAW) != 0 {
+        at |= AtFlags::AT_SYMLINK_NOFOLLOW;
+    }
+    if (flags & AT_EMPTY_PATH_RAW) != 0 {
+        at |= AtFlags::AT_EMPTY_PATH;
+    }
+    let task = ctx.shared().clone();
+    let start = resolve_at_start_node(ctx, dfd, path, at).await?;
+    let node = resolve_path_flags(dfd, path, start, &task, at).await?;
+    Ok((task, node, raw.to_owned()))
+}
+
+/// Linux `open_tree(2)` syscall handler (x86_64/arm64 nr=428).
+pub async fn sys_open_tree(
+    ctx: &ProcessCtx,
+    dfd: usize,
+    pathname: usize,
+    flags: usize,
+) -> Result<usize> {
+    let (dfd, pathname, flags) = (
+        Fd::from(dfd as u64),
+        TUA::from_value(pathname),
+        flags as u32,
+    );
+    crate::process::capsicum::check_global(&ctx.shared().process)?;
+    check_mount_capable(ctx.shared())?;
+    validate_open_tree_flags(flags).map_err(map_mount_err)?;
+    let (task, node, raw) = resolve_mount_target(ctx, dfd, pathname, flags).await?;
+    let mut of = OpenFile::new(Box::new(OpenTreeFile), OpenFlags::O_RDONLY);
+    of.set_inode(node);
+    if !raw.is_empty() {
+        of.set_path(elysia_lib::fs::pathbuf::PathBuf::from(raw));
+    }
+    let fd_flags = if (flags & OPEN_TREE_CLOEXEC) != 0 {
+        FdFlags::CLOEXEC
+    } else {
+        FdFlags::empty()
+    };
+    Ok(task
+        .fd_table
+        .lock_save_irq()
+        .insert_with_flags(Arc::new(of), fd_flags)?
+        .as_raw() as usize)
+}
+
+/// Linux `mount_setattr(2)` syscall handler (x86_64/arm64 nr=442).
+pub async fn sys_mount_setattr(
+    ctx: &ProcessCtx,
+    dfd: usize,
+    pathname: usize,
+    flags: usize,
+    uattr: usize,
+    size: usize,
+) -> Result<usize> {
+    let (dfd, pathname, flags, uattr) = (
+        Fd::from(dfd as u64),
+        TUA::from_value(pathname),
+        flags as u32,
+        UA::from_value(uattr),
+    );
+    crate::process::capsicum::check_global(&ctx.shared().process)?;
+    check_mount_capable(ctx.shared())?;
+    if size < MOUNT_ATTR_SIZE_VER0 {
+        return Err(KernelError::InvalidValue);
+    }
+    if size > MOUNT_ATTR_MAX_SIZE {
+        return Err(KernelError::TooLarge);
+    }
+    let mut raw = [0u8; MOUNT_ATTR_MAX_SIZE];
+    copy_from_user_slice(uattr, &mut raw[..size]).await?;
+    let (attr_set, attr_clr, prop) =
+        decode_mount_attr(&raw[..size], flags).map_err(map_mount_err)?;
+    let (task, node, _) = resolve_mount_target(ctx, dfd, pathname, flags).await?;
+    let in_user_ns = task.in_user_ns.load(core::sync::atomic::Ordering::Acquire);
+    MOUNT_ATTRS
+        .lock_save_irq()
+        .apply(node.id().fs_id(), attr_set, attr_clr, prop, in_user_ns)
+        .map_err(map_mount_err)?;
+    Ok(0)
 }
