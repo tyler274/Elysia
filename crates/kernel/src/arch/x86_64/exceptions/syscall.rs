@@ -562,8 +562,8 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
-        46 => sys_sendmsg(&ctx, arg1.into(), TUA::from_value(arg2 as _), arg3 as _).await,
-        47 => sys_recvmsg(&ctx, arg1.into(), TUA::from_value(arg2 as _), arg3 as _).await,
+        46 => sys_sendmsg(&ctx, arg1.into(), UA::from_value(arg2 as _), arg3 as _).await,
+        47 => sys_recvmsg(&ctx, arg1.into(), UA::from_value(arg2 as _), arg3 as _).await,
         48 => sys_shutdown(&ctx, arg1.into(), arg2 as _).await,
         49 => sys_bind(&ctx, arg1.into(), UA::from_value(arg2 as _), arg3 as _).await,
         50 => sys_listen(&ctx, arg1.into(), arg2 as _).await,

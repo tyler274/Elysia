@@ -4,19 +4,14 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
-use core::mem::{offset_of, size_of};
 use elysia_lib::{
     error::{KernelError, Result},
     memory::address::{TUA, UA},
-    pod::Pod,
 };
 
 use crate::{
     fs::syscalls::iov::IoVec,
-    memory::uaccess::{
-        copy_from_user, copy_from_user_slice, copy_obj_array_from_user, copy_to_user,
-        copy_to_user_slice,
-    },
+    memory::uaccess::{copy_from_user_slice, copy_obj_array_from_user, copy_to_user_slice},
     net::{
         parse_sockaddr,
         sops::{RecvFlags, SendFlags},
@@ -28,6 +23,7 @@ use elysia_lib::proc::caps::CapabilitiesFlags;
 
 use net_msg::{
     CmsgError, MSG_CMSG_CLOEXEC, MSG_CTRUNC, UserCred, encode_ancillary_cmsgs,
+    msghdr::{MSGHDR_SIZE, UserMsgHdr, decode_user_msghdr, encode_user_msghdr},
     parse_scm_credentials, parse_scm_rights_fds, scm_rights_capacity_after_cred,
     validate_recvmsg_iovlen, validate_sendmsg_lens, verify_sender_ucred,
 };
@@ -39,36 +35,14 @@ fn map_cmsg_err(err: CmsgError) -> KernelError {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod)]
-#[pod(crate = elysia_lib)]
-pub struct RawUserMsgHdr {
-    pub msg_name: usize,
-    pub msg_namelen: u32,
-    pub _pad0: u32,
-    pub msg_iov: usize,
-    pub msg_iovlen: usize,
-    pub msg_control: usize,
-    pub msg_controllen: usize,
-    pub msg_flags: i32,
-    pub _pad1: i32,
+async fn read_msghdr(ptr: UA) -> Result<UserMsgHdr> {
+    if ptr.is_null() {
+        return Err(KernelError::Fault);
+    }
+    let mut raw = [0u8; MSGHDR_SIZE];
+    copy_from_user_slice(ptr, &mut raw).await?;
+    Ok(decode_user_msghdr(&raw))
 }
-
-const _: () = {
-    assert!(size_of::<RawUserMsgHdr>() == 56);
-    assert!(offset_of!(RawUserMsgHdr, msg_name) == 0);
-    assert!(offset_of!(RawUserMsgHdr, msg_namelen) == 8);
-    assert!(offset_of!(RawUserMsgHdr, msg_iov) == 16);
-    assert!(offset_of!(RawUserMsgHdr, msg_iovlen) == 24);
-    assert!(offset_of!(RawUserMsgHdr, msg_control) == 32);
-    assert!(offset_of!(RawUserMsgHdr, msg_controllen) == 40);
-    assert!(offset_of!(RawUserMsgHdr, msg_flags) == 48);
-};
-
-crate::impl_user_copyable_pod!(RawUserMsgHdr);
-
-/// Typed kernel view of Linux 64-bit `struct msghdr`.
-pub type UserMsgHdr = RawUserMsgHdr;
 
 fn parse_scm_rights(ctx: &ProcessCtx, control: &[u8]) -> Result<Vec<PassedFd>> {
     let raw_fds = parse_scm_rights_fds(control).map_err(|_| KernelError::InvalidValue)?;
@@ -76,11 +50,10 @@ fn parse_scm_rights(ctx: &ProcessCtx, control: &[u8]) -> Result<Vec<PassedFd>> {
         return Ok(Vec::new());
     }
     let fd_table = ctx.shared().fd_table.lock_save_irq();
-    let mut rights = Vec::with_capacity(raw_fds.len());
-    for raw_fd in raw_fds {
-        rights.push(fd_table.get_passed(Fd(raw_fd))?);
-    }
-    Ok(rights)
+    raw_fds
+        .into_iter()
+        .map(|f| fd_table.get_passed(Fd(f)))
+        .collect()
 }
 
 async fn read_iovs(msg_iov: usize, msg_iovlen: usize) -> Result<Vec<IoVec>> {
@@ -105,13 +78,8 @@ fn get_sock_file(
         .ok_or(KernelError::BadFd)
 }
 
-pub async fn sys_sendmsg(
-    ctx: &ProcessCtx,
-    sockfd: Fd,
-    msg_ptr: TUA<UserMsgHdr>,
-    flags: u32,
-) -> Result<usize> {
-    let msg = copy_from_user(msg_ptr).await?;
+pub async fn sys_sendmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) -> Result<usize> {
+    let msg = read_msghdr(msg_ptr).await?;
     validate_sendmsg_lens(msg.msg_iovlen, msg.msg_controllen).map_err(map_cmsg_err)?;
     let iovs = read_iovs(msg.msg_iov, msg.msg_iovlen).await?;
     let name_ptr = UA::from_value(msg.msg_name);
@@ -223,13 +191,8 @@ pub async fn sys_sendmsg(
     Ok(total)
 }
 
-pub async fn sys_recvmsg(
-    ctx: &ProcessCtx,
-    sockfd: Fd,
-    msg_ptr: TUA<UserMsgHdr>,
-    flags: u32,
-) -> Result<usize> {
-    let mut msg = copy_from_user(msg_ptr).await?;
+pub async fn sys_recvmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) -> Result<usize> {
+    let mut msg = read_msghdr(msg_ptr).await?;
     validate_recvmsg_iovlen(msg.msg_iovlen).map_err(map_cmsg_err)?;
     let iovs = read_iovs(msg.msg_iov, msg.msg_iovlen).await?;
     let file = get_sock_file(ctx, sockfd)?;
@@ -347,6 +310,6 @@ pub async fn sys_recvmsg(
 
     msg.msg_controllen = out_controllen;
     msg.msg_flags = out_flags;
-    copy_to_user(msg_ptr, msg).await?;
+    copy_to_user_slice(&encode_user_msghdr(msg), msg_ptr).await?;
     Ok(total)
 }
