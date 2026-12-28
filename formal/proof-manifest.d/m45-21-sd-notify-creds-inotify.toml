@@ -1,0 +1,38 @@
+[[entry]]
+proof = "formal/verus/m45_21_sd_notify_creds_inotify.rs"
+targets = [
+    "crates/net/net-msg/src/lib.rs",
+    "crates/net/net-unix/src/lib.rs",
+]
+symbols = [
+    "SCM_RIGHTS",
+    "SCM_CREDENTIALS",
+    "UCRED_SIZE",
+    "MAX_SCM_RIGHTS",
+    "CMSGHDR_SIZE",
+    "verify_sender_ucred",
+]
+binding = "model-bound"
+
+[entry.constants]
+SCM_RIGHTS = 1
+SCM_CREDENTIALS = 2
+UCRED_SIZE = 12
+MAX_SCM_RIGHTS = 253
+CMSGHDR_SIZE = 16
+
+[[entry]]
+proof = "formal/lean/M45_21SdNotifyCredsInotify.lean"
+targets = [
+    "crates/net/net-msg/src/lib.rs",
+    "crates/net/net-unix/src/lib.rs",
+]
+symbols = [
+    "SCM_RIGHTS",
+    "SCM_CREDENTIALS",
+    "UCRED_SIZE",
+    "MAX_SCM_RIGHTS",
+    "CMSGHDR_SIZE",
+    "verify_sender_ucred",
+]
+binding = "model-bound"

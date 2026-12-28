@@ -105,11 +105,25 @@ pub const fn normalize_backlog(backlog: i32) -> usize {
     }
 }
 
-/// One queued `AF_UNIX` datagram with sender address bytes and payload.
+/// Verified sender credentials stored alongside an `AF_UNIX` datagram.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnixCred {
+    /// Sender process ID (TGID).
+    pub pid: i32,
+    /// Sender effective UID.
+    pub uid: u32,
+    /// Sender effective GID.
+    pub gid: u32,
+}
+
+/// One queued `AF_UNIX` datagram with sender address bytes, optional verified
+/// credentials, and payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnixDatagram<A> {
     /// Sender socket address.
     pub sender: A,
+    /// Kernel-verified sender credentials, when recorded.
+    pub cred: Option<UnixCred>,
     /// Raw datagram payload bytes.
     pub data: Vec<u8>,
 }
@@ -136,9 +150,14 @@ impl<A> UnixDgramQueue<A> {
         }
     }
 
-    /// Enqueues a datagram.
+    /// Enqueues a datagram without credentials.
     pub fn push(&mut self, sender: A, data: Vec<u8>) {
-        self.queue.push_back(UnixDatagram { sender, data });
+        self.push_with_cred(sender, data, None);
+    }
+
+    /// Enqueues a datagram with kernel-verified sender credentials.
+    pub fn push_with_cred(&mut self, sender: A, data: Vec<u8>, cred: Option<UnixCred>) {
+        self.queue.push_back(UnixDatagram { sender, cred, data });
     }
 
     /// Dequeues the oldest datagram.
@@ -466,6 +485,7 @@ mod tests {
             q.pop(),
             Some(UnixDatagram {
                 sender: 1,
+                cred: None,
                 data: b"hello".to_vec()
             })
         );

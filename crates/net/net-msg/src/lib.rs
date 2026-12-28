@@ -1,5 +1,6 @@
-//! Pure-safe Linux `sendmsg(2)` / `recvmsg(2)` `SCM_RIGHTS` ancillary
-//! control-message bounds checking, parsing, alignment, and encoding.
+//! Pure-safe Linux `sendmsg(2)` / `recvmsg(2)` `SCM_RIGHTS` and
+//! `SCM_CREDENTIALS` ancillary control-message bounds checking, parsing,
+//! sender credential verification, alignment, and encoding.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -17,6 +18,10 @@ use core::mem::size_of;
 pub const SOL_SOCKET: i32 = 1;
 /// File descriptor passing control message type (`SCM_RIGHTS`).
 pub const SCM_RIGHTS: i32 = 1;
+/// Process credential passing control message type (`SCM_CREDENTIALS`).
+pub const SCM_CREDENTIALS: i32 = 2;
+/// Size in bytes of Linux `struct ucred` (`pid`, `uid`, `gid`).
+pub const UCRED_SIZE: usize = 12;
 /// Control data truncated flag (`MSG_CTRUNC`).
 pub const MSG_CTRUNC: i32 = 0x08;
 /// Mark received FDs close-on-exec (`MSG_CMSG_CLOEXEC`).
@@ -31,11 +36,24 @@ pub const MAX_CONTROL_LEN: usize = 4096;
 /// Size of Linux 64-bit `struct cmsghdr`.
 pub const CMSGHDR_SIZE: usize = 16;
 
-/// Control-message validation error mapped to `EINVAL`.
+/// Control-message validation error mapped to `EINVAL` or `EPERM`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CmsgError {
     /// Invalid `cmsg_len`, count, or buffer length (`EINVAL`).
     InvalidValue,
+    /// Unprivileged caller attempted to spoof `SCM_CREDENTIALS` (`EPERM`).
+    PermissionDenied,
+}
+
+/// Verified sender credentials carried by `SO_PASSCRED` / `SCM_CREDENTIALS`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UserCred {
+    /// Sender process ID (TGID).
+    pub pid: i32,
+    /// Sender effective UID.
+    pub uid: u32,
+    /// Sender effective GID.
+    pub gid: u32,
 }
 
 /// Overflow-checked alignment of a control-message length up to `usize`
@@ -139,6 +157,162 @@ pub fn parse_scm_rights_fds(control: &[u8]) -> Result<Vec<i32>, CmsgError> {
     }
 
     Ok(fds)
+}
+
+/// Parses an optional `SOL_SOCKET`/`SCM_CREDENTIALS` `struct ucred` entry from
+/// a `struct cmsghdr` stream. Rejects truncated, malformed, or duplicate entries.
+pub fn parse_scm_credentials(control: &[u8]) -> Result<Option<UserCred>, CmsgError> {
+    let mut found = None;
+    let mut offset = 0usize;
+    let hdr_len = cmsg_align(CMSGHDR_SIZE);
+
+    while offset.saturating_add(CMSGHDR_SIZE) <= control.len() {
+        let len_bytes: [u8; 8] = control[offset..offset + 8]
+            .try_into()
+            .map_err(|_| CmsgError::InvalidValue)?;
+        let level_bytes: [u8; 4] = control[offset + 8..offset + 12]
+            .try_into()
+            .map_err(|_| CmsgError::InvalidValue)?;
+        let type_bytes: [u8; 4] = control[offset + 12..offset + 16]
+            .try_into()
+            .map_err(|_| CmsgError::InvalidValue)?;
+
+        let cmsg_len = usize::from_ne_bytes(len_bytes);
+        let cmsg_level = i32::from_ne_bytes(level_bytes);
+        let cmsg_type = i32::from_ne_bytes(type_bytes);
+
+        let Some(end) = offset.checked_add(cmsg_len) else {
+            return Err(CmsgError::InvalidValue);
+        };
+        if cmsg_len < CMSGHDR_SIZE || end > control.len() {
+            return Err(CmsgError::InvalidValue);
+        }
+
+        if cmsg_level == SOL_SOCKET && cmsg_type == SCM_CREDENTIALS {
+            if found.is_some() {
+                return Err(CmsgError::InvalidValue);
+            }
+            let Some(data_start) = offset.checked_add(hdr_len) else {
+                return Err(CmsgError::InvalidValue);
+            };
+            let Some(cred_end) = data_start.checked_add(UCRED_SIZE) else {
+                return Err(CmsgError::InvalidValue);
+            };
+            if cred_end > end {
+                return Err(CmsgError::InvalidValue);
+            }
+            let pid_b: [u8; 4] = control[data_start..data_start + 4]
+                .try_into()
+                .map_err(|_| CmsgError::InvalidValue)?;
+            let uid_b: [u8; 4] = control[data_start + 4..data_start + 8]
+                .try_into()
+                .map_err(|_| CmsgError::InvalidValue)?;
+            let gid_b: [u8; 4] = control[data_start + 8..data_start + 12]
+                .try_into()
+                .map_err(|_| CmsgError::InvalidValue)?;
+            found = Some(UserCred {
+                pid: i32::from_ne_bytes(pid_b),
+                uid: u32::from_ne_bytes(uid_b),
+                gid: u32::from_ne_bytes(gid_b),
+            });
+        }
+
+        let Some(step) = checked_cmsg_align(cmsg_len) else {
+            return Err(CmsgError::InvalidValue);
+        };
+        if step == 0 {
+            return Err(CmsgError::InvalidValue);
+        }
+        offset = match offset.checked_add(step) {
+            Some(next) => next,
+            None => return Err(CmsgError::InvalidValue),
+        };
+    }
+
+    Ok(found)
+}
+
+/// Verifies optional caller-supplied `SCM_CREDENTIALS` against kernel-verified
+/// `actual` sender credentials.
+///
+/// Unprivileged callers cannot spoof `pid`, `uid`, or `gid` (`EPERM`). Only
+/// callers holding effective `CAP_SYS_ADMIN` may pass differing credentials.
+pub const fn verify_sender_ucred(
+    actual: UserCred,
+    requested: Option<UserCred>,
+    has_cap_sys_admin: bool,
+) -> Result<UserCred, CmsgError> {
+    match requested {
+        None => Ok(actual),
+        Some(req) => {
+            if req.pid == actual.pid && req.uid == actual.uid && req.gid == actual.gid {
+                Ok(actual)
+            } else if has_cap_sys_admin {
+                Ok(req)
+            } else {
+                Err(CmsgError::PermissionDenied)
+            }
+        }
+    }
+}
+
+/// Encodes `cred` into a `SOL_SOCKET`/`SCM_CREDENTIALS` control buffer bounded
+/// by `msg_controllen`. Returns an empty vector if it does not fit.
+#[must_use]
+pub fn encode_scm_credentials_cmsg(cred: UserCred, msg_controllen: usize) -> Vec<u8> {
+    let hdr_len = cmsg_align(CMSGHDR_SIZE);
+    let cmsg_len = hdr_len + UCRED_SIZE;
+    let total_len = checked_cmsg_align(cmsg_len).unwrap_or(usize::MAX);
+    if msg_controllen < cmsg_len {
+        return Vec::new();
+    }
+    let out_len = total_len.min(msg_controllen);
+    let mut out = vec![0u8; out_len];
+    out[0..8].copy_from_slice(&cmsg_len.to_ne_bytes());
+    out[8..12].copy_from_slice(&SOL_SOCKET.to_ne_bytes());
+    out[12..16].copy_from_slice(&SCM_CREDENTIALS.to_ne_bytes());
+    out[hdr_len..hdr_len + 4].copy_from_slice(&cred.pid.to_ne_bytes());
+    out[hdr_len + 4..hdr_len + 8].copy_from_slice(&cred.uid.to_ne_bytes());
+    out[hdr_len + 8..hdr_len + 12].copy_from_slice(&cred.gid.to_ne_bytes());
+    out
+}
+
+/// Encodes optional `SCM_CREDENTIALS` followed by optional `SCM_RIGHTS` into a
+/// single receive control buffer bounded by `msg_controllen`.
+///
+/// Returns `(encoded_bytes, truncated)`.
+#[must_use]
+pub fn encode_ancillary_cmsgs(
+    cred: Option<UserCred>,
+    installed_fds: &[i32],
+    msg_controllen: usize,
+) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let mut truncated = false;
+    let mut remaining = msg_controllen;
+
+    if let Some(c) = cred {
+        let chunk = encode_scm_credentials_cmsg(c, remaining);
+        if chunk.is_empty() {
+            truncated = true;
+        } else {
+            remaining = remaining.saturating_sub(chunk.len());
+            out.extend_from_slice(&chunk);
+        }
+    }
+
+    if !installed_fds.is_empty() {
+        let max_fds = scm_rights_fd_capacity(remaining).unwrap_or(0);
+        if max_fds < installed_fds.len() {
+            truncated = true;
+        }
+        if max_fds > 0 {
+            let chunk = encode_scm_rights_cmsg(installed_fds, remaining);
+            out.extend_from_slice(&chunk);
+        }
+    }
+
+    (out, truncated)
 }
 
 /// Computes how many `i32` descriptors fit into a receive control buffer of
@@ -247,6 +421,41 @@ mod tests {
     }
 
     #[test]
+    fn round_trip_scm_credentials_and_spoof_rejection() {
+        let actual = UserCred {
+            pid: 42,
+            uid: 1000,
+            gid: 1000,
+        };
+        let spoof = UserCred {
+            pid: 1,
+            uid: 0,
+            gid: 0,
+        };
+        assert_eq!(verify_sender_ucred(actual, None, false), Ok(actual));
+        assert_eq!(verify_sender_ucred(actual, Some(actual), false), Ok(actual));
+        assert_eq!(
+            verify_sender_ucred(actual, Some(spoof), false),
+            Err(CmsgError::PermissionDenied)
+        );
+        assert_eq!(verify_sender_ucred(actual, Some(spoof), true), Ok(spoof));
+
+        let (combined, trunc) = encode_ancillary_cmsgs(Some(actual), &[3, 7], 128);
+        assert!(!trunc);
+        assert_eq!(parse_scm_credentials(&combined), Ok(Some(actual)));
+        assert_eq!(parse_scm_rights_fds(&combined), Ok(vec![3, 7]));
+
+        let (short, short_trunc) = encode_ancillary_cmsgs(Some(actual), &[3, 7], 8);
+        assert!(short.is_empty());
+        assert!(short_trunc);
+
+        let (cred_only, cred_trunc) =
+            encode_ancillary_cmsgs(Some(actual), &[3, 7], cmsg_align(CMSGHDR_SIZE + UCRED_SIZE));
+        assert_eq!(parse_scm_credentials(&cred_only), Ok(Some(actual)));
+        assert!(cred_trunc);
+    }
+
+    #[test]
     fn short_msg_controllen_and_align_overflow_never_panic() {
         assert_eq!(checked_cmsg_align(usize::MAX), None);
         assert_eq!(checked_cmsg_align(usize::MAX - 6), None);
@@ -277,6 +486,46 @@ mod kani_proofs {
             assert!(a - len < align);
         } else {
             assert!(len > usize::MAX - (align - 1));
+        }
+    }
+
+    #[kani::proof]
+    fn kani_unprivileged_cannot_spoof_ucred() {
+        let actual = UserCred {
+            pid: kani::any(),
+            uid: kani::any(),
+            gid: kani::any(),
+        };
+        let req = UserCred {
+            pid: kani::any(),
+            uid: kani::any(),
+            gid: kani::any(),
+        };
+        assert_eq!(verify_sender_ucred(actual, None, false), Ok(actual));
+        assert_eq!(verify_sender_ucred(actual, Some(actual), false), Ok(actual));
+        if req != actual {
+            assert_eq!(
+                verify_sender_ucred(actual, Some(req), false),
+                Err(CmsgError::PermissionDenied)
+            );
+            assert_eq!(verify_sender_ucred(actual, Some(req), true), Ok(req));
+        }
+    }
+
+    #[kani::proof]
+    fn kani_scm_credentials_encoding_respects_budget() {
+        let cred = UserCred {
+            pid: kani::any(),
+            uid: kani::any(),
+            gid: kani::any(),
+        };
+        let cap: usize = kani::any::<u8>() as usize;
+        let out = encode_scm_credentials_cmsg(cred, cap);
+        assert!(out.len() <= cap);
+        if cap < cmsg_align(CMSGHDR_SIZE) + UCRED_SIZE {
+            assert!(out.is_empty());
+        } else {
+            assert!(out.len() >= cmsg_align(CMSGHDR_SIZE) + UCRED_SIZE);
         }
     }
 }

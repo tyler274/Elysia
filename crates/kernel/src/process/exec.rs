@@ -360,12 +360,12 @@ async fn exec_script(
     if n < 2 || !buf[..n].starts_with(b"#!") {
         return Err(ExecError::InvalidScriptFormat.into());
     }
-    let shebang_line =
-        core::str::from_utf8(&buf[..n]).map_err(|_| ExecError::InvalidScriptFormat)?;
-    let first_line = shebang_line
-        .lines()
-        .next()
-        .ok_or(ExecError::InvalidScriptFormat)?;
+    let end = buf[..n]
+        .iter()
+        .position(|&b| b == b'\n' || b == 0)
+        .unwrap_or(n);
+    let first_line =
+        core::str::from_utf8(&buf[..end]).map_err(|_| ExecError::InvalidScriptFormat)?;
     let parts: Vec<&str> = first_line[2..].split_whitespace().collect();
     if parts.is_empty() {
         Err(ExecError::InvalidScriptFormat)?;

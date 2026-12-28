@@ -141,8 +141,22 @@ pub trait SocketOps: Send + Sync {
         Err(KernelError::NotSupported)
     }
 
+    fn send_rights_to(
+        &mut self,
+        rights: Vec<PassedFd>,
+        _addr: Option<&SockAddr>,
+    ) -> elysia_lib::error::Result<()> {
+        self.send_rights(rights)
+    }
+
     fn recv_rights(&mut self) -> Vec<PassedFd> {
         Vec::new()
+    }
+
+    fn set_pending_sender_cred(&mut self, _cred: Option<net_msg::UserCred>) {}
+
+    fn take_last_recv_cred(&mut self) -> Option<net_msg::UserCred> {
+        None
     }
 
     fn as_file(self: Box<Self>) -> Box<dyn FileOps>;

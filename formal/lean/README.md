@@ -40,6 +40,8 @@ below against real files and symbols in `crates/` and `formal/verus/`.
 | `formal/lean/M45_20WakerOomNvmeTimeout.lean` | `register_preserves_inv` | `formal/verus/m45_20_waker_oom_nvme_timeout.rs` | `lemma_register_preserves_inv_and_dedup` |
 | `formal/lean/M45_20WakerOomNvmeTimeout.lean` | `wake_one_after_overflow_drains` | `formal/verus/m45_20_waker_oom_nvme_timeout.rs` | `lemma_wake_one_after_overflow_drains_and_clears` |
 | `formal/lean/M45_20WakerOomNvmeTimeout.lean` | `nvme_retry_rounds_total` | `crates/drivers/nvme/src/lib.rs` | `NVME_TIMEOUT_RETRY_ROUNDS` |
+| `formal/lean/M45_21SdNotifyCredsInotify.lean` | `unprivileged_cannot_spoof` | `formal/verus/m45_21_sd_notify_creds_inotify.rs` | `lemma_unprivileged_cannot_spoof_ucred` |
+| `formal/lean/M45_21SdNotifyCredsInotify.lean` | `max_scm_rights_bytes_bounded` | `crates/net/net-msg/src/lib.rs` | `MAX_SCM_RIGHTS` |
 
 ## Checking Locally
 

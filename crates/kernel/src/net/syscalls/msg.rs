@@ -1,4 +1,6 @@
-//! Linux `sendmsg(2)` / `recvmsg(2)` with `AF_UNIX` `SCM_RIGHTS` FD passing.
+//! Linux `sendmsg(2)` / `recvmsg(2)` with `AF_UNIX` `SCM_RIGHTS` FD passing,
+//! `SO_PASSCRED` / `SCM_CREDENTIALS` verified credential delivery, and
+//! `msg_name` datagram addressing (`sd_notify`).
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -15,15 +17,27 @@ use crate::{
         copy_from_user, copy_from_user_slice, copy_obj_array_from_user, copy_to_user,
         copy_to_user_slice,
     },
-    net::sops::{RecvFlags, SendFlags},
+    net::{
+        parse_sockaddr,
+        sops::{RecvFlags, SendFlags},
+    },
     process::fd_table::{Fd, FdFlags, PassedFd},
     sched::syscall_ctx::ProcessCtx,
 };
+use elysia_lib::proc::caps::CapabilitiesFlags;
 
 use net_msg::{
-    CMSGHDR_SIZE, MSG_CMSG_CLOEXEC, MSG_CTRUNC, encode_scm_rights_cmsg, parse_scm_rights_fds,
-    scm_rights_fd_capacity, validate_recvmsg_iovlen, validate_sendmsg_lens,
+    CMSGHDR_SIZE, CmsgError, MSG_CMSG_CLOEXEC, MSG_CTRUNC, UserCred, encode_ancillary_cmsgs,
+    parse_scm_credentials, parse_scm_rights_fds, validate_recvmsg_iovlen, validate_sendmsg_lens,
+    verify_sender_ucred,
 };
+
+fn map_cmsg_err(err: CmsgError) -> KernelError {
+    match err {
+        CmsgError::InvalidValue => KernelError::InvalidValue,
+        CmsgError::PermissionDenied => KernelError::NotPermitted,
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod)]
@@ -83,6 +97,28 @@ fn parse_scm_rights(ctx: &ProcessCtx, control: &[u8]) -> Result<Vec<PassedFd>> {
     Ok(rights)
 }
 
+async fn read_iovs(msg_iov: usize, msg_iovlen: usize) -> Result<Vec<IoVec>> {
+    if msg_iovlen == 0 {
+        return Ok(Vec::new());
+    }
+    let ptr = TUA::<IoVec>::from_value(msg_iov);
+    if ptr.is_null() {
+        return Err(KernelError::Fault);
+    }
+    copy_obj_array_from_user(ptr, msg_iovlen).await
+}
+
+fn get_sock_file(
+    ctx: &ProcessCtx,
+    fd: Fd,
+) -> Result<alloc::sync::Arc<crate::fs::open_file::OpenFile>> {
+    ctx.shared()
+        .fd_table
+        .lock_save_irq()
+        .get(fd)
+        .ok_or(KernelError::BadFd)
+}
+
 pub async fn sys_sendmsg(
     ctx: &ProcessCtx,
     sockfd: Fd,
@@ -90,60 +126,83 @@ pub async fn sys_sendmsg(
     flags: u32,
 ) -> Result<usize> {
     let msg = copy_from_user(msg_ptr).await?;
-    validate_sendmsg_lens(msg.msg_iovlen, msg.msg_controllen)
-        .map_err(|_| KernelError::InvalidValue)?;
-
-    let iovs = if msg.msg_iovlen > 0 {
-        let msg_iov = TUA::<IoVec>::from_value(msg.msg_iov);
-        if msg_iov.is_null() {
-            return Err(KernelError::Fault);
-        }
-        copy_obj_array_from_user(msg_iov, msg.msg_iovlen).await?
-    } else {
-        Vec::new()
+    validate_sendmsg_lens(msg.msg_iovlen, msg.msg_controllen).map_err(map_cmsg_err)?;
+    let iovs = read_iovs(msg.msg_iov, msg.msg_iovlen).await?;
+    let name_ptr = UA::from_value(msg.msg_name);
+    let dest = (!name_ptr.is_null() && msg.msg_namelen > 0)
+        .then(|| parse_sockaddr(name_ptr, msg.msg_namelen));
+    let dest = match dest {
+        Some(fut) => Some(fut.await?),
+        None => None,
     };
 
-    let rights = if msg.msg_controllen > 0 {
+    let (rights, requested_cred) = if msg.msg_controllen > 0 {
         let msg_control = UA::from_value(msg.msg_control);
         if msg_control.is_null() {
             return Err(KernelError::Fault);
         }
         let mut ctrl = vec![0u8; msg.msg_controllen];
         copy_from_user_slice(msg_control, &mut ctrl).await?;
-        parse_scm_rights(ctx, &ctrl)?
+        (
+            parse_scm_rights(ctx, &ctrl)?,
+            parse_scm_credentials(&ctrl).map_err(map_cmsg_err)?,
+        )
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
 
-    let file = ctx
-        .shared()
-        .fd_table
-        .lock_save_irq()
-        .get(sockfd)
-        .ok_or(KernelError::BadFd)?;
+    let verified_cred = {
+        let task = ctx.shared();
+        let creds = task.creds.lock_save_irq();
+        let actual = UserCred {
+            pid: task.process.tgid.value() as i32,
+            uid: creds.euid().into(),
+            gid: creds.egid().into(),
+        };
+        let cap = creds.caps().is_capable(CapabilitiesFlags::CAP_SYS_ADMIN);
+        verify_sender_ucred(actual, requested_cred, cap).map_err(map_cmsg_err)?
+    };
 
+    let file = get_sock_file(ctx, sockfd)?;
     let (ops, file_ctx) = &mut *file.lock().await;
     let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
     let send_flags = SendFlags::from_bits_truncate(flags);
-
     if !rights.is_empty() {
-        sock.send_rights(rights)?;
+        sock.send_rights_to(rights, dest.as_ref())?;
     }
 
     let mut total = 0usize;
+    let mut sent_any = false;
     for iov in &iovs {
         if iov.iov_len == 0 {
             continue;
         }
-        let n = sock
-            .send(file_ctx, iov.iov_base, iov.iov_len, send_flags)
-            .await?;
+        sock.set_pending_sender_cred(Some(verified_cred));
+        let n = if !sent_any && let Some(ref addr) = dest {
+            sock.sendto(
+                file_ctx,
+                iov.iov_base,
+                iov.iov_len,
+                send_flags,
+                addr.clone(),
+            )
+            .await?
+        } else {
+            sock.send(file_ctx, iov.iov_base, iov.iov_len, send_flags)
+                .await?
+        };
+        sent_any = true;
         total += n;
         if n < iov.iov_len {
             break;
         }
     }
-
+    if !sent_any && let Some(ref addr) = dest {
+        sock.set_pending_sender_cred(Some(verified_cred));
+        sock.sendto(file_ctx, UA::from_value(0), 0, send_flags, addr.clone())
+            .await?;
+    }
+    sock.set_pending_sender_cred(None);
     Ok(total)
 }
 
@@ -154,83 +213,63 @@ pub async fn sys_recvmsg(
     flags: u32,
 ) -> Result<usize> {
     let mut msg = copy_from_user(msg_ptr).await?;
-    validate_recvmsg_iovlen(msg.msg_iovlen).map_err(|_| KernelError::InvalidValue)?;
-
-    let iovs = if msg.msg_iovlen > 0 {
-        let msg_iov = TUA::<IoVec>::from_value(msg.msg_iov);
-        if msg_iov.is_null() {
-            return Err(KernelError::Fault);
-        }
-        copy_obj_array_from_user(msg_iov, msg.msg_iovlen).await?
-    } else {
-        Vec::new()
-    };
-
-    let file = ctx
-        .shared()
-        .fd_table
-        .lock_save_irq()
-        .get(sockfd)
-        .ok_or(KernelError::BadFd)?;
-
+    validate_recvmsg_iovlen(msg.msg_iovlen).map_err(map_cmsg_err)?;
+    let iovs = read_iovs(msg.msg_iov, msg.msg_iovlen).await?;
+    let file = get_sock_file(ctx, sockfd)?;
     let recv_flags = RecvFlags::from_bits_truncate(flags);
-    let (total, rights) = {
+    let (total, peer_addr, rights, cred) = {
         let (ops, file_ctx) = &mut *file.lock().await;
         let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
-
-        let mut total = 0usize;
-        for iov in &iovs {
-            if iov.iov_len == 0 {
-                continue;
-            }
-            let (n, _) = sock
+        let (mut total, mut peer_addr) = (0usize, None);
+        if let Some(iov) = iovs.iter().find(|v| v.iov_len > 0) {
+            let (n, peer) = sock
                 .recv(file_ctx, iov.iov_base, iov.iov_len, recv_flags)
                 .await?;
-            total += n;
-            // On stream/dgram recvmsg, return once the first available payload
-            // chunk has been read rather than blocking for subsequent iovs.
-            break;
+            total = n;
+            peer_addr = peer;
         }
-
         let rights = if total > 0 || iovs.is_empty() {
             sock.recv_rights()
         } else {
             Vec::new()
         };
-
-        (total, rights)
+        let last_cred = sock.take_last_recv_cred();
+        (
+            total,
+            peer_addr,
+            rights,
+            if sock.passcred() { last_cred } else { None },
+        )
     };
 
-    let mut out_flags = 0i32;
-    let mut out_controllen = 0usize;
+    if let Some(peer) = peer_addr {
+        let name_ptr = UA::from_value(msg.msg_name);
+        if !name_ptr.is_null() && msg.msg_namelen > 0 {
+            let bytes = peer.to_bytes();
+            copy_to_user_slice(
+                &bytes[..bytes.len().min(msg.msg_namelen as usize)],
+                name_ptr,
+            )
+            .await?;
+            msg.msg_namelen = bytes.len() as u32;
+        }
+    }
 
-    if !rights.is_empty() {
+    let (mut out_flags, mut out_controllen) = (0i32, 0usize);
+    if cred.is_some() || !rights.is_empty() {
         let msg_control = UA::from_value(msg.msg_control);
-        let Some(max_fds) = scm_rights_fd_capacity(msg.msg_controllen) else {
-            out_flags |= MSG_CTRUNC;
-            msg.msg_controllen = out_controllen;
-            msg.msg_flags = out_flags;
-            copy_to_user(msg_ptr, msg).await?;
-            return Ok(total);
-        };
         if msg_control.is_null() {
             out_flags |= MSG_CTRUNC;
         } else {
-            let fit_count = rights.len().min(max_fds);
-            if fit_count < rights.len() {
-                out_flags |= MSG_CTRUNC;
-            }
-
             let fd_flags = if (flags & MSG_CMSG_CLOEXEC) != 0 {
                 FdFlags::CLOEXEC
             } else {
                 FdFlags::empty()
             };
-
-            let mut installed_fds = Vec::with_capacity(fit_count);
-            {
+            let mut installed_fds = Vec::with_capacity(rights.len());
+            if !rights.is_empty() {
                 let mut fd_table = ctx.shared().fd_table.lock_save_irq();
-                for f in rights.into_iter().take(fit_count) {
+                for f in rights {
                     match fd_table.insert_passed(f, fd_flags) {
                         Ok(new_fd) => installed_fds.push(new_fd.as_raw()),
                         Err(_) => {
@@ -240,9 +279,12 @@ pub async fn sys_recvmsg(
                     }
                 }
             }
-
-            if !installed_fds.is_empty() {
-                let out_ctrl = encode_scm_rights_cmsg(&installed_fds, msg.msg_controllen);
+            let (out_ctrl, truncated) =
+                encode_ancillary_cmsgs(cred, &installed_fds, msg.msg_controllen);
+            if truncated {
+                out_flags |= MSG_CTRUNC;
+            }
+            if !out_ctrl.is_empty() {
                 copy_to_user_slice(&out_ctrl, msg_control).await?;
                 out_controllen = out_ctrl.len();
             }
@@ -252,6 +294,5 @@ pub async fn sys_recvmsg(
     msg.msg_controllen = out_controllen;
     msg.msg_flags = out_flags;
     copy_to_user(msg_ptr, msg).await?;
-
     Ok(total)
 }

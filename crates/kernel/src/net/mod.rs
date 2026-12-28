@@ -437,73 +437,59 @@ impl From<IpEndpoint> for SockAddr {
 }
 
 #[cfg(target_arch = "x86_64")]
-pub fn process_packets() {
-    let _guard = if NET_POLL_ACTIVE
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_ok()
-    {
-        Some(PollActiveGuard)
-    } else {
-        None
-    };
+fn pump_rx_round(dev: &Arc<VirtioNetDevice>) -> (usize, bool) {
+    let mut phy = VirtioNetPhy::new();
+    let mut rx_count = 0usize;
+    while rx_count < MAX_RX_FRAMES_PER_POLL {
+        let mut frame = Vec::new();
+        if !dev.try_receive_packet(&mut frame) {
+            break;
+        }
+        rx_count += 1;
+        if allow_eth_frame(&frame, true) {
+            phy.rx_queue.push_back(frame);
+        }
+    }
+    let had_rx = !phy.rx_queue.is_empty();
+    let poll_res = net_iface().lock_save_irq().as_mut().map(|iface| {
+        let mut sock_guard = sockets().lock_save_irq();
+        iface.poll(smoltcp_now(), &mut phy, &mut sock_guard)
+    });
+    let had_tx = !phy.tx_queue.is_empty();
+    for frame in phy.tx_queue {
+        if let Err(e) = dev.transmit_packet(&frame) {
+            log::debug!("virtio-net TX dropped: {e}");
+            break;
+        }
+    }
+    let active = had_rx
+        || matches!(
+            poll_res,
+            Some(smoltcp::iface::PollResult::SocketStateChanged)
+        );
+    (rx_count, active || had_tx)
+}
 
+#[cfg(target_arch = "x86_64")]
+pub fn process_packets() {
+    let _guard = NET_POLL_ACTIVE
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .ok()
+        .map(|_| PollActiveGuard);
     let dev = virtio_net_slot().lock_save_irq().clone();
     let mut woke = false;
-
     if let Some(dev) = dev {
-        let mut phy = VirtioNetPhy::new();
         for _ in 0..MAX_POLL_ROUNDS {
-            let mut rx_count = 0usize;
-            while rx_count < MAX_RX_FRAMES_PER_POLL {
-                let mut frame = Vec::new();
-                if !dev.try_receive_packet(&mut frame) {
-                    break;
-                }
-                rx_count += 1;
-                if allow_eth_frame(&frame, true) {
-                    phy.rx_queue.push_back(frame);
-                }
-            }
-
-            let had_rx = !phy.rx_queue.is_empty();
-            let poll_res = {
-                let mut iface_guard = net_iface().lock_save_irq();
-                if let Some(iface) = iface_guard.as_mut() {
-                    let mut sock_guard = sockets().lock_save_irq();
-                    let ts = smoltcp_now();
-                    Some(iface.poll(ts, &mut phy, &mut sock_guard))
-                } else {
-                    None
-                }
-            };
-
-            let tx_frames = core::mem::take(&mut phy.tx_queue);
-            let had_tx = !tx_frames.is_empty();
-            for frame in tx_frames {
-                if let Err(e) = dev.transmit_packet(&frame) {
-                    log::debug!("virtio-net TX dropped: {e}");
-                    break;
-                }
-            }
-
-            if had_rx
-                || matches!(
-                    poll_res,
-                    Some(smoltcp::iface::PollResult::SocketStateChanged)
-                )
-            {
-                woke = true;
-            }
-            if rx_count < MAX_RX_FRAMES_PER_POLL && !had_tx {
+            let (rx_count, active) = pump_rx_round(&dev);
+            woke |= active;
+            if rx_count < MAX_RX_FRAMES_PER_POLL && !active {
                 break;
             }
         }
     }
-
     reap_closed_sockets();
     let _ = now();
-    let uptime_ms = crate::drivers::timer::uptime().as_millis() as u64;
-    let _ = firewall::gc_conntrack(uptime_ms);
+    let _ = firewall::gc_conntrack(crate::drivers::timer::uptime().as_millis() as u64);
     if woke || dev_is_none() {
         socket_wait_queue().lock_save_irq().wake_all();
     }
@@ -518,8 +504,7 @@ fn dev_is_none() -> bool {
 pub fn process_packets() {
     reap_closed_sockets();
     let _ = now();
-    let uptime_ms = crate::drivers::timer::uptime().as_millis() as u64;
-    let _ = firewall::gc_conntrack(uptime_ms);
+    let _ = firewall::gc_conntrack(crate::drivers::timer::uptime().as_millis() as u64);
     socket_wait_queue().lock_save_irq().wake_all();
 }
 
@@ -534,46 +519,12 @@ pub fn poll_from_timer() {
         return;
     }
     let _guard = PollActiveGuard;
-    if virtio_net_slot().lock_save_irq().is_none() {
+    let Some(dev) = virtio_net_slot().lock_save_irq().clone() else {
         return;
-    }
-    // Re-enter the pump loop without acquiring NET_POLL_ACTIVE a second time.
-    let dev = virtio_net_slot().lock_save_irq().clone();
-    let Some(dev) = dev else { return };
-    let mut phy = VirtioNetPhy::new();
-    let mut rx_count = 0usize;
-    while rx_count < MAX_RX_FRAMES_PER_POLL {
-        let mut frame = Vec::new();
-        if !dev.try_receive_packet(&mut frame) {
-            break;
-        }
-        rx_count += 1;
-        if allow_eth_frame(&frame, true) {
-            phy.rx_queue.push_back(frame);
-        }
-    }
-    let had_rx = !phy.rx_queue.is_empty();
-    let poll_res = {
-        let mut iface_guard = net_iface().lock_save_irq();
-        if let Some(iface) = iface_guard.as_mut() {
-            let mut sock_guard = sockets().lock_save_irq();
-            Some(iface.poll(smoltcp_now(), &mut phy, &mut sock_guard))
-        } else {
-            None
-        }
     };
-    for frame in phy.tx_queue {
-        if dev.transmit_packet(&frame).is_err() {
-            break;
-        }
-    }
+    let (_, woke) = pump_rx_round(&dev);
     reap_closed_sockets();
-    if had_rx
-        || matches!(
-            poll_res,
-            Some(smoltcp::iface::PollResult::SocketStateChanged)
-        )
-    {
+    if woke {
         socket_wait_queue().lock_save_irq().wake_all();
     }
 }
@@ -596,7 +547,6 @@ pub fn filter_tx_packet<'a>(out_if: &str, pkt: &'a [u8]) -> Option<&'a [u8]> {
 }
 
 pub async fn parse_sockaddr(uaddr: UA, len: SocketLen) -> Result<SockAddr, KernelError> {
-    use crate::memory::uaccess::try_copy_from_user;
     use elysia_lib::memory::address::TUA;
 
     let len = len as usize;
@@ -612,7 +562,7 @@ pub async fn parse_sockaddr(uaddr: UA, len: SocketLen) -> Result<SockAddr, Kerne
             if len < size_of::<SockAddrIn>() {
                 return Err(KernelError::InvalidValue);
             }
-            let sain: SockAddrIn = try_copy_from_user(uaddr.cast())?;
+            let sain: SockAddrIn = copy_from_user(uaddr.cast()).await?;
             Ok(SockAddr::In(sain))
         }
         AF_UNIX => {
@@ -633,7 +583,7 @@ pub async fn parse_sockaddr(uaddr: UA, len: SocketLen) -> Result<SockAddr, Kerne
             if len < size_of::<SockAddrNl>() {
                 return Err(KernelError::InvalidValue);
             }
-            let sanl: SockAddrNl = try_copy_from_user(uaddr.cast())?;
+            let sanl: SockAddrNl = copy_from_user(uaddr.cast()).await?;
             Ok(SockAddr::Nl(sanl))
         }
         _ => Err(KernelError::AddressFamilyNotSupported),
