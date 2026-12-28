@@ -7,10 +7,16 @@
 
 extern crate alloc;
 
+pub mod task_fmt;
+
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::str::FromStr;
+#[cfg(not(loom))]
+use core::sync::atomic::{AtomicU64, Ordering};
+#[cfg(loom)]
+use loom::sync::atomic::{AtomicU64, Ordering};
 
 /// Static `/proc/<pid>/` entries paired with dirent kind (`0` = file, `1` = dir, `2` = symlink).
 pub const PROC_TASK_DIR_ENTRIES: &[(&str, u8)] = &[
@@ -886,6 +892,167 @@ pub const fn format_kvm_nested_param(enabled: bool) -> &'static str {
     if enabled { "Y\n" } else { "N\n" }
 }
 
+/// Static `/proc/devices` table listing character and block device majors exposed by Elysia.
+pub const PROC_DEVICES_TEXT: &str = "\
+Character devices:\n\
+  1 mem\n\
+  5 /dev/tty\n\
+  5 /dev/console\n\
+  5 /dev/ptmx\n\
+ 10 misc\n\
+ 13 input\n\
+136 pts\n\
+254 rtc\n\
+\n\
+Block devices:\n\
+  7 loop\n\
+253 virtblk\n\
+";
+
+/// Formats `/proc/devices` listing the character and block device majors exposed by Elysia.
+#[must_use]
+pub fn format_proc_devices() -> Vec<u8> {
+    PROC_DEVICES_TEXT.as_bytes().to_vec()
+}
+
+/// Computes the next monotonic mount-table generation counter without wrapping.
+#[must_use]
+pub const fn next_mount_gen(cur: u64) -> u64 {
+    cur.saturating_add(1)
+}
+
+/// Returns `true` when `cur` is strictly newer than a previously observed generation `seen`.
+#[must_use]
+pub const fn mount_gen_changed(cur: u64, seen: u64) -> bool {
+    cur > seen
+}
+
+/// Per-open-file generation cursor paired with [`MountGeneration`].
+pub struct MountCursor(AtomicU64);
+
+impl MountCursor {
+    /// Creates a cursor initialized to `seen`.
+    #[must_use]
+    pub fn new(seen: u64) -> Self {
+        Self(AtomicU64::new(seen))
+    }
+
+    /// Reads the last acknowledged generation.
+    #[inline]
+    #[must_use]
+    pub fn load(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Monotonic mount-table generation counter backing `/proc/self/mountinfo` `POLLPRI` readiness.
+pub struct MountGeneration {
+    counter: AtomicU64,
+}
+
+impl Default for MountGeneration {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MountGeneration {
+    /// Creates a generation counter initialized to `0`.
+    #[cfg(not(loom))]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            counter: AtomicU64::new(0),
+        }
+    }
+
+    /// Creates a generation counter initialized to `0` under Loom.
+    #[cfg(loom)]
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            counter: AtomicU64::new(0),
+        }
+    }
+
+    /// Returns the current generation with `Acquire` ordering.
+    #[inline]
+    #[must_use]
+    pub fn current(&self) -> u64 {
+        self.counter.load(Ordering::Acquire)
+    }
+
+    /// Advances the generation monotonically without wrapping and returns the new value.
+    #[inline]
+    pub fn bump(&self) -> u64 {
+        let mut cur = self.counter.load(Ordering::Acquire);
+        loop {
+            let next = next_mount_gen(cur);
+            if next == cur {
+                return cur;
+            }
+            match self
+                .counter
+                .compare_exchange(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return next,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Returns `Some(cur)` if the generation has advanced past `seen`, otherwise `None`.
+    #[inline]
+    #[must_use]
+    pub fn has_changed(&self, seen: u64) -> Option<u64> {
+        let cur = self.current();
+        if mount_gen_changed(cur, seen) {
+            Some(cur)
+        } else {
+            None
+        }
+    }
+
+    /// Creates a new [`MountCursor`] initialized to the current generation.
+    #[inline]
+    #[must_use]
+    pub fn new_cursor(&self) -> MountCursor {
+        MountCursor::new(self.current())
+    }
+
+    /// Checks or atomically acknowledges a mount-table change on `cursor`.
+    ///
+    /// When `consume` is `false`, performs a non-consuming readiness probe for
+    /// nested `epoll` watches without advancing `cursor`.
+    #[inline]
+    pub fn poll_cursor(&self, cursor: &MountCursor, consume: bool) -> Option<u64> {
+        if consume {
+            self.poll_pri(&cursor.0)
+        } else {
+            self.has_changed(cursor.load())
+        }
+    }
+
+    /// Atomically acknowledges a mount-table change on a per-open-file `cursor`.
+    ///
+    /// Returns `Some(cur)` when `self` has advanced strictly past `cursor`
+    /// (never regressing `cursor` under concurrent polls), or `None` otherwise.
+    #[inline]
+    pub fn poll_pri(&self, cursor: &AtomicU64) -> Option<u64> {
+        let mut seen = cursor.load(Ordering::Acquire);
+        loop {
+            let cur = self.current();
+            if !mount_gen_changed(cur, seen) {
+                return None;
+            }
+            match cursor.compare_exchange(seen, cur, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(cur),
+                Err(actual) => seen = actual,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1239,6 +1406,73 @@ mod tests {
             st.ends_with(b"ctxt 11\nbtime 12\nprocesses 13\nprocs_running 14\nprocs_blocked 15\n")
         );
     }
+
+    #[test]
+    fn proc_devices_and_mount_generation() {
+        let devs = String::from_utf8(format_proc_devices()).unwrap();
+        assert!(devs.starts_with("Character devices:\n"));
+        assert!(devs.contains("136 pts\n"));
+        assert!(devs.contains("254 rtc\n"));
+        assert!(devs.contains("Block devices:\n"));
+        assert!(devs.contains("253 virtblk\n"));
+
+        let g = MountGeneration::new();
+        let cursor = AtomicU64::new(g.current());
+        assert_eq!(g.current(), 0);
+        assert_eq!(g.has_changed(0), None);
+        assert_eq!(g.poll_pri(&cursor), None);
+        assert_eq!(g.bump(), 1);
+        assert_eq!(g.has_changed(0), Some(1));
+        assert_eq!(g.poll_pri(&cursor), Some(1));
+        assert_eq!(g.poll_pri(&cursor), None);
+        assert_eq!(g.bump(), 2);
+        assert_eq!(g.bump(), 3);
+        assert_eq!(g.poll_pri(&cursor), Some(3));
+        assert_eq!(g.poll_pri(&cursor), None);
+        assert_eq!(next_mount_gen(u64::MAX), u64::MAX);
+        assert!(!mount_gen_changed(5, 5));
+        assert!(!mount_gen_changed(4, 5));
+        assert!(mount_gen_changed(6, 5));
+    }
+}
+
+#[cfg(all(test, loom))]
+mod loom_tests {
+    use super::*;
+    use loom::sync::Arc;
+    use loom::thread;
+
+    #[test]
+    fn loom_mount_generation_concurrent_bump_and_poll() {
+        loom::model(|| {
+            let mgen = Arc::new(MountGeneration::new());
+            let cursor = Arc::new(AtomicU64::new(0));
+
+            let g1 = Arc::clone(&mgen);
+            let t1 = thread::spawn(move || g1.bump());
+
+            let g2 = Arc::clone(&mgen);
+            let c2 = Arc::clone(&cursor);
+            let t2 = thread::spawn(move || g2.poll_pri(&c2));
+
+            let g3 = Arc::clone(&mgen);
+            let c3 = Arc::clone(&cursor);
+            let t3 = thread::spawn(move || g3.poll_pri(&c3));
+
+            let bumped = t1.join().unwrap();
+            let r2 = t2.join().unwrap();
+            let r3 = t3.join().unwrap();
+
+            assert_eq!(bumped, 1);
+            let hits = usize::from(r2.is_some()) + usize::from(r3.is_some());
+            assert!(hits <= 1, "at most one poller may claim generation 1");
+            if hits == 0 {
+                assert_eq!(mgen.poll_pri(&cursor), Some(1));
+            } else {
+                assert_eq!(mgen.poll_pri(&cursor), None);
+            }
+        });
+    }
 }
 
 #[cfg(kani)]
@@ -1301,5 +1535,20 @@ mod kani_proofs {
             assert!(out.len() <= MAX_MODPROBE_PATH_LEN);
             assert!(out.iter().all(|&b| b >= 0x20 && b != 0x7f));
         }
+    }
+
+    #[kani::proof]
+    fn kani_mount_gen_monotonic_and_strict() {
+        let cur: u64 = kani::any();
+        let seen: u64 = kani::any();
+        let next = next_mount_gen(cur);
+        assert!(next >= cur);
+        if cur < u64::MAX {
+            assert_eq!(next, cur + 1);
+            assert!(mount_gen_changed(next, cur));
+        } else {
+            assert_eq!(next, u64::MAX);
+        }
+        assert_eq!(mount_gen_changed(cur, seen), cur > seen);
     }
 }

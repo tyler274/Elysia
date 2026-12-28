@@ -1,25 +1,103 @@
 use crate::drivers::fs::proc::{
-    ProcSysStaticDir, ProcTextFile,
-    cmdline::read_cmdline,
-    elysia_trace::{ProcElysiaWireInode, read_elysia_perf, read_elysia_trace},
-    get_inode_id,
-    kallsyms::ProcKallsymsInode,
-    kdebug::ProcKdebugInode,
-    kmsg::ProcKmsgInode,
-    meminfo::read_meminfo,
-    nvidia::ProcDriverDirInode,
-    render_mounts,
-    stat::read_stat,
-    task::ProcTaskInode,
+    ProcSysStaticDir, ProcTextFile, elysia_trace::ProcElysiaWireInode, get_inode_id,
+    kdebug::read_kdebug, nvidia::ProcDriverDirInode, task::ProcTaskInode,
 };
 use crate::process::{TASK_LIST, TaskDescriptor, Tid, find_task_by_tid, thread_group::pid::PidT};
-use crate::sched::current_work;
+use crate::sched::{
+    NUM_CONTEXT_SWITCHES, current_work, get_cpu_stat, sched_task::state::TaskState,
+};
+use crate::{
+    arch::{Arch, ArchImpl},
+    drivers::timer::uptime,
+    kernel::{cpu_id::CpuId, kmsg, perf},
+    memory::PAGE_ALLOC,
+    process::clone::NUM_FORKS,
+};
 use alloc::{boxed::Box, string::ToString, sync::Arc, vec::Vec};
 use async_trait::async_trait;
+use core::sync::atomic::Ordering;
 use elysia_lib::error::{self, FsError};
 use elysia_lib::fs::attr::{FileAttr, FilePermissions};
 use elysia_lib::fs::{DirStream, Dirent, FileType, Inode, InodeId, PROCFS_ID, SimpleDirStream};
+use elysia_lib::{memory::PAGE_SIZE, proc::caps::CapabilitiesFlags};
 use proc_dir::{PROC_ROOT_MODE, PROC_STATIC_FIXED_ENTRIES, ProcRootEntry, parse_proc_root_entry};
+use security::mitigations::{KptrRestrict, scrub_kptr};
+
+fn read_cmdline() -> Vec<u8> {
+    ArchImpl::get_cmdline().unwrap_or_default().into_bytes()
+}
+fn read_meminfo() -> Vec<u8> {
+    let pa = PAGE_ALLOC.get().expect("PAGE_ALLOC must be initialised");
+    proc_fmt::format_meminfo(pa.total_pages(), pa.free_pages(), PAGE_SIZE)
+}
+fn read_stat() -> Vec<u8> {
+    let cpu_rows: Vec<[usize; 10]> = (0..ArchImpl::cpu_count())
+        .map(|id| {
+            let s = get_cpu_stat(CpuId::from_value(id));
+            [
+                s.user,
+                s.nice,
+                s.system,
+                s.idle,
+                s.iowait,
+                s.irq,
+                s.softirq,
+                s.steal,
+                s.guest,
+                s.guest_nice,
+            ]
+        })
+        .collect();
+    let codes = TASK_LIST
+        .lock_save_irq()
+        .values()
+        .filter_map(|t| t.upgrade())
+        .map(|t| match t.state.load(Ordering::Relaxed) {
+            TaskState::Running | TaskState::Runnable | TaskState::Woken => b'R',
+            TaskState::Sleeping
+            | TaskState::Stopped
+            | TaskState::PendingSleep
+            | TaskState::PendingStop => b'S',
+            _ => b'?',
+        })
+        .collect::<Vec<u8>>();
+    let (running, blocked) = proc_fmt::task_fmt::count_proc_stat_states(codes);
+    proc_fmt::format_proc_stat(
+        &cpu_rows,
+        NUM_CONTEXT_SWITCHES.load(Ordering::Relaxed),
+        uptime().as_secs(),
+        NUM_FORKS.load(Ordering::Relaxed),
+        running,
+        blocked,
+    )
+}
+pub(super) fn has_cap_syslog() -> bool {
+    current_work()
+        .creds
+        .lock_save_irq()
+        .caps()
+        .is_capable(CapabilitiesFlags::CAP_SYSLOG)
+}
+fn read_kmsg() -> Vec<u8> {
+    kmsg::scrub_kmsg_bytes(&kmsg::snapshot(), has_cap_syslog())
+}
+fn read_kallsyms() -> Vec<u8> {
+    let cap = has_cap_syslog();
+    let syms = [
+        ("kmain", 'T', crate::kmain as *const () as usize as u64),
+        (
+            "sys_prctl",
+            'T',
+            crate::process::prctl::sys_prctl as *const () as usize as u64,
+        ),
+        (
+            "sys_ptrace",
+            'T',
+            crate::process::ptrace::sys_ptrace as *const () as usize as u64,
+        ),
+    ];
+    proc_fmt::task_fmt::format_kallsyms(&syms, |a| scrub_kptr(a, KptrRestrict::CapSyslogOnly, cap))
+}
 
 pub struct ProcRootInode {
     id: InodeId,
@@ -57,15 +135,24 @@ impl Inode for ProcRootInode {
             ProcRootEntry::Stat => return text("stat", read_stat),
             ProcRootEntry::Meminfo => return text("meminfo", read_meminfo),
             ProcRootEntry::Cmdline => return text("cmdline", read_cmdline),
+            ProcRootEntry::Devices => return text("devices", proc_fmt::format_proc_devices),
             ProcRootEntry::Mounts => {
-                return text("mounts", || render_mounts(Some(&current_work())));
+                return Ok(ProcTextFile::new_mounts(id("mounts")));
             }
             ProcRootEntry::Sys => return Ok(Arc::new(ProcSysStaticDir::new(id("sys"), false))),
-            ProcRootEntry::Kmsg => return Ok(Arc::new(ProcKmsgInode::new(id("kmsg")))),
-            ProcRootEntry::Kdebug => return Ok(Arc::new(ProcKdebugInode::new(id("kdebug")))),
-            ProcRootEntry::Kallsyms => return Ok(Arc::new(ProcKallsymsInode::new(id("kallsyms")))),
-            ProcRootEntry::ElysiaTrace => return text("elysia_trace", read_elysia_trace),
-            ProcRootEntry::ElysiaPerf => return text("elysia_perf", read_elysia_perf),
+            ProcRootEntry::Kmsg => return text("kmsg", read_kmsg),
+            ProcRootEntry::Kdebug => {
+                return Ok(ProcTextFile::new_fallible(id("kdebug"), 0o400, read_kdebug));
+            }
+            ProcRootEntry::Kallsyms => return text("kallsyms", read_kallsyms),
+            ProcRootEntry::ElysiaTrace => {
+                return text("elysia_trace", perf::export_elysia_trace_bytes);
+            }
+            ProcRootEntry::ElysiaPerf => {
+                return text("elysia_perf", || {
+                    perf::export_elysia_perf_text().into_bytes()
+                });
+            }
             ProcRootEntry::ElysiaWire => {
                 return Ok(Arc::new(ProcElysiaWireInode::new(id("elysia_wire"))));
             }
@@ -97,16 +184,12 @@ impl Inode for ProcRootInode {
             push(name.clone(), &name, FileType::Directory);
         }
         let desc = current_work().descriptor();
-        push(
-            "self".to_string(),
-            &desc.tgid().value().to_string(),
-            FileType::Directory,
-        );
-        push(
-            "thread-self".to_string(),
-            &desc.tid().value().to_string(),
-            FileType::Directory,
-        );
+        for (name, key) in [
+            ("self", desc.tgid().value().to_string()),
+            ("thread-self", desc.tid().value().to_string()),
+        ] {
+            push(name.to_string(), &key, FileType::Directory);
+        }
         for &(name, is_dir) in PROC_STATIC_FIXED_ENTRIES {
             let ft = if is_dir {
                 FileType::Directory

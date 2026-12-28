@@ -1,15 +1,11 @@
 #![allow(clippy::module_name_repetitions)]
 
-mod cmdline;
 mod elysia_trace;
-mod kallsyms;
 mod kdebug;
-mod kmsg;
-mod meminfo;
-mod nvidia;
 mod root;
-mod stat;
 pub(crate) mod task;
+
+pub(super) mod nvidia;
 
 use crate::drivers::{Driver, FilesystemDriver};
 use crate::fs::VFS;
@@ -23,7 +19,12 @@ use alloc::{
     vec::Vec,
 };
 use async_trait::async_trait;
-use core::{any::Any, hash::Hasher};
+use core::{
+    any::Any,
+    hash::Hasher,
+    pin::Pin,
+    task::{Context, Poll},
+};
 use elysia_lib::{
     error::{FsError, KernelError, Result},
     fs::attr::{FileAttr, FilePermissions},
@@ -32,13 +33,111 @@ use elysia_lib::{
         SimpleDirStream, SimpleFile,
     },
     proc::caps::CapabilitiesFlags,
+    sync::waker_set::{OVERFLOW_TOKEN, WakerSet},
 };
 use log::warn;
-use proc_fmt::{MountTable, PROC_SYS_KERNEL_ENTRIES, ProcMapError, SysctlKind};
+use proc_fmt::{MountCursor, MountGeneration, MountTable, ProcMapError, SysctlKind};
 use root::ProcRootInode;
 
 static MODPROBE_PATH: SpinLock<String> = SpinLock::new(String::new());
 static DOMAINNAME: SpinLock<String> = SpinLock::new(String::new());
+static MOUNT_GEN: MountGeneration = MountGeneration::new();
+static MOUNT_WAKERS: OnceLock<SpinLock<WakerSet>> = OnceLock::new();
+
+fn mount_wakers() -> &'static SpinLock<WakerSet> {
+    MOUNT_WAKERS.get_or_init(|| SpinLock::new(WakerSet::new()))
+}
+
+fn take_mount_token(slot: &mut Option<u64>) {
+    let removed = slot
+        .take()
+        .and_then(|tok| mount_wakers().lock_save_irq().take_token(tok));
+    drop(removed);
+}
+
+/// Advances the mount-table generation counter and wakes any `/proc/self/mountinfo`
+/// or `/proc/mounts` `POLLPRI` waiters outside the waker-set lock.
+pub fn notify_mountinfo_changed() {
+    MOUNT_GEN.bump();
+    let waiters = mount_wakers().lock_save_irq().take_all();
+    for (_, (waker, ())) in waiters {
+        waker.wake();
+    }
+}
+
+pub(crate) fn mountinfo_cursor_for(inode: &Arc<dyn Inode>) -> Option<Arc<MountCursor>> {
+    let any = inode.as_any();
+    let is_mount_file = any
+        .downcast_ref::<ProcTextFile>()
+        .is_some_and(|f| f.is_mounts)
+        || any
+            .downcast_ref::<task::task_file::ProcTaskFileInode>()
+            .is_some_and(task::task_file::ProcTaskFileInode::is_mountinfo);
+    is_mount_file.then(|| Arc::new(MOUNT_GEN.new_cursor()))
+}
+
+struct MountinfoPriFuture {
+    cursor: Arc<MountCursor>,
+    token: Option<u64>,
+    consume: bool,
+}
+
+impl Future for MountinfoPriFuture {
+    type Output = Result<()>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if MOUNT_GEN.poll_cursor(&self.cursor, self.consume).is_some() {
+            take_mount_token(&mut self.token);
+            return Poll::Ready(Ok(()));
+        }
+        let new_tok = match self.token {
+            Some(old) => mount_wakers()
+                .lock_save_irq()
+                .refresh_or_register(old, cx.waker())
+                .unwrap_or_else(|| {
+                    cx.waker().wake_by_ref();
+                    OVERFLOW_TOKEN
+                }),
+            None => mount_wakers().lock_save_irq().register(cx.waker()),
+        };
+        let old_removed = self
+            .token
+            .replace(new_tok)
+            .filter(|&old| old != new_tok)
+            .and_then(|old| mount_wakers().lock_save_irq().take_token(old));
+        drop(old_removed);
+        if MOUNT_GEN.poll_cursor(&self.cursor, self.consume).is_some() {
+            take_mount_token(&mut self.token);
+            return Poll::Ready(Ok(()));
+        }
+        Poll::Pending
+    }
+}
+
+impl Drop for MountinfoPriFuture {
+    fn drop(&mut self) {
+        take_mount_token(&mut self.token);
+    }
+}
+
+pub(crate) fn wait_mountinfo_changed(
+    cursor: Arc<MountCursor>,
+    consume: bool,
+) -> impl Future<Output = Result<()>> + Send + 'static {
+    MountinfoPriFuture {
+        cursor,
+        token: None,
+        consume,
+    }
+}
+
+/// Maps a pure-safe [`ProcMapError`] into [`KernelError`].
+pub(super) fn map_proc_err(err: ProcMapError) -> KernelError {
+    match err {
+        ProcMapError::InvalidValue => KernelError::InvalidValue,
+        ProcMapError::NotPermitted => KernelError::NotPermitted,
+    }
+}
 
 pub(crate) fn render_mounts(task: Option<&Task>) -> Vec<u8> {
     MountTable::render_mounts(&VFS.snapshot_mount_records(task))
@@ -48,15 +147,47 @@ pub(crate) fn render_mountinfo(task: Option<&Task>) -> Vec<u8> {
     MountTable::render_mountinfo(&VFS.snapshot_mount_records(task))
 }
 
+pub(super) enum ProcReader {
+    Bytes(fn() -> Vec<u8>),
+    Fallible(fn() -> Result<Vec<u8>>),
+}
+
 pub(super) struct ProcTextFile {
     id: InodeId,
     mode: u16,
-    reader: fn() -> Vec<u8>,
+    is_mounts: bool,
+    reader: ProcReader,
 }
 
 impl ProcTextFile {
     pub(super) fn new(id: InodeId, mode: u16, reader: fn() -> Vec<u8>) -> Arc<Self> {
-        Arc::new(Self { id, mode, reader })
+        Self::with_reader(id, mode, false, ProcReader::Bytes(reader))
+    }
+
+    pub(super) fn new_fallible(
+        id: InodeId,
+        mode: u16,
+        reader: fn() -> Result<Vec<u8>>,
+    ) -> Arc<Self> {
+        Self::with_reader(id, mode, false, ProcReader::Fallible(reader))
+    }
+
+    pub(super) fn new_mounts(id: InodeId) -> Arc<Self> {
+        Self::with_reader(
+            id,
+            0o444,
+            true,
+            ProcReader::Bytes(|| render_mounts(Some(&current_work()))),
+        )
+    }
+
+    fn with_reader(id: InodeId, mode: u16, is_mounts: bool, reader: ProcReader) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            mode,
+            is_mounts,
+            reader,
+        })
     }
 }
 
@@ -73,7 +204,10 @@ impl SimpleFile for ProcTextFile {
         })
     }
     async fn read(&self) -> Result<Vec<u8>> {
-        Ok((self.reader)())
+        match self.reader {
+            ProcReader::Bytes(r) => Ok(r()),
+            ProcReader::Fallible(r) => r(),
+        }
     }
 }
 
@@ -115,15 +249,11 @@ impl Inode for ProcSysStaticDir {
         })
     }
     async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
-        let names = if self.is_kernel {
-            PROC_SYS_KERNEL_ENTRIES
-        } else {
-            &["kernel"][..]
-        };
-        let ft = if self.is_kernel {
-            FileType::File
-        } else {
+        let (names, is_dir) = proc_fmt::task_fmt::proc_sys_dir_entries(self.is_kernel);
+        let ft = if is_dir {
             FileType::Directory
+        } else {
+            FileType::File
         };
         let entries = names
             .iter()
@@ -179,10 +309,7 @@ impl Inode for ProcSysctlFile {
     }
     async fn write_at(&self, _offset: u64, buf: &[u8]) -> Result<usize> {
         Self::require_admin()?;
-        let val = self.kind.validate_write(buf).map_err(|e| match e {
-            ProcMapError::InvalidValue => KernelError::InvalidValue,
-            ProcMapError::NotPermitted => KernelError::NotPermitted,
-        })?;
+        let val = self.kind.validate_write(buf).map_err(map_proc_err)?;
         Self::with_slot(self.kind, |s| *s = val);
         Ok(buf.len())
     }
@@ -215,11 +342,10 @@ impl Inode for ProcSysctlFile {
 /// Deterministically generates an inode ID for the given path segments within the procfs filesystem.
 fn get_inode_id(path_segments: &[&str]) -> u64 {
     let mut hasher = rustc_hash::FxHasher::default();
-    // Ensure non-collision if other filesystems also use this method
     hasher.write(b"procfs");
-    for segment in path_segments {
-        hasher.write(segment.as_bytes());
-    }
+    path_segments
+        .iter()
+        .for_each(|s| hasher.write(s.as_bytes()));
     let hash = hasher.finish();
     assert_ne!(hash, 0, "Generated inode ID cannot be zero");
     hash

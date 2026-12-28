@@ -6,6 +6,6 @@ targets = [
   "crates/security/security/src/ptrace.rs",
   "crates/kernel/src/drivers/fs/proc/kdebug.rs",
 ]
-symbols = ["can_ptrace_or_vm_access", "evaluate_kdebug_access", "KdebugAccess", "ProcKdebugInode"]
+symbols = ["can_ptrace_or_vm_access", "evaluate_kdebug_access", "KdebugAccess", "read_kdebug"]
 constants = {}
 binding = "model-bound"

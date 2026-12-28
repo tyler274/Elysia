@@ -136,6 +136,35 @@ pub trait FileOps: Send + Sync {
         Box::pin(async { Err(KernelError::NotSupported) })
     }
 
+    /// Puts the current task to sleep until priority/exceptional data (`POLLPRI`)
+    /// is available. Files without `POLLPRI` semantics remain pending.
+    fn poll_pri_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        Box::pin(core::future::pending())
+    }
+
+    /// Non-consuming read-readiness probe used by nested `epoll` watches.
+    fn poll_read_ready_peek(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        self.poll_read_ready()
+    }
+
+    /// Non-consuming priority-readiness probe used by nested `epoll` watches.
+    fn poll_pri_ready_peek(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        self.poll_pri_ready()
+    }
+
+    /// Returns a handle to the inner `epoll` watch table when this file is an `epoll` fd.
+    fn as_epoll_watches(
+        &self,
+    ) -> Option<
+        alloc::sync::Arc<
+            crate::sync::SpinLock<
+                epoll::EpollTable<alloc::sync::Arc<crate::fs::open_file::OpenFile>>,
+            >,
+        >,
+    > {
+        None
+    }
+
     /// Moves the file's cursor to a new position.
     /// Returns the new position from the start of the file.
     async fn seek(&mut self, _ctx: &mut FileCtx, _pos: SeekFrom) -> Result<u64> {

@@ -271,6 +271,7 @@ impl VFS {
         );
         st.record_mount(root_inode.id(), fs_id, magic, None, Some("/"));
         drop(st);
+        crate::drivers::fs::proc::notify_mountinfo_changed();
         *self.root_inode.lock_save_irq() = Some(root_inode);
         Ok(())
     }
@@ -299,6 +300,7 @@ impl VFS {
             mount_point,
             source,
         );
+        crate::drivers::fs::proc::notify_mountinfo_changed();
     }
 
     /// Snapshots mount records visible to `task` (respecting private `CLONE_NEWNS`).
@@ -353,6 +355,8 @@ impl VFS {
             },
         );
         st.record_mount(mp_id, fs_id, magic, Some(driver_name), None);
+        drop(st);
+        crate::drivers::fs::proc::notify_mountinfo_changed();
         Ok(())
     }
 
@@ -389,7 +393,9 @@ impl VFS {
                     is_bind: false,
                 },
             );
+            drop(st);
         }
+        crate::drivers::fs::proc::notify_mountinfo_changed();
         Ok(())
     }
 
@@ -422,6 +428,7 @@ impl VFS {
             .lock_save_irq()
             .mounts
             .insert(mount_point_id, mount);
+        crate::drivers::fs::proc::notify_mountinfo_changed();
         Ok(())
     }
 
@@ -441,6 +448,8 @@ impl VFS {
                 .map(|(k, _)| *k)
             {
                 ns_guard.remove(&key);
+                drop(ns_guard);
+                crate::drivers::fs::proc::notify_mountinfo_changed();
                 return Ok(());
             }
             return Err(FsError::NotFound.into());
@@ -451,6 +460,7 @@ impl VFS {
             .remove_mount_by_target(target_id)
             .ok_or(FsError::NotFound)?;
 
+        crate::drivers::fs::proc::notify_mountinfo_changed();
         Ok(())
     }
 

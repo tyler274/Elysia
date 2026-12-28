@@ -6,19 +6,10 @@ use elysia_lib::{
     fs::{
         DirStream, FileType, Inode, InodeId,
         attr::{FileAttr, FilePermissions},
-        pathbuf::PathBuf,
     },
 };
 
 use crate::{kernel::perf, sync::SpinLock};
-
-pub fn read_elysia_trace() -> Vec<u8> {
-    perf::export_elysia_trace_bytes()
-}
-
-pub fn read_elysia_perf() -> Vec<u8> {
-    perf::export_elysia_perf_text().into_bytes()
-}
 
 pub struct ProcElysiaWireInode {
     id: InodeId,
@@ -52,16 +43,9 @@ impl Inode for ProcElysiaWireInode {
             *guard = Some(perf::export_elysia_wire_bytes());
         }
         let bytes = guard.as_deref().unwrap_or(&[]);
-        let off = offset as usize;
-        let end = usize::min(bytes.len().saturating_sub(off), buf.len());
-        if end == 0 {
-            // Keep the cached snapshot intact across EOF so multi-syscall readers
-            // (`read_to_end` doing a trailing EOF probe after `RegFile::readat`)
-            // never re-snapshot a longer frame stream past `off`.
-            return Ok(0);
-        }
-        buf[..end].copy_from_slice(&bytes[off..off + end]);
-        Ok(end)
+        // Keep the cached snapshot intact across EOF so multi-syscall readers
+        // never re-snapshot a longer frame stream past `offset`.
+        Ok(proc_fmt::task_fmt::copy_slice_at(bytes, offset, buf))
     }
 
     async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
@@ -74,14 +58,6 @@ impl Inode for ProcElysiaWireInode {
 
     async fn readdir(&self, _start_offset: u64) -> elysia_lib::error::Result<Box<dyn DirStream>> {
         Err(FsError::NotADirectory.into())
-    }
-
-    async fn readlink(&self) -> elysia_lib::error::Result<PathBuf> {
-        Err(FsError::InvalidInput.into())
-    }
-
-    async fn follow_link(&self) -> elysia_lib::error::Result<Option<Arc<dyn Inode>>> {
-        Ok(None)
     }
 
     fn as_any(&self) -> &dyn Any {

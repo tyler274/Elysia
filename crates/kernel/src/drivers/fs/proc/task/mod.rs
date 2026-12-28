@@ -2,7 +2,7 @@ pub(crate) mod fd;
 // TODO: allowlist this across the codebase
 #[expect(clippy::module_inception)]
 mod task;
-mod task_file;
+pub(crate) mod task_file;
 
 use crate::drivers::fs::proc::task::task_file::{ProcTaskFileInode, TaskFileType};
 use crate::drivers::fs::proc::{get_inode_id, procfs};
@@ -54,23 +54,25 @@ impl Inode for ProcTaskInode {
             fs.id(),
             get_inode_id(&[&self.tid.value().to_string(), name]),
         );
-        if name == "fdinfo" {
-            return Ok(Arc::new(fd::ProcFdInode::new(self.tid, true, inode_id)));
-        } else if name == "fd" {
-            return Ok(Arc::new(fd::ProcFdInode::new(self.tid, false, inode_id)));
+        let kind = match name {
+            "fdinfo" => Some(true),
+            "fd" => Some(false),
+            _ => None,
+        };
+        if let Some(is_fdinfo) = kind {
+            return Ok(Arc::new(fd::ProcFdInode::new(
+                self.tid, is_fdinfo, inode_id,
+            )));
         } else if name == "task" && !self.is_task_dir {
             return Ok(Arc::new(task::ProcTaskDirInode::new(self.tid, inode_id)));
         }
-        if let Ok(file_type) = TaskFileType::from_str(name) {
-            Ok(Arc::new(ProcTaskFileInode::new(
-                self.tid,
-                file_type,
-                self.is_task_dir,
-                inode_id,
-            )))
-        } else {
-            Err(FsError::NotFound.into())
-        }
+        let file_type = TaskFileType::from_str(name).map_err(|()| FsError::NotFound)?;
+        Ok(Arc::new(ProcTaskFileInode::new(
+            self.tid,
+            file_type,
+            self.is_task_dir,
+            inode_id,
+        )))
     }
 
     async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {

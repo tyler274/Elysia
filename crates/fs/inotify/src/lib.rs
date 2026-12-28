@@ -65,13 +65,14 @@ pub const IN_ISDIR: u32 = 0x4000_0000;
 /// Monitor pathname for one event, then remove watch.
 pub const IN_ONESHOT: u32 = 0x8000_0000;
 
-/// Bits accepted by `inotify_add_watch`.
+/// Bits accepted by `inotify_add_watch` (matches Linux `ALL_INOTIFY_BITS` including `IN_ISDIR`).
 pub const INOTIFY_ALLOWED_MASK: u32 = IN_ALL_EVENTS
     | IN_ONLYDIR
     | IN_DONT_FOLLOW
     | IN_EXCL_UNLINK
     | IN_MASK_CREATE
     | IN_MASK_ADD
+    | IN_ISDIR
     | IN_ONESHOT;
 
 /// Bits persisted on an active watch entry.
@@ -495,7 +496,9 @@ mod tests {
         assert!(!validate_watch_mask(
             IN_CREATE | IN_MASK_ADD | IN_MASK_CREATE
         ));
-        assert!(!validate_watch_mask(IN_CREATE | IN_ISDIR));
+        assert!(validate_watch_mask(IN_CREATE | IN_DELETE_SELF | IN_ISDIR));
+        assert!(!validate_watch_mask(IN_ISDIR));
+        assert!(!validate_watch_mask(IN_CREATE | 0x0080_0000));
     }
 
     #[test]

@@ -106,6 +106,55 @@ impl EpollOps for Epoll {
     }
 }
 
+type PollFut = Pin<Box<dyn Future<Output = Result<PollFlags>> + Send>>;
+
+fn poll_nested_epoll(
+    watches: Arc<SpinLock<EpollTable<Arc<OpenFile>>>>,
+    depth: usize,
+) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'static>> {
+    if depth >= epoll::MAX_EPOLL_NEST_DEPTH {
+        return Box::pin(core::future::pending());
+    }
+    Box::pin(async move {
+        let items: Vec<(Arc<OpenFile>, PollFlags)> = watches
+            .lock_save_irq()
+            .active_watches()
+            .map(|(_fd, desc, _gen, file)| {
+                (
+                    file.clone(),
+                    PollFlags::from_bits_truncate(desc.events as _),
+                )
+            })
+            .collect();
+        let mut futs: Vec<Option<PollFut>> = Vec::with_capacity(items.len());
+        for (file, flags) in items {
+            let nested_watches = file.lock().await.0.as_epoll_watches();
+            if let Some(inner) = nested_watches {
+                let inner_fut = poll_nested_epoll(inner, depth + 1);
+                futs.push(Some(Box::pin(async move {
+                    inner_fut.await.map(|()| PollFlags::POLLIN)
+                })));
+            } else {
+                futs.push(Some(Box::pin(file.poll_peek(flags).await)));
+            }
+        }
+        poll_fn(move |cx| {
+            for slot in futs.iter_mut() {
+                let Some(fut) = slot.as_mut() else {
+                    continue;
+                };
+                match fut.as_mut().poll(cx) {
+                    Poll::Ready(Ok(revents)) if !revents.is_empty() => return Poll::Ready(Ok(())),
+                    Poll::Ready(_) => *slot = None,
+                    Poll::Pending => {}
+                }
+            }
+            Poll::Pending
+        })
+        .await
+    })
+}
+
 #[async_trait::async_trait]
 impl FileOps for Epoll {
     async fn readat(
@@ -124,6 +173,14 @@ impl FileOps for Epoll {
         _offset: u64,
     ) -> Result<usize> {
         Err(KernelError::NotSupported)
+    }
+
+    fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        poll_nested_epoll(self.watches.clone(), 0)
+    }
+
+    fn as_epoll_watches(&self) -> Option<Arc<SpinLock<EpollTable<Arc<OpenFile>>>>> {
+        Some(self.watches.clone())
     }
 
     fn as_epoll(&mut self) -> Option<&mut dyn EpollOps> {
@@ -279,7 +336,6 @@ async fn epoll_pwait_inner(
         })
         .collect();
 
-    type PollFut = Pin<Box<dyn Future<Output = Result<PollFlags>> + Send>>;
     let mut poll_futs: Vec<(i32, u64, EpollEvent, bool, Option<PollFut>)> =
         Vec::with_capacity(fds_and_events.len());
     for (wfd, wgen, event, file, poll_flags) in fds_and_events {

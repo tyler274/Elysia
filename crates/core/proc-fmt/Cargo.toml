@@ -12,5 +12,8 @@ readme = "README.md"
 name = "proc_fmt"
 path = "src/lib.rs"
 
+[target.'cfg(loom)'.dependencies]
+loom = { workspace = true }
+
 [lints]
 workspace = true

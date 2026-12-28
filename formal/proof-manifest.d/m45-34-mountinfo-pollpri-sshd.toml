@@ -1,0 +1,46 @@
+[[entry]]
+proof = "formal/verus/m45_34_mountinfo_pollpri_sshd.rs"
+targets = [
+    "crates/core/proc-fmt/src/lib.rs",
+    "crates/core/epoll/src/lib.rs",
+    "crates/core/proc-dir/src/lib.rs",
+    "crates/fs/inotify/src/lib.rs",
+]
+symbols = [
+    "EPOLLPRI",
+    "EPOLL_ALWAYS_MASK",
+    "MAX_EPOLL_NEST_DEPTH",
+    "eval_watch_delivery",
+    "PROC_DEVICES_TEXT",
+    "MountGeneration",
+    "next_mount_gen",
+    "mount_gen_changed",
+    "IN_ISDIR",
+    "INOTIFY_ALLOWED_MASK",
+    "validate_watch_mask",
+]
+binding = "model-bound"
+
+[entry.constants]
+EPOLLPRI = 2
+EPOLLERR = 8
+EPOLLHUP = 16
+MAX_EPOLL_NEST_DEPTH = 4
+IN_ISDIR = 1073741824
+
+[[entry]]
+proof = "formal/lean/M45_34MountinfoPollpriSshd.lean"
+targets = [
+    "crates/core/proc-fmt/src/lib.rs",
+    "crates/core/epoll/src/lib.rs",
+    "crates/fs/inotify/src/lib.rs",
+]
+symbols = [
+    "MountGeneration",
+    "next_mount_gen",
+    "mount_gen_changed",
+    "EPOLLPRI",
+    "MAX_EPOLL_NEST_DEPTH",
+    "INOTIFY_ALLOWED_MASK",
+]
+binding = "model-bound"

@@ -118,13 +118,33 @@ impl OpenFile {
         &self,
         flags: PollFlags,
     ) -> impl Future<Output = Result<PollFlags>> + Send + use<> {
+        self.poll_with_mode(flags, false).await
+    }
+
+    /// Non-consuming readiness poll used when probing nested `epoll` descriptors.
+    pub async fn poll_peek(
+        &self,
+        flags: PollFlags,
+    ) -> impl Future<Output = Result<PollFlags>> + Send + use<> {
+        self.poll_with_mode(flags, true).await
+    }
+
+    async fn poll_with_mode(
+        &self,
+        flags: PollFlags,
+        peek: bool,
+    ) -> impl Future<Output = Result<PollFlags>> + Send + use<> {
         let mut futs = Vec::new();
 
         {
             let (ops, _) = &mut *self.lock().await;
 
             if flags.contains(PollFlags::POLLIN) {
-                let read_fut = ops.poll_read_ready();
+                let read_fut = if peek {
+                    ops.poll_read_ready_peek()
+                } else {
+                    ops.poll_read_ready()
+                };
 
                 futs.push(
                     Box::pin(async move { read_fut.await.map(|_| PollFlags::POLLIN) })
@@ -137,6 +157,18 @@ impl OpenFile {
 
                 futs.push(Box::pin(async move {
                     write_fut.await.map(|_| PollFlags::POLLOUT)
+                }));
+            }
+
+            if flags.contains(PollFlags::POLLPRI) {
+                let pri_fut = if peek {
+                    ops.poll_pri_ready_peek()
+                } else {
+                    ops.poll_pri_ready()
+                };
+
+                futs.push(Box::pin(async move {
+                    pri_fut.await.map(|_| PollFlags::POLLPRI)
                 }));
             }
         }

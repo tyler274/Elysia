@@ -14,6 +14,7 @@ pub const PROC_STATIC_ENTRIES: &[&str] = &[
     "stat",
     "meminfo",
     "cmdline",
+    "devices",
     "mounts",
     "sys",
     "kmsg",
@@ -30,6 +31,7 @@ pub const PROC_STATIC_FIXED_ENTRIES: &[(&str, bool)] = &[
     ("stat", false),
     ("meminfo", false),
     ("cmdline", false),
+    ("devices", false),
     ("mounts", false),
     ("sys", true),
     ("kmsg", false),
@@ -54,6 +56,8 @@ pub enum ProcRootEntry {
     Meminfo,
     /// `/proc/cmdline`.
     Cmdline,
+    /// `/proc/devices`.
+    Devices,
     /// `/proc/mounts`.
     Mounts,
     /// `/proc/sys`.
@@ -125,6 +129,8 @@ pub fn parse_proc_root_entry_bytes(name: &[u8]) -> Option<ProcRootEntry> {
                 ProcRootEntry::Meminfo
             } else if name == b"cmdline" {
                 ProcRootEntry::Cmdline
+            } else if name == b"devices" {
+                ProcRootEntry::Devices
             } else {
                 return None;
             }
@@ -263,6 +269,7 @@ mod tests {
             b"stat",
             b"meminfo",
             b"cmdline",
+            b"devices",
             b"mounts",
             b"sys",
             b"kmsg",
@@ -288,6 +295,7 @@ mod tests {
                 b"stat" => Some(ProcRootEntry::Stat),
                 b"meminfo" => Some(ProcRootEntry::Meminfo),
                 b"cmdline" => Some(ProcRootEntry::Cmdline),
+                b"devices" => Some(ProcRootEntry::Devices),
                 b"mounts" => Some(ProcRootEntry::Mounts),
                 b"sys" => Some(ProcRootEntry::Sys),
                 b"kmsg" => Some(ProcRootEntry::Kmsg),
@@ -348,6 +356,10 @@ mod kani_proofs {
 
     #[kani::proof]
     fn kani_mounts_and_sys_entries_classify() {
+        assert_eq!(
+            parse_proc_root_entry_bytes(b"devices"),
+            Some(ProcRootEntry::Devices)
+        );
         assert_eq!(
             parse_proc_root_entry_bytes(b"mounts"),
             Some(ProcRootEntry::Mounts)

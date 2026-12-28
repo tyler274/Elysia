@@ -14,6 +14,8 @@ pub mod uring74;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
+/// Maximum nesting depth when polling an epoll descriptor registered inside another epoll.
+pub const MAX_EPOLL_NEST_DEPTH: usize = 4;
 /// Upper exclusive bound for the `O(1)` dense FD slab in [`EpollTable`].
 ///
 /// Keeps memory strictly bounded (at most 512 bytes for the occupancy bitmap);
@@ -29,6 +31,8 @@ pub const EPOLL_CTL_DEL: i32 = 2;
 pub const EPOLL_CTL_MOD: i32 = 3;
 /// Close-on-exec flag for `epoll_create1`.
 pub const EPOLL_CLOEXEC: u32 = 0x80000;
+/// Priority/out-of-band data ready bit (used by sockets and `/proc/self/mountinfo`).
+pub const EPOLLPRI: u32 = 0x0002;
 /// Error condition bit (always reported even if not requested).
 pub const EPOLLERR: u32 = 0x0008;
 /// Hangup bit (always reported even if not requested).
@@ -626,6 +630,26 @@ mod kani_proofs {
         }
         if !disarmed && (reg_events & EPOLLONESHOT) != 0 && deliver != 0 {
             assert!(next_disarmed);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_epoll_pri_delivery_matches_contract() {
+        let edge_triggered: bool = kani::any();
+        let reg = EPOLLPRI | EPOLLERR | if edge_triggered { EPOLLET } else { 0 };
+        let (deliver, latched, disarmed) = eval_watch_delivery(reg, EPOLLPRI, 0, false);
+        assert_eq!(deliver, EPOLLPRI);
+        assert!(!disarmed);
+        if edge_triggered {
+            assert_eq!(latched, EPOLLPRI);
+            let (d2, l2, _) = eval_watch_delivery(reg, EPOLLPRI, latched, false);
+            assert_eq!(d2, 0);
+            assert_eq!(l2, EPOLLPRI);
+            let (d3, l3, _) = eval_watch_delivery(reg, 0, l2, false);
+            assert_eq!(d3, 0);
+            assert_eq!(l3, 0);
+        } else {
+            assert_eq!(latched, 0);
         }
     }
 }

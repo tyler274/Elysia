@@ -20,11 +20,33 @@ use seek::{SPLICE_BUF_SZ, SeekOrigin, bounded_chunk_size, resolve_seek, write_st
 
 pub struct RegFile {
     inode: Arc<dyn Inode>,
+    mount_cursor: Option<Arc<proc_fmt::MountCursor>>,
 }
 
 impl RegFile {
     pub fn new(inode: Arc<dyn Inode>) -> Self {
-        Self { inode }
+        let mount_cursor = crate::drivers::fs::proc::mountinfo_cursor_for(&inode);
+        Self {
+            inode,
+            mount_cursor,
+        }
+    }
+    fn poll_mount(
+        &self,
+        consume: bool,
+        fallback_ready: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        if let Some(ref cursor) = self.mount_cursor {
+            return Box::pin(crate::drivers::fs::proc::wait_mountinfo_changed(
+                cursor.clone(),
+                consume,
+            ));
+        }
+        if fallback_ready {
+            Box::pin(async { Ok(()) })
+        } else {
+            Box::pin(core::future::pending())
+        }
     }
 }
 
@@ -115,13 +137,24 @@ impl FileOps for RegFile {
     }
 
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
-        // For regular files, polling just returns ready.
-        Box::pin(async { Ok(()) })
+        self.poll_mount(true, true)
     }
 
     fn poll_write_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
         // For regular files, polling just returns ready.
         Box::pin(async { Ok(()) })
+    }
+
+    fn poll_pri_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        self.poll_mount(true, false)
+    }
+
+    fn poll_read_ready_peek(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        self.poll_mount(false, true)
+    }
+
+    fn poll_pri_ready_peek(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        self.poll_mount(false, false)
     }
 
     /// Moves the file's cursor to a new position.
