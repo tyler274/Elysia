@@ -4,7 +4,7 @@
 //! (`5:2`). Mutating directory operations (`mkdir`, `chmod`) fail closed with
 //! [`KernelError::NotPermitted`] (`EPERM`) instead of `ENOSYS`.
 
-use alloc::{boxed::Box, collections::BTreeSet, string::ToString, sync::Arc};
+use alloc::{boxed::Box, string::ToString, sync::Arc};
 use async_trait::async_trait;
 use core::any::Any;
 use core::time::Duration;
@@ -28,11 +28,27 @@ pub const DEVPTS_MAX_PTYS: u32 = 1024;
 /// Fixed Linux `ptmx` character device descriptor (`major = 5, minor = 2`).
 pub const PTMX_DEV: CharDevDescriptor = CharDevDescriptor { major: 5, minor: 2 };
 
+const DEVPTS_BITMAP_WORDS: usize = (DEVPTS_MAX_PTYS as usize) / 64;
+
+struct DevPtsSlots {
+    words: [u64; DEVPTS_BITMAP_WORDS],
+    active: usize,
+}
+
+impl DevPtsSlots {
+    const fn new() -> Self {
+        Self {
+            words: [0; DEVPTS_BITMAP_WORDS],
+            active: 0,
+        }
+    }
+}
+
 /// Bounded in-memory `devpts` pseudo-filesystem mounted at `/dev/pts`.
 pub struct DevPtsFs<C: CpuOps> {
     root: Arc<DevPtsRoot<C>>,
     ptmx: Arc<DevPtsPtmx>,
-    allocated: SpinLock<BTreeSet<u32>, C>,
+    allocated: SpinLock<DevPtsSlots, C>,
 }
 
 impl<C: CpuOps + Send + Sync + 'static> DevPtsFs<C> {
@@ -50,19 +66,22 @@ impl<C: CpuOps + Send + Sync + 'static> DevPtsFs<C> {
         Arc::new(Self {
             root,
             ptmx,
-            allocated: SpinLock::new(BTreeSet::new()),
+            allocated: SpinLock::new(DevPtsSlots::new()),
         })
     }
 
     /// Allocates the lowest available PTY slave number below [`DEVPTS_MAX_PTYS`].
     pub fn alloc_pty(&self) -> Result<u32> {
-        let mut set = self.allocated.lock_save_irq();
-        if set.len() >= DEVPTS_MAX_PTYS as usize {
+        let mut slots = self.allocated.lock_save_irq();
+        if slots.active >= DEVPTS_MAX_PTYS as usize {
             return Err(KernelError::NoSpace);
         }
-        for idx in 0..DEVPTS_MAX_PTYS {
-            if set.insert(idx) {
-                return Ok(idx);
+        for (word_idx, word) in slots.words.iter_mut().enumerate() {
+            let bit = word.trailing_ones();
+            if bit < 64 {
+                *word |= 1u64 << bit;
+                slots.active += 1;
+                return Ok((word_idx as u32) * 64 + bit);
             }
         }
         Err(KernelError::NoSpace)
@@ -70,13 +89,25 @@ impl<C: CpuOps + Send + Sync + 'static> DevPtsFs<C> {
 
     /// Releases a previously allocated PTY slave number.
     pub fn release_pty(&self, idx: u32) -> bool {
-        self.allocated.lock_save_irq().remove(&idx)
+        if idx >= DEVPTS_MAX_PTYS {
+            return false;
+        }
+        let mut slots = self.allocated.lock_save_irq();
+        let word_idx = (idx / 64) as usize;
+        let mask = 1u64 << (idx % 64);
+        if slots.words[word_idx] & mask != 0 {
+            slots.words[word_idx] &= !mask;
+            slots.active -= 1;
+            true
+        } else {
+            false
+        }
     }
 
     /// Returns the number of currently allocated PTY slave slots.
     #[must_use]
     pub fn active_ptys(&self) -> usize {
-        self.allocated.lock_save_irq().len()
+        self.allocated.lock_save_irq().active
     }
 
     /// Returns the fixed `/ptmx` inode.
