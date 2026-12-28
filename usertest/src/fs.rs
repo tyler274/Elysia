@@ -1135,28 +1135,13 @@ fn test_proc_fd_magic_link_semantics() {
         assert_eq!(&buf[..msg.len()], msg);
     }
     let dev_fd = format!("/dev/fd/{wfd}");
-    // Pipe O_PATH succeeds without blocking or altering writer counts.
-    drop(
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH)
-            .open(&dev_fd)
-            .expect("pipe O_PATH"),
-    );
-    // O_NOFOLLOW rejects with ELOOP; O_PATH | O_NOFOLLOW returns the symlink fd.
+    // O_NOFOLLOW rejects without O_PATH (ELOOP).
     let err = OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&dev_fd)
         .unwrap_err();
     assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
-    drop(
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-            .open(&dev_fd)
-            .expect("pipe O_PATH|O_NOFOLLOW"),
-    );
     // Re-open keeps reader EOF intact until all writer ends close.
     let mut w_dup = OpenOptions::new()
         .write(true)
@@ -1172,27 +1157,19 @@ fn test_proc_fd_magic_link_semantics() {
     // Closed reader + O_WRONLY | O_NONBLOCK -> ENXIO.
     let (r2, w2) = std::io::pipe().expect("pipe2");
     drop(r2);
+    let p_w2 = format!("/dev/fd/{}", w2.as_raw_fd());
     let err = OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(format!("/dev/fd/{}", w2.as_raw_fd()))
+        .open(&p_w2)
         .unwrap_err();
     assert_eq!(err.raw_os_error(), Some(libc::ENXIO));
-    drop(w2);
 
     // 2. Socket magic-link open returns ENXIO unless O_PATH is set.
     let (s0, s1) = UnixStream::pair().expect("socketpair");
     let spath = format!("/proc/self/fd/{}", s0.as_raw_fd());
     let err = OpenOptions::new().read(true).open(&spath).unwrap_err();
     assert_eq!(err.raw_os_error(), Some(libc::ENXIO));
-    drop(
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH)
-            .open(&spath)
-            .expect("socket O_PATH"),
-    );
-    drop((s0, s1));
 
     // 3. Unlinked regular file reopen has independent offset.
     let pid = std::process::id();
@@ -1219,9 +1196,24 @@ fn test_proc_fd_magic_link_semantics() {
     assert_eq!(uf.stream_position().expect("pos"), data.len() as u64);
     drop(u2);
 
-    // 4. Cross-UID isolation denies open and readlink on parent's /proc/<pid>/fd/<n>.
+    // 4. Raw libc O_PATH checks (std::fs::OpenOptions masks custom_flags with !O_ACCMODE,
+    // which strips O_PATH on musl where O_ACCMODE == O_PATH | 3) + cross-UID isolation.
     let denied = |e: std::io::Error| matches!(e.raw_os_error(), Some(libc::EPERM | libc::EACCES));
     let status = unsafe {
+        for (p, fl, label) in [
+            (&p_w2, libc::O_PATH, "pipe O_PATH"),
+            (
+                &p_w2,
+                libc::O_PATH | libc::O_NOFOLLOW,
+                "pipe O_PATH|O_NOFOLLOW",
+            ),
+            (&spath, libc::O_PATH, "socket O_PATH"),
+        ] {
+            let c = CString::new(p.as_str()).unwrap();
+            let fd = libc::open(c.as_ptr(), fl);
+            assert!(fd >= 0, "{label}: {:?}", std::io::Error::last_os_error());
+            assert_eq!(libc::close(fd), 0);
+        }
         let child = libc::fork();
         assert!(child >= 0);
         if child == 0 {
@@ -1240,7 +1232,7 @@ fn test_proc_fd_magic_link_semantics() {
         libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
         "status={status}"
     );
-    drop(uf);
+    drop((w2, s0, s1, uf));
 }
 
 register_test!(test_proc_fd_magic_link_semantics);
