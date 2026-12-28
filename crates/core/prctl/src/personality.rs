@@ -23,6 +23,23 @@ pub enum SecureBitsError {
     InvalidValue,
 }
 
+/// Validates and applies `prctl(PR_SET_KEEPCAPS, arg1)`, rejecting changes
+/// when `SECBIT_KEEP_CAPS_LOCKED` is set.
+pub const fn apply_keepcaps(current: u32, arg1: u64) -> Result<u32, SecureBitsError> {
+    let Ok(enable) = validate_keepcaps(arg1) else {
+        return Err(SecureBitsError::InvalidValue);
+    };
+    let next = if enable {
+        current | SECBIT_KEEP_CAPS
+    } else {
+        current & !SECBIT_KEEP_CAPS
+    };
+    if (current & SECBIT_KEEP_CAPS_LOCKED) != 0 && next != current {
+        return Err(SecureBitsError::NotPermitted);
+    }
+    Ok(next)
+}
+
 /// Validates and applies `prctl(PR_SET_SECUREBITS, requested)`.
 pub const fn apply_securebits(
     current: u32,
@@ -281,6 +298,22 @@ mod tests {
         );
         assert_eq!(clear_keepcaps_on_exec(SECBIT_KEEP_CAPS), 0);
         assert_eq!(clear_keepcaps_on_exec(locked), locked);
+        assert_eq!(apply_keepcaps(0, 1), Ok(SECBIT_KEEP_CAPS));
+        assert_eq!(apply_keepcaps(SECBIT_KEEP_CAPS, 0), Ok(0));
+        assert_eq!(apply_keepcaps(0, 2), Err(SecureBitsError::InvalidValue));
+        assert_eq!(
+            apply_keepcaps(SECBIT_KEEP_CAPS_LOCKED, 1),
+            Err(SecureBitsError::NotPermitted)
+        );
+        assert_eq!(
+            apply_keepcaps(SECBIT_KEEP_CAPS_LOCKED, 0),
+            Ok(SECBIT_KEEP_CAPS_LOCKED)
+        );
+        assert_eq!(
+            apply_keepcaps(locked, 0),
+            Err(SecureBitsError::NotPermitted)
+        );
+        assert_eq!(apply_keepcaps(locked, 1), Ok(locked));
     }
 }
 
@@ -354,6 +387,28 @@ mod kani_proofs {
             let immutable = locked | (locked >> 1);
             assert_eq!((cur ^ next) & immutable, 0);
             assert_eq!(next & locked, locked);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_apply_keepcaps_respects_lock() {
+        let cur: u32 = kani::any();
+        let arg1: u64 = kani::any();
+        match apply_keepcaps(cur, arg1) {
+            Ok(next) => {
+                assert!(arg1 <= 1);
+                if (cur & SECBIT_KEEP_CAPS_LOCKED) != 0 {
+                    assert_eq!(next, cur);
+                } else {
+                    assert_eq!((next & SECBIT_KEEP_CAPS) != 0, arg1 == 1);
+                }
+            }
+            Err(SecureBitsError::InvalidValue) => assert!(arg1 > 1),
+            Err(SecureBitsError::NotPermitted) => {
+                assert!(arg1 <= 1);
+                assert_ne!(cur & SECBIT_KEEP_CAPS_LOCKED, 0);
+                assert_ne!((cur & SECBIT_KEEP_CAPS) != 0, arg1 == 1);
+            }
         }
     }
 }

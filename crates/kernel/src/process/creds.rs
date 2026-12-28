@@ -49,14 +49,6 @@ impl Credentials {
         (self.securebits & prctl::personality::SECBIT_KEEP_CAPS) != 0
     }
 
-    pub fn set_keepcaps(&mut self, keepcaps: bool) {
-        if keepcaps {
-            self.securebits |= prctl::personality::SECBIT_KEEP_CAPS;
-        } else {
-            self.securebits &= !prctl::personality::SECBIT_KEEP_CAPS;
-        }
-    }
-
     pub fn securebits(&self) -> u32 {
         self.securebits
     }

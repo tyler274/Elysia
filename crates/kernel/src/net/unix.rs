@@ -184,6 +184,9 @@ impl Inbox {
         match self {
             Inbox::Pipe(ch) => ch.pipe.copy_from_user(buf, count).await,
             Inbox::Datagram(_) => {
+                if count > DEFAULT_UNIX_BUF_SIZE {
+                    return Err(KernelError::TooLarge);
+                }
                 let mut data = vec![0u8; count];
                 copy_from_user_slice(buf, &mut data).await?;
                 self.push_dgram(origin, data, cred)?;

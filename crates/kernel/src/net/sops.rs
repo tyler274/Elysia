@@ -222,7 +222,7 @@ pub(crate) async fn coalesce_dgram_iovs(iovs: &[IoVec]) -> Result<Vec<u8>> {
 pub(crate) async fn scatter_dgram_iovs(data: &[u8], iovs: &[IoVec]) -> Result<(usize, usize)> {
     let (mut off, mut cap) = (0usize, 0usize);
     for v in iovs {
-        cap += v.iov_len;
+        cap = cap.saturating_add(v.iov_len);
         let n = v.iov_len.min(data.len().saturating_sub(off));
         if n > 0 {
             copy_to_user_slice(&data[off..off + n], v.iov_base).await?;

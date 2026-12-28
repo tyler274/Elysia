@@ -14,6 +14,13 @@ use prctl::{
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use security::sud::{PR_SET_SYSCALL_USER_DISPATCH, SudConfig};
 
+fn map_secbits_err(e: personality::SecureBitsError) -> KernelError {
+    match e {
+        personality::SecureBitsError::NotPermitted => KernelError::NotPermitted,
+        personality::SecureBitsError::InvalidValue => KernelError::InvalidValue,
+    }
+}
+
 fn inv<T>(_: T) -> KernelError {
     KernelError::InvalidValue
 }
@@ -120,8 +127,10 @@ pub async fn sys_prctl(
     match op {
         personality::PR_GET_KEEPCAPS => Ok(shared.creds.lock_save_irq().keepcaps() as usize),
         personality::PR_SET_KEEPCAPS => {
-            let v = personality::validate_keepcaps(arg1).map_err(inv)?;
-            shared.creds.lock_save_irq().set_keepcaps(v);
+            let mut creds = shared.creds.lock_save_irq();
+            let next =
+                personality::apply_keepcaps(creds.securebits(), arg1).map_err(map_secbits_err)?;
+            creds.set_securebits(next);
             Ok(0)
         }
         PR_SET_PDEATHSIG => validate_pdeathsig(arg1).map(|_| 0).map_err(inv),
@@ -168,12 +177,8 @@ pub async fn sys_prctl(
         personality::PR_SET_SECUREBITS => {
             let mut creds = shared.creds.lock_save_irq();
             let cap = creds.caps.is_capable(CapabilitiesFlags::CAP_SETPCAP);
-            let next = personality::apply_securebits(creds.securebits(), arg1, cap).map_err(
-                |e| match e {
-                    personality::SecureBitsError::NotPermitted => KernelError::NotPermitted,
-                    personality::SecureBitsError::InvalidValue => KernelError::InvalidValue,
-                },
-            )?;
+            let next = personality::apply_securebits(creds.securebits(), arg1, cap)
+                .map_err(map_secbits_err)?;
             creds.set_securebits(next);
             Ok(0)
         }
