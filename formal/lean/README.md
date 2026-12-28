@@ -47,6 +47,9 @@ below against real files and symbols in `crates/` and `formal/verus/`.
 | `formal/lean/PseudofsMountParity.lean` | `ramfs_quota_bounded` | `crates/fs/mount/src/lib.rs` | `RamfsQuota` |
 | `formal/lean/PseudofsMountParity.lean` | `pids_max_admission_sound` | `crates/fs/fs-cgroup/src/lib.rs` | `pids_admission_allowed` |
 | `formal/lean/PseudofsMountParity.lean` | `devpts_alloc_below_cap` | `crates/fs/fs-dev/src/devpts.rs` | `DEVPTS_MAX_PTYS` |
+| `formal/lean/M45_22Stage2VfsNewMountApi.lean` | `fifo_table_bounded` | `formal/verus/m45_22_stage2_vfs_new_mount_api.rs` | `lemma_named_fifo_table_bounded` |
+| `formal/lean/M45_22Stage2VfsNewMountApi.lean` | `fsconfig_entries_bounded` | `formal/verus/m45_22_stage2_vfs_new_mount_api.rs` | `lemma_fscontext_entries_bounded` |
+| `formal/lean/M45_22Stage2VfsNewMountApi.lean` | `latch_fault_absorbing` | `crates/fs/mount/src/new_mount.rs` | `AtomicNewMountLatch` |
 
 ## Checking Locally
 

@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use alloc::{boxed::Box, collections::BTreeMap, format, string::String, sync::Arc, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use async_trait::async_trait;
 use core::{any::Any, time::Duration};
 use elysia_lib::{
@@ -25,13 +25,8 @@ use fs_bcachefs::{
     BCH_BLKSIZE, BCH_FT_DIR, BCH_FT_SYMLINK, BCH_SB_MAGIC, Bcachefs, BchError, BlockDev,
     MemBlockDev,
 };
-use log::warn;
 
-use crate::{
-    drivers::Driver,
-    fs::FilesystemDriver,
-    sync::{Mutex, SpinLock},
-};
+use crate::sync::{Mutex, SpinLock};
 
 /// Maximum block-device image size buffered in kernel heap memory (64 MiB).
 const MAX_BCACHEFS_MIRROR_BYTES: u64 = 64 * 1024 * 1024;
@@ -53,157 +48,24 @@ fn map_bch_err(err: BchError) -> KernelError {
     }
 }
 
+use super::{join_xattr_name, split_xattr_name};
+
 fn bch_ftype_to_vfs(ftype: u8) -> FileType {
-    match ftype {
-        BCH_FT_DIR => FileType::Directory,
-        BCH_FT_SYMLINK => FileType::Symlink,
-        _ => FileType::File,
-    }
+    super::ftype_to_vfs(ftype, BCH_FT_DIR, BCH_FT_SYMLINK)
 }
 
-fn split_xattr_name(name: &str) -> Result<(u8, &[u8])> {
-    let (idx, rest) = if let Some(rest) = name.strip_prefix("user.") {
-        (1, rest)
-    } else if let Some(rest) = name.strip_prefix("trusted.") {
-        (4, rest)
-    } else if let Some(rest) = name.strip_prefix("security.") {
-        (6, rest)
-    } else {
-        return Err(KernelError::NotSupported);
-    };
-    if rest.is_empty() {
-        return Err(KernelError::InvalidValue);
-    }
-    Ok((idx, rest.as_bytes()))
-}
+super::staged_block_dev!(
+    BCH_BLKSIZE,
+    MAX_BCACHEFS_MIRROR_BYTES,
+    MemBlockDev,
+    BlockDev,
+    fs_bcachefs::Result<()>,
+    map_bch_err
+);
 
-fn join_xattr_name(name_index: u8, name: &[u8]) -> Option<String> {
-    let prefix = match name_index {
-        1 => "user.",
-        4 => "trusted.",
-        6 => "security.",
-        _ => return None,
-    };
-    let tail = core::str::from_utf8(name).ok()?;
-    Some(format!("{prefix}{tail}"))
-}
-
-/// Sync-compatible wrapper recording dirty block numbers for async write-back.
-struct StagedBlockDev {
-    inner: MemBlockDev,
-    dirty_blocks: BTreeMap<u64, ()>,
-}
-
-impl StagedBlockDev {
-    async fn load_from(dev: &dyn BlockDevice) -> Result<Self> {
-        let dev_blk_sz = dev.block_size();
-        if dev_blk_sz == 0 || dev_blk_sz > BCH_BLKSIZE || !BCH_BLKSIZE.is_multiple_of(dev_blk_sz) {
-            return Err(KernelError::InvalidValue);
-        }
-        let total_bytes = dev.size_bytes().ok_or(KernelError::InvalidValue)?;
-        if total_bytes > MAX_BCACHEFS_MIRROR_BYTES {
-            return Err(KernelError::NotSupported);
-        }
-        let bch_blocks = total_bytes / (BCH_BLKSIZE as u64);
-        if bch_blocks == 0 {
-            return Err(KernelError::InvalidValue);
-        }
-        let byte_len = bch_blocks
-            .checked_mul(BCH_BLKSIZE as u64)
-            .ok_or(KernelError::InvalidValue)?;
-        let mut raw = vec![0u8; usize::try_from(byte_len).map_err(|_| KernelError::InvalidValue)?];
-        let mut off = 0usize;
-        while off < raw.len() {
-            let chunk = (raw.len() - off).min(BCH_BLKSIZE);
-            let lba = (off as u64) / (dev_blk_sz as u64);
-            dev.read(lba, &mut raw[off..off + chunk]).await?;
-            off += chunk;
-        }
-        let inner = MemBlockDev::from_bytes(raw).map_err(map_bch_err)?;
-        Ok(Self {
-            inner,
-            dirty_blocks: BTreeMap::new(),
-        })
-    }
-
-    fn take_dirty_blocks(&mut self) -> Vec<u64> {
-        core::mem::take(&mut self.dirty_blocks)
-            .into_keys()
-            .collect()
-    }
-
-    fn requeue_dirty(&mut self, blocks: &[u64]) {
-        for &blk in blocks {
-            self.dirty_blocks.insert(blk, ());
-        }
-    }
-}
-
-impl BlockDev for StagedBlockDev {
-    fn block_count(&self) -> u64 {
-        self.inner.block_count()
-    }
-
-    fn read_block(&self, blkaddr: u64, out: &mut [u8; BCH_BLKSIZE]) -> fs_bcachefs::Result<()> {
-        self.inner.read_block(blkaddr, out)
-    }
-
-    fn write_block(&mut self, blkaddr: u64, data: &[u8; BCH_BLKSIZE]) -> fs_bcachefs::Result<()> {
-        self.inner.write_block(blkaddr, data)?;
-        self.dirty_blocks.insert(blkaddr, ());
-        Ok(())
-    }
-
-    fn flush(&mut self) -> fs_bcachefs::Result<()> {
-        self.inner.flush()
-    }
-
-    fn discard(&mut self, start_blk: u64, len_blks: u64) -> fs_bcachefs::Result<()> {
-        self.inner.discard(start_blk, len_blks)
-    }
-}
-
-/// Filesystem driver registering `"bcachefs"` with the kernel driver manager.
-pub struct BcachefsFsDriver;
-
-impl BcachefsFsDriver {
-    /// Creates a new read/write bcachefs filesystem driver.
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Default for BcachefsFsDriver {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Driver for BcachefsFsDriver {
-    fn name(&self) -> &'static str {
-        "bcachefs"
-    }
-
-    fn as_filesystem_driver(self: Arc<Self>) -> Option<Arc<dyn FilesystemDriver>> {
-        Some(self)
-    }
-}
-
-#[async_trait]
-impl FilesystemDriver for BcachefsFsDriver {
-    async fn construct(
-        &self,
-        fs_id: u64,
-        device: Option<Box<dyn BlockDevice>>,
-    ) -> Result<Arc<dyn Filesystem>> {
-        let Some(dev) = device else {
-            warn!("Could not mount bcachefs with no block device");
-            return Err(KernelError::InvalidValue);
-        };
-        let fs = BcachefsFilesystem::mount(dev, fs_id).await?;
-        Ok(Arc::new(fs))
-    }
-}
+super::blk_fs_driver!(BcachefsFsDriver, "bcachefs", |dev, id| async move {
+    BcachefsFilesystem::mount(dev, id).await.map(Arc::new)
+});
 
 /// Mounted read/write bcachefs filesystem instance.
 #[derive(Clone)]
@@ -231,52 +93,23 @@ impl BcachefsFilesystem {
 
     async fn flush_dirty(&self) -> Result<()> {
         let _flush_guard = self.flush_lock.lock().await;
-        let dev_blk_sz = self.dev.block_size() as u64;
-        if dev_blk_sz == 0
-            || dev_blk_sz > BCH_BLKSIZE as u64
-            || !(BCH_BLKSIZE as u64).is_multiple_of(dev_blk_sz)
-        {
-            return Err(KernelError::InvalidValue);
-        }
-        let dirty = {
-            let mut guard = self.inner.lock_save_irq();
-            guard.sync_checkpoint(false).map_err(map_bch_err)?;
-            guard.dev_mut().take_dirty_blocks()
-        };
-        let mut buf = [0u8; BCH_BLKSIZE];
-        for (idx, &blk) in dirty.iter().enumerate() {
-            let read_res = {
-                let guard = self.inner.lock_save_irq();
-                guard.dev().read_block(blk, &mut buf)
-            };
-            if let Err(err) = read_res {
+        super::flush_staged_blocks::<BCH_BLKSIZE>(
+            &*self.dev,
+            || {
+                let mut g = self.inner.lock_save_irq();
+                g.sync_checkpoint(false).map_err(map_bch_err)?;
+                Ok(g.dev_mut().take_dirty_blocks())
+            },
+            |b, out| {
                 self.inner
                     .lock_save_irq()
-                    .dev_mut()
-                    .requeue_dirty(&dirty[idx..]);
-                return Err(map_bch_err(err));
-            }
-            let Some(byte_off) = blk.checked_mul(BCH_BLKSIZE as u64) else {
-                self.inner
-                    .lock_save_irq()
-                    .dev_mut()
-                    .requeue_dirty(&dirty[idx..]);
-                return Err(KernelError::InvalidValue);
-            };
-            let lba = byte_off / dev_blk_sz;
-            if let Err(err) = self.dev.write(lba, &buf).await {
-                self.inner
-                    .lock_save_irq()
-                    .dev_mut()
-                    .requeue_dirty(&dirty[idx..]);
-                return Err(err);
-            }
-        }
-        if let Err(err) = self.dev.sync().await {
-            self.inner.lock_save_irq().dev_mut().requeue_dirty(&dirty);
-            return Err(err);
-        }
-        Ok(())
+                    .dev()
+                    .read_block(b, out)
+                    .map_err(map_bch_err)
+            },
+            |d| self.inner.lock_save_irq().dev_mut().requeue_dirty(d),
+        )
+        .await
     }
 
     fn make_inode(&self, ino: u64) -> Arc<dyn Inode> {
@@ -325,22 +158,7 @@ impl Filesystem for BcachefsFilesystem {
     }
 }
 
-struct BcachefsDirStream {
-    entries: Vec<Dirent>,
-    idx: usize,
-}
-
-#[async_trait]
-impl DirStream for BcachefsDirStream {
-    async fn next_entry(&mut self) -> Result<Option<Dirent>> {
-        if let Some(entry) = self.entries.get(self.idx) {
-            self.idx += 1;
-            Ok(Some(entry.clone()))
-        } else {
-            Ok(None)
-        }
-    }
-}
+use super::VecDirStream;
 
 /// VFS inode handle for a mounted RW bcachefs filesystem.
 pub struct BcachefsVfsInode {
@@ -579,7 +397,7 @@ impl Inode for BcachefsVfsInode {
                 )
             })
             .collect();
-        Ok(Box::new(BcachefsDirStream {
+        Ok(Box::new(VecDirStream {
             entries: out,
             idx: 0,
         }))

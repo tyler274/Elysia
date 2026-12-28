@@ -41,7 +41,10 @@ use crate::{
             ioctl::sys_ioctl,
             iov::{sys_preadv, sys_preadv2, sys_pwritev, sys_pwritev2, sys_readv, sys_writev},
             listxattr::{sys_flistxattr, sys_listxattr, sys_llistxattr},
-            mount::{sys_fsopen, sys_mount, sys_mount_setattr, sys_open_tree, sys_umount2},
+            mount::{
+                sys_fsconfig, sys_fsmount, sys_fsopen, sys_fspick, sys_mount, sys_mount_setattr,
+                sys_move_mount, sys_open_tree, sys_umount2,
+            },
             removexattr::{sys_fremovexattr, sys_lremovexattr, sys_removexattr},
             rw::{sys_pread64, sys_pwrite64, sys_read, sys_write},
             seek::sys_lseek,
@@ -1112,7 +1115,11 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             .await
         }
         0x125 => Err(KernelError::NotSupported),
+        0x1ad => sys_move_mount(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _, arg5 as _).await,
         0x1ae => sys_fsopen(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
+        0x1af => sys_fsconfig(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _, arg5 as _).await,
+        0x1b0 => sys_fsmount(&ctx, arg1 as _, arg2 as _, arg3 as _).await,
+        0x1b1 => sys_fspick(&ctx, arg1 as _, arg2 as _, arg3 as _).await,
         0x1a8 => {
             sys_pidfd_send_signal(
                 &ctx,

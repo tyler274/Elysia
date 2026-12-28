@@ -1,0 +1,37 @@
+[[entry]]
+proof = "formal/verus/m45_22_stage2_vfs_new_mount_api.rs"
+targets = [
+    "crates/fs/pipe/src/lib.rs",
+    "crates/fs/mount/src/new_mount.rs",
+]
+symbols = [
+    "FifoCounts",
+    "try_open_fifo",
+    "close_fifo_end",
+    "validate_fsopen_flags",
+    "validate_fspick_flags",
+    "validate_fsmount_req",
+    "validate_move_mount_flags",
+    "decode_fsconfig_cmd",
+    "FsContextPhase",
+    "FsContextState",
+    "AtomicNewMountLatch",
+]
+constants = { FSOPEN_CLOEXEC = 1, FSMOUNT_CLOEXEC = 1, MOVE_MOUNT_SET_GROUP = 0x100, MAX_FS_CONFIG_ENTRIES = 32, MAX_NAMED_FIFOS = 256, NEW_MOUNT_EPOCH_SHIFT = 1, NEW_MOUNT_FAULT_BIT = 1 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/M45_22Stage2VfsNewMountApi.lean"
+targets = [
+    "crates/fs/pipe/src/lib.rs",
+    "crates/fs/mount/src/new_mount.rs",
+    "formal/verus/m45_22_stage2_vfs_new_mount_api.rs",
+]
+symbols = [
+    "try_open_fifo",
+    "close_fifo_end",
+    "decode_fsconfig_cmd",
+    "FsContextPhase",
+    "AtomicNewMountLatch",
+]
+binding = "model-bound"

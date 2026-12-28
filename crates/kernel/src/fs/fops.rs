@@ -217,6 +217,10 @@ pub trait FileOps: Send + Sync {
         None
     }
 
+    fn as_mount_fd(&mut self) -> Option<&mut dyn core::any::Any> {
+        None
+    }
+
     /// Returns `Some(Ok((backing, sub_offset)))` when a device file (e.g. DRM
     /// `/dev/dri/card0` dumb buffer) supports `MAP_SHARED` `mmap` at `offset`,
     /// `Some(Err(err))` when a device-mappable fd rejects `offset`/`len`, or

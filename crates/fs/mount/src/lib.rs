@@ -7,6 +7,9 @@
 
 extern crate alloc;
 
+pub mod new_mount;
+pub use new_mount::*;
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -493,7 +496,7 @@ pub const fn validate_mount_setattr_req(
     Ok(())
 }
 
-const fn mount_attr_to_flags(attrs: u64) -> MountFlags {
+pub(crate) const fn mount_attr_to_flags(attrs: u64) -> MountFlags {
     let mut bits = 0u64;
     if (attrs & MOUNT_ATTR_RDONLY) != 0 {
         bits |= MountFlags::MS_RDONLY.bits();

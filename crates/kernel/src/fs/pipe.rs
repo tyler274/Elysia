@@ -3,30 +3,24 @@ use crate::{
     kernel::kpipe::KPipe,
     memory::uaccess::copy_to_user,
     process::{
-        fd_table::Fd,
+        fd_table::{Fd, FdFlags},
         thread_group::signal::{InterruptResult, Interruptable, SigId},
     },
     sched::{current_work, syscall_ctx::ProcessCtx},
-    sync::CondVar,
+    sync::{CondVar, SpinLock},
 };
-use core::pin::Pin;
-
-use super::{
-    fops::FileOps,
-    open_file::{FileCtx, OpenFile},
-};
-use alloc::{boxed::Box, sync::Arc};
+use alloc::{boxed::Box, collections::BTreeMap, sync::Arc};
 use async_trait::async_trait;
-use core::any::Any;
 use core::{
+    any::Any,
     future,
-    pin::pin,
+    pin::{Pin, pin},
     sync::atomic::{AtomicU64, Ordering},
     task::Poll,
     time::Duration,
 };
 use elysia_lib::{
-    error::{KernelError, Result},
+    error::{FsError, KernelError, Result},
     fs::{
         FileType, Inode, InodeId, OpenFlags, SeekFrom,
         attr::{FileAttr, FilePermissions},
@@ -41,8 +35,14 @@ use elysia_lib::{
 };
 use futures::FutureExt;
 use pipe::{
-    BlockingReadPoll, NonblockReadDecision, PIPE_INODE_MODE, WritePoll, decide_blocking_read,
-    decide_nonblock_read, decide_write,
+    BlockingReadPoll, FifoCounts, FifoOpenAction, MAX_NAMED_FIFOS, NonblockReadDecision,
+    PIPE_INODE_MODE, WritePoll, close_fifo_end, decide_blocking_read, decide_nonblock_read,
+    decide_write, try_open_fifo,
+};
+
+use super::{
+    fops::FileOps,
+    open_file::{FileCtx, OpenFile},
 };
 
 struct PipeInode {
@@ -57,7 +57,6 @@ impl Inode for PipeInode {
     fn id(&self) -> InodeId {
         self.id
     }
-
     async fn getattr(&self) -> Result<FileAttr> {
         Ok(FileAttr {
             id: self.id,
@@ -75,43 +74,39 @@ impl Inode for PipeInode {
             gid: self.gid,
         })
     }
-
     fn as_any(&self) -> &dyn Any {
         self
     }
 }
 
 #[derive(Clone)]
-struct PipeInner {
+struct PipeChan {
     buf: KPipe,
-    other_side_gone: CondVar<bool>,
+    counts: CondVar<FifoCounts>,
 }
 
-impl PipeInner {}
+static FIFOS: SpinLock<BTreeMap<(u64, u64), Arc<PipeChan>>> = SpinLock::new(BTreeMap::new());
 
-struct PipeReader {
-    inner: PipeInner,
+struct PipeEnd {
+    chan: Arc<PipeChan>,
+    fifo_key: Option<(u64, u64)>,
+    can_read: bool,
+    can_write: bool,
 }
 
-impl PipeReader {
+impl PipeEnd {
     async fn do_read(&self, read_fut: impl Future<Output = Result<usize>>) -> Result<usize> {
-        let mut read_fut = pin!(read_fut);
-        let mut gone_fut =
-            pin!(
-                self.inner
-                    .other_side_gone
-                    .wait_until(|gone| if *gone { Some(()) } else { None })
-            );
-
+        let mut rf = pin!(read_fut);
+        let mut gf = pin!(
+            self.chan
+                .counts
+                .wait_until(|c| (c.writers == 0).then_some(()))
+        );
         match future::poll_fn(move |cx| {
-            // Check the consumption future first, before we check whether the
-            // other side of the pipe has gone. This ensures we drain the buffer
-            // first.
-            let read_poll = read_fut.as_mut().poll(cx);
-            let gone_ready =
-                matches!(read_poll, Poll::Pending) && gone_fut.as_mut().poll(cx).is_ready();
-            match decide_blocking_read(read_poll.is_ready(), gone_ready) {
-                BlockingReadPoll::DataReady => read_poll,
+            let rp = rf.as_mut().poll(cx);
+            let gone = matches!(rp, Poll::Pending) && gf.as_mut().poll(cx).is_ready();
+            match decide_blocking_read(rp.is_ready(), gone) {
+                BlockingReadPoll::DataReady => rp,
                 BlockingReadPoll::Eof => Poll::Ready(Ok(0)),
                 BlockingReadPoll::Pending => Poll::Pending,
             }
@@ -123,151 +118,86 @@ impl PipeReader {
             InterruptResult::Uninterrupted(r) => r,
         }
     }
-}
 
-#[async_trait]
-impl FileOps for PipeReader {
-    fn is_pipe(&self) -> bool {
-        true
-    }
-
-    fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
-        let inner = self.inner.clone();
-        Box::pin(async move {
-            let mut read_fut = Box::pin(inner.buf.read_ready().fuse());
-            let mut gone_cond = Box::pin(
-                inner
-                    .other_side_gone
-                    .wait_until(|gone| if *gone { Some(()) } else { None })
-                    .fuse(),
-            );
-
-            futures::select_biased! {
-                _ = read_fut => Ok(()),
-                _ = gone_cond => Ok(()),
-            }
-        })
-    }
-
-    async fn read(&mut self, ctx: &mut FileCtx, u_buf: UA, count: usize) -> Result<usize> {
-        if count == 0 {
-            return Ok(0);
-        }
-        if ctx.flags.contains(OpenFlags::O_NONBLOCK) {
-            let n = self.inner.buf.try_copy_to_user(u_buf, count).await?;
-            let mut is_gone = false;
-            if n == 0 {
-                self.inner.other_side_gone.update(|g| {
-                    is_gone = *g;
-                    WakeupType::None
-                });
-            }
-            return match decide_nonblock_read(n, is_gone) {
-                NonblockReadDecision::Bytes(bytes) => Ok(bytes),
-                NonblockReadDecision::Eof => Ok(0),
-                NonblockReadDecision::WouldBlock => Err(KernelError::TryAgain),
-            };
-        }
-        self.readat(u_buf, count, 0).await
-    }
-
-    async fn readat(&mut self, u_buf: UA, count: usize, _offset: u64) -> Result<usize> {
-        if count == 0 {
-            return Ok(0);
-        }
-
-        self.do_read(self.inner.buf.copy_to_user(u_buf, count))
-            .await
-    }
-
-    async fn write(&mut self, _ctx: &mut FileCtx, _buf: UA, _count: usize) -> Result<usize> {
-        Err(KernelError::BadFd)
-    }
-
-    async fn writeat(&mut self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
-        Err(KernelError::BadFd)
-    }
-
-    async fn seek(&mut self, _ctx: &mut FileCtx, _pos: SeekFrom) -> Result<u64> {
-        Err(KernelError::SeekPipe)
-    }
-
-    async fn splice_into(
-        &mut self,
-        _ctx: &mut FileCtx,
-        kbuf: &KPipe,
-        count: usize,
-    ) -> Result<usize> {
-        self.do_read(async { Ok(kbuf.splice_from(&self.inner.buf, count).await) })
-            .await
-    }
-}
-
-impl Drop for PipeReader {
-    fn drop(&mut self) {
-        // notify any writers that the read end of the pipe has gone.
-        self.inner.other_side_gone.update(|gone| {
-            *gone = true;
-            WakeupType::All
-        });
-    }
-}
-
-struct PipeWriter {
-    inner: PipeInner,
-}
-
-impl PipeWriter {
     async fn do_write(&self, write_fut: impl Future<Output = Result<usize>>) -> Result<usize> {
-        let mut write_fut = pin!(write_fut);
-        let mut gone_fut =
-            pin!(
-                self.inner
-                    .other_side_gone
-                    .wait_until(|gone| if *gone { Some(()) } else { None })
-            );
-
-        future::poll_fn(move |cx| {
-            // Check the gone future first, before we write data into the
-            // buffer. There's no point writing data if there's no consumer!
-            let gone_ready = gone_fut.as_mut().poll(cx).is_ready();
-            let write_poll = if gone_ready {
+        let mut wf = pin!(write_fut);
+        let mut gf = pin!(
+            self.chan
+                .counts
+                .wait_until(|c| (c.readers == 0).then_some(()))
+        );
+        match future::poll_fn(move |cx| {
+            let gone = gf.as_mut().poll(cx).is_ready();
+            let wp = if gone {
                 Poll::Pending
             } else {
-                write_fut.as_mut().poll(cx)
+                wf.as_mut().poll(cx)
             };
-            match decide_write(gone_ready, write_poll.is_ready()) {
+            match decide_write(gone, wp.is_ready()) {
                 WritePoll::BrokenPipe => {
                     current_work().process.deliver_signal(SigId::SIGPIPE);
                     Poll::Ready(Err(KernelError::BrokenPipe))
                 }
-                WritePoll::DataReady => write_poll,
+                WritePoll::DataReady => wp,
                 WritePoll::Pending => Poll::Pending,
             }
         })
+        .interruptable()
         .await
+        {
+            InterruptResult::Interrupted => Err(KernelError::Interrupted),
+            InterruptResult::Uninterrupted(r) => r,
+        }
+    }
+}
+
+impl Drop for PipeEnd {
+    fn drop(&mut self) {
+        let mut empty = false;
+        self.chan.counts.update(|c| {
+            empty = close_fifo_end(c, self.can_read, self.can_write);
+            WakeupType::All
+        });
+        if empty && let Some(key) = self.fifo_key {
+            let mut map = FIFOS.lock_save_irq();
+            if map.get(&key).is_some_and(|e| Arc::ptr_eq(e, &self.chan)) {
+                let mut idle = false;
+                self.chan.counts.update(|c| {
+                    idle = c.readers == 0 && c.writers == 0;
+                    WakeupType::None
+                });
+                if idle {
+                    map.remove(&key);
+                }
+            }
+        }
     }
 }
 
 #[async_trait]
-impl FileOps for PipeWriter {
+impl FileOps for PipeEnd {
     fn is_pipe(&self) -> bool {
         true
     }
-
-    fn poll_write_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
-        let inner = self.inner.clone();
+    fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        let chan = self.chan.clone();
         Box::pin(async move {
-            let mut write_fut = Box::pin(inner.buf.write_ready());
-            let mut gone_cond = Box::pin(
-                inner
-                    .other_side_gone
-                    .wait_until(|gone| if *gone { Some(()) } else { None }),
+            let mut rf = Box::pin(chan.buf.read_ready().fuse());
+            let mut gf = Box::pin(
+                chan.counts
+                    .wait_until(|c| (c.writers == 0).then_some(()))
+                    .fuse(),
             );
-
+            futures::select_biased! { _ = rf => Ok(()), _ = gf => Ok(()) }
+        })
+    }
+    fn poll_write_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
+        let chan = self.chan.clone();
+        Box::pin(async move {
+            let mut wf = Box::pin(chan.buf.write_ready());
+            let mut gf = Box::pin(chan.counts.wait_until(|c| (c.readers == 0).then_some(())));
             future::poll_fn(move |cx| {
-                if write_fut.as_mut().poll(cx).is_ready() || gone_cond.as_mut().poll(cx).is_ready()
-                {
+                if wf.as_mut().poll(cx).is_ready() || gf.as_mut().poll(cx).is_ready() {
                     Poll::Ready(Ok(()))
                 } else {
                     Poll::Pending
@@ -276,74 +206,105 @@ impl FileOps for PipeWriter {
             .await
         })
     }
-
-    async fn read(&mut self, _ctx: &mut FileCtx, _buf: UA, _count: usize) -> Result<usize> {
-        Err(KernelError::BadFd)
-    }
-
-    async fn readat(&mut self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
-        Err(KernelError::BadFd)
-    }
-
-    async fn write(&mut self, _ctx: &mut FileCtx, u_buf: UA, count: usize) -> Result<usize> {
-        self.writeat(u_buf, count, 0).await
-    }
-
-    async fn writeat(&mut self, u_buf: UA, count: usize, _offset: u64) -> Result<usize> {
+    async fn read(&mut self, ctx: &mut FileCtx, u_buf: UA, count: usize) -> Result<usize> {
+        if !self.can_read {
+            return Err(KernelError::BadFd);
+        }
         if count == 0 {
             return Ok(0);
         }
-
-        self.do_write(self.inner.buf.copy_from_user(u_buf, count))
+        if ctx.flags.contains(OpenFlags::O_NONBLOCK) {
+            let n = self.chan.buf.try_copy_to_user(u_buf, count).await?;
+            let mut gone = false;
+            if n == 0 {
+                self.chan.counts.update(|c| {
+                    gone = c.writers == 0;
+                    WakeupType::None
+                });
+            }
+            return match decide_nonblock_read(n, gone) {
+                NonblockReadDecision::Bytes(b) => Ok(b),
+                NonblockReadDecision::Eof => Ok(0),
+                NonblockReadDecision::WouldBlock => Err(KernelError::TryAgain),
+            };
+        }
+        self.readat(u_buf, count, 0).await
+    }
+    async fn readat(&mut self, u_buf: UA, count: usize, _off: u64) -> Result<usize> {
+        if !self.can_read {
+            return Err(KernelError::BadFd);
+        }
+        if count == 0 {
+            return Ok(0);
+        }
+        self.do_read(self.chan.buf.copy_to_user(u_buf, count)).await
+    }
+    async fn write(&mut self, _ctx: &mut FileCtx, u_buf: UA, count: usize) -> Result<usize> {
+        self.writeat(u_buf, count, 0).await
+    }
+    async fn writeat(&mut self, u_buf: UA, count: usize, _off: u64) -> Result<usize> {
+        if !self.can_write {
+            return Err(KernelError::BadFd);
+        }
+        if count == 0 {
+            return Ok(0);
+        }
+        self.do_write(self.chan.buf.copy_from_user(u_buf, count))
             .await
     }
-
     async fn seek(&mut self, _ctx: &mut FileCtx, _pos: SeekFrom) -> Result<u64> {
         Err(KernelError::SeekPipe)
     }
-
+    async fn splice_into(
+        &mut self,
+        _ctx: &mut FileCtx,
+        kbuf: &KPipe,
+        count: usize,
+    ) -> Result<usize> {
+        if !self.can_read {
+            return Err(KernelError::InvalidValue);
+        }
+        self.do_read(async { Ok(kbuf.splice_from(&self.chan.buf, count).await) })
+            .await
+    }
     async fn splice_from(
         &mut self,
         _ctx: &mut FileCtx,
         kbuf: &KPipe,
         count: usize,
     ) -> Result<usize> {
-        self.do_write(async { Ok(self.inner.buf.splice_from(kbuf, count).await) })
+        if !self.can_write {
+            return Err(KernelError::InvalidValue);
+        }
+        self.do_write(async { Ok(self.chan.buf.splice_from(kbuf, count).await) })
             .await
-    }
-}
-
-impl Drop for PipeWriter {
-    fn drop(&mut self) {
-        // notify any readers that the write end of the pipe has gone.
-        self.inner.other_side_gone.update(|gone| {
-            *gone = true;
-            WakeupType::All
-        });
     }
 }
 
 pub async fn sys_pipe2(ctx: &ProcessCtx, fds: TUA<[Fd; 2]>, flags: u32) -> Result<usize> {
     let flags = OpenFlags::from_bits_retain(flags);
-
-    let kbuf = KPipe::new()?;
-    let condvar = CondVar::new(false);
-
-    let inner = PipeInner {
-        buf: kbuf,
-        other_side_gone: condvar,
+    let chan = Arc::new(PipeChan {
+        buf: KPipe::new()?,
+        counts: CondVar::new(FifoCounts {
+            readers: 1,
+            writers: 1,
+        }),
+    });
+    let reader = PipeEnd {
+        chan: chan.clone(),
+        fifo_key: None,
+        can_read: true,
+        can_write: false,
     };
-
-    let reader = PipeReader {
-        inner: inner.clone(),
+    let writer = PipeEnd {
+        chan,
+        fifo_key: None,
+        can_read: false,
+        can_write: true,
     };
-
-    let writer = PipeWriter { inner };
-
     let (read_fd, write_fd) = {
         static INODE_ID: AtomicU64 = AtomicU64::new(0);
-        let mut fds = ctx.task().fd_table.lock_save_irq();
-
+        let mut fdt = ctx.task().fd_table.lock_save_irq();
         let inode = {
             let creds = ctx.task().creds.lock_save_irq();
             Arc::new(PipeInode {
@@ -353,42 +314,113 @@ pub async fn sys_pipe2(ctx: &ProcessCtx, fds: TUA<[Fd; 2]>, flags: u32) -> Resul
                 gid: creds.gid(),
             })
         };
-
-        // Per Linux pipe2(2), the read end is always O_RDONLY and the write
-        // end is always O_WRONLY (required by glibc `fdopen(pipe_wfd, "w")`).
-        let status_flags = flags & !(OpenFlags::O_CLOEXEC | OpenFlags::O_ACCMODE);
-        let mut read_file = OpenFile::new(Box::new(reader), status_flags | OpenFlags::O_RDONLY);
-        let mut write_file = OpenFile::new(Box::new(writer), status_flags | OpenFlags::O_WRONLY);
-
-        read_file.update(inode.clone(), PathBuf::new());
-        write_file.update(inode, PathBuf::new());
-
-        let fd_flags = if flags.contains(OpenFlags::O_CLOEXEC) {
-            crate::process::fd_table::FdFlags::CLOEXEC
+        let sf = flags & !(OpenFlags::O_CLOEXEC | OpenFlags::O_ACCMODE);
+        let (mut rf, mut wf) = (
+            OpenFile::new(Box::new(reader), sf | OpenFlags::O_RDONLY),
+            OpenFile::new(Box::new(writer), sf | OpenFlags::O_WRONLY),
+        );
+        rf.update(inode.clone(), PathBuf::new());
+        wf.update(inode, PathBuf::new());
+        let ff = if flags.contains(OpenFlags::O_CLOEXEC) {
+            FdFlags::CLOEXEC
         } else {
-            crate::process::fd_table::FdFlags::empty()
+            FdFlags::empty()
         };
-
-        let read_fd = fds.insert_with_flags(Arc::new(read_file), fd_flags)?;
-        let write_fd = match fds.insert_with_flags(Arc::new(write_file), fd_flags) {
+        let rfd = fdt.insert_with_flags(Arc::new(rf), ff)?;
+        let wfd = match fdt.insert_with_flags(Arc::new(wf), ff) {
             Ok(fd) => fd,
             Err(e) => {
-                fds.remove(read_fd);
+                fdt.remove(rfd);
                 return Err(e);
             }
         };
-
-        (read_fd, write_fd)
+        (rfd, wfd)
     };
-
-    // copy_to_user will only EFAULT
     if let Err(e) = copy_to_user(fds, [read_fd as _, write_fd as _]).await {
-        // Clean up the file descriptors we created.
-        let mut fds = ctx.task().fd_table.lock_save_irq();
-        fds.remove(read_fd);
-        fds.remove(write_fd);
+        let mut fdt = ctx.task().fd_table.lock_save_irq();
+        fdt.remove(read_fd);
+        fdt.remove(write_fd);
         return Err(e);
     }
-
     Ok(0)
+}
+
+pub(crate) async fn open_fifo(key: (u64, u64), flags: OpenFlags) -> Result<Box<dyn FileOps>> {
+    let acc = flags & OpenFlags::O_ACCMODE;
+    let (can_read, can_write) = (acc != OpenFlags::O_WRONLY, acc != OpenFlags::O_RDONLY);
+    let nonblock = flags.contains(OpenFlags::O_NONBLOCK);
+    let chan = {
+        let mut map = FIFOS.lock_save_irq();
+        if let Some(c) = map.get(&key) {
+            c.clone()
+        } else {
+            if map.len() >= MAX_NAMED_FIFOS {
+                map.retain(|_, v| {
+                    let mut idle = false;
+                    v.counts.update(|c| {
+                        idle = c.readers == 0 && c.writers == 0;
+                        WakeupType::None
+                    });
+                    !idle
+                });
+                if map.len() >= MAX_NAMED_FIFOS {
+                    return Err(KernelError::NoSpace);
+                }
+            }
+            let c = Arc::new(PipeChan {
+                buf: KPipe::new()?,
+                counts: CondVar::new(FifoCounts::default()),
+            });
+            map.insert(key, c.clone());
+            c
+        }
+    };
+    let mut action = FifoOpenAction::Ready;
+    chan.counts.update(|c| {
+        action = try_open_fifo(c, can_read, can_write, nonblock);
+        if action == FifoOpenAction::NoReaderEnxio {
+            WakeupType::None
+        } else {
+            WakeupType::All
+        }
+    });
+    if action == FifoOpenAction::NoReaderEnxio {
+        let mut map = FIFOS.lock_save_irq();
+        if map.get(&key).is_some_and(|e| Arc::ptr_eq(e, &chan)) {
+            let mut idle = false;
+            chan.counts.update(|c| {
+                idle = c.readers == 0 && c.writers == 0;
+                WakeupType::None
+            });
+            if idle {
+                map.remove(&key);
+            }
+        }
+        return Err(FsError::NoDeviceOrAddress.into());
+    }
+    let end = PipeEnd {
+        chan: chan.clone(),
+        fifo_key: Some(key),
+        can_read,
+        can_write,
+    };
+    let wait_res = match action {
+        FifoOpenAction::WaitWriter => Some(
+            chan.counts
+                .wait_until(|c| (c.writers > 0).then_some(()))
+                .interruptable()
+                .await,
+        ),
+        FifoOpenAction::WaitReader => Some(
+            chan.counts
+                .wait_until(|c| (c.readers > 0).then_some(()))
+                .interruptable()
+                .await,
+        ),
+        _ => None,
+    };
+    if matches!(wait_res, Some(InterruptResult::Interrupted)) {
+        return Err(KernelError::Interrupted);
+    }
+    Ok(Box::new(end))
 }

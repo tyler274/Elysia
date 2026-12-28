@@ -45,6 +45,77 @@ pub enum WritePoll {
     Pending,
 }
 
+/// Hard cap on simultaneously tracked named FIFO channels (`CWE-400`).
+pub const MAX_NAMED_FIFOS: usize = 256;
+
+/// Reader/writer open-end reference counts for a shared pipe or named FIFO.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FifoCounts {
+    /// Active read-capable descriptors.
+    pub readers: usize,
+    /// Active write-capable descriptors.
+    pub writers: usize,
+}
+
+/// Outcome of deciding whether opening a named FIFO may proceed immediately.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FifoOpenAction {
+    /// Open completes immediately.
+    Ready,
+    /// Block waiting for a writer to open.
+    WaitWriter,
+    /// Block waiting for a reader to open.
+    WaitReader,
+    /// Reject with `ENXIO` (`O_WRONLY | O_NONBLOCK` with no reader).
+    NoReaderEnxio,
+}
+
+/// Applies POSIX named FIFO `open(2)` rules to `counts`.
+///
+/// Updates `counts` in place when the open is accepted (even if it must wait
+/// for a peer) and leaves `counts` unchanged when returning
+/// [`FifoOpenAction::NoReaderEnxio`].
+pub const fn try_open_fifo(
+    counts: &mut FifoCounts,
+    can_read: bool,
+    can_write: bool,
+    nonblock: bool,
+) -> FifoOpenAction {
+    if can_write && !can_read && nonblock && counts.readers == 0 {
+        return FifoOpenAction::NoReaderEnxio;
+    }
+    if can_read {
+        counts.readers = counts.readers.saturating_add(1);
+    }
+    if can_write {
+        counts.writers = counts.writers.saturating_add(1);
+    }
+    if nonblock || can_read == can_write {
+        FifoOpenAction::Ready
+    } else if can_read {
+        if counts.writers > 0 {
+            FifoOpenAction::Ready
+        } else {
+            FifoOpenAction::WaitWriter
+        }
+    } else if counts.readers > 0 {
+        FifoOpenAction::Ready
+    } else {
+        FifoOpenAction::WaitReader
+    }
+}
+
+/// Decrements active reader/writer counts and returns `true` when both reach zero.
+pub const fn close_fifo_end(counts: &mut FifoCounts, can_read: bool, can_write: bool) -> bool {
+    if can_read {
+        counts.readers = counts.readers.saturating_sub(1);
+    }
+    if can_write {
+        counts.writers = counts.writers.saturating_sub(1);
+    }
+    counts.readers == 0 && counts.writers == 0
+}
+
 /// Decides the result of an `O_NONBLOCK` pipe read.
 #[must_use]
 pub const fn decide_nonblock_read(bytes_read: usize, writer_gone: bool) -> NonblockReadDecision {
@@ -111,6 +182,45 @@ mod tests {
         assert_eq!(decide_write(false, true), WritePoll::DataReady);
         assert_eq!(decide_write(false, false), WritePoll::Pending);
     }
+
+    #[test]
+    fn fifo_open_close_posix_matrix() {
+        let mut c = FifoCounts::default();
+        assert_eq!(
+            try_open_fifo(&mut c, false, true, true),
+            FifoOpenAction::NoReaderEnxio
+        );
+        assert_eq!(c, FifoCounts::default());
+        assert_eq!(
+            try_open_fifo(&mut c, true, false, false),
+            FifoOpenAction::WaitWriter
+        );
+        assert_eq!(
+            c,
+            FifoCounts {
+                readers: 1,
+                writers: 0
+            }
+        );
+        assert_eq!(
+            try_open_fifo(&mut c, false, true, true),
+            FifoOpenAction::Ready
+        );
+        assert_eq!(
+            c,
+            FifoCounts {
+                readers: 1,
+                writers: 1
+            }
+        );
+        assert!(!close_fifo_end(&mut c, true, false));
+        assert!(close_fifo_end(&mut c, false, true));
+        assert_eq!(
+            try_open_fifo(&mut c, true, true, false),
+            FifoOpenAction::Ready
+        );
+        assert!(close_fifo_end(&mut c, true, true));
+    }
 }
 
 #[cfg(kani)]
@@ -130,6 +240,24 @@ mod kani_proofs {
         let rw: bool = kani::any();
         if gone {
             assert_eq!(decide_write(true, rw), WritePoll::BrokenPipe);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_fifo_enxio_preserves_counts() {
+        let r: usize = kani::any();
+        let w: usize = kani::any();
+        let mut c = FifoCounts {
+            readers: r,
+            writers: w,
+        };
+        if r == 0 && w < usize::MAX {
+            assert_eq!(
+                try_open_fifo(&mut c, false, true, true),
+                FifoOpenAction::NoReaderEnxio
+            );
+            assert_eq!(c.readers, 0);
+            assert_eq!(c.writers, w);
         }
     }
 }

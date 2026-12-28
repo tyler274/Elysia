@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use alloc::{boxed::Box, collections::BTreeMap, format, string::String, sync::Arc, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use async_trait::async_trait;
 use core::{any::Any, time::Duration};
 use elysia_lib::{
@@ -25,13 +25,8 @@ use fs_f2fs::{
     BlockDev, F2FS_BLKSIZE, F2FS_CASEFOLD_FL, F2FS_FT_DIR, F2FS_FT_SYMLINK, F2FS_SUPER_MAGIC, F2fs,
     F2fsError, MemBlockDev,
 };
-use log::warn;
 
-use crate::{
-    drivers::Driver,
-    fs::FilesystemDriver,
-    sync::{Mutex, SpinLock},
-};
+use crate::sync::{Mutex, SpinLock};
 
 /// Maximum block-device image size buffered in kernel heap memory (64 MiB).
 const MAX_F2FS_MIRROR_BYTES: u64 = 64 * 1024 * 1024;
@@ -51,158 +46,24 @@ fn map_f2fs_err(err: F2fsError) -> KernelError {
     }
 }
 
+use super::{join_xattr_name, split_xattr_name};
+
 fn f2fs_ftype_to_vfs(ftype: u8) -> FileType {
-    match ftype {
-        F2FS_FT_DIR => FileType::Directory,
-        F2FS_FT_SYMLINK => FileType::Symlink,
-        _ => FileType::File,
-    }
+    super::ftype_to_vfs(ftype, F2FS_FT_DIR, F2FS_FT_SYMLINK)
 }
 
-fn split_xattr_name(name: &str) -> Result<(u8, &[u8])> {
-    let (idx, rest) = if let Some(rest) = name.strip_prefix("user.") {
-        (1, rest)
-    } else if let Some(rest) = name.strip_prefix("trusted.") {
-        (4, rest)
-    } else if let Some(rest) = name.strip_prefix("security.") {
-        (6, rest)
-    } else {
-        return Err(KernelError::NotSupported);
-    };
-    if rest.is_empty() {
-        return Err(KernelError::InvalidValue);
-    }
-    Ok((idx, rest.as_bytes()))
-}
+super::staged_block_dev!(
+    F2FS_BLKSIZE,
+    MAX_F2FS_MIRROR_BYTES,
+    MemBlockDev,
+    BlockDev,
+    fs_f2fs::Result<()>,
+    map_f2fs_err
+);
 
-fn join_xattr_name(name_index: u8, name: &[u8]) -> Option<String> {
-    let prefix = match name_index {
-        1 => "user.",
-        4 => "trusted.",
-        6 => "security.",
-        _ => return None,
-    };
-    let tail = core::str::from_utf8(name).ok()?;
-    Some(format!("{prefix}{tail}"))
-}
-
-/// Sync-compatible wrapper recording dirty blocks to write back to the async [`BlockDevice`].
-struct StagedBlockDev {
-    inner: MemBlockDev,
-    dirty_blocks: BTreeMap<u64, ()>,
-}
-
-impl StagedBlockDev {
-    async fn load_from(dev: &dyn BlockDevice) -> Result<Self> {
-        let dev_blk_sz = dev.block_size();
-        if dev_blk_sz == 0 || dev_blk_sz > F2FS_BLKSIZE || !F2FS_BLKSIZE.is_multiple_of(dev_blk_sz)
-        {
-            return Err(KernelError::InvalidValue);
-        }
-        let total_bytes = dev.size_bytes().ok_or(KernelError::InvalidValue)?;
-        if total_bytes > MAX_F2FS_MIRROR_BYTES {
-            return Err(KernelError::NotSupported);
-        }
-        let f2fs_blocks = total_bytes / (F2FS_BLKSIZE as u64);
-        if f2fs_blocks == 0 {
-            return Err(KernelError::InvalidValue);
-        }
-        let byte_len = f2fs_blocks
-            .checked_mul(F2FS_BLKSIZE as u64)
-            .ok_or(KernelError::InvalidValue)?;
-        let mut raw = vec![0u8; usize::try_from(byte_len).map_err(|_| KernelError::InvalidValue)?];
-        let mut off = 0usize;
-        while off < raw.len() {
-            let chunk = (raw.len() - off).min(F2FS_BLKSIZE);
-            let lba = (off as u64) / (dev_blk_sz as u64);
-            dev.read(lba, &mut raw[off..off + chunk]).await?;
-            off += chunk;
-        }
-        let inner = MemBlockDev::from_bytes(raw).map_err(map_f2fs_err)?;
-        Ok(Self {
-            inner,
-            dirty_blocks: BTreeMap::new(),
-        })
-    }
-
-    fn take_dirty_blocks(&mut self) -> Vec<u64> {
-        core::mem::take(&mut self.dirty_blocks)
-            .into_keys()
-            .collect()
-    }
-
-    fn requeue_dirty(&mut self, blocks: &[u64]) {
-        for &blk in blocks {
-            self.dirty_blocks.insert(blk, ());
-        }
-    }
-}
-
-impl BlockDev for StagedBlockDev {
-    fn block_count(&self) -> u64 {
-        self.inner.block_count()
-    }
-
-    fn read_block(&self, blkaddr: u64, out: &mut [u8; F2FS_BLKSIZE]) -> fs_f2fs::Result<()> {
-        self.inner.read_block(blkaddr, out)
-    }
-
-    fn write_block(&mut self, blkaddr: u64, data: &[u8; F2FS_BLKSIZE]) -> fs_f2fs::Result<()> {
-        self.inner.write_block(blkaddr, data)?;
-        self.dirty_blocks.insert(blkaddr, ());
-        Ok(())
-    }
-
-    fn flush(&mut self) -> fs_f2fs::Result<()> {
-        self.inner.flush()
-    }
-
-    fn discard(&mut self, start_blk: u64, len_blks: u64) -> fs_f2fs::Result<()> {
-        self.inner.discard(start_blk, len_blks)
-    }
-}
-
-/// Filesystem driver registering `"f2fs"` with the kernel driver manager.
-pub struct F2fsFsDriver;
-
-impl F2fsFsDriver {
-    /// Creates a new read/write F2FS filesystem driver.
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Default for F2fsFsDriver {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Driver for F2fsFsDriver {
-    fn name(&self) -> &'static str {
-        "f2fs"
-    }
-
-    fn as_filesystem_driver(self: Arc<Self>) -> Option<Arc<dyn FilesystemDriver>> {
-        Some(self)
-    }
-}
-
-#[async_trait]
-impl FilesystemDriver for F2fsFsDriver {
-    async fn construct(
-        &self,
-        fs_id: u64,
-        device: Option<Box<dyn BlockDevice>>,
-    ) -> Result<Arc<dyn Filesystem>> {
-        let Some(dev) = device else {
-            warn!("Could not mount f2fs with no block device");
-            return Err(KernelError::InvalidValue);
-        };
-        let fs = F2fsFilesystem::mount(dev, fs_id).await?;
-        Ok(Arc::new(fs))
-    }
-}
+super::blk_fs_driver!(F2fsFsDriver, "f2fs", |dev, id| async move {
+    F2fsFilesystem::mount(dev, id).await.map(Arc::new)
+});
 
 /// Mounted read/write F2FS filesystem instance.
 #[derive(Clone)]
@@ -230,52 +91,23 @@ impl F2fsFilesystem {
 
     async fn flush_dirty(&self) -> Result<()> {
         let _flush_guard = self.flush_lock.lock().await;
-        let dev_blk_sz = self.dev.block_size() as u64;
-        if dev_blk_sz == 0
-            || dev_blk_sz > F2FS_BLKSIZE as u64
-            || !(F2FS_BLKSIZE as u64).is_multiple_of(dev_blk_sz)
-        {
-            return Err(KernelError::InvalidValue);
-        }
-        let dirty = {
-            let mut guard = self.inner.lock_save_irq();
-            guard.sync_checkpoint(false).map_err(map_f2fs_err)?;
-            guard.dev_mut().take_dirty_blocks()
-        };
-        let mut buf = [0u8; F2FS_BLKSIZE];
-        for (idx, &blk) in dirty.iter().enumerate() {
-            let read_res = {
-                let guard = self.inner.lock_save_irq();
-                guard.dev().read_block(blk, &mut buf)
-            };
-            if let Err(err) = read_res {
+        super::flush_staged_blocks::<F2FS_BLKSIZE>(
+            &*self.dev,
+            || {
+                let mut g = self.inner.lock_save_irq();
+                g.sync_checkpoint(false).map_err(map_f2fs_err)?;
+                Ok(g.dev_mut().take_dirty_blocks())
+            },
+            |b, out| {
                 self.inner
                     .lock_save_irq()
-                    .dev_mut()
-                    .requeue_dirty(&dirty[idx..]);
-                return Err(map_f2fs_err(err));
-            }
-            let Some(byte_off) = blk.checked_mul(F2FS_BLKSIZE as u64) else {
-                self.inner
-                    .lock_save_irq()
-                    .dev_mut()
-                    .requeue_dirty(&dirty[idx..]);
-                return Err(KernelError::InvalidValue);
-            };
-            let lba = byte_off / dev_blk_sz;
-            if let Err(err) = self.dev.write(lba, &buf).await {
-                self.inner
-                    .lock_save_irq()
-                    .dev_mut()
-                    .requeue_dirty(&dirty[idx..]);
-                return Err(err);
-            }
-        }
-        if let Err(err) = self.dev.sync().await {
-            self.inner.lock_save_irq().dev_mut().requeue_dirty(&dirty);
-            return Err(err);
-        }
-        Ok(())
+                    .dev()
+                    .read_block(b, out)
+                    .map_err(map_f2fs_err)
+            },
+            |d| self.inner.lock_save_irq().dev_mut().requeue_dirty(d),
+        )
+        .await
     }
 
     fn make_inode(&self, ino: u32) -> Arc<dyn Inode> {
@@ -323,22 +155,7 @@ impl Filesystem for F2fsFilesystem {
     }
 }
 
-struct F2fsDirStream {
-    entries: Vec<Dirent>,
-    idx: usize,
-}
-
-#[async_trait]
-impl DirStream for F2fsDirStream {
-    async fn next_entry(&mut self) -> Result<Option<Dirent>> {
-        if let Some(entry) = self.entries.get(self.idx) {
-            self.idx += 1;
-            Ok(Some(entry.clone()))
-        } else {
-            Ok(None)
-        }
-    }
-}
+use super::VecDirStream;
 
 /// VFS inode handle for a mounted RW F2FS filesystem.
 pub struct F2fsVfsInode {
@@ -580,7 +397,7 @@ impl Inode for F2fsVfsInode {
                 )
             })
             .collect();
-        Ok(Box::new(F2fsDirStream {
+        Ok(Box::new(VecDirStream {
             entries: out,
             idx: 0,
         }))

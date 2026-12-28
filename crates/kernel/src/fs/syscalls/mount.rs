@@ -6,42 +6,50 @@ use crate::{
         syscalls::at::{AtFlags, resolve_at_start_node, resolve_path_flags},
     },
     memory::uaccess::{copy_from_user_slice, cstr::UserCStr},
-    process::fd_table::{Fd, FdFlags},
+    process::{
+        Task,
+        fd_table::{Fd, FdFlags},
+    },
     sched::syscall_ctx::ProcessCtx,
     sync::SpinLock,
 };
-use alloc::{borrow::ToOwned, boxed::Box, sync::Arc};
+use alloc::{borrow::ToOwned, boxed::Box, string::String, sync::Arc};
 use async_trait::async_trait;
-use core::ffi::c_char;
+use core::{any::Any, ffi::c_char, sync::atomic::Ordering};
 use elysia_lib::{
     error::{FsError, KernelError, Result},
-    fs::{Inode, OpenFlags, path::Path},
+    fs::{BlockDevice, Filesystem, Inode, OpenFlags, path::Path, pathbuf::PathBuf},
     memory::address::{TUA, UA},
     proc::caps::CapabilitiesFlags,
 };
 use mount::*;
 
-static MOUNT_SEC: SpinLock<MountSecurityTable> = SpinLock::new(MountSecurityTable::new());
+type DetachedFs = (Arc<dyn Filesystem>, MountFlags, String);
+type FsCtxArc = Arc<SpinLock<FsCtx>>;
 
-async fn read_opt_cstr(ptr: TUA<c_char>, buf: &mut [u8]) -> Result<Option<&str>> {
-    if ptr.is_null() {
+static MOUNT_SEC: SpinLock<MountSecurityTable> = SpinLock::new(MountSecurityTable::new());
+static MOUNT_ATTRS: SpinLock<MountAttrTable> = SpinLock::new(MountAttrTable::new());
+
+async fn read_str(p: TUA<c_char>, b: &mut [u8]) -> Result<&str> {
+    UserCStr::from_ptr(p).copy_from_user(b).await
+}
+
+async fn read_opt(p: TUA<c_char>, b: &mut [u8]) -> Result<Option<&str>> {
+    if p.is_null() {
         Ok(None)
     } else {
-        Ok(Some(UserCStr::from_ptr(ptr).copy_from_user(buf).await?))
+        Ok(Some(read_str(p, b).await?))
     }
 }
 
-async fn resolve_user_path(
-    ptr: TUA<c_char>,
-    task: &Arc<crate::process::Task>,
-) -> Result<Arc<dyn Inode>> {
-    let mut buf = [0u8; 1024];
-    let p = UserCStr::from_ptr(ptr).copy_from_user(&mut buf).await?;
-    VFS.resolve_path(Path::new(p), VFS.root_inode(), task).await
+async fn res_path(p: TUA<c_char>, t: &Arc<Task>) -> Result<Arc<dyn Inode>> {
+    let mut b = [0u8; 1024];
+    VFS.resolve_path(Path::new(read_str(p, &mut b).await?), VFS.root_inode(), t)
+        .await
 }
 
-fn map_mount_err(err: MountError) -> KernelError {
-    match err {
+fn map_err(e: MountError) -> KernelError {
+    match e {
         MountError::PermissionDenied | MountError::LockedFlagViolation => {
             FsError::PermissionDenied.into()
         }
@@ -52,161 +60,119 @@ fn map_mount_err(err: MountError) -> KernelError {
     }
 }
 
-fn check_mount_capable(task: &crate::process::Task) -> Result<(bool, bool)> {
-    crate::process::landlock::deny_topology_change(task)?;
-    let in_user_ns = task.in_user_ns.load(core::sync::atomic::Ordering::Acquire);
-    let has_cap = task
+fn cap_ok(ctx: &ProcessCtx) -> Result<(bool, bool)> {
+    let t = ctx.shared();
+    crate::process::capsicum::check_global(&t.process)?;
+    crate::process::landlock::deny_topology_change(t)?;
+    let userns = t.in_user_ns.load(Ordering::Acquire);
+    let cap = t
         .creds
         .lock_save_irq()
         .caps()
         .is_capable(CapabilitiesFlags::CAP_SYS_ADMIN);
-    if !(has_cap || (in_user_ns && task.mount_ns.lock_save_irq().is_some())) {
+    if !(cap || (userns && t.mount_ns.lock_save_irq().is_some())) {
         return Err(KernelError::NotPermitted);
     }
-    Ok((has_cap, in_user_ns))
+    Ok((cap, userns))
 }
 
-pub async fn sys_mount(
-    ctx: &ProcessCtx,
-    dev_name: TUA<c_char>,
-    dir_name: TUA<c_char>,
-    type_: TUA<c_char>,
-    flags: i64,
-    data: UA,
-) -> Result<usize> {
-    crate::process::capsicum::check_global(&ctx.shared().process)?;
-    let (has_cap, in_user_ns) = check_mount_capable(ctx.shared())?;
-    let flags = MountFlags::from_bits_truncate(flags as u64);
-    if mount::classify_mount_flags(flags) == MountAction::NoopPropagation {
-        return Ok(0);
-    }
-    let (mut dev_buf, mut type_buf) = ([0u8; 1024], [0u8; 1024]);
-    let dev_name = read_opt_cstr(dev_name, &mut dev_buf).await?;
-    let mount_point = resolve_user_path(dir_name, ctx.shared()).await?;
-    let fs_type = read_opt_cstr(type_, &mut type_buf).await?;
-    let mp_key = (mount_point.id().fs_id(), mount_point.id().inode_id());
-    if flags.contains(MountFlags::MS_REMOUNT) {
-        let _ = mount::is_remount_fstype_agnostic(fs_type);
-        MOUNT_SEC
-            .lock_save_irq()
-            .remount(mp_key, flags, has_cap, in_user_ns)
-            .map_err(map_mount_err)?;
-        return Ok(0);
-    }
-    if flags.contains(MountFlags::MS_BIND) {
-        let src = dev_name.ok_or(KernelError::InvalidValue)?;
-        let src_inode = VFS
-            .resolve_path(Path::new(src), VFS.root_inode(), ctx.shared())
-            .await?;
-        VFS.bind_mount(mount_point, src_inode, ctx.shared()).await?;
-        return Ok(0);
-    }
-    let eff = mount::effective_mount_flags(flags, in_user_ns);
-    if !allows_suid_mount(eff, has_cap, in_user_ns) {
-        return Err(FsError::PermissionDenied.into());
-    }
-    let fs_name = mount::normalize_fs_name(fs_type.or(dev_name).ok_or(KernelError::NotSupported)?);
-    let mut data_buf = [0u8; 2048];
-    let zfs_options;
-    let data_ptr = TUA::<c_char>::from_value(data.value());
-    let mount_options = if fs_name == "zfs" {
-        let raw = if data.is_null() {
-            &[][..]
-        } else {
-            UserCStr::from_ptr(data_ptr)
-                .copy_raw_from_user(&mut data_buf)
-                .await?
-        };
-        let s = core::str::from_utf8(raw).map_err(|_| KernelError::OpNotSupported)?;
-        zfs_options = mount::format_zfs_mount_options(
-            dev_name,
-            s,
-            flags.contains(MountFlags::MS_RDONLY),
-            in_user_ns,
-        )
-        .map_err(map_mount_err)?;
-        zfs_options.as_deref()
-    } else {
-        read_opt_cstr(data_ptr, &mut data_buf).await?
-    };
-
+fn blkdev_opt(name: Option<&str>) -> Option<Box<dyn BlockDevice>> {
     #[cfg(target_arch = "x86_64")]
-    let blkdev = dev_name.and_then(|name| {
-        crate::drivers::virtio::block_device_by_name(name).or_else(|| {
-            (name.strip_prefix("/dev/").unwrap_or(name) == "nvme0n1")
+    return name.and_then(|n| {
+        crate::drivers::virtio::block_device_by_name(n).or_else(|| {
+            (n.strip_prefix("/dev/").unwrap_or(n) == "nvme0n1")
                 .then(crate::drivers::nvme::primary_nvme_block_device)
                 .flatten()
         })
     });
     #[cfg(not(target_arch = "x86_64"))]
-    let blkdev = None;
-    VFS.mount_with_options_and_flags(
-        mount_point,
-        fs_name,
-        blkdev,
-        mount_options,
-        flags.contains(MountFlags::MS_NOEXEC),
-        ctx.shared(),
-    )
-    .await?;
-    MOUNT_SEC
+    {
+        let _ = name;
+        None
+    }
+}
+
+fn put_fd(
+    t: &Arc<Task>,
+    ops: Box<dyn FileOps>,
+    node: Option<Arc<dyn Inode>>,
+    raw: &str,
+    clo: bool,
+) -> Result<usize> {
+    let mut of = OpenFile::new(ops, OpenFlags::O_RDONLY);
+    if let Some(n) = node {
+        of.set_inode(n);
+    }
+    if !raw.is_empty() {
+        of.set_path(PathBuf::from(raw));
+    }
+    let f = if clo {
+        FdFlags::CLOEXEC
+    } else {
+        FdFlags::empty()
+    };
+    Ok(t.fd_table
         .lock_save_irq()
-        .record_mount(mp_key, flags, in_user_ns)
-        .map_err(map_mount_err)?;
-    Ok(0)
+        .insert_with_flags(Arc::new(of), f)?
+        .as_raw() as usize)
 }
 
-pub async fn sys_umount2(ctx: &ProcessCtx, target: TUA<c_char>, _flags: i32) -> Result<usize> {
-    crate::process::capsicum::check_global(&ctx.shared().process)?;
-    check_mount_capable(ctx.shared())?;
-    let target_inode = resolve_user_path(target, ctx.shared()).await?;
-    let key = (target_inode.id().fs_id(), target_inode.id().inode_id());
-    VFS.unmount(target_inode, ctx.shared()).await?;
-    MOUNT_SEC.lock_save_irq().remove(key);
-    Ok(0)
+pub(crate) struct OpenTreeFile {
+    detached: Option<DetachedFs>,
 }
-
-/// Linux `fsopen(2)` (x86_64 nr=430): validate arguments and return
-/// `NotSupported` quietly so callers fall back cleanly to `mount(2)`.
-pub async fn sys_fsopen(_ctx: &ProcessCtx, fs_name: TUA<c_char>, flags: u32) -> Result<usize> {
-    const FSOPEN_CLOEXEC: u32 = 1;
-    if (flags & !FSOPEN_CLOEXEC) != 0 {
-        return Err(KernelError::InvalidValue);
-    }
-    let mut buf = [0u8; 64];
-    let _ = UserCStr::from_ptr(fs_name).copy_from_user(&mut buf).await?;
-    Err(KernelError::NotSupported)
-}
-
-static MOUNT_ATTRS: SpinLock<MountAttrTable> = SpinLock::new(MountAttrTable::new());
-
-struct OpenTreeFile;
-
-#[async_trait]
-impl FileOps for OpenTreeFile {
-    async fn readat(&mut self, _b: UA, _c: usize, _o: u64) -> Result<usize> {
-        Err(KernelError::BadFd)
-    }
-    async fn writeat(&mut self, _b: UA, _c: usize, _o: u64) -> Result<usize> {
-        Err(KernelError::BadFd)
+impl OpenTreeFile {
+    pub(crate) const fn empty() -> Self {
+        Self { detached: None }
     }
 }
+struct FsCtx {
+    state: FsContextState,
+    fs: Option<Arc<dyn Filesystem>>,
+    pick: Option<(u64, u64)>,
+}
+struct FsCtxFile(FsCtxArc);
 
-async fn resolve_mount_target(
+macro_rules! mount_fops {
+    ($t:ty) => {
+        #[async_trait]
+        impl FileOps for $t {
+            async fn readat(&mut self, _: UA, _: usize, _: u64) -> Result<usize> {
+                Err(KernelError::BadFd)
+            }
+            async fn writeat(&mut self, _: UA, _: usize, _: u64) -> Result<usize> {
+                Err(KernelError::BadFd)
+            }
+            fn as_mount_fd(&mut self) -> Option<&mut dyn Any> {
+                Some(self)
+            }
+        }
+    };
+}
+mount_fops!(OpenTreeFile);
+mount_fops!(FsCtxFile);
+
+async fn get_fc(t: &Arc<Task>, fd: usize) -> Result<FsCtxArc> {
+    let f = t
+        .fd_table
+        .lock_save_irq()
+        .get(Fd::from(fd as u64))
+        .ok_or(KernelError::BadFd)?;
+    let mut g = f.lock().await;
+    g.0.as_mount_fd()
+        .and_then(|a| a.downcast_mut::<FsCtxFile>())
+        .map(|f| f.0.clone())
+        .ok_or(KernelError::InvalidValue)
+}
+
+async fn resolve_tgt(
     ctx: &ProcessCtx,
-    dfd: Fd,
-    pathname: TUA<c_char>,
+    dfd: usize,
+    path: usize,
     flags: u32,
-) -> Result<(
-    Arc<crate::process::Task>,
-    Arc<dyn elysia_lib::fs::Inode>,
-    alloc::string::String,
-)> {
-    let mut buf = [0u8; 1024];
-    let raw = UserCStr::from_ptr(pathname)
-        .copy_from_user(&mut buf)
-        .await?;
-    let path = Path::new(raw);
+) -> Result<(Arc<Task>, Arc<dyn Inode>, String)> {
+    let mut b = [0u8; 1024];
+    let raw = read_str(TUA::from_value(path), &mut b).await?;
+    let p = Path::new(raw);
     let mut at = AtFlags::empty();
     if (flags & AT_SYMLINK_NOFOLLOW_RAW) != 0 {
         at |= AtFlags::AT_SYMLINK_NOFOLLOW;
@@ -214,62 +180,370 @@ async fn resolve_mount_target(
     if (flags & AT_EMPTY_PATH_RAW) != 0 {
         at |= AtFlags::AT_EMPTY_PATH;
     }
-    let task = ctx.shared().clone();
-    let start = resolve_at_start_node(ctx, dfd, path, at).await?;
-    let node = resolve_path_flags(dfd, path, start, &task, at).await?;
-    Ok((task, node, raw.to_owned()))
+    let t = ctx.shared().clone();
+    let d = Fd::from(dfd as u64);
+    let s = resolve_at_start_node(ctx, d, p, at).await?;
+    Ok((
+        t.clone(),
+        resolve_path_flags(d, p, s, &t, at).await?,
+        raw.to_owned(),
+    ))
 }
 
-/// Linux `open_tree(2)` syscall handler (x86_64/arm64 nr=428).
+fn key_of(n: &Arc<dyn Inode>) -> (u64, u64) {
+    (n.id().fs_id(), n.id().inode_id())
+}
+
+pub async fn sys_mount(
+    ctx: &ProcessCtx,
+    dev: TUA<c_char>,
+    dir: TUA<c_char>,
+    ty: TUA<c_char>,
+    flags: i64,
+    data: UA,
+) -> Result<usize> {
+    let (cap, userns) = cap_ok(ctx)?;
+    let flags = MountFlags::from_bits_truncate(flags as u64);
+    if classify_mount_flags(flags) == MountAction::NoopPropagation {
+        return Ok(0);
+    }
+    let (mut db, mut tb, mut optb) = ([0u8; 1024], [0u8; 1024], [0u8; 2048]);
+    let dev = read_opt(dev, &mut db).await?;
+    let mp = res_path(dir, ctx.shared()).await?;
+    let fs_ty = read_opt(ty, &mut tb).await?;
+    let mk = key_of(&mp);
+    if flags.contains(MountFlags::MS_REMOUNT) {
+        let _ = is_remount_fstype_agnostic(fs_ty);
+        MOUNT_SEC
+            .lock_save_irq()
+            .remount(mk, flags, cap, userns)
+            .map_err(map_err)?;
+        return Ok(0);
+    }
+    if flags.contains(MountFlags::MS_BIND) {
+        let src = VFS
+            .resolve_path(
+                Path::new(dev.ok_or(KernelError::InvalidValue)?),
+                VFS.root_inode(),
+                ctx.shared(),
+            )
+            .await?;
+        VFS.bind_mount(mp, src, ctx.shared()).await?;
+        return Ok(0);
+    }
+    if !allows_suid_mount(effective_mount_flags(flags, userns), cap, userns) {
+        return Err(FsError::PermissionDenied.into());
+    }
+    let name = normalize_fs_name(fs_ty.or(dev).ok_or(KernelError::NotSupported)?);
+    let dp = TUA::<c_char>::from_value(data.value());
+    let zfs_opt;
+    let opts = if name == "zfs" {
+        let raw = if data.is_null() {
+            &[][..]
+        } else {
+            UserCStr::from_ptr(dp).copy_raw_from_user(&mut optb).await?
+        };
+        let s = core::str::from_utf8(raw).map_err(|_| KernelError::OpNotSupported)?;
+        zfs_opt = format_zfs_mount_options(dev, s, flags.contains(MountFlags::MS_RDONLY), userns)
+            .map_err(map_err)?;
+        zfs_opt.as_deref()
+    } else {
+        read_opt(dp, &mut optb).await?
+    };
+    VFS.mount_with_options_and_flags(
+        mp,
+        name,
+        blkdev_opt(dev),
+        opts,
+        flags.contains(MountFlags::MS_NOEXEC),
+        ctx.shared(),
+    )
+    .await?;
+    MOUNT_SEC
+        .lock_save_irq()
+        .record_mount(mk, flags, userns)
+        .map_err(map_err)?;
+    Ok(0)
+}
+
+pub async fn sys_umount2(ctx: &ProcessCtx, target: TUA<c_char>, _flags: i32) -> Result<usize> {
+    cap_ok(ctx)?;
+    let n = res_path(target, ctx.shared()).await?;
+    let k = key_of(&n);
+    VFS.unmount(n, ctx.shared()).await?;
+    MOUNT_SEC.lock_save_irq().remove(k);
+    Ok(0)
+}
+
+pub async fn sys_fsopen(ctx: &ProcessCtx, fs_name: TUA<c_char>, flags: u32) -> Result<usize> {
+    cap_ok(ctx)?;
+    validate_fsopen_flags(flags).map_err(map_err)?;
+    let mut b = [0u8; MAX_FS_CONFIG_KEY_BYTES];
+    let name = normalize_fs_name(read_str(fs_name, &mut b).await?);
+    if crate::drivers::DM
+        .lock_save_irq()
+        .find_by_name(name)
+        .and_then(|d| d.as_filesystem_driver())
+        .is_none()
+    {
+        return Err(FsError::NoDevice.into());
+    }
+    let fc = FsCtx {
+        state: FsContextState::new_create(name.to_owned()),
+        fs: None,
+        pick: None,
+    };
+    put_fd(
+        ctx.shared(),
+        Box::new(FsCtxFile(Arc::new(SpinLock::new(fc)))),
+        None,
+        "",
+        (flags & FSOPEN_CLOEXEC) != 0,
+    )
+}
+
+pub async fn sys_fspick(ctx: &ProcessCtx, dfd: usize, path: usize, flags: usize) -> Result<usize> {
+    cap_ok(ctx)?;
+    let f = flags as u32;
+    validate_fspick_flags(f).map_err(map_err)?;
+    let (t, node, raw) = resolve_tgt(ctx, dfd, path, fspick_to_at_flags(f)).await?;
+    let k = key_of(&node);
+    let cur = MOUNT_SEC
+        .lock_save_irq()
+        .get(k)
+        .map(|(fl, _)| fl)
+        .unwrap_or(MountFlags::empty());
+    let fc = FsCtx {
+        state: FsContextState::new_reconfigure(cur),
+        fs: None,
+        pick: Some(k),
+    };
+    put_fd(
+        &t,
+        Box::new(FsCtxFile(Arc::new(SpinLock::new(fc)))),
+        Some(node),
+        &raw,
+        (f & FSPICK_CLOEXEC) != 0,
+    )
+}
+
+pub async fn sys_fsconfig(
+    ctx: &ProcessCtx,
+    fd: usize,
+    cmd: usize,
+    key: usize,
+    val: usize,
+    aux: usize,
+) -> Result<usize> {
+    let (cap, userns) = cap_ok(ctx)?;
+    let cmd = decode_fsconfig_cmd(cmd as u32).map_err(map_err)?;
+    let t = ctx.shared().clone();
+    let fc = get_fc(&t, fd).await?;
+    let (kp, vp) = (
+        TUA::<c_char>::from_value(key),
+        TUA::<c_char>::from_value(val),
+    );
+    let (mut kb, mut vb) = (
+        [0u8; MAX_FS_CONFIG_KEY_BYTES],
+        [0u8; MAX_FS_CONFIG_VALUE_BYTES],
+    );
+    match cmd {
+        FsConfigCmd::CmdCreate | FsConfigCmd::CmdReconfigure
+            if !kp.is_null() || !vp.is_null() || aux != 0 =>
+        {
+            return Err(KernelError::InvalidValue);
+        }
+        FsConfigCmd::CmdCreate => {
+            let (name, src, opts) = {
+                let g = fc.lock_save_irq();
+                if g.state.phase != FsContextPhase::Configuring {
+                    return Err(KernelError::InvalidValue);
+                }
+                (
+                    g.state.fs_name.clone(),
+                    g.state.source.clone(),
+                    g.state.options_csv(),
+                )
+            };
+            let fs = VFS
+                .create_fs_instance_with_options(&name, blkdev_opt(src.as_deref()), opts.as_deref())
+                .await?;
+            let mut g = fc.lock_save_irq();
+            g.state.mark_created().map_err(map_err)?;
+            g.fs = Some(fs);
+        }
+        FsConfigCmd::CmdReconfigure => {
+            let (pk, req) = {
+                let g = fc.lock_save_irq();
+                (
+                    g.pick.ok_or(KernelError::InvalidValue)?,
+                    g.state.ensure_reconfigurable().map_err(map_err)?,
+                )
+            };
+            MOUNT_SEC
+                .lock_save_irq()
+                .remount(pk, req, cap, userns)
+                .map_err(map_err)?;
+        }
+        FsConfigCmd::SetFlag if vp.is_null() && aux == 0 => {
+            let k = read_str(kp, &mut kb).await?;
+            fc.lock_save_irq().state.set_flag(k).map_err(map_err)?;
+        }
+        FsConfigCmd::SetString | FsConfigCmd::SetPath | FsConfigCmd::SetPathEmpty => {
+            let (k, v) = (read_str(kp, &mut kb).await?, read_str(vp, &mut vb).await?);
+            fc.lock_save_irq().state.set_string(k, v).map_err(map_err)?;
+        }
+        FsConfigCmd::SetBinary if aux > 0 && aux <= MAX_FS_CONFIG_VALUE_BYTES && !vp.is_null() => {
+            let k = read_str(kp, &mut kb).await?;
+            copy_from_user_slice(UA::from_value(val), &mut vb[..aux]).await?;
+            fc.lock_save_irq()
+                .state
+                .set_binary(k, &vb[..aux])
+                .map_err(map_err)?;
+        }
+        FsConfigCmd::SetFd if vp.is_null() && (aux as i32) >= 0 => {
+            let k = read_str(kp, &mut kb).await?;
+            if t.fd_table
+                .lock_save_irq()
+                .get(Fd::from(aux as u64))
+                .is_none()
+            {
+                return Err(KernelError::BadFd);
+            }
+            fc.lock_save_irq()
+                .state
+                .set_fd(k, aux as i32)
+                .map_err(map_err)?;
+        }
+        _ => return Err(KernelError::InvalidValue),
+    }
+    Ok(0)
+}
+
+pub async fn sys_fsmount(
+    ctx: &ProcessCtx,
+    fs_fd: usize,
+    flags: usize,
+    attr: usize,
+) -> Result<usize> {
+    let (_, userns) = cap_ok(ctx)?;
+    let mf = validate_fsmount_req(flags as u32, attr as u32).map_err(map_err)?;
+    let t = ctx.shared().clone();
+    let fc = get_fc(&t, fs_fd).await?;
+    let (fs, eff, name) = {
+        let mut g = fc.lock_save_irq();
+        let eff = g.state.mark_mounted(mf, userns).map_err(map_err)?;
+        (
+            g.fs.take().ok_or(KernelError::InvalidValue)?,
+            eff,
+            g.state.fs_name.clone(),
+        )
+    };
+    let root = fs.root_inode().await?;
+    put_fd(
+        &t,
+        Box::new(OpenTreeFile {
+            detached: Some((fs, eff, name)),
+        }),
+        Some(root),
+        "",
+        (flags as u32 & FSMOUNT_CLOEXEC) != 0,
+    )
+}
+
+pub async fn sys_move_mount(
+    ctx: &ProcessCtx,
+    fdfd: usize,
+    fpath: usize,
+    tdfd: usize,
+    tpath: usize,
+    flags: usize,
+) -> Result<usize> {
+    let (_, userns) = cap_ok(ctx)?;
+    let f = flags as u32;
+    validate_move_mount_flags(f).map_err(map_err)?;
+    let (t, to_node, _) = resolve_tgt(ctx, tdfd, tpath, move_mount_to_at_flags(f)).await?;
+    let mut det = None;
+    let mut fb = [0u8; 1024];
+    let from_node = if (f & MOVE_MOUNT_F_EMPTY_PATH) != 0
+        && read_str(TUA::from_value(fpath), &mut fb).await?.is_empty()
+    {
+        let file = t
+            .fd_table
+            .lock_save_irq()
+            .get(Fd::from(fdfd as u64))
+            .ok_or(KernelError::BadFd)?;
+        let mut g = file.lock().await;
+        if let Some(ot) =
+            g.0.as_mount_fd()
+                .and_then(|a| a.downcast_mut::<OpenTreeFile>())
+        {
+            det = ot.detached.take();
+        }
+        drop(g);
+        file.inode().ok_or(KernelError::InvalidValue)?
+    } else {
+        resolve_tgt(ctx, fdfd, fpath, move_mount_from_at_flags(f))
+            .await?
+            .1
+    };
+    let tk = key_of(&to_node);
+    if let Some((fs, eff, name)) = det {
+        VFS.attach_fs_at(
+            to_node,
+            fs,
+            Some(&name),
+            eff.contains(MountFlags::MS_NOEXEC),
+            &t,
+        )
+        .await?;
+        MOUNT_SEC
+            .lock_save_irq()
+            .record_mount(tk, eff, userns)
+            .map_err(map_err)?;
+    } else {
+        VFS.bind_mount(to_node, from_node.clone(), &t).await?;
+        let sf = MOUNT_SEC
+            .lock_save_irq()
+            .get(key_of(&from_node))
+            .map(|(fl, _)| fl)
+            .unwrap_or(MountFlags::empty());
+        MOUNT_SEC
+            .lock_save_irq()
+            .record_mount(tk, sf, userns)
+            .map_err(map_err)?;
+    }
+    Ok(0)
+}
+
 pub async fn sys_open_tree(
     ctx: &ProcessCtx,
     dfd: usize,
-    pathname: usize,
+    path: usize,
     flags: usize,
 ) -> Result<usize> {
-    let (dfd, pathname, flags) = (
-        Fd::from(dfd as u64),
-        TUA::from_value(pathname),
-        flags as u32,
-    );
-    crate::process::capsicum::check_global(&ctx.shared().process)?;
-    check_mount_capable(ctx.shared())?;
-    validate_open_tree_flags(flags).map_err(map_mount_err)?;
-    let (task, node, raw) = resolve_mount_target(ctx, dfd, pathname, flags).await?;
-    let mut of = OpenFile::new(Box::new(OpenTreeFile), OpenFlags::O_RDONLY);
-    of.set_inode(node);
-    if !raw.is_empty() {
-        of.set_path(elysia_lib::fs::pathbuf::PathBuf::from(raw));
-    }
-    let fd_flags = if (flags & OPEN_TREE_CLOEXEC) != 0 {
-        FdFlags::CLOEXEC
-    } else {
-        FdFlags::empty()
-    };
-    Ok(task
-        .fd_table
-        .lock_save_irq()
-        .insert_with_flags(Arc::new(of), fd_flags)?
-        .as_raw() as usize)
+    cap_ok(ctx)?;
+    let f = flags as u32;
+    validate_open_tree_flags(f).map_err(map_err)?;
+    let (t, node, raw) = resolve_tgt(ctx, dfd, path, f).await?;
+    put_fd(
+        &t,
+        Box::new(OpenTreeFile::empty()),
+        Some(node),
+        &raw,
+        (f & OPEN_TREE_CLOEXEC) != 0,
+    )
 }
 
-/// Linux `mount_setattr(2)` syscall handler (x86_64/arm64 nr=442).
 pub async fn sys_mount_setattr(
     ctx: &ProcessCtx,
     dfd: usize,
-    pathname: usize,
+    path: usize,
     flags: usize,
     uattr: usize,
     size: usize,
 ) -> Result<usize> {
-    let (dfd, pathname, flags, uattr) = (
-        Fd::from(dfd as u64),
-        TUA::from_value(pathname),
-        flags as u32,
-        UA::from_value(uattr),
-    );
-    crate::process::capsicum::check_global(&ctx.shared().process)?;
-    check_mount_capable(ctx.shared())?;
+    cap_ok(ctx)?;
     if size < MOUNT_ATTR_SIZE_VER0 {
         return Err(KernelError::InvalidValue);
     }
@@ -277,14 +551,13 @@ pub async fn sys_mount_setattr(
         return Err(KernelError::TooLarge);
     }
     let mut raw = [0u8; MOUNT_ATTR_MAX_SIZE];
-    copy_from_user_slice(uattr, &mut raw[..size]).await?;
-    let (attr_set, attr_clr, prop) =
-        decode_mount_attr(&raw[..size], flags).map_err(map_mount_err)?;
-    let (task, node, _) = resolve_mount_target(ctx, dfd, pathname, flags).await?;
-    if task.in_user_ns.load(core::sync::atomic::Ordering::Acquire) {
+    copy_from_user_slice(UA::from_value(uattr), &mut raw[..size]).await?;
+    let (set, clr, prop) = decode_mount_attr(&raw[..size], flags as u32).map_err(map_err)?;
+    let (t, node, _) = resolve_tgt(ctx, dfd, path, flags as u32).await?;
+    if t.in_user_ns.load(Ordering::Acquire) {
         return Err(KernelError::NotPermitted);
     }
-    let ns_id = task
+    let ns_id = t
         .mount_ns
         .lock_save_irq()
         .as_ref()
@@ -292,7 +565,7 @@ pub async fn sys_mount_setattr(
         .unwrap_or(0);
     MOUNT_ATTRS
         .lock_save_irq()
-        .apply(ns_id, node.id().fs_id(), attr_set, attr_clr, prop, false)
-        .map_err(map_mount_err)?;
+        .apply(ns_id, node.id().fs_id(), set, clr, prop, false)
+        .map_err(map_err)?;
     Ok(0)
 }

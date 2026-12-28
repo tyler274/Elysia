@@ -67,7 +67,10 @@ use crate::{
             ioctl::sys_ioctl,
             iov::{sys_preadv, sys_preadv2, sys_pwritev, sys_pwritev2, sys_readv, sys_writev},
             listxattr::{sys_flistxattr, sys_listxattr, sys_llistxattr},
-            mount::{sys_fsopen, sys_mount, sys_mount_setattr, sys_open_tree, sys_umount2},
+            mount::{
+                sys_fsconfig, sys_fsmount, sys_fsopen, sys_fspick, sys_mount, sys_mount_setattr,
+                sys_move_mount, sys_open_tree, sys_umount2,
+            },
             removexattr::{sys_fremovexattr, sys_lremovexattr, sys_removexattr},
             rw::{sys_pread64, sys_pwrite64, sys_read, sys_write},
             seek::sys_lseek,
@@ -1433,7 +1436,11 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        429 => sys_move_mount(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _, arg5 as _).await,
         430 => sys_fsopen(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
+        431 => sys_fsconfig(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _, arg5 as _).await,
+        432 => sys_fsmount(&ctx, arg1 as _, arg2 as _, arg3 as _).await,
+        433 => sys_fspick(&ctx, arg1 as _, arg2 as _, arg3 as _).await,
         434 => sys_pidfd_open(&ctx, arg1 as _, arg2 as _).await,
         435 => Err(KernelError::NotSupported), // clone3 -> libc falls back to clone(2)
         436 => sys_close_range(&ctx, arg1.into(), arg2.into(), arg3 as _).await,

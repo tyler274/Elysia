@@ -153,6 +153,10 @@ pub enum FsError {
     #[error("The device could not be found")]
     NoDevice,
 
+    /// No such device or address (`ENXIO`).
+    #[error("No such device or address")]
+    NoDeviceOrAddress,
+
     /// Too many symbolic links encountered.
     #[error("Too many symbolic links encountered")]
     Loop,

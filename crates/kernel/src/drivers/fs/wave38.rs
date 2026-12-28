@@ -12,10 +12,7 @@ use log::warn;
 
 use crate::{drivers::Driver, fs::FilesystemDriver};
 
-/// Minimum sector bytes read when probing NTFS boot sectors.
 const NTFS_VBR_MIN_BYTES: usize = 512;
-
-/// Minimum bytes read when probing an exFAT volume boot region (12 sectors).
 const EXFAT_VBR_REGION_BYTES: usize = 12 * 512;
 
 /// Probes and validates an XFS v5 superblock sector via [`fs_xfs`].
@@ -51,184 +48,108 @@ pub fn probe_nfs4_compound(wire: &[u8]) -> Result<u32> {
         .map_err(|_| KernelError::InvalidValue)
 }
 
-/// VFS driver registering `"ntfs3"` backed by [`fs_ntfs`].
-pub struct Ntfs3FsDriver;
-
-impl Ntfs3FsDriver {
-    /// Creates a new NTFS (`ntfs3`) filesystem driver.
-    pub fn new() -> Self {
-        Self
+async fn probe_block_fs(
+    name: &str,
+    device: Option<Box<dyn BlockDevice>>,
+    min_bytes: usize,
+    probe: fn(&[u8]) -> Result<()>,
+) -> Result<Arc<dyn Filesystem>> {
+    let Some(dev) = device else {
+        warn!("Could not mount {name} with no block device");
+        return Err(KernelError::InvalidValue);
+    };
+    let blk_sz = dev.block_size();
+    if blk_sz == 0 {
+        return Err(KernelError::InvalidValue);
     }
+    let mut buf = vec![0u8; blk_sz.max(min_bytes).next_multiple_of(blk_sz)];
+    dev.read(0, &mut buf).await?;
+    probe(&buf)?;
+    Err(KernelError::NotSupported)
 }
 
-impl Default for Ntfs3FsDriver {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Driver for Ntfs3FsDriver {
-    fn name(&self) -> &'static str {
-        "ntfs3"
-    }
-
-    fn as_filesystem_driver(self: Arc<Self>) -> Option<Arc<dyn FilesystemDriver>> {
-        Some(self)
-    }
-}
-
-#[async_trait]
-impl FilesystemDriver for Ntfs3FsDriver {
-    async fn construct(
-        &self,
-        _fs_id: u64,
-        device: Option<Box<dyn BlockDevice>>,
-    ) -> Result<Arc<dyn Filesystem>> {
-        let Some(dev) = device else {
-            warn!("Could not mount ntfs3 with no block device");
-            return Err(KernelError::InvalidValue);
-        };
-        let blk_sz = dev.block_size();
-        if blk_sz == 0 {
-            return Err(KernelError::InvalidValue);
+macro_rules! wave38_driver {
+    ($ty:ident, $name:literal, blk($min:expr, $probe:expr)) => {
+        pub struct $ty;
+        impl $ty {
+            pub fn new() -> Self {
+                Self
+            }
         }
-        let read_len = core::cmp::max(blk_sz, NTFS_VBR_MIN_BYTES).next_multiple_of(blk_sz);
-        let mut buf = vec![0u8; read_len];
-        dev.read(0, &mut buf).await?;
-        let _boot = probe_ntfs_boot_sector(&buf)?;
-        // Full live BlockDevice-backed NtfsVolume mount bridge is tracked as a follow-up.
-        Err(KernelError::NotSupported)
-    }
-}
-
-/// VFS driver registering `"exfat"` backed by [`fs_exfat`].
-pub struct ExfatFsDriver;
-
-impl ExfatFsDriver {
-    /// Creates a new exFAT filesystem driver.
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Default for ExfatFsDriver {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Driver for ExfatFsDriver {
-    fn name(&self) -> &'static str {
-        "exfat"
-    }
-
-    fn as_filesystem_driver(self: Arc<Self>) -> Option<Arc<dyn FilesystemDriver>> {
-        Some(self)
-    }
-}
-
-#[async_trait]
-impl FilesystemDriver for ExfatFsDriver {
-    async fn construct(
-        &self,
-        _fs_id: u64,
-        device: Option<Box<dyn BlockDevice>>,
-    ) -> Result<Arc<dyn Filesystem>> {
-        let Some(dev) = device else {
-            warn!("Could not mount exfat with no block device");
-            return Err(KernelError::InvalidValue);
-        };
-        let blk_sz = dev.block_size();
-        if blk_sz == 0 {
-            return Err(KernelError::InvalidValue);
+        impl Default for $ty {
+            fn default() -> Self {
+                Self::new()
+            }
         }
-        let read_len = core::cmp::max(blk_sz, EXFAT_VBR_REGION_BYTES).next_multiple_of(blk_sz);
-        let mut buf = vec![0u8; read_len];
-        dev.read(0, &mut buf).await?;
-        let _vbr = probe_exfat_vbr(&buf)?;
-        // Full live BlockDevice-backed ExfatVolume mount bridge is tracked as a follow-up.
-        Err(KernelError::NotSupported)
-    }
-}
-
-/// VFS driver registering `"ceph"` backed by [`fs_ceph`].
-pub struct CephFsDriver;
-
-impl CephFsDriver {
-    /// Creates a new CephFS (`ceph`) network filesystem driver.
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Default for CephFsDriver {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Driver for CephFsDriver {
-    fn name(&self) -> &'static str {
-        "ceph"
-    }
-
-    fn as_filesystem_driver(self: Arc<Self>) -> Option<Arc<dyn FilesystemDriver>> {
-        Some(self)
-    }
-}
-
-#[async_trait]
-impl FilesystemDriver for CephFsDriver {
-    async fn construct(
-        &self,
-        _fs_id: u64,
-        device: Option<Box<dyn BlockDevice>>,
-    ) -> Result<Arc<dyn Filesystem>> {
-        if device.is_some() {
-            warn!("ceph is a network filesystem and does not accept a block device");
-            return Err(KernelError::InvalidValue);
+        impl Driver for $ty {
+            fn name(&self) -> &'static str {
+                $name
+            }
+            fn as_filesystem_driver(self: Arc<Self>) -> Option<Arc<dyn FilesystemDriver>> {
+                Some(self)
+            }
         }
-        Err(KernelError::NotSupported)
-    }
-}
-
-/// VFS driver registering `"nfs4"` backed by [`fs_nfs`].
-pub struct Nfs4FsDriver;
-
-impl Nfs4FsDriver {
-    /// Creates a new NFSv4 (`nfs4`) network filesystem driver.
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Default for Nfs4FsDriver {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Driver for Nfs4FsDriver {
-    fn name(&self) -> &'static str {
-        "nfs4"
-    }
-
-    fn as_filesystem_driver(self: Arc<Self>) -> Option<Arc<dyn FilesystemDriver>> {
-        Some(self)
-    }
-}
-
-#[async_trait]
-impl FilesystemDriver for Nfs4FsDriver {
-    async fn construct(
-        &self,
-        _fs_id: u64,
-        device: Option<Box<dyn BlockDevice>>,
-    ) -> Result<Arc<dyn Filesystem>> {
-        if device.is_some() {
-            warn!("nfs4 is a network filesystem and does not accept a block device");
-            return Err(KernelError::InvalidValue);
+        #[async_trait]
+        impl FilesystemDriver for $ty {
+            async fn construct(
+                &self,
+                _id: u64,
+                dev: Option<Box<dyn BlockDevice>>,
+            ) -> Result<Arc<dyn Filesystem>> {
+                probe_block_fs($name, dev, $min, $probe).await
+            }
         }
-        Err(KernelError::NotSupported)
-    }
+    };
+    ($ty:ident, $name:literal, net) => {
+        pub struct $ty;
+        impl $ty {
+            pub fn new() -> Self {
+                Self
+            }
+        }
+        impl Default for $ty {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+        impl Driver for $ty {
+            fn name(&self) -> &'static str {
+                $name
+            }
+            fn as_filesystem_driver(self: Arc<Self>) -> Option<Arc<dyn FilesystemDriver>> {
+                Some(self)
+            }
+        }
+        #[async_trait]
+        impl FilesystemDriver for $ty {
+            async fn construct(
+                &self,
+                _id: u64,
+                dev: Option<Box<dyn BlockDevice>>,
+            ) -> Result<Arc<dyn Filesystem>> {
+                if dev.is_some() {
+                    warn!(
+                        "{} is a network filesystem and does not accept a block device",
+                        $name
+                    );
+                    return Err(KernelError::InvalidValue);
+                }
+                Err(KernelError::NotSupported)
+            }
+        }
+    };
 }
+
+wave38_driver!(
+    Ntfs3FsDriver,
+    "ntfs3",
+    blk(NTFS_VBR_MIN_BYTES, |b| probe_ntfs_boot_sector(b)
+        .map(|_| ()))
+);
+wave38_driver!(
+    ExfatFsDriver,
+    "exfat",
+    blk(EXFAT_VBR_REGION_BYTES, |b| probe_exfat_vbr(b).map(|_| ()))
+);
+wave38_driver!(CephFsDriver, "ceph", net);
+wave38_driver!(Nfs4FsDriver, "nfs4", net);

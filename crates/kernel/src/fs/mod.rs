@@ -230,7 +230,7 @@ impl VFS {
     ///
     /// This does not mount the filesystem, but prepares an instance that can
     /// then be attached to a mount point.
-    async fn create_fs_instance_with_options(
+    pub(crate) async fn create_fs_instance_with_options(
         &self,
         driver_name: &str,
         blkdev: Option<Box<dyn BlockDevice>>,
@@ -393,6 +393,43 @@ impl VFS {
     /// Mounts a filesystem with optional mount options and `MS_NOEXEC` enforcement
     /// inside `task`'s active mount namespace (or the global mount table if
     /// `task` has not unshared `CLONE_NEWNS`).
+    pub(crate) async fn attach_fs_at(
+        &self,
+        mount_point: Arc<dyn Inode>,
+        fs: Arc<dyn Filesystem>,
+        driver_name: Option<&str>,
+        noexec: bool,
+        task: &Arc<Task>,
+    ) -> Result<()> {
+        if mount_point.getattr().await?.file_type != FileType::Directory {
+            return Err(FsError::NotADirectory.into());
+        }
+        let (fs_id, magic, mount_point_id) = (fs.id(), fs.magic(), mount_point.id());
+        let root_inode = fs.root_inode().await?;
+        if noexec {
+            self.state.lock_save_irq().noexec_fs_ids.insert(fs_id);
+        }
+        if let Some(ns) = task.mount_ns.lock_save_irq().as_ref().cloned() {
+            let mut st = self.state.lock_save_irq();
+            st.filesystems.insert(fs_id, fs);
+            st.record_mount(mount_point_id, fs_id, magic, driver_name, None);
+            drop(st);
+            ns.lock_save_irq().insert(mount_point_id, root_inode);
+        } else {
+            let mut st = self.state.lock_save_irq();
+            st.add_mount(
+                mount_point_id,
+                Mount {
+                    fs,
+                    root_inode,
+                    is_bind: false,
+                },
+            );
+            st.record_mount(mount_point_id, fs_id, magic, driver_name, None);
+        }
+        Ok(())
+    }
+
     pub async fn mount_with_options_and_flags(
         &self,
         mount_point: Arc<dyn Inode>,
@@ -402,41 +439,11 @@ impl VFS {
         noexec: bool,
         task: &Arc<Task>,
     ) -> Result<()> {
-        if mount_point.getattr().await?.file_type != FileType::Directory {
-            return Err(FsError::NotADirectory.into());
-        }
-
         let fs = self
             .create_fs_instance_with_options(driver_name, blkdev, options)
             .await?;
-        let fs_id = fs.id();
-        let magic = fs.magic();
-        let mount_point_id = mount_point.id();
-        let root_inode = fs.root_inode().await?;
-
-        if noexec {
-            self.state.lock_save_irq().noexec_fs_ids.insert(fs_id);
-        }
-
-        let ns_opt = task.mount_ns.lock_save_irq().as_ref().cloned();
-        if let Some(ns) = ns_opt {
-            let mut st = self.state.lock_save_irq();
-            st.filesystems.insert(fs_id, fs);
-            st.record_mount(mount_point_id, fs_id, magic, Some(driver_name), None);
-            drop(st);
-            ns.lock_save_irq().insert(mount_point_id, root_inode);
-        } else {
-            let new_mount = Mount {
-                fs,
-                root_inode,
-                is_bind: false,
-            };
-            let mut st = self.state.lock_save_irq();
-            st.add_mount(mount_point_id, new_mount);
-            st.record_mount(mount_point_id, fs_id, magic, Some(driver_name), None);
-        }
-
-        Ok(())
+        self.attach_fs_at(mount_point, fs, Some(driver_name), noexec, task)
+            .await
     }
 
     /// Returns `true` if `fs_id` was mounted with `MS_NOEXEC`.
@@ -806,11 +813,15 @@ impl VFS {
         task: &Arc<Task>,
     ) -> Result<Arc<OpenFile>> {
         let landlock = landlock::active(task);
-        // Attempt to resolve the full path first.
+        let follow = !(flags.contains(OpenFlags::O_PATH) && flags.contains(OpenFlags::O_NOFOLLOW));
         let resolve_result = match &landlock {
-            Some(_) => self.walk_stable(path, root.clone(), true, task).await,
-            None => self
+            Some(_) => self.walk_stable(path, root.clone(), follow, task).await,
+            None if follow => self
                 .resolve_path(path, root.clone(), task)
+                .await
+                .map(|i| alloc::vec![i]),
+            None => self
+                .resolve_path_nofollow(path, root.clone(), task)
                 .await
                 .map(|i| alloc::vec![i]),
         };
@@ -903,6 +914,12 @@ impl VFS {
             notify_modify(target_inode.id()).await;
         }
 
+        if flags.contains(OpenFlags::O_PATH) {
+            let mut of = OpenFile::new(Box::new(syscalls::mount::OpenTreeFile::empty()), flags);
+            of.update(target_inode, path.to_owned());
+            return Ok(Arc::new(of));
+        }
+
         match attr.file_type {
             FileType::File => {
                 let mut open_file =
@@ -918,8 +935,8 @@ impl VFS {
 
                 Ok(Arc::new(open_file))
             }
-            FileType::Symlink => unimplemented!(), // this is implemented at resolve_path_internal
-            FileType::BlockDevice(_) => todo!(),
+            FileType::Symlink => Err(FsError::Loop.into()),
+            FileType::BlockDevice(_) => Err(FsError::NoDevice.into()),
             FileType::CharDevice(char_dev_descriptor) => {
                 let char_driver = DM
                     .lock_save_irq()
@@ -937,8 +954,13 @@ impl VFS {
 
                 Ok(open_file)
             }
-            FileType::Fifo => todo!(),
-            FileType::Socket => todo!(),
+            FileType::Fifo => {
+                let fops = pipe::open_fifo(mp_key(target_inode.id()), flags).await?;
+                let mut open_file = OpenFile::new(fops, flags);
+                open_file.update(target_inode, path.to_owned());
+                Ok(Arc::new(open_file))
+            }
+            FileType::Socket => Err(FsError::NoDeviceOrAddress.into()),
         }
     }
 

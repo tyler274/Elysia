@@ -70,6 +70,31 @@ pub enum XattrNamespace {
     Unknown,
 }
 
+/// Splits `user.*` / `trusted.*` / `security.*` into ext/f2fs/bcachefs `(name_index, suffix)`.
+#[must_use]
+pub fn split_fs_xattr_name(name: &str) -> Option<(u8, &[u8])> {
+    let (idx, rest) = if let Some(rest) = name.strip_prefix("user.") {
+        (1, rest)
+    } else if let Some(rest) = name.strip_prefix("trusted.") {
+        (4, rest)
+    } else {
+        let rest = name.strip_prefix("security.")?;
+        (6, rest)
+    };
+    (!rest.is_empty()).then_some((idx, rest.as_bytes()))
+}
+
+/// Returns the namespace prefix for an ext/f2fs/bcachefs `name_index`.
+#[must_use]
+pub const fn fs_xattr_prefix(name_index: u8) -> Option<&'static str> {
+    match name_index {
+        1 => Some("user."),
+        4 => Some("trusted."),
+        6 => Some("security."),
+        _ => None,
+    }
+}
+
 /// Validates a `listxattr(2)` output size against [`MAX_XATTR_LIST_SIZE`].
 pub const fn validate_xattr_list_size(size: usize) -> Result<(), XattrError> {
     if size > MAX_XATTR_LIST_SIZE {

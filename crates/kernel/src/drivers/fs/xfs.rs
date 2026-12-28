@@ -444,22 +444,7 @@ pub struct XfsVfsInode {
     raw: Vec<u8>,
 }
 
-struct XfsDirStream {
-    entries: Vec<Dirent>,
-    idx: usize,
-}
-
-#[async_trait]
-impl DirStream for XfsDirStream {
-    async fn next_entry(&mut self) -> Result<Option<Dirent>> {
-        if let Some(entry) = self.entries.get(self.idx) {
-            self.idx += 1;
-            Ok(Some(entry.clone()))
-        } else {
-            Ok(None)
-        }
-    }
-}
+use super::VecDirStream as XfsDirStream;
 
 fn xfs_ftype_to_vfs(ftype: u8) -> FileType {
     match ftype {

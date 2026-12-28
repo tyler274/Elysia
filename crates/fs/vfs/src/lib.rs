@@ -60,7 +60,12 @@ mod _open_flags {
             const O_LARGEFILE = 0o400000;
             #[cfg(not(target_arch = "aarch64"))]
             const O_LARGEFILE = 0o100000;
+            #[cfg(target_arch = "aarch64")]
+            const O_NOFOLLOW  = 0o100000;
+            #[cfg(not(target_arch = "aarch64"))]
+            const O_NOFOLLOW  = 0o400000;
             const O_CLOEXEC   = 0o2000000;
+            const O_PATH      = 0o10000000;
         }
     }
 }
