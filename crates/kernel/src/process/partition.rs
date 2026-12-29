@@ -632,6 +632,10 @@ fn set_user_ip(ctx: &mut UserCtx, ip: u64) {
     {
         ctx.elr_el1 = ip;
     }
+    #[cfg(target_arch = "riscv64")]
+    {
+        ctx.sepc = ip;
+    }
 }
 
 pub fn try_recover_sync_fault(

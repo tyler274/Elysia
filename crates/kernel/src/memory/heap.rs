@@ -250,6 +250,10 @@ unsafe fn per_cpu_tls_get(key: usize) -> *mut c_void {
     {
         crate::arch::arm64::memory::heap::elymalloc_tls_get(key)
     }
+    #[cfg(target_arch = "riscv64")]
+    {
+        ptr::null_mut()
+    }
 }
 
 #[inline]
@@ -264,6 +268,10 @@ unsafe fn per_cpu_tls_set(key: usize, val: *mut c_void) {
     #[cfg(target_arch = "aarch64")]
     {
         crate::arch::arm64::memory::heap::elymalloc_tls_set(key, val);
+    }
+    #[cfg(target_arch = "riscv64")]
+    {
+        let _ = val;
     }
 }
 

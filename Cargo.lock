@@ -536,6 +536,7 @@ dependencies = [
  "paste",
  "rand",
  "ringbuf",
+ "riscv64",
  "rustc-hash",
  "smoltcp",
  "time",

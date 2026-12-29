@@ -5,8 +5,9 @@
 #![feature(sync_unsafe_cell)]
 #![allow(internal_features)]
 // Wave 1 (TYL-156): x86_64 syscall dispatch (TYL-158) and full boot bring-up
-// (TYL-157) are not yet wired to every arch-independent subsystem.
-#![cfg_attr(target_arch = "x86_64", allow(dead_code))]
+// (TYL-157), plus riscv64 entry/syscall dispatch (M51.1d), are not yet wired
+// to every arch-independent subsystem.
+#![cfg_attr(any(target_arch = "x86_64", target_arch = "riscv64"), allow(dead_code))]
 #![cfg_attr(test, feature(core_intrinsics))]
 #![feature(custom_test_frameworks)]
 #![reexport_test_harness_main = "test_main"]

@@ -39,6 +39,8 @@ const MAX_INSNS_PER_PATH: usize = 32_768;
 const EXPECTED_AUDIT_ARCH: u32 = security::seccomp::AUDIT_ARCH_X86_64;
 #[cfg(target_arch = "aarch64")]
 const EXPECTED_AUDIT_ARCH: u32 = security::seccomp::AUDIT_ARCH_AARCH64;
+#[cfg(target_arch = "riscv64")]
+const EXPECTED_AUDIT_ARCH: u32 = riscv64::sud::AUDIT_ARCH_RISCV64;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -72,7 +74,7 @@ fn is_strict_allowed_syscall(nr: i32) -> bool {
     {
         matches!(nr, 0 | 1 | 15 | 60 | 231)
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
     {
         matches!(nr, 63 | 64 | 93 | 94 | 139)
     }

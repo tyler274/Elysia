@@ -5,12 +5,12 @@
       "measured_commit": "bff8e6e7",
       "forbid_crates": 125,
       "totals": {
-        "max_unsafe_blocks": 1204,
-        "max_unsafe_fns": 167,
-        "max_unsafe_impls": 115,
+        "max_unsafe_blocks": 1210,
+        "max_unsafe_fns": 171,
+        "max_unsafe_impls": 116,
         "max_unsafe_traits": 2,
         "max_unsafe_externs": 21,
-        "max_unsafe_lines": 10332,
+        "max_unsafe_lines": 10382,
         "max_missing_safety": 801
       },
       "crates": {
@@ -886,12 +886,12 @@
         },
         "crates/kernel": {
           "require_forbid": false,
-          "max_unsafe_blocks": 324,
-          "max_unsafe_fns": 85,
-          "max_unsafe_impls": 79,
+          "max_unsafe_blocks": 330,
+          "max_unsafe_fns": 89,
+          "max_unsafe_impls": 80,
           "max_unsafe_traits": 1,
           "max_unsafe_externs": 15,
-          "max_unsafe_lines": 2312,
+          "max_unsafe_lines": 2365,
           "max_missing_safety": 201
         },
         "crates/macros": {

@@ -6,6 +6,7 @@ fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let linker_script = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
         Ok("aarch64") => manifest_dir.join("src/arch/arm64/boot/linker.ld"),
+        Ok("riscv64") => manifest_dir.join("src/arch/riscv64/linker.ld"),
         Ok("x86_64") => manifest_dir.join("src/arch/x86_64/linker.ld"),
         Ok(arch) => {
             println!("Unsupported arch: {arch}");
