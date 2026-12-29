@@ -179,8 +179,8 @@ impl Drop for SignalFdWait {
 impl Future for SignalFdWait {
     type Output = ();
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = unsafe { self.as_mut().get_unchecked_mut() };
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
         let mut notifier = this.task.signal_notifier.lock_save_irq();
 
         if SignalFd::has_pending_signal_for(&this.task, this.blocked) {
@@ -299,4 +299,150 @@ pub async fn sys_signalfd4(
 
         Ok(fd.0 as usize)
     }
+}
+
+fn try_take_exact_signal(task: &Work, sig_num: u32) -> Option<SigId> {
+    if sig_num == 0 || sig_num > 31 {
+        return None;
+    }
+    let sig_bit = SigSet::from_bits_truncate(1u64 << (sig_num - 1));
+    let blocked = SigSet::from_bits_truncate(!sig_bit.bits());
+    SignalFd::take_pending_signal_for(task, blocked)
+}
+
+struct SigTimedWaitFut {
+    task: Arc<Work>,
+    wait_mask: SigSet,
+    token: Option<u64>,
+}
+
+impl Drop for SigTimedWaitFut {
+    fn drop(&mut self) {
+        if let Some(token) = self.token.take() {
+            self.task.signal_notifier.lock_save_irq().remove(token);
+        }
+    }
+}
+
+impl Future for SigTimedWaitFut {
+    type Output = Result<SigId>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        loop {
+            let mut notifier = this.task.signal_notifier.lock_save_irq();
+            let pending = this.task.pending_signals.load().bits()
+                | this.task.process.pending_signals.lock_save_irq().bits();
+            let blocked = this.task.sig_mask.load().bits();
+            match elysia_lib::proc::signal::classify_sigwait_outcome(
+                pending,
+                this.wait_mask.bits(),
+                blocked,
+            ) {
+                elysia_lib::proc::signal::SigWaitDecision::Match(sig_num) => {
+                    if let Some(sig) = try_take_exact_signal(&this.task, sig_num) {
+                        if let Some(token) = this.token.take() {
+                            notifier.remove(token);
+                        }
+                        return Poll::Ready(Ok(sig));
+                    }
+                    // Another thread dequeued this signal concurrently; re-check.
+                    drop(notifier);
+                    continue;
+                }
+                elysia_lib::proc::signal::SigWaitDecision::Interrupt => {
+                    if let Some(token) = this.token.take() {
+                        notifier.remove(token);
+                    }
+                    return Poll::Ready(Err(KernelError::Interrupted));
+                }
+                elysia_lib::proc::signal::SigWaitDecision::Pending => {
+                    if let Some(token) = this.token.take() {
+                        notifier.remove(token);
+                    }
+                    this.token = Some(notifier.register(cx.waker()));
+                    return Poll::Pending;
+                }
+            }
+        }
+    }
+}
+
+struct SigWaitOrTimeout {
+    wait: SigTimedWaitFut,
+    sleep: Pin<Box<dyn Future<Output = ()> + Send>>,
+}
+
+impl Future for SigWaitOrTimeout {
+    type Output = Result<SigId>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        if let Poll::Ready(res) = Pin::new(&mut this.wait).poll(cx) {
+            return Poll::Ready(res);
+        }
+        if this.sleep.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(KernelError::TryAgain));
+        }
+        Poll::Pending
+    }
+}
+
+/// Linux `rt_sigtimedwait(2)` (x86_64 nr=128, aarch64 nr=137).
+pub async fn sys_rt_sigtimedwait(
+    _ctx: &ProcessCtx,
+    uthese: TUA<SigSet>,
+    uinfo: TUA<crate::process::thread_group::wait::SigInfo>,
+    uts: TUA<crate::clock::timespec::TimeSpec>,
+    sigsetsize: usize,
+) -> Result<usize> {
+    elysia_lib::proc::signal::validate_sigtimedwait_sigsetsize(sigsetsize, size_of::<SigSet>())
+        .map_err(|_| KernelError::InvalidValue)?;
+
+    let these_raw = copy_from_user(uthese).await?;
+    let wait_mask = SigSet::from_bits_truncate(
+        elysia_lib::proc::signal::sanitize_sigtimedwait_mask(these_raw.bits()),
+    );
+
+    let timeout = if !uts.is_null() {
+        let ts = crate::clock::timespec::TimeSpec::copy_from_user(uts).await?;
+        Some(
+            elysia_lib::proc::signal::validate_sigtimedwait_timeout(ts.tv_sec, ts.tv_nsec)
+                .map_err(|_| KernelError::InvalidValue)?,
+        )
+    } else {
+        None
+    };
+
+    let task = current_work();
+    let blocked_for_wait = SigSet::from_bits_truncate(!wait_mask.bits());
+    let sig = if let Some(sig) = SignalFd::take_pending_signal_for(&task, blocked_for_wait) {
+        sig
+    } else if matches!(timeout, Some(d) if d.is_zero()) {
+        return Err(KernelError::TryAgain);
+    } else {
+        let wait_fut = SigTimedWaitFut {
+            task,
+            wait_mask,
+            token: None,
+        };
+        match timeout {
+            Some(dur) => {
+                SigWaitOrTimeout {
+                    wait: wait_fut,
+                    sleep: Box::pin(crate::drivers::timer::sleep(dur)),
+                }
+                .await?
+            }
+            None => wait_fut.await?,
+        }
+    };
+
+    let sig_num = sig.user_id() as i32;
+    if !uinfo.is_null() {
+        let mut info = crate::process::thread_group::wait::SigInfo::zeroed();
+        info.si_signo = sig_num;
+        copy_to_user(uinfo, info).await?;
+    }
+    Ok(sig_num as usize)
 }

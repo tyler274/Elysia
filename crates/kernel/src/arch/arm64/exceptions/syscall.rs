@@ -114,7 +114,7 @@ use crate::{
                 kill::{sys_kill, sys_rt_tgsigqueueinfo, sys_tgkill, sys_tkill},
                 sigaction::sys_rt_sigaction,
                 sigaltstack::sys_sigaltstack,
-                signalfd::sys_signalfd4,
+                signalfd::{sys_rt_sigtimedwait, sys_signalfd4},
                 sigprocmask::sys_rt_sigprocmask,
             },
             umask::sys_umask,
@@ -769,6 +769,16 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             sys_rt_sigprocmask(
                 &mut ctx,
                 arg1 as _,
+                TUA::from_value(arg2 as _),
+                TUA::from_value(arg3 as _),
+                arg4 as _,
+            )
+            .await
+        }
+        0x89 => {
+            sys_rt_sigtimedwait(
+                &ctx,
+                TUA::from_value(arg1 as _),
                 TUA::from_value(arg2 as _),
                 TUA::from_value(arg3 as _),
                 arg4 as _,

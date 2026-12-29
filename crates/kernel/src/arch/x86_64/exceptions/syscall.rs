@@ -143,7 +143,7 @@ use crate::{
                 kill::{sys_kill, sys_pause, sys_rt_tgsigqueueinfo, sys_tgkill, sys_tkill},
                 sigaction::sys_rt_sigaction,
                 sigaltstack::sys_sigaltstack,
-                signalfd::sys_signalfd4,
+                signalfd::{sys_rt_sigtimedwait, sys_signalfd4},
                 sigprocmask::sys_rt_sigprocmask,
             },
             umask::sys_umask,
@@ -868,6 +868,16 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         124 => sys_getsid(&ctx).await,
         125 => sys_capget(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
         126 => sys_capset(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
+        128 => {
+            sys_rt_sigtimedwait(
+                &ctx,
+                TUA::from_value(arg1 as _),
+                TUA::from_value(arg2 as _),
+                TUA::from_value(arg3 as _),
+                arg4 as _,
+            )
+            .await
+        }
         131 => sys_sigaltstack(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
         135 => crate::process::prctl::sys_personality(&ctx, arg1),
         137 => sys_statfs(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,

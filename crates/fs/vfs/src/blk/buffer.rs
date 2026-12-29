@@ -96,6 +96,9 @@ impl BlockBuffer {
 
         let end_offset = offset.checked_add(len as u64).ok_or(IoError::OutOfBounds)?;
         let start_block = offset / block_size;
+        if offset.is_multiple_of(block_size) && (len as u64).is_multiple_of(block_size) {
+            return self.dev.write(start_block, buf).await;
+        }
         let end_block = (end_offset - 1) / block_size;
         let num_blocks_to_rw = end_block - start_block + 1;
         let temp_len = usize::try_from(num_blocks_to_rw)
@@ -216,5 +219,44 @@ mod tests {
         assert!(bb.read_obj::<u64>(28).await.is_err());
         assert!(bb.read_obj::<u64>(u64::MAX - 2).await.is_err());
         assert!(bb.write_at(u64::MAX - 2, &[1, 2, 3, 4]).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn aligned_write_skips_rmw_read() {
+        struct CountingDev {
+            inner: MemBlkDev,
+            reads: Arc<Mutex<usize>>,
+        }
+        #[async_trait]
+        impl BlockDevice for CountingDev {
+            async fn read(&self, block_id: u64, buf: &mut [u8]) -> Result<()> {
+                *self.reads.lock().unwrap() += 1;
+                self.inner.read(block_id, buf).await
+            }
+            async fn write(&self, block_id: u64, buf: &[u8]) -> Result<()> {
+                self.inner.write(block_id, buf).await
+            }
+            fn block_size(&self) -> usize {
+                self.inner.block_size()
+            }
+            async fn sync(&self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let reads = Arc::new(Mutex::new(0usize));
+        let bb = BlockBuffer::new(Box::new(CountingDev {
+            inner: MemBlkDev {
+                data: Arc::new(Mutex::new(vec![0xAAu8; 4096])),
+                block_size: 512,
+            },
+            reads: reads.clone(),
+        }));
+        let payload = vec![0x5Au8; 1024];
+        bb.write_at(512, &payload).await.unwrap();
+        assert_eq!(*reads.lock().unwrap(), 0);
+        let mut out = vec![0u8; 1024];
+        bb.read_at(512, &mut out).await.unwrap();
+        assert_eq!(out, payload);
+        assert_eq!(*reads.lock().unwrap(), 1);
     }
 }

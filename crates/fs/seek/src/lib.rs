@@ -8,8 +8,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-/// Default splice scratch buffer size for regular files.
-pub const SPLICE_BUF_SZ: usize = 32;
+/// Default splice scratch buffer size for regular files (`4 KiB`).
+pub const SPLICE_BUF_SZ: usize = 4096;
 
 /// Origin used to resolve a new file cursor position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,7 +106,10 @@ mod tests {
     #[test]
     fn chunk_size_bounds() {
         assert_eq!(bounded_chunk_size(SPLICE_BUF_SZ, 10), 10);
-        assert_eq!(bounded_chunk_size(SPLICE_BUF_SZ, 100), SPLICE_BUF_SZ);
+        assert_eq!(
+            bounded_chunk_size(SPLICE_BUF_SZ, SPLICE_BUF_SZ + 100),
+            SPLICE_BUF_SZ
+        );
         assert_eq!(bounded_chunk_size(4096, 0), 0);
     }
 
