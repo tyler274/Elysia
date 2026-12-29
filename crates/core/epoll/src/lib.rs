@@ -82,8 +82,12 @@ pub const EPOLL_CTL_DEL: i32 = 2;
 pub const EPOLL_CTL_MOD: i32 = 3;
 /// Close-on-exec flag for `epoll_create1`.
 pub const EPOLL_CLOEXEC: u32 = 0x80000;
+/// Readable data event bit (`EPOLLIN`).
+pub const EPOLLIN: u32 = 0x0001;
 /// Priority/out-of-band data ready bit (used by sockets and `/proc/self/mountinfo`).
 pub const EPOLLPRI: u32 = 0x0002;
+/// Writable space event bit (`EPOLLOUT`).
+pub const EPOLLOUT: u32 = 0x0004;
 /// Error condition bit (always reported even if not requested).
 pub const EPOLLERR: u32 = 0x0008;
 /// Hangup bit (always reported even if not requested).
@@ -100,6 +104,8 @@ pub const EPOLLET: u32 = 1 << 31;
 struct WatchState {
     epoch: u64,
     edge_latched: u32,
+    edge_in_gen: Option<u64>,
+    edge_out_gen: Option<u64>,
     disarmed: bool,
 }
 
@@ -265,6 +271,8 @@ impl<T> EpollTable<T> {
         WatchState {
             epoch,
             edge_latched: 0,
+            edge_in_gen: None,
+            edge_out_gen: None,
             disarmed: false,
         }
     }
@@ -481,6 +489,21 @@ impl<T> EpollTable<T> {
         ready_bits: u32,
         pending_bits: u32,
     ) -> u32 {
+        self.record_poll_outcome_with_gens(fd, expected_gen, ready_bits, pending_bits, None, None)
+    }
+
+    /// Evaluates `ready_bits`/`pending_bits` and additionally re-arms `EPOLLET`
+    /// `EPOLLIN`/`EPOLLOUT` latches when monotonic producer/consumer edge
+    /// counters (`in_gen`/`out_gen`) advance since the previous delivery.
+    pub fn record_poll_outcome_with_gens(
+        &mut self,
+        fd: i32,
+        expected_gen: u64,
+        ready_bits: u32,
+        pending_bits: u32,
+        in_gen: Option<u64>,
+        out_gen: Option<u64>,
+    ) -> u32 {
         let entry = if let Some(idx) = Self::dense_index(fd) {
             self.dense.get_mut(idx).and_then(|s| s.as_mut())
         } else {
@@ -492,11 +515,23 @@ impl<T> EpollTable<T> {
         if st.epoch != expected_gen {
             return 0;
         }
-        let base_latched = if ready_bits == 0 && pending_bits == 0 {
+        let mut base_latched = if ready_bits == 0 && pending_bits == 0 {
             0
         } else {
             clear_edge_bits(st.edge_latched, pending_bits)
         };
+        if pending_bits & EPOLLIN != 0 {
+            st.edge_in_gen = None;
+        }
+        if pending_bits & EPOLLOUT != 0 {
+            st.edge_out_gen = None;
+        }
+        if in_gen.is_some() && st.edge_in_gen != in_gen {
+            base_latched &= !EPOLLIN;
+        }
+        if out_gen.is_some() && st.edge_out_gen != out_gen {
+            base_latched &= !EPOLLOUT;
+        }
         if ready_bits == 0 {
             st.edge_latched = base_latched;
             return 0;
@@ -505,6 +540,12 @@ impl<T> EpollTable<T> {
             eval_watch_delivery(desc.events, ready_bits, base_latched, st.disarmed);
         st.edge_latched = next_latched;
         st.disarmed = next_disarmed;
+        if deliver & EPOLLIN != 0 {
+            st.edge_in_gen = in_gen;
+        }
+        if deliver & EPOLLOUT != 0 {
+            st.edge_out_gen = out_gen;
+        }
         deliver
     }
 
@@ -657,6 +698,45 @@ mod tests {
         assert_eq!(
             table.ctl(99, 3, || Ok((ev, 1))),
             Err(EpollError::InvalidValue)
+        );
+    }
+
+    #[test]
+    fn epollet_rearms_on_edge_gen_advance() {
+        let mut tbl = EpollTable::new();
+        let ev = EpollEventDesc {
+            events: EPOLLIN | EPOLLOUT | EPOLLET,
+            data: 7,
+        };
+        tbl.add(3, ev, ()).unwrap();
+        let wgen = tbl.active_watches().next().unwrap().2;
+        assert_eq!(
+            tbl.record_poll_outcome_with_gens(3, wgen, EPOLLIN | EPOLLOUT, 0, Some(1), Some(10)),
+            EPOLLIN | EPOLLOUT
+        );
+        // Unchanged generations keep both edge-triggered flags suppressed.
+        assert_eq!(
+            tbl.record_poll_outcome_with_gens(3, wgen, EPOLLIN | EPOLLOUT, 0, Some(1), Some(10)),
+            0
+        );
+        // Advancing only in_gen re-triggers delivery (eval_watch_delivery returns all ready bits).
+        assert_eq!(
+            tbl.record_poll_outcome_with_gens(3, wgen, EPOLLIN | EPOLLOUT, 0, Some(2), Some(10)),
+            EPOLLIN | EPOLLOUT
+        );
+        // Advancing only out_gen re-triggers delivery (eval_watch_delivery returns all ready bits).
+        assert_eq!(
+            tbl.record_poll_outcome_with_gens(3, wgen, EPOLLIN | EPOLLOUT, 0, Some(2), Some(11)),
+            EPOLLIN | EPOLLOUT
+        );
+        // Pending EPOLLIN clears its latch and saved generation.
+        assert_eq!(
+            tbl.record_poll_outcome_with_gens(3, wgen, EPOLLOUT, EPOLLIN, Some(2), Some(11)),
+            0
+        );
+        assert_eq!(
+            tbl.record_poll_outcome_with_gens(3, wgen, EPOLLIN, EPOLLOUT, Some(2), Some(11)),
+            EPOLLIN
         );
     }
 

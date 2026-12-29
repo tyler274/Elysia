@@ -31,7 +31,6 @@ fn map_cmsg_err(err: CmsgError) -> KernelError {
         CmsgError::PermissionDenied => KernelError::NotPermitted,
     }
 }
-
 async fn read_msghdr(ptr: UA) -> Result<UserMsgHdr> {
     if ptr.is_null() {
         return Err(KernelError::Fault);
@@ -40,7 +39,6 @@ async fn read_msghdr(ptr: UA) -> Result<UserMsgHdr> {
     copy_from_user_slice(ptr, &mut raw).await?;
     Ok(decode_user_msghdr(&raw))
 }
-
 fn parse_scm_rights(ctx: &ProcessCtx, control: &[u8]) -> Result<Vec<PassedFd>> {
     let raw_fds = parse_scm_rights_fds(control).map_err(|_| KernelError::InvalidValue)?;
     if raw_fds.is_empty() {
@@ -52,7 +50,6 @@ fn parse_scm_rights(ctx: &ProcessCtx, control: &[u8]) -> Result<Vec<PassedFd>> {
         .map(|f| fd_table.get_passed(Fd(f)))
         .collect()
 }
-
 use super::sock_file as get_sock_file;
 async fn read_iovs(msg_iov: usize, msg_iovlen: usize) -> Result<Vec<IoVec>> {
     if msg_iovlen == 0 {
@@ -64,13 +61,11 @@ async fn read_iovs(msg_iov: usize, msg_iovlen: usize) -> Result<Vec<IoVec>> {
     }
     copy_obj_array_from_user(ptr, msg_iovlen).await
 }
-
 pub async fn sys_sendmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) -> Result<usize> {
     sendmsg_inner(ctx, sockfd, msg_ptr, flags)
         .await
         .map(|(sent, _)| sent)
 }
-
 async fn sendmsg_inner(
     ctx: &ProcessCtx,
     sockfd: Fd,
@@ -87,7 +82,6 @@ async fn sendmsg_inner(
     } else {
         None
     };
-
     let (rights, requested_cred) = if msg.msg_controllen > 0 {
         let msg_control = UA::from_value(msg.msg_control);
         if msg_control.is_null() {
@@ -102,7 +96,6 @@ async fn sendmsg_inner(
     } else {
         (Vec::new(), None)
     };
-
     let verified_cred = {
         let task = ctx.shared();
         let creds = task.creds.lock_save_irq();
@@ -114,15 +107,17 @@ async fn sendmsg_inner(
         let cap = creds.caps().is_capable(CapabilitiesFlags::CAP_SYS_ADMIN);
         verify_sender_ucred(actual, requested_cred, cap).map_err(map_cmsg_err)?
     };
-
     let file = get_sock_file(ctx, sockfd)?;
     let (ops, file_ctx) = &mut *file.lock().await;
     let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
     let (send_flags, _) = net_sockopt::decode_send_flags(flags as i32);
     if !rights.is_empty() {
-        sock.send_rights_to(rights, dest.as_ref())?;
+        let nb = file_ctx
+            .flags
+            .contains(elysia_lib::fs::OpenFlags::O_NONBLOCK)
+            || send_flags.contains(crate::net::sops::SendFlags::MSG_DONT_WAIT);
+        sock.send_rights_to(rights, dest.as_ref(), nb)?;
     }
-
     let mut total = 0usize;
     let mut sent_any = false;
     let mut send_res = Ok(());
@@ -191,7 +186,6 @@ async fn sendmsg_inner(
     send_res?;
     Ok((total, requested))
 }
-
 pub async fn sys_sendmmsg(
     ctx: &ProcessCtx,
     sockfd: Fd,
@@ -221,7 +215,6 @@ pub async fn sys_sendmmsg(
     }
     Ok(sent)
 }
-
 pub async fn sys_recvmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) -> Result<usize> {
     let mut msg = read_msghdr(msg_ptr).await?;
     validate_recvmsg_iovlen(msg.msg_iovlen).map_err(map_cmsg_err)?;
@@ -242,13 +235,34 @@ pub async fn sys_recvmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) 
                 off
             };
             peer_addr = peer;
-        } else if let Some(iov) = iovs.iter().find(|v| v.iov_len > 0) {
-            provided_len = iov.iov_len;
-            let (n, peer) = sock
-                .recv(file_ctx, iov.iov_base, iov.iov_len, recv_flags)
-                .await?;
-            total = n;
-            peer_addr = peer;
+        } else if iovs.iter().any(|v| v.iov_len > 0) {
+            let mut first = true;
+            for iov in &iovs {
+                if iov.iov_len == 0 {
+                    continue;
+                }
+                provided_len = provided_len.saturating_add(iov.iov_len);
+                let rf = if first {
+                    recv_flags
+                } else {
+                    recv_flags | RecvFlags::MSG_DONTWAIT
+                };
+                match sock.recv(file_ctx, iov.iov_base, iov.iov_len, rf).await {
+                    Ok((n, peer)) => {
+                        if first {
+                            peer_addr = peer;
+                        }
+                        total = total.saturating_add(n);
+                        first = false;
+                        if n < iov.iov_len {
+                            break;
+                        }
+                    }
+                    Err(KernelError::TryAgain) if !first => break,
+                    Err(_) if !first => break,
+                    Err(e) => return Err(e),
+                }
+            }
         } else if recv_flags.intersects(RecvFlags::MSG_PEEK | RecvFlags::MSG_TRUNC) {
             let (n, peer) = sock
                 .recv(file_ctx, UA::from_value(0), 0, recv_flags)
@@ -275,7 +289,6 @@ pub async fn sys_recvmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) 
             trunc_flag,
         )
     };
-
     if let Some(peer) = peer_addr {
         let name_ptr = UA::from_value(msg.msg_name);
         if !name_ptr.is_null() && msg.msg_namelen > 0 {
@@ -288,7 +301,6 @@ pub async fn sys_recvmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) 
             msg.msg_namelen = bytes.len() as u32;
         }
     }
-
     let (mut out_flags, mut out_controllen) = (trunc_flag, 0usize);
     if cred.is_some() || !rights.is_empty() {
         let msg_control = UA::from_value(msg.msg_control);
@@ -338,7 +350,6 @@ pub async fn sys_recvmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) 
             }
         }
     }
-
     msg.msg_controllen = out_controllen;
     msg.msg_flags = out_flags;
     copy_to_user_slice(&encode_user_msghdr(msg), msg_ptr).await?;

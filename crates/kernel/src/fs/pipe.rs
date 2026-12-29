@@ -169,6 +169,12 @@ impl FileOps for PipeEnd {
     fn as_pipe_end(&self) -> Option<&PipeEnd> {
         Some(self)
     }
+    fn poll_edge_gens(&self) -> Option<(u64, u64)> {
+        Some((
+            self.chan.buf.read_edge_gen(),
+            self.chan.buf.write_edge_gen(),
+        ))
+    }
     fn poll_override(
         &self,
         events: crate::process::fd_table::select::PollFlags,

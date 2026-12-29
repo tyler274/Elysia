@@ -127,6 +127,9 @@ pub trait SocketOps: Send + Sync {
     ) -> Option<crate::fs::fops::PollFlagsFut> {
         None
     }
+    fn poll_edge_gens(&self) -> Option<(u64, u64)> {
+        None
+    }
     fn poll_read_ready(&self) -> ReadyFut {
         Box::pin(async { Err(KernelError::NotSupported) })
     }
@@ -136,7 +139,12 @@ pub trait SocketOps: Send + Sync {
     fn send_rights(&mut self, _rights: Vec<PassedFd>) -> Result<()> {
         Err(KernelError::NotSupported)
     }
-    fn send_rights_to(&mut self, rights: Vec<PassedFd>, _addr: Option<&SockAddr>) -> Result<()> {
+    fn send_rights_to(
+        &mut self,
+        rights: Vec<PassedFd>,
+        _addr: Option<&SockAddr>,
+        _nonblock: bool,
+    ) -> Result<()> {
         self.send_rights(rights)
     }
     fn recv_rights(&mut self) -> Vec<PassedFd> {
@@ -145,6 +153,9 @@ pub trait SocketOps: Send + Sync {
     fn set_pending_sender_cred(&mut self, _cred: Option<net_msg::UserCred>) {}
     fn take_last_recv_cred(&mut self) -> Option<net_msg::UserCred> {
         None
+    }
+    async fn ioctl(&mut self, _ctx: &mut FileCtx, _request: usize, _argp: usize) -> Result<usize> {
+        Err(KernelError::NotATty)
     }
     fn as_file(self: Box<Self>) -> Box<dyn FileOps>;
 }
@@ -156,6 +167,9 @@ impl<T: SocketOps> FileOps for T {
         events: crate::process::fd_table::select::PollFlags,
     ) -> Option<crate::fs::fops::PollFlagsFut> {
         SocketOps::poll_override(self, events)
+    }
+    fn poll_edge_gens(&self) -> Option<(u64, u64)> {
+        SocketOps::poll_edge_gens(self)
     }
     fn poll_read_ready(&self) -> ReadyFut {
         SocketOps::poll_read_ready(self)
@@ -208,6 +222,9 @@ impl<T: SocketOps> FileOps for T {
     }
     async fn writeat(&mut self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
         Err(KernelError::NotSupported)
+    }
+    async fn ioctl(&mut self, ctx: &mut FileCtx, request: usize, argp: usize) -> Result<usize> {
+        SocketOps::ioctl(self, ctx, request, argp).await
     }
     fn as_socket(&mut self) -> Option<&mut dyn SocketOps> {
         Some(self)

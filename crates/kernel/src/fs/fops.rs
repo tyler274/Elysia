@@ -142,6 +142,10 @@ pub trait FileOps: Send + Sync {
         None
     }
 
+    fn poll_edge_gens(&self) -> Option<(u64, u64)> {
+        None
+    }
+
     /// Puts the current task to sleep until a call to `read()` would no longer
     /// block.
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
