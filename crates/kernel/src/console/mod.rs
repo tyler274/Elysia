@@ -1,3 +1,4 @@
+use ::tty::BufConsole;
 use alloc::sync::{Arc, Weak};
 use core::{
     cell::SyncUnsafeCell,
@@ -10,10 +11,13 @@ use tty::TtyInputHandler;
 
 use crate::{drivers::timer::uptime, sync::SpinLock};
 
-mod buf;
-pub mod tty;
-use buf::BufConsole;
 pub mod chardev;
+pub mod tty;
+
+#[cfg(target_arch = "x86_64")]
+const BUF_CONSOLE_SZ: usize = 64 * 1024;
+#[cfg(not(target_arch = "x86_64"))]
+const BUF_CONSOLE_SZ: usize = 16 * 1024 * 1024;
 
 /// Trait for a console device.
 pub trait Console: Send + Sync {
@@ -25,7 +29,8 @@ pub trait Console: Send + Sync {
     fn register_input_handler(&self, handler: Weak<dyn TtyInputHandler>);
 }
 
-static EARLY_BOOT_BUFFER: SyncUnsafeCell<BufConsole> = SyncUnsafeCell::new(BufConsole::EMPTY);
+static EARLY_BOOT_BUFFER: SyncUnsafeCell<BufConsole<BUF_CONSOLE_SZ>> =
+    SyncUnsafeCell::new(BufConsole::EMPTY);
 
 /// Current console state.
 enum ConsoleState {
@@ -108,7 +113,6 @@ impl Log for ConsoleLogger {
     fn enabled(&self, _: &log::Metadata) -> bool {
         true
     }
-
     fn log(&self, record: &log::Record) {
         let uptime = uptime();
         let args = format_args!(
@@ -124,7 +128,6 @@ impl Log for ConsoleLogger {
         crate::kernel::kmsg::write_fmt(args);
         let _ = write_fmt(args);
     }
-
     fn flush(&self) {}
 }
 

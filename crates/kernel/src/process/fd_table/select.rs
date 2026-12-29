@@ -100,10 +100,8 @@ pub async fn sys_pselect6(
                 .lock_save_irq()
                 .get(fd)
                 .ok_or(KernelError::BadFd)?;
-            read_fds.push((
-                Box::pin(async move { file.lock().await.0.poll_read_ready().await }),
-                fd,
-            ));
+            let poll_fut = file.poll(PollFlags::POLLIN).await;
+            read_fds.push((Box::pin(async move { poll_fut.await.map(|_| ()) }), fd));
         }
     }
     if let Some(ref write_fd_set) = write_fd_set {
@@ -113,10 +111,8 @@ pub async fn sys_pselect6(
                 .lock_save_irq()
                 .get(fd)
                 .ok_or(KernelError::BadFd)?;
-            write_fds.push((
-                Box::pin(async move { file.lock().await.0.poll_write_ready().await }),
-                fd,
-            ));
+            let poll_fut = file.poll(PollFlags::POLLOUT).await;
+            write_fds.push((Box::pin(async move { poll_fut.await.map(|_| ()) }), fd));
         }
     }
     let mask = if mask.is_null() {

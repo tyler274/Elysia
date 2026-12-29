@@ -104,6 +104,9 @@ pub async fn sys_ioctl(ctx: &ProcessCtx, fd: Fd, request: usize, arg: usize) -> 
         fds.get(fd).ok_or(KernelError::BadFd)?
     };
 
-    let (ops, file_ctx) = &mut *file.lock().await;
-    ops.ioctl(file_ctx, request, arg).await
+    if let Some((h, _)) = super::rw::pty_handle(&file).await {
+        return h.ioctl_u(request, arg).await;
+    }
+    let (ops, fctx) = &mut *file.lock().await;
+    ops.ioctl(fctx, request, arg).await
 }

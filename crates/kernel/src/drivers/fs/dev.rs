@@ -54,16 +54,13 @@ impl FilesystemDriver for DevFsDriver {
             warn!("devfs should have no backing store");
             return Err(KernelError::InvalidValue);
         }
-        Ok(if self.0 {
-            fs_dev::DevPtsFs::<ArchImpl>::new()
-        } else {
-            devfs()
-        })
+        Ok(if self.0 { devpts() } else { devfs() })
     }
 }
 
 /// The single, global instance of the device filesystem.
 static DEVFS_INSTANCE: OnceLock<Arc<DevFs>> = OnceLock::new();
+static DEVPTS_INSTANCE: OnceLock<Arc<fs_dev::DevPtsFs<ArchImpl>>> = OnceLock::new();
 
 /// Initializes and/or returns the global singleton `DevFs` instance.
 pub fn devfs() -> Arc<DevFs> {
@@ -72,5 +69,12 @@ pub fn devfs() -> Arc<DevFs> {
             log::info!("devfs initialized");
             DevFs::new()
         })
+        .clone()
+}
+
+/// Initializes and/or returns the global singleton `DevPtsFs` instance.
+pub fn devpts() -> Arc<fs_dev::DevPtsFs<ArchImpl>> {
+    DEVPTS_INSTANCE
+        .get_or_init(fs_dev::DevPtsFs::<ArchImpl>::new)
         .clone()
 }

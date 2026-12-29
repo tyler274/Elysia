@@ -10,6 +10,16 @@ extern crate alloc;
 use alloc::vec::Vec;
 use bitflags::bitflags;
 
+/// Pure-safe UNIX98 PTY state machine, byte rings, and `termios`/`winsize` codecs.
+pub mod pty;
+pub use pty::{
+    ByteRing, FIONREAD, PTMX_DEV_MAJOR, PTMX_DEV_MINOR, PTY_CANON_CAP, PTY_MAX_SLOTS, PTY_POLLERR,
+    PTY_POLLHUP, PTY_POLLIN, PTY_POLLOUT, PTY_RING_CAP, PtyEnd, PtyIoResult, PtyPairState, TCSETSF,
+    TCSETSF2, TERMIOS_BYTES, TERMIOS2_BYTES, TIOCGPTLCK, TIOCGPTN, TIOCGPTPEER, TIOCSCTTY,
+    TIOCSPTLCK, Termios, Termios2, TtyIoctlCmd, TtyIoctlSpec, UNIX98_PTY_SLAVE_MAJOR,
+    WINSIZE_BYTES, WinSize, apply_meta_ioctl, decode_tty_ioctl,
+};
+
 /// Termios flag word type (`tcflag_t`).
 pub type Tcflag = u32;
 /// Control character element type (`cc_t`).
@@ -381,6 +391,35 @@ pub fn emit_output(
         } else {
             emit_byte(byte);
         }
+    }
+}
+
+/// Fixed-size early-boot buffer console (`no_std`, pure-safe).
+pub struct BufConsole<const N: usize> {
+    data: [u8; N],
+    ptr: usize,
+}
+
+impl<const N: usize> BufConsole<N> {
+    /// Empty buffer console.
+    pub const EMPTY: Self = Self {
+        data: [0; N],
+        ptr: 0,
+    };
+
+    /// Bytes written so far.
+    #[must_use]
+    pub fn data(&self) -> &[u8] {
+        &self.data[..self.ptr]
+    }
+}
+
+impl<const N: usize> core::fmt::Write for BufConsole<N> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let len = N.saturating_sub(self.ptr).min(s.len());
+        self.data[self.ptr..self.ptr + len].copy_from_slice(&s.as_bytes()[..len]);
+        self.ptr += len;
+        Ok(())
     }
 }
 

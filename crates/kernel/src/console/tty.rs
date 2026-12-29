@@ -1,7 +1,7 @@
 use crate::{
     fs::{fops::FileOps, open_file::FileCtx},
     kernel::kpipe::KPipe,
-    memory::uaccess::{copy_from_user, copy_from_user_slice, copy_to_user},
+    memory::uaccess::{copy_from_user_slice, copy_to_user_slice},
     process::thread_group::{
         Pgid,
         signal::{InterruptResult, Interruptable},
@@ -16,21 +16,24 @@ use core::{cmp::min, pin::Pin};
 use elysia_lib::{
     error::{KernelError, Result},
     fs::SeekFrom,
-    memory::address::{TUA, UA},
+    memory::address::UA,
 };
 use futures::{
     future::{Either, select},
     pin_mut,
 };
-use meta::{
-    TCGETS, TCGETS2, TCSETS, TCSETS2, TCSETSW, TCSETSW2, TIOCGPGRP, TIOCGWINSZ, TIOCSPGRP,
-    TIOCSWINSZ, Termios, Termios2, TtyMetadata,
-};
+use tty::{TERMIOS2_BYTES, Termios2, WinSize, apply_meta_ioctl, decode_tty_ioctl};
 
 use super::Console;
 
 mod cooker;
-mod meta;
+
+#[derive(Debug, Default)]
+pub struct TtyMetadata {
+    pub winsz: WinSize,
+    pub termios: Termios2,
+    pub fg_pg: Option<Pgid>,
+}
 
 /// A trait for an object that can receive input bytes from a console driver.
 pub trait TtyInputHandler: Send + Sync {
@@ -75,6 +78,25 @@ impl Tty {
     }
 }
 
+pub(super) async fn tty_ioctl_xfer(
+    req: usize,
+    argp: usize,
+    apply: impl FnOnce(tty::TtyIoctlCmd, &mut [u8; TERMIOS2_BYTES]) -> bool + Send,
+) -> Result<usize> {
+    let spec = decode_tty_ioctl(req).ok_or(KernelError::NotATty)?;
+    let mut buf = [0u8; TERMIOS2_BYTES];
+    if spec.in_len > 0 {
+        copy_from_user_slice(UA::from_value(argp), &mut buf[..spec.in_len]).await?;
+    }
+    if !apply(spec.cmd, &mut buf) {
+        return Err(KernelError::NotATty);
+    }
+    if spec.out_len > 0 {
+        copy_to_user_slice(&buf[..spec.out_len], UA::from_value(argp)).await?;
+    }
+    Ok(0)
+}
+
 #[async_trait]
 impl FileOps for Tty {
     async fn read(&mut self, _ctx: &mut FileCtx, usr_buf: UA, count: usize) -> Result<usize> {
@@ -84,24 +106,15 @@ impl FileOps for Tty {
     async fn readat(&mut self, usr_buf: UA, count: usize, _offset: u64) -> Result<usize> {
         let (cooked_pipe, eof_fut) = {
             let cooker = self.input_cooker.lock_save_irq();
-
             (
                 cooker.cooked_buf_pipe(),
-                cooker.eof_pending().wait_until(|s| {
-                    if *s {
-                        *s = false;
-                        Some(())
-                    } else {
-                        None
-                    }
-                }),
+                cooker
+                    .eof_pending()
+                    .wait_until(|s| core::mem::take(s).then_some(())),
             )
         };
-
         let copy_fut = cooked_pipe.copy_to_user(usr_buf, count);
-
         pin_mut!(copy_fut);
-
         match select(copy_fut, eof_fut).interruptable().await {
             InterruptResult::Interrupted => Err(KernelError::Interrupted),
             InterruptResult::Uninterrupted(Either::Left((result, _))) => result,
@@ -112,18 +125,13 @@ impl FileOps for Tty {
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
         let (read_ready_fut, eof_fut) = {
             let cooker = self.input_cooker.lock_save_irq();
-
             (
                 cooker.cooked_buf_pipe().read_ready(),
-                cooker
-                    .eof_pending()
-                    .wait_until(|s| if *s { Some(()) } else { None }),
+                cooker.eof_pending().wait_until(|s| s.then_some(())),
             )
         };
-
         Box::pin(async move {
             select(read_ready_fut, eof_fut).interruptable().await;
-
             Ok(())
         })
     }
@@ -134,100 +142,39 @@ impl FileOps for Tty {
 
     async fn writeat(&mut self, mut ptr: UA, count: usize, _offset: u64) -> Result<usize> {
         const CHUNK_SZ: usize = 128;
-
-        let mut remaining = count;
-        let mut total_written = 0;
-
+        let (mut remaining, mut total_written) = (count, 0);
         let mut user_chunk_buf = [0_u8; CHUNK_SZ];
-
         while remaining > 0 {
             let chunk_size = min(remaining, CHUNK_SZ);
             let raw_slice = &mut user_chunk_buf[..chunk_size];
-
             copy_from_user_slice(ptr, raw_slice).await?;
-
             self.process_and_write_chunk(raw_slice);
-
             ptr = ptr.add_bytes(chunk_size);
             total_written += chunk_size;
             remaining -= chunk_size;
         }
-
         Ok(total_written)
     }
 
     fn poll_write_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
-        // A TTY is always ready to be written to.
         Box::pin(async { Ok(()) })
     }
 
     async fn ioctl(&mut self, _ctx: &mut FileCtx, request: usize, argp: usize) -> Result<usize> {
-        match request {
-            TIOCGWINSZ => {
-                let sz = self.meta.lock_save_irq().winsz;
-
-                copy_to_user(TUA::from_value(argp), sz).await?;
-
-                return Ok(0);
-            }
-            TIOCSWINSZ => {
-                let obj = copy_from_user(TUA::from_value(argp)).await?;
-
-                self.meta.lock_save_irq().winsz = obj;
-
-                return Ok(0);
-            }
-            TIOCGPGRP => {
-                let fg_pg = self
-                    .meta
-                    .lock_save_irq()
-                    .fg_pg
-                    .unwrap_or_else(|| *current_work().process.pgid.lock_save_irq());
-
-                copy_to_user(TUA::from_value(argp), fg_pg).await?;
-
-                return Ok(0);
-            }
-            TIOCSPGRP => {
-                let pgid: Pgid = copy_from_user(TUA::from_value(argp)).await?;
-
-                self.meta.lock_save_irq().fg_pg = Some(pgid);
-
-                return Ok(0);
-            }
-            TCGETS => {
-                let termios: Termios = self.meta.lock_save_irq().termios.into();
-
-                copy_to_user(TUA::from_value(argp), termios).await?;
-
-                return Ok(0);
-            }
-            TCGETS2 => {
-                let termios = self.meta.lock_save_irq().termios;
-
-                copy_to_user(TUA::from_value(argp), termios).await?;
-
-                return Ok(0);
-            }
-            TCSETS | TCSETSW => {
-                let new_termios: Termios = copy_from_user(TUA::from_value(argp)).await?;
-
-                self.meta
-                    .lock_save_irq()
-                    .termios
-                    .update_from_termios(&new_termios);
-
-                return Ok(0);
-            }
-            TCSETS2 | TCSETSW2 => {
-                let new_termios: Termios2 = copy_from_user(TUA::from_value(argp)).await?;
-
-                self.meta.lock_save_irq().termios = new_termios;
-
-                return Ok(0);
-            }
-            _ => Err(KernelError::NotATty),
-        }
+        let pgid = current_work().process.pgid.lock_save_irq().value();
+        tty_ioctl_xfer(request, argp, |cmd, buf| {
+            let mut m = self.meta.lock_save_irq();
+            let TtyMetadata {
+                winsz,
+                termios,
+                fg_pg,
+            } = &mut *m;
+            let mut fg = fg_pg.map(Pgid::value);
+            let ok = apply_meta_ioctl(cmd, buf, winsz, termios, &mut fg, pgid);
+            *fg_pg = fg.map(Pgid);
+            ok
+        })
+        .await
     }
 
     async fn flush(&self, _ctx: &FileCtx) -> Result<()> {
@@ -240,22 +187,16 @@ impl FileOps for Tty {
         kbuf: &KPipe,
         mut count: usize,
     ) -> Result<usize> {
-        let mut buf = [0; 32];
-        let mut total_bytes_read = 0;
-
+        let (mut buf, mut total_bytes_read) = ([0; 32], 0);
         while count != 0 {
             let bytes_read = kbuf.pop_slice(&mut buf).await;
-
             if bytes_read == 0 {
                 return Ok(total_bytes_read);
             }
-
             self.process_and_write_chunk(&buf[..bytes_read]);
-
             total_bytes_read += bytes_read;
             count -= bytes_read;
         }
-
         Ok(total_bytes_read)
     }
 
