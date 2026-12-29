@@ -328,62 +328,81 @@ where
 /// Polls a pipe or stream socket channel until [`pipe_poll_revents`] yields
 /// non-zero `revents`, ensuring `POLLHUP`/`POLLERR` are reported even when
 /// `requested == 0` and buffered data is never masked by hangup.
+///
+/// Accepts future factories so each wake cycle constructs fresh stack-pinned
+/// futures and never re-polls a completed single-shot `async fn` / `async {}`.
 #[allow(clippy::too_many_arguments)]
-pub async fn poll_pipe_channel<R, W, RC, WC, S>(
-    read_fut: R,
-    write_fut: W,
-    read_closed_fut: RC,
-    write_closed_fut: WC,
+pub async fn poll_pipe_channel<R, W, RC, WC, FR, FW, FRC, FWC, S>(
+    mut mk_read: FR,
+    mut mk_write: FW,
+    mut mk_rc: FRC,
+    mut mk_wc: FWC,
     mut snapshot: S,
     can_read: bool,
     can_write: bool,
     requested: i16,
 ) -> i16
 where
+    FR: FnMut() -> R,
+    FW: FnMut() -> W,
+    FRC: FnMut() -> RC,
+    FWC: FnMut() -> WC,
     R: Future<Output = ()>,
     W: Future<Output = ()>,
     RC: Future<Output = ()>,
     WC: Future<Output = ()>,
     S: FnMut() -> (bool, bool, bool, bool),
 {
-    let mut rf = pin!(read_fut);
-    let mut wf = pin!(write_fut);
-    let mut rcf = pin!(read_closed_fut);
-    let mut wcf = pin!(write_closed_fut);
-    poll_fn(|cx| {
-        loop {
-            let (has_data, has_space, writer_gone, reader_gone) = snapshot();
-            let rev = pipe_poll_revents(
-                can_read,
-                can_write,
-                has_data,
-                has_space,
-                writer_gone,
-                reader_gone,
-                requested,
-            );
-            if rev != 0 {
-                return Poll::Ready(rev);
+    loop {
+        let (has_data, has_space, writer_gone, reader_gone) = snapshot();
+        let rev = pipe_poll_revents(
+            can_read,
+            can_write,
+            has_data,
+            has_space,
+            writer_gone,
+            reader_gone,
+            requested,
+        );
+        if rev != 0 {
+            return rev;
+        }
+        let (mut rf, mut wf, mut rcf, mut wcf) = (
+            pin!(mk_read()),
+            pin!(mk_write()),
+            pin!(mk_rc()),
+            pin!(mk_wc()),
+        );
+        let (mut rf_done, mut wf_done, mut rcf_done, mut wcf_done) = (false, false, false, false);
+        poll_fn(|cx| {
+            let (d, s, wg, rg) = snapshot();
+            if pipe_poll_revents(can_read, can_write, d, s, wg, rg, requested) != 0 {
+                return Poll::Ready(());
             }
-            let mut woken = false;
             if can_read {
-                woken |= rcf.as_mut().poll(cx).is_ready();
-                if poll_wants_read(requested) {
-                    woken |= rf.as_mut().poll(cx).is_ready();
+                if !rcf_done && rcf.as_mut().poll(cx).is_ready() {
+                    rcf_done = true;
+                }
+                if poll_wants_read(requested) && !rf_done && rf.as_mut().poll(cx).is_ready() {
+                    rf_done = true;
                 }
             }
             if can_write {
-                woken |= wcf.as_mut().poll(cx).is_ready();
-                if poll_wants_write(requested) {
-                    woken |= wf.as_mut().poll(cx).is_ready();
+                if !wcf_done && wcf.as_mut().poll(cx).is_ready() {
+                    wcf_done = true;
+                }
+                if poll_wants_write(requested) && !wf_done && wf.as_mut().poll(cx).is_ready() {
+                    wf_done = true;
                 }
             }
-            if !woken {
-                return Poll::Pending;
+            if rf_done || wf_done || rcf_done || wcf_done {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
             }
-        }
-    })
-    .await
+        })
+        .await;
+    }
 }
 
 /// Decides the poll order for a pipe writer (check closed reader before write).
@@ -486,18 +505,26 @@ mod tests {
         let writer_gone = Cell::new(false);
         let has_data = Cell::new(false);
         let mut pfut = pin!(poll_pipe_channel(
-            poll_fn(|_| if has_data.get() {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }),
-            core::future::pending(),
-            poll_fn(|_| if writer_gone.get() {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }),
-            core::future::pending(),
+            || {
+                poll_fn(|_| {
+                    if has_data.get() {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+            },
+            core::future::pending,
+            || {
+                poll_fn(|_| {
+                    if writer_gone.get() {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+            },
+            core::future::pending,
             || (has_data.get(), true, writer_gone.get(), false),
             true,
             false,
@@ -511,10 +538,10 @@ mod tests {
 
         // Data + closed writer reports POLLIN | POLLHUP.
         let mut pfut2 = pin!(poll_pipe_channel(
-            poll_fn(|_| Poll::Ready(())),
-            core::future::pending(),
-            poll_fn(|_| Poll::Ready(())),
-            core::future::pending(),
+            || poll_fn(|_| Poll::Ready(())),
+            core::future::pending,
+            || poll_fn(|_| Poll::Ready(())),
+            core::future::pending,
             || (true, true, true, false),
             true,
             false,
@@ -524,6 +551,31 @@ mod tests {
             pfut2.as_mut().poll(&mut cx),
             Poll::Ready(POLLIN_BIT | POLLHUP_BIT)
         );
+
+        // Regression (#6665): single-shot `async {}` future completes while snapshot()
+        // transiently reports `has_data = false`; must recreate fresh future instead of
+        // re-polling the completed future and panicking.
+        let snap_calls = Cell::new(0u8);
+        let mk_calls = Cell::new(0u8);
+        let mut pfut3 = pin!(poll_pipe_channel(
+            || {
+                mk_calls.set(mk_calls.get() + 1);
+                async {}
+            },
+            core::future::pending,
+            core::future::pending,
+            core::future::pending,
+            || {
+                let n = snap_calls.get();
+                snap_calls.set(n + 1);
+                (n >= 3, true, false, false)
+            },
+            true,
+            false,
+            POLLIN_BIT,
+        ));
+        assert_eq!(pfut3.as_mut().poll(&mut cx), Poll::Ready(POLLIN_BIT));
+        assert_eq!(mk_calls.get(), 2);
     }
 
     #[test]

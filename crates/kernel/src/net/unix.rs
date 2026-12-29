@@ -736,25 +736,24 @@ impl SocketOps for UnixSocket {
                 _ => None,
             });
         Some(Box::pin(async move {
-            let wf = async {
-                match &pp {
-                    Some(p) => p.write_ready().await,
-                    None => core::future::pending().await,
-                }
-            };
             let snap = || {
                 (
                     !ch.pipe.is_empty(),
-                    pp.as_ref().is_none_or(|p| !p.is_full()),
+                    pp.as_ref().is_some_and(|p| !p.is_full()),
                     ch.is_peer_write_closed(),
                     ch.is_peer_read_closed(),
                 )
             };
             let rev = pipe::poll_pipe_channel(
-                ch.pipe.read_ready(),
-                wf,
-                ch.peer_write_closed.wait_until(|c| (*c).then_some(())),
-                ch.peer_read_closed.wait_until(|c| (*c).then_some(())),
+                || ch.pipe.read_ready(),
+                || async {
+                    match &pp {
+                        Some(p) => p.write_ready().await,
+                        None => core::future::pending().await,
+                    }
+                },
+                || ch.peer_write_closed.wait_until(|c| (*c).then_some(())),
+                || ch.peer_read_closed.wait_until(|c| (*c).then_some(())),
                 snap,
                 true,
                 true,

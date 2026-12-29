@@ -194,10 +194,10 @@ impl FileOps for PipeEnd {
                 )
             };
             let rev = poll_pipe_channel(
-                chan.buf.read_ready(),
-                chan.buf.write_ready(),
-                chan.counts.wait_until(|c| (c.writers == 0).then_some(())),
-                chan.counts.wait_until(|c| (c.readers == 0).then_some(())),
+                || chan.buf.read_ready(),
+                || chan.buf.write_ready(),
+                || chan.counts.wait_until(|c| (c.writers == 0).then_some(())),
+                || chan.counts.wait_until(|c| (c.readers == 0).then_some(())),
                 snap,
                 cr,
                 cw,
