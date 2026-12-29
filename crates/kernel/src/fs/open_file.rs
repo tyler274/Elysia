@@ -32,6 +32,7 @@ impl FileCtx {
 pub struct OpenFile {
     id: u64,
     has_flock: AtomicBool,
+    has_ofd_lock: AtomicBool,
     epoll_watches: Option<Arc<SpinLock<EpollTable<Arc<OpenFile>>>>>,
     file_type: FileType,
     inode: Option<Arc<dyn Inode>>,
@@ -52,6 +53,7 @@ impl OpenFile {
         Self {
             id: NEXT_OPEN_FILE_ID.fetch_add(1, Ordering::Relaxed),
             has_flock: AtomicBool::new(false),
+            has_ofd_lock: AtomicBool::new(false),
             epoll_watches,
             file_type,
             state: Mutex::new((ops, FileCtx::new(flags))),
@@ -74,6 +76,10 @@ impl OpenFile {
 
     pub fn clear_flock_held(&self) {
         self.has_flock.store(false, Ordering::Release);
+    }
+
+    pub fn mark_ofd_lock_held(&self) {
+        self.has_ofd_lock.store(true, Ordering::Release);
     }
 
     pub fn update(&mut self, inode: Arc<dyn Inode>, path: PathBuf) {
@@ -206,6 +212,9 @@ impl Drop for OpenFile {
     fn drop(&mut self) {
         if *self.has_flock.get_mut() {
             crate::fs::syscalls::flock::release_open_file(self.id);
+        }
+        if *self.has_ofd_lock.get_mut() {
+            crate::fs::syscalls::flock::release_ofd_locks(self.id);
         }
     }
 }

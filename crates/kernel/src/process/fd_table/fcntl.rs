@@ -72,6 +72,12 @@ pub async fn sys_fcntl(ctx: &ProcessCtx, fd: Fd, op: u32, arg: usize) -> Result<
             open_fd.set_status_flags(fl).await;
             Ok(0)
         }
+        flock::F_GETLK
+        | flock::F_SETLK
+        | flock::F_SETLKW
+        | flock::F_OFD_GETLK
+        | flock::F_OFD_SETLK
+        | flock::F_OFD_SETLKW => crate::fs::syscalls::flock::sys_fcntl_lock(ctx, fd, op, arg).await,
         F_ADD_SEALS => {
             let open_fd = task
                 .fd_table

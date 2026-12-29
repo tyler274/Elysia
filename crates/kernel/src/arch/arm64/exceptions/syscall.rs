@@ -398,6 +398,8 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         0x18 => sys_dup3(&ctx, arg1.into(), arg2.into(), arg3 as _),
         0x19 => sys_fcntl(&ctx, arg1.into(), arg2 as _, arg3 as _).await,
         0x1d => sys_ioctl(&ctx, arg1.into(), arg2 as _, arg3 as _).await,
+        0x1e => Ok(0), // ioprio_set no-op
+        0x1f => Ok(0), // ioprio_get -> IOPRIO_CLASS_NONE
         0x20 => sys_flock(&ctx, arg1.into(), arg2 as _).await,
         0x21 => {
             sys_mknodat(

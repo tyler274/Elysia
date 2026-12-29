@@ -491,6 +491,23 @@ where
                 .await
                 .map_err(ext4_err)?;
             InodeInner::Directory(dir)
+        } else if matches!(file_type, FileType::Socket) {
+            let inode = fs
+                .inner
+                .create_inode(InodeCreationOptions {
+                    file_type: ext4plus::FileType::Socket,
+                    mode: InodeMode::S_IFSOCK | InodeMode::from_bits(permissions.bits()).unwrap(),
+                    uid: 0,
+                    gid: 0,
+                    time: time.unwrap_or_default(),
+                    flags: InodeFlags::empty(),
+                })
+                .await
+                .map_err(ext4_err)?;
+            let id = inode.index;
+            fs.disk.clear_socket_extents(&fs.dev, id).await?;
+            let clean = ExtInode::read(&fs.inner, id).await.map_err(ext4_err)?;
+            InodeInner::Other(clean)
         } else {
             return Err(KernelError::NotSupported);
         };

@@ -94,6 +94,12 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
     // Close the exiting thread group's fd table immediately (outside the lock) so
     // pipe/socket peers observe EOF/POLLHUP even if a sibling Task Arc is still
     // pinned in a Waker queue.
+    if process
+        .has_posix_locks
+        .load(core::sync::atomic::Ordering::Acquire)
+    {
+        crate::fs::syscalls::flock::release_process_locks(process.tgid.value().into());
+    }
     let closed_files = task.fd_table.lock_save_irq().release_tg_owner_and_drain();
     drop(closed_files);
 

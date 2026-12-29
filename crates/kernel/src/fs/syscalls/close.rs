@@ -1,4 +1,5 @@
 use crate::{
+    fs::syscalls::flock::release_posix_for_file,
     process::{epoll::prune_closed_files, fd_table::Fd},
     sched::syscall_ctx::ProcessCtx,
 };
@@ -21,6 +22,7 @@ async fn close(ctx: &ProcessCtx, fd: Fd) -> Result<()> {
         .lock_save_irq()
         .remove(fd)
         .ok_or(KernelError::BadFd)?;
+    release_posix_for_file(task, &file);
     prune_closed_files(task, &[(fd, file.clone())]);
     release_file(file).await
 }
@@ -52,6 +54,7 @@ pub async fn sys_close_range(ctx: &ProcessCtx, first: Fd, last: Fd, flags: i32) 
             tbl.remove(fd)
         };
         if let Some(file) = maybe_file {
+            release_posix_for_file(task, &file);
             prune_closed_files(task, &[(fd, file.clone())]);
             let _ = release_file(file).await;
         }
@@ -64,6 +67,9 @@ pub async fn sys_close_range(ctx: &ProcessCtx, first: Fd, last: Fd, flags: i32) 
         plan.cloexec_only,
     );
     if !removed.is_empty() {
+        for (_, file) in &removed {
+            release_posix_for_file(task, file);
+        }
         prune_closed_files(task, &removed);
         for (_, file) in removed {
             let _ = release_file(file).await;
