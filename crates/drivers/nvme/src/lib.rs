@@ -250,6 +250,101 @@ impl Default for NvmeIrqEpoch {
     }
 }
 
+/// Metadata describing an in-flight NVMe I/O command for cache coherency
+/// and safe retirement after caller cancellation or timeout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InFlightMeta {
+    /// `true` for write commands (requiring cache invalidation on orphan/timeout).
+    pub is_write: bool,
+    /// Starting logical block address on the namespace.
+    pub lba: u64,
+    /// Number of logical blocks covered by the command.
+    pub blocks: u64,
+}
+
+/// Classification of a single non-blocking completion-queue poll.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CqeOutcome {
+    /// No matching completion is ready yet; DMA buffers must remain pinned.
+    Pending,
+    /// Hardware retired the command successfully; DMA buffers may be released.
+    Completed(NvmeCqe),
+    /// Hardware retired the command with non-zero NVMe status; DMA buffers may be released.
+    FailedRetired(u32),
+    /// CQE/controller faulted without confirmed retirement; DMA buffers must be quarantined.
+    FaultUnretired(KernelError),
+}
+
+struct ActiveInFlight<D> {
+    cid: u16,
+    dma: Option<D>,
+    meta: InFlightMeta,
+}
+
+/// Owns the active in-flight NVMe I/O command and its DMA buffer outside any
+/// cancellable async future stack frame.
+///
+/// Guarantees DMA pages are never freed back to the allocator while the
+/// hardware controller might still reference them (either across `SIGKILL`
+/// future cancellation or unconfirmed timeout/poison faults).
+pub struct InFlightSlot<D> {
+    active: Option<ActiveInFlight<D>>,
+    quarantined: Vec<D>,
+}
+
+impl<D> Default for InFlightSlot<D> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<D> InFlightSlot<D> {
+    /// Creates an empty in-flight command slot.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            active: None,
+            quarantined: Vec::new(),
+        }
+    }
+
+    /// Arms the slot with a newly submitted command and optional DMA buffer.
+    ///
+    /// Must only be called when [`Self::active_cid`] is `None`.
+    pub fn arm(&mut self, cid: u16, dma: Option<D>, meta: InFlightMeta) {
+        debug_assert!(self.active.is_none());
+        self.active = Some(ActiveInFlight { cid, dma, meta });
+    }
+
+    /// Returns the currently active command identifier, if any.
+    #[must_use]
+    pub fn active_cid(&self) -> Option<u16> {
+        self.active.as_ref().map(|a| a.cid)
+    }
+
+    /// Releases and returns the active command's DMA buffer and metadata after
+    /// hardware has confirmed retirement.
+    pub fn take_retired(&mut self) -> Option<(Option<D>, InFlightMeta)> {
+        self.active.take().map(|a| (a.dma, a.meta))
+    }
+
+    /// Permanently quarantines the active command's DMA buffer after timeout or
+    /// unconfirmed controller fault so its physical frames are never reused.
+    pub fn quarantine_unretired(&mut self) -> Option<InFlightMeta> {
+        let active = self.active.take()?;
+        if let Some(dma) = active.dma {
+            self.quarantined.push(dma);
+        }
+        Some(active.meta)
+    }
+
+    /// Number of DMA buffers permanently quarantined due to unretired faults.
+    #[must_use]
+    pub fn quarantined_count(&self) -> usize {
+        self.quarantined.len()
+    }
+}
+
 /// Platform operations for polling and constructing NVMe DMA/MMIO state.
 pub trait NvmePlatform {
     /// Concrete DMA buffer type.
@@ -474,6 +569,46 @@ impl<P: NvmePlatform> NvmeController<P> {
         Ok(cid)
     }
 
+    /// Checks the completion queue head once (non-blocking) for `cid` and
+    /// classifies whether hardware has confirmed retirement of `cid`.
+    pub fn poll_cqe_outcome(
+        q: &mut NvmeQueuePair<P::Dma>,
+        bar0: &P::Mmio,
+        db_stride_bytes: usize,
+        cid: u16,
+        mismatched: &mut u32,
+    ) -> CqeOutcome {
+        fence(Ordering::SeqCst);
+        let cqe = match q.read_cqe(q.ring.cq_head) {
+            Ok(c) => c,
+            Err(e) => return CqeOutcome::FaultUnretired(e),
+        };
+        if is_cqe_poisoned(cqe) {
+            return CqeOutcome::FaultUnretired(KernelError::Io(IoError::MetadataCorruption));
+        }
+        let phase = ((cqe.cid_status >> 16) & 1) != 0;
+        if phase != q.ring.cq_phase {
+            return CqeOutcome::Pending;
+        }
+        let cqe_cid = (cqe.cid_status & 0xFFFF) as u16;
+        let next_head = q.ring.advance_cq_head();
+        if let Err(e) = Self::ring_doorbell(bar0, db_stride_bytes, q.qid, true, next_head) {
+            return CqeOutcome::FaultUnretired(e);
+        }
+        if cqe_cid != cid {
+            *mismatched = mismatched.saturating_add(1);
+            if *mismatched > MAX_MISMATCHED_CQES {
+                return CqeOutcome::FaultUnretired(KernelError::Io(IoError::MetadataCorruption));
+            }
+            return CqeOutcome::Pending;
+        }
+        let status_code = (cqe.cid_status >> 17) & 0x7FFF;
+        if status_code != 0 {
+            return CqeOutcome::FailedRetired(status_code);
+        }
+        CqeOutcome::Completed(cqe)
+    }
+
     /// Checks the completion queue head once (non-blocking) for `cid`.
     ///
     /// Returns `Ok(None)` when no matching completion is ready yet,
@@ -486,30 +621,12 @@ impl<P: NvmePlatform> NvmeController<P> {
         cid: u16,
         mismatched: &mut u32,
     ) -> Result<Option<NvmeCqe>> {
-        fence(Ordering::SeqCst);
-        let cqe = q.read_cqe(q.ring.cq_head)?;
-        if is_cqe_poisoned(cqe) {
-            return Err(KernelError::Io(IoError::MetadataCorruption));
+        match Self::poll_cqe_outcome(q, bar0, db_stride_bytes, cid, mismatched) {
+            CqeOutcome::Pending => Ok(None),
+            CqeOutcome::Completed(cqe) => Ok(Some(cqe)),
+            CqeOutcome::FailedRetired(_) => Err(KernelError::Io(IoError::OutOfBounds)),
+            CqeOutcome::FaultUnretired(e) => Err(e),
         }
-        let phase = ((cqe.cid_status >> 16) & 1) != 0;
-        if phase != q.ring.cq_phase {
-            return Ok(None);
-        }
-        let cqe_cid = (cqe.cid_status & 0xFFFF) as u16;
-        let next_head = q.ring.advance_cq_head();
-        Self::ring_doorbell(bar0, db_stride_bytes, q.qid, true, next_head)?;
-        if cqe_cid != cid {
-            *mismatched = mismatched.saturating_add(1);
-            if *mismatched > MAX_MISMATCHED_CQES {
-                return Err(KernelError::Io(IoError::MetadataCorruption));
-            }
-            return Ok(None);
-        }
-        let status_code = (cqe.cid_status >> 17) & 0x7FFF;
-        if status_code != 0 {
-            return Err(KernelError::Io(IoError::OutOfBounds));
-        }
-        Ok(Some(cqe))
     }
 
     /// Submits `sqe` on `q`, rings the submission doorbell, and polls until its
@@ -551,6 +668,17 @@ impl<P: NvmePlatform> NvmeController<P> {
     /// Non-blocking poll for completion of `cid` on the I/O queue (`QID = 1`).
     pub fn poll_io_cqe(&mut self, cid: u16, mismatched: &mut u32) -> Result<Option<NvmeCqe>> {
         Self::poll_cqe(
+            &mut self.io_q,
+            &self.bar0,
+            self.db_stride_bytes,
+            cid,
+            mismatched,
+        )
+    }
+
+    /// Non-blocking poll classifying whether `cid` on `QID = 1` was retired.
+    pub fn poll_io_cqe_outcome(&mut self, cid: u16, mismatched: &mut u32) -> CqeOutcome {
+        Self::poll_cqe_outcome(
             &mut self.io_q,
             &self.bar0,
             self.db_stride_bytes,
@@ -1351,6 +1479,41 @@ mod tests {
                 })
                 .is_err()
         );
+    }
+
+    #[test]
+    fn in_flight_slot_pins_dma_across_cancel_and_timeout_until_retired() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        struct DropTracker<'a>(&'a AtomicUsize);
+        impl Drop for DropTracker<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let drops = AtomicUsize::new(0);
+        let meta = InFlightMeta {
+            is_write: true,
+            lba: 42,
+            blocks: 8,
+        };
+        let mut slot = InFlightSlot::new();
+
+        slot.arm(7, Some(DropTracker(&drops)), meta);
+        assert_eq!(slot.active_cid(), Some(7));
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+
+        let (dma, got_meta) = slot.take_retired().expect("retired");
+        assert_eq!(got_meta, meta);
+        assert_eq!(slot.active_cid(), None);
+        drop(dma);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+
+        slot.arm(8, Some(DropTracker(&drops)), meta);
+        assert_eq!(slot.quarantine_unretired(), Some(meta));
+        assert_eq!(slot.active_cid(), None);
+        assert_eq!(slot.quarantined_count(), 1);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
 }
 

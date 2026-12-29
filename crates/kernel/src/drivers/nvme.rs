@@ -30,9 +30,9 @@ use elysia_lib::{
 };
 use log::{info, warn};
 use nvme::{
-    self as core_nvme, MAX_DMA_BYTES, NVME_REG_ACQ, NVME_REG_AQA, NVME_REG_ASQ, NVME_REG_CAP,
-    NVME_REG_CC, NvmeCqe, NvmeDmaBuf, NvmeIrqEpoch, NvmeMmio, NvmePlatform, NvmeQueuePair, NvmeSqe,
-    QUEUE_DEPTH,
+    self as core_nvme, CqeOutcome, InFlightMeta, InFlightSlot, MAX_DMA_BYTES, NVME_REG_ACQ,
+    NVME_REG_AQA, NVME_REG_ASQ, NVME_REG_CAP, NVME_REG_CC, NvmeDmaBuf, NvmeIrqEpoch, NvmeMmio,
+    NvmePlatform, NvmeQueuePair, NvmeSqe, QUEUE_DEPTH,
 };
 
 use crate::{
@@ -192,9 +192,14 @@ impl Future for NvmeIrqOrTimeout {
     }
 }
 
+struct NvmeCtrlState {
+    ctrl: NvmeController,
+    in_flight: InFlightSlot<KernelDma>,
+}
+
 /// Active PCIe NVMe namespace 1 block device.
 pub struct NvmeDevice {
-    ctrl: SpinLock<NvmeController>,
+    ctrl: SpinLock<NvmeCtrlState>,
     io_lock: Mutex<()>,
     cache: Mutex<BlockCache>,
     dev_name: String,
@@ -357,7 +362,10 @@ impl NvmeDevice {
 
         let dev_name = format!("nvme{ctrl_idx}n1");
         let dev = Arc::new(Self {
-            ctrl: SpinLock::new(ctrl),
+            ctrl: SpinLock::new(NvmeCtrlState {
+                ctrl,
+                in_flight: InFlightSlot::new(),
+            }),
             io_lock: Mutex::new(()),
             cache: Mutex::new(BlockCache::new(lba_size, DEFAULT_BLOCK_CACHE_BYTES)),
             dev_name,
@@ -388,6 +396,8 @@ impl NvmeDevice {
         Ok(dev)
     }
 
+    /// Boot-only synchronous I/O helper (used by early GPT/partition discovery
+    /// before the async executor and BlockDevice handles are active).
     fn rw_blocks_sync(&self, is_write: bool, block_id: u64, buf: &mut [u8]) -> Result<()> {
         if !buf.len().is_multiple_of(self.lba_size) {
             return Err(KernelError::InvalidValue);
@@ -405,7 +415,7 @@ impl NvmeDevice {
 
         let mut offset = 0usize;
         let mut cur_lba = block_id;
-        let mut ctrl = self.ctrl.lock_save_irq();
+        let mut state = self.ctrl.lock_save_irq();
 
         while offset < buf.len() {
             let chunk_bytes = (buf.len() - offset).min(MAX_DMA_BYTES);
@@ -416,8 +426,8 @@ impl NvmeDevice {
                     .copy_from_slice(&buf[offset..offset + chunk_bytes]);
             }
 
-            let (prp1, prp2) = ctrl.encode_prps(dma.phys_addr(), chunk_bytes)?;
-            ctrl.io_cmd(NvmeSqe {
+            let (prp1, prp2) = state.ctrl.encode_prps(dma.phys_addr(), chunk_bytes)?;
+            state.ctrl.io_cmd(NvmeSqe {
                 cdw0: if is_write { 0x01 } else { 0x02 },
                 nsid: self.nsid,
                 prp1,
@@ -439,8 +449,13 @@ impl NvmeDevice {
         Ok(())
     }
 
-    async fn io_cmd_async_locked(&self, sqe: NvmeSqe) -> Result<NvmeCqe> {
-        let cid = self.ctrl.lock_save_irq().submit_io_sqe(sqe)?;
+    /// Awaits the single active command in `self.ctrl.in_flight` until hardware
+    /// confirms retirement (returning its DMA buffer) or permanently quarantines
+    /// it on unconfirmed fault/timeout. Caller must hold `self.io_lock`.
+    async fn await_in_flight_locked(&self) -> Result<(Option<KernelDma>, InFlightMeta)> {
+        let Some(cid) = self.ctrl.lock_save_irq().in_flight.active_cid() else {
+            return Err(KernelError::InvalidValue);
+        };
         let mut mismatched: u32 = 0;
         let has_msi = matches!(
             self.interrupt_mode,
@@ -448,12 +463,54 @@ impl NvmeDevice {
         );
         for _ in 0..NVME_ASYNC_WAIT_ROUNDS {
             let seen_epoch = NVME_IRQ_EPOCH.snapshot();
-            if let Some(cqe) = self
-                .ctrl
-                .lock_save_irq()
-                .poll_io_cqe(cid, &mut mismatched)?
-            {
-                return Ok(cqe);
+            enum PollStep {
+                Pending,
+                Completed(Option<KernelDma>, InFlightMeta),
+                FailedRetired(Option<KernelDma>, InFlightMeta),
+                InvalidRetired,
+                FaultUnretired(KernelError, Option<InFlightMeta>),
+            }
+            let step = {
+                let mut state = self.ctrl.lock_save_irq();
+                let outcome = state.ctrl.poll_io_cqe_outcome(cid, &mut mismatched);
+                match outcome {
+                    CqeOutcome::Pending => PollStep::Pending,
+                    CqeOutcome::Completed(_) => match state.in_flight.take_retired() {
+                        Some((dma, meta)) => PollStep::Completed(dma, meta),
+                        None => PollStep::InvalidRetired,
+                    },
+                    CqeOutcome::FailedRetired(_) => match state.in_flight.take_retired() {
+                        Some((dma, meta)) => PollStep::FailedRetired(dma, meta),
+                        None => PollStep::InvalidRetired,
+                    },
+                    CqeOutcome::FaultUnretired(e) => {
+                        let meta = state.in_flight.quarantine_unretired();
+                        PollStep::FaultUnretired(e, meta)
+                    }
+                }
+            };
+            match step {
+                PollStep::Pending => {}
+                PollStep::Completed(dma, meta) => return Ok((dma, meta)),
+                PollStep::FailedRetired(dma, meta) => {
+                    drop(dma);
+                    if meta.is_write {
+                        self.cache
+                            .lock()
+                            .await
+                            .invalidate_range(meta.lba, meta.blocks);
+                    }
+                    return Err(KernelError::Io(IoError::OutOfBounds));
+                }
+                PollStep::InvalidRetired => return Err(KernelError::InvalidValue),
+                PollStep::FaultUnretired(e, meta) => {
+                    if let Some(m) = meta
+                        && m.is_write
+                    {
+                        self.cache.lock().await.invalidate_range(m.lba, m.blocks);
+                    }
+                    return Err(e);
+                }
             }
             if has_msi {
                 NvmeIrqOrTimeout {
@@ -470,33 +527,74 @@ impl NvmeDevice {
                 timer::sleep(Duration::from_millis(1)).await;
             }
         }
+        // Timed out without confirmed CQE retirement: quarantine DMA forever.
+        let meta = self.ctrl.lock_save_irq().in_flight.quarantine_unretired();
+        if let Some(m) = meta
+            && m.is_write
+        {
+            self.cache.lock().await.invalidate_range(m.lba, m.blocks);
+        }
         Err(KernelError::TimedOut)
+    }
+
+    /// Retires any orphaned in-flight command left behind by a previously
+    /// cancelled/killed task before submitting a new command on `QID=1`.
+    async fn drain_orphaned_io_locked(&self) -> Result<()> {
+        if self.ctrl.lock_save_irq().in_flight.active_cid().is_none() {
+            return Ok(());
+        }
+        match self.await_in_flight_locked().await {
+            Ok((dma, meta)) => {
+                drop(dma);
+                if meta.is_write {
+                    self.cache
+                        .lock()
+                        .await
+                        .invalidate_range(meta.lba, meta.blocks);
+                }
+                Ok(())
+            }
+            Err(KernelError::Io(IoError::OutOfBounds)) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     async fn read_blocks_hw_async(&self, block_id: u64, buf: &mut [u8]) -> Result<()> {
         let _io = self.io_lock.lock().await;
+        self.drain_orphaned_io_locked().await?;
         let mut offset = 0usize;
         let mut cur_lba = block_id;
         while offset < buf.len() {
             let chunk_bytes = (buf.len() - offset).min(MAX_DMA_BYTES);
             let chunk_lbas = (chunk_bytes / self.lba_size) as u32;
-            let dma = DmaBuffer::alloc_zeroed(chunk_bytes)?;
-            let (prp1, prp2) = self
-                .ctrl
-                .lock_save_irq()
-                .encode_prps(dma.phys_addr(), chunk_bytes)?;
-            self.io_cmd_async_locked(NvmeSqe {
-                cdw0: 0x02,
-                nsid: self.nsid,
-                prp1,
-                prp2,
-                cdw10: cur_lba as u32,
-                cdw11: (cur_lba >> 32) as u32,
-                cdw12: chunk_lbas - 1,
-                ..Default::default()
-            })
-            .await?;
-            buf[offset..offset + chunk_bytes].copy_from_slice(dma.as_slice());
+            let dma = KernelDma(DmaBuffer::alloc_zeroed(chunk_bytes)?);
+            let meta = InFlightMeta {
+                is_write: false,
+                lba: cur_lba,
+                blocks: chunk_lbas as u64,
+            };
+            // Encode PRPs, submit SQE, and arm `in_flight` under one lock acquisition
+            // so future cancellation after doorbell ring can never free active DMA.
+            {
+                let mut state = self.ctrl.lock_save_irq();
+                let (prp1, prp2) = state.ctrl.encode_prps(dma.phys_addr(), chunk_bytes)?;
+                let cid = state.ctrl.submit_io_sqe(NvmeSqe {
+                    cdw0: 0x02,
+                    nsid: self.nsid,
+                    prp1,
+                    prp2,
+                    cdw10: cur_lba as u32,
+                    cdw11: (cur_lba >> 32) as u32,
+                    cdw12: chunk_lbas - 1,
+                    ..Default::default()
+                })?;
+                state.in_flight.arm(cid, Some(dma), meta);
+            }
+            let (Some(dma), _) = self.await_in_flight_locked().await? else {
+                return Err(KernelError::InvalidValue);
+            };
+            buf[offset..offset + chunk_bytes].copy_from_slice(dma.0.as_slice());
+            drop(dma);
             offset += chunk_bytes;
             cur_lba += chunk_lbas as u64;
         }
@@ -505,29 +603,37 @@ impl NvmeDevice {
 
     async fn write_blocks_hw_async(&self, block_id: u64, buf: &[u8]) -> Result<()> {
         let _io = self.io_lock.lock().await;
+        self.drain_orphaned_io_locked().await?;
         let mut offset = 0usize;
         let mut cur_lba = block_id;
         while offset < buf.len() {
             let chunk_bytes = (buf.len() - offset).min(MAX_DMA_BYTES);
             let chunk_lbas = (chunk_bytes / self.lba_size) as u32;
-            let mut dma = DmaBuffer::alloc_zeroed(chunk_bytes)?;
+            let mut dma = KernelDma(DmaBuffer::alloc_zeroed(chunk_bytes)?);
             dma.as_mut_slice()
                 .copy_from_slice(&buf[offset..offset + chunk_bytes]);
-            let (prp1, prp2) = self
-                .ctrl
-                .lock_save_irq()
-                .encode_prps(dma.phys_addr(), chunk_bytes)?;
-            self.io_cmd_async_locked(NvmeSqe {
-                cdw0: 0x01,
-                nsid: self.nsid,
-                prp1,
-                prp2,
-                cdw10: cur_lba as u32,
-                cdw11: (cur_lba >> 32) as u32,
-                cdw12: chunk_lbas - 1,
-                ..Default::default()
-            })
-            .await?;
+            let meta = InFlightMeta {
+                is_write: true,
+                lba: cur_lba,
+                blocks: chunk_lbas as u64,
+            };
+            {
+                let mut state = self.ctrl.lock_save_irq();
+                let (prp1, prp2) = state.ctrl.encode_prps(dma.phys_addr(), chunk_bytes)?;
+                let cid = state.ctrl.submit_io_sqe(NvmeSqe {
+                    cdw0: 0x01,
+                    nsid: self.nsid,
+                    prp1,
+                    prp2,
+                    cdw10: cur_lba as u32,
+                    cdw11: (cur_lba >> 32) as u32,
+                    cdw12: chunk_lbas - 1,
+                    ..Default::default()
+                })?;
+                state.in_flight.arm(cid, Some(dma), meta);
+            }
+            let (dma, _) = self.await_in_flight_locked().await?;
+            drop(dma);
             offset += chunk_bytes;
             cur_lba += chunk_lbas as u64;
         }
@@ -598,12 +704,25 @@ impl NvmeDevice {
 
     async fn sync_async(&self) -> Result<()> {
         let _io = self.io_lock.lock().await;
-        self.io_cmd_async_locked(NvmeSqe {
-            cdw0: 0x00,
-            nsid: self.nsid,
-            ..Default::default()
-        })
-        .await?;
+        self.drain_orphaned_io_locked().await?;
+        {
+            let mut state = self.ctrl.lock_save_irq();
+            let cid = state.ctrl.submit_io_sqe(NvmeSqe {
+                cdw0: 0x00,
+                nsid: self.nsid,
+                ..Default::default()
+            })?;
+            state.in_flight.arm(
+                cid,
+                None,
+                InFlightMeta {
+                    is_write: false,
+                    lba: 0,
+                    blocks: 0,
+                },
+            );
+        }
+        let _ = self.await_in_flight_locked().await?;
         Ok(())
     }
 }
