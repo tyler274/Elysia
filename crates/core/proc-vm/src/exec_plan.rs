@@ -423,15 +423,11 @@ mod tests {
             ref_img[info_off + i * 8..info_off + (i + 1) * 8].copy_from_slice(&w.to_ne_bytes());
         }
 
-        for i in 0..plan.num_pages {
+        for (i, page) in pages.iter().enumerate().take(plan.num_pages) {
             let end = plan.total_stack_size - i * page_size;
             let start = end.saturating_sub(page_size);
             let slice = &ref_img[start..end];
-            assert_eq!(
-                &pages[i][page_size - slice.len()..],
-                slice,
-                "page {i} mismatch"
-            );
+            assert_eq!(&page[page_size - slice.len()..], slice, "page {i} mismatch");
         }
     }
 
