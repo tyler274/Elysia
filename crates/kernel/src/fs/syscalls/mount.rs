@@ -223,11 +223,10 @@ fn rec_mnt(k: (u64, u64), f: MountFlags, u: bool) -> Result<()> {
         .map_err(map_err)
 }
 
-fn rem_mnt(k: (u64, u64), f: MountFlags, c: bool, u: bool) -> Result<()> {
+fn rem_mnt(k: (u64, u64), f: MountFlags, c: bool, u: bool) -> Result<MountFlags> {
     MOUNT_SEC
         .lock_save_irq()
         .remount(k, f, c, u)
-        .map(|_| ())
         .map_err(map_err)
 }
 
@@ -262,8 +261,9 @@ pub async fn sys_mount(
         let (rem_node, mid) = VFS
             .resolve_with_mnt(Path::new(&disp_dir), ctx.shared(), true)
             .await?;
-        rem_mnt(key_of(&rem_node), flags, cap, userns)?;
-        VFS.set_mount_read_only(mid, flags.contains(MountFlags::MS_RDONLY), ctx.shared());
+        let eff = rem_mnt(key_of(&rem_node), flags, cap, userns)?;
+        VFS.set_mount_read_only(mid, eff.contains(MountFlags::MS_RDONLY), ctx.shared());
+        VFS.set_mount_nosuid(mid, eff.contains(MountFlags::MS_NOSUID), ctx.shared());
         return Ok(0);
     }
     if flags.contains(MountFlags::MS_MOVE) {
@@ -286,11 +286,17 @@ pub async fn sys_mount(
             .resolve_with_mnt(Path::new(&disp_src), ctx.shared(), true)
             .await?;
         let rec = flags.contains(MountFlags::MS_REC);
-        VFS.bind_mount(mp_mnt, mp, src_mnt, src, rec, Some(&disp_dir), ctx.shared())
+        let eff = effective_mount_flags(flags, userns);
+        let inherit_nosuid =
+            VFS.is_mount_nosuid(src_mnt, ctx.shared()) || eff.contains(MountFlags::MS_NOSUID);
+        let child_mnt = VFS
+            .bind_mount(mp_mnt, mp, src_mnt, src, rec, Some(&disp_dir), ctx.shared())
             .await?;
+        VFS.set_mount_nosuid(child_mnt, inherit_nosuid, ctx.shared());
         return Ok(0);
     }
-    if !allows_suid_mount(effective_mount_flags(flags, userns), cap, userns) {
+    let eff = effective_mount_flags(flags, userns);
+    if !allows_suid_mount(eff, cap, userns) {
         return Err(FsError::PermissionDenied.into());
     }
     let name = normalize_fs_name(fs_ty.or(dev).ok_or(KernelError::NotSupported)?);
@@ -313,20 +319,19 @@ pub async fn sys_mount(
         .create_fs_instance_with_options(name, blkdev_opt(dev), opts)
         .await?;
     let root_key = key_of(&fs.root_inode().await?);
-    if flags.contains(MountFlags::MS_NOSUID) {
-        VFS.mark_nosuid_fs(fs.id());
-    }
-    VFS.attach_fs_at(
-        mp_mnt,
-        mp,
-        fs,
-        Some(name),
-        Some(&disp_dir),
-        flags.contains(MountFlags::MS_NOEXEC),
-        ctx.shared(),
-    )
-    .await?;
-    rec_mnt(root_key, flags, userns)?;
+    let child_mnt = VFS
+        .attach_fs_at(
+            mp_mnt,
+            mp,
+            fs,
+            Some(name),
+            Some(&disp_dir),
+            eff.contains(MountFlags::MS_NOEXEC),
+            ctx.shared(),
+        )
+        .await?;
+    VFS.set_mount_nosuid(child_mnt, eff.contains(MountFlags::MS_NOSUID), ctx.shared());
+    rec_mnt(root_key, eff, userns)?;
     Ok(0)
 }
 
@@ -521,6 +526,7 @@ pub async fn sys_move_mount(
     let (t, to_node, to_path) = resolve_tgt(ctx, tdfd, tpath, move_mount_to_at_flags(f)).await?;
     let mut det = None;
     let mut fb = [0u8; 1024];
+    let mut from_mnt = ROOT_MOUNT_ID;
     let from_node = if (f & MOVE_MOUNT_F_EMPTY_PATH) != 0
         && read_str(TUA::from_value(fpath), &mut fb).await?.is_empty()
     {
@@ -533,11 +539,21 @@ pub async fn sys_move_mount(
             det = ot.detached.take();
         }
         drop(g);
+        if let Some(fp) = file.path()
+            && fp.is_absolute()
+            && let Ok((_, mid)) = VFS.resolve_with_mnt(fp, &t, true).await
+        {
+            from_mnt = mid;
+        }
         file.inode().ok_or(KernelError::InvalidValue)?
     } else {
-        resolve_tgt(ctx, fdfd, fpath, move_mount_from_at_flags(f))
-            .await?
-            .1
+        let (_, node, raw_from) =
+            resolve_tgt(ctx, fdfd, fpath, move_mount_from_at_flags(f)).await?;
+        let disp_from = display_mount_path(&t, &raw_from);
+        if let Ok((_, mid)) = VFS.resolve_with_mnt(Path::new(&disp_from), &t, true).await {
+            from_mnt = mid;
+        }
+        node
     };
     let disp_to = display_mount_path(&t, &to_path);
     let to_mnt = VFS
@@ -546,29 +562,35 @@ pub async fn sys_move_mount(
         .map(|(_, m)| m)
         .unwrap_or(ROOT_MOUNT_ID);
     if let Some((fs, eff, name)) = det {
+        let eff = effective_mount_flags(eff, userns);
         let root_key = key_of(&fs.root_inode().await?);
-        VFS.attach_fs_at(
-            to_mnt,
-            to_node,
-            fs,
-            Some(&name),
-            Some(&disp_to),
-            eff.contains(MountFlags::MS_NOEXEC),
-            &t,
-        )
-        .await?;
+        let child_mnt = VFS
+            .attach_fs_at(
+                to_mnt,
+                to_node,
+                fs,
+                Some(&name),
+                Some(&disp_to),
+                eff.contains(MountFlags::MS_NOEXEC),
+                &t,
+            )
+            .await?;
+        VFS.set_mount_nosuid(child_mnt, eff.contains(MountFlags::MS_NOSUID), &t);
         rec_mnt(root_key, eff, userns)?;
     } else {
-        VFS.bind_mount(
-            to_mnt,
-            to_node,
-            ROOT_MOUNT_ID,
-            from_node,
-            false,
-            Some(&disp_to),
-            &t,
-        )
-        .await?;
+        let inherit_nosuid = userns || VFS.is_mount_nosuid(from_mnt, &t);
+        let child_mnt = VFS
+            .bind_mount(
+                to_mnt,
+                to_node,
+                from_mnt,
+                from_node,
+                false,
+                Some(&disp_to),
+                &t,
+            )
+            .await?;
+        VFS.set_mount_nosuid(child_mnt, inherit_nosuid, &t);
     }
     Ok(0)
 }

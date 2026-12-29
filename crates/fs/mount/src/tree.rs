@@ -6,7 +6,7 @@
 //! without shadowing `/dev`, or self-bind-mounting `/proc/sys/kernel/domainname`
 //! with a distinct `mnt_id`).
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -686,6 +686,7 @@ pub struct MountMap<V> {
     tree: MountTree,
     values: BTreeMap<u64, V>,
     meta: BTreeMap<u64, MountMetaEntry>,
+    nosuid_ids: BTreeSet<u64>,
 }
 
 impl<V> Default for MountMap<V> {
@@ -702,6 +703,7 @@ impl<V> MountMap<V> {
             tree: MountTree::new(),
             values: BTreeMap::new(),
             meta: BTreeMap::new(),
+            nosuid_ids: BTreeSet::new(),
         }
     }
 
@@ -729,6 +731,25 @@ impl<V> MountMap<V> {
         if self.tree.node(id).is_some() {
             self.meta.insert(id, info);
         }
+    }
+
+    /// Updates `nosuid` flag on mount node `id`, returning whether it existed.
+    pub fn set_nosuid(&mut self, id: u64, nosuid: bool) -> bool {
+        if self.tree.node(id).is_none() {
+            return false;
+        }
+        if nosuid {
+            self.nosuid_ids.insert(id);
+        } else {
+            self.nosuid_ids.remove(&id);
+        }
+        true
+    }
+
+    /// Returns `true` when mount node `id` has `MS_NOSUID` set.
+    #[must_use]
+    pub fn is_nosuid(&self, id: u64) -> bool {
+        self.nosuid_ids.contains(&id)
     }
 
     /// Updates `read_only` flag on mount node `id`, returning whether it existed.
@@ -801,6 +822,7 @@ impl<V> MountMap<V> {
         let (id, removed) = self.tree.attach(parent_id, mp_key, root_key, is_bind)?;
         for old in &removed {
             self.meta.remove(old);
+            self.nosuid_ids.remove(old);
         }
         let evicted = removed
             .into_iter()
@@ -927,7 +949,7 @@ impl<V> MountMap<V> {
                 }
             }
         }
-        let cloned: Vec<(u64, V, Option<MountMetaEntry>)> = mappings
+        let cloned: Vec<(u64, V, Option<MountMetaEntry>, bool)> = mappings
             .into_iter()
             .filter_map(|(old_id, new_id)| {
                 let v = self.values.get(&old_id).map(&mut clone_bind)?;
@@ -937,25 +959,33 @@ impl<V> MountMap<V> {
                 {
                     info.mount_point = rebase_mount_path(old_p, new_p, &info.mount_point);
                 }
-                Some((new_id, v, m))
+                let nosuid = self.nosuid_ids.contains(&old_id);
+                Some((new_id, v, m, nosuid))
             })
             .collect();
         for old in &removed {
             self.meta.remove(old);
+            self.nosuid_ids.remove(old);
         }
         let evicted = removed
             .into_iter()
             .filter_map(|old| self.values.remove(&old))
             .collect();
-        for (new_id, v, m) in cloned {
+        for (new_id, v, m, nosuid) in cloned {
             self.values.insert(new_id, v);
             if let Some(info) = m {
                 self.meta.insert(new_id, info);
+            }
+            if nosuid {
+                self.nosuid_ids.insert(new_id);
             }
         }
         self.values.insert(new_root, value);
         if let Some(info) = dst_meta {
             self.meta.insert(new_root, info);
+        }
+        if self.nosuid_ids.contains(&src_mnt) {
+            self.nosuid_ids.insert(new_root);
         }
         Ok((new_root, evicted))
     }
@@ -983,6 +1013,7 @@ impl<V> MountMap<V> {
         let removed = self.tree.move_node(src_mnt, dst_parent_id, dst_mp_key)?;
         for old in &removed {
             self.meta.remove(old);
+            self.nosuid_ids.remove(old);
         }
         if let (Some(old_p), Some(new_p)) = (old_prefix.as_deref(), dst_path) {
             let mut ids = alloc::vec![src_mnt];
@@ -1012,9 +1043,11 @@ impl<V> MountMap<V> {
         let evicted_ids = self.tree.pivot_to_root(new_root_id)?;
         let new_root_val = self.values.remove(&new_root_id);
         let new_root_meta = self.meta.remove(&new_root_id);
+        let new_root_nosuid = self.nosuid_ids.remove(&new_root_id);
         let mut evicted = Vec::new();
         for id in evicted_ids {
             self.meta.remove(&id);
+            self.nosuid_ids.remove(&id);
             if let Some(v) = self.values.remove(&id) {
                 evicted.push(v);
             }
@@ -1025,6 +1058,11 @@ impl<V> MountMap<V> {
         if let Some(mut m) = new_root_meta {
             m.mount_point = String::from("/");
             self.meta.insert(ROOT_MOUNT_ID, m);
+        }
+        if new_root_nosuid {
+            self.nosuid_ids.insert(ROOT_MOUNT_ID);
+        } else {
+            self.nosuid_ids.remove(&ROOT_MOUNT_ID);
         }
         if let Some(old_p) = old_prefix.as_deref() {
             for (&id, info) in &mut self.meta {
@@ -1048,6 +1086,7 @@ impl<V> MountMap<V> {
         let removed = self.tree.remove_by_mp_or_root(target_key);
         for old in &removed {
             self.meta.remove(old);
+            self.nosuid_ids.remove(old);
         }
         removed
             .into_iter()
@@ -1100,6 +1139,7 @@ impl<V> MountMap<V> {
             tree: self.tree.clone(),
             values: self.values.iter().map(|(&k, v)| (k, f(v))).collect(),
             meta: self.meta.clone(),
+            nosuid_ids: self.nosuid_ids.clone(),
         }
     }
 }
@@ -1534,6 +1574,52 @@ mod tests {
                 .values()
                 .any(|n| n.parent_id == etc_id && n.mp_key == var_mp)
         );
+    }
+
+    #[test]
+    fn mount_map_tracks_per_mount_nosuid_across_bind_move_pivot() {
+        let mut map: MountMap<&str> = MountMap::new();
+        let root_id = map.set_root((1, 1), "root").expect("root");
+        let (a_id, _) = map
+            .attach(root_id, (1, 10), (2, 1), "a", false)
+            .expect("attach a");
+        assert!(!map.is_nosuid(a_id));
+        assert!(map.set_nosuid(a_id, true));
+        assert!(map.is_nosuid(a_id));
+
+        // Bind-mount inherits nosuid from source mount node.
+        let (b_id, _) = map
+            .bind_from_with_path(
+                a_id,
+                root_id,
+                (1, 20),
+                (2, 1),
+                "b",
+                false,
+                None,
+                None,
+                |x| *x,
+            )
+            .expect("bind b");
+        assert!(map.is_nosuid(b_id));
+
+        // Clearing nosuid on remount only affects that mount node, not its bind sibling.
+        assert!(map.set_nosuid(a_id, false));
+        assert!(!map.is_nosuid(a_id));
+        assert!(map.is_nosuid(b_id));
+
+        // move_mount preserves nosuid bit on the moved node.
+        map.move_mount(b_id, root_id, (1, 30)).expect("move b");
+        assert!(map.is_nosuid(b_id));
+
+        // pivot_to_root moves the new root's nosuid bit onto ROOT_MOUNT_ID and evicts others.
+        map.pivot_to_root(b_id).expect("pivot b");
+        assert!(map.is_nosuid(ROOT_MOUNT_ID));
+        assert!(!map.is_nosuid(a_id));
+
+        // clone via map_values preserves nosuid.
+        let cloned = map.map_values(|x| *x);
+        assert!(cloned.is_nosuid(ROOT_MOUNT_ID));
     }
 }
 

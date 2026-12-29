@@ -755,11 +755,7 @@ where
             let second_dir = (second.kind == FileType::Directory)
                 .then(|| second.inode.clone())
                 .and_then(|n| Arc::downcast::<TmpFsDirInode<C, G, T>>(n).ok());
-            let (first_new_parent, second_new_parent) = if self.id().inode_id() > second_parent_id {
-                (second_parent_weak, self.this.clone())
-            } else {
-                (self.this.clone(), second_parent_weak)
-            };
+            let (first_new_parent, second_new_parent) = (second_parent_weak, self.this.clone());
             first_parent.push(second);
             second_parent.push(first);
             drop(lock1);
@@ -1848,7 +1844,7 @@ mod tests {
         assert_eq!(dbus.lookup(".").await.expect("dbus .").id(), dbus.id());
         assert_eq!(dbus.lookup("..").await.expect("dbus ..").id(), run.id());
         other
-            .rename_from(run, "dbus", "dbus-moved", false)
+            .rename_from(run.clone(), "dbus", "dbus-moved", false)
             .await
             .expect("rename");
         assert_eq!(
@@ -1856,5 +1852,40 @@ mod tests {
             other.id()
         );
         assert_eq!(other.lookup("..").await.expect("other ..").id(), root.id());
+
+        // Exercise exchange() across both inode-ID orderings (`self.id < second.id`
+        // and `self.id > second.id`) and verify both swapped directories update `..`.
+        let dir_a = run
+            .create("dir_a", FileType::Directory, mode, None)
+            .await
+            .expect("dir_a");
+        let dir_b = other
+            .create("dir_b", FileType::Directory, mode, None)
+            .await
+            .expect("dir_b");
+        assert!(run.id().inode_id() < other.id().inode_id());
+        run.exchange("dir_a", other.clone(), "dir_b")
+            .await
+            .expect("exchange asc");
+        assert_eq!(
+            dir_a.lookup("..").await.expect("dir_a .. asc").id(),
+            other.id()
+        );
+        assert_eq!(
+            dir_b.lookup("..").await.expect("dir_b .. asc").id(),
+            run.id()
+        );
+        other
+            .exchange("dir_a", run.clone(), "dir_b")
+            .await
+            .expect("exchange desc");
+        assert_eq!(
+            dir_a.lookup("..").await.expect("dir_a .. desc").id(),
+            run.id()
+        );
+        assert_eq!(
+            dir_b.lookup("..").await.expect("dir_b .. desc").id(),
+            other.id()
+        );
     }
 }

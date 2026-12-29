@@ -94,7 +94,6 @@ struct VfsState {
     mounts: mount::MountMap<Mount>,
     filesystems: BTreeMap<u64, Arc<dyn Filesystem>>,
     noexec_fs_ids: BTreeSet<u64>,
-    nosuid_fs_ids: BTreeSet<u64>,
     mount_table: MountTable,
 }
 
@@ -109,7 +108,6 @@ impl VfsState {
             mounts: mount::MountMap::new(),
             filesystems: BTreeMap::new(),
             noexec_fs_ids: BTreeSet::new(),
-            nosuid_fs_ids: BTreeSet::new(),
             mount_table: MountTable::new(),
         }
     }
@@ -153,7 +151,7 @@ impl VfsState {
         mount: Mount,
         fstype: Option<&str>,
         mount_path: Option<&str>,
-    ) {
+    ) -> Option<u64> {
         let (fs_id, magic) = (mount.fs.id(), mount.fs.magic());
         let root_key = mp_key(mount.root_inode.id());
         self.filesystems.insert(fs_id, mount.fs.clone());
@@ -163,12 +161,15 @@ impl VfsState {
             fs_id,
             self.noexec_fs_ids.contains(&fs_id),
         );
-        let _ =
-            self.mounts
-                .attach_with_meta(parent_mnt, mp_key(mp_id), root_key, mount, false, meta);
+        let id = self
+            .mounts
+            .attach_with_meta(parent_mnt, mp_key(mp_id), root_key, mount, false, meta)
+            .ok()
+            .map(|(id, _)| id);
         if !self.mount_table.contains(&mp_key(mp_id)) {
             self.record_mount(mp_id, fs_id, magic, fstype, mount_path);
         }
+        id
     }
 
     fn remove_mount_by_target(&mut self, target_id: InodeId) -> Option<()> {
@@ -413,7 +414,7 @@ impl VFS {
         mount_path: Option<&str>,
         noexec: bool,
         task: &Arc<Task>,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         if mount_point.getattr().await?.file_type != FileType::Directory {
             return Err(FsError::NotADirectory.into());
         }
@@ -425,33 +426,38 @@ impl VFS {
         if noexec {
             st.noexec_fs_ids.insert(fs_id);
         }
-        if let Some(ns) = ns_opt {
+        let child_mnt = if let Some(ns) = ns_opt {
             st.filesystems.insert(fs_id, fs);
             drop(st);
             let meta = mount_path.map(|mp| {
                 let ft = driver_name.unwrap_or("none");
                 mount::MountMetaEntry::new_fs(mp, ft, ft, fs_id, false, noexec)
             });
-            ns.lock_save_irq()
+            let (id, _) = ns
+                .lock_save_irq()
                 .attach_with_meta(parent_mnt, mp_key(mp_id), root_key, root_inode, false, meta)
                 .map_err(|_| KernelError::NoSpace)?;
+            id
         } else {
             st.record_mount(mp_id, fs_id, magic, driver_name, mount_path);
-            st.add_mount(
-                parent_mnt,
-                mp_id,
-                Mount {
-                    fs,
-                    root_inode,
-                    is_bind: false,
-                },
-                driver_name,
-                mount_path,
-            );
+            let id = st
+                .add_mount(
+                    parent_mnt,
+                    mp_id,
+                    Mount {
+                        fs,
+                        root_inode,
+                        is_bind: false,
+                    },
+                    driver_name,
+                    mount_path,
+                )
+                .ok_or(KernelError::NoSpace)?;
             drop(st);
-        }
+            id
+        };
         crate::drivers::fs::proc::notify_mountinfo_changed();
-        Ok(())
+        Ok(child_mnt)
     }
 
     /// Returns `true` if `fs_id` was mounted with `MS_NOEXEC`.
@@ -460,16 +466,24 @@ impl VFS {
         self.state.lock_save_irq().noexec_fs_ids.contains(&fs_id)
     }
 
-    /// Marks `fs_id` as mounted with `MS_NOSUID`.
-    #[inline]
-    pub fn mark_nosuid_fs(&self, fs_id: u64) {
-        self.state.lock_save_irq().nosuid_fs_ids.insert(fs_id);
+    /// Sets or clears per-mount `MS_NOSUID` on `mnt_id` inside `task`'s mount namespace.
+    pub(crate) fn set_mount_nosuid(&self, mnt_id: u64, nosuid: bool, task: &Arc<Task>) {
+        match Self::task_mount_ns(task) {
+            Some(ns) => {
+                ns.lock_save_irq().set_nosuid(mnt_id, nosuid);
+            }
+            None => {
+                self.state.lock_save_irq().mounts.set_nosuid(mnt_id, nosuid);
+            }
+        }
     }
 
-    /// Returns `true` if `fs_id` was mounted with `MS_NOSUID`.
-    #[inline]
-    pub fn is_nosuid_fs(&self, fs_id: u64) -> bool {
-        self.state.lock_save_irq().nosuid_fs_ids.contains(&fs_id)
+    /// Returns `true` if `mnt_id` has `MS_NOSUID` set inside `task`'s mount namespace.
+    pub(crate) fn is_mount_nosuid(&self, mnt_id: u64, task: &Task) -> bool {
+        match Self::task_mount_ns(task) {
+            Some(ns) => ns.lock_save_irq().is_nosuid(mnt_id),
+            None => self.state.lock_save_irq().mounts.is_nosuid(mnt_id),
+        }
     }
 
     fn task_mount_ns(task: &Task) -> Option<Arc<SpinLock<MountNamespace>>> {
@@ -487,11 +501,12 @@ impl VFS {
         recursive: bool,
         mount_path: Option<&str>,
         task: &Arc<Task>,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         let (mp_k, dst_k) = (mp_key(mount_point.id()), mp_key(target_inode.id()));
         let dm = mount_path.map(|mp| mount::MountMetaEntry::new_bind(mp, dst_k.0));
         if let Some(ns) = Self::task_mount_ns(task) {
-            ns.lock_save_irq()
+            let (id, _) = ns
+                .lock_save_irq()
                 .bind_from_with_path(
                     src_mnt,
                     parent_mnt,
@@ -505,7 +520,7 @@ impl VFS {
                 )
                 .map_err(|_| KernelError::NoSpace)?;
             crate::drivers::fs::proc::notify_mountinfo_changed();
-            return Ok(());
+            return Ok(id);
         }
         let fs = self.get_fs(target_inode.clone()).await?;
         let m = Mount {
@@ -513,7 +528,8 @@ impl VFS {
             root_inode: target_inode,
             is_bind: true,
         };
-        self.state
+        let (id, _) = self
+            .state
             .lock_save_irq()
             .mounts
             .bind_from_with_path(
@@ -533,7 +549,7 @@ impl VFS {
             )
             .map_err(|_| KernelError::NoSpace)?;
         crate::drivers::fs::proc::notify_mountinfo_changed();
-        Ok(())
+        Ok(id)
     }
 
     /// Lists mount IDs visible in `task`'s mount namespace (`listmount(2)`).

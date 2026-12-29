@@ -260,12 +260,30 @@ async fn exec_elf(
     auxv.push(main_entry.value() as _);
 
     let exec_attr = inode.getattr().await?;
-    let allow_suid = !ctx
-        .shared()
-        .no_new_privs
-        .load(core::sync::atomic::Ordering::Acquire)
-        && !ctx.shared().ptrace.lock_save_irq().is_being_traced()
-        && !crate::fs::VFS.is_nosuid_fs(inode.id().fs_id());
+    let exec_abs = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        let cwd = ctx.shared().cwd.lock_save_irq().1.clone();
+        elysia_lib::fs::pathbuf::PathBuf::from(prctl::statmount_openat2::normalize_abs_path(
+            Some(cwd.as_str()),
+            path.as_str(),
+        ))
+    };
+    let exec_mnt_id = crate::fs::VFS
+        .resolve_with_mnt(exec_abs.as_path(), ctx.shared(), true)
+        .await
+        .map(|(_, mid)| mid)
+        .ok();
+    let allow_suid_for = |task: &crate::process::Task| -> bool {
+        let nosuid = exec_mnt_id.is_none_or(|mid| crate::fs::VFS.is_mount_nosuid(mid, task));
+        !task
+            .no_new_privs
+            .load(core::sync::atomic::Ordering::Acquire)
+            && !task.in_user_ns.load(core::sync::atomic::Ordering::Acquire)
+            && !task.ptrace.lock_save_irq().is_being_traced()
+            && !nosuid
+    };
+    let allow_suid = allow_suid_for(ctx.shared());
     let (new_euid, new_suid, new_egid, new_sgid) = {
         let creds = ctx.shared().creds.lock_save_irq();
         let uid: u32 = creds.uid().into();
@@ -330,10 +348,12 @@ async fn exec_elf(
 
         current_task.ctx = Context::from_user_ctx(user_ctx);
         current_task.set_sud(None);
-        current_task
-            .creds
-            .lock_save_irq()
-            .apply_exec_ids(new_euid, new_suid, new_egid, new_sgid);
+        if allow_suid_for(current_task) {
+            current_task
+                .creds
+                .lock_save_irq()
+                .apply_exec_ids(new_euid, new_suid, new_egid, new_sgid);
+        }
         current_task.creds.lock_save_irq().clear_keepcaps_on_exec();
         current_task.vm.replace(vm);
         current_task.vm.activate();

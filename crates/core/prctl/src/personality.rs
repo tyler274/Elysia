@@ -5,6 +5,10 @@ use crate::PrctlError;
 
 /// Set securebits flags (`prctl(PR_SET_SECUREBITS, bits)`).
 pub const PR_SET_SECUREBITS: i32 = 28;
+/// Disable special root privilege gain across `execve(2)` (`SECBIT_NOROOT`).
+pub const SECBIT_NOROOT: u32 = 1 << 0;
+/// Lock bit for `SECBIT_NOROOT` (`SECBIT_NOROOT_LOCKED`).
+pub const SECBIT_NOROOT_LOCKED: u32 = 1 << 1;
 /// Retain permitted caps across root-to-nonroot UID transitions (`SECBIT_KEEP_CAPS`).
 pub const SECBIT_KEEP_CAPS: u32 = 1 << 4;
 /// Lock bit for `SECBIT_KEEP_CAPS` (`SECBIT_KEEP_CAPS_LOCKED`).
@@ -226,6 +230,33 @@ pub const fn resolve_exec_ids(
     (new_euid, new_euid, new_egid, new_egid)
 }
 
+/// Capability transition to perform across `execve(2)` after updating `euid`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecCapTransition {
+    /// Leave the existing capability set unchanged.
+    Keep,
+    /// Grant full root capabilities when transitioning `non-zero -> 0` without `SECBIT_NOROOT`.
+    GrantRoot,
+    /// Clear root capabilities when transitioning `0 -> non-zero` via `S_ISUID`.
+    DropRoot,
+}
+
+/// Computes the capability transition across `execve(2)` honoring `SECBIT_NOROOT`.
+#[must_use]
+pub const fn resolve_exec_cap_transition(
+    old_euid: u32,
+    new_euid: u32,
+    securebits: u32,
+) -> ExecCapTransition {
+    if old_euid != 0 && new_euid == 0 && (securebits & SECBIT_NOROOT) == 0 {
+        ExecCapTransition::GrantRoot
+    } else if old_euid == 0 && new_euid != 0 {
+        ExecCapTransition::DropRoot
+    } else {
+        ExecCapTransition::Keep
+    }
+}
+
 /// Validates and applies a `personality(2)` request, returning `(old, new)`.
 pub const fn apply_personality(current: u32, requested: u64) -> Result<(u32, u32), PrctlError> {
     let raw = requested as u32;
@@ -272,6 +303,22 @@ mod tests {
         assert_eq!(
             resolve_exec_ids(0, 0, 1000, 100, 0o0555, true),
             (0, 0, 0, 0)
+        );
+        assert_eq!(
+            resolve_exec_cap_transition(1000, 0, 0),
+            ExecCapTransition::GrantRoot
+        );
+        assert_eq!(
+            resolve_exec_cap_transition(1000, 0, SECBIT_NOROOT),
+            ExecCapTransition::Keep
+        );
+        assert_eq!(
+            resolve_exec_cap_transition(0, 1000, 0),
+            ExecCapTransition::DropRoot
+        );
+        assert_eq!(
+            resolve_exec_cap_transition(0, 0, 0),
+            ExecCapTransition::Keep
         );
         assert!(!keepcaps_retains_permitted(true, false, false));
         assert!(!keepcaps_retains_permitted(true, true, true));
@@ -454,6 +501,32 @@ mod kani_proofs {
                 assert_ne!(cur & SECBIT_KEEP_CAPS_LOCKED, 0);
                 assert_ne!((cur & SECBIT_KEEP_CAPS) != 0, arg1 == 1);
             }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_resolve_exec_ids_and_caps() {
+        let cur_euid: u32 = kani::any();
+        let cur_egid: u32 = kani::any();
+        let file_uid: u32 = kani::any();
+        let file_gid: u32 = kani::any();
+        let mode: u32 = kani::any();
+        let allow_suid: bool = kani::any();
+        let securebits: u32 = kani::any();
+        let (ne, ns, ng, nsg) =
+            resolve_exec_ids(cur_euid, cur_egid, file_uid, file_gid, mode, allow_suid);
+        assert_eq!(ne, ns);
+        assert_eq!(ng, nsg);
+        if !allow_suid {
+            assert_eq!(ne, cur_euid);
+            assert_eq!(ng, cur_egid);
+        }
+        let tr = resolve_exec_cap_transition(cur_euid, ne, securebits);
+        if tr == ExecCapTransition::GrantRoot {
+            assert!(cur_euid != 0 && ne == 0 && (securebits & SECBIT_NOROOT) == 0);
+        }
+        if tr == ExecCapTransition::DropRoot {
+            assert!(cur_euid == 0 && ne != 0);
         }
     }
 }
