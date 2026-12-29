@@ -1,79 +1,92 @@
 use crate::{
     process::{
-        Tid,
-        thread_group::{Pgid, Tgid, ThreadGroup, pid::PidT},
+        Task, Tid,
+        thread_group::{Pgid, TG_LIST, Tgid, ThreadGroup, pid::PidT},
     },
     sched::syscall_ctx::ProcessCtx,
 };
 
 use super::{SigId, uaccess::UserSigId};
-use crate::process::thread_group::TG_LIST;
+use alloc::vec::Vec;
 use elysia_lib::error::{KernelError, Result};
+use elysia_lib::proc::{caps::CapabilitiesFlags, signal::*};
+
+fn task_sender(t: &Task) -> SignalSender {
+    let pg = t.process.pgid.lock_save_irq().value();
+    let sd = t.process.sid.lock_save_irq().value();
+    let c = t.creds.lock_save_irq();
+    let cap = c.caps().is_capable(CapabilitiesFlags::CAP_KILL);
+    SignalSender::new(
+        t.process.tgid.value(),
+        pg,
+        sd,
+        c.uid().into(),
+        c.euid().into(),
+        cap,
+    )
+}
+
+fn task_target(tg: &ThreadGroup, rep: &Task) -> SignalTarget {
+    let pg = tg.pgid.lock_save_irq().value();
+    let sd = tg.sid.lock_save_irq().value();
+    let c = rep.creds.lock_save_irq();
+    SignalTarget::new(tg.tgid.value(), pg, sd, c.uid().into(), c.suid().into())
+}
 
 pub fn sys_kill(ctx: &ProcessCtx, pid: PidT, signal: UserSigId) -> Result<usize> {
     let current_task = ctx.shared();
-    // Capability mode may only signal itself.
-    if pid != current_task.process.tgid.value() as PidT {
+    let self_tgid = current_task.process.tgid.value();
+    if pid != self_tgid as PidT {
         crate::process::capsicum::check_global(&current_task.process)?;
     }
-    let signal: SigId = signal.try_into()?;
-
-    // Kill ourselves
-    if pid == current_task.process.tgid.value() as PidT {
-        current_task.process.deliver_signal(signal);
-
+    let sig_num = validate_kill_sig(signal.raw()).map_err(|_| KernelError::InvalidValue)?;
+    let deliver_sig = (sig_num != 0)
+        .then(|| SigId::try_from(signal).ok())
+        .flatten();
+    if pid == self_tgid as PidT {
+        if let Some(sig) = deliver_sig {
+            current_task.process.deliver_signal(sig);
+        }
         return Ok(0);
     }
-
-    match pid {
-        p if p > 0 => {
-            let target_tg = ThreadGroup::get(Tgid(p as _)).ok_or(KernelError::NoProcess)?;
-            target_tg.deliver_signal(signal);
+    let sender = task_sender(current_task);
+    let groups: Vec<_> = if pid > 0 {
+        ThreadGroup::get(Tgid(pid as _)).into_iter().collect()
+    } else {
+        TG_LIST
+            .lock_save_irq()
+            .values()
+            .filter_map(|w| w.upgrade())
+            .collect()
+    };
+    let (mut matched, mut permitted) = (0usize, 0usize);
+    for tg in groups {
+        let Some(rep) = tg.tasks.lock_save_irq().values().find_map(|w| w.upgrade()) else {
+            continue;
+        };
+        let target = task_target(&tg, &rep);
+        if !kill_target_matches(pid, sender, target) {
+            continue;
         }
-
-        0 => {
-            let our_pgid = *current_task.process.pgid.lock_save_irq();
-            // Iterate over all thread groups and signal the ones that are in
-            // the same PGID.
-            for tg_weak in crate::process::thread_group::TG_LIST
-                .lock_save_irq()
-                .values()
-            {
-                if let Some(tg) = tg_weak.upgrade()
-                    && *tg.pgid.lock_save_irq() == our_pgid
-                {
-                    tg.deliver_signal(signal);
-                }
+        matched += 1;
+        if can_signal_target(sig_num, sender, target) {
+            permitted += 1;
+            if let Some(sig) = deliver_sig {
+                tg.deliver_signal(sig);
             }
         }
-
-        p if p < 0 && p != -1 => {
-            let target_pgid = Pgid((-p) as _);
-            for tg_weak in crate::process::thread_group::TG_LIST
-                .lock_save_irq()
-                .values()
-            {
-                if let Some(tg) = tg_weak.upgrade()
-                    && *tg.pgid.lock_save_irq() == target_pgid
-                {
-                    tg.deliver_signal(signal);
-                }
-            }
-        }
-
-        _ => return Err(KernelError::NotSupported),
     }
-
-    Ok(0)
+    match classify_kill_outcome(matched, permitted) {
+        KillOutcome::Ok => Ok(0),
+        KillOutcome::NotPermitted => Err(KernelError::NotPermitted),
+        KillOutcome::NoProcess => Err(KernelError::NoProcess),
+    }
 }
 
 pub fn sys_tkill(ctx: &ProcessCtx, tid: PidT, signal: UserSigId) -> Result<usize> {
     let target_tid = Tid(tid as _);
     let current_task = ctx.shared();
-
     let signal: SigId = signal.try_into()?;
-
-    // The fast-path case.
     if current_task.tid == target_tid {
         current_task.process.queue_signal(signal);
     } else {
@@ -84,10 +97,8 @@ pub fn sys_tkill(ctx: &ProcessCtx, tid: PidT, signal: UserSigId) -> Result<usize
             .get(&target_tid)
             .and_then(|t| t.upgrade())
             .ok_or(KernelError::NoProcess)?;
-
         task.process.queue_signal(signal);
     }
-
     Ok(0)
 }
 
@@ -95,42 +106,25 @@ pub fn sys_tgkill(ctx: &ProcessCtx, tgid: PidT, tid: PidT, signal: UserSigId) ->
     if tgid <= 0 || tid <= 0 {
         return Err(KernelError::InvalidValue);
     }
-    if tgid as u32 != ctx.shared().process.tgid.value() {
-        crate::process::capsicum::check_global(&ctx.shared().process)?;
+    let current_task = ctx.shared();
+    if tgid as u32 != current_task.process.tgid.value() {
+        crate::process::capsicum::check_global(&current_task.process)?;
     }
     let target_tg = ThreadGroup::get(Tgid(tgid as _)).ok_or(KernelError::NoProcess)?;
-    let target_tid = Tid(tid as _);
     let task = target_tg
         .tasks
         .lock_save_irq()
-        .get(&target_tid)
+        .get(&Tid(tid as _))
         .and_then(|t| t.upgrade())
         .ok_or(KernelError::NoProcess)?;
-
-    if tgid as u32 != ctx.shared().process.tgid.value() {
-        let (euid, ruid, has_cap_kill) = {
-            let sc = ctx.shared().creds.lock_save_irq();
-            (
-                u32::from(sc.euid()),
-                u32::from(sc.uid()),
-                sc.caps()
-                    .is_capable(elysia_lib::proc::caps::CapabilitiesFlags::CAP_KILL),
-            )
-        };
-        if !has_cap_kill {
-            let (tuid, tsuid) = {
-                let tc = task.creds.lock_save_irq();
-                (u32::from(tc.uid()), u32::from(tc.suid()))
-            };
-            if euid != tuid && euid != tsuid && ruid != tuid && ruid != tsuid {
-                return Err(KernelError::NotPermitted);
-            }
-        }
+    if !can_signal_target(
+        signal.raw(),
+        task_sender(current_task),
+        task_target(&target_tg, &task),
+    ) {
+        return Err(KernelError::NotPermitted);
     }
-
-    let raw_sig = signal.raw();
-    if raw_sig == 0 {
-        let _ = ctx;
+    if signal.raw() == 0 {
         return Ok(0);
     }
     let sig: SigId = signal.try_into()?;
