@@ -694,12 +694,11 @@ mod tests {
                 range: ByteRange { start: 16, end: 47 },
             })
         );
-        assert_eq!(
+        assert!(
             prepare_fcntl_lock(F_OFD_GETLK, ofd.to_le_bytes(), 0, 32, 100)
                 .expect("ofd getlk")
                 .cmd
-                .is_ofd,
-            true
+                .is_ofd
         );
         assert_eq!(
             prepare_fcntl_lock(99, bytes, 2, 0, 100),
