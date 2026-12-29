@@ -208,6 +208,7 @@ async fn adapter_disk_formats() {
         for (name, kind, permissions) in [
             ("mode-file", FileType::File, 0o6751),
             ("mode-dir", FileType::Directory, 0o1750),
+            ("mode-sock", FileType::Socket, 0o0770),
         ] {
             let inode = root.create(name, kind, mode, None).await.unwrap();
             let alias = root.lookup(name).await.unwrap();
@@ -219,6 +220,21 @@ async fn adapter_disk_formats() {
             assert_eq!(observed.permissions.bits(), permissions);
             assert_eq!(observed.file_type, kind);
         }
+        root.unlink("mode-sock").await.unwrap();
+        assert!(root.lookup("mode-sock").await.is_err());
+        let persist_sock = root
+            .create(
+                "persist-sock",
+                FileType::Socket,
+                FilePermissions::from_bits_truncate(0o660),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            persist_sock.getattr().await.unwrap().file_type,
+            FileType::Socket
+        );
         let left = root
             .create("left", FileType::Directory, mode, None)
             .await

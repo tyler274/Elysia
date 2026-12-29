@@ -51,7 +51,16 @@ pub async fn sys_mknodat(
             let _ = VFS.open(path, flags, start_node, perms, &task).await?;
             Ok(0)
         }
-        mount::MknodKind::SpecialNoop => Ok(0),
+        mount::MknodKind::SpecialNoop => {
+            if (mode & 0o170000) == 0o140000 {
+                match VFS.create_socket_at(path, start_node, perms, &task).await {
+                    Ok(_) | Err(elysia_lib::error::KernelError::NotSupported) => Ok(0),
+                    Err(e) => Err(e),
+                }
+            } else {
+                Ok(0)
+            }
+        }
         mount::MknodKind::Device => {
             task.creds
                 .lock_save_irq()

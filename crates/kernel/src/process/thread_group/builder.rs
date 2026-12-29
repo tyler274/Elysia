@@ -102,6 +102,7 @@ impl ThreadGroupBuilder {
             tasks: SpinLock::new(BTreeMap::new()),
             executable: SpinLock::new(None),
             cap_mode: AtomicBool::new(false),
+            has_posix_locks: AtomicBool::new(false),
         });
 
         TG_LIST

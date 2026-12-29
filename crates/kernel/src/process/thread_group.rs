@@ -125,6 +125,8 @@ pub struct ThreadGroup {
     /// Capsicum capability mode. Set once by `cap_enter`, never cleared, and
     /// copied to children by `fork`.
     pub cap_mode: AtomicBool,
+    /// Set once this thread group acquires a POSIX byte-range lock (`F_SETLK*`).
+    pub has_posix_locks: AtomicBool,
 }
 
 unsafe impl Send for ThreadGroup {}

@@ -1103,6 +1103,8 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        251 => Ok(0), // ioprio_set no-op
+        252 => Ok(0), // ioprio_get -> IOPRIO_CLASS_NONE
         258 => sys_mkdirat(&ctx, arg1.into(), TUA::from_value(arg2 as _), arg3 as _).await,
         259 => {
             sys_mknodat(

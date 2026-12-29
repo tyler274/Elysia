@@ -1222,15 +1222,14 @@ impl VFS {
         slot.lock_save_irq().0.clone()
     }
 
-    pub async fn create_socket(
+    pub async fn create_socket_at(
         &self,
         path: &Path,
+        root: Arc<dyn Inode>,
+        mode: FilePermissions,
         task: &Arc<Task>,
     ) -> Result<elysia_lib::fs::InodeId> {
-        let root = Self::path_base(path, task);
         let (parent, name) = self.resolve_parent_dir(path, root, task).await?;
-        let mask = *task.process.umask.lock_save_irq() as u16;
-        let mode = FilePermissions::from_bits_retain(0o777 & !mask);
         let inode = parent
             .create(name, FileType::Socket, mode, Some(date()))
             .await?;
@@ -1244,6 +1243,17 @@ impl VFS {
         let _ = inode.setattr(attr).await;
         notify_create(parent.id(), name, false).await;
         Ok(inode.id())
+    }
+
+    pub async fn create_socket(
+        &self,
+        path: &Path,
+        task: &Arc<Task>,
+    ) -> Result<elysia_lib::fs::InodeId> {
+        let root = Self::path_base(path, task);
+        let mask = *task.process.umask.lock_save_irq() as u16;
+        let mode = FilePermissions::from_bits_retain(0o777 & !mask);
+        self.create_socket_at(path, root, mode, task).await
     }
 
     pub async fn mkdir(

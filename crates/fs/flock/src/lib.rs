@@ -10,6 +10,16 @@
 
 extern crate alloc;
 
+pub mod posix;
+
+pub use posix::{
+    ByteRange, F_GETLK, F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW, F_RDLCK, F_SETLK, F_SETLKW,
+    F_UNLCK, F_WRLCK, FcntlLockCmd, LockConflict, LockKind, LockRequestKind, PosixLockError,
+    PosixLockOwner, PosixLockTable, PosixSetOutcome, PrepareLockError, PreparedLockReq,
+    RAW_FLOCK_SIZE, RawFlock, SEEK_CUR, SEEK_END, SEEK_SET, decode_fcntl_lock_cmd,
+    decode_lock_request, lock_access_allowed, prepare_fcntl_lock, resolve_lock_range,
+};
+
 use alloc::collections::{BTreeMap, BTreeSet};
 
 /// Shared lock (`LOCK_SH`).
