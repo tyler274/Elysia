@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use core::alloc::Layout;
 use elysia_lib::{
     error::{FsError, KernelError, Result},
-    fs::{DirStream, Dirent, FileType, Inode},
+    fs::{DirStream, Dirent, FileType, Inode, SeekFrom},
     memory::address::UA,
 };
 use ringbuf::Arc;
@@ -74,6 +74,15 @@ impl FileOps for DirFile {
 
     async fn writeat(&mut self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
         Err(FsError::IsADirectory.into())
+    }
+
+    async fn seek(&mut self, ctx: &mut FileCtx, pos: SeekFrom) -> Result<u64> {
+        ctx.pos = match pos {
+            SeekFrom::Start(x) => x,
+            SeekFrom::Current(d) => seek::saturating_add_signed(ctx.pos, d),
+            SeekFrom::End(d) => seek::saturating_add_signed(ctx.pos, d),
+        };
+        Ok(ctx.pos)
     }
 
     async fn readdir<'a>(&'a mut self, ctx: &'a mut FileCtx) -> Result<OpenFileDirIter<'a>> {

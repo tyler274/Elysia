@@ -68,7 +68,7 @@ const _: () = {
 };
 
 impl SigInfo {
-    const fn zeroed() -> Self {
+    pub(crate) const fn zeroed() -> Self {
         Self {
             si_signo: 0,
             si_errno: 0,

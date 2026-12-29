@@ -128,6 +128,7 @@ fn ext4_err(err: Ext4Error) -> KernelError {
         Ext4Error::NotFound => KernelError::Fs(FsError::NotFound),
         Ext4Error::NotADirectory => KernelError::Fs(FsError::NotADirectory),
         Ext4Error::AlreadyExists => KernelError::Fs(FsError::AlreadyExists),
+        Ext4Error::NoSpace => KernelError::NoSpace,
         Ext4Error::Corrupt(c) => {
             error!("Corrupt EXT4 filesystem: {c}, likely a bug");
             KernelError::Fs(FsError::InvalidFs)

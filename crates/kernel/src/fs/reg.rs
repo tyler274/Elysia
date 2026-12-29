@@ -176,12 +176,10 @@ impl FileOps for RegFile {
         kbuf: &KPipe,
         count: usize,
     ) -> Result<usize> {
-        let mut buf = [0; SPLICE_BUF_SZ];
+        let to_read = min(SPLICE_BUF_SZ, count);
+        let mut buf = alloc::vec![0u8; to_read];
 
-        let bytes_read = self
-            .inode
-            .read_at(ctx.pos, &mut buf[..min(SPLICE_BUF_SZ, count)])
-            .await?;
+        let bytes_read = self.inode.read_at(ctx.pos, &mut buf[..to_read]).await?;
 
         if bytes_read == 0 {
             return Ok(0);
@@ -205,8 +203,8 @@ impl FileOps for RegFile {
         kbuf: &KPipe,
         count: usize,
     ) -> Result<usize> {
-        let mut buf = [0; SPLICE_BUF_SZ];
         let to_read = min(SPLICE_BUF_SZ, count);
+        let mut buf = alloc::vec![0u8; to_read];
         let bytes_popped = kbuf.pop_slice(&mut buf[..to_read]).await;
         if bytes_popped == 0 {
             return Ok(0);

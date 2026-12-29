@@ -65,7 +65,8 @@ pub async fn sys_copy_file_range(
         let mut total_written = 0;
 
         while remaining > 0 {
-            let read = match reader_ops.splice_into(reader_ctx, &kbuf, remaining).await {
+            let chunk_sz = chunk_size_for_pipe(kbuf.capacity().get(), remaining);
+            let read = match reader_ops.splice_into(reader_ctx, &kbuf, chunk_sz).await {
                 Ok(v) => v,
                 Err(e) => return resolve_transfer_error(total_written, e),
             };
