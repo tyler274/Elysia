@@ -205,6 +205,7 @@ fn display_mount_path(t: &Arc<Task>, raw: &str) -> String {
             .lock_save_irq()
             .get(Fd(n as i32))
             .and_then(|f| f.path().map(|p| String::from(p.as_str())))
+            .filter(|p| p.starts_with('/'))
     {
         return p;
     }
@@ -312,6 +313,9 @@ pub async fn sys_mount(
         .create_fs_instance_with_options(name, blkdev_opt(dev), opts)
         .await?;
     let root_key = key_of(&fs.root_inode().await?);
+    if flags.contains(MountFlags::MS_NOSUID) {
+        VFS.mark_nosuid_fs(fs.id());
+    }
     VFS.attach_fs_at(
         mp_mnt,
         mp,

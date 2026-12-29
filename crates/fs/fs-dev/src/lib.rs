@@ -14,7 +14,7 @@ use alloc::{
     boxed::Box,
     collections::BTreeMap,
     string::{String, ToString},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 use async_trait::async_trait;
 use core::any::Any;
@@ -143,63 +143,75 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             next_inode_id: AtomicU64::new(5),
             node_count: AtomicU64::new(5),
         });
-        let shm = DevFsINode {
-            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 1),
-            attr: SpinLock::new(FileAttr {
-                file_type: FileType::Directory,
-                permissions: FilePermissions::from_bits_retain(0o755),
-                ..FileAttr::default()
-            }),
-            kind: InodeKind::Directory(SpinLock::new(BTreeMap::new())),
-            counters: counters.clone(),
-        };
-        let fd_link = DevFsINode {
-            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 2),
-            attr: SpinLock::new(FileAttr {
+        let root_inode = Arc::new_cyclic(|root_weak| {
+            let shm = Arc::new_cyclic(|w| DevFsINode {
+                id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 1),
+                attr: SpinLock::new(FileAttr {
+                    file_type: FileType::Directory,
+                    permissions: FilePermissions::from_bits_retain(0o755),
+                    ..FileAttr::default()
+                }),
+                kind: InodeKind::Directory(SpinLock::new(BTreeMap::new())),
+                counters: counters.clone(),
+                this: w.clone(),
+                parent: root_weak.clone(),
+            });
+            let fd_link = Arc::new_cyclic(|w| DevFsINode {
                 id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 2),
-                file_type: FileType::Symlink,
-                permissions: FilePermissions::from_bits_retain(0o777),
-                ..FileAttr::default()
-            }),
-            kind: InodeKind::Symlink("/proc/self/fd".to_string()),
-            counters: counters.clone(),
-        };
-        let pts = DevFsINode {
-            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 3),
-            attr: SpinLock::new(FileAttr {
+                attr: SpinLock::new(FileAttr {
+                    id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 2),
+                    file_type: FileType::Symlink,
+                    permissions: FilePermissions::from_bits_retain(0o777),
+                    ..FileAttr::default()
+                }),
+                kind: InodeKind::Symlink("/proc/self/fd".to_string()),
+                counters: counters.clone(),
+                this: w.clone(),
+                parent: root_weak.clone(),
+            });
+            let pts = Arc::new_cyclic(|w| DevFsINode {
                 id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 3),
-                file_type: FileType::Directory,
-                permissions: FilePermissions::from_bits_retain(0o755),
-                ..FileAttr::default()
-            }),
-            kind: InodeKind::Directory(SpinLock::new(BTreeMap::new())),
-            counters: counters.clone(),
-        };
-        let ptmx_link = DevFsINode {
-            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 4),
-            attr: SpinLock::new(FileAttr {
+                attr: SpinLock::new(FileAttr {
+                    id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 3),
+                    file_type: FileType::Directory,
+                    permissions: FilePermissions::from_bits_retain(0o755),
+                    ..FileAttr::default()
+                }),
+                kind: InodeKind::Directory(SpinLock::new(BTreeMap::new())),
+                counters: counters.clone(),
+                this: w.clone(),
+                parent: root_weak.clone(),
+            });
+            let ptmx_link = Arc::new_cyclic(|w| DevFsINode {
                 id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 4),
-                file_type: FileType::Symlink,
-                permissions: FilePermissions::from_bits_retain(0o777),
-                ..FileAttr::default()
-            }),
-            kind: InodeKind::Symlink("pts/ptmx".to_string()),
-            counters: counters.clone(),
-        };
-        let mut root_children = BTreeMap::new();
-        root_children.insert("shm".to_string(), Arc::new(shm));
-        root_children.insert("fd".to_string(), Arc::new(fd_link));
-        root_children.insert("pts".to_string(), Arc::new(pts));
-        root_children.insert("ptmx".to_string(), Arc::new(ptmx_link));
-        let root_inode = Arc::new(DevFsINode {
-            id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 0),
-            attr: SpinLock::new(FileAttr {
-                file_type: FileType::Directory,
-                permissions: FilePermissions::from_bits_retain(0o755),
-                ..FileAttr::default()
-            }),
-            kind: InodeKind::Directory(SpinLock::new(root_children)),
-            counters: counters.clone(),
+                attr: SpinLock::new(FileAttr {
+                    id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 4),
+                    file_type: FileType::Symlink,
+                    permissions: FilePermissions::from_bits_retain(0o777),
+                    ..FileAttr::default()
+                }),
+                kind: InodeKind::Symlink("pts/ptmx".to_string()),
+                counters: counters.clone(),
+                this: w.clone(),
+                parent: root_weak.clone(),
+            });
+            let mut root_children = BTreeMap::new();
+            root_children.insert("shm".to_string(), shm);
+            root_children.insert("fd".to_string(), fd_link);
+            root_children.insert("pts".to_string(), pts);
+            root_children.insert("ptmx".to_string(), ptmx_link);
+            DevFsINode {
+                id: InodeId::from_fsid_and_inodeid(DEVFS_ID, 0),
+                attr: SpinLock::new(FileAttr {
+                    file_type: FileType::Directory,
+                    permissions: FilePermissions::from_bits_retain(0o755),
+                    ..FileAttr::default()
+                }),
+                kind: InodeKind::Directory(SpinLock::new(root_children)),
+                counters: counters.clone(),
+                this: root_weak.clone(),
+                parent: root_weak.clone(),
+            }
         });
 
         Arc::new(Self {
@@ -242,7 +254,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             }
         };
 
-        let new_inode = Arc::new(DevFsINode {
+        let root_weak = Arc::downgrade(&self.root);
+        let new_inode = Arc::new_cyclic(|w| DevFsINode {
             id,
             attr: SpinLock::new(FileAttr {
                 id,
@@ -252,6 +265,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             }),
             kind: InodeKind::Symlink(target),
             counters: self.counters.clone(),
+            this: w.clone(),
+            parent: root_weak,
         });
 
         children.insert(name, new_inode);
@@ -284,7 +299,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             }
         };
 
-        let new_inode = Arc::new(DevFsINode {
+        let root_weak = Arc::downgrade(&self.root);
+        let new_inode = Arc::new_cyclic(|w| DevFsINode {
             id,
             attr: SpinLock::new(FileAttr {
                 id,
@@ -294,6 +310,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             }),
             kind: InodeKind::CharDevice { device_id },
             counters: self.counters.clone(),
+            this: w.clone(),
+            parent: root_weak,
         });
 
         children.insert(name, new_inode);
@@ -326,7 +344,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             }
         };
 
-        let new_inode = Arc::new(DevFsINode {
+        let root_weak = Arc::downgrade(&self.root);
+        let new_inode = Arc::new_cyclic(|w| DevFsINode {
             id,
             attr: SpinLock::new(FileAttr {
                 id,
@@ -336,6 +355,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             }),
             kind: InodeKind::BlockDevice { device_id },
             counters: self.counters.clone(),
+            this: w.clone(),
+            parent: root_weak,
         });
 
         children.insert(name, new_inode);
@@ -372,7 +393,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
                             return Err(err);
                         }
                     };
-                    let created = Arc::new(DevFsINode {
+                    let parent_weak = Arc::downgrade(&current);
+                    let created = Arc::new_cyclic(|w| DevFsINode {
                         id: dir_id,
                         attr: SpinLock::new(FileAttr {
                             id: dir_id,
@@ -382,6 +404,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
                         }),
                         kind: InodeKind::Directory(SpinLock::new(BTreeMap::new())),
                         counters: self.counters.clone(),
+                        this: w.clone(),
+                        parent: parent_weak,
                     });
                     map.insert((*comp).to_string(), created.clone());
                     created
@@ -405,7 +429,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
                 return Err(err);
             }
         };
-        let link = Arc::new(DevFsINode {
+        let parent_weak = Arc::downgrade(&current);
+        let link = Arc::new_cyclic(|w| DevFsINode {
             id,
             attr: SpinLock::new(FileAttr {
                 id,
@@ -415,6 +440,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             }),
             kind: InodeKind::Symlink(target.to_string()),
             counters: self.counters.clone(),
+            this: w.clone(),
+            parent: parent_weak,
         });
         children.insert(name.to_string(), link);
         Ok(())
@@ -448,7 +475,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
                         return Err(err);
                     }
                 };
-                let created = Arc::new(DevFsINode {
+                let root_weak = Arc::downgrade(&self.root);
+                let created = Arc::new_cyclic(|w| DevFsINode {
                     id: dir_id,
                     attr: SpinLock::new(FileAttr {
                         id: dir_id,
@@ -458,6 +486,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
                     }),
                     kind: InodeKind::Directory(SpinLock::new(BTreeMap::new())),
                     counters: self.counters.clone(),
+                    this: w.clone(),
+                    parent: root_weak,
                 });
                 root_map.insert(dir_name.to_string(), created.clone());
                 created
@@ -481,7 +511,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
                 return Err(err);
             }
         };
-        let new_inode = Arc::new(DevFsINode {
+        let parent_weak = Arc::downgrade(&subdir);
+        let new_inode = Arc::new_cyclic(|w| DevFsINode {
             id,
             attr: SpinLock::new(FileAttr {
                 id,
@@ -491,6 +522,8 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
             }),
             kind: InodeKind::CharDevice { device_id },
             counters: self.counters.clone(),
+            this: w.clone(),
+            parent: parent_weak,
         });
         children.insert(name.to_string(), new_inode);
         Ok(())
@@ -572,6 +605,8 @@ struct DevFsINode<C: CpuOps> {
     attr: SpinLock<FileAttr, C>,
     kind: InodeKind<C>,
     counters: Arc<DevFsCounters>,
+    this: Weak<Self>,
+    parent: Weak<Self>,
 }
 
 #[async_trait]
@@ -583,6 +618,21 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for DevFsINode<C> {
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
         match &self.kind {
             InodeKind::Directory(children) => {
+                if name == "." {
+                    return self
+                        .this
+                        .upgrade()
+                        .map(|n| n as Arc<dyn Inode>)
+                        .ok_or_else(|| FsError::InvalidFs.into());
+                }
+                if name == ".." {
+                    return self
+                        .parent
+                        .upgrade()
+                        .or_else(|| self.this.upgrade())
+                        .map(|n| n as Arc<dyn Inode>)
+                        .ok_or_else(|| FsError::InvalidFs.into());
+                }
                 let children = children.lock_save_irq();
                 children
                     .get(name)
@@ -632,7 +682,8 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for DevFsINode<C> {
                 return Err(err);
             }
         };
-        let node = Arc::new(DevFsINode {
+        let parent_weak = self.this.clone();
+        let node = Arc::new_cyclic(|w| DevFsINode {
             id,
             attr: SpinLock::new(FileAttr {
                 id,
@@ -642,6 +693,8 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for DevFsINode<C> {
             }),
             kind: InodeKind::Symlink(target.as_str().to_string()),
             counters: self.counters.clone(),
+            this: w.clone(),
+            parent: parent_weak,
         });
         children.insert(name.to_string(), node);
         Ok(())
@@ -986,6 +1039,27 @@ mod tests {
             esp.readlink().await.expect("readlink").as_str(),
             "../../nvme0n1p1"
         );
+    }
+
+    #[tokio::test]
+    async fn lookup_dot_and_dotdot_traverse_hierarchy() {
+        let fs = TestDevFs::new();
+        let root = fs.root_inode().await.expect("root");
+        assert_eq!(root.lookup(".").await.expect("root .").id(), root.id());
+        assert_eq!(root.lookup("..").await.expect("root ..").id(), root.id());
+        fs.symlink_in_path(&["disk", "by-label"], "ESP", "../../nvme0n1p1")
+            .expect("by-label/ESP");
+        let disk = root.lookup("disk").await.expect("disk");
+        let by_label = disk.lookup("by-label").await.expect("by-label");
+        assert_eq!(
+            by_label.lookup(".").await.expect("by-label .").id(),
+            by_label.id()
+        );
+        assert_eq!(
+            by_label.lookup("..").await.expect("by-label ..").id(),
+            disk.id()
+        );
+        assert_eq!(disk.lookup("..").await.expect("disk ..").id(), root.id());
     }
 }
 

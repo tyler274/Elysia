@@ -345,6 +345,7 @@ where
     fs_id: u64,
     fs: Weak<TmpFs<C, G, T>>,
     this: Weak<Self>,
+    parent: SpinLockIrq<Weak<Self>, C>,
 }
 
 struct TmpFsDirReader<C, G, T>
@@ -395,6 +396,22 @@ where
     }
 
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
+        if name == "." {
+            return self
+                .this
+                .upgrade()
+                .map(|n| n as Arc<dyn Inode>)
+                .ok_or_else(|| FsError::InvalidFs.into());
+        }
+        if name == ".." {
+            return self
+                .parent
+                .lock_save_irq()
+                .upgrade()
+                .or_else(|| self.this.upgrade())
+                .map(|n| n as Arc<dyn Inode>)
+                .ok_or_else(|| FsError::InvalidFs.into());
+        }
         let mode = *self.case_sensitivity.lock_save_irq();
         let entries = self.entries.lock_save_irq();
         match find_dir_entry_idx(mode, &entries, name)? {
@@ -454,6 +471,7 @@ where
             },
             FileType::Directory => {
                 let dir = TmpFsDirInode::<C, G, T>::new(new_id, self.fs_id, self.fs.clone(), mode);
+                *dir.parent.lock_save_irq() = self.this.clone();
                 *dir.case_sensitivity.lock_save_irq() = case_mode;
                 dir
             }
@@ -653,7 +671,17 @@ where
 
         let mut entry = old_parent.remove(source_idx);
         entry.name = new_name;
+        let moved_dir = if entry.kind == FileType::Directory {
+            Arc::downcast::<TmpFsDirInode<C, G, T>>(entry.inode.clone()).ok()
+        } else {
+            None
+        };
         new_parent.push(entry);
+        drop(lock1);
+        drop(lock2);
+        if let Some(dir) = moved_dir {
+            *dir.parent.lock_save_irq() = self.this.clone();
+        }
 
         Ok(())
     }
@@ -693,7 +721,9 @@ where
         let second_case_mode = *second_parent.case_sensitivity.lock_save_irq();
 
         // prevent deadlocks
-        let (mut lock1, mut lock2) = if self.id().inode_id() > second_parent.id().inode_id() {
+        let second_parent_id = second_parent.id().inode_id();
+        let second_parent_weak = second_parent.this.clone();
+        let (mut lock1, mut lock2) = if self.id().inode_id() > second_parent_id {
             (
                 self.entries.lock_save_irq(),
                 second_parent.entries.lock_save_irq(),
@@ -719,8 +749,27 @@ where
         {
             let first = first_parent.remove(first);
             let second = second_parent.remove(second);
+            let first_dir = (first.kind == FileType::Directory)
+                .then(|| first.inode.clone())
+                .and_then(|n| Arc::downcast::<TmpFsDirInode<C, G, T>>(n).ok());
+            let second_dir = (second.kind == FileType::Directory)
+                .then(|| second.inode.clone())
+                .and_then(|n| Arc::downcast::<TmpFsDirInode<C, G, T>>(n).ok());
+            let (first_new_parent, second_new_parent) = if self.id().inode_id() > second_parent_id {
+                (second_parent_weak, self.this.clone())
+            } else {
+                (self.this.clone(), second_parent_weak)
+            };
             first_parent.push(second);
             second_parent.push(first);
+            drop(lock1);
+            drop(lock2);
+            if let Some(dir) = first_dir {
+                *dir.parent.lock_save_irq() = first_new_parent;
+            }
+            if let Some(dir) = second_dir {
+                *dir.parent.lock_save_irq() = second_new_parent;
+            }
             Ok(())
         } else {
             Err(FsError::NotFound.into())
@@ -781,6 +830,7 @@ where
             fs_id,
             fs,
             this: weak_this.clone(),
+            parent: SpinLockIrq::new(weak_this.clone()),
         })
     }
 }
@@ -1773,5 +1823,38 @@ mod tests {
         assert_eq!(qst.blocks, 16);
         assert_eq!(qst.files, 10);
         assert_eq!(qst.files_free, 10);
+    }
+
+    #[tokio::test]
+    async fn lookup_dot_and_dotdot_follow_parent_across_rename() {
+        init_allocator();
+        let fs = TestTmpFs::new(90);
+        let root = fs.root_inode().await.expect("root");
+        assert_eq!(root.lookup(".").await.expect("root .").id(), root.id());
+        assert_eq!(root.lookup("..").await.expect("root ..").id(), root.id());
+        let mode = FilePermissions::from_bits_retain(0o755);
+        let run = root
+            .create("run", FileType::Directory, mode, None)
+            .await
+            .expect("run");
+        let other = root
+            .create("other", FileType::Directory, mode, None)
+            .await
+            .expect("other");
+        let dbus = run
+            .create("dbus", FileType::Directory, mode, None)
+            .await
+            .expect("dbus");
+        assert_eq!(dbus.lookup(".").await.expect("dbus .").id(), dbus.id());
+        assert_eq!(dbus.lookup("..").await.expect("dbus ..").id(), run.id());
+        other
+            .rename_from(run, "dbus", "dbus-moved", false)
+            .await
+            .expect("rename");
+        assert_eq!(
+            dbus.lookup("..").await.expect("moved dbus ..").id(),
+            other.id()
+        );
+        assert_eq!(other.lookup("..").await.expect("other ..").id(), root.id());
     }
 }

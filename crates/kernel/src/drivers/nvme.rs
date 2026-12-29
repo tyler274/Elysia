@@ -608,20 +608,32 @@ fn probe_partitions_for(nvme: &Arc<NvmeDevice>, disk_idx: usize) -> Vec<Arc<Nvme
             part.first_lba, part.last_lba, part.kind
         );
         let size_bytes = part.size_bytes(nvme.lba_size).unwrap_or(0);
-        let mut label: Option<String> = (!part.name.is_empty()).then(|| part.name.clone());
-        if label.is_none() && part.kind == gpt::PartitionKind::EfiSystem {
+        let part_label: Option<String> = (!part.name.is_empty()).then(|| part.name.clone());
+        let mut fs_label: Option<String> = None;
+        if part.kind == gpt::PartitionKind::EfiSystem {
             let mut vbr = vec![0u8; nvme.lba_size];
             if nvme.rw_blocks_sync(false, part.first_lba, &mut vbr).is_ok() {
-                label = elysia_lib::fs::filesystems::fat32::parse_fat_volume_label(&vbr)
+                fs_label = elysia_lib::fs::filesystems::fat32::parse_fat_volume_label(&vbr)
                     .map(String::from);
             }
-        } else if label.is_none() && part.kind == gpt::PartitionKind::LinuxFilesystem {
+        } else if part.kind == gpt::PartitionKind::LinuxFilesystem {
             let sb_lbas = 2048usize.div_ceil(nvme.lba_size);
             let mut sb = vec![0u8; sb_lbas * nvme.lba_size];
             if nvme.rw_blocks_sync(false, part.first_lba, &mut sb).is_ok() {
-                label = gpt::parse_ext4_volume_label(&sb).map(String::from);
+                fs_label = gpt::parse_ext4_volume_label(&sb).map(String::from);
             }
         }
+        if let Some(pl) = part_label.as_deref() {
+            let target = format!("../../{dev_name}");
+            let _ = crate::drivers::fs::dev::devfs().symlink_in_path(
+                &["disk", "by-partlabel"],
+                pl,
+                &target,
+            );
+        }
+        // Prefer the filesystem label for /dev/disk/by-label/ (matching Linux udev),
+        // falling back to the GPT partition name when no filesystem label is present.
+        let label = fs_label.or(part_label);
         register_nvme_nodes(
             &dev_name,
             size_bytes,

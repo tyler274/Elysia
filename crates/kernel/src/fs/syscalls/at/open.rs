@@ -22,6 +22,45 @@ fn fd_flags_for(flags: OpenFlags) -> FdFlags {
     }
 }
 
+fn open_base_abs(task: &crate::process::Task, dirfd: Fd, path: &Path) -> Option<String> {
+    if path.is_absolute() || crate::process::capsicum::mode(&task.process).is_on() {
+        None
+    } else if dirfd.is_atcwd() {
+        Some(String::from(task.cwd.lock_save_irq().1.as_str()))
+    } else {
+        task.fd_table
+            .lock_save_irq()
+            .get(dirfd)
+            .and_then(|f| f.path().map(|p| String::from(p.as_str())))
+    }
+}
+
+fn normalized_open_path(
+    task: &crate::process::Task,
+    base_abs: Option<&str>,
+    path: &Path,
+    resolve_in_root: bool,
+) -> Option<PathBuf> {
+    if crate::process::capsicum::mode(&task.process).is_on() {
+        return None;
+    }
+    if resolve_in_root
+        && let Some(base) = base_abs
+        && path.is_absolute()
+    {
+        let rel = path.as_str().trim_start_matches('/');
+        return Some(PathBuf::from(normalize_abs_path(Some(base), rel)));
+    }
+    if path.is_absolute() || base_abs.is_some() {
+        return Some(PathBuf::from(normalize_abs_path(base_abs, path.as_str())));
+    }
+    None
+}
+
+fn preserves_magic_link_path(existing: Option<&Path>, raw_path: &Path) -> bool {
+    existing.is_some_and(|p| p.is_absolute() && p.as_str() != raw_path.as_str())
+}
+
 pub async fn sys_openat(
     ctx: &ProcessCtx,
     dirfd: Fd,
@@ -33,16 +72,7 @@ pub async fn sys_openat(
     let task = ctx.shared().clone();
     let flags = OpenFlags::from_bits_truncate(flags);
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
-    let base_abs = if path.is_absolute() || crate::process::capsicum::mode(&task.process).is_on() {
-        None
-    } else if dirfd.is_atcwd() {
-        Some(String::from(task.cwd.lock_save_irq().1.as_str()))
-    } else {
-        task.fd_table
-            .lock_save_irq()
-            .get(dirfd)
-            .and_then(|f| f.path().map(|p| String::from(p.as_str())))
-    };
+    let base_abs = open_base_abs(&task, dirfd, path);
     let start_node = resolve_at_start_node(ctx, dirfd, path, AtFlags::empty()).await?;
     let umask = *task.process.umask.lock_save_irq() as u16;
     let mut file = VFS
@@ -54,14 +84,11 @@ pub async fn sys_openat(
             &task,
         )
         .await?;
-    if !crate::process::capsicum::mode(&task.process).is_on()
+    if let Some(norm) = normalized_open_path(&task, base_abs.as_deref(), path, false)
         && let Some(of) = Arc::get_mut(&mut file)
-        && (path.is_absolute() || base_abs.is_some())
+        && !preserves_magic_link_path(of.path(), path)
     {
-        of.set_path(PathBuf::from(normalize_abs_path(
-            base_abs.as_deref(),
-            path.as_str(),
-        )));
+        of.set_path(norm);
     }
     Ok(task
         .fd_table
@@ -123,7 +150,21 @@ pub async fn sys_openat2(
     };
     let umask = *task.process.umask.lock_save_irq() as u16;
     let mode = FilePermissions::from_bits_retain((how_mode as u16) & !umask);
-    let file = if !openat2_requires_restricted_walk(how_resolve) {
+    let in_root = (how_resolve & RESOLVE_IN_ROOT) != 0;
+    let base_abs = if in_root && !dirfd.is_atcwd() {
+        if crate::process::capsicum::mode(&task.process).is_on() {
+            None
+        } else {
+            task.fd_table
+                .lock_save_irq()
+                .get(dirfd)
+                .and_then(|f| f.path().map(|p| String::from(p.as_str())))
+        }
+    } else {
+        open_base_abs(&task, dirfd, path)
+    };
+    let norm_path = normalized_open_path(&task, base_abs.as_deref(), path, in_root);
+    let mut file = if !openat2_requires_restricted_walk(how_resolve) {
         let start = resolve_at_start_node(ctx, dirfd, path, AtFlags::empty()).await?;
         VFS.open(path, flags, start, mode, &task).await?
     } else {
@@ -285,8 +326,14 @@ pub async fn sys_openat2(
             cur.truncate(0).await?;
             crate::process::inotify::notify_modify(cur.id()).await;
         }
+        let eff_path = magic_file
+            .as_ref()
+            .and_then(|s| s.path())
+            .filter(|p| p.is_absolute())
+            .or(norm_path.as_deref())
+            .unwrap_or(path);
         if let Some(src) = &magic_file
-            && let Some(reopened) = VFS::reopen_magic_link(src, flags, path).await?
+            && let Some(reopened) = VFS::reopen_magic_link(src, flags, eff_path).await?
         {
             reopened
         } else {
@@ -294,10 +341,16 @@ pub async fn sys_openat2(
                 FileType::Directory => OpenFile::new(Box::new(DirFile::new(cur.clone())), flags),
                 _ => OpenFile::new(Box::new(RegFile::new(cur.clone())), flags),
             };
-            f.update(cur, path.to_owned());
+            f.update(cur, eff_path.to_owned());
             Arc::new(f)
         }
     };
+    if let Some(norm) = norm_path
+        && let Some(of) = Arc::get_mut(&mut file)
+        && !preserves_magic_link_path(of.path(), path)
+    {
+        of.set_path(norm);
+    }
     Ok(task
         .fd_table
         .lock_save_irq()

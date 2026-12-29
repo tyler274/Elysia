@@ -201,6 +201,31 @@ pub const fn resolve_re_ids(
     Ok((nr, ne, ns))
 }
 
+/// Computes `(new_euid, new_suid, new_egid, new_sgid)` across `execve(2)`
+/// honoring POSIX `S_ISUID` (`0o4000`) and executable `S_ISGID` (`0o2010`)
+/// when `allow_suid` is true (no `NO_NEW_PRIVS`, not `MS_NOSUID`, not ptraced).
+#[must_use]
+pub const fn resolve_exec_ids(
+    cur_euid: u32,
+    cur_egid: u32,
+    file_uid: u32,
+    file_gid: u32,
+    mode: u32,
+    allow_suid: bool,
+) -> (u32, u32, u32, u32) {
+    let mut new_euid = cur_euid;
+    let mut new_egid = cur_egid;
+    if allow_suid {
+        if (mode & 0o4000) != 0 {
+            new_euid = file_uid;
+        }
+        if (mode & 0o2000) != 0 && (mode & 0o0010) != 0 {
+            new_egid = file_gid;
+        }
+    }
+    (new_euid, new_euid, new_egid, new_egid)
+}
+
 /// Validates and applies a `personality(2)` request, returning `(old, new)`.
 pub const fn apply_personality(current: u32, requested: u64) -> Result<(u32, u32), PrctlError> {
     let raw = requested as u32;
@@ -228,6 +253,26 @@ mod tests {
         assert_eq!(validate_keepcaps(2), Err(PrctlError::InvalidValue));
 
         assert!(keepcaps_retains_permitted(true, false, true));
+        assert_eq!(
+            resolve_exec_ids(1000, 100, 0, 0, 0o4511, true),
+            (0, 0, 100, 100)
+        );
+        assert_eq!(
+            resolve_exec_ids(1000, 100, 0, 0, 0o4511, false),
+            (1000, 1000, 100, 100)
+        );
+        assert_eq!(
+            resolve_exec_ids(1000, 100, 0, 42, 0o2755, true),
+            (1000, 1000, 42, 42)
+        );
+        assert_eq!(
+            resolve_exec_ids(1000, 100, 0, 42, 0o2745, true),
+            (1000, 1000, 100, 100)
+        );
+        assert_eq!(
+            resolve_exec_ids(0, 0, 1000, 100, 0o0555, true),
+            (0, 0, 0, 0)
+        );
         assert!(!keepcaps_retains_permitted(true, false, false));
         assert!(!keepcaps_retains_permitted(true, true, true));
         assert!(!keepcaps_retains_permitted(false, false, true));

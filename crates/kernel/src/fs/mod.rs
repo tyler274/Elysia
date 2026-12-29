@@ -94,6 +94,7 @@ struct VfsState {
     mounts: mount::MountMap<Mount>,
     filesystems: BTreeMap<u64, Arc<dyn Filesystem>>,
     noexec_fs_ids: BTreeSet<u64>,
+    nosuid_fs_ids: BTreeSet<u64>,
     mount_table: MountTable,
 }
 
@@ -108,6 +109,7 @@ impl VfsState {
             mounts: mount::MountMap::new(),
             filesystems: BTreeMap::new(),
             noexec_fs_ids: BTreeSet::new(),
+            nosuid_fs_ids: BTreeSet::new(),
             mount_table: MountTable::new(),
         }
     }
@@ -456,6 +458,18 @@ impl VFS {
     #[inline]
     pub fn is_noexec_fs(&self, fs_id: u64) -> bool {
         self.state.lock_save_irq().noexec_fs_ids.contains(&fs_id)
+    }
+
+    /// Marks `fs_id` as mounted with `MS_NOSUID`.
+    #[inline]
+    pub fn mark_nosuid_fs(&self, fs_id: u64) {
+        self.state.lock_save_irq().nosuid_fs_ids.insert(fs_id);
+    }
+
+    /// Returns `true` if `fs_id` was mounted with `MS_NOSUID`.
+    #[inline]
+    pub fn is_nosuid_fs(&self, fs_id: u64) -> bool {
+        self.state.lock_save_irq().nosuid_fs_ids.contains(&fs_id)
     }
 
     fn task_mount_ns(task: &Task) -> Option<Arc<SpinLock<MountNamespace>>> {
@@ -1025,10 +1039,11 @@ impl VFS {
                 None => return Ok(None),
             },
         };
+        let eff_path = src.path().filter(|p| p.is_absolute()).unwrap_or(path);
         let mut of = OpenFile::new(fops, flags);
         match inode {
-            Some(i) => of.update(i, path.to_owned()),
-            None => of.set_path(path.to_owned()),
+            Some(i) => of.update(i, eff_path.to_owned()),
+            None => of.set_path(eff_path.to_owned()),
         }
         if is_memfd
             && flags.contains(OpenFlags::O_TRUNC)
@@ -1116,14 +1131,19 @@ impl VFS {
         {
             return Err(FsError::IsADirectory.into());
         }
+        let eff_path = magic_file
+            .as_ref()
+            .and_then(|s| s.path())
+            .filter(|p| p.is_absolute())
+            .unwrap_or(path);
         if let Some(src) = &magic_file
-            && let Some(of) = Self::reopen_magic_link(src, flags, path).await?
+            && let Some(of) = Self::reopen_magic_link(src, flags, eff_path).await?
         {
             return Ok(of);
         }
         if flags.contains(OpenFlags::O_PATH) {
             let mut of = OpenFile::new(Box::new(syscalls::mount::OpenTreeFile::empty()), flags);
-            of.update(target_inode, path.to_owned());
+            of.update(target_inode, eff_path.to_owned());
             return Ok(Arc::new(of));
         }
         if flags.contains(OpenFlags::O_TRUNC)
@@ -1148,7 +1168,7 @@ impl VFS {
                     .ok_or(FsError::NoDevice)?
                     .open(flags)?;
                 if let Some(f) = Arc::get_mut(&mut of) {
-                    f.update(target_inode, path.to_owned());
+                    f.update(target_inode, eff_path.to_owned());
                 }
                 return Ok(of);
             }
@@ -1158,7 +1178,7 @@ impl VFS {
             FileType::Socket => return Err(FsError::NoDeviceOrAddress.into()),
         };
         let mut open_file = OpenFile::new(fops, flags);
-        open_file.update(target_inode, path.to_owned());
+        open_file.update(target_inode, eff_path.to_owned());
         Ok(Arc::new(open_file))
     }
 
