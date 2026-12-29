@@ -1002,6 +1002,34 @@ where
     fn magic(&self) -> u64 {
         self.magic
     }
+
+    async fn statfs(&self) -> Result<vfs::stats::FilesystemStats> {
+        let pa = G::global_page_alloc();
+        let (total_pages, free_pages) = (pa.total_pages() as u64, pa.free_pages() as u64);
+        let (blocks, blocks_free, files, files_free) = if let Some(q) = &self.quota {
+            let max_b = q.max_bytes() / (PAGE_SIZE as u64);
+            let used_b = q.used_bytes().div_ceil(PAGE_SIZE as u64);
+            let free_b = max_b.saturating_sub(used_b).min(free_pages);
+            let max_i = q.max_inodes();
+            (max_b, free_b, max_i, max_i.saturating_sub(q.used_inodes()))
+        } else {
+            let used_i = self.next_inode_id.load(Ordering::Relaxed);
+            (total_pages, free_pages, used_i, 0)
+        };
+        Ok(vfs::stats::FilesystemStats {
+            magic: self.magic,
+            block_size: PAGE_SIZE as u64,
+            blocks,
+            blocks_free,
+            blocks_available: blocks_free,
+            files,
+            files_free,
+            id: self.id,
+            name_length: 255,
+            fragment_size: PAGE_SIZE as u64,
+            flags: vfs::stats::ST_VALID,
+        })
+    }
 }
 
 fn validate_rename_replace(source_kind: FileType, target: &TmpFsDirEnt) -> Result<()> {
@@ -1717,5 +1745,21 @@ mod tests {
             root.lookup("socket").await,
             Err(KernelError::Fs(FsError::NotFound))
         ));
+    }
+
+    #[tokio::test]
+    async fn statfs_reports_pages_and_quota() {
+        init_allocator();
+        let fs = TestTmpFs::new(88);
+        let st = fs.statfs().await.expect("statfs");
+        assert_eq!(st.block_size, PAGE_SIZE as u64);
+        assert!(st.blocks > 0);
+        assert!(st.blocks_free <= st.blocks);
+        assert_eq!(st.flags, vfs::stats::ST_VALID);
+        let qfs = TestTmpFs::new_ramfs(89, 16 * PAGE_SIZE as u64, 10);
+        let qst = qfs.statfs().await.expect("quota statfs");
+        assert_eq!(qst.blocks, 16);
+        assert_eq!(qst.files, 10);
+        assert_eq!(qst.files_free, 10);
     }
 }

@@ -695,6 +695,18 @@ impl AtomicRamfsQuota {
         }
     }
 
+    /// Returns the configured byte quota ceiling.
+    #[must_use]
+    pub const fn max_bytes(&self) -> u64 {
+        self.max_bytes
+    }
+
+    /// Returns the configured inode quota ceiling.
+    #[must_use]
+    pub const fn max_inodes(&self) -> u64 {
+        self.max_inodes
+    }
+
     /// Atomically reserves `bytes`, rejecting overflow or cap overrun.
     pub fn try_alloc_bytes(&self, bytes: u64) -> Result<(), MountError> {
         let mut cur = self.used_bytes.load(Ordering::Acquire);

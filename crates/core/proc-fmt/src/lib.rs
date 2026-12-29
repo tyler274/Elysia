@@ -7,6 +7,7 @@
 
 extern crate alloc;
 
+pub mod sys_info;
 pub mod task_fmt;
 
 use alloc::collections::BTreeMap;
@@ -22,6 +23,7 @@ use loom::sync::atomic::{AtomicU64, Ordering};
 pub const PROC_TASK_DIR_ENTRIES: &[(&str, u8)] = &[
     ("status", 0),
     ("comm", 0),
+    ("cmdline", 0),
     ("state", 0),
     ("cwd", 2),
     ("stat", 0),
@@ -44,6 +46,8 @@ pub enum TaskFileType {
     Status,
     /// `/proc/<pid>/comm`.
     Comm,
+    /// `/proc/<pid>/cmdline`.
+    Cmdline,
     /// `/proc/<pid>/cwd`.
     Cwd,
     /// `/proc/<pid>/root`.
@@ -94,6 +98,7 @@ impl FromStr for TaskFileType {
         match s {
             "status" => Ok(Self::Status),
             "comm" => Ok(Self::Comm),
+            "cmdline" => Ok(Self::Cmdline),
             "state" => Ok(Self::State),
             "stat" => Ok(Self::Stat),
             "cwd" => Ok(Self::Cwd),
@@ -800,6 +805,8 @@ pub enum ProcSysDir {
     Kernel,
     /// `/proc/sys/kernel/random`.
     KernelRandom,
+    /// `/proc/net`.
+    Net,
 }
 
 /// Entry resolved by [`ProcSysDir::lookup`].
@@ -837,6 +844,10 @@ impl ProcSysDir {
             (Self::Kernel, "random") => Some(ProcSysChild::Dir(Self::KernelRandom)),
             (Self::Kernel, n) => SysctlKind::from_name(n).map(ProcSysChild::Sysctl),
             (Self::KernelRandom, "boot_id") => Some(ProcSysChild::Sysctl(SysctlKind::BootId)),
+            (Self::KernelRandom, "entropy_avail") => {
+                Some(ProcSysChild::Sysctl(SysctlKind::EntropyAvail))
+            }
+            (Self::Net, "dev") => Some(ProcSysChild::Sysctl(SysctlKind::NetDev)),
             _ => None,
         }
     }
@@ -848,6 +859,7 @@ impl ProcSysDir {
             Self::Root => &["sys"],
             Self::Kernel => &["sys", "kernel"],
             Self::KernelRandom => &["sys", "kernel", "random"],
+            Self::Net => &["net"],
         }
     }
 
@@ -862,7 +874,14 @@ impl ProcSysDir {
                 ("hostname", ProcSysChild::Sysctl(SysctlKind::Hostname)),
                 ("random", ProcSysChild::Dir(Self::KernelRandom)),
             ],
-            Self::KernelRandom => &[("boot_id", ProcSysChild::Sysctl(SysctlKind::BootId))],
+            Self::KernelRandom => &[
+                ("boot_id", ProcSysChild::Sysctl(SysctlKind::BootId)),
+                (
+                    "entropy_avail",
+                    ProcSysChild::Sysctl(SysctlKind::EntropyAvail),
+                ),
+            ],
+            Self::Net => &[("dev", ProcSysChild::Sysctl(SysctlKind::NetDev))],
         }
     }
 }
@@ -878,6 +897,10 @@ pub enum SysctlKind {
     Hostname,
     /// `/proc/sys/kernel/random/boot_id` (read-only).
     BootId,
+    /// `/proc/sys/kernel/random/entropy_avail` (read-only).
+    EntropyAvail,
+    /// `/proc/net/dev` (read-only).
+    NetDev,
 }
 
 impl SysctlKind {
@@ -900,13 +923,15 @@ impl SysctlKind {
             Self::Domainname => &["sys", "kernel", "domainname"],
             Self::Hostname => &["sys", "kernel", "hostname"],
             Self::BootId => &["sys", "kernel", "random", "boot_id"],
+            Self::EntropyAvail => &["sys", "kernel", "random", "entropy_avail"],
+            Self::NetDev => &["net", "dev"],
         }
     }
 
     /// Returns `true` for read-only sysctl nodes.
     #[must_use]
     pub const fn is_read_only(self) -> bool {
-        matches!(self, Self::BootId)
+        matches!(self, Self::BootId | Self::EntropyAvail | Self::NetDev)
     }
 
     /// POSIX permission bits for this sysctl node.
@@ -937,7 +962,7 @@ impl SysctlKind {
         match self {
             Self::Modprobe => validate_modprobe_path(raw),
             Self::Domainname | Self::Hostname => validate_uts_sysctl_name(raw),
-            Self::BootId => Err(ProcMapError::NotPermitted),
+            Self::BootId | Self::EntropyAvail | Self::NetDev => Err(ProcMapError::NotPermitted),
         }
     }
 }
@@ -1552,8 +1577,31 @@ mod tests {
         );
         assert_eq!(
             ProcSysDir::KernelRandom.entries(),
-            &[("boot_id", ProcSysChild::Sysctl(SysctlKind::BootId))]
+            &[
+                ("boot_id", ProcSysChild::Sysctl(SysctlKind::BootId)),
+                (
+                    "entropy_avail",
+                    ProcSysChild::Sysctl(SysctlKind::EntropyAvail),
+                ),
+            ]
         );
+        assert_eq!(
+            ProcSysDir::KernelRandom.lookup("entropy_avail"),
+            Some(ProcSysChild::Sysctl(SysctlKind::EntropyAvail))
+        );
+        assert_eq!(
+            ProcSysDir::Net.lookup("dev"),
+            Some(ProcSysChild::Sysctl(SysctlKind::NetDev))
+        );
+        assert_eq!(
+            ProcSysDir::Net.entries(),
+            &[("dev", ProcSysChild::Sysctl(SysctlKind::NetDev))]
+        );
+        assert!(SysctlKind::EntropyAvail.is_read_only());
+        assert!(SysctlKind::NetDev.is_read_only());
+        assert!(sys_info::read_static_sysctl(SysctlKind::EntropyAvail).is_some());
+        assert!(sys_info::read_static_sysctl(SysctlKind::NetDev).is_some());
+        assert!(sys_info::read_static_sysctl(SysctlKind::BootId).is_none());
         assert_eq!(
             ProcSysChild::Sysctl(SysctlKind::BootId).segments(),
             &["sys", "kernel", "random", "boot_id"]

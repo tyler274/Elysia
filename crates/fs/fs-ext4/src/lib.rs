@@ -1250,4 +1250,8 @@ where
         self.dev.buffer.sync().await?;
         Ok(())
     }
+
+    async fn statfs(&self) -> Result<vfs::stats::FilesystemStats> {
+        self.disk.read_statfs(&self.dev.buffer).await
+    }
 }

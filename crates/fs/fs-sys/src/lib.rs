@@ -279,11 +279,22 @@ struct BlockDeviceInode {
     id: InodeId,
     dev: String,
     provider: Arc<dyn SysfsBlockProvider>,
+    parent: Arc<BlockInode>,
 }
 
 impl BlockDeviceInode {
-    fn new(id: InodeId, dev: String, provider: Arc<dyn SysfsBlockProvider>) -> Self {
-        Self { id, dev, provider }
+    fn new(
+        id: InodeId,
+        dev: String,
+        provider: Arc<dyn SysfsBlockProvider>,
+        parent: Arc<BlockInode>,
+    ) -> Self {
+        Self {
+            id,
+            dev,
+            provider,
+            parent,
+        }
     }
 }
 
@@ -303,6 +314,17 @@ impl Inode for BlockDeviceInode {
     }
 
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
+        if name == "." {
+            return Ok(Arc::new(Self {
+                id: self.id,
+                dev: self.dev.clone(),
+                provider: Arc::clone(&self.provider),
+                parent: Arc::clone(&self.parent),
+            }));
+        }
+        if name == ".." {
+            return Ok(Arc::clone(&self.parent) as Arc<dyn Inode>);
+        }
         let ops = self
             .provider
             .lookup_attr(&self.dev, name)
@@ -337,11 +359,12 @@ impl Inode for BlockDeviceInode {
 struct BlockInode {
     id: InodeId,
     provider: Arc<dyn SysfsBlockProvider>,
+    root: Arc<RootInode>,
 }
 
 impl BlockInode {
-    fn new(id: InodeId, provider: Arc<dyn SysfsBlockProvider>) -> Self {
-        Self { id, provider }
+    fn new(id: InodeId, provider: Arc<dyn SysfsBlockProvider>, root: Arc<RootInode>) -> Self {
+        Self { id, provider, root }
     }
 }
 
@@ -361,6 +384,16 @@ impl Inode for BlockInode {
     }
 
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
+        if name == "." {
+            return Ok(Arc::new(Self::new(
+                self.id,
+                Arc::clone(&self.provider),
+                Arc::clone(&self.root),
+            )));
+        }
+        if name == ".." {
+            return Ok(Arc::clone(&self.root) as Arc<dyn Inode>);
+        }
         if self.provider.attrs(name).is_none() {
             return Err(KernelError::Fs(FsError::NotFound));
         }
@@ -369,6 +402,11 @@ impl Inode for BlockInode {
             inode_id,
             name.to_string(),
             Arc::clone(&self.provider),
+            Arc::new(Self::new(
+                self.id,
+                Arc::clone(&self.provider),
+                Arc::clone(&self.root),
+            )),
         )))
     }
 
@@ -514,6 +552,7 @@ static_dir! {
     "kernel",
 }
 
+#[derive(Clone)]
 struct RootInode {
     id: InodeId,
     attr: FileAttr,
@@ -563,9 +602,11 @@ impl Inode for RootInode {
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
         let inode_id = InodeId::from_fsid_and_inodeid(SYSFS_ID, get_inode_id(&["", name]));
         match name {
+            "." | ".." => Ok(Arc::new(self.clone())),
             "block" => Ok(Arc::new(BlockInode::new(
                 inode_id,
                 Arc::clone(&self.block_provider),
+                Arc::new(self.clone()),
             ))),
             "bus" => Ok(Arc::new(ClassDirInode {
                 id: inode_id,
@@ -831,6 +872,12 @@ mod tests {
         let root = fs.root_inode().await.expect("root");
         let block = root.lookup("block").await.expect("block");
         let zram0 = block.lookup("zram0").await.expect("zram0");
+        assert_eq!(root.lookup(".").await.expect("root .").id(), root.id());
+        assert_eq!(root.lookup("..").await.expect("root ..").id(), root.id());
+        assert_eq!(block.lookup(".").await.expect("block .").id(), block.id());
+        assert_eq!(block.lookup("..").await.expect("block ..").id(), root.id());
+        assert_eq!(zram0.lookup(".").await.expect("zram0 .").id(), zram0.id());
+        assert_eq!(zram0.lookup("..").await.expect("zram0 ..").id(), block.id());
         assert!(block.lookup("missing").await.is_err());
 
         let mut dir_names = Vec::new();

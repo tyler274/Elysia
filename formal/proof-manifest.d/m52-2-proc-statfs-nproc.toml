@@ -1,0 +1,41 @@
+[[entry]]
+proof = "formal/verus/m52_2_proc_statfs_nproc.rs"
+targets = [
+    "crates/core/proc-fmt/src/sys_info.rs",
+    "crates/core/proc-dir/src/lib.rs",
+    "crates/fs/fs-ext4/src/disk.rs",
+    "crates/fs/fs-fat32/src/lib.rs",
+    "crates/fs/fs-tmpfs/src/lib.rs",
+    "crates/fs/fs-sys/src/lib.rs",
+]
+symbols = [
+    "mask_online_cpu_bytes",
+    "extract_comm_basename",
+    "format_proc_cmdline",
+    "format_cpuinfo",
+    "format_entropy_avail",
+    "parse_statfs_sb",
+    "statfs",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/M52_2ProcStatfsNproc.lean"
+targets = [
+    "crates/core/proc-fmt/src/sys_info.rs",
+    "crates/core/proc-dir/src/lib.rs",
+    "crates/fs/fs-ext4/src/disk.rs",
+    "crates/fs/fs-fat32/src/lib.rs",
+    "crates/fs/fs-tmpfs/src/lib.rs",
+    "crates/fs/fs-sys/src/lib.rs",
+]
+symbols = [
+    "mask_online_cpu_bytes",
+    "extract_comm_basename",
+    "format_proc_cmdline",
+    "format_cpuinfo",
+    "format_entropy_avail",
+    "parse_statfs_sb",
+    "statfs",
+]
+binding = "model-bound"

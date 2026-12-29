@@ -312,7 +312,9 @@ async fn exec_elf(
 
     let user_ctx = ArchImpl::new_user_context(entry_addr, stack_ptr);
     let vm = ProcessVM::from_map(mem_map);
-    let new_comm = argv.first().map(|s| Comm::new(s.as_str()));
+    let new_comm = argv
+        .first()
+        .map(|s| Comm::new(proc_fmt::sys_info::extract_comm_basename(s.as_str())));
 
     {
         let current_task = ctx.task_mut();

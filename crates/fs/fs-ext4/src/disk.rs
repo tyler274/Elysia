@@ -2,7 +2,7 @@
 //!
 //! Allocation, inode freeing, block mapping and directory indexing remain in
 //! ext4plus. All offsets below describe the ext4 disk format, never Rust object
-//! layout. See https://docs.kernel.org/filesystems/ext4/ondisk/index.html.
+//! layout. See <https://docs.kernel.org/filesystems/ext4/ondisk/index.html>.
 
 use super::*;
 use ext4plus::prelude::read_at;
@@ -35,6 +35,40 @@ fn u16_at(bytes: &[u8], offset: usize) -> u16 {
 
 fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+pub(super) fn parse_statfs_sb(
+    sb: &[u8; 1024],
+    block_size: u64,
+) -> Result<vfs::stats::FilesystemStats> {
+    if u16_at(sb, 0x38) != 0xef53 {
+        return Err(FsError::InvalidFs.into());
+    }
+    let is_64bit = u32_at(sb, 0x60) & 0x80 != 0;
+    let hi = |off| {
+        if is_64bit {
+            u64::from(u32_at(sb, off)) << 32
+        } else {
+            0
+        }
+    };
+    let blocks = u64::from(u32_at(sb, 0x04)) | hi(0x150);
+    let reserved = u64::from(u32_at(sb, 0x08)) | hi(0x154);
+    let free_blocks = u64::from(u32_at(sb, 0x0c)) | hi(0x158);
+    let id = u64::from(u32_at(sb, 0x68)) | (u64::from(u32_at(sb, 0x6c)) << 32);
+    Ok(vfs::stats::FilesystemStats {
+        magic: 0xef53,
+        block_size,
+        blocks,
+        blocks_free: free_blocks,
+        blocks_available: free_blocks.saturating_sub(reserved),
+        files: u64::from(u32_at(sb, 0x00)),
+        files_free: u64::from(u32_at(sb, 0x10)),
+        id,
+        name_length: 255,
+        fragment_size: block_size,
+        flags: vfs::stats::ST_VALID,
+    })
 }
 
 // Compile-time reflected Castagnoli CRC32C slicing-by-8 tables (polynomial 0x82f6_3b78).
@@ -148,6 +182,12 @@ impl DiskLayout {
                 .ok_or(FsError::InvalidFs)?,
             checksum_seed,
         })
+    }
+
+    pub async fn read_statfs(&self, dev: &BlockBuffer) -> Result<vfs::stats::FilesystemStats> {
+        let mut sb = [0u8; 1024];
+        dev.read_at(1024, &mut sb).await?;
+        parse_statfs_sb(&sb, self.block_size)
     }
 
     async fn read_inode<CPU: CpuOps>(
@@ -381,5 +421,32 @@ mod tests {
         std::println!(
             "BENCH ext4_crc32c_4m_x10_us={crc_us} ext4_extent_fits_x1m_us={ext_us} acc={acc} ok={ok_count}"
         );
+    }
+
+    #[test]
+    fn statfs_parses_32bit_64bit_and_rejects_bad_magic() {
+        let mut sb = [0u8; 1024];
+        assert!(parse_statfs_sb(&sb, 4096).is_err());
+        sb[0x38..0x3a].copy_from_slice(&0xef53u16.to_le_bytes());
+        sb[0x00..0x04].copy_from_slice(&1000u32.to_le_bytes());
+        sb[0x04..0x08].copy_from_slice(&2000u32.to_le_bytes());
+        sb[0x08..0x0c].copy_from_slice(&50u32.to_le_bytes());
+        sb[0x0c..0x10].copy_from_slice(&400u32.to_le_bytes());
+        sb[0x10..0x14].copy_from_slice(&900u32.to_le_bytes());
+        let st32 = parse_statfs_sb(&sb, 4096).expect("32-bit sb");
+        assert_eq!(st32.magic, 0xef53);
+        assert_eq!(st32.blocks, 2000);
+        assert_eq!(st32.blocks_free, 400);
+        assert_eq!(st32.blocks_available, 350);
+        assert_eq!(st32.files, 1000);
+        assert_eq!(st32.files_free, 900);
+        assert_eq!(st32.flags, vfs::stats::ST_VALID);
+
+        sb[0x60..0x64].copy_from_slice(&0x80u32.to_le_bytes());
+        sb[0x150..0x154].copy_from_slice(&2u32.to_le_bytes());
+        sb[0x158..0x15c].copy_from_slice(&1u32.to_le_bytes());
+        let st64 = parse_statfs_sb(&sb, 4096).expect("64-bit sb");
+        assert_eq!(st64.blocks, (2u64 << 32) | 2000);
+        assert_eq!(st64.blocks_free, (1u64 << 32) | 400);
     }
 }

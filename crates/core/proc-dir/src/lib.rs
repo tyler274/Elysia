@@ -14,6 +14,11 @@ pub const PROC_STATIC_ENTRIES: &[&str] = &[
     "stat",
     "meminfo",
     "cmdline",
+    "cpuinfo",
+    "uptime",
+    "loadavg",
+    "filesystems",
+    "net",
     "devices",
     "mounts",
     "sys",
@@ -31,6 +36,11 @@ pub const PROC_STATIC_FIXED_ENTRIES: &[(&str, bool)] = &[
     ("stat", false),
     ("meminfo", false),
     ("cmdline", false),
+    ("cpuinfo", false),
+    ("uptime", false),
+    ("loadavg", false),
+    ("filesystems", false),
+    ("net", true),
     ("devices", false),
     ("mounts", false),
     ("sys", true),
@@ -56,6 +66,16 @@ pub enum ProcRootEntry {
     Meminfo,
     /// `/proc/cmdline`.
     Cmdline,
+    /// `/proc/cpuinfo`.
+    Cpuinfo,
+    /// `/proc/uptime`.
+    Uptime,
+    /// `/proc/loadavg`.
+    Loadavg,
+    /// `/proc/filesystems`.
+    Filesystems,
+    /// `/proc/net`.
+    Net,
     /// `/proc/devices`.
     Devices,
     /// `/proc/mounts`.
@@ -101,7 +121,15 @@ pub fn parse_proc_root_entry_bytes(name: &[u8]) -> Option<ProcRootEntry> {
         return Some(ProcRootEntry::Pid(parse_ascii_pid(name)?));
     }
     Some(match name.len() {
-        3 if name == b"sys" => ProcRootEntry::Sys,
+        3 => {
+            if name == b"sys" {
+                ProcRootEntry::Sys
+            } else if name == b"net" {
+                ProcRootEntry::Net
+            } else {
+                return None;
+            }
+        }
         4 => {
             if name == b"self" {
                 ProcRootEntry::Self_
@@ -120,6 +148,8 @@ pub fn parse_proc_root_entry_bytes(name: &[u8]) -> Option<ProcRootEntry> {
                 ProcRootEntry::Driver
             } else if name == b"mounts" {
                 ProcRootEntry::Mounts
+            } else if name == b"uptime" {
+                ProcRootEntry::Uptime
             } else {
                 return None;
             }
@@ -129,6 +159,10 @@ pub fn parse_proc_root_entry_bytes(name: &[u8]) -> Option<ProcRootEntry> {
                 ProcRootEntry::Meminfo
             } else if name == b"cmdline" {
                 ProcRootEntry::Cmdline
+            } else if name == b"cpuinfo" {
+                ProcRootEntry::Cpuinfo
+            } else if name == b"loadavg" {
+                ProcRootEntry::Loadavg
             } else if name == b"devices" {
                 ProcRootEntry::Devices
             } else {
@@ -143,6 +177,8 @@ pub fn parse_proc_root_entry_bytes(name: &[u8]) -> Option<ProcRootEntry> {
                 ProcRootEntry::ElysiaPerf
             } else if name == b"elysia_wire" {
                 ProcRootEntry::ElysiaWire
+            } else if name == b"filesystems" {
+                ProcRootEntry::Filesystems
             } else {
                 return None;
             }
@@ -231,7 +267,7 @@ mod tests {
     #[test]
     fn rejects_unknown_names() {
         assert_eq!(parse_proc_root_entry(""), None);
-        assert_eq!(parse_proc_root_entry("cpuinfo"), None);
+        assert_eq!(parse_proc_root_entry("nonexistent"), None);
         assert_eq!(parse_proc_root_entry("12abc"), None);
         assert_eq!(parse_proc_root_entry("9999999999999"), None);
     }
@@ -269,6 +305,11 @@ mod tests {
             b"stat",
             b"meminfo",
             b"cmdline",
+            b"cpuinfo",
+            b"uptime",
+            b"loadavg",
+            b"filesystems",
+            b"net",
             b"devices",
             b"mounts",
             b"sys",
@@ -295,6 +336,11 @@ mod tests {
                 b"stat" => Some(ProcRootEntry::Stat),
                 b"meminfo" => Some(ProcRootEntry::Meminfo),
                 b"cmdline" => Some(ProcRootEntry::Cmdline),
+                b"cpuinfo" => Some(ProcRootEntry::Cpuinfo),
+                b"uptime" => Some(ProcRootEntry::Uptime),
+                b"loadavg" => Some(ProcRootEntry::Loadavg),
+                b"filesystems" => Some(ProcRootEntry::Filesystems),
+                b"net" => Some(ProcRootEntry::Net),
                 b"devices" => Some(ProcRootEntry::Devices),
                 b"mounts" => Some(ProcRootEntry::Mounts),
                 b"sys" => Some(ProcRootEntry::Sys),
@@ -375,6 +421,8 @@ mod kani_proofs {
         let res = parse_proc_root_entry_bytes(&tri);
         if tri == *b"sys" {
             assert_eq!(res, Some(ProcRootEntry::Sys));
+        } else if tri == *b"net" {
+            assert_eq!(res, Some(ProcRootEntry::Net));
         } else if b0.is_ascii_digit() && b1.is_ascii_digit() && b2.is_ascii_digit() {
             assert!(matches!(res, Some(ProcRootEntry::Pid(_))));
         } else {

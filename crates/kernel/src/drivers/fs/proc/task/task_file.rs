@@ -81,6 +81,11 @@ impl ProcTaskFileInode {
                 )
             }
             TaskFileType::Comm => format!("{}\n", name.as_str()),
+            TaskFileType::Cmdline => {
+                let exe = task.process.executable.lock_save_irq();
+                let arg = exe.as_ref().map_or(name.as_str(), |e| e.as_str());
+                return Ok(proc_fmt::sys_info::format_proc_cmdline(&[arg]));
+            }
             TaskFileType::State => format!("{state}\n"),
             TaskFileType::Stat => {
                 let proc_vm = task.vm.shared_vm();

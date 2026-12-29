@@ -15,61 +15,51 @@ use crate::{
 };
 use alloc::{boxed::Box, string::ToString, sync::Arc, vec::Vec};
 use async_trait::async_trait;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::Ordering::Relaxed;
 use elysia_lib::error::{self, FsError};
-use elysia_lib::fs::attr::FileAttr;
-use elysia_lib::fs::{DirStream, FileType, Inode, InodeId, PROCFS_ID, SimpleDirStream};
+use elysia_lib::fs::{
+    DirStream, FileType, Inode, InodeId, PROCFS_ID, SimpleDirStream, attr::FileAttr,
+};
 use elysia_lib::{memory::PAGE_SIZE, proc::caps::CapabilitiesFlags};
-use proc_dir::{PROC_ROOT_MODE, PROC_STATIC_FIXED_ENTRIES, ProcRootEntry, parse_proc_root_entry};
+use proc_dir::{
+    PROC_ROOT_MODE, PROC_STATIC_FIXED_ENTRIES, ProcRootEntry as E, parse_proc_root_entry,
+};
+use proc_fmt::{ProcSysDir, sys_info as si};
 use security::mitigations::{KptrRestrict, scrub_kptr};
 
-fn read_cmdline() -> Vec<u8> {
-    ArchImpl::get_cmdline().unwrap_or_default().into_bytes()
-}
-fn read_meminfo() -> Vec<u8> {
-    let pa = PAGE_ALLOC.get().expect("PAGE_ALLOC must be initialised");
-    proc_fmt::format_meminfo(pa.total_pages(), pa.free_pages(), PAGE_SIZE)
-}
-fn read_stat() -> Vec<u8> {
-    let cpu_rows: Vec<[usize; 10]> = (0..ArchImpl::cpu_count())
-        .map(|id| {
-            let s = get_cpu_stat(CpuId::from_value(id));
-            [
-                s.user,
-                s.nice,
-                s.system,
-                s.idle,
-                s.iowait,
-                s.irq,
-                s.softirq,
-                s.steal,
-                s.guest,
-                s.guest_nice,
-            ]
-        })
-        .collect();
-    let codes = TASK_LIST
+fn task_state_codes() -> Vec<u8> {
+    use TaskState::{PendingSleep, PendingStop, Runnable, Running, Sleeping, Stopped, Woken};
+    let state = |s| match s {
+        Running | Runnable | Woken => b'R',
+        Sleeping | Stopped | PendingSleep | PendingStop => b'S',
+        _ => b'?',
+    };
+    TASK_LIST
         .lock_save_irq()
         .values()
         .filter_map(|t| t.upgrade().filter(|w| !w.state.is_finished()))
-        .map(|t| match t.state.load(Ordering::Relaxed) {
-            TaskState::Running | TaskState::Runnable | TaskState::Woken => b'R',
-            TaskState::Sleeping
-            | TaskState::Stopped
-            | TaskState::PendingSleep
-            | TaskState::PendingStop => b'S',
-            _ => b'?',
-        })
-        .collect::<Vec<u8>>();
-    let (running, blocked) = proc_fmt::task_fmt::count_proc_stat_states(codes);
-    proc_fmt::format_proc_stat(
-        &cpu_rows,
-        NUM_CONTEXT_SWITCHES.load(Ordering::Relaxed),
-        uptime().as_secs(),
-        NUM_FORKS.load(Ordering::Relaxed),
-        running,
-        blocked,
-    )
+        .map(|t| state(t.state.load(Relaxed)))
+        .collect()
+}
+fn read_stat() -> Vec<u8> {
+    let row = |id| {
+        let s = get_cpu_stat(CpuId::from_value(id));
+        [
+            s.user,
+            s.nice,
+            s.system,
+            s.idle,
+            s.iowait,
+            s.irq,
+            s.softirq,
+            s.steal,
+            s.guest,
+            s.guest_nice,
+        ]
+    };
+    let rows: Vec<_> = (0..ArchImpl::cpu_count()).map(row).collect();
+    let (ctxt, forks) = (NUM_CONTEXT_SWITCHES.load(Relaxed), NUM_FORKS.load(Relaxed));
+    si::format_proc_stat_from_states(&rows, ctxt, uptime().as_secs(), forks, &task_state_codes())
 }
 pub(super) fn has_cap_syslog() -> bool {
     current_work()
@@ -78,25 +68,39 @@ pub(super) fn has_cap_syslog() -> bool {
         .caps()
         .is_capable(CapabilitiesFlags::CAP_SYSLOG)
 }
-fn read_kmsg() -> Vec<u8> {
-    kmsg::scrub_kmsg_bytes(&kmsg::snapshot(), has_cap_syslog())
-}
 fn read_kallsyms() -> Vec<u8> {
+    use crate::process::{prctl::sys_prctl, ptrace::sys_ptrace};
     let cap = has_cap_syslog();
     let syms = [
         ("kmain", 'T', crate::kmain as *const () as usize as u64),
-        (
-            "sys_prctl",
-            'T',
-            crate::process::prctl::sys_prctl as *const () as usize as u64,
-        ),
-        (
-            "sys_ptrace",
-            'T',
-            crate::process::ptrace::sys_ptrace as *const () as usize as u64,
-        ),
+        ("sys_prctl", 'T', sys_prctl as *const () as usize as u64),
+        ("sys_ptrace", 'T', sys_ptrace as *const () as usize as u64),
     ];
     proc_fmt::task_fmt::format_kallsyms(&syms, |a| scrub_kptr(a, KptrRestrict::CapSyslogOnly, cap))
+}
+fn read_meminfo() -> Vec<u8> {
+    let pa = PAGE_ALLOC.get().expect("PAGE_ALLOC must be initialised");
+    proc_fmt::format_meminfo(pa.total_pages(), pa.free_pages(), PAGE_SIZE)
+}
+fn read_loadavg() -> Vec<u8> {
+    si::format_loadavg_from_states(&task_state_codes(), current_work().process.tgid.value())
+}
+fn static_reader(entry: E) -> Option<fn() -> Vec<u8>> {
+    Some(match entry {
+        E::Stat => read_stat,
+        E::Meminfo => read_meminfo,
+        E::Cmdline => || ArchImpl::get_cmdline().unwrap_or_default().into_bytes(),
+        E::Cpuinfo => || si::format_default_cpuinfo(ArchImpl::cpu_count()),
+        E::Uptime => || si::format_uptime(uptime().as_nanos(), 0),
+        E::Loadavg => read_loadavg,
+        E::Filesystems => || si::format_proc_filesystems(si::DEFAULT_PROC_FILESYSTEMS),
+        E::Devices => proc_fmt::format_proc_devices,
+        E::Kmsg => || kmsg::scrub_kmsg_bytes(&kmsg::snapshot(), has_cap_syslog()),
+        E::Kallsyms => read_kallsyms,
+        E::ElysiaTrace => perf::export_elysia_trace_bytes,
+        E::ElysiaPerf => || perf::export_elysia_perf_text().into_bytes(),
+        _ => return None,
+    })
 }
 
 pub struct ProcRootInode {
@@ -118,42 +122,29 @@ impl Inode for ProcRootInode {
     }
 
     async fn lookup(&self, name: &str) -> error::Result<Arc<dyn Inode>> {
+        let entry = parse_proc_root_entry(name).ok_or(FsError::NotFound)?;
+        let id = proc_id(&[name]);
+        if let Some(reader) = static_reader(entry) {
+            return Ok(ProcTextFile::new(id, 0o444, reader));
+        }
         let current = current_work();
-        let id = |seg: &str| proc_id(&[seg]);
-        let text = |seg, r| Ok(ProcTextFile::new(id(seg), 0o444, r) as Arc<dyn Inode>);
-        let desc = match parse_proc_root_entry(name).ok_or(FsError::NotFound)? {
-            ProcRootEntry::Self_ => {
+        let desc = match entry {
+            E::Self_ => {
                 TaskDescriptor::from_tgid_tid(current.pgid(), Tid::from_tgid(current.pgid()))
             }
-            ProcRootEntry::ThreadSelf => current.descriptor(),
-            ProcRootEntry::Stat => return text("stat", read_stat),
-            ProcRootEntry::Meminfo => return text("meminfo", read_meminfo),
-            ProcRootEntry::Cmdline => return text("cmdline", read_cmdline),
-            ProcRootEntry::Devices => return text("devices", proc_fmt::format_proc_devices),
-            ProcRootEntry::Mounts => return Ok(ProcTextFile::new_mounts(id("mounts"))),
-            ProcRootEntry::Sys => return Ok(Arc::new(ProcSysStaticDir::root(id("sys")))),
-            ProcRootEntry::Kmsg => return text("kmsg", read_kmsg),
-            ProcRootEntry::Kdebug => {
-                return Ok(ProcTextFile::new_fallible(id("kdebug"), 0o400, read_kdebug));
-            }
-            ProcRootEntry::Kallsyms => return text("kallsyms", read_kallsyms),
-            ProcRootEntry::ElysiaTrace => {
-                return text("elysia_trace", perf::export_elysia_trace_bytes);
-            }
-            ProcRootEntry::ElysiaPerf => {
-                return text("elysia_perf", || {
-                    perf::export_elysia_perf_text().into_bytes()
-                });
-            }
-            ProcRootEntry::ElysiaWire => {
-                return Ok(Arc::new(ProcElysiaWireInode::new(id("elysia_wire"))));
-            }
-            ProcRootEntry::Driver => return Ok(Arc::new(ProcDriverDirInode::new(id("driver")))),
-            ProcRootEntry::Pid(pid) => find_task_by_tid(Tid::from_pid_t(pid as PidT))
+            E::ThreadSelf => current.descriptor(),
+            E::Mounts => return Ok(ProcTextFile::new_mounts(id)),
+            E::Net => return Ok(Arc::new(ProcSysStaticDir::new(id, ProcSysDir::Net))),
+            E::Sys => return Ok(Arc::new(ProcSysStaticDir::new(id, ProcSysDir::Root))),
+            E::Kdebug => return Ok(ProcTextFile::new_fallible(id, 0o400, read_kdebug)),
+            E::ElysiaWire => return Ok(Arc::new(ProcElysiaWireInode::new(id))),
+            E::Driver => return Ok(Arc::new(ProcDriverDirInode::new(id))),
+            E::Pid(pid) => find_task_by_tid(Tid::from_pid_t(pid as PidT))
                 .ok_or(FsError::NotFound)?
                 .descriptor(),
+            _ => unreachable!("static text entries handled above"),
         };
-        Ok(Arc::new(ProcTaskInode::new(desc.tid(), false, id(name))))
+        Ok(Arc::new(ProcTaskInode::new(desc.tid(), false, id)))
     }
 
     async fn getattr(&self) -> error::Result<FileAttr> {
@@ -162,26 +153,23 @@ impl Inode for ProcRootInode {
 
     async fn readdir(&self, start_offset: u64) -> error::Result<Box<dyn DirStream>> {
         let mut entries = Vec::new();
+        let mut push = |n: &str, k: &str, d: bool| {
+            let off = (entries.len() + 1) as u64;
+            entries.push(dirent_for(n, proc_id(&[k]), d, off));
+        };
         for (tid, _) in TASK_LIST
             .lock_save_irq()
             .iter()
             .filter(|(_, t)| t.upgrade().is_some_and(|w| !w.state.is_finished()))
         {
             let name = tid.value().to_string();
-            let off = (entries.len() + 1) as u64;
-            entries.push(dirent_for(&name, proc_id(&[&name]), true, off));
+            push(&name, &name, true);
         }
         let desc = current_work().descriptor();
-        for (name, key) in [
-            ("self", desc.tgid().value().to_string()),
-            ("thread-self", desc.tid().value().to_string()),
-        ] {
-            let off = (entries.len() + 1) as u64;
-            entries.push(dirent_for(name, proc_id(&[&key]), true, off));
-        }
+        push("self", &desc.tgid().value().to_string(), true);
+        push("thread-self", &desc.tid().value().to_string(), true);
         for &(name, is_dir) in PROC_STATIC_FIXED_ENTRIES {
-            let off = (entries.len() + 1) as u64;
-            entries.push(dirent_for(name, proc_id(&[name]), is_dir, off));
+            push(name, name, is_dir);
         }
         Ok(Box::new(SimpleDirStream::new(entries, start_offset)))
     }

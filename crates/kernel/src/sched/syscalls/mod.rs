@@ -442,23 +442,19 @@ pub async fn sys_sched_getaffinity(
     size: usize,
     mask: UA,
 ) -> elysia_lib::error::Result<usize> {
-    let cpu_mask = if pid == 0 {
-        crate::sched::current_cpu_mask().unwrap_or_else(|| {
-            let task = current_work();
-            let sched_data = task.sched_data.lock_save_irq();
-            sched_data
-                .as_ref()
-                .map(|data| data.cpu_mask)
-                .unwrap_or([u8::MAX; CPU_MASK_SIZE])
-        })
+    let task = if pid == 0 {
+        current_work()
     } else {
-        let task = resolve_target_task(pid)?;
-        let sched_data = task.sched_data.lock_save_irq();
-        sched_data
-            .as_ref()
-            .map(|data| data.cpu_mask)
-            .unwrap_or([u8::MAX; CPU_MASK_SIZE])
+        resolve_target_task(pid)?
     };
+    let mut cpu_mask = if pid == 0 {
+        crate::sched::current_cpu_mask()
+    } else {
+        None
+    }
+    .or_else(|| task.sched_data.lock_save_irq().as_ref().map(|d| d.cpu_mask))
+    .unwrap_or([u8::MAX; CPU_MASK_SIZE]);
+    proc_fmt::sys_info::mask_online_cpu_bytes(&mut cpu_mask, ArchImpl::cpu_count());
     let copy_len = core::cmp::min(CPU_MASK_SIZE, size);
     copy_to_user_slice(&cpu_mask[..copy_len], mask).await?;
     Ok(copy_len)

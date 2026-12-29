@@ -209,6 +209,28 @@ impl Filesystem for Fat32Filesystem {
         0x4D44 // MSDOS magic number
     }
 
+    async fn statfs(&self) -> Result<vfs::stats::FilesystemStats> {
+        let spc = u64::from(self.bpb.sectors_per_cluster.max(1));
+        let bps = u64::from(self.bpb.bytes_per_sector.max(512));
+        let block_size = bps.saturating_mul(spc);
+        let data_sectors = u64::from(self.bpb.total_sectors)
+            .saturating_sub(u64::from(self.bpb.data_region_start().0));
+        let blocks = data_sectors / spc;
+        Ok(vfs::stats::FilesystemStats {
+            magic: 0x4D44,
+            block_size,
+            blocks,
+            blocks_free: 0,
+            blocks_available: 0,
+            files: 0,
+            files_free: 0,
+            id: self.id,
+            name_length: 255,
+            fragment_size: block_size,
+            flags: vfs::stats::ST_VALID,
+        })
+    }
+
     /// Get the root inode of this filesystem.
     async fn root_inode(&self) -> Result<Arc<dyn Inode>> {
         Ok(Arc::new(Fat32DirNode::new(

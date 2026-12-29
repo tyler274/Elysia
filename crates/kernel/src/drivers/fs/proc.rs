@@ -233,11 +233,8 @@ pub(crate) struct ProcSysStaticDir {
 }
 
 impl ProcSysStaticDir {
-    pub(crate) fn root(id: InodeId) -> Self {
-        Self {
-            id,
-            dir: ProcSysDir::Root,
-        }
+    pub(crate) fn new(id: InodeId, dir: ProcSysDir) -> Self {
+        Self { id, dir }
     }
 }
 
@@ -296,7 +293,7 @@ impl ProcSysctlFile {
                 let h = current_work().uts_hostname.lock_save_irq().clone();
                 f(&mut h.lock_save_irq())
             }
-            SysctlKind::BootId => return None,
+            SysctlKind::BootId | SysctlKind::EntropyAvail | SysctlKind::NetDev => return None,
         })
     }
     fn require_admin() -> Result<()> {
@@ -316,6 +313,9 @@ impl Inode for ProcSysctlFile {
     async fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
         if self.kind == SysctlKind::BootId {
             return Ok(copy_slice_at(boot_id_bytes().await, offset, buf));
+        }
+        if let Some(out) = proc_fmt::sys_info::read_static_sysctl(self.kind) {
+            return Ok(copy_slice_at(&out, offset, buf));
         }
         Ok(Self::with_slot(self.kind, |s| self.kind.read_into(s, offset, buf)).unwrap_or(0))
     }
