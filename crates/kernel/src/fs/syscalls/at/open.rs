@@ -234,6 +234,7 @@ pub async fn sys_openat2(
                     let n = cur
                         .create(&comp, FileType::File, mode, Some(crate::fs::date()))
                         .await?;
+                    crate::fs::assign_created_owner(&cur, &n, &task).await;
                     crate::process::inotify::notify_create(cur.id(), &comp, false).await;
                     created_new = true;
                     n

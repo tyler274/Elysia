@@ -1132,6 +1132,7 @@ impl VFS {
                 let target_inode = parent_inode
                     .create(file_name, FileType::File, mode, Some(date()))
                     .await?;
+                assign_created_owner(&parent_inode, &target_inode, task).await;
                 notify_create(parent_inode.id(), file_name, false).await;
                 (target_inode, None)
             }
@@ -1258,9 +1259,10 @@ impl VFS {
                 let (parent, name) = self.resolve_parent_dir(path, root.clone(), task).await?;
                 self.check_parent_ll(path, &parent, root, task, MAKE_DIR)
                     .await?;
-                parent
+                let dir = parent
                     .create(name, FileType::Directory, mode, Some(date()))
                     .await?;
+                assign_created_owner(&parent, &dir, task).await;
                 notify_create(parent.id(), name, true).await;
                 Ok(())
             }
@@ -1406,6 +1408,36 @@ impl VFS {
             .get_fs(inode.id())
             .ok_or(FsError::NoDevice)?;
         fs.sync().await
+    }
+}
+
+/// Assigns POSIX creator ownership (`euid`, and parent `gid` if `S_ISGID` is
+/// set on the parent directory, otherwise `egid`) to a newly created inode.
+/// Filesystems that do not support `setattr` (e.g. FAT32) are ignored.
+pub(crate) async fn assign_created_owner(
+    parent: &Arc<dyn Inode>,
+    child: &Arc<dyn Inode>,
+    task: &Arc<Task>,
+) {
+    let (euid, egid) = {
+        let creds = task.creds.lock_save_irq();
+        (creds.euid(), creds.egid())
+    };
+    let Ok(pattr) = parent.getattr().await else {
+        return;
+    };
+    let target_gid = if pattr.permissions.contains(FilePermissions::S_ISGID) {
+        pattr.gid
+    } else {
+        egid
+    };
+    let Ok(mut attr) = child.getattr().await else {
+        return;
+    };
+    if attr.uid != euid || attr.gid != target_gid {
+        attr.uid = euid;
+        attr.gid = target_gid;
+        let _ = child.setattr(attr).await;
     }
 }
 

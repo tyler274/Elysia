@@ -226,6 +226,41 @@ impl FileAttr {
     }
 }
 
+/// Validates POSIX `rename(2)` / `renameat2(2)` discretionary access control
+/// and sticky-bit restrictions on both parent directories.
+///
+/// Requires `W_OK | X_OK` on both `old_parent` and `new_parent` (bypassed only
+/// by `CAP_DAC_OVERRIDE`), and enforces `S_ISVTX` on either parent directory
+/// when renaming or overwriting an entry not owned by `euid` or the parent
+/// directory owner (bypassed only by `CAP_FOWNER`).
+pub fn check_rename_access(
+    old_parent: &FileAttr,
+    old_attr: &FileAttr,
+    new_parent: &FileAttr,
+    new_attr: Option<&FileAttr>,
+    euid: Uid,
+    egid: Gid,
+    caps: Capabilities,
+) -> Result<()> {
+    let dir_mode = AccessMode::W_OK | AccessMode::X_OK;
+    old_parent.check_access(euid, egid, caps, dir_mode)?;
+    new_parent.check_access(euid, egid, caps, dir_mode)?;
+
+    let old_sticky_denied = old_parent.permissions.contains(FilePermissions::S_ISVTX)
+        && old_attr.uid != euid
+        && old_parent.uid != euid;
+    let new_sticky_denied = new_attr.is_some_and(|na| {
+        new_parent.permissions.contains(FilePermissions::S_ISVTX)
+            && na.uid != euid
+            && new_parent.uid != euid
+    });
+    if old_sticky_denied || new_sticky_denied {
+        caps.check_capable(CapabilitiesFlags::CAP_FOWNER)?;
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,5 +595,132 @@ mod tests {
             AccessMode::X_OK,
         );
         assert!(matches!(result, Err(KernelError::NotPermitted)));
+    }
+
+    fn make_dir(uid: Uid, gid: Gid, mode: u16) -> FileAttr {
+        FileAttr {
+            file_type: FileType::Directory,
+            uid,
+            gid,
+            permissions: FilePermissions::from_bits_retain(mode),
+            ..Default::default()
+        }
+    }
+
+    fn make_file(uid: Uid, gid: Gid, mode: u16) -> FileAttr {
+        FileAttr {
+            file_type: FileType::File,
+            uid,
+            gid,
+            permissions: FilePermissions::from_bits_retain(mode),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rename_denied_in_non_writable_root_dir() {
+        let root_dir = make_dir(Uid::new(0), Gid::new(0), 0o755);
+        let writable = make_dir(OTHER_UID, OTHER_GID, 0o755);
+        let file = make_file(OTHER_UID, OTHER_GID, 0o644);
+        let none = Capabilities::new_empty();
+
+        // Denied renaming out of 0755 root:root.
+        assert!(matches!(
+            check_rename_access(
+                &root_dir, &file, &writable, None, OTHER_UID, OTHER_GID, none
+            ),
+            Err(KernelError::NotPermitted)
+        ));
+        // Denied renaming into 0755 root:root.
+        assert!(matches!(
+            check_rename_access(
+                &writable, &file, &root_dir, None, OTHER_UID, OTHER_GID, none
+            ),
+            Err(KernelError::NotPermitted)
+        ));
+        // Allowed with CAP_DAC_OVERRIDE.
+        let dac = Capabilities::new_cap(CapabilitiesFlags::CAP_DAC_OVERRIDE);
+        assert!(
+            check_rename_access(
+                &root_dir,
+                &file,
+                &root_dir,
+                None,
+                Uid::new(0),
+                Gid::new(0),
+                dac
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn rename_allowed_in_writable_dir_and_enforces_sticky_bit() {
+        let grp_dir = make_dir(Uid::new(0), OTHER_GID, 0o775);
+        let own_file = make_file(OTHER_UID, OTHER_GID, 0o644);
+        let root_file = make_file(Uid::new(0), Gid::new(0), 0o644);
+        let sticky_dir = make_dir(Uid::new(0), Gid::new(0), 0o1777);
+        let none = Capabilities::new_empty();
+
+        // Allowed in 0775 group-writable directory.
+        assert!(
+            check_rename_access(
+                &grp_dir, &own_file, &grp_dir, None, OTHER_UID, OTHER_GID, none
+            )
+            .is_ok()
+        );
+        // Allowed in 1777 sticky dir for caller's own file.
+        assert!(
+            check_rename_access(
+                &sticky_dir,
+                &own_file,
+                &sticky_dir,
+                None,
+                OTHER_UID,
+                OTHER_GID,
+                none
+            )
+            .is_ok()
+        );
+        // Denied in 1777 sticky dir when moving another user's file.
+        assert!(matches!(
+            check_rename_access(
+                &sticky_dir,
+                &root_file,
+                &sticky_dir,
+                None,
+                OTHER_UID,
+                OTHER_GID,
+                none
+            ),
+            Err(KernelError::NotPermitted)
+        ));
+        // Denied in 1777 sticky dir when overwriting another user's file.
+        assert!(matches!(
+            check_rename_access(
+                &sticky_dir,
+                &own_file,
+                &sticky_dir,
+                Some(&root_file),
+                OTHER_UID,
+                OTHER_GID,
+                none
+            ),
+            Err(KernelError::NotPermitted)
+        ));
+        // Allowed with CAP_FOWNER.
+        let fowner = Capabilities::new_cap(CapabilitiesFlags::CAP_FOWNER);
+        assert!(
+            check_rename_access(
+                &sticky_dir,
+                &own_file,
+                &sticky_dir,
+                Some(&root_file),
+                OTHER_UID,
+                OTHER_GID,
+                fowner
+            )
+            .is_ok()
+        );
     }
 }
