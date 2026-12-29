@@ -42,11 +42,7 @@ pub const DEVPTS_DEFAULT_SLAVE_MODE: u16 = 0o620;
 
 const DEVPTS_BITMAP_WORDS: usize = (DEVPTS_MAX_PTYS as usize) / 64;
 
-/// Parses a canonical decimal PTY slave name (`"0"`, `"1"`, ..., `< DEVPTS_MAX_PTYS`),
-/// rejecting leading zeros, signs, non-digits, and out-of-range indices.
-#[must_use]
-pub fn parse_pty_name(name: &str) -> Option<u32> {
-    let bytes = name.as_bytes();
+fn parse_pty_name_bytes(bytes: &[u8]) -> Option<u32> {
     if bytes.is_empty() || (bytes.len() > 1 && bytes[0] == b'0') {
         return None;
     }
@@ -61,6 +57,13 @@ pub fn parse_pty_name(name: &str) -> Option<u32> {
         }
     }
     Some(val)
+}
+
+/// Parses a canonical decimal PTY slave name (`"0"`, `"1"`, ..., `< DEVPTS_MAX_PTYS`),
+/// rejecting leading zeros, signs, non-digits, and out-of-range indices.
+#[must_use]
+pub fn parse_pty_name(name: &str) -> Option<u32> {
+    parse_pty_name_bytes(name.as_bytes())
 }
 
 #[derive(Clone, Copy)]
@@ -550,20 +553,20 @@ mod kani_proofs {
     use super::*;
 
     #[kani::proof]
+    #[kani::unwind(6)]
     fn kani_parse_pty_name_bounded_and_canonical() {
-        let len: usize = kani::any::<u8>() as usize % 5;
+        let len: usize = (kani::any::<u8>() as usize) % 5;
         let mut buf = [0u8; 4];
         let mut i = 0;
         while i < len {
             buf[i] = kani::any();
             i += 1;
         }
-        if let Ok(s) = core::str::from_utf8(&buf[..len])
-            && let Some(idx) = parse_pty_name(s)
-        {
+        let slice = &buf[..len];
+        if let Some(idx) = parse_pty_name_bytes(slice) {
             assert!(idx < DEVPTS_MAX_PTYS);
-            assert!(!s.is_empty());
-            assert!(s.len() == 1 || s.as_bytes()[0] != b'0');
+            assert!(!slice.is_empty());
+            assert!(slice.len() == 1 || slice[0] != b'0');
         }
     }
 }
