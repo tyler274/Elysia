@@ -16,21 +16,22 @@ for zst in "$root"/usertest/fixtures/m5b-raidz1/*.img.zst; do
 done
 (cd "$fixtures" && sha256sum -c --quiet "$root/usertest/fixtures/m5b-raidz1/SHA256SUMS")
 
-# Prints the rlib and rmeta of the last artifact cargo built for this crate.
-artifacts() {
-    (cd "$root/crates/zfs/$1" &&
-        CARGO_TARGET_DIR=$target_dir cargo build --release \
-            --target x86_64-unknown-linux-gnu --message-format=json "${@:2}") |
-        grep "\"name\":\"${1//-/_}\"" | grep -o '"filenames":\[[^]]*\]' | tail -n 1 |
-        grep -o '/[^"]*\.r\(lib\|meta\)'
-}
+# Build elysia-zfs-ioctl (which depends on elysia-zfs) so both crates share one
+# exact dependency hash, then pass both artifacts and dependency search dirs.
+json_log=$work/build.json
+(cd "$root/crates/zfs/elysia-zfs-ioctl" &&
+    CARGO_TARGET_DIR=$target_dir cargo build --release \
+        --target x86_64-unknown-linux-gnu --message-format=json > "$json_log")
 
 externs=()
 for crate in elysia-zfs elysia-zfs-ioctl; do
-    files=$(artifacts "$crate")
+    files=$(grep "\"name\":\"${crate//-/_}\"" "$json_log" | grep -o '"filenames":\[[^]]*\]' | tail -n 1 | grep -o '/[^"]*\.r\(lib\|meta\)')
     [ -n "$files" ] || { echo "no artifacts for $crate" >&2; exit 1; }
     for f in $files; do
         externs+=(--extern "${crate//-/_}=$f")
+        if [ "$crate" = "elysia-zfs" ]; then
+            externs+=(-L "dependency=$(dirname "$f")")
+        fi
     done
 done
 
