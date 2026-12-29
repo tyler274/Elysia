@@ -300,6 +300,126 @@ impl<C: CpuOps + Send + Sync + 'static> DevFs<C> {
         Ok(())
     }
 
+    /// Creates a block device node at `/dev/<name>`.
+    pub fn mknod_block(
+        &self,
+        name: String,
+        device_id: CharDevDescriptor,
+        permissions: FilePermissions,
+    ) -> Result<()> {
+        validate_dev_name(&name)?;
+        let InodeKind::Directory(ref children) = self.root.kind else {
+            return Err(FsError::InvalidFs.into());
+        };
+
+        let mut children = children.lock_save_irq();
+        if children.contains_key(&name) {
+            return Err(KernelError::InUse);
+        }
+
+        self.reserve_node_slot()?;
+        let id = match self.alloc_inode_id() {
+            Ok(id) => id,
+            Err(err) => {
+                self.release_node_slot();
+                return Err(err);
+            }
+        };
+
+        let new_inode = Arc::new(DevFsINode {
+            id,
+            attr: SpinLock::new(FileAttr {
+                id,
+                file_type: FileType::BlockDevice(device_id),
+                permissions,
+                ..FileAttr::default()
+            }),
+            kind: InodeKind::BlockDevice { device_id },
+            counters: self.counters.clone(),
+        });
+
+        children.insert(name, new_inode);
+        Ok(())
+    }
+
+    /// Creates a symbolic link at `/dev/<dir_components...>/<name>` pointing to `target`,
+    /// creating intermediate subdirectories on demand within [`MAX_DEVFS_NODES`].
+    pub fn symlink_in_path(&self, dir_components: &[&str], name: &str, target: &str) -> Result<()> {
+        if dir_components.len() > 8 {
+            return Err(FsError::InvalidInput.into());
+        }
+        for comp in dir_components {
+            validate_dev_name(comp)?;
+        }
+        validate_dev_name(name)?;
+        validate_symlink_target(target)?;
+
+        let mut current = self.root.clone();
+        for comp in dir_components {
+            let InodeKind::Directory(ref children) = current.kind else {
+                return Err(FsError::NotADirectory.into());
+            };
+            let next = {
+                let mut map = children.lock_save_irq();
+                if let Some(existing) = map.get(*comp) {
+                    existing.clone()
+                } else {
+                    self.reserve_node_slot()?;
+                    let dir_id = match self.alloc_inode_id() {
+                        Ok(id) => id,
+                        Err(err) => {
+                            self.release_node_slot();
+                            return Err(err);
+                        }
+                    };
+                    let created = Arc::new(DevFsINode {
+                        id: dir_id,
+                        attr: SpinLock::new(FileAttr {
+                            id: dir_id,
+                            file_type: FileType::Directory,
+                            permissions: FilePermissions::from_bits_retain(0o755),
+                            ..FileAttr::default()
+                        }),
+                        kind: InodeKind::Directory(SpinLock::new(BTreeMap::new())),
+                        counters: self.counters.clone(),
+                    });
+                    map.insert((*comp).to_string(), created.clone());
+                    created
+                }
+            };
+            current = next;
+        }
+
+        let InodeKind::Directory(ref leaf_children) = current.kind else {
+            return Err(FsError::NotADirectory.into());
+        };
+        let mut children = leaf_children.lock_save_irq();
+        if children.contains_key(name) {
+            return Err(KernelError::InUse);
+        }
+        self.reserve_node_slot()?;
+        let id = match self.alloc_inode_id() {
+            Ok(id) => id,
+            Err(err) => {
+                self.release_node_slot();
+                return Err(err);
+            }
+        };
+        let link = Arc::new(DevFsINode {
+            id,
+            attr: SpinLock::new(FileAttr {
+                id,
+                file_type: FileType::Symlink,
+                permissions: FilePermissions::from_bits_retain(0o777),
+                ..FileAttr::default()
+            }),
+            kind: InodeKind::Symlink(target.to_string()),
+            counters: self.counters.clone(),
+        });
+        children.insert(name.to_string(), link);
+        Ok(())
+    }
+
     /// Creates a character device node at `/dev/<dir_name>/<name>`, creating
     /// `/dev/<dir_name>` on demand if missing.
     pub fn mknod_in_dir(
@@ -420,6 +540,7 @@ impl<C: CpuOps + Send + Sync + 'static> Filesystem for DevFs<C> {
 enum InodeKind<C: CpuOps> {
     Directory(SpinLock<BTreeMap<String, Arc<DevFsINode<C>>>, C>),
     CharDevice { device_id: CharDevDescriptor },
+    BlockDevice { device_id: CharDevDescriptor },
     Symlink(String),
 }
 
@@ -468,9 +589,9 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for DevFsINode<C> {
                     .map(|inode| inode.clone() as Arc<dyn Inode>)
                     .ok_or_else(|| FsError::NotFound.into())
             }
-            InodeKind::CharDevice { .. } | InodeKind::Symlink(_) => {
-                Err(FsError::NotADirectory.into())
-            }
+            InodeKind::CharDevice { .. }
+            | InodeKind::BlockDevice { .. }
+            | InodeKind::Symlink(_) => Err(FsError::NotADirectory.into()),
         }
     }
 
@@ -478,6 +599,8 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for DevFsINode<C> {
         let mut attr = self.attr.lock_save_irq().clone();
         if let InodeKind::CharDevice { device_id } = self.kind {
             attr.file_type = FileType::CharDevice(device_id);
+        } else if let InodeKind::BlockDevice { device_id } = self.kind {
+            attr.file_type = FileType::BlockDevice(device_id);
         } else if matches!(self.kind, InodeKind::Symlink(_)) {
             attr.file_type = FileType::Symlink;
         }
@@ -547,9 +670,9 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for DevFsINode<C> {
                 }
                 Err(KernelError::NotPermitted)
             }
-            InodeKind::CharDevice { .. } | InodeKind::Symlink(_) => {
-                Err(FsError::NotADirectory.into())
-            }
+            InodeKind::CharDevice { .. }
+            | InodeKind::BlockDevice { .. }
+            | InodeKind::Symlink(_) => Err(FsError::NotADirectory.into()),
         }
     }
 
@@ -562,9 +685,9 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for DevFsINode<C> {
                     idx: start_offset as usize,
                 }))
             }
-            InodeKind::CharDevice { .. } | InodeKind::Symlink(_) => {
-                Err(FsError::NotADirectory.into())
-            }
+            InodeKind::CharDevice { .. }
+            | InodeKind::BlockDevice { .. }
+            | InodeKind::Symlink(_) => Err(FsError::NotADirectory.into()),
         }
     }
 
@@ -813,9 +936,56 @@ mod tests {
         let perms = FilePermissions::from_bits_retain(0o666);
         for bad in ["", ".", "..", "a/b", "a\\b", "a\0b", "a\nb"] {
             assert!(fs.mknod(bad.to_string(), desc, perms).is_err());
+            assert!(fs.mknod_block(bad.to_string(), desc, perms).is_err());
             assert!(fs.mknod_in_dir(bad, "ok", desc, perms).is_err());
+            assert!(fs.symlink_in_path(&[bad], "ok", "../../x").is_err());
             assert!(!fs.unlink_in_dir(bad, "ok"));
         }
+    }
+
+    #[tokio::test]
+    async fn devfs_block_node_and_nested_by_label_symlinks() {
+        let fs = TestDevFs::new();
+        let desc = CharDevDescriptor {
+            major: 259,
+            minor: 1,
+        };
+        fs.mknod_block(
+            "nvme0n1p1".to_string(),
+            desc,
+            FilePermissions::from_bits_retain(0o660),
+        )
+        .expect("mknod_block");
+        assert!(
+            fs.mknod_block(
+                "nvme0n1p1".to_string(),
+                desc,
+                FilePermissions::from_bits_retain(0o660),
+            )
+            .is_err()
+        );
+        fs.symlink_in_path(&["disk", "by-label"], "ESP", "../../nvme0n1p1")
+            .expect("ESP symlink");
+        fs.symlink_in_path(&["disk", "by-label"], "nixos", "../../nvme0n1p2")
+            .expect("nixos symlink");
+        assert!(
+            fs.symlink_in_path(&["disk", "by-label"], "ESP", "../../dup")
+                .is_err()
+        );
+        let root = fs.root_inode().await.expect("root");
+        let blk = root.lookup("nvme0n1p1").await.expect("nvme0n1p1");
+        assert_eq!(
+            blk.getattr().await.expect("getattr").file_type,
+            FileType::BlockDevice(desc)
+        );
+        assert!(blk.lookup("x").await.is_err());
+        let disk = root.lookup("disk").await.expect("disk");
+        let by_label = disk.lookup("by-label").await.expect("by-label");
+        let esp = by_label.lookup("ESP").await.expect("ESP");
+        assert_eq!(
+            esp.readlink().await.expect("readlink").as_str(),
+            "../../nvme0n1p1"
+        );
     }
 }
 

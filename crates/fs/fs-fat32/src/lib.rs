@@ -9,6 +9,8 @@ extern crate alloc;
 use alloc::{
     boxed::Box,
     sync::{Arc, Weak},
+    vec,
+    vec::Vec,
 };
 use async_trait::async_trait;
 use bpb::BiosParameterBlock;
@@ -18,9 +20,13 @@ use core::{
     ops::{Add, Mul},
 };
 use dir::Fat32DirNode;
-use elysia_core::error::{FsError, Result};
-use fat::Fat;
+use elysia_core::{
+    CpuOps,
+    error::{FsError, Result},
+};
+use fat::{Fat, FatEntry};
 use log::warn;
+use sync::mutex::Mutex;
 use vfs::{FileType, Filesystem, Inode, InodeId, attr::FileAttr, blk::buffer::BlockBuffer};
 
 mod bpb;
@@ -28,6 +34,11 @@ mod dir;
 mod fat;
 mod file;
 mod reader;
+
+pub use dir::{
+    duration_to_fat_datetime, encode_lfn_entries, generate_short_name, parse_fat_volume_label,
+    short_name_83_checksum, validate_fat_name,
+};
 
 /// A logical sector number on a FAT32 volume.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -83,11 +94,44 @@ impl Display for Cluster {
     }
 }
 
+/// Task-context-only `CpuOps` token for `Fat32Filesystem`'s async metadata mutex.
+///
+/// VFS `Filesystem`/`Inode` methods are strictly async task-context operations
+/// and are never invoked from interrupt handlers; cross-CPU mutual exclusion is
+/// provided by `sync::spinlock::SpinLockIrq`'s atomic CAS.
+struct FatTaskCpu;
+
+impl CpuOps for FatTaskCpu {
+    type InterruptFlags = ();
+
+    fn id() -> usize {
+        0
+    }
+
+    fn halt() -> ! {
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+
+    fn disable_interrupts() -> Self::InterruptFlags {}
+
+    fn restore_interrupt_state(_flags: Self::InterruptFlags) {}
+
+    fn enable_interrupts() {}
+}
+
+struct FatState {
+    fat: Fat,
+    next_free_hint: u32,
+    dirty: bool,
+}
+
 /// A mounted FAT32 filesystem instance.
 pub struct Fat32Filesystem {
     dev: BlockBuffer,
     bpb: BiosParameterBlock,
-    fat: Fat,
+    state: Mutex<FatState, FatTaskCpu>,
     id: u64,
     this: Weak<Self>,
 }
@@ -110,7 +154,11 @@ impl Fat32Filesystem {
         Ok(Arc::new_cyclic(|weak| Self {
             bpb,
             dev,
-            fat,
+            state: Mutex::new(FatState {
+                fat,
+                next_free_hint: 2,
+                dirty: false,
+            }),
             this: weak.clone(),
             id,
         }))
@@ -125,6 +173,15 @@ trait Fat32Operations: Send + Sync + 'static {
         buf: &mut [u8],
     ) -> impl Future<Output = Result<usize>> + Send;
 
+    fn write_sector(
+        &self,
+        _sector: Sector,
+        _offset: usize,
+        _buf: &[u8],
+    ) -> impl Future<Output = Result<usize>> + Send {
+        async { Err(FsError::ReadOnlyFilesystem.into()) }
+    }
+
     fn id(&self) -> u64;
     fn sector_size(&self) -> usize;
     fn sectors_per_cluster(&self) -> usize;
@@ -134,7 +191,50 @@ trait Fat32Operations: Send + Sync + 'static {
     }
 
     fn cluster_to_sectors(&self, cluster: Cluster) -> Result<impl Iterator<Item = Sector> + Send>;
-    fn iter_clusters(&self, root: Cluster) -> impl Iterator<Item = Result<Cluster>> + Send;
+
+    fn collect_clusters(
+        &self,
+        root: Cluster,
+        max_clusters: usize,
+    ) -> impl Future<Output = Result<Vec<Cluster>>> + Send;
+
+    fn alloc_cluster(&self) -> impl Future<Output = Result<Cluster>> + Send {
+        async { Err(FsError::ReadOnlyFilesystem.into()) }
+    }
+
+    fn link_cluster(
+        &self,
+        _prev: Cluster,
+        _next: Cluster,
+    ) -> impl Future<Output = Result<()>> + Send {
+        async { Err(FsError::ReadOnlyFilesystem.into()) }
+    }
+
+    fn set_eoc(&self, _cluster: Cluster) -> impl Future<Output = Result<()>> + Send {
+        async { Err(FsError::ReadOnlyFilesystem.into()) }
+    }
+
+    fn free_chain(&self, _start: Cluster) -> impl Future<Output = Result<u32>> + Send {
+        async { Err(FsError::ReadOnlyFilesystem.into()) }
+    }
+
+    fn zero_cluster(&self, cluster: Cluster) -> impl Future<Output = Result<()>> + Send {
+        async move {
+            let zeros = vec![0u8; self.sector_size()];
+            for sector in self.cluster_to_sectors(cluster)? {
+                self.write_sector(sector, 0, &zeros).await?;
+            }
+            Ok(())
+        }
+    }
+
+    fn flush_metadata(&self) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
+
+    fn sync_dev(&self) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
 
     fn is_fat16(&self) -> bool {
         false
@@ -166,6 +266,22 @@ impl Fat32Operations for Fat32Filesystem {
         Ok(read_sz)
     }
 
+    async fn write_sector(&self, sector: Sector, offset: usize, buf: &[u8]) -> Result<usize> {
+        let sec_sz = self.bpb.sector_size();
+        if offset >= sec_sz {
+            return Err(FsError::OutOfBounds.into());
+        }
+        let bytes_left_in_sec = sec_sz - offset;
+        let write_sz = min(buf.len(), bytes_left_in_sec);
+        self.dev
+            .write_at(
+                self.bpb.sector_offset(sector) + offset as u64,
+                &buf[..write_sz],
+            )
+            .await?;
+        Ok(write_sz)
+    }
+
     fn id(&self) -> u64 {
         self.id
     }
@@ -182,8 +298,76 @@ impl Fat32Operations for Fat32Filesystem {
         self.bpb.cluster_to_sectors(cluster)
     }
 
-    fn iter_clusters(&self, root: Cluster) -> impl Iterator<Item = Result<Cluster>> {
-        self.fat.get_cluster_chain(root)
+    async fn collect_clusters(&self, root: Cluster, max_clusters: usize) -> Result<Vec<Cluster>> {
+        if root.0 == 0 || max_clusters == 0 {
+            return Ok(Vec::new());
+        }
+        let state = self.state.lock().await;
+        state
+            .fat
+            .get_cluster_chain(root)
+            .take(max_clusters)
+            .collect()
+    }
+
+    async fn alloc_cluster(&self) -> Result<Cluster> {
+        let max_cluster = self.bpb.max_cluster_index();
+        let mut state = self.state.lock().await;
+        let hint = state.next_free_hint;
+        let cluster = state.fat.alloc_cluster(max_cluster, hint)?;
+        state.next_free_hint = cluster.0.saturating_add(1);
+        state.dirty = true;
+        drop(state);
+        self.zero_cluster(cluster).await?;
+        Ok(cluster)
+    }
+
+    async fn link_cluster(&self, prev: Cluster, next: Cluster) -> Result<()> {
+        let mut state = self.state.lock().await;
+        state.fat.set_entry(prev, FatEntry::NextCluster(next))?;
+        state.dirty = true;
+        Ok(())
+    }
+
+    async fn set_eoc(&self, cluster: Cluster) -> Result<()> {
+        let mut state = self.state.lock().await;
+        state.fat.set_entry(cluster, FatEntry::Eoc)?;
+        state.dirty = true;
+        Ok(())
+    }
+
+    async fn free_chain(&self, start: Cluster) -> Result<u32> {
+        if start.0 == 0 {
+            return Ok(0);
+        }
+        let mut state = self.state.lock().await;
+        let freed = state.fat.free_chain(start)?;
+        if freed > 0 {
+            if start.0 < state.next_free_hint || state.next_free_hint < 2 {
+                state.next_free_hint = start.0;
+            }
+            state.dirty = true;
+        }
+        Ok(freed)
+    }
+
+    async fn flush_metadata(&self) -> Result<()> {
+        let max_cluster = self.bpb.max_cluster_index();
+        let mut state = self.state.lock().await;
+        if !state.dirty {
+            return Ok(());
+        }
+        state.fat.flush_all(&self.dev, &self.bpb).await?;
+        let free_count = state.fat.count_free(max_cluster);
+        let next_free = state.next_free_hint.max(2);
+        let _ = Fat::update_fsinfo(&self.dev, &self.bpb, free_count, next_free).await;
+        state.dirty = false;
+        Ok(())
+    }
+
+    async fn sync_dev(&self) -> Result<()> {
+        self.flush_metadata().await?;
+        self.dev.sync().await
     }
 
     fn is_fat16(&self) -> bool {

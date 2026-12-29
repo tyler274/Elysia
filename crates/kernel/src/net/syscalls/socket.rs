@@ -35,6 +35,7 @@ pub async fn sys_socket(
             Ok(plan) => {
                 let sock: Box<dyn FileOps> = match plan.kind {
                     SocketKind::InetStream => Box::new(TcpSocket::new()),
+                    SocketKind::InetDgram => Box::new(crate::net::UdpSocket::new()),
                     SocketKind::UnixStream => Box::new(UnixSocket::new_stream()),
                     SocketKind::UnixDgram => Box::new(UnixSocket::new_datagram()),
                     SocketKind::UnixSeqpacket => Box::new(UnixSocket::new_seqpacket()),

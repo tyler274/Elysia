@@ -40,6 +40,10 @@ impl<T: Fat32Operations> Fat32Reader<T> {
         }
     }
 
+    pub fn max_sz_for_dir(&self) -> u64 {
+        self.max_sz
+    }
+
     pub async fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
         // Ensure we don't read past the end of the stream.
         if offset >= self.max_sz {
@@ -89,7 +93,7 @@ impl<T: Fat32Operations> Fat32Reader<T> {
 
         // Determine the maximum possible length of the cluster chain from the
         // file size. This acts as a safety rail against cycles in the FAT.
-        let max_clusters = self.max_sz.div_ceil(bpc as _);
+        let max_clusters = self.max_sz.div_ceil(bpc as _) as usize;
 
         // Calculate the starting position.
         let start_cluster_idx = (offset / bpc as u64) as usize;
@@ -97,11 +101,11 @@ impl<T: Fat32Operations> Fat32Reader<T> {
         let start_sector_idx_in_cluster = offset_in_first_cluster / sector_size;
         let offset_in_first_sector = offset_in_first_cluster % sector_size;
 
-        // Get the cluster iterator and advance it to our starting cluster.
-        let mut cluster_iter = self.fs.iter_clusters(self.root).take(max_clusters as _);
+        // Collect the bounded cluster chain before doing sector I/O.
+        let clusters = self.fs.collect_clusters(self.root, max_clusters).await?;
+        let mut cluster_iter = clusters.into_iter();
 
-        if let Some(cluster_result) = cluster_iter.nth(start_cluster_idx) {
-            let cluster = cluster_result?;
+        if let Some(cluster) = cluster_iter.nth(start_cluster_idx) {
             let mut sectors = self.fs.cluster_to_sectors(cluster)?;
 
             // Advance the sector iterator to the correct starting sector.
@@ -131,11 +135,10 @@ impl<T: Fat32Operations> Fat32Reader<T> {
             }
         }
 
-        'aligned_loop: for cluster_result in cluster_iter {
+        'aligned_loop: for cluster in cluster_iter {
             if total_bytes_read >= bytes_to_read {
                 break;
             }
-            let cluster = cluster_result?;
 
             // Read all sectors in a full cluster.
             for sector in self.fs.cluster_to_sectors(cluster)? {

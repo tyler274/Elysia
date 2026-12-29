@@ -537,7 +537,44 @@ fn try_read_gpt_table(
     gpt::parse_gpt(&hdr_buf, &entries_buf, lba_size, source).ok()
 }
 
-fn probe_partitions_for(nvme: &Arc<NvmeDevice>) -> Vec<Arc<NvmePartitionHandle>> {
+static NVME_LABELS: SpinLock<Vec<(String, String)>> = SpinLock::new(Vec::new());
+
+fn register_nvme_nodes(
+    dev_name: &str,
+    size_bytes: u64,
+    lba_size: usize,
+    minor: u64,
+    label: Option<&str>,
+) {
+    use crate::drivers::fs::{
+        dev::devfs,
+        sys::{register_block_attr, register_class_attr},
+    };
+    use elysia_lib::{driver::CharDevDescriptor, fs::attr::FilePermissions};
+    use fs_sys::StaticSysfsAttr;
+
+    let _ = devfs().mknod_block(
+        String::from(dev_name),
+        CharDevDescriptor { major: 259, minor },
+        FilePermissions::from_bits_retain(0o660),
+    );
+    if let Some(lbl) = label
+        && !lbl.is_empty()
+    {
+        let target = format!("../../{dev_name}");
+        let _ = devfs().symlink_in_path(&["disk", "by-label"], lbl, &target);
+        NVME_LABELS
+            .lock_save_irq()
+            .push((String::from(lbl), String::from(dev_name)));
+    }
+    for (attr, val) in fs_sys::block_device_sysfs_attrs(size_bytes, lba_size) {
+        let ops = Arc::new(StaticSysfsAttr::read_only(val));
+        let _ = register_block_attr(dev_name, attr, ops.clone());
+        let _ = register_class_attr(&["block", dev_name, attr], ops);
+    }
+}
+
+fn probe_partitions_for(nvme: &Arc<NvmeDevice>, disk_idx: usize) -> Vec<Arc<NvmePartitionHandle>> {
     if nvme.lba_size < gpt::MIN_LBA_SIZE || !nvme.lba_size.is_power_of_two() || nvme.num_lbas < 3 {
         return Vec::new();
     }
@@ -569,6 +606,28 @@ fn probe_partitions_for(nvme: &Arc<NvmeDevice>) -> Vec<Arc<NvmePartitionHandle>>
         info!(
             "nvme: partition {dev_name} (lba {}..={}, {size_mib} MiB, kind={:?})",
             part.first_lba, part.last_lba, part.kind
+        );
+        let size_bytes = part.size_bytes(nvme.lba_size).unwrap_or(0);
+        let mut label: Option<String> = (!part.name.is_empty()).then(|| part.name.clone());
+        if label.is_none() && part.kind == gpt::PartitionKind::EfiSystem {
+            let mut vbr = vec![0u8; nvme.lba_size];
+            if nvme.rw_blocks_sync(false, part.first_lba, &mut vbr).is_ok() {
+                label = elysia_lib::fs::filesystems::fat32::parse_fat_volume_label(&vbr)
+                    .map(String::from);
+            }
+        } else if label.is_none() && part.kind == gpt::PartitionKind::LinuxFilesystem {
+            let sb_lbas = 2048usize.div_ceil(nvme.lba_size);
+            let mut sb = vec![0u8; sb_lbas * nvme.lba_size];
+            if nvme.rw_blocks_sync(false, part.first_lba, &mut sb).is_ok() {
+                label = gpt::parse_ext4_volume_label(&sb).map(String::from);
+            }
+        }
+        register_nvme_nodes(
+            &dev_name,
+            size_bytes,
+            nvme.lba_size,
+            (disk_idx as u64) * 16 + (part_num as u64),
+            label.as_deref(),
         );
         out.push(Arc::new(NvmePartitionHandle {
             parent: Arc::clone(nvme),
@@ -607,13 +666,20 @@ pub fn nvme_partition_by_name(name: &str) -> Option<Arc<NvmePartitionHandle>> {
         .cloned()
 }
 
-/// Looks up an attached NVMe namespace or GPT partition by name as a boxed
-/// VFS `BlockDevice`.
+/// Looks up an attached NVMe namespace or GPT partition by name (or `/dev/disk/by-label/<label>`).
 pub fn nvme_block_device_by_name(name: &str) -> Option<Box<dyn BlockDevice>> {
-    if let Some(dev) = nvme_device_by_name(name) {
+    let resolved = name.strip_prefix("/dev/disk/by-label/").and_then(|lbl| {
+        NVME_LABELS
+            .lock_save_irq()
+            .iter()
+            .find(|(l, _)| l == lbl)
+            .map(|(_, dev)| dev.clone())
+    });
+    let target = resolved.as_deref().unwrap_or(name);
+    if let Some(dev) = nvme_device_by_name(target) {
         return Some(Box::new(NvmeBlockHandle(dev)) as Box<dyn BlockDevice>);
     }
-    nvme_partition_by_name(name)
+    nvme_partition_by_name(target)
         .map(|part| Box::new(NvmePartitionRef(part)) as Box<dyn BlockDevice>)
 }
 
@@ -685,7 +751,14 @@ pub fn probe_pci_nvme() {
                             dev.bdf.bus, dev.bdf.device, dev.bdf.function
                         );
                     }
-                    let parts = probe_partitions_for(&nvme);
+                    register_nvme_nodes(
+                        &nvme.dev_name,
+                        nvme.num_lbas.saturating_mul(nvme.lba_size as u64),
+                        nvme.lba_size,
+                        (next_idx as u64) * 16,
+                        None,
+                    );
+                    let parts = probe_partitions_for(&nvme, next_idx);
                     NVME_DEVICES.lock_save_irq().push(nvme);
                     if !parts.is_empty() {
                         NVME_PARTITIONS.lock_save_irq().extend(parts);

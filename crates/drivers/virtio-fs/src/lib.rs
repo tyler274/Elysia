@@ -71,6 +71,10 @@ pub enum VirtioFsError {
     InvalidTag,
     /// Queue latch is already faulted or state transition is invalid.
     QueueFaulted,
+    /// Write operation attempted against a read-only `virtio-fs` mount.
+    ReadOnly,
+    /// Mount option string is malformed or contains unsupported flags.
+    InvalidOptions,
 }
 
 /// Split virtqueue descriptor (16 bytes, little-endian on wire).
@@ -436,9 +440,198 @@ impl AtomicQueueLatch {
     }
 }
 
+/// Returns `true` if `opcode` is permitted when `read_only` is set.
+pub const fn authorize_fuse_opcode(opcode: u32, read_only: bool) -> Result<(), VirtioFsError> {
+    if !is_supported_opcode(opcode) {
+        return Err(VirtioFsError::UnsupportedOpcode);
+    }
+    if read_only && opcode == FUSE_WRITE {
+        return Err(VirtioFsError::ReadOnly);
+    }
+    Ok(())
+}
+
+/// Validated `virtio-fs` mount options (`tag=<name>,ro,nodev,nosuid,noexec`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VirtioFsMountOptions {
+    /// Mount tag bytes (null-padded to [`VIRTIO_FS_MAX_TAG_LEN`]).
+    pub tag: [u8; VIRTIO_FS_MAX_TAG_LEN],
+    /// Effective tag byte length (`1..=36`).
+    pub tag_len: usize,
+    /// Read-only mount (`ro`).
+    pub read_only: bool,
+    /// Disallow device nodes (`nodev`).
+    pub nodev: bool,
+    /// Ignore setuid/setgid bits (`nosuid`).
+    pub nosuid: bool,
+    /// Disallow execution (`noexec`).
+    pub noexec: bool,
+}
+
+impl VirtioFsMountOptions {
+    /// Returns the validated mount tag slice.
+    pub fn tag_bytes(&self) -> &[u8] {
+        &self.tag[..self.tag_len]
+    }
+}
+
+/// Parses and validates comma-separated `virtio-fs` mount options.
+///
+/// Defaults to read-only (`read_only = true`) unless `rw` is explicitly given.
+/// Rejects unknown options, duplicate or missing tags, and invalid tag bytes.
+pub fn parse_mount_options(raw: &str) -> Result<VirtioFsMountOptions, VirtioFsError> {
+    let mut tag = [0u8; VIRTIO_FS_MAX_TAG_LEN];
+    let mut tag_len = 0usize;
+    let mut read_only = true;
+    let mut nodev = false;
+    let mut nosuid = false;
+    let mut noexec = false;
+
+    for tok in raw.split(',') {
+        let part = tok.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(val) = part.strip_prefix("tag=") {
+            if tag_len != 0 {
+                return Err(VirtioFsError::InvalidOptions);
+            }
+            let bytes = val.as_bytes();
+            validate_fs_tag(bytes)?;
+            tag[..bytes.len()].copy_from_slice(bytes);
+            tag_len = bytes.len();
+        } else {
+            match part {
+                "ro" => read_only = true,
+                "rw" => read_only = false,
+                "nodev" => nodev = true,
+                "nosuid" => nosuid = true,
+                "noexec" => noexec = true,
+                _ => return Err(VirtioFsError::InvalidOptions),
+            }
+        }
+    }
+    if tag_len == 0 {
+        return Err(VirtioFsError::InvalidTag);
+    }
+    Ok(VirtioFsMountOptions {
+        tag,
+        tag_len,
+        read_only,
+        nodev,
+        nosuid,
+        noexec,
+    })
+}
+
+/// Pure-safe `virtio-fs` read-only protocol state enforcing RO and monotonic IDs.
+pub struct VirtioFsRoMount {
+    opts: VirtioFsMountOptions,
+    next_unique: u64,
+}
+
+impl VirtioFsRoMount {
+    /// Creates a read-only mount state from validated options (forcing `read_only = true`).
+    pub const fn new_read_only(mut opts: VirtioFsMountOptions) -> Self {
+        opts.read_only = true;
+        Self {
+            opts,
+            next_unique: 1,
+        }
+    }
+
+    /// Returns the validated mount options.
+    pub const fn options(&self) -> &VirtioFsMountOptions {
+        &self.opts
+    }
+
+    /// Allocates and encodes a validated FUSE request header, rejecting mutating opcodes.
+    pub fn build_request(
+        &mut self,
+        opcode: u32,
+        nodeid: u64,
+        payload_len: u32,
+    ) -> Result<[u8; FUSE_IN_HEADER_LEN], VirtioFsError> {
+        authorize_fuse_opcode(opcode, self.opts.read_only)?;
+        let total_len = (FUSE_IN_HEADER_LEN as u32)
+            .checked_add(payload_len)
+            .ok_or(VirtioFsError::InvalidLength)?;
+        let unique = self.next_unique;
+        self.next_unique = self
+            .next_unique
+            .checked_add(1)
+            .ok_or(VirtioFsError::QueueFaulted)?;
+        FuseInHeader {
+            len: total_len,
+            opcode,
+            unique,
+            nodeid,
+            uid: 0,
+            gid: 0,
+            pid: 0,
+            padding: 0,
+        }
+        .encode()
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn parse_mount_options_and_ro_mount_enforce_policy() {
+        let opts = parse_mount_options("tag=elysian-cache,ro,nodev,nosuid,noexec").unwrap();
+        assert_eq!(opts.tag_bytes(), b"elysian-cache");
+        assert!(opts.read_only && opts.nodev && opts.nosuid && opts.noexec);
+
+        let mut ro =
+            VirtioFsRoMount::new_read_only(parse_mount_options("tag=elysian-cache,rw").unwrap());
+        assert!(ro.options().read_only);
+        assert_eq!(
+            ro.build_request(FUSE_WRITE, 2, 16),
+            Err(VirtioFsError::ReadOnly)
+        );
+        let req1 = ro.build_request(FUSE_LOOKUP, 1, 8).unwrap();
+        let req2 = ro.build_request(FUSE_READ, 2, 0).unwrap();
+        assert_eq!(FuseInHeader::decode(&req1).unwrap().unique, 1);
+        assert_eq!(FuseInHeader::decode(&req2).unwrap().unique, 2);
+
+        assert_eq!(
+            parse_mount_options("ro,nodev"),
+            Err(VirtioFsError::InvalidTag)
+        );
+        assert_eq!(
+            parse_mount_options("tag=a,tag=b,ro"),
+            Err(VirtioFsError::InvalidOptions)
+        );
+        assert_eq!(
+            parse_mount_options("tag=a,bogus"),
+            Err(VirtioFsError::InvalidOptions)
+        );
+        assert_eq!(
+            parse_mount_options("tag=bad/slash,ro"),
+            Err(VirtioFsError::InvalidTag)
+        );
+    }
+}
+
 #[cfg(kani)]
 mod kani_proofs {
     use super::*;
+
+    #[kani::proof]
+    fn kani_fuse_ro_rejects_write() {
+        let opcode: u32 = kani::any();
+        let res = authorize_fuse_opcode(opcode, true);
+        if opcode == FUSE_WRITE {
+            assert_eq!(res, Err(VirtioFsError::ReadOnly));
+        } else if is_supported_opcode(opcode) {
+            assert!(res.is_ok());
+        } else {
+            assert_eq!(res, Err(VirtioFsError::UnsupportedOpcode));
+        }
+    }
 
     #[kani::proof]
     fn kani_virtq_size_power_of_two() {

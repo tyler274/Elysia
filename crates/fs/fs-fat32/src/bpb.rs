@@ -254,6 +254,26 @@ impl BiosParameterBlock {
         self.bytes_per_sector as _
     }
 
+    /// Returns the validated FAT32 `FSInfo` sector, if configured.
+    pub fn fsinfo_sector(&self) -> Option<Sector> {
+        if self.kind != FatKind::Fat32 {
+            return None;
+        }
+        let sec = self._fsinfo_sector;
+        if sec == 0 || sec >= self.reserved_sector_count {
+            return None;
+        }
+        Some(Sector(sec as u32))
+    }
+
+    /// Returns the exclusive upper bound on valid cluster indices (`2..max`).
+    pub fn max_cluster_index(&self) -> u32 {
+        let data_start = self.data_region_start().0;
+        let data_sectors = self.total_sectors.saturating_sub(data_start);
+        let data_clusters = data_sectors / (self.sectors_per_cluster as u32).max(1);
+        data_clusters.saturating_add(2)
+    }
+
     pub fn cluster_to_sectors(&self, cluster: Cluster) -> Result<impl Iterator<Item = Sector>> {
         let rel = cluster.0.checked_sub(2).ok_or_else(|| {
             warn!("Cannot convert sentinel cluster number");

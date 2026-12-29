@@ -17,6 +17,8 @@ pub const SOCK_DGRAM: i32 = 2;
 pub const SOCK_SEQPACKET: i32 = 5;
 /// `IPPROTO_TCP` protocol number.
 pub const IPPROTO_TCP: i32 = 6;
+/// `IPPROTO_UDP` protocol number.
+pub const IPPROTO_UDP: i32 = 17;
 
 /// `SOCK_CLOEXEC` modifier flag.
 pub const CLOSE_ON_EXEC: i32 = 0x80000;
@@ -32,6 +34,8 @@ pub const SOCK_TYPE_MASK: i32 = 0xFF;
 pub enum SocketKind {
     /// IPv4 stream socket (`TCP`).
     InetStream,
+    /// IPv4 datagram socket (`UDP`).
+    InetDgram,
     /// `AF_UNIX` stream socket.
     UnixStream,
     /// `AF_UNIX` datagram socket.
@@ -95,6 +99,7 @@ pub const fn decode_socket_request(
     let sock_type = raw_type & !(CLOSE_ON_EXEC | NONBLOCK);
     let kind = match (domain, sock_type, protocol) {
         (AF_INET, SOCK_STREAM, 0) | (AF_INET, SOCK_STREAM, IPPROTO_TCP) => SocketKind::InetStream,
+        (AF_INET, SOCK_DGRAM, 0) | (AF_INET, SOCK_DGRAM, IPPROTO_UDP) => SocketKind::InetDgram,
         (AF_UNIX, SOCK_STREAM, _) => SocketKind::UnixStream,
         (AF_UNIX, SOCK_DGRAM, _) => SocketKind::UnixDgram,
         (AF_UNIX, SOCK_SEQPACKET, _) => SocketKind::UnixSeqpacket,
@@ -254,6 +259,26 @@ mod tests {
         assert_eq!(
             validate_raw_socket_flags(-1),
             Err(SocketPlanError::InvalidValue)
+        );
+        assert_eq!(
+            decode_socket_request(AF_INET, SOCK_DGRAM | CLOSE_ON_EXEC, 0),
+            Ok(SocketCreatePlan {
+                kind: SocketKind::InetDgram,
+                cloexec: true,
+                nonblock: false,
+            })
+        );
+        assert_eq!(
+            decode_socket_request(AF_INET, SOCK_DGRAM, IPPROTO_UDP),
+            Ok(SocketCreatePlan {
+                kind: SocketKind::InetDgram,
+                cloexec: false,
+                nonblock: false,
+            })
+        );
+        assert_eq!(
+            decode_socket_request(AF_INET, SOCK_DGRAM, IPPROTO_TCP),
+            Err(SocketPlanError::AddressFamilyNotSupported)
         );
     }
 }

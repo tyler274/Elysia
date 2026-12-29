@@ -13,6 +13,7 @@ use crate::drivers::virtio::net::VirtioNetDevice;
 use crate::memory::uaccess::{copy_from_user, copy_from_user_slice};
 use crate::sync::OnceLock;
 use crate::sync::SpinLock;
+use alloc::boxed::Box;
 #[cfg(target_arch = "x86_64")]
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
@@ -578,5 +579,169 @@ pub async fn parse_sockaddr(uaddr: UA, len: SocketLen) -> Result<SockAddr, Kerne
             Ok(SockAddr::Nl(sanl))
         }
         _ => Err(KernelError::AddressFamilyNotSupported),
+    }
+}
+
+/// IPv4 datagram (`UDP`) socket backed by `smoltcp::socket::udp::Socket`.
+pub struct UdpSocket {
+    handle: SocketHandle,
+    peer: SpinLock<Option<IpEndpoint>>,
+    local_port: SpinLock<Option<u16>>,
+}
+
+impl UdpSocket {
+    pub fn new() -> Self {
+        use smoltcp::socket::udp::{PacketBuffer, PacketMetadata, Socket};
+        let rx = PacketBuffer::new(vec![PacketMetadata::EMPTY; 32], vec![0u8; 16_384]);
+        let tx = PacketBuffer::new(vec![PacketMetadata::EMPTY; 32], vec![0u8; 16_384]);
+        let handle = sockets().lock_save_irq().add(Socket::new(rx, tx));
+        Self {
+            handle,
+            peer: SpinLock::new(None),
+            local_port: SpinLock::new(None),
+        }
+    }
+    fn with_udp<R>(&self, f: impl FnOnce(&mut smoltcp::socket::udp::Socket) -> R) -> R {
+        f(sockets().lock_save_irq().get_mut(self.handle))
+    }
+    fn bind_port(&self, port: u16) -> Result<(), KernelError> {
+        self.with_udp(|s| s.bind(port))
+            .map_err(|_| KernelError::InUse)?;
+        *self.local_port.lock_save_irq() = Some(port);
+        Ok(())
+    }
+    fn ensure_bound(&self) -> Result<(), KernelError> {
+        if self.local_port.lock_save_irq().is_some() {
+            return Ok(());
+        }
+        self.bind_port(tcp::alloc_ephemeral_port())
+    }
+    fn try_recv(&self, out: &mut [u8]) -> Result<Option<(usize, SockAddr)>, KernelError> {
+        self.with_udp(|s| {
+            if !s.can_recv() {
+                return Ok(None);
+            }
+            let (data, meta) = s.recv().map_err(|_| KernelError::TryAgain)?;
+            let n = data.len().min(out.len());
+            out[..n].copy_from_slice(&data[..n]);
+            Ok(Some((n, SockAddr::from(meta.endpoint))))
+        })
+    }
+}
+
+impl Drop for UdpSocket {
+    fn drop(&mut self) {
+        sockets().lock_save_irq().remove(self.handle);
+    }
+}
+
+#[async_trait::async_trait]
+impl SocketOps for UdpSocket {
+    async fn bind(&self, addr: SockAddr) -> Result<(), KernelError> {
+        self.bind_port(IpEndpoint::try_from(addr)?.port)
+    }
+    async fn connect(&self, addr: SockAddr) -> Result<(), KernelError> {
+        *self.peer.lock_save_irq() = Some(addr.try_into()?);
+        self.ensure_bound()
+    }
+    async fn send(
+        &mut self,
+        c: &mut crate::fs::open_file::FileCtx,
+        b: UA,
+        n: usize,
+        f: sops::SendFlags,
+    ) -> Result<usize, KernelError> {
+        let target = (*self.peer.lock_save_irq()).ok_or(KernelError::InvalidValue)?;
+        self.sendto(c, b, n, f, SockAddr::from(target)).await
+    }
+    async fn sendto(
+        &mut self,
+        _c: &mut crate::fs::open_file::FileCtx,
+        buf: UA,
+        count: usize,
+        _f: sops::SendFlags,
+        addr: SockAddr,
+    ) -> Result<usize, KernelError> {
+        if count > 65_507 {
+            return Err(KernelError::TooLarge);
+        }
+        let ep: IpEndpoint = addr.try_into()?;
+        self.ensure_bound()?;
+        let mut kbuf = vec![0u8; count];
+        if count > 0 {
+            copy_from_user_slice(buf, &mut kbuf).await?;
+        }
+        self.with_udp(|s| s.send_slice(&kbuf, ep))
+            .map_err(|_| KernelError::TryAgain)?;
+        process_packets();
+        Ok(count)
+    }
+    async fn recv(
+        &mut self,
+        c: &mut crate::fs::open_file::FileCtx,
+        b: UA,
+        n: usize,
+        f: sops::RecvFlags,
+    ) -> Result<(usize, Option<SockAddr>), KernelError> {
+        self.recvfrom(c, b, n, f, None).await
+    }
+    async fn recvfrom(
+        &mut self,
+        ctx: &mut crate::fs::open_file::FileCtx,
+        buf: UA,
+        count: usize,
+        _f: sops::RecvFlags,
+        _a: Option<SockAddr>,
+    ) -> Result<(usize, Option<SockAddr>), KernelError> {
+        self.ensure_bound()?;
+        let mut kbuf = vec![0u8; count];
+        let mut got = self.try_recv(&mut kbuf)?;
+        if got.is_none() {
+            if ctx.flags.contains(elysia_lib::fs::OpenFlags::O_NONBLOCK) {
+                return Err(KernelError::TryAgain);
+            }
+            tcp::wait_socket_event(|| self.with_udp(|s| s.can_recv())).await;
+            got = self.try_recv(&mut kbuf)?;
+        }
+        let Some((n, from)) = got else {
+            return Err(KernelError::TryAgain);
+        };
+        if n > 0 {
+            crate::memory::uaccess::copy_to_user_slice(&kbuf[..n], buf).await?;
+        }
+        Ok((n, Some(from)))
+    }
+    fn socket_domain(&self) -> i32 {
+        AF_INET
+    }
+    fn socket_type(&self) -> i32 {
+        SOCK_DGRAM
+    }
+    fn poll_read_ready(
+        &self,
+    ) -> core::pin::Pin<
+        Box<dyn core::future::Future<Output = Result<(), KernelError>> + 'static + Send>,
+    > {
+        let h = self.handle;
+        Box::pin(async move {
+            tcp::wait_socket_event(|| {
+                sockets()
+                    .lock_save_irq()
+                    .get_mut::<smoltcp::socket::udp::Socket>(h)
+                    .can_recv()
+            })
+            .await;
+            Ok(())
+        })
+    }
+    fn poll_write_ready(
+        &self,
+    ) -> core::pin::Pin<
+        Box<dyn core::future::Future<Output = Result<(), KernelError>> + 'static + Send>,
+    > {
+        Box::pin(async { Ok(()) })
+    }
+    fn as_file(self: Box<Self>) -> Box<dyn crate::fs::fops::FileOps> {
+        self
     }
 }

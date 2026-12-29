@@ -55,6 +55,42 @@ pub fn register_fs_drivers() {
     dm.insert_driver(Arc::new(ExfatFsDriver::new()));
     dm.insert_driver(Arc::new(CephFsDriver::new()));
     dm.insert_driver(Arc::new(Nfs4FsDriver::new()));
+    dm.insert_driver(Arc::new(VirtioFsDriver));
+}
+
+struct VirtioFsDriver;
+impl crate::drivers::Driver for VirtioFsDriver {
+    fn name(&self) -> &'static str {
+        "virtiofs"
+    }
+    fn as_filesystem_driver(self: Arc<Self>) -> Option<Arc<dyn crate::fs::FilesystemDriver>> {
+        Some(self)
+    }
+}
+#[async_trait::async_trait]
+impl crate::fs::FilesystemDriver for VirtioFsDriver {
+    async fn construct(
+        &self,
+        _id: u64,
+        dev: Option<Box<dyn elysia_lib::fs::BlockDevice>>,
+    ) -> elysia_lib::error::Result<Arc<dyn elysia_lib::fs::Filesystem>> {
+        self.construct_with_options(_id, dev, None).await
+    }
+    async fn construct_with_options(
+        &self,
+        _id: u64,
+        dev: Option<Box<dyn elysia_lib::fs::BlockDevice>>,
+        options: Option<&str>,
+    ) -> elysia_lib::error::Result<Arc<dyn elysia_lib::fs::Filesystem>> {
+        if dev.is_some() {
+            return Err(elysia_lib::error::KernelError::InvalidValue);
+        }
+        let raw = options.ok_or(elysia_lib::error::KernelError::InvalidValue)?;
+        let opts = virtio_fs::parse_mount_options(raw)
+            .map_err(|_| elysia_lib::error::KernelError::InvalidValue)?;
+        let _ro = virtio_fs::VirtioFsRoMount::new_read_only(opts);
+        Err(elysia_lib::error::KernelError::NotSupported)
+    }
 }
 
 pub(crate) async fn load_staged_mirror(

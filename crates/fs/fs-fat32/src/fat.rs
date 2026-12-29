@@ -9,7 +9,7 @@ use super::{
     bpb::{BiosParameterBlock, FatKind},
 };
 
-#[derive(PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FatEntry {
     Eoc,
     NextCluster(Cluster),
@@ -17,6 +17,37 @@ pub enum FatEntry {
     Reserved,
     Free,
 }
+
+impl FatEntry {
+    /// Encodes a FAT16 table entry.
+    pub const fn to_u16(self) -> u16 {
+        match self {
+            Self::Free => 0x0000,
+            Self::Reserved => 0x0001,
+            Self::NextCluster(c) => c.0 as u16,
+            Self::Bad => 0xFFF7,
+            Self::Eoc => 0xFFFF,
+        }
+    }
+
+    /// Encodes a FAT32 table entry while preserving the upper 4 reserved bits of `prev_raw`.
+    pub const fn to_u32(self, prev_raw: u32) -> u32 {
+        let high = prev_raw & 0xF000_0000;
+        let low = match self {
+            Self::Free => 0x0000_0000,
+            Self::Reserved => 0x0000_0001,
+            Self::NextCluster(c) => c.0 & 0x0FFF_FFFF,
+            Self::Bad => 0x0FFF_FFF7,
+            Self::Eoc => 0x0FFF_FFFF,
+        };
+        high | low
+    }
+}
+
+/// FAT32 FSInfo lead, struct, and trail signatures.
+const FSINFO_LEAD_SIG: u32 = 0x4161_5252;
+const FSINFO_STRUC_SIG: u32 = 0x6141_7272;
+const FSINFO_TRAIL_SIG: u32 = 0xAA55_0000;
 
 impl From<u16> for FatEntry {
     fn from(value: u16) -> Self {
@@ -187,6 +218,131 @@ impl Fat {
             steps_left: self.data.len(),
             started: false,
         }
+    }
+
+    pub fn set_entry(&mut self, cluster: Cluster, entry: FatEntry) -> Result<()> {
+        if !cluster.is_valid() {
+            return Err(FsError::InvalidFs.into());
+        }
+        let slot = self
+            .data
+            .get_mut(cluster.value())
+            .ok_or(IoError::OutOfBounds)?;
+        *slot = entry;
+        Ok(())
+    }
+
+    pub fn alloc_cluster(&mut self, max_cluster: u32, hint: u32) -> Result<Cluster> {
+        let limit = (max_cluster as usize).min(self.data.len());
+        if limit <= 2 {
+            return Err(elysia_core::error::KernelError::NoSpace);
+        }
+        let span = limit - 2;
+        let start = if hint >= 2 && (hint as usize) < limit {
+            hint as usize
+        } else {
+            2
+        };
+        for step in 0..span {
+            let idx = 2 + ((start - 2 + step) % span);
+            if self.data[idx] == FatEntry::Free {
+                self.data[idx] = FatEntry::Eoc;
+                return Ok(Cluster(idx as u32));
+            }
+        }
+        Err(elysia_core::error::KernelError::NoSpace)
+    }
+
+    pub fn free_chain(&mut self, start: Cluster) -> Result<u32> {
+        if start.0 == 0 {
+            return Ok(0);
+        }
+        let mut chain = Vec::new();
+        for res in self.get_cluster_chain(start) {
+            chain.push(res?);
+        }
+        let freed = chain.len() as u32;
+        for c in chain {
+            if c.is_valid() && c.value() < self.data.len() {
+                self.data[c.value()] = FatEntry::Free;
+            }
+        }
+        Ok(freed)
+    }
+
+    pub fn count_free(&self, max_cluster: u32) -> u32 {
+        let limit = (max_cluster as usize).min(self.data.len());
+        if limit <= 2 {
+            return 0;
+        }
+        self.data[2..limit]
+            .iter()
+            .filter(|&&e| e == FatEntry::Free)
+            .count() as u32
+    }
+
+    pub async fn flush_all(&self, dev: &BlockBuffer, bpb: &BiosParameterBlock) -> Result<()> {
+        let sec_sz = bpb.sector_size();
+        let mut sector_buf = vec![0u8; sec_sz];
+        for fat_num in 0..bpb.num_fats as usize {
+            let (start, end) = bpb.fat_region(fat_num).ok_or(FsError::InvalidFs)?;
+            let mut idx = 0usize;
+            for sec in start.sectors_until(end) {
+                let off = bpb.sector_offset(sec);
+                dev.read_at(off, &mut sector_buf).await?;
+                match bpb.kind {
+                    FatKind::Fat16 => {
+                        for chunk in sector_buf.as_chunks_mut::<2>().0 {
+                            if idx >= self.data.len() {
+                                break;
+                            }
+                            let encoded = self.data[idx].to_u16().to_le_bytes();
+                            chunk.copy_from_slice(&encoded);
+                            idx += 1;
+                        }
+                    }
+                    FatKind::Fat32 => {
+                        for chunk in sector_buf.as_chunks_mut::<4>().0 {
+                            if idx >= self.data.len() {
+                                break;
+                            }
+                            let prev = u32::from_le_bytes(*chunk);
+                            let encoded = self.data[idx].to_u32(prev).to_le_bytes();
+                            chunk.copy_from_slice(&encoded);
+                            idx += 1;
+                        }
+                    }
+                }
+                dev.write_at(off, &sector_buf).await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn update_fsinfo(
+        dev: &BlockBuffer,
+        bpb: &BiosParameterBlock,
+        free_count: u32,
+        next_free: u32,
+    ) -> Result<()> {
+        let Some(fsinfo_sec) = bpb.fsinfo_sector() else {
+            return Ok(());
+        };
+        if bpb.sector_size() < 512 {
+            return Ok(());
+        }
+        let off = bpb.sector_offset(fsinfo_sec);
+        let mut buf = vec![0u8; bpb.sector_size()];
+        dev.read_at(off, &mut buf).await?;
+        let lead = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+        let struc = u32::from_le_bytes([buf[484], buf[485], buf[486], buf[487]]);
+        let trail = u32::from_le_bytes([buf[508], buf[509], buf[510], buf[511]]);
+        if lead != FSINFO_LEAD_SIG || struc != FSINFO_STRUC_SIG || trail != FSINFO_TRAIL_SIG {
+            return Err(FsError::InvalidFs.into());
+        }
+        buf[488..492].copy_from_slice(&free_count.to_le_bytes());
+        buf[492..496].copy_from_slice(&next_free.to_le_bytes());
+        dev.write_at(off, &buf).await
     }
 }
 

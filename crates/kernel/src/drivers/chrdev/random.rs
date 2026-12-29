@@ -70,6 +70,14 @@ impl RandomCharDev {
             },
             FilePermissions::from_bits_retain(0o666),
         )?;
+        devfs().mknod(
+            "urandom".to_string(),
+            CharDevDescriptor {
+                major: ReservedMajors::Random as _,
+                minor: 1,
+            },
+            FilePermissions::from_bits_retain(0o666),
+        )?;
 
         Ok(Self {
             random_dev: Arc::new(RandomDev),
@@ -79,7 +87,7 @@ impl RandomCharDev {
 
 impl CharDriver for RandomCharDev {
     fn get_device(&self, minor: u64) -> Option<Arc<dyn OpenableDevice>> {
-        if minor == 0 {
+        if minor == 0 || minor == 1 {
             Some(self.random_dev.clone())
         } else {
             None

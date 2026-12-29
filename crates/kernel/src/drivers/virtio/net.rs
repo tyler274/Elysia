@@ -89,6 +89,10 @@ impl VirtioNetDevice {
         };
 
         DM.lock_save_irq().insert_driver(device.clone());
+        for (attr, val) in fs_sys::net_device_sysfs_attrs(mac, 1500, 2) {
+            let ops = Arc::new(fs_sys::StaticSysfsAttr::read_only(val));
+            let _ = crate::drivers::fs::sys::register_class_attr(&["net", "eth0", attr], ops);
+        }
 
         info!(
             "virtio-net online ({label}): mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, irq={:?}",

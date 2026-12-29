@@ -65,6 +65,73 @@ pub trait SysfsAttrOps: Send + Sync {
     }
 }
 
+/// Read-only static text implementation of [`SysfsAttrOps`].
+pub struct StaticSysfsAttr {
+    mode: u16,
+    value: String,
+}
+
+impl StaticSysfsAttr {
+    /// Creates a `0o444` read-only sysfs attribute returning `value`.
+    #[must_use]
+    pub fn read_only(value: impl Into<String>) -> Self {
+        Self {
+            mode: 0o444,
+            value: value.into(),
+        }
+    }
+}
+
+impl SysfsAttrOps for StaticSysfsAttr {
+    fn mode(&self) -> u16 {
+        self.mode
+    }
+
+    fn read(&self) -> Result<String> {
+        Ok(self.value.clone())
+    }
+}
+
+/// Builds the canonical read-only `/sys/block/<dev>` and `/sys/class/block/<dev>`
+/// attribute pairs for a non-removable read-write disk or partition.
+#[must_use]
+pub fn block_device_sysfs_attrs(size_bytes: u64, lba_size: usize) -> [(&'static str, String); 4] {
+    [
+        ("size", alloc::format!("{}\n", size_bytes / 512)),
+        ("ro", String::from("0\n")),
+        ("removable", String::from("0\n")),
+        ("logical_block_size", alloc::format!("{lba_size}\n")),
+    ]
+}
+
+/// Builds the canonical read-only `/sys/class/net/<ifname>` attribute pairs.
+#[must_use]
+pub fn net_device_sysfs_attrs(
+    mac: [u8; 6],
+    mtu: usize,
+    ifindex: u32,
+) -> [(&'static str, String); 6] {
+    [
+        (
+            "address",
+            alloc::format!(
+                "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}\n",
+                mac[0],
+                mac[1],
+                mac[2],
+                mac[3],
+                mac[4],
+                mac[5]
+            ),
+        ),
+        ("operstate", String::from("up\n")),
+        ("mtu", alloc::format!("{mtu}\n")),
+        ("type", String::from("1\n")),
+        ("carrier", String::from("1\n")),
+        ("ifindex", alloc::format!("{ifindex}\n")),
+    ]
+}
+
 /// Dynamic registry backing `/sys/block/<dev>/<attr>` nodes.
 pub trait SysfsBlockProvider: Send + Sync {
     /// Sorted names of registered block devices under `/sys/block/`.

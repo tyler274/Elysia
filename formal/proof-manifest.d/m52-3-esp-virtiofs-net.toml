@@ -1,0 +1,41 @@
+[[entry]]
+proof = "formal/verus/m52_3_esp_virtiofs_net.rs"
+targets = [
+    "crates/fs/fs-fat32/src/fat.rs",
+    "crates/drivers/virtio-fs/src/lib.rs",
+    "crates/net/socket-desc/src/lib.rs",
+]
+symbols = [
+    "VIRTIO_FS_MAX_TAG_LEN",
+    "FUSE_IN_HEADER_LEN",
+    "MAX_FUSE_PAYLOAD_BYTES",
+    "FUSE_WRITE",
+    "AF_INET",
+    "SOCK_DGRAM",
+    "IPPROTO_UDP",
+    "FSINFO_LEAD_SIG",
+    "FSINFO_STRUC_SIG",
+    "FSINFO_TRAIL_SIG",
+]
+constants = { VIRTIO_FS_MAX_TAG_LEN = 36, FUSE_IN_HEADER_LEN = 40, MAX_FUSE_PAYLOAD_BYTES = 1048576, FUSE_WRITE = 16, AF_INET = 2, SOCK_DGRAM = 2, IPPROTO_UDP = 17, FSINFO_LEAD_SIG = 1096897106, FSINFO_STRUC_SIG = 1631679090, FSINFO_TRAIL_SIG = 2857697280 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/M52_3EspVirtiofsNet.lean"
+targets = [
+    "crates/fs/fs-fat32/src/fat.rs",
+    "crates/drivers/virtio-fs/src/lib.rs",
+    "crates/net/socket-desc/src/lib.rs",
+]
+symbols = [
+    "VIRTIO_FS_MAX_TAG_LEN",
+    "FUSE_IN_HEADER_LEN",
+    "MAX_FUSE_PAYLOAD_BYTES",
+    "FUSE_WRITE",
+    "IPPROTO_UDP",
+    "FSINFO_LEAD_SIG",
+    "FSINFO_STRUC_SIG",
+    "FSINFO_TRAIL_SIG",
+]
+constants = { VIRTIO_FS_MAX_TAG_LEN = 36, FUSE_IN_HEADER_LEN = 40, MAX_FUSE_PAYLOAD_BYTES = 1048576, FUSE_WRITE = 16, IPPROTO_UDP = 17, FSINFO_LEAD_SIG = 1096897106, FSINFO_STRUC_SIG = 1631679090, FSINFO_TRAIL_SIG = 2857697280 }
+binding = "model-bound"

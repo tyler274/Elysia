@@ -33,7 +33,7 @@ const KEEPALIVE_INTERVAL_SECS: u64 = 60;
 
 static NEXT_EPHEMERAL_PORT: AtomicU16 = AtomicU16::new(0);
 
-fn alloc_ephemeral_port() -> u16 {
+pub(crate) fn alloc_ephemeral_port() -> u16 {
     let offset = NEXT_EPHEMERAL_PORT.fetch_add(1, Ordering::Relaxed) % EPHEMERAL_SPAN;
     EPHEMERAL_START + offset
 }
@@ -57,7 +57,7 @@ fn socket_is_established_for_accept(state: State) -> bool {
     )
 }
 
-async fn wait_socket_event<F>(mut is_ready: F)
+pub(crate) async fn wait_socket_event<F>(mut is_ready: F)
 where
     F: FnMut() -> bool,
 {

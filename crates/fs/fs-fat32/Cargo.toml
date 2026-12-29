@@ -18,6 +18,7 @@ bitflags = { workspace = true }
 elysia-core = { workspace = true }
 vfs = { workspace = true }
 log = { workspace = true }
+sync = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

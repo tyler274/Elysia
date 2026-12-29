@@ -2,29 +2,83 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use async_trait::async_trait;
 use core::any::Any;
-use elysia_core::error::Result;
+use elysia_core::error::{FsError, Result};
+use sync::mutex::Mutex;
 use vfs::{Inode, InodeId, attr::FileAttr};
 
-use super::{Cluster, Fat32Operations, reader::Fat32Reader};
+use super::{
+    Cluster, Fat32Operations, FatTaskCpu, dir::update_dir_entry_file_meta, reader::Fat32Reader,
+};
+
+struct FileMutState {
+    root: Cluster,
+    attr: FileAttr,
+}
 
 pub struct Fat32FileNode<T: Fat32Operations> {
-    reader: Fat32Reader<T>,
-    attr: FileAttr,
+    fs: Arc<T>,
+    parent_dir: Cluster,
+    dir_entry_offset: u64,
+    state: Mutex<FileMutState, FatTaskCpu>,
     id: InodeId,
 }
 
 impl<T: Fat32Operations> Fat32FileNode<T> {
+    #[cfg(test)]
     pub fn new(fs: Arc<T>, root: Cluster, attr: FileAttr) -> Result<Self> {
+        Self::with_parent(fs, Cluster(0), u64::MAX, root, attr)
+    }
+
+    pub fn with_parent(
+        fs: Arc<T>,
+        parent_dir: Cluster,
+        dir_entry_offset: u64,
+        root: Cluster,
+        attr: FileAttr,
+    ) -> Result<Self> {
         if attr.size > 0 && root.0 == 0 {
-            return Err(elysia_core::error::FsError::InvalidFs.into());
+            return Err(FsError::InvalidFs.into());
         }
         let id = InodeId::from_fsid_and_inodeid(fs.id() as _, root.value() as _);
 
         Ok(Self {
-            reader: Fat32Reader::new(fs, root, attr.size),
-            attr,
+            fs,
+            parent_dir,
+            dir_entry_offset,
+            state: Mutex::new(FileMutState { root, attr }),
             id,
         })
+    }
+
+    async fn ensure_chain_len(
+        &self,
+        root: &mut Cluster,
+        target_bytes: u64,
+    ) -> Result<alloc::vec::Vec<Cluster>> {
+        let bpc = self.fs.bytes_per_cluster() as u64;
+        if bpc == 0 {
+            return Err(FsError::InvalidFs.into());
+        }
+        let needed = if target_bytes == 0 {
+            0usize
+        } else {
+            usize::try_from(target_bytes.div_ceil(bpc)).map_err(|_| FsError::OutOfBounds)?
+        };
+        let mut chain = if root.0 == 0 {
+            alloc::vec::Vec::new()
+        } else {
+            self.fs.collect_clusters(*root, needed.max(1)).await?
+        };
+        while chain.len() < needed {
+            let next = self.fs.alloc_cluster().await?;
+            if let Some(&prev) = chain.last() {
+                self.fs.link_cluster(prev, next).await?;
+            } else {
+                *root = next;
+            }
+            chain.push(next);
+        }
+        Ok(chain)
     }
 }
 
@@ -35,11 +89,144 @@ impl<T: Fat32Operations> Inode for Fat32FileNode<T> {
     }
 
     async fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
-        self.reader.read_at(offset, buf).await
+        let (root, size) = {
+            let st = self.state.lock().await;
+            (st.root, st.attr.size)
+        };
+        Fat32Reader::new(self.fs.clone(), root, size)
+            .read_at(offset, buf)
+            .await
+    }
+
+    async fn write_at(&self, offset: u64, buf: &[u8]) -> Result<usize> {
+        if self.dir_entry_offset == u64::MAX {
+            return Err(FsError::ReadOnlyFilesystem.into());
+        }
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let end_off = offset
+            .checked_add(buf.len() as u64)
+            .ok_or(FsError::OutOfBounds)?;
+        if end_off > u32::MAX as u64 {
+            return Err(FsError::OutOfBounds.into());
+        }
+        let sector_size = self.fs.sector_size();
+        let bpc = self.fs.bytes_per_cluster();
+        if sector_size == 0 || bpc == 0 {
+            return Err(FsError::InvalidFs.into());
+        }
+
+        let mut st = self.state.lock().await;
+        let mut root = st.root;
+        let new_size = st.attr.size.max(end_off);
+        let chain = self.ensure_chain_len(&mut root, new_size).await?;
+
+        let mut written = 0usize;
+        while written < buf.len() {
+            let cur = offset + written as u64;
+            let cluster_idx = (cur / bpc as u64) as usize;
+            let off_in_cluster = (cur % bpc as u64) as usize;
+            let sec_idx = off_in_cluster / sector_size;
+            let off_in_sec = off_in_cluster % sector_size;
+            let cluster = *chain.get(cluster_idx).ok_or(FsError::OutOfBounds)?;
+            let sector = self
+                .fs
+                .cluster_to_sectors(cluster)?
+                .nth(sec_idx)
+                .ok_or(FsError::InvalidFs)?;
+            let chunk = (sector_size - off_in_sec).min(buf.len() - written);
+            let n = self
+                .fs
+                .write_sector(sector, off_in_sec, &buf[written..written + chunk])
+                .await?;
+            if n == 0 {
+                break;
+            }
+            written += n;
+        }
+
+        let final_size = st.attr.size.max(offset + written as u64);
+        st.root = root;
+        st.attr.size = final_size;
+        update_dir_entry_file_meta(
+            &self.fs,
+            self.parent_dir,
+            self.dir_entry_offset,
+            root,
+            final_size as u32,
+            st.attr.mtime,
+        )
+        .await?;
+        self.fs.flush_metadata().await?;
+        Ok(written)
+    }
+
+    async fn truncate(&self, size: u64) -> Result<()> {
+        if self.dir_entry_offset == u64::MAX {
+            return Err(FsError::ReadOnlyFilesystem.into());
+        }
+        if size > u32::MAX as u64 {
+            return Err(FsError::OutOfBounds.into());
+        }
+        let bpc = self.fs.bytes_per_cluster() as u64;
+        if bpc == 0 {
+            return Err(FsError::InvalidFs.into());
+        }
+        let mut st = self.state.lock().await;
+        let mut root = st.root;
+        if size == 0 {
+            if root.0 != 0 {
+                self.fs.free_chain(root).await?;
+                root = Cluster(0);
+            }
+        } else if size > st.attr.size {
+            let _ = self.ensure_chain_len(&mut root, size).await?;
+        } else if root.0 != 0 {
+            let keep = usize::try_from(size.div_ceil(bpc)).map_err(|_| FsError::OutOfBounds)?;
+            let cur_chain = self
+                .fs
+                .collect_clusters(
+                    root,
+                    usize::try_from(st.attr.size.div_ceil(bpc))
+                        .unwrap_or(keep)
+                        .max(keep),
+                )
+                .await?;
+            if cur_chain.len() > keep {
+                let tail_start = cur_chain[keep];
+                if keep > 0 {
+                    self.fs.set_eoc(cur_chain[keep - 1]).await?;
+                } else {
+                    root = Cluster(0);
+                }
+                self.fs.free_chain(tail_start).await?;
+            }
+        }
+        st.root = root;
+        st.attr.size = size;
+        update_dir_entry_file_meta(
+            &self.fs,
+            self.parent_dir,
+            self.dir_entry_offset,
+            root,
+            size as u32,
+            st.attr.mtime,
+        )
+        .await?;
+        self.fs.flush_metadata().await
+    }
+
+    async fn sync(&self) -> Result<()> {
+        self.fs.sync_dev().await
+    }
+
+    async fn datasync(&self) -> Result<()> {
+        self.fs.sync_dev().await
     }
 
     async fn getattr(&self) -> Result<FileAttr> {
-        Ok(self.attr.clone())
+        Ok(self.state.lock().await.attr.clone())
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -116,10 +303,20 @@ pub mod test {
             Ok((start as u32..end as u32).map(Sector))
         }
 
-        fn iter_clusters(&self, root: Cluster) -> impl Iterator<Item = Result<Cluster>> {
+        async fn collect_clusters(
+            &self,
+            root: Cluster,
+            max_clusters: usize,
+        ) -> Result<Vec<Cluster>> {
             // Assume a simple contiguous chain for testing.
-            let num_clusters = self.file_data.len().div_ceil(self.sectors_per_cluster);
-            (0..num_clusters).map(move |i| Ok(Cluster((root.value() + i) as u32)))
+            let num_clusters = self
+                .file_data
+                .len()
+                .div_ceil(self.sectors_per_cluster)
+                .min(max_clusters);
+            Ok((0..num_clusters)
+                .map(|i| Cluster((root.value() + i) as u32))
+                .collect())
         }
     }
 

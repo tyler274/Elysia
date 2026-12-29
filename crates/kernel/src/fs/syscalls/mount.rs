@@ -79,11 +79,8 @@ fn cap_ok(ctx: &ProcessCtx) -> Result<(bool, bool)> {
 fn blkdev_opt(name: Option<&str>) -> Option<Box<dyn BlockDevice>> {
     #[cfg(target_arch = "x86_64")]
     return name.and_then(|n| {
-        crate::drivers::virtio::block_device_by_name(n).or_else(|| {
-            (n.strip_prefix("/dev/").unwrap_or(n) == "nvme0n1")
-                .then(crate::drivers::nvme::primary_nvme_block_device)
-                .flatten()
-        })
+        crate::drivers::virtio::block_device_by_name(n)
+            .or_else(|| crate::drivers::nvme::nvme_block_device_by_name(n))
     });
     #[cfg(not(target_arch = "x86_64"))]
     {
