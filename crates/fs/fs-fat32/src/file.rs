@@ -71,6 +71,7 @@ impl<T: Fat32Operations> Fat32FileNode<T> {
         };
         while chain.len() < needed {
             let next = self.fs.alloc_cluster().await?;
+            self.fs.zero_cluster(next).await?;
             if let Some(&prev) = chain.last() {
                 self.fs.link_cluster(prev, next).await?;
             } else {
@@ -79,6 +80,41 @@ impl<T: Fat32Operations> Fat32FileNode<T> {
             chain.push(next);
         }
         Ok(chain)
+    }
+
+    async fn zero_range(&self, chain: &[Cluster], start: u64, end: u64) -> Result<()> {
+        if start >= end {
+            return Ok(());
+        }
+        let sector_size = self.fs.sector_size();
+        let bpc = self.fs.bytes_per_cluster();
+        if sector_size == 0 || bpc == 0 {
+            return Err(FsError::InvalidFs.into());
+        }
+        let zeros = alloc::vec![0u8; sector_size];
+        let mut cur = start;
+        while cur < end {
+            let cluster_idx = (cur / bpc as u64) as usize;
+            let off_in_cluster = (cur % bpc as u64) as usize;
+            let sec_idx = off_in_cluster / sector_size;
+            let off_in_sec = off_in_cluster % sector_size;
+            let cluster = *chain.get(cluster_idx).ok_or(FsError::OutOfBounds)?;
+            let sector = self
+                .fs
+                .cluster_to_sectors(cluster)?
+                .nth(sec_idx)
+                .ok_or(FsError::InvalidFs)?;
+            let chunk = ((sector_size - off_in_sec) as u64).min(end - cur) as usize;
+            let n = self
+                .fs
+                .write_sector(sector, off_in_sec, &zeros[..chunk])
+                .await?;
+            if n == 0 {
+                break;
+            }
+            cur += n as u64;
+        }
+        Ok(())
     }
 }
 
@@ -118,9 +154,13 @@ impl<T: Fat32Operations> Inode for Fat32FileNode<T> {
         }
 
         let mut st = self.state.lock().await;
+        let old_size = st.attr.size;
         let mut root = st.root;
-        let new_size = st.attr.size.max(end_off);
+        let new_size = old_size.max(end_off);
         let chain = self.ensure_chain_len(&mut root, new_size).await?;
+        if offset > old_size {
+            self.zero_range(&chain, old_size, offset).await?;
+        }
 
         let mut written = 0usize;
         while written < buf.len() {
@@ -181,7 +221,9 @@ impl<T: Fat32Operations> Inode for Fat32FileNode<T> {
                 root = Cluster(0);
             }
         } else if size > st.attr.size {
-            let _ = self.ensure_chain_len(&mut root, size).await?;
+            let old_size = st.attr.size;
+            let chain = self.ensure_chain_len(&mut root, size).await?;
+            self.zero_range(&chain, old_size, size).await?;
         } else if root.0 != 0 {
             let keep = usize::try_from(size.div_ceil(bpc)).map_err(|_| FsError::OutOfBounds)?;
             let cur_chain = self

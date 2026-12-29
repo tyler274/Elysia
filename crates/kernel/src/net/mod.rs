@@ -605,10 +605,22 @@ impl UdpSocket {
         f(sockets().lock_save_irq().get_mut(self.handle))
     }
     fn bind_port(&self, port: u16) -> Result<(), KernelError> {
+        let port = if port == 0 {
+            tcp::alloc_ephemeral_port()
+        } else {
+            port
+        };
         self.with_udp(|s| s.bind(port))
             .map_err(|_| KernelError::InUse)?;
         *self.local_port.lock_save_irq() = Some(port);
         Ok(())
+    }
+    fn alloc_udp_buf(len: usize) -> Result<Vec<u8>, KernelError> {
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(len)
+            .map_err(|_| KernelError::NoMemory)?;
+        buf.resize(len, 0);
+        Ok(buf)
     }
     fn ensure_bound(&self) -> Result<(), KernelError> {
         if self.local_port.lock_save_irq().is_some() {
@@ -667,7 +679,7 @@ impl SocketOps for UdpSocket {
         }
         let ep: IpEndpoint = addr.try_into()?;
         self.ensure_bound()?;
-        let mut kbuf = vec![0u8; count];
+        let mut kbuf = Self::alloc_udp_buf(count)?;
         if count > 0 {
             copy_from_user_slice(buf, &mut kbuf).await?;
         }
@@ -694,7 +706,7 @@ impl SocketOps for UdpSocket {
         _a: Option<SockAddr>,
     ) -> Result<(usize, Option<SockAddr>), KernelError> {
         self.ensure_bound()?;
-        let mut kbuf = vec![0u8; count];
+        let mut kbuf = Self::alloc_udp_buf(count.min(65_507))?;
         let mut got = self.try_recv(&mut kbuf)?;
         if got.is_none() {
             if ctx.flags.contains(elysia_lib::fs::OpenFlags::O_NONBLOCK) {

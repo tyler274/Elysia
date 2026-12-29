@@ -1023,11 +1023,43 @@ impl<T: Fat32Operations> Inode for Fat32DirNode<T> {
             .as_any()
             .downcast_ref::<Self>()
             .ok_or(FsError::InvalidInput)?;
+        if old_dir.root == self.root && old_name == new_name {
+            return Ok(());
+        }
         let Some(src) = old_dir.find_entry(old_name).await? else {
             return Err(FsError::NotFound.into());
         };
+        if old_dir.root != self.root && src.attr.file_type == FileType::Directory {
+            // Walk target ancestors via `..` (bounded) to prevent directory cycles.
+            let mut cur = self.root;
+            for _ in 0..1024 {
+                if cur == src.cluster {
+                    return Err(FsError::InvalidInput.into());
+                }
+                if cur.0 == 0 {
+                    break;
+                }
+                let parent_dir = Self::new(self.fs.clone(), cur, FileAttr::default());
+                let Some(dotdot) = parent_dir.find_entry("..").await? else {
+                    break;
+                };
+                if dotdot.cluster == cur || dotdot.cluster.0 == 0 {
+                    break;
+                }
+                cur = dotdot.cluster;
+            }
+        }
         let existing_dst = self.find_entry(new_name).await?;
         if let Some(ref dst) = existing_dst {
+            if old_dir.root == self.root && dst.entry_slot == src.entry_slot {
+                // Case-alias rename onto the exact same directory slot.
+                if new_name == src.name {
+                    return Ok(());
+                }
+                let _new_slot = self.write_named_entry(new_name, src.raw).await?;
+                old_dir.mark_deleted(&src).await?;
+                return self.fs.sync_dev().await;
+            }
             if no_replace {
                 return Err(FsError::AlreadyExists.into());
             }
@@ -1605,8 +1637,98 @@ mod test {
         let n = file2.read_at(0, &mut out).await.expect("read back");
         assert_eq!(&out[..n], b"UPDATED");
 
-        root2.unlink("elysia-kernel.efi").await.expect("unlink");
-        assert!(root2.lookup("elysia-kernel.efi").await.is_err());
+        // Self-rename fast path and case-alias rename must preserve entry & data.
+        root2
+            .rename_from(
+                root2.clone(),
+                "elysia-kernel.efi",
+                "elysia-kernel.efi",
+                true,
+            )
+            .await
+            .expect("self-rename ok");
+        root2
+            .rename_from(
+                root2.clone(),
+                "elysia-kernel.efi",
+                "ELYSIA-KERNEL.EFI",
+                true,
+            )
+            .await
+            .expect("case-alias rename ok");
+        let aliased = root2.lookup("ELYSIA-KERNEL.EFI").await.expect("aliased");
+        let mut out_alias = vec![0u8; 7];
+        assert_eq!(aliased.read_at(0, &mut out_alias).await.unwrap(), 7);
+        assert_eq!(&out_alias, b"UPDATED");
+
+        // Directory cycle guard: moving ancestor directory into its own child must fail.
+        let parent = root2
+            .create(
+                "parent",
+                FileType::Directory,
+                FilePermissions::from_bits_retain(0o755),
+                None,
+            )
+            .await
+            .expect("mkdir parent");
+        let child = parent
+            .create(
+                "child",
+                FileType::Directory,
+                FilePermissions::from_bits_retain(0o755),
+                None,
+            )
+            .await
+            .expect("mkdir child");
+        assert!(
+            child
+                .rename_from(root2.clone(), "parent", "looped", false)
+                .await
+                .is_err()
+        );
+
+        // Sparse hole / extending truncate over a previously written & unlinked cluster must read zeros.
+        let victim = root2
+            .create(
+                "victim.bin",
+                FileType::File,
+                FilePermissions::from_bits_retain(0o644),
+                None,
+            )
+            .await
+            .expect("create victim");
+        victim
+            .write_at(0, &vec![0xEEu8; 512])
+            .await
+            .expect("poison cluster");
+        drop(victim);
+        root2.unlink("victim.bin").await.expect("unlink victim");
+
+        let sparse = root2
+            .create(
+                "sparse.bin",
+                FileType::File,
+                FilePermissions::from_bits_retain(0o644),
+                None,
+            )
+            .await
+            .expect("create sparse");
+        sparse.write_at(0, b"AB").await.expect("write head");
+        sparse
+            .write_at(600, b"Z")
+            .await
+            .expect("sparse write past cluster");
+        let mut hole = vec![0xFFu8; 601];
+        assert_eq!(sparse.read_at(0, &mut hole).await.unwrap(), 601);
+        assert_eq!(&hole[..2], b"AB");
+        assert!(
+            hole[2..600].iter().all(|&b| b == 0),
+            "sparse hole must be zero-filled"
+        );
+        assert_eq!(hole[600], b'Z');
+
+        root2.unlink("ELYSIA-KERNEL.EFI").await.expect("unlink");
+        assert!(root2.lookup("ELYSIA-KERNEL.EFI").await.is_err());
     }
 
     #[test]
