@@ -1069,7 +1069,7 @@ impl Ext4 {
         let mut inode = self
             .create_inode(InodeCreationOptions {
                 file_type: FileType::Symlink,
-                mode: InodeMode::S_IFLNK,
+                mode: InodeMode::S_IFLNK | InodeMode::from_bits_truncate(0o777),
                 uid,
                 gid,
                 time,
