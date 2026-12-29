@@ -21,11 +21,20 @@ use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use riscv64::elf::parse_exec;
-use riscv64::sbi::{SbiError, SbiExtensionId, SbiSpecVersion, Sbiret, SrstReason, SrstType, fid};
+use riscv64::hwprobe::{
+    BASE_BEHAVIOR_IMA, KEY_BASE_BEHAVIOR, KEY_IMA_EXT_0, RiscvHwprobeInfo, RiscvHwprobePair,
+};
+use riscv64::irq::{ClintLayout, PlicLayout, next_timer_deadline};
+use riscv64::rvv::{RvvConfig, Vtype, validate_vl};
+use riscv64::sbi::{
+    AtomicHsmLatch, HsmState, SbiError, SbiExtensionId, SbiSpecVersion, Sbiret, SrstReason,
+    SrstType, fid, validate_hart_start_addr,
+};
 use riscv64::sv_mmu::{
     PTE_A, PTE_D, PTE_G, PTE_R, PTE_U, PTE_V, PTE_W, PTE_X, PageLevel, Pte64, Satp, SatpMode,
     is_canonical_va,
 };
+use riscv64::trap::{Sstatus, TrapCause};
 
 /// Harts with an ID at or above this park in `_start` and are never started.
 const MAX_HARTS: usize = 8;
@@ -693,7 +702,6 @@ struct UserFrame {
     _pad: u64,
 }
 
-const SCAUSE_ECALL_U: u64 = 8;
 const SYS_WRITE: u64 = 64;
 const SYS_EXIT: u64 = 93;
 const SYS_EXIT_GROUP: u64 = 94;
@@ -800,7 +808,7 @@ extern "C" fn user_trap(frame: &mut UserFrame) {
             options(nomem, nostack),
         );
     }
-    if scause != SCAUSE_ECALL_U {
+    if !TrapCause::from_scause(scause).is_user_ecall() {
         println!(
             "elysia-riscv64: PID 1 killed by trap scause={scause:#x} stval={stval:#x} sepc={:#x}",
             frame.sepc
@@ -882,8 +890,6 @@ unsafe extern "C" {
 static SATP: AtomicU64 = AtomicU64::new(0);
 static ONLINE: AtomicU32 = AtomicU32::new(1);
 
-const HSM_STATUS_STOPPED: u64 = 1;
-
 extern "C" fn boot_main(hartid: u64, dtb: u64) -> ! {
     install_trap_vector();
     USE_DBCN.store(sbi_probe(SbiExtensionId::DebugConsole), Ordering::Relaxed);
@@ -937,6 +943,7 @@ extern "C" fn boot_main(hartid: u64, dtb: u64) -> ! {
     println!("elysia-riscv64: W^X probe faulted on store to .rodata as expected");
 
     let mut started = 0u32;
+    let hsm_latches: [AtomicHsmLatch; MAX_HARTS] = core::array::from_fn(|_| AtomicHsmLatch::new());
     for target in 0..MAX_HARTS as u64 {
         if target == hartid {
             continue;
@@ -948,11 +955,19 @@ extern "C" fn boot_main(hartid: u64, dtb: u64) -> ! {
             0,
             0,
         )
-        .into_result();
-        if status != Ok(HSM_STATUS_STOPPED) {
+        .into_result()
+        .and_then(|raw| HsmState::from_raw(raw).map_err(|_| SbiError::InvalidParam));
+        if !matches!(status, Ok(st) if st.can_start()) {
+            continue;
+        }
+        if !hsm_latches[target as usize].try_claim_start() {
             continue;
         }
         let entry = _secondary_start as *const () as u64;
+        assert!(
+            validate_hart_start_addr(entry).is_ok(),
+            "secondary entry address invalid for SBI HSM"
+        );
         match ecall(
             SbiExtensionId::Hsm.raw(),
             fid::HSM_HART_START,
@@ -967,16 +982,42 @@ extern "C" fn boot_main(hartid: u64, dtb: u64) -> ! {
         }
     }
 
-    let deadline = read_time() + 5 * TIMEBASE_HZ;
-    while ONLINE.load(Ordering::Acquire) < started + 1 {
+    let total_harts = started + 1;
+    let deadline =
+        next_timer_deadline(read_time(), 5 * TIMEBASE_HZ).expect("timer deadline overflow");
+    while ONLINE.load(Ordering::Acquire) < total_harts {
         assert!(read_time() < deadline, "secondary harts did not report in");
         core::hint::spin_loop();
     }
 
+    let plic = PlicLayout::qemu_virt(total_harts).expect("valid QEMU virt PLIC");
+    let clint = ClintLayout::qemu_virt(total_harts).expect("valid QEMU virt CLINT");
+    assert!(plic.supervisor_context(hartid as u32).is_ok());
+    assert!(clint.mtimecmp_addr(hartid as u32).is_ok());
+
+    let hw = RiscvHwprobeInfo::rv64gc_default();
+    let mut pairs = [
+        RiscvHwprobePair::query(KEY_BASE_BEHAVIOR),
+        RiscvHwprobePair::query(KEY_IMA_EXT_0),
+        RiscvHwprobePair::query(999),
+    ];
+    hw.evaluate_pairs(&mut pairs);
+    assert_eq!(pairs[0].value, BASE_BEHAVIOR_IMA);
+    assert_eq!(pairs[2], RiscvHwprobePair { key: -1, value: 0 });
+
+    let rvv_cfg = RvvConfig::new(128, 64).expect("valid RVV config");
+    let vt = Vtype::from_raw((1 << 3) | 1).expect("valid vtype E16/M2");
+    assert!(validate_vl(rvv_cfg, vt, 16) && !validate_vl(rvv_cfg, vt, 17));
+    assert!(
+        Sstatus::from_raw(1 << 8)
+            .prepare_user_return()
+            .is_valid_user_return()
+    );
+
     println!(
-        "RISCV64_VIRT_OK harts_online={}/{} sv39=on wx_probe=faulted",
+        "RISCV64_VIRT_OK harts_online={}/{} sv39=on wx_probe=faulted hwprobe=ok plic_clint=ok rvv_val=ok trap_dec=ok hsm=ok",
         ONLINE.load(Ordering::Acquire),
-        started + 1
+        total_harts
     );
 
     let entry = load_init();

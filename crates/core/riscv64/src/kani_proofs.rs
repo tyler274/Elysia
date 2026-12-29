@@ -247,3 +247,135 @@ fn kani_segment_page_end_never_overflows() {
         assert_eq!(page_end, u64::MAX);
     }
 }
+
+#[kani::proof]
+fn kani_hwprobe_fail_closed_and_bounds() {
+    use crate::hwprobe::{
+        IMA_EXT_0_V, IMA_EXT_0_ZICBOZ, KEY_VECTOR_UNALIGNED_PERF, KEY_ZICBOZ_BLOCK_SIZE,
+        MAX_HWPROBE_PAIRS, RISCV_HWPROBE_WHICH_CPUS, RiscvHwprobeInfo, RiscvHwprobePair,
+        validate_hwprobe_args,
+    };
+
+    let info = RiscvHwprobeInfo {
+        mvendorid: kani::any(),
+        marchid: kani::any(),
+        mimpid: kani::any(),
+        base_behavior: kani::any(),
+        ima_ext_0: kani::any(),
+        misaligned_scalar: kani::any(),
+        misaligned_vector: kani::any(),
+        zicbop_block_size: kani::any(),
+        zicboz_block_size: kani::any(),
+        zicbom_block_size: kani::any(),
+    };
+    let key: i64 = kani::any();
+    let mut pair = [RiscvHwprobePair::query(key)];
+    info.evaluate_pairs(&mut pair);
+    if key == KEY_ZICBOZ_BLOCK_SIZE && (info.ima_ext_0 & IMA_EXT_0_ZICBOZ) == 0 {
+        assert_eq!(pair[0].key, -1);
+        assert_eq!(pair[0].value, 0);
+    }
+    if key == KEY_VECTOR_UNALIGNED_PERF && (info.ima_ext_0 & IMA_EXT_0_V) == 0 {
+        assert_eq!(pair[0].key, -1);
+        assert_eq!(pair[0].value, 0);
+    }
+    if pair[0].key == -1 {
+        assert_eq!(pair[0].value, 0);
+    }
+
+    let n: usize = kani::any();
+    let cpusetsize: usize = kani::any();
+    let has_cpus: bool = kani::any();
+    let flags: u32 = kani::any();
+    if validate_hwprobe_args(n, cpusetsize, has_cpus, flags).is_ok() {
+        assert!(n <= MAX_HWPROBE_PAIRS);
+        assert_eq!(flags & !RISCV_HWPROBE_WHICH_CPUS, 0);
+        assert_eq!(cpusetsize != 0, has_cpus);
+        if (flags & RISCV_HWPROBE_WHICH_CPUS) != 0 {
+            assert!(has_cpus);
+        }
+    }
+}
+
+#[kani::proof]
+fn kani_plic_clint_no_overflow_and_bounds() {
+    use crate::irq::{ClintLayout, PlicLayout, next_timer_deadline, priority_is_masked};
+
+    let base: u64 = kani::any();
+    let nsrc: u32 = kani::any();
+    let nctx: u32 = kani::any();
+    let src: u32 = kani::any();
+    let ctx: u32 = kani::any();
+    if let Ok(plic) = PlicLayout::new(base, nsrc, nctx) {
+        assert_eq!(base & 0xFFF, 0);
+        if plic.priority_addr(src).is_ok() {
+            assert!(src >= 1 && src <= nsrc);
+        }
+        if let Ok((_addr, bit)) = plic.enable_bit(ctx, src) {
+            assert!(ctx < nctx && src >= 1 && src <= nsrc && bit < 32);
+        }
+    }
+
+    let prio: u32 = kani::any();
+    let thresh: u32 = kani::any();
+    if prio == 0 || prio <= thresh {
+        assert!(priority_is_masked(prio, thresh));
+    } else {
+        assert!(!priority_is_masked(prio, thresh));
+    }
+
+    let harts: u32 = kani::any();
+    let hart: u32 = kani::any();
+    if let Ok(clint) = ClintLayout::new(base, harts) {
+        if clint.mtimecmp_addr(hart).is_ok() {
+            assert!(hart < harts);
+        }
+    }
+
+    let now: u64 = kani::any();
+    let delta: u64 = kani::any();
+    if let Some(dl) = next_timer_deadline(now, delta) {
+        assert!(delta > 0 && dl > now);
+    }
+}
+
+#[kani::proof]
+fn kani_trap_sstatus_and_rvv_soundness() {
+    use crate::rvv::{RvvConfig, Vtype, validate_vl};
+    use crate::sbi::{HsmState, validate_hart_start_addr};
+    use crate::trap::{Sstatus, TrapCause};
+
+    let scause: u64 = kani::any();
+    let cause = TrapCause::from_scause(scause);
+    assert_eq!(cause.is_interrupt(), (scause >> 63) != 0);
+
+    let raw_sstatus: u64 = kani::any();
+    let prep = Sstatus::from_raw(raw_sstatus).prepare_user_return();
+    assert!(prep.is_valid_user_return());
+
+    let vlen: u32 = kani::any();
+    let elen: u32 = kani::any();
+    let raw_vt: u64 = kani::any();
+    let vl: u32 = kani::any();
+    if let Ok(cfg) = RvvConfig::new(vlen, elen) {
+        assert!(cfg.context_bytes().is_some());
+        if let Ok(vt) = Vtype::from_raw(raw_vt) {
+            if validate_vl(cfg, vt, vl) {
+                assert!(!vt.vill);
+                assert!(vt.vsew.bits() <= elen);
+                assert!(vl <= vt.vlmax(cfg).unwrap());
+            }
+        }
+    }
+
+    let hsm_raw: u64 = kani::any();
+    if let Ok(st) = HsmState::from_raw(hsm_raw) {
+        assert_eq!(st.can_start(), matches!(st, HsmState::Stopped));
+        assert_eq!(st.can_stop(), matches!(st, HsmState::Started));
+    }
+
+    let addr: u64 = kani::any();
+    if validate_hart_start_addr(addr).is_ok() {
+        assert!(addr != 0 && (addr & 0x3) == 0 && addr < (1u64 << 56));
+    }
+}

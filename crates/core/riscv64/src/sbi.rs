@@ -41,10 +41,103 @@ pub mod fid {
     pub const HSM_HART_STOP: u32 = 1;
     /// HSM: `sbi_hart_get_status`.
     pub const HSM_HART_GET_STATUS: u32 = 2;
+    /// HSM: `sbi_hart_suspend`.
+    pub const HSM_HART_SUSPEND: u32 = 3;
     /// SRST: `sbi_system_reset`.
     pub const SRST_SYSTEM_RESET: u32 = 0;
     /// DBCN: `sbi_debug_console_write_byte`.
     pub const DBCN_WRITE_BYTE: u32 = 2;
+}
+
+/// `SBI v2.0` HSM hart lifecycle states (`sbi_hart_get_status`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+pub enum HsmState {
+    /// Hart is actively executing in S-mode or lower.
+    Started = 0,
+    /// Hart is stopped and eligible for `sbi_hart_start`.
+    Stopped = 1,
+    /// Start request pending in M-mode firmware.
+    StartPending = 2,
+    /// Stop request pending in M-mode firmware.
+    StopPending = 3,
+    /// Hart is suspended in a low-power retentive/non-retentive state.
+    Suspended = 4,
+    /// Suspend request pending.
+    SuspendPending = 5,
+    /// Resume request pending.
+    ResumePending = 6,
+}
+
+impl HsmState {
+    /// Decodes a raw `sbiret.value` from `sbi_hart_get_status`.
+    #[inline]
+    pub const fn from_raw(raw: u64) -> Result<Self, RiscvMmuError> {
+        match raw {
+            0 => Ok(Self::Started),
+            1 => Ok(Self::Stopped),
+            2 => Ok(Self::StartPending),
+            3 => Ok(Self::StopPending),
+            4 => Ok(Self::Suspended),
+            5 => Ok(Self::SuspendPending),
+            6 => Ok(Self::ResumePending),
+            _ => Err(RiscvMmuError::InvalidSbiParam),
+        }
+    }
+
+    /// Returns `true` if `sbi_hart_start` is legal from this state.
+    #[inline]
+    pub const fn can_start(self) -> bool {
+        matches!(self, Self::Stopped)
+    }
+
+    /// Returns `true` if `sbi_hart_stop` is legal from this state.
+    #[inline]
+    pub const fn can_stop(self) -> bool {
+        matches!(self, Self::Started)
+    }
+}
+
+/// Validates a physical entry address passed to `sbi_hart_start`
+/// (must be non-zero, 4-byte aligned, and within 56-bit physical space).
+#[inline]
+pub const fn validate_hart_start_addr(addr: u64) -> Result<(), RiscvMmuError> {
+    if addr == 0 || (addr & 0x3) != 0 || addr > ((1u64 << 56) - 1) {
+        return Err(RiscvMmuError::InvalidSbiParam);
+    }
+    Ok(())
+}
+
+#[cfg(not(loom))]
+use core::sync::atomic::{AtomicU64, Ordering};
+#[cfg(loom)]
+use loom::sync::atomic::{AtomicU64, Ordering};
+
+/// Single-winner atomic hart-start latch preventing duplicate `sbi_hart_start` calls.
+#[derive(Debug, Default)]
+pub struct AtomicHsmLatch(AtomicU64);
+
+impl AtomicHsmLatch {
+    /// Creates an unclaimed latch (`0` = stopped/unclaimed, `1` = claimed).
+    #[inline]
+    pub fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    /// Attempts to claim the hart-start transition; returns `true` for exactly
+    /// one winning caller.
+    #[inline]
+    pub fn try_claim_start(&self) -> bool {
+        self.0
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Returns `true` if start has already been claimed.
+    #[inline]
+    pub fn is_claimed(&self) -> bool {
+        self.0.load(Ordering::Acquire) != 0
+    }
 }
 
 /// `sbi_system_reset` `reset_type` values.

@@ -3,16 +3,24 @@
 //! - [`pmp`]: Physical Memory Protection (`pmpcfg`, overflow-safe `NAPOT` decoder, lowest-index-wins `check_pmp_access`).
 //! - [`sbi`]: `SBI v2.0` Extension IDs, `Sbiret` error mapping, and `hart_mask` / `hart_mask_base` builder.
 //! - [`elf`]: overflow-checked static `ELF64` executable validation (user window, `W^X`, disjoint pages).
+//! - [`hwprobe`]: Linux `riscv_hwprobe(2)` ABI types, keys, flags, and fail-closed evaluator.
+//! - [`irq`]: `PLIC` and `CLINT` MMIO register layout calculators and timer deadline helpers.
+//! - [`trap`]: S-mode `scause` decoding and `sstatus` user-return / `SD` helpers.
+//! - [`rvv`]: `RVV 1.0` `VLEN`/`ELEN`, `vtype`, `vl`, and `VS`/`FS` context-state validation.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod elf;
+pub mod hwprobe;
+pub mod irq;
 pub mod pmp;
+pub mod rvv;
 pub mod sbi;
 pub mod sud;
 pub mod sv_mmu;
+pub mod trap;
 
 #[cfg(kani)]
 mod kani_proofs;
@@ -44,6 +52,14 @@ pub enum RiscvMmuError {
     InvalidPmpConfig,
     /// Invalid SBI parameter or `hart_mask` span (`> 64` harts from base).
     InvalidSbiParam,
+    /// Invalid `riscv_hwprobe(2)` flags, buffer count, or CPU-set arguments.
+    InvalidHwprobeParam,
+    /// Invalid PLIC or CLINT base address, source ID, context ID, or hart ID.
+    InvalidIrqParam,
+    /// Invalid `RVV 1.0` `VLEN`/`ELEN` configuration.
+    InvalidRvvConfig,
+    /// Invalid `RVV 1.0` `vtype` encoding.
+    InvalidVtype,
 }
 
 #[cfg(test)]
@@ -237,5 +253,188 @@ mod tests {
         );
         assert_eq!(SbiExtensionId::DebugConsole.raw(), 0x4442_434E);
         assert_eq!(SbiExtensionId::Srst.raw(), 0x5352_5354);
+    }
+
+    #[test]
+    fn hwprobe_keys_and_fail_closed() {
+        use crate::hwprobe::{
+            BASE_BEHAVIOR_IMA, IMA_EXT_0_C, IMA_EXT_0_FD, IMA_EXT_0_V, KEY_BASE_BEHAVIOR,
+            KEY_IMA_EXT_0, KEY_MVENDORID, KEY_VECTOR_UNALIGNED_PERF, KEY_ZICBOZ_BLOCK_SIZE,
+            MAX_HWPROBE_PAIRS, RISCV_HWPROBE_WHICH_CPUS, RiscvHwprobeInfo, RiscvHwprobePair,
+            validate_hwprobe_args,
+        };
+
+        let mut info = RiscvHwprobeInfo::rv64gc_default();
+        info.mvendorid = 0x5b7;
+        let mut pairs = [
+            RiscvHwprobePair::query(KEY_MVENDORID),
+            RiscvHwprobePair::query(KEY_BASE_BEHAVIOR),
+            RiscvHwprobePair::query(KEY_IMA_EXT_0),
+            RiscvHwprobePair::query(KEY_ZICBOZ_BLOCK_SIZE),
+            RiscvHwprobePair::query(KEY_VECTOR_UNALIGNED_PERF),
+            RiscvHwprobePair::query(999),
+        ];
+        info.evaluate_pairs(&mut pairs);
+        assert_eq!(
+            pairs[0],
+            RiscvHwprobePair {
+                key: KEY_MVENDORID,
+                value: 0x5b7
+            }
+        );
+        assert_eq!(pairs[1].value, BASE_BEHAVIOR_IMA);
+        assert_eq!(pairs[2].value, IMA_EXT_0_FD | IMA_EXT_0_C);
+        assert_eq!(pairs[3], RiscvHwprobePair { key: -1, value: 0 });
+        assert_eq!(pairs[4], RiscvHwprobePair { key: -1, value: 0 });
+        assert_eq!(pairs[5], RiscvHwprobePair { key: -1, value: 0 });
+
+        info.ima_ext_0 |= IMA_EXT_0_V;
+        assert_eq!(
+            info.evaluate_key(KEY_VECTOR_UNALIGNED_PERF),
+            Some(info.misaligned_vector)
+        );
+        assert_eq!(validate_hwprobe_args(4, 0, false, 0), Ok(()));
+        assert_eq!(
+            validate_hwprobe_args(4, 8, true, RISCV_HWPROBE_WHICH_CPUS),
+            Ok(())
+        );
+        assert_eq!(
+            validate_hwprobe_args(MAX_HWPROBE_PAIRS + 1, 0, false, 0),
+            Err(RiscvMmuError::InvalidHwprobeParam)
+        );
+        assert_eq!(
+            validate_hwprobe_args(1, 0, false, RISCV_HWPROBE_WHICH_CPUS),
+            Err(RiscvMmuError::InvalidHwprobeParam)
+        );
+        assert_eq!(
+            validate_hwprobe_args(1, 0, false, 1 << 5),
+            Err(RiscvMmuError::InvalidHwprobeParam)
+        );
+    }
+
+    #[test]
+    fn plic_and_clint_offsets_and_bounds() {
+        use crate::irq::{
+            ClintLayout, PlicLayout, VIRT_CLINT_BASE, VIRT_PLIC_BASE, deadline_expired,
+            next_timer_deadline, priority_is_masked,
+        };
+
+        let plic = PlicLayout::qemu_virt(4).unwrap();
+        assert_eq!(plic.priority_addr(10), Ok(VIRT_PLIC_BASE + 40));
+        assert_eq!(plic.priority_addr(0), Err(RiscvMmuError::InvalidIrqParam));
+        assert_eq!(plic.priority_addr(97), Err(RiscvMmuError::InvalidIrqParam));
+        assert_eq!(plic.pending_bit(33), Ok((VIRT_PLIC_BASE + 0x1004, 1)));
+        assert_eq!(plic.supervisor_context(0), Ok(1));
+        assert_eq!(plic.supervisor_context(3), Ok(7));
+        assert_eq!(
+            plic.supervisor_context(4),
+            Err(RiscvMmuError::InvalidIrqParam)
+        );
+        assert_eq!(plic.enable_bit(1, 10), Ok((VIRT_PLIC_BASE + 0x2080, 10)));
+        assert_eq!(plic.threshold_addr(1), Ok(VIRT_PLIC_BASE + 0x20_1000));
+        assert_eq!(plic.claim_complete_addr(1), Ok(VIRT_PLIC_BASE + 0x20_1004));
+        assert!(priority_is_masked(0, 0));
+        assert!(priority_is_masked(2, 2));
+        assert!(!priority_is_masked(3, 2));
+
+        let clint = ClintLayout::qemu_virt(4).unwrap();
+        assert_eq!(clint.msip_addr(2), Ok(VIRT_CLINT_BASE + 8));
+        assert_eq!(clint.mtimecmp_addr(2), Ok(VIRT_CLINT_BASE + 0x4010));
+        assert_eq!(clint.mtime_addr(), Ok(VIRT_CLINT_BASE + 0xBFF8));
+        assert_eq!(clint.msip_addr(4), Err(RiscvMmuError::InvalidIrqParam));
+        assert_eq!(next_timer_deadline(100, 0), None);
+        assert_eq!(next_timer_deadline(u64::MAX, 1), None);
+        assert_eq!(next_timer_deadline(100, 50), Some(150));
+        assert!(!deadline_expired(149, 150));
+        assert!(deadline_expired(150, 150));
+    }
+
+    #[test]
+    fn trap_scause_and_sstatus_helpers() {
+        use crate::trap::{
+            SCAUSE_INTERRUPT_BIT, SException, SInterrupt, SSTATUS_SPP, SSTATUS_SUM, Sstatus,
+            TrapCause,
+        };
+
+        assert_eq!(
+            TrapCause::from_scause(SCAUSE_INTERRUPT_BIT | 5),
+            TrapCause::Interrupt(SInterrupt::SupervisorTimer)
+        );
+        assert_eq!(
+            TrapCause::from_scause(SCAUSE_INTERRUPT_BIT | 9),
+            TrapCause::Interrupt(SInterrupt::SupervisorExternal)
+        );
+        assert!(TrapCause::from_scause(8).is_user_ecall());
+        assert!(TrapCause::from_scause(15).is_store_page_fault());
+        assert!(TrapCause::from_scause(12).is_page_fault());
+        assert_eq!(
+            TrapCause::from_scause(19),
+            TrapCause::Exception(SException::HardwareError)
+        );
+
+        let dirty = Sstatus::from_raw(SSTATUS_SPP | SSTATUS_SUM).with_vs(3);
+        assert!(!dirty.is_valid_user_return());
+        let prepared = dirty.prepare_user_return();
+        assert!(prepared.is_valid_user_return());
+        assert_eq!(prepared.vs_raw(), 3);
+        let clean = prepared.with_vs(2);
+        assert!(clean.is_valid_user_return());
+        assert_eq!(clean.raw() >> 63, 0);
+    }
+
+    #[test]
+    fn rvv_config_vtype_vl_and_hsm_state() {
+        use crate::rvv::{ExtContextState, RvvConfig, Vlmul, Vsew, Vtype, validate_vl};
+        use crate::sbi::{AtomicHsmLatch, HsmState, validate_hart_start_addr};
+
+        let cfg = RvvConfig::new(128, 64).unwrap();
+        assert_eq!(cfg.vlenb(), 16);
+        assert_eq!(cfg.context_bytes(), Some(512));
+        assert_eq!(RvvConfig::new(96, 64), Err(RiscvMmuError::InvalidRvvConfig));
+        assert_eq!(
+            RvvConfig::new(64, 128),
+            Err(RiscvMmuError::InvalidRvvConfig)
+        );
+
+        let vt = Vtype::from_raw((1 << 3) | 1).unwrap(); // E16, M2
+        assert_eq!((vt.vsew, vt.vlmul), (Vsew::E16, Vlmul::M2));
+        assert_eq!(vt.vlmax(cfg), Some(16));
+        assert!(validate_vl(cfg, vt, 16));
+        assert!(!validate_vl(cfg, vt, 17));
+
+        let bad_frac = Vtype::from_raw((3 << 3) | 5).unwrap(); // E64, Mf8 (illegal with ELEN=64)
+        assert_eq!(bad_frac.vlmax(cfg), None);
+        assert_eq!(Vtype::from_raw(4), Err(RiscvMmuError::InvalidVtype));
+        assert_eq!(
+            Vtype::from_raw((1u64 << 63) | 1),
+            Err(RiscvMmuError::InvalidVtype)
+        );
+        assert!(Vtype::from_raw(1u64 << 63).unwrap().vill);
+        assert!(!validate_vl(cfg, Vtype::from_raw(1u64 << 63).unwrap(), 0));
+
+        assert!(ExtContextState::Dirty.needs_save());
+        assert_eq!(ExtContextState::Dirty.after_save(), ExtContextState::Clean);
+        assert_eq!(ExtContextState::Off.after_restore(), ExtContextState::Off);
+
+        assert_eq!(HsmState::from_raw(1), Ok(HsmState::Stopped));
+        assert!(HsmState::Stopped.can_start());
+        assert!(!HsmState::Started.can_start());
+        assert!(HsmState::Started.can_stop());
+        assert_eq!(HsmState::from_raw(99), Err(RiscvMmuError::InvalidSbiParam));
+        assert_eq!(validate_hart_start_addr(0x8020_0000), Ok(()));
+        assert_eq!(
+            validate_hart_start_addr(0x8020_0002),
+            Err(RiscvMmuError::InvalidSbiParam)
+        );
+        assert_eq!(
+            validate_hart_start_addr(0),
+            Err(RiscvMmuError::InvalidSbiParam)
+        );
+
+        let latch = AtomicHsmLatch::new();
+        assert!(!latch.is_claimed());
+        assert!(latch.try_claim_start());
+        assert!(!latch.try_claim_start());
+        assert!(latch.is_claimed());
     }
 }

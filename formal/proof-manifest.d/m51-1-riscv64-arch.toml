@@ -1,0 +1,38 @@
+[[entry]]
+proof = "formal/verus/m51_1_riscv64_arch.rs"
+targets = [
+    "crates/core/riscv64/src/hwprobe.rs",
+    "crates/core/riscv64/src/irq.rs",
+    "crates/core/riscv64/src/trap.rs",
+    "crates/core/riscv64/src/rvv.rs",
+    "crates/core/riscv64/src/sbi.rs",
+]
+symbols = [
+    "priority_is_masked",
+    "next_timer_deadline",
+    "validate_hwprobe_args",
+    "prepare_user_return",
+    "validate_hart_start_addr",
+    "context_bytes",
+    "can_start",
+    "can_stop",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/M51_1Riscv64Arch.lean"
+targets = [
+    "crates/core/riscv64/src/hwprobe.rs",
+    "crates/core/riscv64/src/irq.rs",
+    "crates/core/riscv64/src/rvv.rs",
+    "crates/core/riscv64/src/sbi.rs",
+]
+symbols = [
+    "priority_is_masked",
+    "next_timer_deadline",
+    "validate_hwprobe_args",
+    "context_bytes",
+    "can_start",
+    "can_stop",
+]
+binding = "model-bound"

@@ -32,3 +32,22 @@ fn loom_sud_atomic_flag_monotonic_generation() {
         assert_eq!(flag.load().0, 2);
     });
 }
+
+#[test]
+fn loom_hsm_latch_single_winner() {
+    use crate::sbi::AtomicHsmLatch;
+
+    loom::model(|| {
+        let latch = Arc::new(AtomicHsmLatch::new());
+        let c1 = Arc::clone(&latch);
+        let c2 = Arc::clone(&latch);
+
+        let t1 = thread::spawn(move || c1.try_claim_start());
+        let t2 = thread::spawn(move || c2.try_claim_start());
+
+        let w1 = t1.join().unwrap();
+        let w2 = t2.join().unwrap();
+        assert_ne!(w1, w2);
+        assert!(latch.is_claimed());
+    });
+}
