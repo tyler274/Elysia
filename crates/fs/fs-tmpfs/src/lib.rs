@@ -924,6 +924,7 @@ impl<C: CpuOps> TmpFsSymlinkInode<C> {
             attr: SpinLockIrq::new(FileAttr {
                 id,
                 file_type: FileType::Symlink,
+                permissions: FilePermissions::from_bits_retain(0o777),
                 size: 0,
                 nlinks: 1,
                 ..Default::default()
@@ -1189,6 +1190,9 @@ mod tests {
                 .unwrap();
         }
         root.symlink("loop", Path::new("loop")).await.unwrap();
+        let sym_attr = root.lookup("1").await.unwrap().getattr().await.unwrap();
+        assert_eq!(sym_attr.file_type, FileType::Symlink);
+        assert_eq!(sym_attr.permissions.bits(), 0o777);
         assert_eq!(walk(&*root, "40").await.unwrap(), end.id());
         for first in ["41", "loop"] {
             let err = walk(&*root, first).await.unwrap_err();

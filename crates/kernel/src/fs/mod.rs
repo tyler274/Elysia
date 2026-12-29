@@ -1233,14 +1233,7 @@ impl VFS {
         let inode = parent
             .create(name, FileType::Socket, mode, Some(date()))
             .await?;
-        let mut attr = inode.getattr().await?;
-        let (uid, gid) = {
-            let c = task.creds.lock_save_irq();
-            (c.uid(), c.gid())
-        };
-        attr.uid = uid;
-        attr.gid = gid;
-        let _ = inode.setattr(attr).await;
+        assign_created_owner(&parent, &inode, task).await;
         notify_create(parent.id(), name, false).await;
         Ok(inode.id())
     }
@@ -1346,6 +1339,9 @@ impl VFS {
                 self.check_parent_ll(link, &parent, root, task, MAKE_SYM)
                     .await?;
                 parent.symlink(name, target).await?;
+                if let Ok(link_inode) = parent.lookup(name).await {
+                    assign_created_owner(&parent, &link_inode, task).await;
+                }
                 notify_create(parent.id(), name, false).await;
                 Ok(())
             }

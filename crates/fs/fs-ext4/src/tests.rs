@@ -550,3 +550,80 @@ async fn metadata_csum_external_extent_tree_e2fsck() {
     assert!(bigdir.lookup("pkg-0199-payload").await.is_ok());
     let _ = fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+#[ignore = "requires mkfs.ext4 and e2fsck; creates isolated images under build/ext4-tests"]
+async fn symlink_mode_0777_and_owner_setattr_e2fsck() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/ext4-tests")
+        .join(format!("sym-owner-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let image = base.join("ext4-sym.img");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&image)
+        .unwrap();
+    file.set_len(16 * 1024 * 1024).unwrap();
+    drop(file);
+    run(
+        Command::new("mkfs.ext4")
+            .args([
+                "-q",
+                "-F",
+                "-t",
+                "ext4",
+                "-b",
+                "4096",
+                "-I",
+                "256",
+                "-O",
+                "metadata_csum,metadata_csum_seed",
+            ])
+            .arg(&image),
+        &[0],
+    );
+
+    let target_60 = "a".repeat(60);
+    let target_slow = format!("/nix/store/{}-nixos-system/activate", "b".repeat(52));
+    let cases = [
+        ("sym_fast", "/nix/store/short"),
+        ("sym_60", target_60.as_str()),
+        ("sym_slow", target_slow.as_str()),
+    ];
+
+    let fs = mount(&image).await;
+    let root = fs.root_inode().await.unwrap();
+    for (name, target) in cases {
+        root.symlink(name, Path::new(target)).await.unwrap();
+        let link = root.lookup(name).await.unwrap();
+        let mut attr = link.getattr().await.unwrap();
+        assert_eq!(attr.file_type, FileType::Symlink, "{name}");
+        assert_eq!(attr.permissions.bits(), 0o777, "{name}");
+        attr.uid = Uid::new(30001);
+        attr.gid = Gid::new(30000);
+        link.setattr(attr).await.unwrap();
+    }
+    fs.sync().await.unwrap();
+    drop(root);
+    drop(fs);
+
+    run(Command::new("e2fsck").args(["-fn"]).arg(&image), &[0]);
+
+    let reopened = mount(&image).await;
+    let root = reopened.root_inode().await.unwrap();
+    for (name, target) in cases {
+        let link = root.lookup(name).await.unwrap();
+        let attr = link.getattr().await.unwrap();
+        assert_eq!(attr.file_type, FileType::Symlink, "{name}");
+        assert_eq!(attr.permissions.bits(), 0o777, "{name}");
+        assert_eq!(attr.uid, Uid::new(30001), "{name}");
+        assert_eq!(attr.gid, Gid::new(30000), "{name}");
+        assert_eq!(link.readlink().await.unwrap().as_str(), target, "{name}");
+    }
+    let _ = fs::remove_dir_all(&base);
+}
