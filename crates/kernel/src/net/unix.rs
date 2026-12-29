@@ -1,34 +1,45 @@
 //! `AF_UNIX` socket kernel facade backed by the pure-safe
 //! `#![forbid(unsafe_code)]` crate [`net_unix`].
 
-use crate::fs::open_file::FileCtx;
-use crate::kernel::kpipe::KPipe;
-use crate::memory::uaccess::{copy_from_user_slice, copy_to_user_slice};
-use crate::net::sops::{RecvFlags, SendFlags};
-use crate::net::{SockAddr, SockAddrUn, SocketOps};
-use crate::process::fd_table::PassedFd;
-use crate::process::thread_group::signal::{InterruptResult, Interruptable};
-use crate::sync::{CondVar, OnceLock, SpinLock};
-use alloc::boxed::Box;
-use alloc::collections::VecDeque;
-use alloc::sync::Arc;
-use alloc::vec;
-use alloc::vec::Vec;
+use crate::{
+    fs::open_file::FileCtx,
+    kernel::kpipe::KPipe,
+    memory::uaccess::{copy_from_user_slice, copy_to_user_slice},
+    net::{
+        SockAddr, SockAddrUn, SocketOps,
+        sops::{RecvFlags, SendFlags},
+    },
+    process::fd_table::{PassedFd, select::PollFlags},
+    process::thread_group::signal::{InterruptResult, Interruptable},
+    sync::{CondVar, OnceLock, SpinLock},
+};
+use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec, vec::Vec};
 use async_trait::async_trait;
-use core::future::poll_fn;
-use core::pin::{Pin, pin};
-use core::task::{Poll, Waker};
-use elysia_lib::error::{FsError, KernelError, Result};
-use elysia_lib::fs::OpenFlags;
-use elysia_lib::memory::address::UA;
-use elysia_lib::sync::condvar::WakeupType;
-use elysia_lib::sync::waker_set::WakerSet;
+use core::{
+    future::poll_fn,
+    pin::{Pin, pin},
+    task::{Poll, Waker},
+};
+use elysia_lib::{
+    error::{FsError, KernelError, Result},
+    fs::OpenFlags,
+    memory::address::{TUA, UA},
+    sync::{condvar::WakeupType, waker_set::WakerSet},
+};
 use net_unix::{
-    DEFAULT_UNIX_BUF_SIZE, UnixCred, UnixDgramQueue, UnixEndpointTable, UnixError,
-    UnixPipeSendOutcome, UnixShutdownState, UnixSocketType, classify_unix_pipe_send,
-    extract_unix_addr_key, validate_scm_rights_count,
+    DEFAULT_UNIX_BUF_SIZE, UnixCred, UnixDgramQueue, UnixEndpointTable, UnixError, UnixIoctlCmd,
+    UnixPipeSendOutcome, UnixShutdownState, UnixSocketType, classify_unix_ioctl,
+    classify_unix_pipe_send, extract_unix_addr_key, unix_rights_send_gate,
+    validate_scm_rights_count,
 };
 
+fn to_ucred(c: UnixCred) -> net_msg::UserCred {
+    net_msg::UserCred {
+        pid: c.pid,
+        uid: c.uid,
+        gid: c.gid,
+    }
+}
 fn finish_wait<T, R>(guard: T, overflow: bool, waker: &Waker) -> Poll<R> {
     drop(guard);
     if overflow {
@@ -36,7 +47,6 @@ fn finish_wait<T, R>(guard: T, overflow: bool, waker: &Waker) -> Poll<R> {
     }
     Poll::Pending
 }
-
 fn map_err(err: UnixError) -> KernelError {
     match err {
         UnixError::InvalidValue => KernelError::InvalidValue,
@@ -45,65 +55,46 @@ fn map_err(err: UnixError) -> KernelError {
         UnixError::NotSupported => KernelError::NotSupported,
     }
 }
-
+const PEER_WRITE_CLOSED: u8 = 1;
+const PEER_READ_CLOSED: u8 = 2;
 struct UnixPipeChannel {
     pipe: KPipe,
-    /// Set when the peer stops writing (`shutdown(SHUT_WR)` or close) -> recv EOF.
-    peer_write_closed: CondVar<bool>,
-    /// Set when the peer stops reading (`shutdown(SHUT_RD)` or close) -> send EPIPE.
-    peer_read_closed: CondVar<bool>,
+    /// Bitmask: `PEER_WRITE_CLOSED` (recv EOF), `PEER_READ_CLOSED` (send EPIPE).
+    peer_closed: CondVar<u8>,
     rights: SpinLock<VecDeque<Vec<PassedFd>>>,
 }
-
 impl UnixPipeChannel {
     fn new() -> Self {
         Self {
             pipe: KPipe::new().expect("KPipe creation failed"),
-            peer_write_closed: CondVar::new(false),
-            peer_read_closed: CondVar::new(false),
+            peer_closed: CondVar::new(0),
             rights: SpinLock::new(VecDeque::new()),
         }
     }
-
-    fn flag_is_set(cv: &CondVar<bool>) -> bool {
-        let mut closed = false;
-        cv.update(|c| {
-            closed = *c;
+    fn is_closed(&self, bit: u8) -> bool {
+        let mut set = false;
+        self.peer_closed.update(|m| {
+            set = (*m & bit) != 0;
             WakeupType::None
         });
-        closed
+        set
     }
-
-    fn set_flag(cv: &CondVar<bool>) {
-        cv.update(|c| {
-            *c = true;
+    fn mark_closed(&self, bits: u8) {
+        self.peer_closed.update(|m| {
+            *m |= bits;
             WakeupType::All
         });
     }
-
-    fn is_peer_write_closed(&self) -> bool {
-        Self::flag_is_set(&self.peer_write_closed)
-    }
-
-    fn is_peer_read_closed(&self) -> bool {
-        Self::flag_is_set(&self.peer_read_closed)
-    }
-
-    fn mark_peer_write_closed(&self) {
-        Self::set_flag(&self.peer_write_closed);
-    }
-
-    fn mark_peer_read_closed(&self) {
-        Self::set_flag(&self.peer_read_closed);
+    fn wait_closed(&self, bit: u8) -> impl Future<Output = ()> + '_ {
+        self.peer_closed
+            .wait_until(move |m| ((*m & bit) != 0).then_some(()))
     }
 }
-
 struct UnixDgramChannel {
     queue: SpinLock<UnixDgramQueue<SockAddrUn>>,
     wakers: SpinLock<WakerSet>,
     rights: SpinLock<VecDeque<Vec<PassedFd>>>,
 }
-
 impl UnixDgramChannel {
     fn new() -> Self {
         Self {
@@ -113,13 +104,11 @@ impl UnixDgramChannel {
         }
     }
 }
-
 #[derive(Clone)]
 enum Inbox {
     Pipe(Arc<UnixPipeChannel>),
     Datagram(Arc<UnixDgramChannel>),
 }
-
 impl Inbox {
     fn new(socket_type: UnixSocketType) -> Self {
         match socket_type {
@@ -129,22 +118,18 @@ impl Inbox {
             UnixSocketType::Datagram => Inbox::Datagram(Arc::new(UnixDgramChannel::new())),
         }
     }
-
     fn is_peer_read_closed(&self) -> bool {
-        matches!(self, Inbox::Pipe(ch) if ch.is_peer_read_closed())
+        matches!(self, Inbox::Pipe(ch) if ch.is_closed(PEER_READ_CLOSED))
     }
-
     fn mark_peer_closed(&self, read_closed: bool, write_closed: bool) {
         if let Inbox::Pipe(ch) = self {
-            if read_closed {
-                ch.mark_peer_read_closed();
-            }
-            if write_closed {
-                ch.mark_peer_write_closed();
+            let bits =
+                (read_closed as u8 * PEER_READ_CLOSED) | (write_closed as u8 * PEER_WRITE_CLOSED);
+            if bits != 0 {
+                ch.mark_closed(bits);
             }
         }
     }
-
     fn push_rights(&self, fds: Vec<PassedFd>) {
         if fds.is_empty() {
             return;
@@ -154,14 +139,12 @@ impl Inbox {
             Inbox::Datagram(ch) => ch.rights.lock_save_irq().push_back(fds),
         }
     }
-
     fn pop_rights(&self) -> Vec<PassedFd> {
         match self {
             Inbox::Pipe(ch) => ch.rights.lock_save_irq().pop_front().unwrap_or_default(),
             Inbox::Datagram(ch) => ch.rights.lock_save_irq().pop_front().unwrap_or_default(),
         }
     }
-
     fn push_dgram(&self, origin: SockAddrUn, data: Vec<u8>, cred: Option<UnixCred>) -> Result<()> {
         match self {
             Inbox::Datagram(ch) => {
@@ -172,7 +155,6 @@ impl Inbox {
             Inbox::Pipe(_) => Err(KernelError::NotSupported),
         }
     }
-
     async fn recv_dgram(
         &self,
         nonblock: bool,
@@ -202,7 +184,6 @@ impl Inbox {
             InterruptResult::Uninterrupted(r) => r,
         }
     }
-
     async fn send(
         &self,
         origin: SockAddrUn,
@@ -230,11 +211,7 @@ impl Inbox {
                 let Inbox::Pipe(sender_ch) = sender_inbox else {
                     return write_fut.await;
                 };
-                let mut closed_fut = pin!(
-                    sender_ch
-                        .peer_read_closed
-                        .wait_until(|c| (*c).then_some(()))
-                );
+                let mut closed_fut = pin!(sender_ch.wait_closed(PEER_READ_CLOSED));
                 match poll_fn(|cx| {
                     if let Poll::Ready(r) = write_fut.as_mut().poll(cx) {
                         Poll::Ready(r)
@@ -262,7 +239,6 @@ impl Inbox {
             }
         }
     }
-
     async fn recv(
         &self,
         buf: UA,
@@ -277,7 +253,7 @@ impl Inbox {
                     if n > 0 {
                         return Ok((n, None, None));
                     }
-                    return if ch.is_peer_write_closed() {
+                    return if ch.is_closed(PEER_WRITE_CLOSED) {
                         Ok((0, None, None))
                     } else {
                         Err(KernelError::TryAgain)
@@ -287,7 +263,7 @@ impl Inbox {
                     || ch.pipe.copy_to_user_mode(buf, count, true, peek),
                     || async {
                         let rf = ch.pipe.read_ready();
-                        let cf = ch.peer_write_closed.wait_until(|c| (*c).then_some(()));
+                        let cf = ch.wait_closed(PEER_WRITE_CLOSED);
                         match pipe::wait_read_or_eof_with(rf, cf).interruptable().await {
                             InterruptResult::Interrupted => Err(KernelError::Interrupted),
                             InterruptResult::Uninterrupted(g) => Ok(g),
@@ -307,14 +283,16 @@ impl Inbox {
             },
         }
     }
-
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
         match self {
             Inbox::Pipe(ch) => {
                 let ch = ch.clone();
                 Box::pin(async move {
-                    let cf = ch.peer_write_closed.wait_until(|c| (*c).then_some(()));
-                    let _ = pipe::wait_read_or_eof_with(ch.pipe.read_ready(), cf).await;
+                    let _ = pipe::wait_read_or_eof_with(
+                        ch.pipe.read_ready(),
+                        ch.wait_closed(PEER_WRITE_CLOSED),
+                    )
+                    .await;
                     Ok(())
                 })
             }
@@ -332,7 +310,6 @@ impl Inbox {
         }
     }
 }
-
 fn current_cred() -> UnixCred {
     let task = crate::sched::current_work();
     let creds = task.creds.lock_save_irq();
@@ -342,20 +319,16 @@ fn current_cred() -> UnixCred {
         gid: creds.egid().into(),
     }
 }
-
 type EndpointRegistry = UnixEndpointTable<(Inbox, UnixCred), UnixSocket, Waker>;
 static UNIX_ENDPOINTS: OnceLock<SpinLock<EndpointRegistry>> = OnceLock::new();
-
 fn endpoints() -> &'static SpinLock<EndpointRegistry> {
     UNIX_ENDPOINTS.get_or_init(|| SpinLock::new(UnixEndpointTable::new()))
 }
-
 pub(crate) fn bind_inode(id: elysia_lib::fs::InodeId, path: &str) {
     endpoints()
         .lock_save_irq()
         .bind_inode((id.fs_id(), id.inode_id()), path.as_bytes().to_vec());
 }
-
 pub(crate) fn unbind_inode(id: elysia_lib::fs::InodeId) {
     if let Some(ep) = endpoints()
         .lock_save_irq()
@@ -366,7 +339,6 @@ pub(crate) fn unbind_inode(id: elysia_lib::fs::InodeId) {
         }
     }
 }
-
 pub struct UnixSocket {
     socket_type: UnixSocketType,
     inbox: Inbox,
@@ -384,7 +356,6 @@ pub struct UnixSocket {
     sndbuf: usize,
     rcvbuf: usize,
 }
-
 impl Drop for UnixSocket {
     fn drop(&mut self) {
         if let Some(peer) = self.peer_inbox.lock_save_irq().as_ref() {
@@ -392,7 +363,6 @@ impl Drop for UnixSocket {
         }
     }
 }
-
 impl UnixSocket {
     fn new(socket_type: UnixSocketType) -> Self {
         Self {
@@ -413,7 +383,6 @@ impl UnixSocket {
             rcvbuf: DEFAULT_UNIX_BUF_SIZE,
         }
     }
-
     pub fn new_stream() -> Self {
         Self::new(UnixSocketType::Stream)
     }
@@ -423,23 +392,23 @@ impl UnixSocket {
     pub fn new_seqpacket() -> Self {
         Self::new(UnixSocketType::SeqPacket)
     }
-
+    fn set_peer(&self, inbox: Inbox, addr: SockAddrUn, cred: UnixCred) {
+        *self.peer_inbox.lock_save_irq() = Some(inbox);
+        *self.peer_addr.lock_save_irq() = Some(addr);
+        *self.peer_cred.lock_save_irq() = Some(cred);
+        *self.connected.lock_save_irq() = true;
+    }
     fn new_pair_with_type(socket_type: UnixSocketType) -> (Self, Self) {
-        let a = Self::new(socket_type);
-        let b = Self::new(socket_type);
-        let c = current_cred();
-        *a.peer_inbox.lock_save_irq() = Some(b.inbox.clone());
-        *b.peer_inbox.lock_save_irq() = Some(a.inbox.clone());
+        let (a, b, c) = (
+            Self::new(socket_type),
+            Self::new(socket_type),
+            current_cred(),
+        );
         let unnamed = a.local_un();
-        *a.peer_addr.lock_save_irq() = Some(unnamed);
-        *b.peer_addr.lock_save_irq() = Some(unnamed);
-        *a.peer_cred.lock_save_irq() = Some(c);
-        *b.peer_cred.lock_save_irq() = Some(c);
-        *a.connected.lock_save_irq() = true;
-        *b.connected.lock_save_irq() = true;
+        a.set_peer(b.inbox.clone(), unnamed, c);
+        b.set_peer(a.inbox.clone(), unnamed, c);
         (a, b)
     }
-
     pub fn new_stream_pair() -> (Self, Self) {
         Self::new_pair_with_type(UnixSocketType::Stream)
     }
@@ -449,11 +418,9 @@ impl UnixSocket {
     pub fn new_seqpacket_pair() -> (Self, Self) {
         Self::new_pair_with_type(UnixSocketType::SeqPacket)
     }
-
     fn path_bytes(saun: &SockAddrUn) -> Option<Vec<u8>> {
         extract_unix_addr_key(&saun.path)
     }
-
     fn resolve_endpoint_inbox(saun: &SockAddrUn) -> Result<Inbox> {
         let path = Self::path_bytes(saun).ok_or(KernelError::InvalidValue)?;
         endpoints()
@@ -462,14 +429,12 @@ impl UnixSocket {
             .ok_or(KernelError::Fs(FsError::NotFound))
             .map(|ep| ep.inbox.0.clone())
     }
-
     fn local_un(&self) -> SockAddrUn {
         self.local_addr.lock_save_irq().unwrap_or(SockAddrUn {
             family: crate::net::AF_UNIX as u16,
             path: [0; 108],
         })
     }
-
     fn resolve_tx_peer(&self, addr: Option<&SockAddr>, check_connect: bool) -> Result<Inbox> {
         if self.shutdown.lock_save_irq().write {
             return Err(KernelError::BrokenPipe);
@@ -491,11 +456,9 @@ impl UnixSocket {
             }
         }
     }
-
     fn take_tx_cred(&mut self) -> Option<UnixCred> {
         self.pending_cred.take().or_else(|| Some(current_cred()))
     }
-
     async fn send_inner(
         &mut self,
         ctx: &FileCtx,
@@ -512,7 +475,6 @@ impl UnixSocket {
             .await
     }
 }
-
 #[async_trait]
 impl SocketOps for UnixSocket {
     async fn bind(&self, addr: SockAddr) -> Result<()> {
@@ -527,7 +489,6 @@ impl SocketOps for UnixSocket {
         *self.local_addr.lock_save_irq() = Some(saun);
         Ok(())
     }
-
     async fn connect(&self, addr: SockAddr) -> Result<()> {
         let SockAddr::Un(saun) = addr else {
             return Err(KernelError::InvalidValue);
@@ -539,31 +500,19 @@ impl SocketOps for UnixSocket {
         if ep.listening {
             let server_sock = UnixSocket::new(self.socket_type);
             *server_sock.local_addr.lock_save_irq() = Some(saun);
-            *server_sock.peer_addr.lock_save_irq() = Some(self.local_un());
-            *server_sock.peer_inbox.lock_save_irq() = Some(self.inbox.clone());
-            *server_sock.peer_cred.lock_save_irq() = Some(caller);
-            *server_sock.connected.lock_save_irq() = true;
-            let server_inbox = server_sock.inbox.clone();
-            let server_cred = ep.inbox.1;
-
+            server_sock.set_peer(self.inbox.clone(), self.local_un(), caller);
+            let (server_inbox, server_cred) = (server_sock.inbox.clone(), ep.inbox.1);
             let waiters = reg.enqueue_pending(&path, server_sock).map_err(map_err)?;
-            *self.peer_inbox.lock_save_irq() = Some(server_inbox);
-            *self.peer_addr.lock_save_irq() = Some(saun);
-            *self.peer_cred.lock_save_irq() = Some(server_cred);
-            *self.connected.lock_save_irq() = true;
+            self.set_peer(server_inbox, saun, server_cred);
             for w in waiters {
                 w.wake();
             }
             Ok(())
         } else {
-            *self.peer_inbox.lock_save_irq() = Some(ep.inbox.0.clone());
-            *self.peer_addr.lock_save_irq() = Some(saun);
-            *self.peer_cred.lock_save_irq() = Some(ep.inbox.1);
-            *self.connected.lock_save_irq() = true;
+            self.set_peer(ep.inbox.0.clone(), saun, ep.inbox.1);
             Ok(())
         }
     }
-
     async fn listen(&self, backlog: i32) -> Result<()> {
         if !self.socket_type.supports_listen() {
             return Err(KernelError::NotSupported);
@@ -582,11 +531,9 @@ impl SocketOps for UnixSocket {
         *self.backlog.lock_save_irq() = cap;
         Ok(())
     }
-
     async fn accept(&self) -> Result<(Box<dyn SocketOps>, SockAddr)> {
         self.accept_with_flags(false).await
     }
-
     async fn accept_with_flags(&self, nonblock: bool) -> Result<(Box<dyn SocketOps>, SockAddr)> {
         if !*self.listening.lock_save_irq() {
             return Err(KernelError::InvalidValue);
@@ -597,8 +544,7 @@ impl SocketOps for UnixSocket {
             .as_ref()
             .and_then(Self::path_bytes)
             .ok_or(KernelError::InvalidValue)?;
-
-        let sock = poll_fn(|cx| {
+        let sock = match poll_fn(|cx| {
             let mut reg = endpoints().lock_save_irq();
             match reg.dequeue_pending(&path) {
                 Ok(Some(sock)) => Poll::Ready(Ok(sock)),
@@ -612,8 +558,12 @@ impl SocketOps for UnixSocket {
                 Err(e) => Poll::Ready(Err(map_err(e))),
             }
         })
-        .await?;
-
+        .interruptable()
+        .await
+        {
+            InterruptResult::Interrupted => return Err(KernelError::Interrupted),
+            InterruptResult::Uninterrupted(r) => r?,
+        };
         let peer_addr = sock
             .local_addr
             .lock_save_irq()
@@ -621,7 +571,6 @@ impl SocketOps for UnixSocket {
             .ok_or(KernelError::InvalidValue)?;
         Ok((Box::new(sock), peer_addr))
     }
-
     async fn recv(
         &mut self,
         ctx: &mut FileCtx,
@@ -639,7 +588,6 @@ impl SocketOps for UnixSocket {
         self.last_recv_cred = cred;
         Ok((n, peer.map(SockAddr::Un)))
     }
-
     async fn recv_bytes(
         &mut self,
         ctx: &mut FileCtx,
@@ -659,7 +607,6 @@ impl SocketOps for UnixSocket {
             None => Ok((Vec::new(), None)),
         }
     }
-
     async fn recvfrom(
         &mut self,
         ctx: &mut FileCtx,
@@ -670,7 +617,6 @@ impl SocketOps for UnixSocket {
     ) -> Result<(usize, Option<SockAddr>)> {
         self.recv(ctx, buf, count, flags).await
     }
-
     async fn send(
         &mut self,
         ctx: &mut FileCtx,
@@ -683,7 +629,6 @@ impl SocketOps for UnixSocket {
         }
         self.send_inner(ctx, buf, count, flags, None).await
     }
-
     async fn sendto(
         &mut self,
         ctx: &mut FileCtx,
@@ -694,7 +639,6 @@ impl SocketOps for UnixSocket {
     ) -> Result<usize> {
         self.send_inner(ctx, buf, count, flags, Some(&addr)).await
     }
-
     async fn send_bytes_to(
         &mut self,
         _ctx: &mut FileCtx,
@@ -707,7 +651,6 @@ impl SocketOps for UnixSocket {
         peer.push_dgram(self.local_un(), data, self.take_tx_cred())?;
         Ok(len)
     }
-
     async fn shutdown(&self, how: crate::net::ShutdownHow) -> Result<()> {
         let (close_peer_read, close_peer_write) =
             self.shutdown.lock_save_irq().apply_how(how as u8);
@@ -716,11 +659,22 @@ impl SocketOps for UnixSocket {
         }
         Ok(())
     }
-
-    fn poll_override(
-        &self,
-        events: crate::process::fd_table::select::PollFlags,
-    ) -> Option<crate::fs::fops::PollFlagsFut> {
+    fn poll_edge_gens(&self) -> Option<(u64, u64)> {
+        let Inbox::Pipe(ch) = &self.inbox else {
+            return None;
+        };
+        let out_gen = self
+            .peer_inbox
+            .lock_save_irq()
+            .as_ref()
+            .and_then(|p| match p {
+                Inbox::Pipe(pc) => Some(pc.pipe.write_edge_gen()),
+                _ => None,
+            })
+            .unwrap_or(0);
+        Some((ch.pipe.read_edge_gen(), out_gen))
+    }
+    fn poll_override(&self, events: PollFlags) -> Option<crate::fs::fops::PollFlagsFut> {
         if *self.listening.lock_save_irq() {
             return None;
         }
@@ -740,8 +694,8 @@ impl SocketOps for UnixSocket {
                 (
                     !ch.pipe.is_empty(),
                     pp.as_ref().is_some_and(|p| !p.is_full()),
-                    ch.is_peer_write_closed(),
-                    ch.is_peer_read_closed(),
+                    ch.is_closed(PEER_WRITE_CLOSED),
+                    ch.is_closed(PEER_READ_CLOSED),
                 )
             };
             let rev = pipe::poll_pipe_channel(
@@ -752,18 +706,17 @@ impl SocketOps for UnixSocket {
                         None => core::future::pending().await,
                     }
                 },
-                || ch.peer_write_closed.wait_until(|c| (*c).then_some(())),
-                || ch.peer_read_closed.wait_until(|c| (*c).then_some(())),
+                || ch.wait_closed(PEER_WRITE_CLOSED),
+                || ch.wait_closed(PEER_READ_CLOSED),
                 snap,
                 true,
                 true,
                 req,
             )
             .await;
-            Ok(crate::process::fd_table::select::PollFlags::from_bits_retain(rev))
+            Ok(PollFlags::from_bits_retain(rev))
         }))
     }
-
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
         if *self.listening.lock_save_irq()
             && let Some(path) = self
@@ -787,47 +740,45 @@ impl SocketOps for UnixSocket {
         }
         self.inbox.poll_read_ready()
     }
-
     fn poll_write_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
         let peer = self.peer_inbox.lock_save_irq().clone();
         let self_inbox = self.inbox.clone();
         if let (Some(Inbox::Pipe(peer_ch)), Inbox::Pipe(self_ch)) = (peer, self_inbox) {
             Box::pin(async move {
-                let cf = self_ch.peer_read_closed.wait_until(|c| (*c).then_some(()));
-                let _ = pipe::wait_read_or_eof_with(peer_ch.pipe.write_ready(), cf).await;
+                let _ = pipe::wait_read_or_eof_with(
+                    peer_ch.pipe.write_ready(),
+                    self_ch.wait_closed(PEER_READ_CLOSED),
+                )
+                .await;
                 Ok(())
             })
         } else {
             Box::pin(async { Ok(()) })
         }
     }
-
     fn send_rights(&mut self, rights: Vec<PassedFd>) -> Result<()> {
-        self.send_rights_to(rights, None)
+        self.send_rights_to(rights, None, false)
     }
-
-    fn send_rights_to(&mut self, rights: Vec<PassedFd>, addr: Option<&SockAddr>) -> Result<()> {
-        if self.shutdown.lock_save_irq().write {
-            return Err(KernelError::BrokenPipe);
+    fn send_rights_to(
+        &mut self,
+        rights: Vec<PassedFd>,
+        addr: Option<&SockAddr>,
+        nonblock: bool,
+    ) -> Result<()> {
+        let peer = self.resolve_tx_peer(addr, false)?;
+        let full = matches!(&peer, Inbox::Pipe(ch) if ch.pipe.is_full());
+        match unix_rights_send_gate(self.inbox.is_peer_read_closed(), nonblock, full) {
+            UnixPipeSendOutcome::BrokenPipe => return Err(KernelError::BrokenPipe),
+            UnixPipeSendOutcome::TryAgain => return Err(KernelError::TryAgain),
+            UnixPipeSendOutcome::WriteOk => {}
         }
         validate_scm_rights_count(rights.len()).map_err(map_err)?;
-        let peer = match addr {
-            Some(SockAddr::Un(saun)) => Self::resolve_endpoint_inbox(saun)?,
-            Some(_) => return Err(KernelError::InvalidValue),
-            None => self
-                .peer_inbox
-                .lock_save_irq()
-                .clone()
-                .ok_or(KernelError::InvalidValue)?,
-        };
         peer.push_rights(rights);
         Ok(())
     }
-
     fn recv_rights(&mut self) -> Vec<PassedFd> {
         self.inbox.pop_rights()
     }
-
     fn set_pending_sender_cred(&mut self, cred: Option<net_msg::UserCred>) {
         self.pending_cred = cred.map(|c| UnixCred {
             pid: c.pid,
@@ -835,19 +786,12 @@ impl SocketOps for UnixSocket {
             gid: c.gid,
         });
     }
-
     fn take_last_recv_cred(&mut self) -> Option<net_msg::UserCred> {
-        self.last_recv_cred.take().map(|c| net_msg::UserCred {
-            pid: c.pid,
-            uid: c.uid,
-            gid: c.gid,
-        })
+        self.last_recv_cred.take().map(to_ucred)
     }
-
     fn socket_domain(&self) -> i32 {
         crate::net::AF_UNIX
     }
-
     fn socket_type(&self) -> i32 {
         match self.socket_type {
             UnixSocketType::Stream => crate::net::SOCK_STREAM,
@@ -855,23 +799,15 @@ impl SocketOps for UnixSocket {
             UnixSocketType::SeqPacket => crate::net::SOCK_SEQPACKET,
         }
     }
-
     fn local_addr(&self) -> Option<SockAddr> {
         self.local_addr.lock_save_irq().map(SockAddr::Un)
     }
-
     fn peer_addr(&self) -> Option<SockAddr> {
         self.peer_addr.lock_save_irq().map(SockAddr::Un)
     }
-
     fn peer_cred(&self) -> Option<net_msg::UserCred> {
-        self.peer_cred.lock_save_irq().map(|c| net_msg::UserCred {
-            pid: c.pid,
-            uid: c.uid,
-            gid: c.gid,
-        })
+        self.peer_cred.lock_save_irq().map(to_ucred)
     }
-
     fn is_listening(&self) -> bool {
         *self.listening.lock_save_irq()
     }
@@ -892,6 +828,20 @@ impl SocketOps for UnixSocket {
     }
     fn set_rcvbuf(&mut self, size: usize) {
         self.rcvbuf = size;
+    }
+    async fn ioctl(&mut self, _ctx: &mut FileCtx, request: usize, argp: usize) -> Result<usize> {
+        let len = match classify_unix_ioctl(request).ok_or(KernelError::NotATty)? {
+            UnixIoctlCmd::OutQueue => match self.peer_inbox.lock_save_irq().as_ref() {
+                Some(Inbox::Pipe(ch)) => ch.pipe.occupied_len(),
+                _ => 0,
+            },
+            UnixIoctlCmd::InQueue => match &self.inbox {
+                Inbox::Pipe(ch) => ch.pipe.occupied_len(),
+                Inbox::Datagram(ch) => ch.queue.lock_save_irq().front().map_or(0, |m| m.data.len()),
+            },
+        };
+        crate::memory::uaccess::copy_to_user(TUA::<i32>::from_value(argp), len as i32).await?;
+        Ok(0)
     }
     fn as_file(self: Box<Self>) -> Box<dyn crate::fs::fops::FileOps> {
         self

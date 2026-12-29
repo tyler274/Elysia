@@ -294,6 +294,40 @@ impl UnixShutdownState {
     }
 }
 
+/// Linux `SIOCOUTQ` / `TIOCOUTQ` socket ioctl (unsent queued bytes).
+pub const SIOCOUTQ: usize = 0x5411;
+/// Linux `SIOCINQ` / `FIONREAD` socket ioctl (readable queued bytes).
+pub const SIOCINQ: usize = 0x541B;
+
+/// Pure-safe classification of `AF_UNIX` socket queue ioctls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnixIoctlCmd {
+    /// Query unsent bytes queued in the peer receive buffer (`SIOCOUTQ` / `TIOCOUTQ`).
+    OutQueue,
+    /// Query unread bytes queued in this socket's receive buffer (`SIOCINQ` / `FIONREAD`).
+    InQueue,
+}
+
+/// Maps a raw Linux `ioctl(2)` request number to [`UnixIoctlCmd`].
+#[must_use]
+pub const fn classify_unix_ioctl(request: usize) -> Option<UnixIoctlCmd> {
+    match request {
+        SIOCOUTQ => Some(UnixIoctlCmd::OutQueue),
+        SIOCINQ => Some(UnixIoctlCmd::InQueue),
+        _ => None,
+    }
+}
+
+/// Pure-safe admission check before queuing `SCM_RIGHTS` onto a peer inbox.
+#[must_use]
+pub const fn unix_rights_send_gate(
+    write_shutdown_or_peer_closed: bool,
+    nonblock: bool,
+    peer_full: bool,
+) -> UnixPipeSendOutcome {
+    classify_unix_pipe_send(write_shutdown_or_peer_closed, nonblock, !peer_full as usize)
+}
+
 /// Pure-safe outcome of a `SOCK_STREAM` `AF_UNIX` send attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnixPipeSendOutcome {
@@ -686,6 +720,29 @@ mod tests {
         assert_eq!(table.unbind_inode((1, 42)).unwrap().inbox, 8);
         assert!(table.unbind_inode((1, 42)).is_none());
         assert!(table.get(b"/run/nscd/socket").is_none());
+    }
+
+    #[test]
+    fn unix_ioctl_and_rights_gate() {
+        assert_eq!(classify_unix_ioctl(SIOCOUTQ), Some(UnixIoctlCmd::OutQueue));
+        assert_eq!(classify_unix_ioctl(SIOCINQ), Some(UnixIoctlCmd::InQueue));
+        assert_eq!(classify_unix_ioctl(0x5401), None);
+        assert_eq!(
+            unix_rights_send_gate(true, false, false),
+            UnixPipeSendOutcome::BrokenPipe
+        );
+        assert_eq!(
+            unix_rights_send_gate(false, true, true),
+            UnixPipeSendOutcome::TryAgain
+        );
+        assert_eq!(
+            unix_rights_send_gate(false, false, true),
+            UnixPipeSendOutcome::WriteOk
+        );
+        assert_eq!(
+            unix_rights_send_gate(false, true, false),
+            UnixPipeSendOutcome::WriteOk
+        );
     }
 
     #[test]

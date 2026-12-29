@@ -143,6 +143,10 @@ impl OpenFile {
         self.poll_with_mode(flags, true).await
     }
 
+    pub async fn poll_edge_gens(&self) -> Option<(u64, u64)> {
+        self.lock().await.0.poll_edge_gens()
+    }
+
     async fn poll_with_mode(
         &self,
         flags: PollFlags,

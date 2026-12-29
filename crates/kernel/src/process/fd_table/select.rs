@@ -289,8 +289,8 @@ async fn ppoll_with_timeout(
     };
     let mut futs = Vec::new();
     for (poll_fd, open_file) in poll_fds.iter_mut().zip(fds) {
+        poll_fd.revents = PollFlags::empty();
         let Some(open_file) = open_file else {
-            poll_fd.revents = PollFlags::empty();
             continue;
         };
         let poll_fut = open_file.poll(poll_fd.events).await;

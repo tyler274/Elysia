@@ -18,6 +18,8 @@ struct KBufInner<T, S: Storage<Item = T>> {
     buf: SharedRb<S>,
     read_waiters: WakerSet,
     write_waiters: WakerSet,
+    read_edge_gen: u64,
+    write_edge_gen: u64,
 }
 
 /// A page-backed, async-aware circular kernel buffer.
@@ -45,6 +47,8 @@ impl<T, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
                 buf: rb,
                 read_waiters: WakerSet::new(),
                 write_waiters: WakerSet::new(),
+                read_edge_gen: 0,
+                write_edge_gen: 0,
             })),
         }
     }
@@ -95,6 +99,21 @@ impl<T, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
         self.inner.lock_save_irq().buf.is_full()
     }
 
+    /// Returns the number of items currently buffered.
+    pub fn occupied_len(&self) -> usize {
+        self.inner.lock_save_irq().buf.occupied_len()
+    }
+
+    /// Returns the monotonic read-readiness edge counter (incremented on every push).
+    pub fn read_edge_gen(&self) -> u64 {
+        self.inner.lock_save_irq().read_edge_gen
+    }
+
+    /// Returns the monotonic write-readiness edge counter (incremented on every pop).
+    pub fn write_edge_gen(&self) -> u64 {
+        self.inner.lock_save_irq().write_edge_gen
+    }
+
     /// Attempts to push `obj` into the buffer without waiting. Returns `Err(obj)` if full.
     pub fn try_push(&self, obj: T) -> core::result::Result<(), T> {
         let (res, wake_readers, wake_one) = {
@@ -102,6 +121,7 @@ impl<T, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
             let was_empty = inner.buf.is_empty();
             let res = inner.buf.try_push(obj);
             if res.is_ok() {
+                inner.read_edge_gen = inner.read_edge_gen.wrapping_add(1);
                 if was_empty {
                     (res, inner.read_waiters.take_all(), None)
                 } else {
@@ -138,6 +158,7 @@ impl<T, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
             let was_full = inner.buf.is_full();
             let res = inner.buf.try_pop();
             if res.is_some() {
+                inner.write_edge_gen = inner.write_edge_gen.wrapping_add(1);
                 if was_full {
                     (res, inner.write_waiters.take_all(), None)
                 } else {
@@ -196,6 +217,9 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
                 };
 
                 if size != 0 {
+                    if !peek {
+                        inner.write_edge_gen = inner.write_edge_gen.wrapping_add(1);
+                    }
                     let old = reg
                         .token
                         .take()
@@ -256,6 +280,7 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
             let was_full = guard.buf.is_full();
             let size = guard.buf.pop_slice(buf);
             if size > 0 {
+                guard.write_edge_gen = guard.write_edge_gen.wrapping_add(1);
                 if was_full {
                     (size, guard.write_waiters.take_all(), None)
                 } else {
@@ -307,6 +332,7 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
                 };
 
                 if bytes_written > 0 {
+                    inner.read_edge_gen = inner.read_edge_gen.wrapping_add(1);
                     let old = reg
                         .token
                         .take()
@@ -351,6 +377,7 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
             let was_empty = guard.buf.is_empty();
             let size = guard.buf.push_slice(buf);
             if size > 0 {
+                guard.read_edge_gen = guard.read_edge_gen.wrapping_add(1);
                 if was_empty {
                     (size, guard.read_waiters.take_all(), None)
                 } else {
@@ -430,6 +457,9 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
 
                 drop(source_consumer);
                 drop(self_producer);
+
+                self_guard.read_edge_gen = self_guard.read_edge_gen.wrapping_add(1);
+                source_guard.write_edge_gen = source_guard.write_edge_gen.wrapping_add(1);
 
                 // Wake up anyone waiting for the opposite condition strictly after
                 // dropping both ring spinlocks.
