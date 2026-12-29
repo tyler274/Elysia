@@ -13,15 +13,16 @@
 extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
-use core::{
-    mem::size_of,
-    sync::atomic::{Ordering, fence},
-};
+use core::mem::size_of;
+#[cfg(not(loom))]
+use core::sync::atomic::{AtomicU64, Ordering, fence};
 use elysia_core::{
     PAGE_SIZE,
     error::{IoError, KernelError, Result},
 };
 use log::{info, warn};
+#[cfg(loom)]
+use loom::sync::atomic::{AtomicU64, Ordering, fence};
 use nvme_core::hmb;
 use pci::NvmeQueueRing;
 
@@ -191,6 +192,63 @@ pub trait NvmeMmio {
 /// Additional bounded poll rounds performed after an initial spin timeout
 /// before returning [`KernelError::TimedOut`].
 pub const NVME_TIMEOUT_RETRY_ROUNDS: u32 = 3;
+
+/// Monotonic MSI/MSI-X completion-notification epoch shared between the NVMe
+/// interrupt handler and async I/O waiters.
+///
+/// The interrupt handler calls [`Self::signal`] after hardware has written the
+/// CQE; waiters capture [`Self::snapshot`] before polling the CQ, register
+/// their waker, and re-check [`Self::has_changed`] before parking so no
+/// completion edge can ever be lost.
+pub struct NvmeIrqEpoch {
+    epoch: AtomicU64,
+}
+
+impl NvmeIrqEpoch {
+    /// Creates an epoch initialized to `0`.
+    #[cfg(not(loom))]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            epoch: AtomicU64::new(0),
+        }
+    }
+
+    /// Creates an epoch initialized to `0` under Loom model checking.
+    #[cfg(loom)]
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            epoch: AtomicU64::new(0),
+        }
+    }
+
+    /// Captures the current completion epoch with `Acquire` ordering.
+    #[inline]
+    #[must_use]
+    pub fn snapshot(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
+    /// Publishes a completion interrupt edge with `Release` ordering.
+    #[inline]
+    pub fn signal(&self) {
+        self.epoch.fetch_add(1, Ordering::Release);
+    }
+
+    /// Returns `true` when at least one interrupt edge occurred since `seen`.
+    #[inline]
+    #[must_use]
+    pub fn has_changed(&self, seen: u64) -> bool {
+        self.epoch.load(Ordering::Acquire) != seen
+    }
+}
+
+impl Default for NvmeIrqEpoch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Platform operations for polling and constructing NVMe DMA/MMIO state.
 pub trait NvmePlatform {
@@ -401,6 +459,59 @@ impl<P: NvmePlatform> NvmeController<P> {
         Err(KernelError::TimedOut)
     }
 
+    /// Enqueues `sqe` on `q`, rings the submission doorbell, and returns its
+    /// assigned command identifier (`cid`) without blocking or polling.
+    pub fn submit_sqe(
+        q: &mut NvmeQueuePair<P::Dma>,
+        bar0: &P::Mmio,
+        db_stride_bytes: usize,
+        mut sqe: NvmeSqe,
+    ) -> Result<u16> {
+        let (slot, cid) = q.ring.alloc_submission();
+        sqe.cdw0 = (sqe.cdw0 & 0xFFFF) | ((cid as u32) << 16);
+        q.write_sqe(slot, sqe)?;
+        Self::ring_doorbell(bar0, db_stride_bytes, q.qid, false, q.ring.sq_tail)?;
+        Ok(cid)
+    }
+
+    /// Checks the completion queue head once (non-blocking) for `cid`.
+    ///
+    /// Returns `Ok(None)` when no matching completion is ready yet,
+    /// `Ok(Some(cqe))` on successful completion, or an error on poisoned CQEs,
+    /// phase-bit storms (`> MAX_MISMATCHED_CQES`), or non-zero NVMe status.
+    pub fn poll_cqe(
+        q: &mut NvmeQueuePair<P::Dma>,
+        bar0: &P::Mmio,
+        db_stride_bytes: usize,
+        cid: u16,
+        mismatched: &mut u32,
+    ) -> Result<Option<NvmeCqe>> {
+        fence(Ordering::SeqCst);
+        let cqe = q.read_cqe(q.ring.cq_head)?;
+        if is_cqe_poisoned(cqe) {
+            return Err(KernelError::Io(IoError::MetadataCorruption));
+        }
+        let phase = ((cqe.cid_status >> 16) & 1) != 0;
+        if phase != q.ring.cq_phase {
+            return Ok(None);
+        }
+        let cqe_cid = (cqe.cid_status & 0xFFFF) as u16;
+        let next_head = q.ring.advance_cq_head();
+        Self::ring_doorbell(bar0, db_stride_bytes, q.qid, true, next_head)?;
+        if cqe_cid != cid {
+            *mismatched = mismatched.saturating_add(1);
+            if *mismatched > MAX_MISMATCHED_CQES {
+                return Err(KernelError::Io(IoError::MetadataCorruption));
+            }
+            return Ok(None);
+        }
+        let status_code = (cqe.cid_status >> 17) & 0x7FFF;
+        if status_code != 0 {
+            return Err(KernelError::Io(IoError::OutOfBounds));
+        }
+        Ok(Some(cqe))
+    }
+
     /// Submits `sqe` on `q`, rings the submission doorbell, and polls until its
     /// matching completion arrives (rejecting poisoned CQEs, bounding CQ
     /// phase-bit storms, and continuing to poll the same `(slot, cid)` across
@@ -409,40 +520,16 @@ impl<P: NvmePlatform> NvmeController<P> {
         q: &mut NvmeQueuePair<P::Dma>,
         bar0: &P::Mmio,
         db_stride_bytes: usize,
-        mut sqe: NvmeSqe,
+        sqe: NvmeSqe,
     ) -> Result<NvmeCqe> {
-        let (slot, cid) = q.ring.alloc_submission();
-        sqe.cdw0 = (sqe.cdw0 & 0xFFFF) | ((cid as u32) << 16);
-        q.write_sqe(slot, sqe)?;
-
-        Self::ring_doorbell(bar0, db_stride_bytes, q.qid, false, q.ring.sq_tail)?;
+        let cid = Self::submit_sqe(q, bar0, db_stride_bytes, sqe)?;
 
         let spin_limit = P::cmd_spin_limit();
         let total_rounds = 1u32.saturating_add(P::timeout_retry_rounds());
         let mut mismatched: u32 = 0;
         for round in 0..total_rounds {
             for _ in 0..spin_limit {
-                fence(Ordering::SeqCst);
-                let cqe = q.read_cqe(q.ring.cq_head)?;
-                if is_cqe_poisoned(cqe) {
-                    return Err(KernelError::Io(IoError::MetadataCorruption));
-                }
-                let phase = ((cqe.cid_status >> 16) & 1) != 0;
-                if phase == q.ring.cq_phase {
-                    let cqe_cid = (cqe.cid_status & 0xFFFF) as u16;
-                    let next_head = q.ring.advance_cq_head();
-                    Self::ring_doorbell(bar0, db_stride_bytes, q.qid, true, next_head)?;
-                    if cqe_cid != cid {
-                        mismatched = mismatched.saturating_add(1);
-                        if mismatched > MAX_MISMATCHED_CQES {
-                            return Err(KernelError::Io(IoError::MetadataCorruption));
-                        }
-                        continue;
-                    }
-                    let status_code = (cqe.cid_status >> 17) & 0x7FFF;
-                    if status_code != 0 {
-                        return Err(KernelError::Io(IoError::OutOfBounds));
-                    }
+                if let Some(cqe) = Self::poll_cqe(q, bar0, db_stride_bytes, cid, &mut mismatched)? {
                     return Ok(cqe);
                 }
                 P::pause();
@@ -453,6 +540,23 @@ impl<P: NvmePlatform> NvmeController<P> {
         }
 
         Err(KernelError::TimedOut)
+    }
+
+    /// Enqueues an asynchronous command on the I/O queue (`QID = 1`) and
+    /// returns its `cid` without spinning.
+    pub fn submit_io_sqe(&mut self, sqe: NvmeSqe) -> Result<u16> {
+        Self::submit_sqe(&mut self.io_q, &self.bar0, self.db_stride_bytes, sqe)
+    }
+
+    /// Non-blocking poll for completion of `cid` on the I/O queue (`QID = 1`).
+    pub fn poll_io_cqe(&mut self, cid: u16, mismatched: &mut u32) -> Result<Option<NvmeCqe>> {
+        Self::poll_cqe(
+            &mut self.io_q,
+            &self.bar0,
+            self.db_stride_bytes,
+            cid,
+            mismatched,
+        )
     }
 
     /// Submits a synchronous command on the Admin queue (`QID = 0`).
@@ -1247,5 +1351,56 @@ mod tests {
                 })
                 .is_err()
         );
+    }
+}
+
+#[cfg(all(test, loom))]
+mod loom_tests {
+    use super::NvmeIrqEpoch;
+    use loom::sync::{Arc, Mutex};
+    use loom::thread;
+
+    #[test]
+    fn loom_nvme_irq_epoch_no_lost_wakeup() {
+        loom::model(|| {
+            let epoch = Arc::new(NvmeIrqEpoch::new());
+            let cqe_ready = Arc::new(Mutex::new(false));
+            let parked = Arc::new(Mutex::new(false));
+            let woke = Arc::new(Mutex::new(false));
+
+            let ep_p = Arc::clone(&epoch);
+            let cqe_p = Arc::clone(&cqe_ready);
+            let parked_p = Arc::clone(&parked);
+            let woke_p = Arc::clone(&woke);
+
+            let producer = thread::spawn(move || {
+                *cqe_p.lock().unwrap() = true;
+                ep_p.signal();
+                if *parked_p.lock().unwrap() {
+                    *woke_p.lock().unwrap() = true;
+                }
+            });
+
+            // Consumer mirrors io_cmd_async: snapshot -> poll -> park-if-unchanged.
+            let seen = epoch.snapshot();
+            let observed = if *cqe_ready.lock().unwrap() {
+                true
+            } else {
+                let mut p = parked.lock().unwrap();
+                *p = true;
+                if epoch.has_changed(seen) {
+                    *p = false;
+                    *cqe_ready.lock().unwrap()
+                } else {
+                    false
+                }
+            };
+
+            producer.join().unwrap();
+            let did_wake = *woke.lock().unwrap();
+            let is_ready = *cqe_ready.lock().unwrap();
+            assert!(is_ready);
+            assert!(observed || did_wake);
+        });
     }
 }
