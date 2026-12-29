@@ -23,7 +23,6 @@ use elysia_lib::fs::OpenFlags;
 use elysia_lib::memory::address::UA;
 use elysia_lib::sync::condvar::WakeupType;
 use elysia_lib::sync::waker_set::WakerSet;
-use futures::FutureExt;
 use net_unix::{
     DEFAULT_UNIX_BUF_SIZE, UnixCred, UnixDgramQueue, UnixEndpointTable, UnixError,
     UnixPipeSendOutcome, UnixShutdownState, UnixSocketType, classify_unix_pipe_send,
@@ -284,23 +283,19 @@ impl Inbox {
                         Err(KernelError::TryAgain)
                     };
                 }
-                let mut read_fut = pin!(ch.pipe.copy_to_user_mode(buf, count, false, peek));
-                let mut closed_fut = pin!(ch.peer_write_closed.wait_until(|c| (*c).then_some(())));
-                match poll_fn(|cx| {
-                    if let Poll::Ready(r) = read_fut.as_mut().poll(cx) {
-                        Poll::Ready(r)
-                    } else if closed_fut.as_mut().poll(cx).is_ready() {
-                        Poll::Ready(Ok(0))
-                    } else {
-                        Poll::Pending
-                    }
-                })
-                .interruptable()
-                .await
-                {
-                    InterruptResult::Interrupted => Err(KernelError::Interrupted),
-                    InterruptResult::Uninterrupted(r) => Ok((r?, None, None)),
-                }
+                let n = pipe::read_pipe_blocking(
+                    || ch.pipe.copy_to_user_mode(buf, count, true, peek),
+                    || async {
+                        let rf = ch.pipe.read_ready();
+                        let cf = ch.peer_write_closed.wait_until(|c| (*c).then_some(()));
+                        match pipe::wait_read_or_eof_with(rf, cf).interruptable().await {
+                            InterruptResult::Interrupted => Err(KernelError::Interrupted),
+                            InterruptResult::Uninterrupted(g) => Ok(g),
+                        }
+                    },
+                )
+                .await?;
+                Ok((n, None, None))
             }
             Inbox::Datagram(_) => match self.recv_dgram(nonblock, peek).await? {
                 Some(msg) => {
@@ -318,16 +313,9 @@ impl Inbox {
             Inbox::Pipe(ch) => {
                 let ch = ch.clone();
                 Box::pin(async move {
-                    let mut read_fut = Box::pin(ch.pipe.read_ready().fuse());
-                    let mut closed_fut = Box::pin(
-                        ch.peer_write_closed
-                            .wait_until(|c| (*c).then_some(()))
-                            .fuse(),
-                    );
-                    futures::select_biased! {
-                        _ = read_fut => Ok(()),
-                        _ = closed_fut => Ok(()),
-                    }
+                    let cf = ch.peer_write_closed.wait_until(|c| (*c).then_some(()));
+                    let _ = pipe::wait_read_or_eof_with(ch.pipe.read_ready(), cf).await;
+                    Ok(())
                 })
             }
             Inbox::Datagram(ch) => {
@@ -729,6 +717,54 @@ impl SocketOps for UnixSocket {
         Ok(())
     }
 
+    fn poll_override(
+        &self,
+        events: crate::process::fd_table::select::PollFlags,
+    ) -> Option<crate::fs::fops::PollFlagsFut> {
+        if *self.listening.lock_save_irq() {
+            return None;
+        }
+        let (Inbox::Pipe(ch), req) = (self.inbox.clone(), events.bits()) else {
+            return None;
+        };
+        let pp = self
+            .peer_inbox
+            .lock_save_irq()
+            .as_ref()
+            .and_then(|p| match p {
+                Inbox::Pipe(pc) => Some(pc.pipe.clone()),
+                _ => None,
+            });
+        Some(Box::pin(async move {
+            let wf = async {
+                match &pp {
+                    Some(p) => p.write_ready().await,
+                    None => core::future::pending().await,
+                }
+            };
+            let snap = || {
+                (
+                    !ch.pipe.is_empty(),
+                    pp.as_ref().is_none_or(|p| !p.is_full()),
+                    ch.is_peer_write_closed(),
+                    ch.is_peer_read_closed(),
+                )
+            };
+            let rev = pipe::poll_pipe_channel(
+                ch.pipe.read_ready(),
+                wf,
+                ch.peer_write_closed.wait_until(|c| (*c).then_some(())),
+                ch.peer_read_closed.wait_until(|c| (*c).then_some(())),
+                snap,
+                true,
+                true,
+                req,
+            )
+            .await;
+            Ok(crate::process::fd_table::select::PollFlags::from_bits_retain(rev))
+        }))
+    }
+
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
         if *self.listening.lock_save_irq()
             && let Some(path) = self
@@ -758,17 +794,9 @@ impl SocketOps for UnixSocket {
         let self_inbox = self.inbox.clone();
         if let (Some(Inbox::Pipe(peer_ch)), Inbox::Pipe(self_ch)) = (peer, self_inbox) {
             Box::pin(async move {
-                let mut write_fut = Box::pin(peer_ch.pipe.write_ready().fuse());
-                let mut closed_fut = Box::pin(
-                    self_ch
-                        .peer_read_closed
-                        .wait_until(|c| (*c).then_some(()))
-                        .fuse(),
-                );
-                futures::select_biased! {
-                    _ = write_fut => Ok(()),
-                    _ = closed_fut => Ok(()),
-                }
+                let cf = self_ch.peer_read_closed.wait_until(|c| (*c).then_some(()));
+                let _ = pipe::wait_read_or_eof_with(peer_ch.pipe.write_ready(), cf).await;
+                Ok(())
             })
         } else {
             Box::pin(async { Ok(()) })

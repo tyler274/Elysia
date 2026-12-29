@@ -109,14 +109,22 @@ pub fn enable_interrupts() {
     }
 }
 
+/// Halts the CPU until the next interrupt (`hlt`), optionally enabling IF atomically (`sti; hlt`).
+#[inline(always)]
+pub fn halt_once_mode<const ENABLE_IRQ: bool>() {
+    // SAFETY: Ring-0 context; `sti; hlt` executes atomically per Intel SDM Vol. 2.
+    unsafe {
+        if ENABLE_IRQ {
+            asm!("sti", "hlt", options(nomem, nostack));
+        } else {
+            asm!("hlt", options(nomem, nostack, preserves_flags));
+        }
+    }
+}
 /// Halts the CPU until the next interrupt (`hlt`).
 #[inline]
 pub fn halt_once() {
-    // SAFETY: Ring-0 kernel context; `hlt` suspends execution until the next
-    // enabled interrupt or reset without touching memory, stack, or flags.
-    unsafe {
-        asm!("hlt", options(nomem, nostack, preserves_flags));
-    }
+    halt_once_mode::<false>();
 }
 
 /// Executes a spin-loop hint (`pause`).

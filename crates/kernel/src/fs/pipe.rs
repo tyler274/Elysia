@@ -33,11 +33,10 @@ use elysia_lib::{
     proc::ids::{Gid, Uid},
     sync::condvar::WakeupType,
 };
-use futures::FutureExt;
 use pipe::{
-    BlockingReadPoll, FifoCounts, FifoOpenAction, MAX_NAMED_FIFOS, NonblockReadDecision,
-    PIPE_INODE_MODE, WritePoll, close_fifo_end, decide_blocking_read, decide_nonblock_read,
-    decide_write, try_open_fifo,
+    FifoCounts, FifoOpenAction, MAX_NAMED_FIFOS, NonblockReadDecision, PIPE_INODE_MODE, WritePoll,
+    close_fifo_end, decide_nonblock_read, decide_write, poll_pipe_channel, read_pipe_blocking,
+    try_open_fifo, wait_read_or_eof_with,
 };
 
 use super::{
@@ -95,27 +94,15 @@ pub struct PipeEnd {
 }
 
 impl PipeEnd {
-    async fn do_read(&self, read_fut: impl Future<Output = Result<usize>>) -> Result<usize> {
-        let mut rf = pin!(read_fut);
-        let mut gf = pin!(
-            self.chan
-                .counts
-                .wait_until(|c| (c.writers == 0).then_some(()))
-        );
-        match future::poll_fn(move |cx| {
-            let rp = rf.as_mut().poll(cx);
-            let gone = matches!(rp, Poll::Pending) && gf.as_mut().poll(cx).is_ready();
-            match decide_blocking_read(rp.is_ready(), gone) {
-                BlockingReadPoll::DataReady => rp,
-                BlockingReadPoll::Eof => Poll::Ready(Ok(0)),
-                BlockingReadPoll::Pending => Poll::Pending,
-            }
-        })
-        .interruptable()
-        .await
-        {
+    async fn wait_read_or_eof(&self) -> Result<bool> {
+        let rf = self.chan.buf.read_ready();
+        let gf = self
+            .chan
+            .counts
+            .wait_until(|c| (c.writers == 0).then_some(()));
+        match wait_read_or_eof_with(rf, gf).interruptable().await {
             InterruptResult::Interrupted => Err(KernelError::Interrupted),
-            InterruptResult::Uninterrupted(r) => r,
+            InterruptResult::Uninterrupted(gone) => Ok(gone),
         }
     }
 
@@ -182,31 +169,58 @@ impl FileOps for PipeEnd {
     fn as_pipe_end(&self) -> Option<&PipeEnd> {
         Some(self)
     }
+    fn poll_override(
+        &self,
+        events: crate::process::fd_table::select::PollFlags,
+    ) -> Option<super::fops::PollFlagsFut> {
+        let (chan, cr, cw, req) = (
+            self.chan.clone(),
+            self.can_read,
+            self.can_write,
+            events.bits(),
+        );
+        Some(Box::pin(async move {
+            let snap = || {
+                let mut cnt = FifoCounts::default();
+                chan.counts.update(|c| {
+                    cnt = *c;
+                    WakeupType::None
+                });
+                (
+                    !chan.buf.is_empty(),
+                    !chan.buf.is_full(),
+                    cnt.writers == 0,
+                    cnt.readers == 0,
+                )
+            };
+            let rev = poll_pipe_channel(
+                chan.buf.read_ready(),
+                chan.buf.write_ready(),
+                chan.counts.wait_until(|c| (c.writers == 0).then_some(())),
+                chan.counts.wait_until(|c| (c.readers == 0).then_some(())),
+                snap,
+                cr,
+                cw,
+                req,
+            )
+            .await;
+            Ok(crate::process::fd_table::select::PollFlags::from_bits_retain(rev))
+        }))
+    }
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
         let chan = self.chan.clone();
         Box::pin(async move {
-            let mut rf = Box::pin(chan.buf.read_ready().fuse());
-            let mut gf = Box::pin(
-                chan.counts
-                    .wait_until(|c| (c.writers == 0).then_some(()))
-                    .fuse(),
-            );
-            futures::select_biased! { _ = rf => Ok(()), _ = gf => Ok(()) }
+            let gf = chan.counts.wait_until(|c| (c.writers == 0).then_some(()));
+            let _ = wait_read_or_eof_with(chan.buf.read_ready(), gf).await;
+            Ok(())
         })
     }
     fn poll_write_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
         let chan = self.chan.clone();
         Box::pin(async move {
-            let mut wf = Box::pin(chan.buf.write_ready());
-            let mut gf = Box::pin(chan.counts.wait_until(|c| (c.readers == 0).then_some(())));
-            future::poll_fn(move |cx| {
-                if wf.as_mut().poll(cx).is_ready() || gf.as_mut().poll(cx).is_ready() {
-                    Poll::Ready(Ok(()))
-                } else {
-                    Poll::Pending
-                }
-            })
-            .await
+            let gf = chan.counts.wait_until(|c| (c.readers == 0).then_some(()));
+            let _ = wait_read_or_eof_with(chan.buf.write_ready(), gf).await;
+            Ok(())
         })
     }
     async fn read(&mut self, ctx: &mut FileCtx, u_buf: UA, count: usize) -> Result<usize> {
@@ -240,7 +254,11 @@ impl FileOps for PipeEnd {
         if count == 0 {
             return Ok(0);
         }
-        self.do_read(self.chan.buf.copy_to_user(u_buf, count)).await
+        read_pipe_blocking(
+            || self.chan.buf.try_copy_to_user(u_buf, count),
+            || self.wait_read_or_eof(),
+        )
+        .await
     }
     async fn write(&mut self, _ctx: &mut FileCtx, u_buf: UA, count: usize) -> Result<usize> {
         self.writeat(u_buf, count, 0).await
@@ -267,8 +285,14 @@ impl FileOps for PipeEnd {
         if !self.can_read {
             return Err(KernelError::InvalidValue);
         }
-        self.do_read(async { Ok(kbuf.splice_from(&self.chan.buf, count).await) })
-            .await
+        loop {
+            if !self.chan.buf.is_empty() {
+                return Ok(kbuf.splice_from(&self.chan.buf, count).await);
+            }
+            if self.wait_read_or_eof().await? && self.chan.buf.is_empty() {
+                return Ok(0);
+            }
+        }
     }
     async fn splice_from(
         &mut self,

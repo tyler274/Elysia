@@ -85,19 +85,36 @@ impl<T, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
         }
     }
 
+    /// Returns `true` when the ring buffer currently holds zero items.
+    pub fn is_empty(&self) -> bool {
+        self.inner.lock_save_irq().buf.is_empty()
+    }
+
+    /// Returns `true` when the ring buffer currently has no vacant slots.
+    pub fn is_full(&self) -> bool {
+        self.inner.lock_save_irq().buf.is_full()
+    }
+
     /// Attempts to push `obj` into the buffer without waiting. Returns `Err(obj)` if full.
     pub fn try_push(&self, obj: T) -> core::result::Result<(), T> {
-        let (res, wake_reader) = {
+        let (res, wake_readers, wake_one) = {
             let mut inner = self.inner.lock_save_irq();
+            let was_empty = inner.buf.is_empty();
             let res = inner.buf.try_push(obj);
-            let wake_reader = if res.is_ok() {
-                inner.read_waiters.take_first()
+            if res.is_ok() {
+                if was_empty {
+                    (res, inner.read_waiters.take_all(), None)
+                } else {
+                    (res, Default::default(), inner.read_waiters.take_first())
+                }
             } else {
-                None
-            };
-            (res, wake_reader)
+                (res, Default::default(), None)
+            }
         };
-        if let Some((waker, ())) = wake_reader {
+        for (_, (waker, ())) in wake_readers {
+            waker.wake();
+        }
+        if let Some((waker, ())) = wake_one {
             waker.wake();
         }
         res
@@ -116,17 +133,24 @@ impl<T, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
 
     /// Attempts to pop a value without blocking, returning `None` if the buffer is empty.
     pub fn try_pop(&self) -> Option<T> {
-        let (res, wake_writer) = {
+        let (res, wake_writers, wake_one) = {
             let mut inner = self.inner.lock_save_irq();
+            let was_full = inner.buf.is_full();
             let res = inner.buf.try_pop();
-            let wake_writer = if res.is_some() {
-                inner.write_waiters.take_first()
+            if res.is_some() {
+                if was_full {
+                    (res, inner.write_waiters.take_all(), None)
+                } else {
+                    (res, Default::default(), inner.write_waiters.take_first())
+                }
             } else {
-                None
-            };
-            (res, wake_writer)
+                (res, Default::default(), None)
+            }
         };
-        if let Some((waker, ())) = wake_writer {
+        for (_, (waker, ())) in wake_writers {
+            waker.wake();
+        }
+        if let Some((waker, ())) = wake_one {
             waker.wake();
         }
         res
@@ -157,8 +181,9 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
             token: None,
         };
         future::poll_fn(|cx| {
-            let (res, old_waker, wake_writer) = {
+            let (res, old_waker, wake_writers, wake_writer) = {
                 let mut inner = self.inner.lock_save_irq();
+                let was_full = inner.buf.is_full();
                 let size = if peek {
                     let (a, b) = inner.buf.as_slices();
                     let n1 = a.len().min(buf.len());
@@ -175,21 +200,26 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
                         .token
                         .take()
                         .and_then(|id| inner.read_waiters.take_token(id));
-                    // Extract the waiting writer while locked, then wake/drop it
+                    // Extract the waiting writer(s) while locked, then wake/drop
                     // strictly after releasing the `SpinLockIrqGuard`.
-                    let wake_writer = if peek {
-                        None
+                    let (wake_writers, wake_writer) = if peek {
+                        (Default::default(), None)
+                    } else if was_full {
+                        (inner.write_waiters.take_all(), None)
                     } else {
-                        inner.write_waiters.take_first()
+                        (Default::default(), inner.write_waiters.take_first())
                     };
-                    (Poll::Ready(size), old, wake_writer)
+                    (Poll::Ready(size), old, wake_writers, wake_writer)
                 } else {
                     let old = reg.token.and_then(|id| inner.read_waiters.take_token(id));
                     reg.token = Some(inner.read_waiters.register(cx.waker()));
-                    (Poll::Pending, old, None)
+                    (Poll::Pending, old, Default::default(), None)
                 }
             };
             drop(old_waker);
+            for (_, (waker, ())) in wake_writers {
+                waker.wake();
+            }
             if let Some((waker, ())) = wake_writer {
                 waker.wake();
             }
@@ -221,16 +251,23 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
 
     /// Attempts to pop up to `buf.len()` items without blocking.
     pub fn try_pop_slice(&self, buf: &mut [T]) -> usize {
-        let (size, wake_writer) = {
+        let (size, wake_writers, wake_writer) = {
             let mut guard = self.inner.lock_save_irq();
+            let was_full = guard.buf.is_full();
             let size = guard.buf.pop_slice(buf);
-            let wake_writer = if size > 0 {
-                guard.write_waiters.take_first()
+            if size > 0 {
+                if was_full {
+                    (size, guard.write_waiters.take_all(), None)
+                } else {
+                    (size, Default::default(), guard.write_waiters.take_first())
+                }
             } else {
-                None
-            };
-            (size, wake_writer)
+                (size, Default::default(), None)
+            }
         };
+        for (_, (waker, ())) in wake_writers {
+            waker.wake();
+        }
         if let Some((waker, ())) = wake_writer {
             waker.wake();
         }
@@ -256,8 +293,9 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
             token: None,
         };
         future::poll_fn(|cx| {
-            let (res, old_waker, wake_writer, wake_reader) = {
+            let (res, old_waker, wake_writer, wake_readers, wake_reader) = {
                 let mut inner = self.inner.lock_save_irq();
+                let was_empty = inner.buf.is_empty();
                 let bytes_written = inner.buf.push_slice(buf);
 
                 // Extract waiters while locked, then wake/drop them strictly
@@ -273,16 +311,29 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
                         .token
                         .take()
                         .and_then(|id| inner.write_waiters.take_token(id));
-                    let wake_reader = inner.read_waiters.take_first();
-                    (Poll::Ready(bytes_written), old, wake_writer, wake_reader)
+                    let (wake_readers, wake_reader) = if was_empty {
+                        (inner.read_waiters.take_all(), None)
+                    } else {
+                        (Default::default(), inner.read_waiters.take_first())
+                    };
+                    (
+                        Poll::Ready(bytes_written),
+                        old,
+                        wake_writer,
+                        wake_readers,
+                        wake_reader,
+                    )
                 } else {
                     let old = reg.token.and_then(|id| inner.write_waiters.take_token(id));
                     reg.token = Some(inner.write_waiters.register(cx.waker()));
-                    (Poll::Pending, old, wake_writer, None)
+                    (Poll::Pending, old, wake_writer, Default::default(), None)
                 }
             };
             drop(old_waker);
             if let Some((waker, ())) = wake_writer {
+                waker.wake();
+            }
+            for (_, (waker, ())) in wake_readers {
                 waker.wake();
             }
             if let Some((waker, ())) = wake_reader {
@@ -295,16 +346,23 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
 
     /// Attempts to push items from `buf` without blocking.
     pub fn try_push_slice(&self, buf: &[T]) -> usize {
-        let (size, wake_reader) = {
+        let (size, wake_readers, wake_reader) = {
             let mut guard = self.inner.lock_save_irq();
+            let was_empty = guard.buf.is_empty();
             let size = guard.buf.push_slice(buf);
-            let wake_reader = if size > 0 {
-                guard.read_waiters.take_first()
+            if size > 0 {
+                if was_empty {
+                    (size, guard.read_waiters.take_all(), None)
+                } else {
+                    (size, Default::default(), guard.read_waiters.take_first())
+                }
             } else {
-                None
-            };
-            (size, wake_reader)
+                (size, Default::default(), None)
+            }
         };
+        for (_, (waker, ())) in wake_readers {
+            waker.wake();
+        }
         if let Some((waker, ())) = wake_reader {
             waker.wake();
         }
@@ -375,14 +433,14 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
 
                 // Wake up anyone waiting for the opposite condition strictly after
                 // dropping both ring spinlocks.
-                let wake_reader = self_guard.read_waiters.take_first();
-                let wake_writer = source_guard.write_waiters.take_first();
+                let wake_readers = self_guard.read_waiters.take_all();
+                let wake_writers = source_guard.write_waiters.take_all();
                 drop(self_guard);
                 drop(source_guard);
-                if let Some((waker, ())) = wake_reader {
+                for (_, (waker, ())) in wake_readers {
                     waker.wake();
                 }
-                if let Some((waker, ())) = wake_writer {
+                for (_, (waker, ())) in wake_writers {
                     waker.wake();
                 }
 
@@ -930,7 +988,7 @@ mod tests {
     }
 
     #[test]
-    fn peek_slice_does_not_consume_or_wake_writer() {
+    fn peek_and_wake_all_on_empty_to_nonempty() {
         use core::sync::atomic::{AtomicBool, Ordering};
         use core::task::{Context, RawWaker, RawWakerVTable, Waker};
 
@@ -945,7 +1003,11 @@ mod tests {
         static VT: RawWakerVTable = RawWakerVTable::new(clone_w, wake_w, wake_w, noop);
 
         let kbuf = make_kbuf(2);
+        assert!(kbuf.is_empty());
+        assert!(!kbuf.is_full());
         assert_eq!(kbuf.try_push_slice(&[11, 22]), 2);
+        assert!(!kbuf.is_empty());
+        assert!(kbuf.is_full());
         let woke = AtomicBool::new(false);
         // SAFETY: `VT` does not own or drop `woke`.
         let waker = unsafe { Waker::from_raw(RawWaker::new((&raw const woke).cast(), &VT)) };
@@ -971,5 +1033,22 @@ mod tests {
         assert_eq!(kbuf.try_pop_slice(&mut popped), 2);
         assert_eq!(popped, [11, 22]);
         assert!(woke.load(Ordering::SeqCst));
+
+        // Verify empty -> non-empty wakes all waiting readers (not just one).
+        let (w1, w2) = (AtomicBool::new(false), AtomicBool::new(false));
+        let (wk1, wk2) = (
+            // SAFETY: `VT` does not own or drop `w1`/`w2`.
+            unsafe { Waker::from_raw(RawWaker::new((&raw const w1).cast(), &VT)) },
+            // SAFETY: `VT` does not own or drop `w1`/`w2`.
+            unsafe { Waker::from_raw(RawWaker::new((&raw const w2).cast(), &VT)) },
+        );
+        let (mut cx1, mut cx2) = (Context::from_waker(&wk1), Context::from_waker(&wk2));
+        let mut rf1 = core::pin::pin!(kbuf.read_ready());
+        let mut rf2 = core::pin::pin!(kbuf.read_ready());
+        assert!(matches!(rf1.as_mut().poll(&mut cx1), Poll::Pending));
+        assert!(matches!(rf2.as_mut().poll(&mut cx2), Poll::Pending));
+        assert_eq!(kbuf.try_push_slice(&[7, 8]), 2);
+        assert!(w1.load(Ordering::SeqCst));
+        assert!(w2.load(Ordering::SeqCst));
     }
 }

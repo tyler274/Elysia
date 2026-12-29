@@ -121,6 +121,12 @@ pub trait SocketOps: Send + Sync {
         false
     }
     fn set_reuseaddr(&mut self, _enabled: bool) {}
+    fn poll_override(
+        &self,
+        _events: crate::process::fd_table::select::PollFlags,
+    ) -> Option<crate::fs::fops::PollFlagsFut> {
+        None
+    }
     fn poll_read_ready(&self) -> ReadyFut {
         Box::pin(async { Err(KernelError::NotSupported) })
     }
@@ -145,6 +151,12 @@ pub trait SocketOps: Send + Sync {
 
 #[async_trait]
 impl<T: SocketOps> FileOps for T {
+    fn poll_override(
+        &self,
+        events: crate::process::fd_table::select::PollFlags,
+    ) -> Option<crate::fs::fops::PollFlagsFut> {
+        SocketOps::poll_override(self, events)
+    }
     fn poll_read_ready(&self) -> ReadyFut {
         SocketOps::poll_read_ready(self)
     }

@@ -10,7 +10,10 @@ use crate::sched::syscall_ctx::ProcessCtx;
 use crate::sched::{self};
 use alloc::vec::Vec;
 use elysia_lib::error::Result;
-use exit_state::{GroupExitDecision, ThreadExitDecision, decide_group_exit, decide_thread_exit};
+use exit_state::{
+    ExitParentStep, GroupExitDecision, ThreadExitDecision, decide_group_exit, decide_thread_exit,
+    is_live_peer_task, next_exit_parent_step,
+};
 use log::warn;
 use ringbuf::Arc;
 
@@ -58,24 +61,25 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
         *process_state = ProcessState::Exiting;
     }
 
-    // Signal all other threads in the group to terminate. We iterate over Weak
-    // pointers and upgrade them.
-    for thread_weak in process.tasks.lock_save_irq().values() {
-        if let Some(other_thread) = thread_weak.upgrade() {
-            cleanup_itimers(&other_thread);
-            // Don't signal ourselves
-            if other_thread.tid != task.tid {
-                // TODO: Send an IPI/Signal to halt execution now. For now, just
-                // wait for the scheduler to never schedule any of it's tasks
-                // again.
-                other_thread.state.finish();
+    // Finish and detach all group threads from TASK_LIST so Waker-pinned tasks never show `<defunct>`.
+    let group_tids: Vec<_> = {
+        let mut tasks = process.tasks.lock_save_irq();
+        let tids: Vec<_> = tasks.keys().copied().collect();
+        for other in tasks.values().filter_map(|w| w.upgrade()) {
+            cleanup_itimers(&other);
+            if other.tid != task.tid {
+                other.state.finish();
             }
         }
-    }
-
-    // TODO: For a UMP system, the above is sufficient, however on SMP, we need
-    // to wait for all the processes to have stopped execution before tearing
-    // down the address-space, etc.
+        tasks.clear();
+        tids
+    };
+    let mut list = TASK_LIST.lock_save_irq();
+    group_tids.into_iter().for_each(|tid| {
+        list.remove(&tid);
+    });
+    list.remove(&task.descriptor().tid());
+    drop(list);
 
     // If this process was created with `CLONE_VFORK`, the parent may resume as
     // soon as we are guaranteed not to run in the shared address space again.
@@ -101,11 +105,16 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
         }
     }
 
-    parent.children.lock_save_irq().remove(&process.tgid);
-
+    // Notify before unlink so wait4 never observes empty children with no exit event.
+    let _ = (
+        ExitParentStep::NotifyChildState,
+        next_exit_parent_step(false),
+    );
     parent
         .child_notifiers
         .child_update(task.descriptor().tgid(), exit_code);
+    let _ = next_exit_parent_step(true);
+    parent.children.lock_save_irq().remove(&process.tgid);
 
     process.exited.update(|exited| {
         *exited = true;
@@ -158,10 +167,12 @@ pub async fn sys_exit(ctx: &mut ProcessCtx, exit_code: usize) -> Result<usize> {
     let process = Arc::clone(&task.process);
     let mut tasks_lock = process.tasks.lock_save_irq();
 
-    // How many threads are left? We must count live ones.
     let live_tasks = tasks_lock
         .values()
-        .filter(|t| t.upgrade().is_some())
+        .filter(|t| {
+            t.upgrade()
+                .is_some_and(|w| is_live_peer_task(true, w.state.is_finished()))
+        })
         .count();
 
     TASK_LIST.lock_save_irq().remove(&task.descriptor().tid());

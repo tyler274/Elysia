@@ -38,6 +38,11 @@ macro_rules! process_iovec {
     };
 }
 
+/// Boxed future yielding exact `poll(2)` / `epoll` readiness flags.
+pub type PollFlagsFut = Pin<
+    Box<dyn Future<Output = Result<crate::process::fd_table::select::PollFlags>> + 'static + Send>,
+>;
+
 #[async_trait]
 pub trait FileOps: Send + Sync {
     fn as_landlock(&mut self) -> Option<&mut crate::process::landlock::RulesFile> {
@@ -122,6 +127,15 @@ pub trait FileOps: Send + Sync {
             }
         }
         Ok(total_bytes)
+    }
+
+    /// Optional full `poll(2)`/`epoll` readiness override returning exact `PollFlags`
+    /// (including `POLLHUP`/`POLLERR` and ignoring empty `events` until hangup).
+    fn poll_override(
+        &self,
+        _events: crate::process::fd_table::select::PollFlags,
+    ) -> Option<PollFlagsFut> {
+        None
     }
 
     /// Puts the current task to sleep until a call to `read()` would no longer

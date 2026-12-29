@@ -1,5 +1,5 @@
 use alloc::{boxed::Box, vec::Vec};
-use core::{future::poll_fn, iter, pin::pin, task::Poll};
+use core::{future::poll_fn, pin::pin, task::Poll};
 use elysia_lib::{
     error::{KernelError, Result},
     memory::address::TUA,
@@ -28,24 +28,9 @@ pub struct FdSet {
 
 impl FdSet {
     fn iter_fds(&self, max: usize) -> impl Iterator<Item = Fd> {
-        let mut candidate_fd = 0usize;
-
-        iter::from_fn(move || {
-            loop {
-                if candidate_fd == max {
-                    return None;
-                }
-
-                if self.set[candidate_fd / 64] & (1 << (candidate_fd % 64)) != 0 {
-                    let ret = Fd(candidate_fd as i32);
-                    candidate_fd += 1;
-
-                    return Some(ret);
-                }
-
-                candidate_fd += 1;
-            }
-        })
+        (0..max)
+            .filter(|&fd| self.set[fd / 64] & (1 << (fd % 64)) != 0)
+            .map(|fd| Fd(fd as i32))
     }
 
     fn zero(&mut self) {
@@ -86,36 +71,28 @@ pub async fn sys_pselect6(
 
     let max = max as usize;
     let task = ctx.shared();
-
     let mut read_fd_set = if readfds.is_null() {
         None
     } else {
         Some(copy_from_user(readfds).await?)
     };
-
     let mut read_fds = Vec::new();
-
     let mut write_fd_set = if writefds.is_null() {
         None
     } else {
         Some(copy_from_user(writefds).await?)
     };
-
     let mut write_fds = Vec::new();
-
     let mut except_fd_set = if exceptfds.is_null() {
         None
     } else {
         Some(copy_from_user(exceptfds).await?)
     };
-
     let mut timeout_fut = if timeout.is_null() {
         None
     } else {
-        let duration = copy_from_user(timeout).await?.into();
-        Some(pin!(sleep(duration)))
+        Some(pin!(sleep(copy_from_user(timeout).await?.into())))
     };
-
     if let Some(ref read_fd_set) = read_fd_set {
         for fd in read_fd_set.iter_fds(max) {
             let file = task
@@ -123,18 +100,12 @@ pub async fn sys_pselect6(
                 .lock_save_irq()
                 .get(fd)
                 .ok_or(KernelError::BadFd)?;
-
             read_fds.push((
-                Box::pin(async move {
-                    let (ops, _) = &mut *file.lock().await;
-
-                    ops.poll_read_ready().await
-                }),
+                Box::pin(async move { file.lock().await.0.poll_read_ready().await }),
                 fd,
             ));
         }
     }
-
     if let Some(ref write_fd_set) = write_fd_set {
         for fd in write_fd_set.iter_fds(max) {
             let file = task
@@ -142,27 +113,19 @@ pub async fn sys_pselect6(
                 .lock_save_irq()
                 .get(fd)
                 .ok_or(KernelError::BadFd)?;
-
             write_fds.push((
-                Box::pin(async move {
-                    let (ops, _) = &mut *file.lock().await;
-
-                    ops.poll_write_ready().await
-                }),
+                Box::pin(async move { file.lock().await.0.poll_write_ready().await }),
                 fd,
             ));
         }
     }
-
     let mask = if mask.is_null() {
         None
     } else {
         let args: PSelect6SigMask = copy_from_user(mask).await?;
-
         if args.sigsetsize != core::mem::size_of::<SigSet>() {
             return Err(KernelError::InvalidValue);
         }
-
         if args.sigmask.is_null() {
             None
         } else {
@@ -170,12 +133,10 @@ pub async fn sys_pselect6(
         }
     };
     let old_sigmask = task.sig_mask.load();
-    if let Some(mask) = mask {
-        let mut new_sigmask = mask;
+    if let Some(mut new_sigmask) = mask {
         new_sigmask.remove(SigSet::UNMASKABLE_SIGNALS);
         task.sig_mask.store(new_sigmask);
     }
-
     if let Some(ref mut read_fd_set) = read_fd_set {
         read_fd_set.zero();
     }
@@ -185,21 +146,16 @@ pub async fn sys_pselect6(
     if let Some(ref mut except_fd_set) = except_fd_set {
         except_fd_set.zero();
     }
-
     let n = poll_fn(|cx| {
         let mut num_ready: usize = 0;
-
         for (fut, fd) in read_fds.iter_mut() {
             if fut.as_mut().poll(cx).is_ready() {
-                // Mark the is_ready bool. Don't break out of the loop just
-                // yet, we may as well check all fds while we're here.
                 if let Some(ref mut read_fd_set) = read_fd_set {
                     read_fd_set.set_fd(*fd);
                 }
                 num_ready += 1;
             }
         }
-
         for (fut, fd) in write_fds.iter_mut() {
             if fut.as_mut().poll(cx).is_ready() {
                 if let Some(ref mut write_fd_set) = write_fd_set {
@@ -208,9 +164,7 @@ pub async fn sys_pselect6(
                 num_ready += 1;
             }
         }
-
         if num_ready == 0 {
-            // Check if done
             if let Some(ref mut timeout) = timeout_fut {
                 timeout.as_mut().poll(cx).map(|_| 0)
             } else {
@@ -221,31 +175,27 @@ pub async fn sys_pselect6(
         }
     })
     .await;
-
-    let readfds_copy_result = if let Some(read_fd_set) = read_fd_set {
-        copy_to_user(readfds, read_fd_set).await
+    let r = if let Some(s) = read_fd_set {
+        copy_to_user(readfds, s).await
     } else {
         Ok(())
     };
-    let writefds_copy_result = if let Some(write_fd_set) = write_fd_set {
-        copy_to_user(writefds, write_fd_set).await
+    let w = if let Some(s) = write_fd_set {
+        copy_to_user(writefds, s).await
     } else {
         Ok(())
     };
-    let exceptfds_copy_result = if let Some(except_fd_set) = except_fd_set {
-        copy_to_user(exceptfds, except_fd_set).await
+    let e = if let Some(s) = except_fd_set {
+        copy_to_user(exceptfds, s).await
     } else {
         Ok(())
     };
-
     if mask.is_some() {
         task.sig_mask.store(old_sigmask);
     }
-
-    readfds_copy_result?;
-    writefds_copy_result?;
-    exceptfds_copy_result?;
-
+    r?;
+    w?;
+    e?;
     Ok(n)
 }
 
@@ -325,21 +275,26 @@ async fn ppoll_with_timeout(
 
     let fds = {
         let fd_table = task.fd_table.lock_save_irq();
-
         poll_fds
             .iter()
-            .map(|poll_fd| fd_table.get(poll_fd.fd).ok_or(KernelError::BadFd))
+            .map(|poll_fd| {
+                if !pipe::is_poll_fd_active(poll_fd.fd.as_raw()) {
+                    Ok(None)
+                } else {
+                    fd_table.get(poll_fd.fd).ok_or(KernelError::BadFd).map(Some)
+                }
+            })
             .collect::<Result<Vec<_>>>()?
     };
-
     let mut futs = Vec::new();
-
     for (poll_fd, open_file) in poll_fds.iter_mut().zip(fds) {
+        let Some(open_file) = open_file else {
+            poll_fd.revents = PollFlags::empty();
+            continue;
+        };
         let poll_fut = open_file.poll(poll_fd.events).await;
-
         futs.push(Box::pin(async {
             poll_fd.revents = poll_fut.await?;
-
             Ok(())
         }));
     }

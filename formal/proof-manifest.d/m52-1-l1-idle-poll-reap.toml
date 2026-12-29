@@ -1,0 +1,36 @@
+[[entry]]
+proof = "formal/verus/m52_1_l1_idle_poll_reap.rs"
+targets = [
+    "crates/sched/sched-state/src/lib.rs",
+    "crates/fs/pipe/src/lib.rs",
+    "crates/core/exit-state/src/lib.rs",
+]
+symbols = [
+    "IdleAction",
+    "decide_idle_step",
+    "pipe_poll_revents",
+    "ExitParentStep",
+    "next_exit_parent_step",
+    "is_live_peer_task",
+    "should_show_in_proc",
+]
+constants = { POLLIN_BIT = 0x0001, POLLOUT_BIT = 0x0004, POLLERR_BIT = 0x0008, POLLHUP_BIT = 0x0010, POLLRDNORM_BIT = 0x0040, POLLWRNORM_BIT = 0x0100 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/M52_1L1IdlePollReap.lean"
+targets = [
+    "crates/sched/sched-state/src/lib.rs",
+    "crates/fs/pipe/src/lib.rs",
+    "crates/core/exit-state/src/lib.rs",
+    "formal/verus/m52_1_l1_idle_poll_reap.rs",
+]
+symbols = [
+    "IdleAction",
+    "decide_idle_step",
+    "ExitParentStep",
+    "next_exit_parent_step",
+    "is_live_peer_task",
+    "empty_poll_wait_pending",
+]
+binding = "model-bound"

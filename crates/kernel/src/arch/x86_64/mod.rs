@@ -177,6 +177,12 @@ impl Arch for X86_64 {
         OwnedTask::create_idle_task(addr_space, ctx, code_map)
     }
 
+    fn idle_wait_for_irq() {
+        let flags = Self::disable_interrupts();
+        cpu_ops::halt_once_mode::<true>();
+        Self::restore_interrupt_state(flags);
+    }
+
     fn power_off() -> ! {
         Self::disable_interrupts();
         // Deterministic exit sequence across QEMU, Firecracker, and bare metal:

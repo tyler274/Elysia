@@ -74,6 +74,9 @@ pub trait Arch: CpuOps + VirtualMemory {
     /// Construct a new idle task.
     fn create_idle_task() -> OwnedTask;
 
+    /// Suspends the current idle CPU until an interrupt or IPI wakes it.
+    fn idle_wait_for_irq() {}
+
     /// Powers off the machine. Implementations must never return.
     fn power_off() -> !;
 

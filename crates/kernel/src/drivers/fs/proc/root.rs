@@ -51,7 +51,7 @@ fn read_stat() -> Vec<u8> {
     let codes = TASK_LIST
         .lock_save_irq()
         .values()
-        .filter_map(|t| t.upgrade())
+        .filter_map(|t| t.upgrade().filter(|w| !w.state.is_finished()))
         .map(|t| match t.state.load(Ordering::Relaxed) {
             TaskState::Running | TaskState::Runnable | TaskState::Woken => b'R',
             TaskState::Sleeping
@@ -165,7 +165,7 @@ impl Inode for ProcRootInode {
         for (tid, _) in TASK_LIST
             .lock_save_irq()
             .iter()
-            .filter(|(_, t)| t.upgrade().is_some())
+            .filter(|(_, t)| t.upgrade().is_some_and(|w| !w.state.is_finished()))
         {
             let name = tid.value().to_string();
             let off = (entries.len() + 1) as u64;

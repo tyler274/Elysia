@@ -143,38 +143,34 @@ impl OpenFile {
         peek: bool,
     ) -> impl Future<Output = Result<PollFlags>> + Send + use<> {
         let mut futs = Vec::new();
+        let mut ov;
 
         {
             let (ops, _) = &mut *self.lock().await;
-
-            if flags.contains(PollFlags::POLLIN) {
+            ov = ops.poll_override(flags);
+            if ov.is_none() && pipe::poll_wants_read(flags.bits()) {
                 let read_fut = if peek {
                     ops.poll_read_ready_peek()
                 } else {
                     ops.poll_read_ready()
                 };
-
                 futs.push(
                     Box::pin(async move { read_fut.await.map(|_| PollFlags::POLLIN) })
                         as Pin<Box<dyn Future<Output = _> + Send>>,
                 );
             }
-
-            if flags.contains(PollFlags::POLLOUT) {
+            if ov.is_none() && pipe::poll_wants_write(flags.bits()) {
                 let write_fut = ops.poll_write_ready();
-
                 futs.push(Box::pin(async move {
                     write_fut.await.map(|_| PollFlags::POLLOUT)
                 }));
             }
-
-            if flags.contains(PollFlags::POLLPRI) {
+            if ov.is_none() && flags.contains(PollFlags::POLLPRI) {
                 let pri_fut = if peek {
                     ops.poll_pri_ready_peek()
                 } else {
                     ops.poll_pri_ready()
                 };
-
                 futs.push(Box::pin(async move {
                     pri_fut.await.map(|_| PollFlags::POLLPRI)
                 }));
@@ -182,25 +178,25 @@ impl OpenFile {
         }
 
         future::poll_fn(move |cx| {
-            let mut flags = PollFlags::empty();
-
-            // If no events were requested, return immediately.
-            if futs.is_empty() {
-                return Poll::Ready(Ok(PollFlags::empty()));
+            if let Some(ov_fut) = ov.as_mut() {
+                return ov_fut.as_mut().poll(cx);
             }
-
+            let mut revents = PollFlags::empty();
+            // Sleep until timeout/signal when `events == 0` and no override exists.
+            if pipe::empty_poll_wait_pending(false, !futs.is_empty()) {
+                return Poll::Pending;
+            }
             for fut in futs.iter_mut() {
                 match fut.as_mut().poll(cx) {
-                    Poll::Ready(Ok(flag)) => flags.insert(flag),
+                    Poll::Ready(Ok(flag)) => revents.insert(flag),
                     Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                     Poll::Pending => continue,
                 }
             }
-
-            if flags.is_empty() {
+            if revents.is_empty() {
                 Poll::Pending
             } else {
-                Poll::Ready(Ok(flags))
+                Poll::Ready(Ok(revents))
             }
         })
     }

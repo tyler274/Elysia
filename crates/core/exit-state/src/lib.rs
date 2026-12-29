@@ -107,6 +107,41 @@ pub const fn can_reap_zombie(state: ProcessLifecycleState, nowait: bool) -> bool
     !nowait && matches!(state, ProcessLifecycleState::Zombie)
 }
 
+/// Returns `true` iff a `Weak<Work>` entry in `process.tasks` represents a live
+/// peer thread (must exclude `Finished` threads still retained by a `Waker`).
+#[must_use]
+pub const fn is_live_peer_task(upgraded: bool, finished: bool) -> bool {
+    upgraded && !finished
+}
+
+/// Returns `true` iff a `Weak<Work>` entry in `TASK_LIST` should be exposed in
+/// `/proc` (hides already-finished tasks still pinned by an outstanding `Waker`).
+#[must_use]
+pub const fn should_show_in_proc(upgraded: bool, finished: bool) -> bool {
+    upgraded && !finished
+}
+
+/// Ordered parent teardown steps required during `do_exit_group` so `wait4(2)`
+/// never observes `children.is_empty()` before the child exit event is published.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitParentStep {
+    /// Publish exit status to `parent.child_notifiers` first.
+    NotifyChildState,
+    /// Remove the exiting TGID from `parent.children` second.
+    UnlinkFromChildren,
+}
+
+/// Returns the required next parent teardown step given whether the exit status
+/// has already been published to `parent.child_notifiers`.
+#[must_use]
+pub const fn next_exit_parent_step(notified: bool) -> ExitParentStep {
+    if notified {
+        ExitParentStep::UnlinkFromChildren
+    } else {
+        ExitParentStep::NotifyChildState
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +212,23 @@ mod tests {
         assert!(!can_reap_zombie(ProcessLifecycleState::Zombie, true));
         assert!(!can_reap_zombie(ProcessLifecycleState::Reaped, false));
     }
+
+    #[test]
+    fn live_peer_and_exit_parent_ordering() {
+        assert!(is_live_peer_task(true, false));
+        assert!(!is_live_peer_task(true, true));
+        assert!(!is_live_peer_task(false, false));
+        assert!(should_show_in_proc(true, false));
+        assert!(!should_show_in_proc(true, true));
+        assert_eq!(
+            next_exit_parent_step(false),
+            ExitParentStep::NotifyChildState
+        );
+        assert_eq!(
+            next_exit_parent_step(true),
+            ExitParentStep::UnlinkFromChildren
+        );
+    }
 }
 
 #[cfg(kani)]
@@ -215,5 +267,21 @@ mod kani_proofs {
         if can_reap_zombie(from, nowait) {
             assert!(from == ProcessLifecycleState::Zombie && !nowait);
         }
+    }
+
+    #[kani::proof]
+    fn kani_live_peer_and_parent_order() {
+        let upgraded: bool = kani::any();
+        let finished: bool = kani::any();
+        let notified: bool = kani::any();
+        assert_eq!(is_live_peer_task(upgraded, finished), upgraded && !finished);
+        assert_eq!(
+            should_show_in_proc(upgraded, finished),
+            upgraded && !finished
+        );
+        assert_eq!(
+            next_exit_parent_step(notified) == ExitParentStep::NotifyChildState,
+            !notified
+        );
     }
 }

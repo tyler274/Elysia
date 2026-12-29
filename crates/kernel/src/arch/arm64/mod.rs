@@ -145,6 +145,15 @@ impl Arch for Aarch64 {
         proc::idle::create_idle_task()
     }
 
+    fn idle_wait_for_irq() {
+        let flags = local_irq_save();
+        aarch64_cpu::asm::barrier::dsb(aarch64_cpu::asm::barrier::SY);
+        wfi();
+        DAIF.modify(DAIF::I::Unmasked);
+        aarch64_cpu::asm::barrier::isb(aarch64_cpu::asm::barrier::SY);
+        local_irq_restore(flags);
+    }
+
     fn power_off() -> ! {
         // The panic handler also calls this before the FDT may be available.
         if let Some(entry) = psci::entry() {

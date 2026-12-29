@@ -359,6 +359,30 @@ impl VClockCore {
     }
 }
 
+/// Action taken by the scheduler dispatcher when evaluating the idle task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdleAction {
+    /// Enter architecture-specific low-power interrupt wait (`sti; hlt` / `wfi`).
+    SleepUntilIrq,
+    /// Re-run the scheduler immediately because work or a signal is pending.
+    Reschedule,
+    /// Return to userspace for a normal (non-idle) task.
+    ReturnToUser,
+}
+
+/// Decides whether the dispatcher should halt the CPU, reschedule, or return
+/// to userspace.
+#[must_use]
+pub const fn decide_idle_step(is_idle: bool, has_pending_work: bool) -> IdleAction {
+    if !is_idle {
+        IdleAction::ReturnToUser
+    } else if has_pending_work {
+        IdleAction::Reschedule
+    } else {
+        IdleAction::SleepUntilIrq
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,5 +509,28 @@ mod tests {
         check(TaskState::Sleeping, "S");
         check(TaskState::PendingSleep, "S");
         check(TaskState::Finished, "Z");
+    }
+
+    #[test]
+    fn idle_step_halts_only_when_idle_and_empty() {
+        assert_eq!(decide_idle_step(true, false), IdleAction::SleepUntilIrq);
+        assert_eq!(decide_idle_step(true, true), IdleAction::Reschedule);
+        assert_eq!(decide_idle_step(false, false), IdleAction::ReturnToUser);
+        assert_eq!(decide_idle_step(false, true), IdleAction::ReturnToUser);
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_idle_step_exact() {
+        let is_idle: bool = kani::any();
+        let has_work: bool = kani::any();
+        let act = decide_idle_step(is_idle, has_work);
+        assert_eq!(act == IdleAction::SleepUntilIrq, is_idle && !has_work);
+        assert_eq!(act == IdleAction::Reschedule, is_idle && has_work);
+        assert_eq!(act == IdleAction::ReturnToUser, !is_idle);
     }
 }
