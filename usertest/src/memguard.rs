@@ -76,39 +76,49 @@ fn parse_core(kdebug: &str, cpu: usize) -> CoreLine<'_> {
     }
 }
 
-struct AffinityGuard(Option<libc::cpu_set_t>);
+const CPU_SET_WORDS: usize =
+    core::mem::size_of::<libc::cpu_set_t>() / core::mem::size_of::<usize>();
+
+type CpuMask = [usize; CPU_SET_WORDS];
+
+fn affinity_syscall(mask: &mut CpuMask, write: bool) -> bool {
+    let nr = if write {
+        libc::SYS_sched_setaffinity
+    } else {
+        libc::SYS_sched_getaffinity
+    };
+    let len = core::mem::size_of::<CpuMask>();
+    // SAFETY: `mask` is initialized, aligned, and lives for the duration of the syscall.
+    // Raw `sched_getaffinity` returns bytes copied (>= 0); `sched_setaffinity` returns 0.
+    unsafe { libc::syscall(nr, 0i64, len, mask.as_mut_ptr()) >= 0 }
+}
+
+struct AffinityGuard(Option<CpuMask>);
 
 impl AffinityGuard {
     fn save() -> Self {
-        let mut set: libc::cpu_set_t = unsafe { core::mem::zeroed() };
-        let rc = unsafe {
-            libc::sched_getaffinity(0, core::mem::size_of::<libc::cpu_set_t>(), &raw mut set)
-        };
-        if rc == 0 { Self(Some(set)) } else { Self(None) }
+        let mut mask = [0usize; CPU_SET_WORDS];
+        Self(affinity_syscall(&mut mask, false).then_some(mask))
     }
 }
 
 impl Drop for AffinityGuard {
     fn drop(&mut self) {
-        if let Some(set) = self.0.take() {
-            unsafe {
-                let _ = libc::sched_setaffinity(
-                    0,
-                    core::mem::size_of::<libc::cpu_set_t>(),
-                    &raw const set,
-                );
-            }
+        if let Some(mut mask) = self.0.take() {
+            let _ = affinity_syscall(&mut mask, true);
         }
     }
 }
 
 fn pin_current_thread(cpu: usize) -> bool {
-    unsafe {
-        let mut set: libc::cpu_set_t = core::mem::zeroed();
-        libc::CPU_ZERO(&mut set);
-        libc::CPU_SET(cpu, &mut set);
-        libc::sched_setaffinity(0, core::mem::size_of::<libc::cpu_set_t>(), &raw const set) == 0
+    let word_bits = usize::BITS as usize;
+    let word = cpu / word_bits;
+    if word >= CPU_SET_WORDS {
+        return false;
     }
+    let mut mask = [0usize; CPU_SET_WORDS];
+    mask[word] = 1usize << (cpu % word_bits);
+    affinity_syscall(&mut mask, true)
 }
 
 fn online_cpus() -> usize {
