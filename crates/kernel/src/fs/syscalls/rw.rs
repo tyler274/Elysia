@@ -1,8 +1,22 @@
 use crate::{
+    console::chardev::PtyHandle, fs::open_file::OpenFile,
     fs::syscalls::chmod::clear_suid_sgid_if_needed, memory::uaccess::validate_user_buf,
     process::fd_table::Fd, sched::syscall_ctx::ProcessCtx,
 };
-use elysia_lib::{error::Result, memory::address::UA};
+use elysia_lib::{error::Result, fs::OpenFlags, memory::address::UA};
+
+fn rec_vfs(t0: core::time::Duration) {
+    crate::kernel::perf::record_vfs_latency_ns(
+        crate::drivers::timer::uptime()
+            .saturating_sub(t0)
+            .as_nanos() as u64,
+    );
+}
+
+pub(crate) async fn pty_handle(file: &OpenFile) -> Option<(PtyHandle, OpenFlags)> {
+    let (ops, fctx) = &mut *file.lock().await;
+    ops.as_pty_handle().map(|h| (h, fctx.flags))
+}
 
 pub async fn sys_write(ctx: &ProcessCtx, fd: Fd, user_buf: UA, count: usize) -> Result<usize> {
     let task = ctx.shared().clone();
@@ -11,17 +25,15 @@ pub async fn sys_write(ctx: &ProcessCtx, fd: Fd, user_buf: UA, count: usize) -> 
         .lock_save_irq()
         .get_checked(fd, security::capsicum::Rights::WRITE)?;
     validate_user_buf(user_buf, count)?;
-
     let t0 = crate::drivers::timer::uptime();
-    let written = {
-        let (ops, fctx) = &mut *file.lock().await;
-        ops.write(fctx, user_buf, count).await?
+    let written = match pty_handle(&file).await {
+        Some((h, fl)) => h.write_u(fl, user_buf, count).await?,
+        None => {
+            let (ops, fctx) = &mut *file.lock().await;
+            ops.write(fctx, user_buf, count).await?
+        }
     };
-    crate::kernel::perf::record_vfs_latency_ns(
-        crate::drivers::timer::uptime()
-            .saturating_sub(t0)
-            .as_nanos() as u64,
-    );
+    rec_vfs(t0);
     if written > 0
         && let Some(inode) = file.inode()
     {
@@ -37,16 +49,15 @@ pub async fn sys_read(ctx: &ProcessCtx, fd: Fd, user_buf: UA, count: usize) -> R
         .lock_save_irq()
         .get_checked(fd, security::capsicum::Rights::READ)?;
     validate_user_buf(user_buf, count)?;
-
     let t0 = crate::drivers::timer::uptime();
-    let (ops, ctx) = &mut *file.lock().await;
-
-    let res = ops.read(ctx, user_buf, count).await;
-    crate::kernel::perf::record_vfs_latency_ns(
-        crate::drivers::timer::uptime()
-            .saturating_sub(t0)
-            .as_nanos() as u64,
-    );
+    let res = match pty_handle(&file).await {
+        Some((h, fl)) => h.read_u(fl, user_buf, count).await,
+        None => {
+            let (ops, fctx) = &mut *file.lock().await;
+            ops.read(fctx, user_buf, count).await
+        }
+    };
+    rec_vfs(t0);
     res
 }
 

@@ -15,6 +15,7 @@ path = "src/lib.rs"
 [dependencies]
 async-trait = { workspace = true }
 elysia-core = { workspace = true }
+proc = { workspace = true }
 sync = { workspace = true }
 vfs = { workspace = true }
 

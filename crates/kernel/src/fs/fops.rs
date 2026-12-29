@@ -53,6 +53,10 @@ pub trait FileOps: Send + Sync {
         None
     }
 
+    fn as_pty_handle(&self) -> Option<crate::console::chardev::PtyHandle> {
+        None
+    }
+
     /// Display name for `/proc/<pid>/fd` links to anonymous files. This is not
     /// a pathname: following the link uses the open file's inode instead.
     fn anonymous_name(&self) -> Option<&'static str> {

@@ -761,6 +761,7 @@ version = "0.1.1"
 dependencies = [
  "async-trait",
  "elysia-core",
+ "elysia-proc",
  "elysia-sync",
  "elysia-vfs",
  "loom",

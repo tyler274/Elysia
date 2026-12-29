@@ -1,5 +1,4 @@
-use super::TtyInputHandler;
-use super::meta::TtyMetadata;
+use super::{TtyInputHandler, TtyMetadata};
 use crate::console::Console;
 use crate::kernel::kpipe::KPipe;
 use crate::kernel::rand::entropy_pool;
@@ -31,11 +30,9 @@ impl TtyInputCooker {
             meta,
         })
     }
-
     pub fn cooked_buf_pipe(&self) -> KPipe {
         self.cooked_buf.clone()
     }
-
     pub fn eof_pending(&self) -> &CondVar<bool> {
         &self.eof_pending
     }
@@ -45,33 +42,25 @@ impl TtyInputHandler for SpinLock<TtyInputCooker> {
     fn push_byte(&self, byte: u8) {
         let mut this = self.lock_save_irq();
         let termios = this.meta.lock_save_irq().termios;
-
-        // Seed the entropy pool.
-        //
-        // SAFETY: A console interrupt isn't periodic.
         entropy_pool().add_temporal_entropy();
-
-        let action = this
+        match this
             .editor
-            .process_byte(byte, termios.c_lflag, &termios.c_cc);
-
-        match action {
+            .process_byte(byte, termios.c_lflag, &termios.c_cc)
+        {
             EditAction::Signal { signal, echo } => {
                 let console_clone = this.console.clone();
-                let pgid: Pgid = {
-                    let meta = this.meta.lock_save_irq();
-                    meta.fg_pg
-                        .unwrap_or_else(|| *current_work().process.pgid.lock_save_irq())
-                };
+                let pgid: Pgid = this
+                    .meta
+                    .lock_save_irq()
+                    .fg_pg
+                    .unwrap_or_else(|| *current_work().process.pgid.lock_save_irq());
                 drop(this);
-
                 let sig = match signal {
                     TtySignal::Int => SigId::SIGINT,
                     TtySignal::Quit => SigId::SIGQUIT,
                     TtySignal::Tstp => SigId::SIGTSTP,
                 };
                 send_signal_to_pg(pgid, sig);
-
                 if let Some(display) = echo {
                     console_clone.write_buf(display);
                 }
@@ -96,15 +85,11 @@ impl TtyInputHandler for SpinLock<TtyInputCooker> {
                     this.console.write_buf(b"\x08 \x08");
                 }
             }
-            EditAction::Eof => {
-                this.eof_pending.update(|s| {
-                    *s = true;
-                    WakeupType::One
-                });
-            }
-            EditAction::EchoByte(b) => {
-                this.console.write_buf(&[b]);
-            }
+            EditAction::Eof => this.eof_pending.update(|s| {
+                *s = true;
+                WakeupType::One
+            }),
+            EditAction::EchoByte(b) => this.console.write_buf(&[b]),
             EditAction::None => {}
         }
     }

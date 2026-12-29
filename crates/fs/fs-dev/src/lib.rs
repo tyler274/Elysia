@@ -24,7 +24,10 @@ use core::time::Duration;
 
 /// Bounded `devpts` pseudo-filesystem for `/dev/pts`.
 pub mod devpts;
-pub use devpts::{DEVPTS_FS_ID, DEVPTS_MAGIC, DEVPTS_MAX_PTYS, DevPtsFs, PTMX_DEV};
+pub use devpts::{
+    DEVPTS_DEFAULT_SLAVE_MODE, DEVPTS_FS_ID, DEVPTS_MAGIC, DEVPTS_MAX_PTYS, DevPtsFs, PTMX_DEV,
+    UNIX98_PTY_SLAVE_MAJOR, parse_pty_name,
+};
 use elysia_core::{
     CpuOps,
     driver::CharDevDescriptor,
