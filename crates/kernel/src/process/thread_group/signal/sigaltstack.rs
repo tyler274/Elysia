@@ -85,9 +85,9 @@ pub async fn sys_sigaltstack(
 
     let old_ss_value = {
         let task = ctx.shared();
-        let mut signals = task.process.signals.lock_save_irq();
+        let mut alt_stack = task.alt_stack.lock_save_irq();
 
-        let old_ss_value = signals.alt_stack.clone();
+        let old_ss_value = alt_stack.clone();
 
         if let Some(ss) = ss {
             // SS_AUTODISARM requires delivery and sigreturn support.
@@ -111,7 +111,7 @@ pub async fn sys_sigaltstack(
                 Err(KernelError::NotPermitted)?;
             }
 
-            signals.alt_stack = new_ss;
+            *alt_stack = new_ss;
         }
 
         old_ss_value

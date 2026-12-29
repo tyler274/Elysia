@@ -89,7 +89,11 @@ pub fn dispatch_userspace_task(frame: *mut UserCtx) {
                         .poll(&mut core::task::Context::from_waker(&current_work_waker()))
                     {
                         Poll::Ready(()) => {
-                            if current_work().state.load(Ordering::Acquire).is_finished() {
+                            if current_work().state.load(Ordering::Acquire).is_finished()
+                                || *ctx.task().process.state.lock_save_irq()
+                                    == crate::process::thread_group::ProcessState::Exiting
+                            {
+                                current_work().state.finish();
                                 state = State::PickNewTask;
                                 continue;
                             }
@@ -101,6 +105,15 @@ pub fn dispatch_userspace_task(frame: *mut UserCtx) {
                             continue;
                         }
                         Poll::Pending => {
+                            if *ctx.task().process.state.lock_save_irq()
+                                == crate::process::thread_group::ProcessState::Exiting
+                            {
+                                // Drop `kern_work` immediately to release WaitGuards/mutexes.
+                                drop(kern_work);
+                                current_work().state.finish();
+                                state = State::PickNewTask;
+                                continue;
+                            }
                             ctx.task_mut().ctx.put_kernel_work(kern_work);
                             state = if current_work().state.try_pending_sleep() {
                                 State::PickNewTask
@@ -110,6 +123,14 @@ pub fn dispatch_userspace_task(frame: *mut UserCtx) {
                             continue;
                         }
                     }
+                }
+                if !is_idle
+                    && *ctx.task().process.state.lock_save_irq()
+                        == crate::process::thread_group::ProcessState::Exiting
+                {
+                    current_work().state.finish();
+                    state = State::PickNewTask;
+                    continue;
                 }
                 match sched_state::decide_idle_step(
                     is_idle,

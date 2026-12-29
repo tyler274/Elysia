@@ -61,18 +61,24 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
         *process_state = ProcessState::Exiting;
     }
 
-    // Finish and detach all group threads from TASK_LIST so Waker-pinned tasks never show `<defunct>`.
-    let group_tids: Vec<_> = {
+    // Detach all group threads from TASK_LIST so Waker-pinned tasks never show `<defunct>`,
+    // and wake siblings with SIGKILL while still non-Finished so their executors drop
+    // `kernel_work` (releasing WaitGuards, mutexes, and open-file refs) on their own CPUs.
+    let (group_tids, siblings_to_wake): (Vec<_>, Vec<_>) = {
         let mut tasks = process.tasks.lock_save_irq();
         let tids: Vec<_> = tasks.keys().copied().collect();
+        let mut others = Vec::new();
         for other in tasks.values().filter_map(|w| w.upgrade()) {
             cleanup_itimers(&other);
             if other.tid != task.tid {
-                other.state.finish();
+                other
+                    .pending_signals
+                    .insert(crate::process::thread_group::signal::SigSet::SIGKILL);
+                others.push(other);
             }
         }
         tasks.clear();
-        tids
+        (tids, others)
     };
     let mut list = TASK_LIST.lock_save_irq();
     group_tids.into_iter().for_each(|tid| {
@@ -80,6 +86,16 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
     });
     list.remove(&task.descriptor().tid());
     drop(list);
+    // Wake signaled siblings so executors promptly drop their futures and pinned refs.
+    for other in siblings_to_wake {
+        crate::sched::waker::create_waker(other).wake();
+    }
+
+    // Close the exiting thread group's fd table immediately (outside the lock) so
+    // pipe/socket peers observe EOF/POLLHUP even if a sibling Task Arc is still
+    // pinned in a Waker queue.
+    let closed_files = task.fd_table.lock_save_irq().release_tg_owner_and_drain();
+    drop(closed_files);
 
     // If this process was created with `CLONE_VFORK`, the parent may resume as
     // soon as we are guaranteed not to run in the shared address space again.
@@ -121,7 +137,7 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
         elysia_lib::sync::condvar::WakeupType::All
     });
 
-    parent.queue_signal(SigId::SIGCHLD);
+    parent.deliver_signal(SigId::SIGCHLD);
 
     // 5. This thread is now finished.
     sched::current_work().state.finish();

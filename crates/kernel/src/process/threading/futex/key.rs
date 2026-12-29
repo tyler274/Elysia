@@ -31,17 +31,28 @@ impl FutexKey {
 
         // A different process may have faulted in this shared page while our
         // PTE is still absent. Resolve its canonical frame from the backing.
-        if let Some(vma) = vm.find_vma_for_fault(va, AccessKind::Read)
-            && let VMAreaKind::SharedAnon(mapping) = vma.kind()
-        {
-            let offset = va.page_aligned().value() - vma.region.start_address().value();
-            let frame = mapping.claim_page(offset)?;
-            // SAFETY: claim_page transfers an owned reference, released on return.
-            let _page = unsafe { ClaimedPage::from_pfn(frame) };
-            return Ok(Self::Shared {
-                frame: frame.value(),
-                offset: uaddr.page_offset(),
-            });
+        // Private (`MAP_PRIVATE`) mappings are per-mm and may move to a new
+        // physical frame on CoW after `fork()`, so key them as `Private`
+        // (matching Linux `get_futex_key`).
+        if let Some(vma) = vm.find_vma_for_fault(va, AccessKind::Read) {
+            match vma.kind() {
+                VMAreaKind::SharedAnon(mapping) => {
+                    let offset = va.page_aligned().value() - vma.region.start_address().value();
+                    let frame = mapping.claim_page(offset)?;
+                    // SAFETY: claim_page transfers an owned reference, released on return.
+                    let _page = unsafe { ClaimedPage::from_pfn(frame) };
+                    return Ok(Self::Shared {
+                        frame: frame.value(),
+                        offset: uaddr.page_offset(),
+                    });
+                }
+                VMAreaKind::Anon | VMAreaKind::File(_) => {
+                    return Ok(Self::Private {
+                        pid: ctx.shared().process.tgid.value(),
+                        addr: uaddr.value(),
+                    });
+                }
+            }
         }
 
         let pg_info = vm

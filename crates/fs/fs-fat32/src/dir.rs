@@ -442,8 +442,25 @@ pub fn parse_fat_volume_label(boot_sector: &[u8]) -> Option<&str> {
     }
 }
 
+pub(crate) fn entry_inode_id(
+    fs_id: u64,
+    cluster: Cluster,
+    parent_dir: Cluster,
+    slot: u64,
+) -> InodeId {
+    let ino = if cluster.0 != 0 {
+        cluster.value() as u64
+    } else {
+        // Empty FAT files share cluster 0, so derive a stable nonzero pseudo-inode
+        // from `(parent_dir, slot)` until their first cluster is allocated.
+        (1u64 << 63) | ((parent_dir.0 as u64) << 32) | (slot & 0xFFFF_FFFF)
+    };
+    InodeId::from_fsid_and_inodeid(fs_id, ino)
+}
+
 struct Fat32DirStream<T: Fat32Operations> {
     reader: Fat32Reader<T>,
+    parent_dir: Cluster,
     offset: u64,
     lfn_buffer: Vec<u16>,
     fs_id: u64,
@@ -454,6 +471,7 @@ impl<T: Fat32Operations> Clone for Fat32DirStream<T> {
     fn clone(&self) -> Self {
         Self {
             reader: self.reader.clone(),
+            parent_dir: self.parent_dir,
             offset: self.offset,
             lfn_buffer: self.lfn_buffer.clone(),
             fs_id: self.fs_id,
@@ -479,6 +497,7 @@ impl<T: Fat32Operations> Fat32DirStream<T> {
 
         Ok(Self {
             reader: Fat32Reader::new_dir(fs, root, max_sz),
+            parent_dir: root,
             offset: 0,
             lfn_buffer: Vec::new(),
             fs_id,
@@ -558,8 +577,11 @@ impl<T: Fat32Operations> Fat32DirStream<T> {
                 self.lfn_buffer.clear();
                 return Err(FsError::InvalidFs.into());
             }
+            let entry_slot = self.offset;
             let attr = FileAttr {
+                id: entry_inode_id(self.fs_id, cluster, self.parent_dir, entry_slot),
                 size: dir_entry.size as u64,
+                blocks: (dir_entry.size as u64).div_ceil(512),
                 file_type,
                 permissions: FilePermissions::from_bits_retain(0o755),
                 atime: fat_date_to_duration(dir_entry.adate),
@@ -572,7 +594,6 @@ impl<T: Fat32Operations> Fat32DirStream<T> {
                 ..Default::default()
             };
 
-            let entry_slot = self.offset;
             let lfn_start_slot = lfn_start.unwrap_or(entry_slot);
             self.lfn_buffer.clear();
             self.offset += 1;
@@ -829,7 +850,7 @@ impl<T: Fat32Operations> DirStream for Fat32DirStream<T> {
         let entry = self.next_fat32_entry().await?;
 
         Ok(entry.map(|x| Dirent {
-            id: InodeId::from_fsid_and_inodeid(self.fs_id, x.cluster.value() as _),
+            id: entry_inode_id(self.fs_id, x.cluster, self.parent_dir, x.entry_slot),
             name: x.name.clone(),
             file_type: x.attr.file_type,
             offset: x.offset,
@@ -971,7 +992,7 @@ impl<T: Fat32Operations> Inode for Fat32DirNode<T> {
         let slot = self.write_named_entry(name, raw).await?;
         self.fs.flush_metadata().await?;
         let attr = FileAttr {
-            id: InodeId::from_fsid_and_inodeid(self.fs.id(), cluster.value() as _),
+            id: entry_inode_id(self.fs.id(), cluster, self.root, slot),
             size: 0,
             file_type,
             permissions,

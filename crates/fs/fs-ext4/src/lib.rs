@@ -162,6 +162,7 @@ fn ext4_file_type(ft: ext4plus::FileType) -> FileType {
 fn ext4_attr(meta: Metadata) -> FileAttr {
     FileAttr {
         size: meta.size_in_bytes,
+        blocks: meta.size_in_bytes.div_ceil(512),
         file_type: ext4_file_type(meta.file_type),
         permissions: FilePermissions::from_bits_truncate(meta.mode.bits()),
         uid: Uid::new(meta.uid),

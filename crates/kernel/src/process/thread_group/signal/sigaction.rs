@@ -7,7 +7,7 @@ use crate::sched::syscall_ctx::ProcessCtx;
 
 use super::ksigaction::UserspaceSigAction;
 use super::uaccess::UserSigId;
-use super::{SigActionState, SigId, SigSet};
+use super::{SigActionState, SigSet};
 
 bitflags! {
     #[repr(C)]
@@ -94,15 +94,13 @@ pub async fn sys_rt_sigaction(
     oact: TUA<UserSigAction>,
     sigsetsize: usize,
 ) -> Result<usize> {
-    if sigsetsize != size_of::<SigSet>() {
-        return Err(KernelError::InvalidValue);
-    }
-
-    let sig: SigId = sig.try_into()?;
-
-    if sig == SigId::SIGKILL || sig == SigId::SIGSTOP {
-        return Err(KernelError::InvalidValue);
-    }
+    let idx = elysia_lib::proc::signal::validate_rt_sigaction(
+        sig.raw(),
+        !act.is_null(),
+        sigsetsize,
+        size_of::<SigSet>(),
+    )
+    .map_err(|_| KernelError::InvalidValue)?;
 
     let new_act = if !act.is_null() {
         Some(copy_from_user(act).await?)
@@ -114,10 +112,10 @@ pub async fn sys_rt_sigaction(
         let task = ctx.shared();
 
         let mut sigstate = task.process.signals.lock_save_irq();
-        let old_action = sigstate.action[sig];
+        let old_action = sigstate.action.0[idx];
 
         if let Some(new_action) = new_act {
-            sigstate.action[sig] = new_action.into();
+            sigstate.action.0[idx] = new_action.into();
         }
 
         old_action

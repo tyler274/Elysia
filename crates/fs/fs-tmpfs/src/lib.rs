@@ -175,19 +175,27 @@ where
             let (blk_idx, blk_offset) = Self::offset_to_block_locus(cur_offset);
 
             // Check if this block is actually allocated (sparse file protection).
-            let Some(block) = inner.blocks.get(blk_idx) else {
-                break;
-            };
+            if let Some(block) = inner.blocks.get(blk_idx) {
+                let bytes_in_block = BLOCK_SZ - blk_offset;
+                let chunk_len = min(bytes_to_read, bytes_in_block);
 
-            let bytes_in_block = BLOCK_SZ - blk_offset;
-            let chunk_len = min(bytes_to_read, bytes_in_block);
+                buf[total_read..total_read + chunk_len]
+                    .copy_from_slice(&block.as_slice()[blk_offset..blk_offset + chunk_len]);
 
-            buf[total_read..total_read + chunk_len]
-                .copy_from_slice(&block.as_slice()[blk_offset..blk_offset + chunk_len]);
+                cur_offset += chunk_len;
+                total_read += chunk_len;
+                bytes_to_read -= chunk_len;
+            } else {
+                // POSIX sparse hole: reads past unallocated blocks up to `size` return zeros.
+                let bytes_in_block = BLOCK_SZ - blk_offset;
+                let chunk_len = min(bytes_to_read, bytes_in_block);
 
-            cur_offset += chunk_len;
-            total_read += chunk_len;
-            bytes_to_read -= chunk_len;
+                buf[total_read..total_read + chunk_len].fill(0);
+
+                cur_offset += chunk_len;
+                total_read += chunk_len;
+                bytes_to_read -= chunk_len;
+            }
         }
 
         Ok(total_read)
@@ -291,6 +299,8 @@ where
     async fn getattr(&self) -> Result<FileAttr> {
         let mut attr = self.attr.lock_save_irq().clone();
         attr.id = self.id;
+        attr.blocks = (self.inner.lock_save_irq().blocks.len() as u64)
+            .saturating_mul((BLOCK_SZ / 512) as u64);
         Ok(attr)
     }
 

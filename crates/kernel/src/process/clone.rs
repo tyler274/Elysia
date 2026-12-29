@@ -167,6 +167,12 @@ pub async fn sys_clone(
             AtomicSigSet::empty()
         };
 
+        let initial_alt_stack = if flags.contains(CloneFlags::CLONE_THREAD) {
+            None
+        } else {
+            current_task.alt_stack.lock_save_irq().clone()
+        };
+
         OwnedTask {
             ctx: Context::from_user_ctx(user_ctx),
             priority: current_task.priority,
@@ -190,6 +196,7 @@ pub async fn sys_clone(
                 ptrace_active: core::sync::atomic::AtomicBool::new(ptrace_is_active),
                 sig_mask: new_sigmask,
                 pending_signals: initial_signals,
+                alt_stack: SpinLock::new(initial_alt_stack),
                 signal_notifier: SpinLock::new(WakerSet::new()),
                 last_fault_info: SpinLock::new(None),
                 landlock: SpinLock::new(current_task.landlock.lock_save_irq().clone()),
@@ -272,6 +279,10 @@ pub async fn sys_clone(
             in_syscall: false,
         }
     };
+
+    if flags.contains(CloneFlags::CLONE_FILES) && !flags.contains(CloneFlags::CLONE_THREAD) {
+        new_task.fd_table.lock_save_irq().acquire_tg_owner();
+    }
 
     if flags.contains(CloneFlags::CLONE_VFORK) {
         new_task.process.start_vfork();

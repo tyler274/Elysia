@@ -358,6 +358,7 @@ async fn exec_elf(
         current_task.vm.replace(vm);
         current_task.vm.activate();
         *current_task.process.signals.lock_save_irq() = SignalActionState::new_default();
+        *current_task.alt_stack.lock_save_irq() = None;
         *ctx.shared().fault_recovery.lock_save_irq() =
             crate::process::partition::TaskFaultRecovery::default();
     }

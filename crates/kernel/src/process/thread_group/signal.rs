@@ -299,21 +299,18 @@ impl AltSigStack {
 #[derive(Clone)]
 pub struct SignalActionState {
     action: SigActionSet,
-    pub alt_stack: Option<AltSigStack>,
 }
 
 impl SignalActionState {
     pub fn new_ignore() -> Self {
         Self {
             action: SigActionSet([SigActionState::Ignore; 64]),
-            alt_stack: None,
         }
     }
 
     pub fn new_default() -> Self {
         Self {
             action: SigActionSet([SigActionState::Default; 64]),
-            alt_stack: None,
         }
     }
 

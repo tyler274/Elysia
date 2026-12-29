@@ -193,14 +193,13 @@ pub async fn do_signal(
     };
 
     let (uc_stack, frame_addr): (LinuxStackT, TUA<RtSigFrame>) = {
-        let mut signals = task.process.signals.lock_save_irq();
-
         if sa.flags.contains(SigActionFlags::SA_RESETHAND) {
-            signals.reset_to_default(id);
+            task.process.signals.lock_save_irq().reset_to_default(id);
         }
 
+        let alt_stack_guard = task.alt_stack.lock_save_irq();
         let current_rsp = saved_state.rsp as usize;
-        if let Some(alt_stack) = signals.alt_stack.as_ref() {
+        if let Some(alt_stack) = alt_stack_guard.as_ref() {
             let on_alt = alt_stack.contains_sp(current_rsp);
             let stack_info = LinuxStackT {
                 ss_sp: alt_stack.range().start_address().value() as u64,

@@ -13,7 +13,7 @@ use crate::{
     memory::uaccess::{
         UserCopyable, copy_from_user, copy_obj_array_from_user, copy_objs_to_user, copy_to_user,
     },
-    process::thread_group::signal::SigSet,
+    process::thread_group::signal::{InterruptResult, Interruptable, SigSet},
     sched::syscall_ctx::ProcessCtx,
 };
 
@@ -146,7 +146,7 @@ pub async fn sys_pselect6(
     if let Some(ref mut except_fd_set) = except_fd_set {
         except_fd_set.zero();
     }
-    let n = poll_fn(|cx| {
+    let wait_res = poll_fn(|cx| {
         let mut num_ready: usize = 0;
         for (fut, fd) in read_fds.iter_mut() {
             if fut.as_mut().poll(cx).is_ready() {
@@ -174,7 +174,15 @@ pub async fn sys_pselect6(
             Poll::Ready(num_ready)
         }
     })
+    .interruptable()
     .await;
+    if mask.is_some() {
+        task.sig_mask.store(old_sigmask);
+    }
+    let n = match wait_res {
+        InterruptResult::Interrupted => return Err(KernelError::Interrupted),
+        InterruptResult::Uninterrupted(n) => n,
+    };
     let r = if let Some(s) = read_fd_set {
         copy_to_user(readfds, s).await
     } else {
@@ -190,9 +198,6 @@ pub async fn sys_pselect6(
     } else {
         Ok(())
     };
-    if mask.is_some() {
-        task.sig_mask.store(old_sigmask);
-    }
     r?;
     w?;
     e?;
@@ -299,7 +304,7 @@ async fn ppoll_with_timeout(
         }));
     }
 
-    let num_ready = poll_fn(|cx| {
+    let wait_res = poll_fn(|cx| {
         let mut num_ready = 0;
 
         for fut in futs.iter_mut() {
@@ -320,9 +325,15 @@ async fn ppoll_with_timeout(
             Poll::Ready(Ok(num_ready))
         }
     })
-    .await?;
+    .interruptable()
+    .await;
 
     drop(futs);
+
+    let num_ready = match wait_res {
+        InterruptResult::Interrupted => return Err(KernelError::Interrupted),
+        InterruptResult::Uninterrupted(r) => r?,
+    };
 
     copy_objs_to_user(&poll_fds, ufds).await?;
 

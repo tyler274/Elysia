@@ -7,7 +7,9 @@ use sync::mutex::Mutex;
 use vfs::{Inode, InodeId, attr::FileAttr};
 
 use super::{
-    Cluster, Fat32Operations, FatTaskCpu, dir::update_dir_entry_file_meta, reader::Fat32Reader,
+    Cluster, Fat32Operations, FatTaskCpu,
+    dir::{entry_inode_id, update_dir_entry_file_meta},
+    reader::Fat32Reader,
 };
 
 struct FileMutState {
@@ -39,7 +41,7 @@ impl<T: Fat32Operations> Fat32FileNode<T> {
         if attr.size > 0 && root.0 == 0 {
             return Err(FsError::InvalidFs.into());
         }
-        let id = InodeId::from_fsid_and_inodeid(fs.id() as _, root.value() as _);
+        let id = entry_inode_id(fs.id(), root, parent_dir, dir_entry_offset);
 
         Ok(Self {
             fs,
@@ -54,7 +56,7 @@ impl<T: Fat32Operations> Fat32FileNode<T> {
         &self,
         root: &mut Cluster,
         target_bytes: u64,
-    ) -> Result<alloc::vec::Vec<Cluster>> {
+    ) -> Result<(alloc::vec::Vec<Cluster>, usize)> {
         let bpc = self.fs.bytes_per_cluster() as u64;
         if bpc == 0 {
             return Err(FsError::InvalidFs.into());
@@ -69,45 +71,42 @@ impl<T: Fat32Operations> Fat32FileNode<T> {
         } else {
             self.fs.collect_clusters(*root, needed.max(1)).await?
         };
-        while chain.len() < needed {
-            let next = self.fs.alloc_cluster().await?;
-            self.fs.zero_cluster(next).await?;
-            if let Some(&prev) = chain.last() {
-                self.fs.link_cluster(prev, next).await?;
-            } else {
-                *root = next;
+        let first_new_idx = chain.len();
+        if chain.len() < needed {
+            let added = self
+                .fs
+                .alloc_clusters_unzeroed(needed - chain.len())
+                .await?;
+            if let Some(&first_new) = added.first() {
+                if let Some(&prev) = chain.last() {
+                    self.fs.link_cluster(prev, first_new).await?;
+                } else {
+                    *root = first_new;
+                }
             }
-            chain.push(next);
+            chain.extend(added);
         }
-        Ok(chain)
+        Ok((chain, first_new_idx))
     }
 
     async fn zero_range(&self, chain: &[Cluster], start: u64, end: u64) -> Result<()> {
         if start >= end {
             return Ok(());
         }
-        let sector_size = self.fs.sector_size();
         let bpc = self.fs.bytes_per_cluster();
-        if sector_size == 0 || bpc == 0 {
+        if bpc == 0 {
             return Err(FsError::InvalidFs.into());
         }
-        let zeros = alloc::vec![0u8; sector_size];
+        let zeros = alloc::vec![0u8; bpc];
         let mut cur = start;
         while cur < end {
             let cluster_idx = (cur / bpc as u64) as usize;
             let off_in_cluster = (cur % bpc as u64) as usize;
-            let sec_idx = off_in_cluster / sector_size;
-            let off_in_sec = off_in_cluster % sector_size;
             let cluster = *chain.get(cluster_idx).ok_or(FsError::OutOfBounds)?;
-            let sector = self
-                .fs
-                .cluster_to_sectors(cluster)?
-                .nth(sec_idx)
-                .ok_or(FsError::InvalidFs)?;
-            let chunk = ((sector_size - off_in_sec) as u64).min(end - cur) as usize;
+            let chunk = ((bpc - off_in_cluster) as u64).min(end - cur) as usize;
             let n = self
                 .fs
-                .write_sector(sector, off_in_sec, &zeros[..chunk])
+                .write_cluster_range(cluster, off_in_cluster, &zeros[..chunk])
                 .await?;
             if n == 0 {
                 break;
@@ -157,9 +156,19 @@ impl<T: Fat32Operations> Inode for Fat32FileNode<T> {
         let old_size = st.attr.size;
         let mut root = st.root;
         let new_size = old_size.max(end_off);
-        let chain = self.ensure_chain_len(&mut root, new_size).await?;
+        let (chain, first_new_idx) = self.ensure_chain_len(&mut root, new_size).await?;
+        let new_start_byte = (first_new_idx as u64).saturating_mul(bpc as u64);
+        let chain_end_byte = (chain.len() as u64).saturating_mul(bpc as u64);
+        // Zero sparse gap before `offset` and any uncovered prefix/suffix in newly
+        // allocated clusters while skipping clusters completely overwritten below.
         if offset > old_size {
             self.zero_range(&chain, old_size, offset).await?;
+        } else if first_new_idx < chain.len() && offset > new_start_byte {
+            self.zero_range(&chain, new_start_byte, offset).await?;
+        }
+        if first_new_idx < chain.len() && end_off < chain_end_byte {
+            let tail_start = end_off.max(new_start_byte);
+            self.zero_range(&chain, tail_start, chain_end_byte).await?;
         }
 
         let mut written = 0usize;
@@ -167,18 +176,11 @@ impl<T: Fat32Operations> Inode for Fat32FileNode<T> {
             let cur = offset + written as u64;
             let cluster_idx = (cur / bpc as u64) as usize;
             let off_in_cluster = (cur % bpc as u64) as usize;
-            let sec_idx = off_in_cluster / sector_size;
-            let off_in_sec = off_in_cluster % sector_size;
             let cluster = *chain.get(cluster_idx).ok_or(FsError::OutOfBounds)?;
-            let sector = self
-                .fs
-                .cluster_to_sectors(cluster)?
-                .nth(sec_idx)
-                .ok_or(FsError::InvalidFs)?;
-            let chunk = (sector_size - off_in_sec).min(buf.len() - written);
+            let chunk = (bpc - off_in_cluster).min(buf.len() - written);
             let n = self
                 .fs
-                .write_sector(sector, off_in_sec, &buf[written..written + chunk])
+                .write_cluster_range(cluster, off_in_cluster, &buf[written..written + chunk])
                 .await?;
             if n == 0 {
                 break;
@@ -189,6 +191,8 @@ impl<T: Fat32Operations> Inode for Fat32FileNode<T> {
         let final_size = st.attr.size.max(offset + written as u64);
         st.root = root;
         st.attr.size = final_size;
+        st.attr.blocks = final_size.div_ceil(512);
+        st.attr.id = entry_inode_id(self.fs.id(), root, self.parent_dir, self.dir_entry_offset);
         update_dir_entry_file_meta(
             &self.fs,
             self.parent_dir,
@@ -198,7 +202,6 @@ impl<T: Fat32Operations> Inode for Fat32FileNode<T> {
             st.attr.mtime,
         )
         .await?;
-        self.fs.flush_metadata().await?;
         Ok(written)
     }
 
@@ -222,8 +225,14 @@ impl<T: Fat32Operations> Inode for Fat32FileNode<T> {
             }
         } else if size > st.attr.size {
             let old_size = st.attr.size;
-            let chain = self.ensure_chain_len(&mut root, size).await?;
-            self.zero_range(&chain, old_size, size).await?;
+            let (chain, first_new_idx) = self.ensure_chain_len(&mut root, size).await?;
+            let chain_end = (chain.len() as u64).saturating_mul(bpc);
+            let zero_end = if first_new_idx < chain.len() {
+                chain_end
+            } else {
+                size
+            };
+            self.zero_range(&chain, old_size, zero_end).await?;
         } else if root.0 != 0 {
             let keep = usize::try_from(size.div_ceil(bpc)).map_err(|_| FsError::OutOfBounds)?;
             let cur_chain = self
@@ -247,6 +256,7 @@ impl<T: Fat32Operations> Inode for Fat32FileNode<T> {
         }
         st.root = root;
         st.attr.size = size;
+        st.attr.blocks = size.div_ceil(512);
         update_dir_entry_file_meta(
             &self.fs,
             self.parent_dir,

@@ -244,6 +244,8 @@ pub struct Task {
     pub ptrace_active: core::sync::atomic::AtomicBool,
     pub sig_mask: AtomicSigSet,
     pub pending_signals: AtomicSigSet,
+    /// Per-thread alternate signal stack (`sigaltstack(2)`).
+    pub alt_stack: SpinLock<Option<thread_group::signal::AltSigStack>>,
     pub signal_notifier: SpinLock<WakerSet>,
     /// Synchronous signal metadata `(signal, si_code, si_addr, word3)` for
     /// `SA_SIGINFO`, recorded on Ring-3 traps (`#PF`, `#GP`, `#UD`, `#DE`,

@@ -202,6 +202,67 @@ trait Fat32Operations: Send + Sync + 'static {
         async { Err(FsError::ReadOnlyFilesystem.into()) }
     }
 
+    fn alloc_clusters_unzeroed(
+        &self,
+        count: usize,
+    ) -> impl Future<Output = Result<Vec<Cluster>>> + Send {
+        async move {
+            let mut out = Vec::with_capacity(count);
+            for _ in 0..count {
+                match self.alloc_cluster().await {
+                    Ok(c) => {
+                        if let Some(&prev) = out.last() {
+                            self.link_cluster(prev, c).await?;
+                        }
+                        out.push(c);
+                    }
+                    Err(e) => {
+                        if let Some(&first) = out.first() {
+                            let _ = self.free_chain(first).await;
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    fn write_cluster_range(
+        &self,
+        cluster: Cluster,
+        off_in_cluster: usize,
+        buf: &[u8],
+    ) -> impl Future<Output = Result<usize>> + Send {
+        async move {
+            let sector_size = self.sector_size();
+            let bpc = self.bytes_per_cluster();
+            if sector_size == 0 || bpc == 0 || off_in_cluster >= bpc {
+                return Err(FsError::OutOfBounds.into());
+            }
+            let target = buf.len().min(bpc - off_in_cluster);
+            let mut written = 0usize;
+            while written < target {
+                let cur = off_in_cluster + written;
+                let sec_idx = cur / sector_size;
+                let off_in_sec = cur % sector_size;
+                let sector = self
+                    .cluster_to_sectors(cluster)?
+                    .nth(sec_idx)
+                    .ok_or(FsError::InvalidFs)?;
+                let chunk = (sector_size - off_in_sec).min(target - written);
+                let n = self
+                    .write_sector(sector, off_in_sec, &buf[written..written + chunk])
+                    .await?;
+                if n == 0 {
+                    break;
+                }
+                written += n;
+            }
+            Ok(written)
+        }
+    }
+
     fn link_cluster(
         &self,
         _prev: Cluster,
@@ -220,10 +281,12 @@ trait Fat32Operations: Send + Sync + 'static {
 
     fn zero_cluster(&self, cluster: Cluster) -> impl Future<Output = Result<()>> + Send {
         async move {
-            let zeros = vec![0u8; self.sector_size()];
-            for sector in self.cluster_to_sectors(cluster)? {
-                self.write_sector(sector, 0, &zeros).await?;
+            let bpc = self.bytes_per_cluster();
+            if bpc == 0 {
+                return Err(FsError::InvalidFs.into());
             }
+            let zeros = vec![0u8; bpc];
+            self.write_cluster_range(cluster, 0, &zeros).await?;
             Ok(())
         }
     }
@@ -322,6 +385,42 @@ impl Fat32Operations for Fat32Filesystem {
         Ok(cluster)
     }
 
+    async fn alloc_clusters_unzeroed(&self, count: usize) -> Result<Vec<Cluster>> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let max_cluster = self.bpb.max_cluster_index();
+        let mut state = self.state.lock().await;
+        let hint = state.next_free_hint;
+        let clusters = state.fat.alloc_clusters(count, max_cluster, hint)?;
+        if let Some(&last) = clusters.last() {
+            state.next_free_hint = last.0.saturating_add(1);
+        }
+        state.dirty = true;
+        Ok(clusters)
+    }
+
+    async fn write_cluster_range(
+        &self,
+        cluster: Cluster,
+        off_in_cluster: usize,
+        buf: &[u8],
+    ) -> Result<usize> {
+        let bpc = self.bytes_per_cluster();
+        if bpc == 0 || off_in_cluster >= bpc {
+            return Err(FsError::OutOfBounds.into());
+        }
+        let write_sz = min(buf.len(), bpc - off_in_cluster);
+        let first_sec = self
+            .bpb
+            .cluster_to_sectors(cluster)?
+            .next()
+            .ok_or(FsError::InvalidFs)?;
+        let start_off = self.bpb.sector_offset(first_sec) + off_in_cluster as u64;
+        self.dev.write_at(start_off, &buf[..write_sz]).await?;
+        Ok(write_sz)
+    }
+
     async fn link_cluster(&self, prev: Cluster, next: Cluster) -> Result<()> {
         let mut state = self.state.lock().await;
         state.fat.set_entry(prev, FatEntry::NextCluster(next))?;
@@ -397,15 +496,15 @@ impl Filesystem for Fat32Filesystem {
         let spc = u64::from(self.bpb.sectors_per_cluster.max(1));
         let bps = u64::from(self.bpb.bytes_per_sector.max(512));
         let block_size = bps.saturating_mul(spc);
-        let data_sectors = u64::from(self.bpb.total_sectors)
-            .saturating_sub(u64::from(self.bpb.data_region_start().0));
-        let blocks = data_sectors / spc;
+        let max_cluster = self.bpb.max_cluster_index();
+        let blocks = u64::from(max_cluster.saturating_sub(2));
+        let free = u64::from(self.state.lock().await.fat.count_free(max_cluster));
         Ok(vfs::stats::FilesystemStats {
             magic: 0x4D44,
             block_size,
             blocks,
-            blocks_free: 0,
-            blocks_available: 0,
+            blocks_free: free,
+            blocks_available: free,
             files: 0,
             files_free: 0,
             id: self.id,
@@ -413,6 +512,10 @@ impl Filesystem for Fat32Filesystem {
             fragment_size: block_size,
             flags: vfs::stats::ST_VALID,
         })
+    }
+
+    async fn sync(&self) -> Result<()> {
+        self.sync_dev().await
     }
 
     /// Get the root inode of this filesystem.

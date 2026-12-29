@@ -10,3 +10,4 @@
 
 pub mod caps;
 pub mod ids;
+pub mod signal;

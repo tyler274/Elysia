@@ -235,8 +235,8 @@ fn rollback_alt_stack(task: &crate::process::Task, prev: UA) {
     if prev.is_null() {
         return;
     }
-    let mut signals = task.process.signals.lock_save_irq();
-    if let Some(alt_stack) = signals.alt_stack.as_mut()
+    let mut alt_stack_guard = task.alt_stack.lock_save_irq();
+    if let Some(alt_stack) = alt_stack_guard.as_mut()
         && (prev == alt_stack.range().end_address() || alt_stack.range().contains_address(prev))
     {
         alt_stack.restore_alt_stack(prev);
@@ -266,10 +266,10 @@ pub async fn do_signal(
     };
 
     let (uc_stack, frame_va, alt_stack_prev_addr): (LinuxStackT, usize, UA) = {
-        let mut signals = task.process.signals.lock_save_irq();
+        let mut alt_stack_guard = task.alt_stack.lock_save_irq();
 
         let current_sp = saved_state.sp_el0 as usize;
-        if let Some(alt_stack) = signals.alt_stack.as_mut() {
+        if let Some(alt_stack) = alt_stack_guard.as_mut() {
             let on_alt = alt_stack.contains_sp(current_sp);
             let stack_info = LinuxStackT {
                 ss_sp: alt_stack.range().start_address().value() as u64,

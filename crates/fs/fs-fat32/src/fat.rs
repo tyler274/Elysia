@@ -253,6 +253,51 @@ impl Fat {
         Err(elysia_core::error::KernelError::NoSpace)
     }
 
+    /// Allocates and links `count` free clusters starting from `hint`.
+    /// On `NoSpace`, rolls back all partial allocations made by this call.
+    pub fn alloc_clusters(
+        &mut self,
+        count: usize,
+        max_cluster: u32,
+        hint: u32,
+    ) -> Result<Vec<Cluster>> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = (max_cluster as usize).min(self.data.len());
+        if limit <= 2 {
+            return Err(elysia_core::error::KernelError::NoSpace);
+        }
+        let span = limit - 2;
+        let mut cursor = if hint >= 2 && (hint as usize) < limit {
+            hint as usize - 2
+        } else {
+            0
+        };
+        let mut allocated: Vec<Cluster> = Vec::with_capacity(count);
+        let mut scanned = 0usize;
+        while allocated.len() < count && scanned < span {
+            let idx = 2 + cursor;
+            cursor = (cursor + 1) % span;
+            scanned += 1;
+            if self.data[idx] == FatEntry::Free {
+                let next = Cluster(idx as u32);
+                self.data[idx] = FatEntry::Eoc;
+                if let Some(&prev) = allocated.last() {
+                    self.data[prev.value()] = FatEntry::NextCluster(next);
+                }
+                allocated.push(next);
+            }
+        }
+        if allocated.len() < count {
+            for c in allocated {
+                self.data[c.value()] = FatEntry::Free;
+            }
+            return Err(elysia_core::error::KernelError::NoSpace);
+        }
+        Ok(allocated)
+    }
+
     pub fn free_chain(&mut self, start: Cluster) -> Result<u32> {
         if start.0 == 0 {
             return Ok(0);
@@ -296,8 +341,11 @@ impl Fat {
                             if idx >= self.data.len() {
                                 break;
                             }
-                            let encoded = self.data[idx].to_u16().to_le_bytes();
-                            chunk.copy_from_slice(&encoded);
+                            // Entries 0 and 1 hold media descriptor and dirty flags; preserve them verbatim.
+                            if idx >= 2 {
+                                let encoded = self.data[idx].to_u16().to_le_bytes();
+                                chunk.copy_from_slice(&encoded);
+                            }
                             idx += 1;
                         }
                     }
@@ -306,9 +354,12 @@ impl Fat {
                             if idx >= self.data.len() {
                                 break;
                             }
-                            let prev = u32::from_le_bytes(*chunk);
-                            let encoded = self.data[idx].to_u32(prev).to_le_bytes();
-                            chunk.copy_from_slice(&encoded);
+                            // Entries 0 and 1 hold media descriptor and dirty flags; preserve them verbatim.
+                            if idx >= 2 {
+                                let prev = u32::from_le_bytes(*chunk);
+                                let encoded = self.data[idx].to_u32(prev).to_le_bytes();
+                                chunk.copy_from_slice(&encoded);
+                            }
                             idx += 1;
                         }
                     }
@@ -641,6 +692,28 @@ mod test {
             loop_chain.last(),
             Some(Err(KernelError::Io(IoError::MetadataCorruption)))
         ));
+    }
+
+    #[test]
+    fn test_alloc_clusters_batches_and_rolls_back_on_nospace() {
+        let mut fat = Fat {
+            data: vec![
+                FatEntry::Reserved,
+                FatEntry::Reserved,
+                FatEntry::Eoc,
+                FatEntry::Free,
+                FatEntry::Free,
+                FatEntry::Free,
+            ],
+        };
+        assert!(fat.alloc_clusters(4, 6, 2).is_err());
+        assert_eq!(fat.count_free(6), 3);
+
+        let batch = fat.alloc_clusters(2, 6, 2).expect("alloc 2");
+        assert_eq!(batch, vec![Cluster(3), Cluster(4)]);
+        assert_eq!(fat.data[3], FatEntry::NextCluster(Cluster(4)));
+        assert_eq!(fat.data[4], FatEntry::Eoc);
+        assert_eq!(fat.count_free(6), 1);
     }
 }
 

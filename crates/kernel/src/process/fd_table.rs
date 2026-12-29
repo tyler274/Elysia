@@ -112,15 +112,47 @@ impl ReservedFd {
 }
 
 /// Kernel file descriptor table wrapping [`FdTable<Arc<OpenFile>>`].
-#[derive(Clone, Default)]
 pub struct FileDescriptorTable {
     inner: FdTable<Arc<OpenFile>>,
+    /// Number of live thread groups sharing this table via `CLONE_FILES`.
+    tg_owners: usize,
+}
+
+impl Default for FileDescriptorTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clone for FileDescriptorTable {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            tg_owners: 1,
+        }
+    }
 }
 
 impl FileDescriptorTable {
     pub fn new() -> Self {
         Self {
             inner: FdTable::new(),
+            tg_owners: 1,
+        }
+    }
+
+    pub fn acquire_tg_owner(&mut self) {
+        self.tg_owners = self.tg_owners.saturating_add(1);
+    }
+
+    /// Decrements thread-group ownership and, when the last owner exits, drains
+    /// all installed files so the caller drops them outside the spinlock.
+    pub fn release_tg_owner_and_drain(&mut self) -> Vec<Arc<OpenFile>> {
+        self.tg_owners = self.tg_owners.saturating_sub(1);
+        if self.tg_owners == 0 {
+            self.inner.remove_range(0, u32::MAX)
+        } else {
+            Vec::new()
         }
     }
 
