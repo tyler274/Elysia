@@ -116,6 +116,14 @@ pub async fn sys_fcntl_lock(ctx: &ProcessCtx, fd: Fd, op: u32, arg: usize) -> Re
         copy_to_user_slice(&raw.to_le_bytes(), UA::from_value(arg)).await?;
         return Ok(0);
     }
+    // Mark before acquiring so SIGKILL or concurrent close() always releases it.
+    if prep.req != LockRequestKind::Unlock {
+        if prep.cmd.is_ofd {
+            file.mark_ofd_lock_held();
+        } else {
+            task.process.has_posix_locks.store(true, Ordering::Release);
+        }
+    }
     let mut applied = false;
     cv.update(|tbl| {
         let out = tbl.try_set_lock(inode_id, owner, prep.req, prep.range);
@@ -133,13 +141,6 @@ pub async fn sys_fcntl_lock(ctx: &ProcessCtx, fd: Fd, op: u32, arg: usize) -> Re
         });
         if matches!(fut.interruptable().await, InterruptResult::Interrupted) {
             return Err(KernelError::Interrupted);
-        }
-    }
-    if prep.req != LockRequestKind::Unlock {
-        if prep.cmd.is_ofd {
-            file.mark_ofd_lock_held();
-        } else {
-            task.process.has_posix_locks.store(true, Ordering::Release);
         }
     }
     Ok(0)
