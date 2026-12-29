@@ -4,6 +4,8 @@
 pub const MAX_LINUX_SIGNALS: u32 = 64;
 /// Uncatchable termination signal (`SIGKILL`).
 pub const SIGKILL_NUM: u32 = 9;
+/// Resume-if-stopped signal (`SIGCONT`).
+pub const SIGCONT_NUM: u32 = 18;
 /// Uncatchable stop signal (`SIGSTOP`).
 pub const SIGSTOP_NUM: u32 = 19;
 
@@ -115,6 +117,145 @@ pub const fn classify_sigwait_outcome(
     SigWaitDecision::Pending
 }
 
+/// Validates a `kill(2)` signal number (`0` = probe only, `1..=64` = signal).
+pub const fn validate_kill_sig(sig: u32) -> Result<u32, SigActionError> {
+    if sig > MAX_LINUX_SIGNALS {
+        return Err(SigActionError::InvalidValue);
+    }
+    Ok(sig)
+}
+
+/// Caller identity snapshot for POSIX `kill(2)` target selection and permissions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignalSender {
+    /// Caller thread group ID (`tgid`).
+    pub tgid: u32,
+    /// Caller process group ID (`pgid`).
+    pub pgid: u32,
+    /// Caller session ID (`sid`).
+    pub sid: u32,
+    /// Caller real UID.
+    pub ruid: u32,
+    /// Caller effective UID.
+    pub euid: u32,
+    /// Whether the caller holds `CAP_KILL`.
+    pub has_cap_kill: bool,
+}
+
+impl SignalSender {
+    /// Constructs a [`SignalSender`] snapshot from raw IDs and capability state.
+    #[must_use]
+    pub const fn new(
+        tgid: u32,
+        pgid: u32,
+        sid: u32,
+        ruid: u32,
+        euid: u32,
+        has_cap_kill: bool,
+    ) -> Self {
+        Self {
+            tgid,
+            pgid,
+            sid,
+            ruid,
+            euid,
+            has_cap_kill,
+        }
+    }
+}
+
+/// Target thread-group identity snapshot for POSIX `kill(2)` checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignalTarget {
+    /// Target thread group ID (`tgid`).
+    pub tgid: u32,
+    /// Target process group ID (`pgid`).
+    pub pgid: u32,
+    /// Target session ID (`sid`).
+    pub sid: u32,
+    /// Target real UID.
+    pub ruid: u32,
+    /// Target saved set-user-ID.
+    pub suid: u32,
+}
+
+impl SignalTarget {
+    /// Constructs a [`SignalTarget`] snapshot from raw IDs.
+    #[must_use]
+    pub const fn new(tgid: u32, pgid: u32, sid: u32, ruid: u32, suid: u32) -> Self {
+        Self {
+            tgid,
+            pgid,
+            sid,
+            ruid,
+            suid,
+        }
+    }
+}
+
+/// Outcome of a `kill(2)` sweep across matching target thread groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KillOutcome {
+    /// At least one permitted target matched (and was signaled if `sig != 0`).
+    Ok,
+    /// Matching targets existed, but the caller lacked permission for all of them.
+    NotPermitted,
+    /// No matching target thread groups existed.
+    NoProcess,
+}
+
+/// Matches Linux `kill_something_info` target selection for `kill(pid, sig)`:
+/// - `pid > 0`: matches `target.tgid == pid`.
+/// - `pid == 0`: matches `target.pgid == sender.pgid`.
+/// - `pid == -1`: matches every thread group except PID 1 and caller's own.
+/// - `pid < -1`: matches `target.pgid == (-pid)` (rejecting `i32::MIN` overflow).
+#[must_use]
+pub const fn kill_target_matches(pid: i32, sender: SignalSender, target: SignalTarget) -> bool {
+    if pid > 0 {
+        target.tgid == pid as u32
+    } else if pid == 0 {
+        target.pgid == sender.pgid
+    } else if pid == -1 {
+        target.tgid > 1 && target.tgid != sender.tgid
+    } else {
+        match pid.checked_neg() {
+            Some(pgid) => target.pgid == pgid as u32,
+            None => false,
+        }
+    }
+}
+
+/// Enforces Linux/POSIX `check_kill_permission` rules:
+/// - `CAP_KILL` or self-signal (`sender.tgid == target.tgid`) is permitted.
+/// - Matching real/effective UID against target real/saved UID is permitted.
+/// - `SIGCONT` is permitted within the same session (`sid`).
+#[must_use]
+pub const fn can_signal_target(sig: u32, sender: SignalSender, target: SignalTarget) -> bool {
+    if sender.has_cap_kill || sender.tgid == target.tgid {
+        return true;
+    }
+    if sender.euid == target.ruid
+        || sender.euid == target.suid
+        || sender.ruid == target.ruid
+        || sender.ruid == target.suid
+    {
+        return true;
+    }
+    sig == SIGCONT_NUM && sender.sid == target.sid
+}
+
+/// Classifies the final POSIX `kill(2)` return status from match counts.
+#[must_use]
+pub const fn classify_kill_outcome(matched: usize, permitted: usize) -> KillOutcome {
+    if permitted > 0 {
+        KillOutcome::Ok
+    } else if matched > 0 {
+        KillOutcome::NotPermitted
+    } else {
+        KillOutcome::NoProcess
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +349,86 @@ mod tests {
             SigWaitDecision::Pending
         );
     }
+
+    #[test]
+    fn kill_target_permission_and_outcome_match_linux() {
+        assert_eq!(validate_kill_sig(0), Ok(0));
+        assert_eq!(validate_kill_sig(SIGKILL_NUM), Ok(SIGKILL_NUM));
+        assert_eq!(validate_kill_sig(64), Ok(64));
+        assert_eq!(validate_kill_sig(65), Err(SigActionError::InvalidValue));
+
+        let nixbld = SignalSender {
+            tgid: 500,
+            pgid: 500,
+            sid: 100,
+            ruid: 30001,
+            euid: 30001,
+            has_cap_kill: false,
+        };
+        let pid1 = SignalTarget {
+            tgid: 1,
+            pgid: 1,
+            sid: 1,
+            ruid: 0,
+            suid: 0,
+        };
+        let self_tg = SignalTarget {
+            tgid: 500,
+            pgid: 500,
+            sid: 100,
+            ruid: 30001,
+            suid: 30001,
+        };
+        let root_tg = SignalTarget {
+            tgid: 400,
+            pgid: 400,
+            sid: 400,
+            ruid: 0,
+            suid: 0,
+        };
+        let sib_tg = SignalTarget {
+            tgid: 501,
+            pgid: 501,
+            sid: 100,
+            ruid: 30001,
+            suid: 30001,
+        };
+        let other_sess_user = SignalTarget {
+            tgid: 600,
+            pgid: 600,
+            sid: 100,
+            ruid: 1000,
+            suid: 1000,
+        };
+
+        // kill(-1, sig) skips PID 1 and caller's own thread group.
+        assert!(!kill_target_matches(-1, nixbld, pid1));
+        assert!(!kill_target_matches(-1, nixbld, self_tg));
+        assert!(kill_target_matches(-1, nixbld, root_tg));
+        assert!(kill_target_matches(-1, nixbld, sib_tg));
+        // i32::MIN must not panic on negation.
+        assert!(!kill_target_matches(i32::MIN, nixbld, root_tg));
+        assert!(kill_target_matches(0, nixbld, self_tg));
+        assert!(kill_target_matches(-501, nixbld, sib_tg));
+
+        // Strict POSIX permission checks.
+        assert!(!can_signal_target(SIGKILL_NUM, nixbld, root_tg));
+        assert!(!can_signal_target(0, nixbld, root_tg));
+        assert!(can_signal_target(SIGKILL_NUM, nixbld, sib_tg));
+        assert!(can_signal_target(SIGCONT_NUM, nixbld, other_sess_user));
+        assert!(!can_signal_target(SIGKILL_NUM, nixbld, other_sess_user));
+        let root = SignalSender {
+            ruid: 0,
+            euid: 0,
+            has_cap_kill: true,
+            ..nixbld
+        };
+        assert!(can_signal_target(SIGKILL_NUM, root, root_tg));
+
+        assert_eq!(classify_kill_outcome(0, 0), KillOutcome::NoProcess);
+        assert_eq!(classify_kill_outcome(3, 0), KillOutcome::NotPermitted);
+        assert_eq!(classify_kill_outcome(3, 1), KillOutcome::Ok);
+    }
 }
 
 #[cfg(kani)]
@@ -247,6 +468,60 @@ mod kani_proofs {
             }
             Err(SigActionError::InvalidValue) => {
                 assert!(sec < 0 || nsec >= MAX_TIMESPEC_NSEC);
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_kill_neg1_never_targets_init_or_self_and_enforces_uids() {
+        let sender = SignalSender {
+            tgid: kani::any(),
+            pgid: kani::any(),
+            sid: kani::any(),
+            ruid: kani::any(),
+            euid: kani::any(),
+            has_cap_kill: kani::any(),
+        };
+        let target = SignalTarget {
+            tgid: kani::any(),
+            pgid: kani::any(),
+            sid: kani::any(),
+            ruid: kani::any(),
+            suid: kani::any(),
+        };
+        let sig: u32 = kani::any();
+        if kill_target_matches(-1, sender, target) {
+            assert!(target.tgid > 1 && target.tgid != sender.tgid);
+        }
+        if can_signal_target(sig, sender, target)
+            && !sender.has_cap_kill
+            && sender.tgid != target.tgid
+        {
+            assert!(
+                sender.euid == target.ruid
+                    || sender.euid == target.suid
+                    || sender.ruid == target.ruid
+                    || sender.ruid == target.suid
+                    || (sig == SIGCONT_NUM && sender.sid == target.sid)
+            );
+        }
+        // i32::MIN must never match or panic.
+        assert!(!kill_target_matches(i32::MIN, sender, target));
+    }
+
+    #[kani::proof]
+    fn kani_classify_kill_outcome_total() {
+        let matched: usize = kani::any();
+        let permitted: usize = kani::any();
+        match classify_kill_outcome(matched, permitted) {
+            KillOutcome::Ok => {
+                assert!(permitted > 0);
+            }
+            KillOutcome::NotPermitted => {
+                assert!(permitted == 0 && matched > 0);
+            }
+            KillOutcome::NoProcess => {
+                assert!(permitted == 0 && matched == 0);
             }
         }
     }
