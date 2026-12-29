@@ -76,6 +76,32 @@ fn parse_core(kdebug: &str, cpu: usize) -> CoreLine<'_> {
     }
 }
 
+struct AffinityGuard(Option<libc::cpu_set_t>);
+
+impl AffinityGuard {
+    fn save() -> Self {
+        let mut set: libc::cpu_set_t = unsafe { core::mem::zeroed() };
+        let rc = unsafe {
+            libc::sched_getaffinity(0, core::mem::size_of::<libc::cpu_set_t>(), &raw mut set)
+        };
+        if rc == 0 { Self(Some(set)) } else { Self(None) }
+    }
+}
+
+impl Drop for AffinityGuard {
+    fn drop(&mut self) {
+        if let Some(set) = self.0.take() {
+            unsafe {
+                let _ = libc::sched_setaffinity(
+                    0,
+                    core::mem::size_of::<libc::cpu_set_t>(),
+                    &raw const set,
+                );
+            }
+        }
+    }
+}
+
 fn pin_current_thread(cpu: usize) -> bool {
     unsafe {
         let mut set: libc::cpu_set_t = core::mem::zeroed();
@@ -119,14 +145,16 @@ fn test_memguard_pmu_regulation() {
     );
     assert_eq!(mg0_init.mode, "off");
 
+    let _affinity_guard = AffinityGuard::save();
+    let cpus = online_cpus();
+
     // Reject unknown flag bits fail-closed with EINVAL.
     assert_eq!(prctl_memguard(0, 1000, 10_000_000, 1 << 7), -1);
     assert_eq!(IoError::last_os_error().raw_os_error(), Some(libc::EINVAL));
 
-    let pinned = pin_current_thread(0);
-    assert!(pinned, "failed to pin test thread to CPU 0");
-
     if hdr.availability != "overflow" {
+        let pinned = pin_current_thread(0);
+        assert!(pinned, "failed to pin test thread to CPU 0");
         assert_eq!(
             prctl_memguard(0, 1000, 10_000_000, MEMGUARD_FLAG_REGULATED),
             -1,
@@ -152,16 +180,22 @@ fn test_memguard_pmu_regulation() {
     }
 
     assert!(hdr.overflow_irq && hdr.counter_bits > 0);
-    let cpus = online_cpus();
+    // Keep coordinator off throttled CPU 0 when a second vCPU is available.
+    if cpus >= 2 {
+        let _ = pin_current_thread(1);
+        thread::sleep(Duration::from_millis(1));
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let compute_iters = Arc::new(AtomicU64::new(0));
     let stream_iters = Arc::new(AtomicU64::new(0));
 
     let compute_handle = if cpus >= 2 {
+        let compute_cpu = if cpus >= 3 { 2 } else { 1 };
         let stop_c = Arc::clone(&stop);
         let iters_c = Arc::clone(&compute_iters);
         Some(thread::spawn(move || {
-            let _ = pin_current_thread(1);
+            let _ = pin_current_thread(compute_cpu);
+            thread::sleep(Duration::from_millis(1));
             let mut acc = 0x9E37_79B9_7F4A_7C15u64;
             let mut n = 0u64;
             while !stop_c.load(Ordering::Relaxed) {
@@ -183,6 +217,17 @@ fn test_memguard_pmu_regulation() {
     let arm_ok_s = Arc::clone(&arm_ok);
     let stream_handle = thread::spawn(move || {
         assert!(pin_current_thread(0), "pin streamer to CPU 0");
+        // Sleep briefly so the scheduler migrates this thread onto CPU 0 if it
+        // was spawned on another CPU.
+        thread::sleep(Duration::from_millis(1));
+        // Allocate and fault in the 16 MiB buffer before arming MemGuard so
+        // demand paging does not consume the regulated window.
+        let mut buf = vec![0u8; 16 * 1024 * 1024];
+        for chunk in buf.as_chunks_mut::<4096>().0 {
+            chunk[0] = 1;
+        }
+        core::hint::black_box(&mut buf);
+
         let rc = prctl_memguard(0, 256, 10_000_000, MEMGUARD_FLAG_REGULATED);
         assert_eq!(
             rc,
@@ -192,12 +237,14 @@ fn test_memguard_pmu_regulation() {
         );
         arm_ok_s.store(true, Ordering::Release);
 
-        // 16 MiB buffer touched at cache-line stride to drive LLC misses.
-        let mut buf = vec![0u8; 16 * 1024 * 1024];
+        // Touch at cache-line stride to drive LLC misses, checking stop every 4 KiB.
         let mut passes = 0u64;
         while !stop_s.load(Ordering::Relaxed) {
             let mut idx = 0usize;
             while idx < buf.len() {
+                if (idx & 4095) == 0 && stop_s.load(Ordering::Relaxed) {
+                    break;
+                }
                 buf[idx] = buf[idx].wrapping_add(1);
                 idx += 64;
             }
@@ -210,6 +257,12 @@ fn test_memguard_pmu_regulation() {
     });
 
     while !arm_ok.load(Ordering::Acquire) {
+        if stream_handle.is_finished() {
+            stream_handle
+                .join()
+                .expect("streamer panicked before arming");
+            panic!("streamer exited before arming");
+        }
         thread::yield_now();
     }
     let start = Instant::now();
