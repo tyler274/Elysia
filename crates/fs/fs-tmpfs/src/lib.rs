@@ -19,7 +19,6 @@ use core::time::Duration;
 use core::{
     cmp::min,
     marker::PhantomData,
-    mem::size_of,
     sync::atomic::{AtomicU64, Ordering},
 };
 use elysia_core::{
@@ -41,8 +40,10 @@ use vfs::{
 
 const BLOCK_SZ: usize = PAGE_SIZE;
 
-// Calculate max size to match a single page's worth of block pointers.
-const MAX_BLOCKS: usize = PAGE_SIZE / size_of::<usize>();
+// Upper bound on sparse regular file pages in tmpfs (256 MiB at 4 KiB pages)
+// so large runtime files (e.g. journald's 8 MiB system.journal) succeed
+// while capping runaway allocations.
+const MAX_BLOCKS: usize = 65_536;
 const MAX_SZ: usize = BLOCK_SZ * MAX_BLOCKS;
 
 struct TmpFsRegInner<C, G, T>
@@ -1014,7 +1015,8 @@ where
             (max_b, free_b, max_i, max_i.saturating_sub(q.used_inodes()))
         } else {
             let used_i = self.next_inode_id.load(Ordering::Relaxed);
-            (total_pages, free_pages, used_i, 0)
+            let max_i = total_pages.max(used_i);
+            (total_pages, free_pages, max_i, max_i.saturating_sub(used_i))
         };
         Ok(vfs::stats::FilesystemStats {
             magic: self.magic,
@@ -1233,11 +1235,20 @@ mod tests {
     async fn test_write_out_of_bounds() {
         let (_, reg) = setup_env();
 
-        let max_sz = (PAGE_SIZE * (PAGE_SIZE / 8)) as u64;
-
-        let res = reg.write_at(max_sz, b"X").await;
+        let res = reg.write_at(MAX_SZ as u64, b"X").await;
 
         assert!(res.is_err(), "Should fail to write beyond MAX_SZ");
+    }
+
+    #[tokio::test]
+    async fn test_truncate_large_sparse_file_for_journald() {
+        let (_, reg) = setup_env();
+        let eight_mib = 8 * 1024 * 1024u64;
+        reg.truncate(eight_mib)
+            .await
+            .expect("8 MiB sparse tmpfs truncate must succeed");
+        assert_eq!(reg.getattr().await.unwrap().size, eight_mib);
+        assert!(reg.truncate(MAX_SZ as u64 + 1).await.is_err());
     }
 
     #[tokio::test]
@@ -1755,6 +1766,7 @@ mod tests {
         assert_eq!(st.block_size, PAGE_SIZE as u64);
         assert!(st.blocks > 0);
         assert!(st.blocks_free <= st.blocks);
+        assert!(st.files_free > 0);
         assert_eq!(st.flags, vfs::stats::ST_VALID);
         let qfs = TestTmpFs::new_ramfs(89, 16 * PAGE_SIZE as u64, 10);
         let qst = qfs.statfs().await.expect("quota statfs");

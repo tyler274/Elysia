@@ -177,7 +177,9 @@ impl Arch for Riscv64 {
 
     fn idle_wait_for_irq() {
         let flags = Self::disable_interrupts();
-        wait_for_interrupt();
+        if !crate::sched::has_pending_runnable_work() {
+            wait_for_interrupt();
+        }
         Self::restore_interrupt_state(flags);
     }
 

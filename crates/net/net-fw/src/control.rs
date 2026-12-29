@@ -330,7 +330,7 @@ impl NftControlPlane {
                 Table::new(),
                 CtQuota {
                     max_entries: 64,
-                    max_per_src_ip: 16,
+                    max_per_src_ip: 32,
                     max_tcp_syn: 16,
                     evict_unassured_first: true,
                     tcp_syn_timeout_ms: 30_000,

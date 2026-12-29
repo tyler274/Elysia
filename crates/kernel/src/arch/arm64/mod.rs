@@ -147,10 +147,12 @@ impl Arch for Aarch64 {
 
     fn idle_wait_for_irq() {
         let flags = local_irq_save();
-        aarch64_cpu::asm::barrier::dsb(aarch64_cpu::asm::barrier::SY);
-        wfi();
-        DAIF.modify(DAIF::I::Unmasked);
-        aarch64_cpu::asm::barrier::isb(aarch64_cpu::asm::barrier::SY);
+        if !crate::sched::has_pending_runnable_work() {
+            aarch64_cpu::asm::barrier::dsb(aarch64_cpu::asm::barrier::SY);
+            wfi();
+            DAIF.modify(DAIF::I::Unmasked);
+            aarch64_cpu::asm::barrier::isb(aarch64_cpu::asm::barrier::SY);
+        }
         local_irq_restore(flags);
     }
 

@@ -111,12 +111,20 @@ pub fn dispatch_userspace_task(frame: *mut UserCtx) {
                         }
                     }
                 }
-                if sched_state::decide_idle_step(is_idle, false)
-                    == sched_state::IdleAction::SleepUntilIrq
-                {
-                    ArchImpl::idle_wait_for_irq();
-                    state = State::PickNewTask;
-                    continue;
+                match sched_state::decide_idle_step(
+                    is_idle,
+                    crate::sched::has_pending_runnable_work(),
+                ) {
+                    sched_state::IdleAction::SleepUntilIrq => {
+                        ArchImpl::idle_wait_for_irq();
+                        state = State::PickNewTask;
+                        continue;
+                    }
+                    sched_state::IdleAction::Reschedule => {
+                        state = State::PickNewTask;
+                        continue;
+                    }
+                    sched_state::IdleAction::ReturnToUser => {}
                 }
 
                 let recovered = ctx

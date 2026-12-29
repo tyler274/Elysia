@@ -179,7 +179,9 @@ impl Arch for X86_64 {
 
     fn idle_wait_for_irq() {
         let flags = Self::disable_interrupts();
-        cpu_ops::halt_once_mode::<true>();
+        if !crate::sched::has_pending_runnable_work() {
+            cpu_ops::halt_once_mode::<true>();
+        }
         Self::restore_interrupt_state(flags);
     }
 

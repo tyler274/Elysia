@@ -382,6 +382,10 @@ impl RunQueue {
         self.yield_requested
     }
 
+    pub fn has_pending_work(&self) -> bool {
+        !self.eligible.is_empty() || !self.ineligible.is_empty()
+    }
+
     #[allow(clippy::borrowed_box)]
     pub fn current(&self) -> &RunnableTask {
         self.running_task.as_ref().unwrap_or(&self.idle)

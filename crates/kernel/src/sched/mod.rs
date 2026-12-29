@@ -145,6 +145,14 @@ fn yield_requested() -> bool {
     SCHED_STATE.borrow().run_q.yield_requested()
 }
 
+/// Returns `true` if the current CPU has queued work or a pending CBS recheck.
+pub(crate) fn has_pending_runnable_work() -> bool {
+    SHARED_SCHED_STATE.get().cbs_changed.load(Ordering::Acquire)
+        || SCHED_STATE
+            .try_borrow()
+            .is_some_and(|s| s.run_q.has_pending_work())
+}
+
 /// Returns the CPU affinity mask of the currently running task on this CPU.
 pub fn current_cpu_mask() -> Option<CpuMask> {
     SCHED_STATE
