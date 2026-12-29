@@ -427,3 +427,126 @@ fn ext4_casefold_lookup_and_empty_guard() {
         CasefoldLookupResult::AmbiguousCollision
     );
 }
+
+#[tokio::test]
+#[ignore = "requires mkfs.ext4 and e2fsck; creates isolated images under build/ext4-tests"]
+async fn metadata_csum_external_extent_tree_e2fsck() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/ext4-tests")
+        .join(format!("ext-csum-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let image = base.join("ext4-4096-csum.img");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&image)
+        .unwrap();
+    file.set_len(32 * 1024 * 1024).unwrap();
+    drop(file);
+    run(
+        Command::new("mkfs.ext4")
+            .args([
+                "-q",
+                "-F",
+                "-t",
+                "ext4",
+                "-b",
+                "4096",
+                "-I",
+                "256",
+                "-O",
+                "metadata_csum,metadata_csum_seed",
+            ])
+            .arg(&image),
+        &[0],
+    );
+
+    let fs = mount(&image).await;
+    let root = fs.root_inode().await.unwrap();
+    let mode = FilePermissions::from_bits_truncate(0o644);
+    let target = root
+        .create("frag.bin", FileType::File, mode, None)
+        .await
+        .unwrap();
+    // Write 25 non-contiguous 4 KiB blocks (leaving 4 KiB holes between each) so
+    // ext4plus splits the inline root (max 4 entries) into a 4 KiB external leaf
+    // extent-tree block with eh_entries = 25 < eh_max = 340.
+    for i in 0u64..25 {
+        let block = vec![(i as u8).wrapping_mul(17).wrapping_add(3); 4096];
+        assert_eq!(target.write_at(i * 8192, &block).await.unwrap(), 4096);
+    }
+    let dir = root
+        .create("bigdir", FileType::Directory, mode, None)
+        .await
+        .unwrap();
+    for i in 0..200 {
+        dir.create(&format!("pkg-{i:04}-payload"), FileType::File, mode, None)
+            .await
+            .unwrap();
+    }
+    fs.sync().await.unwrap();
+    drop(dir);
+    drop(target);
+    drop(root);
+    drop(fs);
+
+    run(Command::new("e2fsck").args(["-fn"]).arg(&image), &[0]);
+
+    // Extract the external leaf extent-tree block number via debugfs and inspect
+    // raw bytes on disk: unused slots up to checksum_offset (0xffc) must be zero.
+    let ex_out = Command::new("debugfs")
+        .args(["-R", "ex /frag.bin"])
+        .arg(&image)
+        .output()
+        .expect("debugfs required");
+    let ex_text = String::from_utf8_lossy(&ex_out.stdout);
+    let ext_leaf_block: u64 = ex_text
+        .lines()
+        .find(|l| l.trim_start().starts_with("0/"))
+        .and_then(|l| {
+            let cols: Vec<&str> = l.split_whitespace().collect();
+            cols.get(cols.len().checked_sub(2)?)?.parse().ok()
+        })
+        .unwrap_or_else(|| panic!("failed to parse ETB from debugfs output:\n{ex_text}"));
+    let raw_img = fs::File::open(&image).unwrap();
+    let mut leaf = [0u8; 4096];
+    raw_img
+        .read_exact_at(&mut leaf, ext_leaf_block * 4096)
+        .unwrap();
+    assert_eq!(u16::from_le_bytes([leaf[0], leaf[1]]), 0xF30A);
+    assert_eq!(u16::from_le_bytes([leaf[2], leaf[3]]), 25);
+    assert_eq!(u16::from_le_bytes([leaf[4], leaf[5]]), 340);
+    assert!(
+        leaf[12 + 25 * 12..4092].iter().all(|&b| b == 0),
+        "unused extent slots must remain zeroed"
+    );
+    drop(raw_img);
+
+    // Remount and verify every written block and hole reads back with valid checksums.
+    let reopened = mount(&image).await;
+    let root = reopened.root_inode().await.unwrap();
+    let target = root.lookup("frag.bin").await.unwrap();
+    let mut buf = vec![0u8; 4096];
+    for i in 0u64..25 {
+        let expected = (i as u8).wrapping_mul(17).wrapping_add(3);
+        assert_eq!(target.read_at(i * 8192, &mut buf).await.unwrap(), 4096);
+        assert!(buf.iter().all(|&b| b == expected), "mismatch at extent {i}");
+        if i + 1 < 25 {
+            assert_eq!(
+                target.read_at(i * 8192 + 4096, &mut buf).await.unwrap(),
+                4096
+            );
+            assert!(
+                buf.iter().all(|&b| b == 0),
+                "hole mismatch after extent {i}"
+            );
+        }
+    }
+    let bigdir = root.lookup("bigdir").await.unwrap();
+    assert!(bigdir.lookup("pkg-0199-payload").await.is_ok());
+    let _ = fs::remove_dir_all(&base);
+}
