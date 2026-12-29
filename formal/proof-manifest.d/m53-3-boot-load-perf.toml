@@ -1,0 +1,29 @@
+[[entry]]
+proof = "formal/verus/m53_3_boot_load_perf.rs"
+targets = [
+    "crates/core/proc-vm/src/exec_plan.rs",
+    "crates/sched/sched-policy/src/lib.rs",
+]
+symbols = [
+    "MAX_EXEC_PH_TABLE_BYTES",
+    "INLINE_PHDR_BUF_BYTES",
+    "MAX_EXEC_INTERP_BYTES",
+    "AT_RANDOM_SIZE",
+]
+constants = { MAX_EXEC_PH_TABLE_BYTES = 65536, INLINE_PHDR_BUF_BYTES = 512, MAX_EXEC_INTERP_BYTES = 4096, AT_RANDOM_SIZE = 16 }
+binding = "model-bound"
+
+[[entry]]
+proof = "formal/lean/M53_3BootLoadPerf.lean"
+targets = [
+    "crates/core/proc-vm/src/exec_plan.rs",
+    "crates/sched/sched-policy/src/lib.rs",
+]
+symbols = [
+    "MAX_EXEC_PH_TABLE_BYTES",
+    "INLINE_PHDR_BUF_BYTES",
+    "MAX_EXEC_INTERP_BYTES",
+    "AT_RANDOM_SIZE",
+]
+constants = { MAX_EXEC_PH_TABLE_BYTES = 65536, INLINE_PHDR_BUF_BYTES = 512, MAX_EXEC_INTERP_BYTES = 4096, AT_RANDOM_SIZE = 16 }
+binding = "model-bound"

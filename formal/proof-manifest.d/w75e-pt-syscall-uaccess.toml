@@ -3,6 +3,7 @@ proof = "formal/verus/w75e_pt_syscall_uaccess_invariants.rs"
 targets = [
     "crates/kernel/src/memory/uaccess.rs",
     "crates/kernel/src/memory/uaccess/cstr.rs",
+    "crates/core/proc-vm/src/exec_plan.rs",
     "crates/kernel/src/process/exec.rs",
     "crates/kernel/src/sched/mod.rs",
     "crates/kernel/src/sched/syscalls/mod.rs",

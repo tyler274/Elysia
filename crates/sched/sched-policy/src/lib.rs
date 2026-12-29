@@ -82,6 +82,80 @@ pub const fn earliest_refill(current: Option<u64>, candidate: u64) -> u64 {
     }
 }
 
+/// Bounds-checked test for whether `cpu` is set in `mask` (`CWE-125`).
+#[inline]
+#[must_use]
+pub const fn cpu_mask_has_cpu(mask: &[u8], cpu: usize) -> bool {
+    if cpu >= mask.len().saturating_mul(8) {
+        return false;
+    }
+    (mask[cpu / 8] & (1u8 << (cpu % 8))) != 0
+}
+
+/// Selects the lowest-weight eligible CPU in a single pass over `weights`.
+///
+/// Prefers non-RT-isolated CPUs when `rt_isolated != 0`, falling back to any
+/// masked CPU if all eligible CPUs are RT-isolated, and returning `0` if no
+/// CPU is eligible. Strict `<` breaks ties deterministically by lowest CPU ID.
+#[inline]
+#[must_use]
+pub fn select_best_cpu_id(weights: &[u64], cpu_mask: &[u8], rt_isolated: u64) -> usize {
+    let total = weights.len().min(cpu_mask.len().saturating_mul(8));
+    if total == 0 {
+        return 0;
+    }
+    if total <= 64 {
+        // Pack up to 64 affinity bits into one register to eliminate per-CPU byte indexing.
+        let mut mask_bits = 0u64;
+        let bytes = total.div_ceil(8).min(8);
+        for (i, &b) in cpu_mask.iter().take(bytes).enumerate() {
+            mask_bits |= (b as u64) << (i * 8);
+        }
+        if total < 64 {
+            mask_bits &= (1u64 << total) - 1;
+        }
+        if mask_bits == 0 {
+            return 0;
+        }
+        let non_rt = mask_bits & !rt_isolated;
+        let mut active = if non_rt != 0 { non_rt } else { mask_bits };
+        let mut best_cpu = active.trailing_zeros() as usize;
+        let mut best_w = weights[best_cpu];
+        active &= active - 1;
+        while active != 0 {
+            let cpu = active.trailing_zeros() as usize;
+            let w = weights[cpu];
+            if w < best_w {
+                best_cpu = cpu;
+                best_w = w;
+            }
+            active &= active - 1;
+        }
+        return best_cpu;
+    }
+    let mut best_non_rt = (0usize, u64::MAX, false);
+    let mut best_any = (0usize, u64::MAX, false);
+    for (cpu, &w) in weights.iter().take(total).enumerate() {
+        if (cpu_mask[cpu >> 3] & (1u8 << (cpu & 7))) == 0 {
+            continue;
+        }
+        if !best_any.2 || w < best_any.1 {
+            best_any = (cpu, w, true);
+        }
+        let is_rt = cpu < 64 && (rt_isolated & (1u64 << cpu)) != 0;
+        if !is_rt && (!best_non_rt.2 || w < best_non_rt.1) {
+            best_non_rt = (cpu, w, true);
+        }
+    }
+    if best_non_rt.2 {
+        best_non_rt.0
+    } else if best_any.2 {
+        best_any.0
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,11 +213,44 @@ mod tests {
         assert_eq!(earliest_refill(Some(400), 500), 400);
         assert_eq!(earliest_refill(Some(600), 500), 500);
     }
+
+    #[test]
+    fn select_best_cpu_single_pass_and_rt_isolation() {
+        assert_eq!(select_best_cpu_id(&[50, 10], &[0b11], 0), 1);
+        assert_eq!(select_best_cpu_id(&[10, 10], &[0b11], 0), 0);
+        // Prefer non-RT CPU 1 even though RT CPU 0 has lower weight.
+        assert_eq!(select_best_cpu_id(&[1, 90], &[0b11], 0b01), 1);
+        // Fall back to RT CPU when all eligible CPUs are RT-isolated.
+        assert_eq!(select_best_cpu_id(&[30, 10], &[0b11], 0b11), 1);
+        // Out-of-mask CPUs are ignored.
+        assert_eq!(select_best_cpu_id(&[1, 20, 5], &[0b10], 0), 1);
+        // Empty mask defaults to CPU 0.
+        assert_eq!(select_best_cpu_id(&[10, 20], &[0], 0), 0);
+    }
 }
 
 #[cfg(kani)]
 mod kani_proofs {
     use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn kani_select_best_cpu_respects_mask_and_bounds() {
+        let w0: u64 = kani::any();
+        let w1: u64 = kani::any();
+        let w2: u64 = kani::any();
+        let w3: u64 = kani::any();
+        let mask: u8 = kani::any();
+        let rt: u64 = kani::any();
+        let weights = [w0, w1, w2, w3];
+        let picked = select_best_cpu_id(&weights, &[mask], rt);
+        assert!(picked < 4);
+        if (mask & 0x0F) != 0 {
+            assert!(cpu_mask_has_cpu(&[mask], picked));
+        } else {
+            assert_eq!(picked, 0);
+        }
+    }
 
     #[kani::proof]
     fn kani_merge_throttle_takes_max() {

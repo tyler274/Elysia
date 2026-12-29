@@ -18,7 +18,7 @@ use auxv::{
     AT_BASE, AT_CLKTCK, AT_EGID, AT_ENTRY, AT_EUID, AT_EXECFN, AT_GID, AT_NULL, AT_PAGESZ, AT_PHDR,
     AT_PHENT, AT_PHNUM, AT_RANDOM, AT_SECURE, AT_UID,
 };
-use core::{ffi::c_char, mem, slice};
+use core::ffi::c_char;
 use elysia_lib::memory::address_space::{UserAddressSpace, VirtualMemory};
 use elysia_lib::{
     error::{ExecError, KernelError, Result},
@@ -29,6 +29,11 @@ use elysia_lib::{
         paging::permissions::PtePermissions,
         proc_vm::{
             ProcessVM,
+            exec_plan::{
+                INLINE_PHDR_BUF_BYTES, MAX_EXEC_ARGS, MAX_EXEC_ENVP, MAX_EXEC_INTERP_BYTES,
+                MAX_EXEC_TOTAL_BYTES, checked_ph_table_size, compute_stack_plan, fill_at_random,
+                stream_stack_pages,
+            },
             memory_map::MemoryMap,
             vmarea::{VMAPermissions, VMArea, VMAreaKind},
         },
@@ -54,53 +59,43 @@ const STACK_END: usize = 0x0000_7800_0000_0000;
 const STACK_SZ: usize = 0x2000 * 0x400;
 const STACK_START: usize = STACK_END - STACK_SZ;
 
-/// Maximum ELF program-header table buffer size accepted during `execve` (`CWE-400`).
-pub(crate) const MAX_EXEC_PH_TABLE_BYTES: usize = 64 * 1024;
-/// Maximum `PT_INTERP` path buffer size accepted during `execve` (`CWE-400`).
-pub(crate) const MAX_EXEC_INTERP_BYTES: usize = 4096;
-/// Maximum number of `argv` strings copied from userspace in `execve` (`CWE-400`).
-pub(crate) const MAX_EXEC_ARGS: usize = 4096;
-/// Maximum number of `envp` strings copied from userspace in `execve` (`CWE-400`).
-pub(crate) const MAX_EXEC_ENVP: usize = 4096;
-/// Maximum cumulative `argv` + `envp` bytes copied from userspace in `execve`.
-pub(crate) const MAX_EXEC_TOTAL_BYTES: usize = 1024 * 1024;
-
-/// Computes `phoff + phnum * phentsize` with overflow and upper-bound checks
-/// (`CWE-190`, `CWE-400`).
-pub(crate) const fn checked_ph_table_size(phoff: u64, phnum: u16, phentsize: u16) -> Option<usize> {
-    if phnum == 0 || phentsize == 0 || phoff > usize::MAX as u64 {
-        return None;
-    }
-    let Some(entries) = (phnum as usize).checked_mul(phentsize as usize) else {
-        return None;
-    };
-    let Some(total) = (phoff as usize).checked_add(entries) else {
-        return None;
-    };
-    if total > MAX_EXEC_PH_TABLE_BYTES {
-        return None;
-    }
-    Some(total)
-}
-
 /// Applies an optional load bias to an ELF virtual address with overflow and
 /// canonical user-space upper-bound checks (`CWE-190`).
 pub(crate) const fn checked_exec_bias_va(vaddr: u64, bias: Option<usize>) -> Option<usize> {
-    if vaddr > usize::MAX as u64 {
-        return None;
+    elysia_lib::memory::proc_vm::exec_plan::checked_exec_bias_va(
+        vaddr,
+        bias,
+        security::uaccess::USER_VA_MAX,
+    )
+}
+
+async fn read_phdr_table<E: Endian>(
+    inode: &Arc<dyn Inode>,
+    ehdr_bytes: &[u8],
+    elf: &elf::FileHeader64<E>,
+    endian: E,
+    inline: &mut [u8; INLINE_PHDR_BUF_BYTES],
+    heap: &mut Vec<u8>,
+) -> Result<usize> {
+    let ph_table_size = checked_phdr_table_size(elf, endian)?;
+    if ph_table_size <= INLINE_PHDR_BUF_BYTES {
+        inline[..ehdr_bytes.len()].copy_from_slice(ehdr_bytes);
+        if ph_table_size > ehdr_bytes.len() {
+            inode
+                .read_at(
+                    ehdr_bytes.len() as u64,
+                    &mut inline[ehdr_bytes.len()..ph_table_size],
+                )
+                .await?;
+        }
+        return Ok(ph_table_size);
     }
-    let base = vaddr as usize;
-    let addr = match bias {
-        Some(b) => match base.checked_add(b) {
-            Some(v) => v,
-            None => return None,
-        },
-        None => base,
-    };
-    if (addr as u64) >= security::uaccess::USER_VA_MAX {
-        return None;
-    }
-    Some(addr)
+    heap.resize(ph_table_size, 0);
+    heap[..ehdr_bytes.len()].copy_from_slice(ehdr_bytes);
+    inode
+        .read_at(ehdr_bytes.len() as u64, &mut heap[ehdr_bytes.len()..])
+        .await?;
+    Ok(ph_table_size)
 }
 
 /// Process a set of progream headers from an ELF. Create VMAs for all `PT_LOAD`
@@ -182,14 +177,18 @@ async fn exec_elf(
         return Err(ExecError::InvalidElfFormat.into());
     }
 
-    // Read full program header table (overflow-safe and capped).
-    let ph_table_size = checked_phdr_table_size(elf, endian)?;
-    let mut ph_buf = vec![0u8; ph_table_size];
-
-    inode.read_at(0, &mut ph_buf).await?;
+    // Read program header table without re-reading header bytes 0..64.
+    let mut inline_ph = [0u8; INLINE_PHDR_BUF_BYTES];
+    let mut heap_ph = Vec::new();
+    let ph_len = read_phdr_table(&inode, &buf, elf, endian, &mut inline_ph, &mut heap_ph).await?;
+    let ph_slice = if ph_len <= INLINE_PHDR_BUF_BYTES {
+        &inline_ph[..ph_len]
+    } else {
+        &heap_ph[..ph_len]
+    };
 
     let hdrs = elf
-        .program_headers(endian, ph_buf.as_slice())
+        .program_headers(endian, ph_slice)
         .map_err(|_| ExecError::InvalidPHdrFormat)?;
 
     // Detect PT_INTERP (dynamic linker) if present
@@ -427,46 +426,31 @@ fn setup_user_stack(
     envp: &[String],
     mut auxv: Vec<u64>,
 ) -> Result<VA> {
-    // Calculate the space needed and the virtual addresses for all strings and
-    // pointers.
-    let mut string_addrs = Vec::new();
+    let mut string_addrs = Vec::with_capacity(envp.len() + argv.len());
     let mut total_string_size: usize = 0;
 
-    // Reserve 16 dedicated bytes at the top of the user stack for `AT_RANDOM`
-    // so they never overlap `argv`/`envp` strings (glibc uses these bytes for
-    // `__stack_chk_guard` and `PTR_MANGLE`).
-    const AT_RANDOM_SIZE: usize = 16;
+    const AT_RANDOM_SIZE: usize = elysia_lib::memory::proc_vm::exec_plan::AT_RANDOM_SIZE;
     let random_va = STACK_END - AT_RANDOM_SIZE;
 
-    // We add strings to the stack from top-down below `random_va`.
     for s in envp.iter().chain(argv.iter()) {
-        let len = s.len().checked_add(1).ok_or(KernelError::TooLarge)?; // +1 for null terminator
+        let len = s.len().checked_add(1).ok_or(KernelError::TooLarge)?;
         total_string_size = total_string_size
             .checked_add(len)
             .ok_or(KernelError::TooLarge)?;
         if total_string_size > STACK_SZ {
             return Err(KernelError::TooLarge);
         }
-        string_addrs.push(len); // Temporarily store length
+        string_addrs.push(len);
     }
 
     let mut current_va = random_va;
     for len in string_addrs.iter_mut().rev() {
-        // Now calculate the final virtual address of each string.
         current_va = current_va.checked_sub(*len).ok_or(KernelError::TooLarge)?;
-        *len = current_va; // Replace length with the VA
+        *len = current_va;
     }
 
     let (envp_addrs, argv_addrs) = string_addrs.split_at(envp.len());
 
-    let mut info_block = Vec::<u64>::new();
-    info_block.push(argv.len() as u64); // argc
-    info_block.extend(argv_addrs.iter().map(|&addr| addr as u64));
-    info_block.push(0); // Null terminator for argv
-    info_block.extend(envp_addrs.iter().map(|&addr| addr as u64));
-    info_block.push(0); // Null terminator for envp
-
-    // Add auxiliary vectors
     auxv.push(AT_PAGESZ);
     auxv.push(PAGE_SIZE as u64);
     auxv.push(AT_RANDOM);
@@ -478,86 +462,48 @@ fn setup_user_stack(
     auxv.push(AT_NULL);
     auxv.push(0);
 
+    let mut info_block =
+        Vec::<u64>::with_capacity(1 + argv_addrs.len() + 1 + envp_addrs.len() + 1 + auxv.len());
+    info_block.push(argv.len() as u64);
+    info_block.extend(argv_addrs.iter().map(|&addr| addr as u64));
+    info_block.push(0);
+    info_block.extend(envp_addrs.iter().map(|&addr| addr as u64));
+    info_block.push(0);
     info_block.append(&mut auxv);
 
-    let info_block_size = info_block
-        .len()
-        .checked_mul(mem::size_of::<u64>())
-        .ok_or(KernelError::TooLarge)?;
+    let plan = compute_stack_plan(
+        STACK_END,
+        STACK_SZ,
+        PAGE_SIZE,
+        total_string_size,
+        info_block.len(),
+    )
+    .ok_or(KernelError::TooLarge)?;
+    let rand_bytes = fill_at_random(
+        crate::drivers::timer::uptime().as_nanos() as u64,
+        plan.final_sp as u64,
+    );
 
-    // The top of the info block must be 16-byte aligned. The stack pointer on
-    // entry to the new process must also be 16-byte aligned.
-    let strings_base_va = random_va
-        .checked_sub(total_string_size)
-        .ok_or(KernelError::TooLarge)?;
-    let final_sp_unaligned = strings_base_va
-        .checked_sub(info_block_size)
-        .ok_or(KernelError::TooLarge)?;
-    let final_sp_val = final_sp_unaligned & !0xF; // Align down to 16 bytes
+    stream_stack_pages(
+        elysia_lib::memory::proc_vm::exec_plan::StackWriteInputs {
+            plan: &plan,
+            stack_end: STACK_END,
+            page_size: PAGE_SIZE,
+            argv,
+            envp,
+            info_block: &info_block,
+            random_bytes: &rand_bytes,
+        },
+        |_| ClaimedPage::alloc_zeroed(),
+        |p| p.as_slice_mut(),
+        |i, page| {
+            let page_va = VA::from_value(STACK_END - (i + 1) * PAGE_SIZE);
+            mm.address_space_mut()
+                .map_page(page.leak(), page_va, PtePermissions::rw(true))
+        },
+    )?;
 
-    let total_stack_size = STACK_END
-        .checked_sub(final_sp_val)
-        .ok_or(KernelError::TooLarge)?;
-    if total_stack_size > STACK_SZ {
-        return Err(KernelError::TooLarge);
-    }
-
-    let mut stack_image = vec![0u8; total_stack_size];
-
-    // Populate the 16-byte `AT_RANDOM` block with non-zero entropy derived
-    // from system uptime + stack address so glibc stack canaries are active.
-    let random_offset = total_stack_size - AT_RANDOM_SIZE;
-    let mut seed = crate::drivers::timer::uptime().as_nanos() as u64 ^ (final_sp_val as u64);
-    if seed == 0 {
-        seed = 0x9e37_79b9_7f4a_7c15;
-    }
-    let mut rand_bytes = [0u8; AT_RANDOM_SIZE];
-    for chunk in rand_bytes.as_chunks_mut::<8>().0 {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        *chunk = seed.to_le_bytes();
-    }
-    stack_image[random_offset..random_offset + AT_RANDOM_SIZE].copy_from_slice(&rand_bytes);
-
-    // Write strings into the image below the `AT_RANDOM` block
-    let mut string_cursor = random_va;
-    for s in envp.iter().chain(argv.iter()).rev() {
-        string_cursor -= s.len() + 1;
-        let offset = total_stack_size - (STACK_END - string_cursor);
-        stack_image[offset..offset + s.len()].copy_from_slice(s.as_bytes());
-        // Null terminator is already there from vec![0;...].
-    }
-
-    // Write info block into the image
-    let info_block_bytes: &[u8] =
-        unsafe { slice::from_raw_parts(info_block.as_ptr().cast(), info_block_size) };
-    let info_block_offset = total_stack_size - (STACK_END - final_sp_val);
-    stack_image[info_block_offset..info_block_offset + info_block_size]
-        .copy_from_slice(info_block_bytes);
-
-    // Allocate pages, copy image, and map into user space
-    let num_pages = total_stack_size.div_ceil(PAGE_SIZE);
-
-    for i in 0..num_pages {
-        let mut page = ClaimedPage::alloc_zeroed()?;
-
-        // Calculate the slice of the stack image that corresponds to this page
-        let image_end = total_stack_size - i * PAGE_SIZE;
-        let image_start = image_end.saturating_sub(PAGE_SIZE);
-        let image_slice = &stack_image[image_start..image_end];
-
-        // Copy the data
-        let page_slice = page.as_slice_mut();
-        page_slice[PAGE_SIZE - image_slice.len()..].copy_from_slice(image_slice);
-
-        // Map the page to the correct virtual address
-        let page_va = VA::from_value(STACK_END - (i + 1) * PAGE_SIZE);
-        mm.address_space_mut()
-            .map_page(page.leak(), page_va, PtePermissions::rw(true))?;
-    }
-
-    Ok(VA::from_value(final_sp_val))
+    Ok(VA::from_value(plan.final_sp))
 }
 
 // Dynamic linker path: map PT_INTERP interpreter and return start address of
@@ -584,12 +530,25 @@ async fn process_interp(
         return Err(ExecError::InvalidElfFormat.into());
     }
 
-    // Read interpreter program headers (overflow-safe and capped).
-    let interp_ph_table_size = checked_phdr_table_size(interp_elf, iendian)?;
-    let mut interp_ph_buf = vec![0u8; interp_ph_table_size];
-    interp_inode.read_at(0, &mut interp_ph_buf).await?;
+    // Read interpreter program headers without re-reading header bytes 0..64.
+    let mut inline_ph = [0u8; INLINE_PHDR_BUF_BYTES];
+    let mut heap_ph = Vec::new();
+    let ph_len = read_phdr_table(
+        &interp_inode,
+        &hdr_buf,
+        interp_elf,
+        iendian,
+        &mut inline_ph,
+        &mut heap_ph,
+    )
+    .await?;
+    let interp_ph_slice = if ph_len <= INLINE_PHDR_BUF_BYTES {
+        &inline_ph[..ph_len]
+    } else {
+        &heap_ph[..ph_len]
+    };
     let interp_hdrs = interp_elf
-        .program_headers(iendian, &interp_ph_buf[..])
+        .program_headers(iendian, interp_ph_slice)
         .map_err(|_| ExecError::InvalidPHdrFormat)?;
 
     // Build VMAs for interpreter
