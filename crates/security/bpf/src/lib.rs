@@ -34,6 +34,7 @@ pub mod isa;
 pub mod maps;
 pub mod pcc;
 pub mod pcc_geo_gate;
+pub mod registry;
 pub mod stream;
 pub mod tnum;
 pub mod token_cap;

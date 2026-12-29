@@ -8,9 +8,10 @@
 
 mod vdev;
 
+#[cfg(target_arch = "x86_64")]
+use alloc::collections::BTreeMap;
 use alloc::{
     boxed::Box,
-    collections::BTreeMap,
     string::String,
     sync::{Arc, Weak},
     vec,
@@ -58,165 +59,27 @@ const MAX_ZFS_TRUNCATE_KEEP_BYTES: usize = 384 * 1024;
 static MOUNTED_ZFS: SpinLock<Vec<Weak<ZfsMountState>>> = SpinLock::new(Vec::new());
 
 /// Wrapping-key material delivered through `ZFS_IOC_LOAD_KEY`, keyed by encryption root.
-static LOADED_KEYS: SpinLock<BTreeMap<String, LoadedKey>> = SpinLock::new(BTreeMap::new());
+/// Wrapping-key material delivered through `ZFS_IOC_LOAD_KEY`, keyed by encryption root.
+static LOADED_KEYS: SpinLock<elysia_zfs_ioctl::dispatch::LoadedKeyStore> =
+    SpinLock::new(elysia_zfs_ioctl::dispatch::LoadedKeyStore::new());
 
-/// User key material for one encryption root. Zeroized on drop.
-#[derive(Clone)]
-struct LoadedKey {
-    format: elysia_zfs_ioctl::KeyFormat,
-    bytes: Vec<u8>,
-    /// The key has unwrapped the on-disk DSL crypto key at least once, so a
-    /// later MAC failure points at the data rather than the key.
-    authenticated: bool,
-}
+type LoadedKey = elysia_zfs_ioctl::dispatch::LoadedKey;
 
-impl LoadedKey {
-    fn dataset_key(&self) -> DatasetKey<'_> {
-        match self.format {
-            elysia_zfs_ioctl::KeyFormat::Raw32 => DatasetKey::Raw(&self.bytes),
-            elysia_zfs_ioctl::KeyFormat::Passphrase => DatasetKey::Passphrase(&self.bytes),
-        }
-    }
-
-    /// Constant-time check that `other` holds the same key, so a key reloaded
-    /// while a mount ran is not marked authenticated by the old key's result.
-    fn same_material(&self, other: &Self) -> bool {
-        self.format == other.format
-            && self.bytes.len() == other.bytes.len()
-            && self
-                .bytes
-                .iter()
-                .zip(&other.bytes)
-                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-                == 0
-    }
-}
-
-impl Drop for LoadedKey {
-    fn drop(&mut self) {
-        self.bytes.fill(0);
-        core::hint::black_box(self.bytes.as_slice());
-        core::sync::atomic::compiler_fence(Ordering::SeqCst);
-    }
-}
-
-/// Returns the key root and a copy of the key loaded for `dataset` or its nearest
-/// loaded ancestor. The copy is taken so PBKDF2 and unwrapping never run under the spinlock.
 fn loaded_key_for(dataset: &str) -> Option<(&str, LoadedKey)> {
-    let keys = LOADED_KEYS.lock_save_irq();
-    let mut name = dataset;
-    loop {
-        if let Some(key) = keys.get(name) {
-            return Some((name, key.clone()));
-        }
-        name = &name[..name.rfind('/')?];
-    }
+    LOADED_KEYS.lock_save_irq().key_for(dataset)
 }
 
-/// Records that `tried` unwrapped the DSL crypto key of encryption root `root`,
-/// unless the key was reloaded in the meantime.
 fn mark_key_authenticated(root: &str, tried: &LoadedKey) {
-    if let Some(stored) = LOADED_KEYS.lock_save_irq().get_mut(root)
-        && stored.same_material(tried)
-    {
-        stored.authenticated = true;
-    }
+    LOADED_KEYS.lock_save_irq().mark_authenticated(root, tried);
 }
 
-/// Drops the never-authenticated key `tried` for `root`, leaving a key reloaded meanwhile.
 fn evict_unauthenticated_key(root: &str, tried: &LoadedKey) {
-    let mut keys = LOADED_KEYS.lock_save_irq();
-    if keys
-        .get(root)
-        .is_some_and(|stored| !stored.authenticated && stored.same_material(tried))
-    {
-        keys.remove(root);
-    }
-}
-
-/// `dataset` is `pool` or a descendant filesystem of it, never a snapshot.
-fn is_filesystem_in_pool(dataset: &str, pool: &str) -> bool {
-    let mut components = dataset.split('/');
-    components.next() == Some(pool) && !components.any(str::is_empty) && !dataset.contains('@')
-}
-
-fn handle_load_key(
-    mounts: &[Arc<ZfsMountState>],
-    req: &elysia_zfs_ioctl::KeyLoadReq,
-) -> elysia_zfs_ioctl::ReplyStatus {
-    use elysia_zfs_ioctl::ReplyStatus;
-
-    let mut key = LoadedKey {
-        format: req.format,
-        bytes: req.key_bytes().to_vec(),
-        authenticated: false,
-    };
-    let name = req.dataset_name.as_str();
-    if LOADED_KEYS.lock_save_irq().contains_key(name) {
-        return ReplyStatus::InvalidArg;
-    }
-    // Authenticate against the pool when it is already imported: the key must
-    // unwrap the on-disk DSL crypto key (AES-GCM MAC). Otherwise the mount that
-    // first uses the key authenticates it and fails closed.
-    if let Some(m) = find_mount_for_name(mounts, name) {
-        let pool = match m.dev.open_pool() {
-            Ok(pool) => pool,
-            Err(_) => return ReplyStatus::IoChecksum,
-        };
-        if !is_filesystem_in_pool(name, pool.name()) {
-            return ReplyStatus::NotFound;
-        }
-        // First check the key alone against the DSL crypto key, so a MAC failure
-        // here means a wrong key rather than a corrupt object set.
-        let wkey = match pool.wrapping_key_for(name, key.dataset_key()) {
-            Ok(Some(wkey)) => wkey,
-            // The dataset has no DSL crypto key: not an encryption target.
-            Ok(None) => return ReplyStatus::InvalidArg,
-            Err(ZfsError::DatasetNotFound) => return ReplyStatus::NotFound,
-            Err(ZfsError::MacVerificationFailed) => return ReplyStatus::InvalidArg,
-            Err(_) => return ReplyStatus::IoChecksum,
-        };
-        // The key unwrapped, so any failure here is the object set or other metadata.
-        match pool.open_encrypted_head(name, DatasetKey::Wrapping(&wkey)) {
-            Ok(_) => key.authenticated = true,
-            Err(_) => return ReplyStatus::IoChecksum,
-        }
-    }
-    let mut keys = LOADED_KEYS.lock_save_irq();
-    if keys.contains_key(name) {
-        return ReplyStatus::InvalidArg;
-    }
-    keys.insert(String::from(name), key);
-    ReplyStatus::Ok
-}
-
-fn handle_unload_key(mounts: &[Arc<ZfsMountState>], name: &str) -> elysia_zfs_ioctl::ReplyStatus {
-    use elysia_zfs_ioctl::ReplyStatus;
-
-    // Like OpenZFS `EBUSY`: a mounted dataset under this root still uses the key.
-    let busy = mounts.iter().any(|m| {
-        let rw = m.rw.lock_save_irq();
-        rw.dataset.crypt_key.is_some()
-            && (rw.dataset.name == name
-                || rw
-                    .dataset
-                    .name
-                    .strip_prefix(name)
-                    .is_some_and(|rest| rest.starts_with('/')))
-    });
-    if busy {
-        return ReplyStatus::Busy;
-    }
-    match LOADED_KEYS.lock_save_irq().remove(name) {
-        Some(_) => ReplyStatus::Ok,
-        None => ReplyStatus::NotFound,
-    }
+    LOADED_KEYS
+        .lock_save_irq()
+        .evict_unauthenticated(root, tried);
 }
 
 /// Flushes any dirty Copy-on-Write TXGs across all live mounted ZFS instances.
-///
-/// Called on clean init exit and poweroff/restart paths so staged file/directory
-/// mutations hit disk atomically even if userspace omits `umount`/`sync`.
 pub fn sync_all_mounted_zfs() {
     let states: Vec<Arc<ZfsMountState>> = {
         let mut mounts = MOUNTED_ZFS.lock_save_irq();
@@ -236,1066 +99,101 @@ fn active_zfs_mounts() -> Vec<Arc<ZfsMountState>> {
     mounts.iter().filter_map(Weak::upgrade).collect()
 }
 
-fn exact_pool_name_matches(mount_pool: &str, pool_name: &str) -> bool {
-    !pool_name.is_empty() && !pool_name.contains(['/', '@']) && mount_pool == pool_name
-}
+struct MountHandle(Arc<ZfsMountState>);
 
-fn find_mount_for_pool<'a>(
-    mounts: &'a [Arc<ZfsMountState>],
-    pool_name: &str,
-) -> Option<&'a Arc<ZfsMountState>> {
-    mounts
-        .iter()
-        .find(|m| exact_pool_name_matches(&m.pool_name, pool_name))
-}
+impl elysia_zfs_ioctl::dispatch::MountAccess<SharedZfsDev> for MountHandle {
+    fn pool_name(&self) -> &str {
+        &self.0.pool_name
+    }
 
-fn find_mount_for_name<'a>(
-    mounts: &'a [Arc<ZfsMountState>],
-    target: &str,
-) -> Option<&'a Arc<ZfsMountState>> {
-    let pool_prefix = target.split(['/', '@']).next().unwrap_or(target);
-    mounts.iter().find(|m| m.pool_name == pool_prefix)
-}
+    fn dev(&self) -> &SharedZfsDev {
+        &self.0.dev
+    }
 
-fn resolve_pool_get_prop(
-    prop_name: &str,
-    pool: &elysia_zfs::ZfsPool<SharedZfsDev>,
-    dev_size: u64,
-    is_read_only: bool,
-) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use elysia_zfs_ioctl::ReplyStatus;
-    let txg = pool.txg();
-    match prop_name {
-        "" | "all" | "size" => (ReplyStatus::Ok, txg, 0, dev_size),
-        "guid" => (ReplyStatus::Ok, txg, 0, pool.pool_guid()),
-        "txg" => (ReplyStatus::Ok, txg, 0, txg),
-        "version" => (
-            ReplyStatus::Ok,
-            txg,
-            0,
-            pool.probe().best_label().config.version,
-        ),
-        "ashift" => (ReplyStatus::Ok, txg, 0, pool.ashift()),
-        "bootfs" => (
-            ReplyStatus::Ok,
-            txg,
-            0,
-            u64::from(pool.bootfs().ok().flatten().is_some()),
-        ),
-        "readonly" => (ReplyStatus::Ok, txg, 0, u64::from(is_read_only)),
-        "autoreplace" | "autoexpand" | "listsnapshots" | "autotrim" => {
-            let v = match pool
-                .pool_props()
-                .ok()
-                .and_then(|m| m.get(prop_name).cloned())
-                .as_deref()
-            {
-                Some("on") => 1,
-                _ => 0,
-            };
-            (ReplyStatus::Ok, txg, 0, v)
+    fn open_pool(&self) -> core::result::Result<elysia_zfs::ZfsPool<SharedZfsDev>, ZfsError> {
+        self.0.dev.open_pool()
+    }
+
+    fn creation_txg(&self) -> u64 {
+        self.0.rw.lock_save_irq().dataset.dsl_dataset.creation_txg
+    }
+
+    fn is_encrypted_under(&self, root: &str) -> bool {
+        let rw = self.0.rw.lock_save_irq();
+        rw.dataset.crypt_key.is_some()
+            && elysia_zfs_ioctl::dispatch::is_same_or_descendant(&rw.dataset.name, root)
+    }
+
+    fn flush_if_dirty(
+        &self,
+    ) -> core::result::Result<(), elysia_zfs_ioctl::dispatch::DispatchError> {
+        self.0
+            .flush_if_dirty()
+            .map_err(|_| elysia_zfs_ioctl::dispatch::DispatchError::FlushFailed)
+    }
+
+    fn with_rw<R>(
+        &self,
+        flush: bool,
+        f: impl FnOnce(u64, &mut Option<ZfsDatasetWriter<SharedZfsDev, ScalarAccel>>) -> R,
+    ) -> core::result::Result<R, elysia_zfs_ioctl::dispatch::DispatchError> {
+        let mut rw = self.0.rw.lock_save_irq();
+        if flush && self.0.flush_locked(&mut rw).is_err() {
+            return Err(elysia_zfs_ioctl::dispatch::DispatchError::FlushFailed);
         }
-        "failmode" => {
-            let v = match pool
-                .pool_props()
-                .ok()
-                .and_then(|m| m.get("failmode").cloned())
-                .as_deref()
-            {
-                Some("continue") => 1,
-                Some("panic") => 2,
-                _ => 0,
-            };
-            (ReplyStatus::Ok, txg, 0, v)
-        }
-        "comment" => {
-            let len = pool
-                .pool_props()
-                .ok()
-                .and_then(|m| m.get("comment").map(|s| s.len() as u64))
-                .unwrap_or(0);
-            (ReplyStatus::Ok, txg, 0, len)
-        }
-        p if elysia_zfs::is_supported_pool_prop(p) => {
-            let len = pool
-                .pool_props()
-                .ok()
-                .and_then(|m| m.get(p).map(|s| s.len() as u64))
-                .unwrap_or(0);
-            (ReplyStatus::Ok, txg, 0, len)
-        }
-        _ => (ReplyStatus::NotSupported, txg, 0, 0),
+        let txg = rw.dataset.dsl_dataset.creation_txg;
+        Ok(f(txg, &mut rw.writer))
     }
-}
 
-const fn classify_pool_destroy_status(
-    is_read_only_mount: bool,
-    force: bool,
-) -> elysia_zfs_ioctl::ReplyStatus {
-    use elysia_zfs_ioctl::ReplyStatus;
-    if is_read_only_mount {
-        ReplyStatus::ReadOnly
-    } else if !force {
-        ReplyStatus::Busy
-    } else {
-        ReplyStatus::NotSupported
-    }
-}
-
-enum DatasetPropMutation<'a> {
-    Set(&'a str),
-    Inherit { received: bool },
-}
-
-fn handle_dataset_prop_mutation(
-    mounts: &[Arc<ZfsMountState>],
-    dataset_name: &str,
-    prop_name: &str,
-    mutation: DatasetPropMutation<'_>,
-) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use elysia_zfs_ioctl::ReplyStatus;
-    let Some(m) = find_mount_for_name(mounts, dataset_name) else {
-        return (ReplyStatus::NotFound, 0, 0, 0);
-    };
-    let mut rw = m.rw.lock_save_irq();
-    let is_ro = rw.writer.is_none();
-    if is_ro {
-        return (ReplyStatus::ReadOnly, 0, 0, 0);
-    }
-    if elysia_zfs_ioctl::is_readonly_dataset_prop(prop_name) {
-        return (ReplyStatus::InvalidArg, 0, 0, 0);
-    }
-    if !elysia_zfs::is_supported_dataset_prop(prop_name) {
-        return (ReplyStatus::NotSupported, 0, 0, 0);
-    }
-    if let DatasetPropMutation::Set(val) = mutation
-        && elysia_zfs::encode_dataset_prop(prop_name, val).is_err()
-    {
-        return (ReplyStatus::InvalidArg, 0, 0, 0);
-    }
-    if m.flush_locked(&mut rw).is_err() {
-        return (ReplyStatus::IoChecksum, 0, 1, 0);
-    }
-    let pool = match m.dev.open_pool() {
-        Ok(p) => p,
-        Err(_) => return (ReplyStatus::IoChecksum, 0, 1, 0),
-    };
-    let ds_exists = match pool.list_datasets() {
-        Ok(ds_list) => ds_list.iter().any(|d| d.name == dataset_name),
-        Err(_) => return (ReplyStatus::IoChecksum, 0, 1, 0),
-    };
-    if !ds_exists {
-        return (ReplyStatus::NotFound, 0, 0, 0);
-    }
-    let pool_txg = pool.txg();
-    let is_mounted_ds = rw
-        .writer
-        .as_ref()
-        .is_some_and(|w| w.dataset_name() == dataset_name);
-    let result = if is_mounted_ds {
-        let Some(writer) = rw.writer.as_mut() else {
-            return (ReplyStatus::ReadOnly, 0, 0, 0);
-        };
-        match mutation {
-            DatasetPropMutation::Set(val) => writer.set_property(prop_name, val).map(Some),
-            DatasetPropMutation::Inherit { received } => {
-                writer.inherit_property(prop_name, received)
+    fn with_scan(
+        &self,
+        mode: elysia_zfs_ioctl::ScanMode,
+        f: impl FnOnce(bool, u64, &mut SharedZfsDev) -> elysia_zfs_ioctl::dispatch::IoctlOutcome,
+    ) -> core::result::Result<
+        elysia_zfs_ioctl::dispatch::IoctlOutcome,
+        elysia_zfs_ioctl::dispatch::DispatchError,
+    > {
+        let mut rw = self.0.rw.lock_save_irq();
+        self.0
+            .flush_locked(&mut rw)
+            .map_err(|_| elysia_zfs_ioctl::dispatch::DispatchError::FlushFailed)?;
+        let can_repair = rw.writer.is_some();
+        let creation_txg = rw.dataset.dsl_dataset.creation_txg;
+        Ok(self.0.dev.scan(mode, can_repair, |repair| {
+            if repair && !can_repair {
+                return (elysia_zfs_ioctl::ReplyStatus::ReadOnly, 0, 0, 0);
             }
-        }
-    } else {
-        let loaded = loaded_key_for(dataset_name).map(|(_, k)| k);
-        let key = loaded
-            .as_ref()
-            .map_or(DatasetKey::None, LoadedKey::dataset_key);
-        let mut tmp_writer = match ZfsDatasetWriter::open_with_key(m.dev.clone(), dataset_name, key)
-        {
-            Ok(w) => w,
-            Err(ZfsError::MissingEncryptionKey | ZfsError::MacVerificationFailed) => {
-                return (ReplyStatus::InvalidArg, 0, 0, 0);
-            }
-            Err(_) => return (ReplyStatus::IoChecksum, 0, 1, 0),
-        };
-        let res = match mutation {
-            DatasetPropMutation::Set(val) => tmp_writer.set_property(prop_name, val).map(Some),
-            DatasetPropMutation::Inherit { received } => {
-                tmp_writer.inherit_property(prop_name, received)
-            }
-        };
-        // Re-open the mounted dataset's writer so its cached `next_txg` stays fresh.
-        if let Some(old) = rw.writer.take() {
-            let mounted_name = String::from(old.dataset_name());
-            drop(old);
-            let m_loaded = loaded_key_for(&mounted_name).map(|(_, k)| k);
-            let m_key = m_loaded
-                .as_ref()
-                .map_or(DatasetKey::None, LoadedKey::dataset_key);
-            rw.writer = ZfsDatasetWriter::open_with_key(m.dev.clone(), &mounted_name, m_key).ok();
-        }
-        res
-    };
-    match result {
-        Ok(Some(summary)) => (ReplyStatus::Ok, summary.committed_txg, 0, 0),
-        Ok(None) => (ReplyStatus::Ok, pool_txg, 0, 0),
-        Err(ZfsError::ReadOnlyDataset) => (ReplyStatus::ReadOnly, 0, 0, 0),
-        Err(ZfsError::DatasetNotFound) => (ReplyStatus::NotFound, 0, 0, 0),
-        Err(ZfsError::InvalidDmuObject(_)) => (ReplyStatus::InvalidArg, 0, 0, 0),
-        Err(_) => (ReplyStatus::IoChecksum, 0, 1, 0),
+            let mut dev = self.0.dev.clone();
+            f(repair, creation_txg, &mut dev)
+        }))
     }
-}
-
-fn handle_dataset_create(
-    mounts: &[Arc<ZfsMountState>],
-    dataset_name: &str,
-    encrypted: bool,
-) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use elysia_zfs_ioctl::ReplyStatus;
-    if encrypted {
-        return (ReplyStatus::NotSupported, 0, 0, 0);
-    }
-    if dataset_name.contains('@') {
-        return (ReplyStatus::InvalidArg, 0, 0, 0);
-    }
-    let Some((parent, child)) = dataset_name.rsplit_once('/') else {
-        return (ReplyStatus::InvalidArg, 0, 0, 0);
-    };
-    let Some(m) = find_mount_for_name(mounts, parent) else {
-        return (ReplyStatus::NotFound, 0, 0, 0);
-    };
-    let mut rw = m.rw.lock_save_irq();
-    if rw.writer.is_none() {
-        return (ReplyStatus::ReadOnly, 0, 0, 0);
-    }
-    if m.flush_locked(&mut rw).is_err() {
-        return (ReplyStatus::IoChecksum, 0, 1, 0);
-    }
-    let is_mounted_parent = rw
-        .writer
-        .as_ref()
-        .is_some_and(|w| w.dataset_name() == parent);
-    let result = if is_mounted_parent {
-        let Some(writer) = rw.writer.as_mut() else {
-            return (ReplyStatus::ReadOnly, 0, 0, 0);
-        };
-        writer.create_dataset(child)
-    } else {
-        let loaded = loaded_key_for(parent).map(|(_, k)| k);
-        let key = loaded
-            .as_ref()
-            .map_or(DatasetKey::None, LoadedKey::dataset_key);
-        let mut tmp_writer = match ZfsDatasetWriter::open_with_key(m.dev.clone(), parent, key) {
-            Ok(w) => w,
-            Err(ZfsError::DatasetNotFound) => return (ReplyStatus::NotFound, 0, 0, 0),
-            Err(ZfsError::MissingEncryptionKey | ZfsError::MacVerificationFailed) => {
-                return (ReplyStatus::InvalidArg, 0, 0, 0);
-            }
-            Err(_) => return (ReplyStatus::IoChecksum, 0, 1, 0),
-        };
-        let res = tmp_writer.create_dataset(child);
-        if let Some(old) = rw.writer.take() {
-            let mounted_name = String::from(old.dataset_name());
-            drop(old);
-            let m_loaded = loaded_key_for(&mounted_name).map(|(_, k)| k);
-            let m_key = m_loaded
-                .as_ref()
-                .map_or(DatasetKey::None, LoadedKey::dataset_key);
-            rw.writer = ZfsDatasetWriter::open_with_key(m.dev.clone(), &mounted_name, m_key).ok();
-        }
-        res
-    };
-    match result {
-        Ok(summary) => (
-            ReplyStatus::Ok,
-            summary.txg_summary.committed_txg,
-            0,
-            summary.child_dir_obj,
-        ),
-        Err(ZfsError::ReadOnlyDataset) => (ReplyStatus::ReadOnly, 0, 0, 0),
-        Err(ZfsError::DatasetNotFound) => (ReplyStatus::NotFound, 0, 0, 0),
-        Err(ZfsError::AlreadyExists | ZfsError::InvalidDmuObject(_)) => {
-            (ReplyStatus::InvalidArg, 0, 0, 0)
-        }
-        Err(_) => (ReplyStatus::IoChecksum, 0, 1, 0),
-    }
-}
-
-fn handle_dataset_snapshot(
-    mounts: &[Arc<ZfsMountState>],
-    dataset_name: &str,
-    snap_name: &str,
-    recursive: bool,
-) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use elysia_zfs_ioctl::ReplyStatus;
-    if recursive {
-        return (ReplyStatus::NotSupported, 0, 0, 0);
-    }
-    let Some(m) = find_mount_for_name(mounts, dataset_name) else {
-        return (ReplyStatus::NotFound, 0, 0, 0);
-    };
-    let mut rw = m.rw.lock_save_irq();
-    if rw.writer.is_none() {
-        return (ReplyStatus::ReadOnly, 0, 0, 0);
-    }
-    if m.flush_locked(&mut rw).is_err() {
-        return (ReplyStatus::IoChecksum, 0, 1, 0);
-    }
-    let is_mounted_target = rw
-        .writer
-        .as_ref()
-        .is_some_and(|w| w.dataset_name() == dataset_name);
-    let result = if is_mounted_target {
-        let Some(writer) = rw.writer.as_mut() else {
-            return (ReplyStatus::ReadOnly, 0, 0, 0);
-        };
-        writer.create_snapshot(snap_name)
-    } else {
-        let loaded = loaded_key_for(dataset_name).map(|(_, k)| k);
-        let key = loaded
-            .as_ref()
-            .map_or(DatasetKey::None, LoadedKey::dataset_key);
-        let mut tmp_writer = match ZfsDatasetWriter::open_with_key(m.dev.clone(), dataset_name, key)
-        {
-            Ok(w) => w,
-            Err(ZfsError::DatasetNotFound) => return (ReplyStatus::NotFound, 0, 0, 0),
-            Err(ZfsError::MissingEncryptionKey | ZfsError::MacVerificationFailed) => {
-                return (ReplyStatus::InvalidArg, 0, 0, 0);
-            }
-            Err(_) => return (ReplyStatus::IoChecksum, 0, 1, 0),
-        };
-        let res = tmp_writer.create_snapshot(snap_name);
-        if let Some(old) = rw.writer.take() {
-            let mounted_name = String::from(old.dataset_name());
-            drop(old);
-            let m_loaded = loaded_key_for(&mounted_name).map(|(_, k)| k);
-            let m_key = m_loaded
-                .as_ref()
-                .map_or(DatasetKey::None, LoadedKey::dataset_key);
-            rw.writer = ZfsDatasetWriter::open_with_key(m.dev.clone(), &mounted_name, m_key).ok();
-        }
-        res
-    };
-    match result {
-        Ok(summary) => (
-            ReplyStatus::Ok,
-            summary.txg_summary.committed_txg,
-            0,
-            summary.snap_obj,
-        ),
-        Err(ZfsError::ReadOnlyDataset) => (ReplyStatus::ReadOnly, 0, 0, 0),
-        Err(ZfsError::DatasetNotFound) => (ReplyStatus::NotFound, 0, 0, 0),
-        Err(ZfsError::AlreadyExists | ZfsError::InvalidDmuObject(_)) => {
-            (ReplyStatus::InvalidArg, 0, 0, 0)
-        }
-        Err(_) => (ReplyStatus::IoChecksum, 0, 1, 0),
-    }
-}
-
-fn handle_dataset_clone(
-    mounts: &[Arc<ZfsMountState>],
-    origin_snap: &str,
-    clone_name: &str,
-) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use elysia_zfs_ioctl::ReplyStatus;
-    let Some((origin_ds, snap_name)) = origin_snap.split_once('@') else {
-        return (ReplyStatus::InvalidArg, 0, 0, 0);
-    };
-    if clone_name.contains('@') {
-        return (ReplyStatus::InvalidArg, 0, 0, 0);
-    }
-    let clone_leaf = if let Some((parent, leaf)) = clone_name.rsplit_once('/') {
-        if parent != origin_ds {
-            return (ReplyStatus::InvalidArg, 0, 0, 0);
-        }
-        leaf
-    } else {
-        clone_name
-    };
-    let Some(m) = find_mount_for_name(mounts, origin_ds) else {
-        return (ReplyStatus::NotFound, 0, 0, 0);
-    };
-    let mut rw = m.rw.lock_save_irq();
-    if rw.writer.is_none() {
-        return (ReplyStatus::ReadOnly, 0, 0, 0);
-    }
-    if m.flush_locked(&mut rw).is_err() {
-        return (ReplyStatus::IoChecksum, 0, 1, 0);
-    }
-    let is_mounted_origin = rw
-        .writer
-        .as_ref()
-        .is_some_and(|w| w.dataset_name() == origin_ds);
-    let result = if is_mounted_origin {
-        let Some(writer) = rw.writer.as_mut() else {
-            return (ReplyStatus::ReadOnly, 0, 0, 0);
-        };
-        writer.create_clone(snap_name, clone_leaf)
-    } else {
-        let loaded = loaded_key_for(origin_ds).map(|(_, k)| k);
-        let key = loaded
-            .as_ref()
-            .map_or(DatasetKey::None, LoadedKey::dataset_key);
-        let mut tmp_writer = match ZfsDatasetWriter::open_with_key(m.dev.clone(), origin_ds, key) {
-            Ok(w) => w,
-            Err(ZfsError::DatasetNotFound) => return (ReplyStatus::NotFound, 0, 0, 0),
-            Err(ZfsError::MissingEncryptionKey | ZfsError::MacVerificationFailed) => {
-                return (ReplyStatus::InvalidArg, 0, 0, 0);
-            }
-            Err(_) => return (ReplyStatus::IoChecksum, 0, 1, 0),
-        };
-        let res = tmp_writer.create_clone(snap_name, clone_leaf);
-        if let Some(old) = rw.writer.take() {
-            let mounted_name = String::from(old.dataset_name());
-            drop(old);
-            let m_loaded = loaded_key_for(&mounted_name).map(|(_, k)| k);
-            let m_key = m_loaded
-                .as_ref()
-                .map_or(DatasetKey::None, LoadedKey::dataset_key);
-            rw.writer = ZfsDatasetWriter::open_with_key(m.dev.clone(), &mounted_name, m_key).ok();
-        }
-        res
-    };
-    match result {
-        Ok(summary) => (
-            ReplyStatus::Ok,
-            summary.txg_summary.committed_txg,
-            0,
-            summary.clone_dir_obj,
-        ),
-        Err(ZfsError::ReadOnlyDataset) => (ReplyStatus::ReadOnly, 0, 0, 0),
-        Err(ZfsError::DatasetNotFound | ZfsError::SnapshotNotFound) => {
-            (ReplyStatus::NotFound, 0, 0, 0)
-        }
-        Err(ZfsError::AlreadyExists | ZfsError::InvalidDmuObject(_)) => {
-            (ReplyStatus::InvalidArg, 0, 0, 0)
-        }
-        Err(_) => (ReplyStatus::IoChecksum, 0, 1, 0),
-    }
-}
-
-fn handle_dataset_promote(
-    mounts: &[Arc<ZfsMountState>],
-    clone_name: &str,
-) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use elysia_zfs_ioctl::ReplyStatus;
-    if clone_name.contains('@') || !clone_name.contains('/') {
-        return (ReplyStatus::InvalidArg, 0, 0, 0);
-    }
-    let Some(m) = find_mount_for_name(mounts, clone_name) else {
-        return (ReplyStatus::NotFound, 0, 0, 0);
-    };
-    let mut rw = m.rw.lock_save_irq();
-    if rw.writer.is_none() {
-        return (ReplyStatus::ReadOnly, 0, 0, 0);
-    }
-    if m.flush_locked(&mut rw).is_err() {
-        return (ReplyStatus::IoChecksum, 0, 1, 0);
-    }
-    let is_mounted_clone = rw
-        .writer
-        .as_ref()
-        .is_some_and(|w| w.dataset_name() == clone_name);
-    let result = if is_mounted_clone {
-        let Some(writer) = rw.writer.as_mut() else {
-            return (ReplyStatus::ReadOnly, 0, 0, 0);
-        };
-        writer.promote_clone()
-    } else {
-        let loaded = loaded_key_for(clone_name).map(|(_, k)| k);
-        let key = loaded
-            .as_ref()
-            .map_or(DatasetKey::None, LoadedKey::dataset_key);
-        let mut tmp_writer = match ZfsDatasetWriter::open_with_key(m.dev.clone(), clone_name, key) {
-            Ok(w) => w,
-            Err(ZfsError::DatasetNotFound) => return (ReplyStatus::NotFound, 0, 0, 0),
-            Err(ZfsError::MissingEncryptionKey | ZfsError::MacVerificationFailed) => {
-                return (ReplyStatus::InvalidArg, 0, 0, 0);
-            }
-            Err(_) => return (ReplyStatus::IoChecksum, 0, 1, 0),
-        };
-        let res = tmp_writer.promote_clone();
-        if let Some(old) = rw.writer.take() {
-            let mounted_name = String::from(old.dataset_name());
-            drop(old);
-            let m_loaded = loaded_key_for(&mounted_name).map(|(_, k)| k);
-            let m_key = m_loaded
-                .as_ref()
-                .map_or(DatasetKey::None, LoadedKey::dataset_key);
-            rw.writer = ZfsDatasetWriter::open_with_key(m.dev.clone(), &mounted_name, m_key).ok();
-        }
-        res
-    };
-    match result {
-        Ok(summary) => (
-            ReplyStatus::Ok,
-            summary.txg_summary.committed_txg,
-            0,
-            summary.origin_snap_obj,
-        ),
-        Err(ZfsError::ReadOnlyDataset) => (ReplyStatus::ReadOnly, 0, 0, 0),
-        Err(ZfsError::DatasetNotFound | ZfsError::SnapshotNotFound) => {
-            (ReplyStatus::NotFound, 0, 0, 0)
-        }
-        Err(ZfsError::AlreadyExists | ZfsError::InvalidDmuObject(_)) => {
-            (ReplyStatus::InvalidArg, 0, 0, 0)
-        }
-        Err(_) => (ReplyStatus::IoChecksum, 0, 1, 0),
-    }
-}
-
-fn handle_dataset_hold_op(
-    mounts: &[Arc<ZfsMountState>],
-    snap_spec: &str,
-    tag: &str,
-    is_hold: bool,
-) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use elysia_zfs_ioctl::ReplyStatus;
-    let Some((ds_name, snap_name)) = snap_spec.split_once('@') else {
-        return (ReplyStatus::InvalidArg, 0, 0, 0);
-    };
-    let Some(m) = find_mount_for_name(mounts, ds_name) else {
-        return (ReplyStatus::NotFound, 0, 0, 0);
-    };
-    let mut rw = m.rw.lock_save_irq();
-    if rw.writer.is_none() {
-        return (ReplyStatus::ReadOnly, 0, 0, 0);
-    }
-    if m.flush_locked(&mut rw).is_err() {
-        return (ReplyStatus::IoChecksum, 0, 1, 0);
-    }
-    let is_mounted_ds = rw
-        .writer
-        .as_ref()
-        .is_some_and(|w| w.dataset_name() == ds_name);
-    let result = if is_mounted_ds {
-        let Some(writer) = rw.writer.as_mut() else {
-            return (ReplyStatus::ReadOnly, 0, 0, 0);
-        };
-        if is_hold {
-            writer.hold_snapshot(snap_name, tag)
-        } else {
-            writer.release_snapshot(snap_name, tag)
-        }
-    } else {
-        let loaded = loaded_key_for(ds_name).map(|(_, k)| k);
-        let key = loaded
-            .as_ref()
-            .map_or(DatasetKey::None, LoadedKey::dataset_key);
-        let mut tmp_writer = match ZfsDatasetWriter::open_with_key(m.dev.clone(), ds_name, key) {
-            Ok(w) => w,
-            Err(ZfsError::DatasetNotFound) => return (ReplyStatus::NotFound, 0, 0, 0),
-            Err(ZfsError::MissingEncryptionKey | ZfsError::MacVerificationFailed) => {
-                return (ReplyStatus::InvalidArg, 0, 0, 0);
-            }
-            Err(_) => return (ReplyStatus::IoChecksum, 0, 1, 0),
-        };
-        let res = if is_hold {
-            tmp_writer.hold_snapshot(snap_name, tag)
-        } else {
-            tmp_writer.release_snapshot(snap_name, tag)
-        };
-        if let Some(old) = rw.writer.take() {
-            let mounted_name = String::from(old.dataset_name());
-            drop(old);
-            let m_loaded = loaded_key_for(&mounted_name).map(|(_, k)| k);
-            let m_key = m_loaded
-                .as_ref()
-                .map_or(DatasetKey::None, LoadedKey::dataset_key);
-            rw.writer = ZfsDatasetWriter::open_with_key(m.dev.clone(), &mounted_name, m_key).ok();
-        }
-        res
-    };
-    match result {
-        Ok(summary) => (
-            ReplyStatus::Ok,
-            summary.txg_summary.committed_txg,
-            0,
-            summary.hold_count as u64,
-        ),
-        Err(ZfsError::ReadOnlyDataset) => (ReplyStatus::ReadOnly, 0, 0, 0),
-        Err(ZfsError::DatasetNotFound | ZfsError::SnapshotNotFound) => {
-            (ReplyStatus::NotFound, 0, 0, 0)
-        }
-        Err(ZfsError::AlreadyExists | ZfsError::InvalidDmuObject(_)) => {
-            (ReplyStatus::InvalidArg, 0, 0, 0)
-        }
-        Err(_) => (ReplyStatus::IoChecksum, 0, 1, 0),
-    }
-}
-
-fn handle_dataset_get_holds(
-    mounts: &[Arc<ZfsMountState>],
-    snap_spec: &str,
-) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use elysia_zfs_ioctl::ReplyStatus;
-    let Some((ds_name, snap_name)) = snap_spec.split_once('@') else {
-        return (ReplyStatus::InvalidArg, 0, 0, 0);
-    };
-    let Some(m) = find_mount_for_name(mounts, ds_name) else {
-        return (ReplyStatus::NotFound, 0, 0, 0);
-    };
-    if m.flush_if_dirty().is_err() {
-        return (ReplyStatus::IoChecksum, 0, 1, 0);
-    }
-    match m.dev.open_pool() {
-        Ok(pool) => match pool.list_holds(ds_name, snap_name) {
-            Ok(holds) => (ReplyStatus::Ok, 0, 0, holds.len() as u64),
-            Err(ZfsError::DatasetNotFound | ZfsError::SnapshotNotFound) => {
-                (ReplyStatus::NotFound, 0, 0, 0)
-            }
-            Err(_) => (ReplyStatus::IoChecksum, 0, 1, 0),
-        },
-        Err(_) => (ReplyStatus::IoChecksum, 0, 1, 0),
-    }
-}
-
-fn handle_dataset_destroy(
-    mounts: &[Arc<ZfsMountState>],
-    target: &str,
-) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use elysia_zfs_ioctl::ReplyStatus;
-    let (owner_ds, is_snapshot, leaf) = if let Some((ds, snap)) = target.split_once('@') {
-        (ds, true, snap)
-    } else if let Some((parent, child)) = target.rsplit_once('/') {
-        (parent, false, child)
-    } else {
-        // Refusing to destroy a mounted root pool dataset via ZFS_IOC_DESTROY.
-        return if find_mount_for_pool(mounts, target).is_some() {
-            (ReplyStatus::Busy, 0, 0, 0)
-        } else {
-            (ReplyStatus::NotFound, 0, 0, 0)
-        };
-    };
-    let Some(m) = find_mount_for_name(mounts, owner_ds) else {
-        return (ReplyStatus::NotFound, 0, 0, 0);
-    };
-    let mut rw = m.rw.lock_save_irq();
-    if rw.writer.is_none() {
-        return (ReplyStatus::ReadOnly, 0, 0, 0);
-    }
-    // Reject destroying a currently mounted child dataset directly.
-    if !is_snapshot
-        && rw
-            .writer
-            .as_ref()
-            .is_some_and(|w| w.dataset_name() == target)
-    {
-        return (ReplyStatus::Busy, 0, 0, 0);
-    }
-    if m.flush_locked(&mut rw).is_err() {
-        return (ReplyStatus::IoChecksum, 0, 1, 0);
-    }
-    let is_mounted_owner = rw
-        .writer
-        .as_ref()
-        .is_some_and(|w| w.dataset_name() == owner_ds);
-    let result = if is_mounted_owner {
-        let Some(writer) = rw.writer.as_mut() else {
-            return (ReplyStatus::ReadOnly, 0, 0, 0);
-        };
-        if is_snapshot {
-            writer.destroy_snapshot(leaf)
-        } else {
-            writer.destroy_dataset(leaf)
-        }
-    } else {
-        let loaded = loaded_key_for(owner_ds).map(|(_, k)| k);
-        let key = loaded
-            .as_ref()
-            .map_or(DatasetKey::None, LoadedKey::dataset_key);
-        let mut tmp_writer = match ZfsDatasetWriter::open_with_key(m.dev.clone(), owner_ds, key) {
-            Ok(w) => w,
-            Err(ZfsError::DatasetNotFound) => return (ReplyStatus::NotFound, 0, 0, 0),
-            Err(ZfsError::MissingEncryptionKey | ZfsError::MacVerificationFailed) => {
-                return (ReplyStatus::InvalidArg, 0, 0, 0);
-            }
-            Err(_) => return (ReplyStatus::IoChecksum, 0, 1, 0),
-        };
-        let res = if is_snapshot {
-            tmp_writer.destroy_snapshot(leaf)
-        } else {
-            tmp_writer.destroy_dataset(leaf)
-        };
-        if let Some(old) = rw.writer.take() {
-            let mounted_name = String::from(old.dataset_name());
-            drop(old);
-            let m_loaded = loaded_key_for(&mounted_name).map(|(_, k)| k);
-            let m_key = m_loaded
-                .as_ref()
-                .map_or(DatasetKey::None, LoadedKey::dataset_key);
-            rw.writer = ZfsDatasetWriter::open_with_key(m.dev.clone(), &mounted_name, m_key).ok();
-        }
-        res
-    };
-    match result {
-        Ok(summary) => (
-            ReplyStatus::Ok,
-            summary.txg_summary.committed_txg,
-            0,
-            summary.freed_blocks as u64,
-        ),
-        Err(ZfsError::ReadOnlyDataset) => (ReplyStatus::ReadOnly, 0, 0, 0),
-        Err(ZfsError::DatasetNotFound | ZfsError::SnapshotNotFound) => {
-            (ReplyStatus::NotFound, 0, 0, 0)
-        }
-        Err(ZfsError::InvalidDmuObject(_)) => (ReplyStatus::Busy, 0, 0, 0),
-        Err(_) => (ReplyStatus::IoChecksum, 0, 1, 0),
-    }
-}
-
-fn handle_dataset_rename(
-    mounts: &[Arc<ZfsMountState>],
-    src: &str,
-    dst: &str,
-    recursive: bool,
-) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use elysia_zfs_ioctl::ReplyStatus;
-    if recursive {
-        return (ReplyStatus::NotSupported, 0, 0, 0);
-    }
-    if src == dst {
-        return (ReplyStatus::InvalidArg, 0, 0, 0);
-    }
-    let (owner_ds, is_snapshot, old_leaf, new_leaf) =
-        match (src.split_once('@'), dst.split_once('@')) {
-            (Some((src_ds, old_s)), Some((dst_ds, new_s))) => {
-                if src_ds != dst_ds {
-                    return (ReplyStatus::InvalidArg, 0, 0, 0);
-                }
-                (src_ds, true, old_s, new_s)
-            }
-            (Some(_), None) | (None, Some(_)) => return (ReplyStatus::InvalidArg, 0, 0, 0),
-            (None, None) => match (src.rsplit_once('/'), dst.rsplit_once('/')) {
-                (Some((src_p, old_c)), Some((dst_p, new_c))) => {
-                    if src_p != dst_p {
-                        return (ReplyStatus::InvalidArg, 0, 0, 0);
-                    }
-                    (src_p, false, old_c, new_c)
-                }
-                (None, _) => {
-                    return if find_mount_for_pool(mounts, src).is_some() {
-                        (ReplyStatus::Busy, 0, 0, 0)
-                    } else {
-                        (ReplyStatus::InvalidArg, 0, 0, 0)
-                    };
-                }
-                (_, None) => return (ReplyStatus::InvalidArg, 0, 0, 0),
-            },
-        };
-    let Some(m) = find_mount_for_name(mounts, owner_ds) else {
-        return (ReplyStatus::NotFound, 0, 0, 0);
-    };
-    let mut rw = m.rw.lock_save_irq();
-    if rw.writer.is_none() {
-        return (ReplyStatus::ReadOnly, 0, 0, 0);
-    }
-    // Reject renaming a currently mounted dataset or any ancestor of it (which would orphan `rw.writer`).
-    if !is_snapshot
-        && rw.writer.as_ref().is_some_and(|w| {
-            let cur = w.dataset_name();
-            cur == src
-                || cur
-                    .strip_prefix(src)
-                    .is_some_and(|rest| rest.starts_with('/'))
-        })
-    {
-        return (ReplyStatus::Busy, 0, 0, 0);
-    }
-    if m.flush_locked(&mut rw).is_err() {
-        return (ReplyStatus::IoChecksum, 0, 1, 0);
-    }
-    let is_mounted_owner = rw
-        .writer
-        .as_ref()
-        .is_some_and(|w| w.dataset_name() == owner_ds);
-    let result = if is_mounted_owner {
-        let Some(writer) = rw.writer.as_mut() else {
-            return (ReplyStatus::ReadOnly, 0, 0, 0);
-        };
-        if is_snapshot {
-            writer.rename_snapshot(old_leaf, new_leaf)
-        } else {
-            writer.rename_dataset(old_leaf, new_leaf)
-        }
-    } else {
-        let loaded = loaded_key_for(owner_ds).map(|(_, k)| k);
-        let key = loaded
-            .as_ref()
-            .map_or(DatasetKey::None, LoadedKey::dataset_key);
-        let mut tmp_writer = match ZfsDatasetWriter::open_with_key(m.dev.clone(), owner_ds, key) {
-            Ok(w) => w,
-            Err(ZfsError::DatasetNotFound) => return (ReplyStatus::NotFound, 0, 0, 0),
-            Err(ZfsError::MissingEncryptionKey | ZfsError::MacVerificationFailed) => {
-                return (ReplyStatus::InvalidArg, 0, 0, 0);
-            }
-            Err(_) => return (ReplyStatus::IoChecksum, 0, 1, 0),
-        };
-        let res = if is_snapshot {
-            tmp_writer.rename_snapshot(old_leaf, new_leaf)
-        } else {
-            tmp_writer.rename_dataset(old_leaf, new_leaf)
-        };
-        if let Some(old) = rw.writer.take() {
-            let mounted_name = String::from(old.dataset_name());
-            drop(old);
-            let m_loaded = loaded_key_for(&mounted_name).map(|(_, k)| k);
-            let m_key = m_loaded
-                .as_ref()
-                .map_or(DatasetKey::None, LoadedKey::dataset_key);
-            rw.writer = ZfsDatasetWriter::open_with_key(m.dev.clone(), &mounted_name, m_key).ok();
-        }
-        res
-    };
-    match result {
-        Ok(summary) => (
-            ReplyStatus::Ok,
-            summary.txg_summary.committed_txg,
-            0,
-            summary.obj,
-        ),
-        Err(ZfsError::ReadOnlyDataset) => (ReplyStatus::ReadOnly, 0, 0, 0),
-        Err(ZfsError::DatasetNotFound | ZfsError::SnapshotNotFound) => {
-            (ReplyStatus::NotFound, 0, 0, 0)
-        }
-        Err(ZfsError::AlreadyExists | ZfsError::InvalidDmuObject(_)) => {
-            (ReplyStatus::InvalidArg, 0, 0, 0)
-        }
-        Err(_) => (ReplyStatus::IoChecksum, 0, 1, 0),
-    }
-}
-
-fn pool_vdev_status(
-    mounts: &[Arc<ZfsMountState>],
-    pool_name: &str,
-) -> (elysia_zfs_ioctl::ReplyStatus, u64, u64, u64) {
-    use elysia_zfs_ioctl::ReplyStatus;
-    let Some(m) = find_mount_for_pool(mounts, pool_name) else {
-        return (ReplyStatus::NotFound, 0, 0, 0);
-    };
-    if m.rw.lock_save_irq().writer.is_none() {
-        return (ReplyStatus::ReadOnly, 0, 0, 0);
-    }
-    (ReplyStatus::NotSupported, 0, 0, 0)
 }
 
 /// Dispatches one packed `/dev/zfs` `DevZfsTransportCodec` frame against live
 /// mounted `Elysia-ZFS` instances and returns `(encoded_reply, reply)`.
 pub fn handle_zfs_ioctl_envelope(raw: &[u8]) -> Result<(Vec<u8>, elysia_zfs_ioctl::ZfsIoctlReply)> {
-    use elysia_zfs_ioctl::{DevZfsTransportCodec, ReplyStatus, ZfsIoctlReply, ZfsIoctlRequest};
-
-    let (hdr, req) =
-        DevZfsTransportCodec::decode_request(raw).map_err(|_| KernelError::InvalidValue)?;
-    let mounts = active_zfs_mounts();
-
-    let (status, txg, checksum_errors, bytes) = match &req {
-        ZfsIoctlRequest::PoolConfigs(_) => {
-            let max_txg = mounts
-                .iter()
-                .map(|m| m.rw.lock_save_irq().dataset.dsl_dataset.creation_txg)
-                .max()
-                .unwrap_or(0);
-            (ReplyStatus::Ok, max_txg, 0, mounts.len() as u64)
-        }
-        ZfsIoctlRequest::PoolTryImport(r) => {
-            if r.pool_name.is_empty() {
-                if mounts.is_empty() {
-                    (ReplyStatus::NotFound, 0, 0, 0)
-                } else {
-                    let max_txg = mounts
-                        .iter()
-                        .map(|m| m.rw.lock_save_irq().dataset.dsl_dataset.creation_txg)
-                        .max()
-                        .unwrap_or(0);
-                    (ReplyStatus::Ok, max_txg, 0, mounts.len() as u64)
-                }
-            } else if let Some(m) = find_mount_for_pool(&mounts, &r.pool_name) {
-                match m.dev.open_pool() {
-                    Ok(pool) => {
-                        if r.pool_guid != 0 && pool.pool_guid() != r.pool_guid {
-                            (ReplyStatus::NotFound, 0, 0, 0)
-                        } else {
-                            (ReplyStatus::Ok, pool.txg(), 0, m.dev.size())
-                        }
-                    }
-                    Err(_) => (ReplyStatus::IoChecksum, 0, 1, 0),
-                }
-            } else {
-                (ReplyStatus::NotFound, 0, 0, 0)
+    let mounts: Vec<MountHandle> = active_zfs_mounts().into_iter().map(MountHandle).collect();
+    match elysia_zfs_ioctl::dispatch::dispatch_zfs_ioctl_envelope(
+        raw,
+        &mounts,
+        |ds| loaded_key_for(ds).map(|(_, k)| k),
+        |name| LOADED_KEYS.lock_save_irq().contains_key(name),
+        |name, key| {
+            let mut keys = LOADED_KEYS.lock_save_irq();
+            if keys.contains_key(&name) {
+                return false;
             }
+            keys.insert(name, key);
+            true
+        },
+        |name| LOADED_KEYS.lock_save_irq().remove(name).is_some(),
+    ) {
+        Ok(res) => Ok(res),
+        Err(elysia_zfs_ioctl::dispatch::DispatchError::FlushFailed) => {
+            Err(KernelError::Fs(FsError::Io))
         }
-        ZfsIoctlRequest::PoolGetProps(r) => {
-            if let Some(m) = find_mount_for_pool(&mounts, &r.pool_name) {
-                m.flush_if_dirty()?;
-                let is_ro = m.rw.lock_save_irq().writer.is_none();
-                match m.dev.open_pool() {
-                    Ok(pool) => resolve_pool_get_prop(&r.prop_name, &pool, m.dev.size(), is_ro),
-                    Err(_) => (ReplyStatus::IoChecksum, 0, 1, 0),
-                }
-            } else {
-                (ReplyStatus::NotFound, 0, 0, 0)
-            }
-        }
-        ZfsIoctlRequest::PoolSetProps(r) => {
-            if let Some(m) = find_mount_for_pool(&mounts, &r.pool_name) {
-                let mut rw = m.rw.lock_save_irq();
-                if rw.writer.is_none() {
-                    (ReplyStatus::ReadOnly, 0, 0, 0)
-                } else if elysia_zfs_ioctl::is_readonly_pool_prop(&r.prop_name) {
-                    (ReplyStatus::InvalidArg, 0, 0, 0)
-                } else if !elysia_zfs::is_supported_pool_prop(&r.prop_name) {
-                    (ReplyStatus::NotSupported, 0, 0, 0)
-                } else if elysia_zfs::encode_pool_prop(&r.prop_name, &r.prop_value).is_err() {
-                    (ReplyStatus::InvalidArg, 0, 0, 0)
-                } else if m.flush_locked(&mut rw).is_err() {
-                    (ReplyStatus::IoChecksum, 0, 1, 0)
-                } else if let Some(writer) = rw.writer.as_mut() {
-                    match writer.set_pool_property(&r.prop_name, &r.prop_value) {
-                        Ok(summary) => (ReplyStatus::Ok, summary.committed_txg, 0, 0),
-                        Err(ZfsError::ReadOnlyDataset) => (ReplyStatus::ReadOnly, 0, 0, 0),
-                        Err(ZfsError::InvalidDmuObject(_)) => (ReplyStatus::InvalidArg, 0, 0, 0),
-                        Err(_) => (ReplyStatus::IoChecksum, 0, 1, 0),
-                    }
-                } else {
-                    (ReplyStatus::ReadOnly, 0, 0, 0)
-                }
-            } else {
-                (ReplyStatus::NotFound, 0, 0, 0)
-            }
-        }
-        ZfsIoctlRequest::SetProp(r) => handle_dataset_prop_mutation(
-            &mounts,
-            &r.dataset_name,
-            &r.prop_name,
-            DatasetPropMutation::Set(&r.prop_value),
-        ),
-        ZfsIoctlRequest::InheritProp(r) => handle_dataset_prop_mutation(
-            &mounts,
-            &r.dataset_name,
-            &r.prop_name,
-            DatasetPropMutation::Inherit {
-                received: r.received,
-            },
-        ),
-        ZfsIoctlRequest::PoolDestroy(r) => {
-            if let Some(m) = find_mount_for_pool(&mounts, &r.pool_name) {
-                let is_ro = m.rw.lock_save_irq().writer.is_none();
-                (classify_pool_destroy_status(is_ro, r.force), 0, 0, 0)
-            } else {
-                (ReplyStatus::NotFound, 0, 0, 0)
-            }
-        }
-        ZfsIoctlRequest::PoolStats(r) => {
-            if let Some(m) = find_mount_for_name(&mounts, &r.pool_name) {
-                m.flush_if_dirty()?;
-                let rw = m.rw.lock_save_irq();
-                let guid_or_txg = rw.dataset.dsl_dataset.creation_txg;
-                (ReplyStatus::Ok, guid_or_txg, 0, m.dev.size())
-            } else {
-                (ReplyStatus::NotFound, 0, 0, 0)
-            }
-        }
-        ZfsIoctlRequest::ObjsetStats(ds)
-        | ZfsIoctlRequest::DatasetListNext(ds)
-        | ZfsIoctlRequest::SnapshotListNext(ds) => {
-            if let Some(m) = find_mount_for_name(&mounts, ds) {
-                m.flush_if_dirty()?;
-                match m.dev.open_pool() {
-                    Ok(pool) => match pool.open_dataset(ds, DatasetKey::None) {
-                        Ok(opened) => (
-                            ReplyStatus::Ok,
-                            opened.dsl_dataset.creation_txg,
-                            0,
-                            opened.dsl_dataset.referenced_bytes,
-                        ),
-                        Err(_) => (ReplyStatus::NotFound, 0, 0, 0),
-                    },
-                    Err(_) => (ReplyStatus::IoChecksum, 0, 1, 0),
-                }
-            } else {
-                (ReplyStatus::NotFound, 0, 0, 0)
-            }
-        }
-        ZfsIoctlRequest::PoolScan(r) | ZfsIoctlRequest::PoolScrub(r) => {
-            if let Some(m) = find_mount_for_name(&mounts, &r.pool_name) {
-                // Hold `rw` for the whole scan, as a TXG commit does, so a
-                // repair never interleaves with a commit. The RAIDZ lock is
-                // taken inside, giving the commit's order: `rw`, then RAIDZ.
-                let mut rw = m.rw.lock_save_irq();
-                m.flush_locked(&mut rw)?;
-                let can_repair = rw.writer.is_some();
-                let creation_txg = rw.dataset.dsl_dataset.creation_txg;
-                m.dev.scan(r.mode, can_repair, |repair| {
-                    if repair && !can_repair {
-                        return (ReplyStatus::ReadOnly, 0, 0, 0);
-                    }
-                    match elysia_zfs::scrub_pool(&mut m.dev.clone(), repair) {
-                        Ok(rep) => {
-                            let st = if rep.checksum_errors > 0 {
-                                ReplyStatus::IoChecksum
-                            } else {
-                                ReplyStatus::Ok
-                            };
-                            (st, creation_txg, rep.checksum_errors, rep.bytes_examined)
-                        }
-                        Err(_) => (ReplyStatus::IoChecksum, 0, 1, 0),
-                    }
-                })
-            } else {
-                (ReplyStatus::NotFound, 0, 0, 0)
-            }
-        }
-        ZfsIoctlRequest::PoolImport(r) => {
-            if let Some(m) = find_mount_for_name(&mounts, &r.pool_name) {
-                (ReplyStatus::Ok, 1, 0, m.dev.size())
-            } else {
-                (ReplyStatus::NotFound, 0, 0, 0)
-            }
-        }
-        ZfsIoctlRequest::PoolExport(r) => {
-            if let Some(m) = find_mount_for_name(&mounts, &r.pool_name) {
-                m.flush_if_dirty()?;
-                (ReplyStatus::Ok, 1, 0, m.dev.size())
-            } else {
-                (ReplyStatus::NotFound, 0, 0, 0)
-            }
-        }
-        ZfsIoctlRequest::LoadKey(r) => (handle_load_key(&mounts, r), 0, 0, 0),
-        ZfsIoctlRequest::UnloadKey(ds) => (handle_unload_key(&mounts, ds), 0, 0, 0),
-        ZfsIoctlRequest::Create(r) => handle_dataset_create(&mounts, &r.dataset_name, r.encrypted),
-        ZfsIoctlRequest::Destroy(target) => handle_dataset_destroy(&mounts, target),
-        ZfsIoctlRequest::Snapshot(r) => {
-            handle_dataset_snapshot(&mounts, &r.dataset_name, &r.snap_name, r.recursive)
-        }
-        ZfsIoctlRequest::Clone(r) => handle_dataset_clone(&mounts, &r.origin_snap, &r.clone_name),
-        ZfsIoctlRequest::Promote(r) => handle_dataset_promote(&mounts, &r.clone_name),
-        ZfsIoctlRequest::Hold(r) => handle_dataset_hold_op(&mounts, &r.snap_name, &r.tag, true),
-        ZfsIoctlRequest::Release(r) => handle_dataset_hold_op(&mounts, &r.snap_name, &r.tag, false),
-        ZfsIoctlRequest::GetHolds(snap) => handle_dataset_get_holds(&mounts, snap),
-        ZfsIoctlRequest::Rename(r) => {
-            handle_dataset_rename(&mounts, &r.src_name, &r.dst_name, r.recursive)
-        }
-        ZfsIoctlRequest::Send(_) => (ReplyStatus::Ok, 0, 0, 0),
-        ZfsIoctlRequest::VdevAdd(r) => pool_vdev_status(&mounts, &r.pool_name),
-        ZfsIoctlRequest::VdevRemove(r) => pool_vdev_status(&mounts, &r.pool_name),
-        ZfsIoctlRequest::VdevSetState(r) => pool_vdev_status(&mounts, &r.pool_name),
-        ZfsIoctlRequest::VdevAttach(r) => pool_vdev_status(&mounts, &r.pool_name),
-        ZfsIoctlRequest::VdevDetach(r) => pool_vdev_status(&mounts, &r.pool_name),
-        ZfsIoctlRequest::PoolClear(r) => pool_vdev_status(&mounts, &r.pool_name),
-        ZfsIoctlRequest::VdevSplit(r) => pool_vdev_status(&mounts, &r.pool_name),
-        ZfsIoctlRequest::PoolReguid(r) => pool_vdev_status(&mounts, &r.pool_name),
-        ZfsIoctlRequest::PoolCheckpoint(r) => pool_vdev_status(&mounts, &r.pool_name),
-        ZfsIoctlRequest::PoolDiscardCheckpoint(r) => pool_vdev_status(&mounts, &r.pool_name),
-        _ => (ReplyStatus::ReadOnly, 0, 0, 0),
-    };
-
-    let reply = ZfsIoctlReply {
-        cmd: hdr.cmd,
-        seq: hdr.seq,
-        status,
-        txg,
-        checksum_errors,
-        bytes,
-    };
-    let encoded = DevZfsTransportCodec::encode_response(&reply);
-    Ok((encoded, reply))
+        Err(_) => Err(KernelError::InvalidValue),
+    }
 }
 
 fn poll_sync_block<F: Future<Output = Result<()>>>(fut: F) -> Result<()> {
@@ -1587,7 +485,7 @@ impl ElysiaZfsFilesystem {
                 continue;
             };
             let cfg = &probe.best_label().config;
-            if !is_filesystem_in_pool(dataset_name, &cfg.name) {
+            if !elysia_zfs_ioctl::dispatch::is_filesystem_in_pool(dataset_name, &cfg.name) {
                 continue;
             }
             if elysia_zfs::is_mirror_label(cfg) {
@@ -1640,7 +538,7 @@ impl ElysiaZfsFilesystem {
         let pool = adapter.open_pool().map_err(zfs_err_to_kernel)?;
         let pool_name = String::from(pool.name());
         let txg = pool.txg();
-        if !is_filesystem_in_pool(dataset_name, &pool_name) {
+        if !elysia_zfs_ioctl::dispatch::is_filesystem_in_pool(dataset_name, &pool_name) {
             return Err(FsError::NotFound.into());
         }
         let wrapping_key = elysia_zfs::verify_encrypted_root_key(&pool, dataset_name, sealed_key)
@@ -1721,7 +619,7 @@ impl ElysiaZfsFilesystem {
         let pool_name = String::from(pool.name());
         let txg = pool.txg();
         let dataset_name = String::from(dataset.unwrap_or(&pool_name));
-        if !is_filesystem_in_pool(&dataset_name, &pool_name) {
+        if !elysia_zfs_ioctl::dispatch::is_filesystem_in_pool(&dataset_name, &pool_name) {
             return Err(FsError::NotFound.into());
         }
         let loaded_key = loaded_key_for(&dataset_name);
@@ -2271,7 +1169,8 @@ impl FilesystemDriver for ZfsDriver {
         device: Option<Box<dyn VfsBlockDevice>>,
         options: Option<&str>,
     ) -> Result<Arc<dyn Filesystem>> {
-        let opts = parse_zfs_mount_options(options.unwrap_or(""))?;
+        let opts = elysia_zfs_ioctl::dispatch::parse_zfs_mount_options(options.unwrap_or(""))
+            .map_err(|_| KernelError::OpNotSupported)?;
         let Some(source) = opts.source else {
             let dev = device.ok_or(KernelError::InvalidValue)?;
             let adapter = SharedZfsDev::Leaf(Arc::new(ElysiaZfsBlockAdapter::new(dev)?));
@@ -2298,45 +1197,6 @@ impl FilesystemDriver for ZfsDriver {
             }
         }
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct ZfsMountOptions<'a> {
-    source: Option<&'a str>,
-    dataset: Option<&'a str>,
-    read_only: bool,
-}
-
-/// Parses comma-separated ZFS mount options.
-///
-/// Accepts at most one `raidz:...` source, at most one `ro` flag (in either
-/// order, e.g. `raidz:...,ro,...` or `ro,raidz:...,...`), and at most one
-/// non-empty `dataset=<pool/fs>`. Duplicate, empty, or unknown options are
-/// rejected with `KernelError::OpNotSupported`.
-fn parse_zfs_mount_options(options: &str) -> Result<ZfsMountOptions<'_>> {
-    let mut opts = ZfsMountOptions {
-        source: None,
-        dataset: None,
-        read_only: false,
-    };
-    if options.is_empty() {
-        return Ok(opts);
-    }
-    for opt in options.split(',') {
-        if opt.starts_with("raidz:") && opts.source.is_none() {
-            opts.source = Some(opt);
-        } else if opt == "ro" && !opts.read_only {
-            opts.read_only = true;
-        } else if let Some(name) = opt.strip_prefix("dataset=")
-            && opts.dataset.is_none()
-            && !name.is_empty()
-        {
-            opts.dataset = Some(name);
-        } else {
-            return Err(KernelError::OpNotSupported);
-        }
-    }
-    Ok(opts)
 }
 
 impl ZfsDriver {
@@ -2375,7 +1235,7 @@ impl ZfsDriver {
 
 #[cfg(test)]
 mod tests {
-    use super::{ZfsMountOptions, parse_zfs_mount_options, zfs_err_to_kernel};
+    use super::zfs_err_to_kernel;
     use elysia_lib::error::{
         FsError, KernelError,
         syscall_error::{
@@ -2385,88 +1245,6 @@ mod tests {
     };
     use elysia_macros::ktest;
     use elysia_zfs::ZfsError;
-
-    #[ktest]
-    fn parse_zfs_mount_options_accepts_raidz_ro_and_dataset() {
-        assert_eq!(
-            parse_zfs_mount_options(""),
-            Ok(ZfsMountOptions {
-                source: None,
-                dataset: None,
-                read_only: false,
-            })
-        );
-        assert_eq!(
-            parse_zfs_mount_options("ro"),
-            Ok(ZfsMountOptions {
-                source: None,
-                dataset: None,
-                read_only: true,
-            })
-        );
-        assert_eq!(
-            parse_zfs_mount_options("raidz:vdb:vdc:vdd"),
-            Ok(ZfsMountOptions {
-                source: Some("raidz:vdb:vdc:vdd"),
-                dataset: None,
-                read_only: false,
-            })
-        );
-        assert_eq!(
-            parse_zfs_mount_options("raidz:vdb:vdc:vdd,ro"),
-            Ok(ZfsMountOptions {
-                source: Some("raidz:vdb:vdc:vdd"),
-                dataset: None,
-                read_only: true,
-            })
-        );
-        assert_eq!(
-            parse_zfs_mount_options("ro,raidz:vdb:vdc:vdd"),
-            Ok(ZfsMountOptions {
-                source: Some("raidz:vdb:vdc:vdd"),
-                dataset: None,
-                read_only: true,
-            })
-        );
-        for opts in [
-            "raidz:vdb:vdc:vdd,ro,dataset=pool/fs",
-            "ro,raidz:vdb:vdc:vdd,dataset=pool/fs",
-            "raidz:vdb:vdc:vdd,dataset=pool/fs,ro",
-            "ro,dataset=pool/fs,raidz:vdb:vdc:vdd",
-        ] {
-            assert_eq!(
-                parse_zfs_mount_options(opts),
-                Ok(ZfsMountOptions {
-                    source: Some("raidz:vdb:vdc:vdd"),
-                    dataset: Some("pool/fs"),
-                    read_only: true,
-                })
-            );
-        }
-    }
-
-    #[ktest]
-    fn parse_zfs_mount_options_rejects_duplicates_and_invalid() {
-        for opts in [
-            "ro,ro",
-            "raidz:vdb:vdc,ro,ro",
-            "raidz:vdb:vdc,raidz:vdd:vde",
-            "ro,raidz:vdb:vdc,raidz:vdd:vde",
-            "dataset=pool/a,dataset=pool/b",
-            "dataset=",
-            "raidz:vdb:vdc,ro,dataset=",
-            "raidz:vdb:vdc,ro,",
-            ",raidz:vdb:vdc",
-            "rw",
-            "raidz:vdb:vdc,rw",
-            "raidz:vdb:vdc,ro,unknown=1",
-        ] {
-            assert_eq!(
-                parse_zfs_mount_options(opts),
-                Err(KernelError::OpNotSupported)
-            );
-        }
-    }
 
     #[ktest]
     fn zfs_err_to_kernel_maps_io_and_checksum_errors_to_eio() {
@@ -2515,33 +1293,5 @@ mod tests {
         for (err, expected_errno) in unchanged_cases {
             assert_eq!(kern_err_to_syscall(zfs_err_to_kernel(err)), expected_errno);
         }
-    }
-
-    #[ktest]
-    fn p0_mutating_ioctl_status_rules_enforce_ro_and_busy() {
-        use super::classify_pool_destroy_status;
-        use elysia_zfs_ioctl::ReplyStatus;
-
-        assert_eq!(
-            classify_pool_destroy_status(true, false),
-            ReplyStatus::ReadOnly
-        );
-        assert_eq!(
-            classify_pool_destroy_status(true, true),
-            ReplyStatus::ReadOnly
-        );
-        assert_eq!(
-            classify_pool_destroy_status(false, false),
-            ReplyStatus::Busy
-        );
-        assert_eq!(
-            classify_pool_destroy_status(false, true),
-            ReplyStatus::NotSupported
-        );
-        assert!(super::exact_pool_name_matches("tank", "tank"));
-        assert!(!super::exact_pool_name_matches("tank", ""));
-        assert!(!super::exact_pool_name_matches("tank", "tank/foo"));
-        assert!(!super::exact_pool_name_matches("tank", "tank@snap"));
-        assert!(!super::exact_pool_name_matches("tank", "tank2"));
     }
 }

@@ -1441,6 +1441,9 @@ dependencies = [
 [[package]]
 name = "elysia-zfs-ioctl"
 version = "0.1.1"
+dependencies = [
+ "elysia-zfs",
+]
 
 [[package]]
 name = "elysia-zswap"

@@ -15,6 +15,7 @@ pub mod cow_oracle;
 pub mod eventfd;
 pub mod ftmr_channel;
 pub mod kvm_abi;
+pub mod kvm_state;
 pub mod nested;
 pub mod npt;
 pub mod passthrough;

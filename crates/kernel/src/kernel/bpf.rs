@@ -5,38 +5,34 @@
 //! abstract-interpretation verification, hook profiles, and `bpffs` pin rules
 //! are delegated to pure-safe `bpf` and `security`.
 
-use alloc::{boxed::Box, collections::BTreeMap, format, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use bpf::{
     arena::{ARENA_PAGE_SIZE, ArenaMap, ArenaStats},
-    bpffs::{BPFFS_MAX_PATH_LEN, BpffsObject, BpffsTable},
-    cgroup_attach::{
-        BPF_F_REPLACE, BpfObjectRef, BpfRefTracker, CgroupBpfAttachTable, NON_ADMIN_TOKEN_CMD_MASK,
-        trace_hook_for_attach_type,
-    },
-    complexity::{ComplexityConfig, precheck_complexity},
-    hooks::BpfHookProfile,
-    interp::{ExecContext, ExecResult, NoopDispatcher, execute},
-    isa::{BpfInsn, decode_program},
+    bpffs::{BPFFS_MAX_PATH_LEN, BpffsObject},
+    cgroup_attach::{BPF_F_REPLACE, BpfObjectRef, NON_ADMIN_TOKEN_CMD_MASK},
     maps::{BpfMap, DEFAULT_MAX_CPUS, QuotaAccount},
+    registry::{
+        ACTIVE_HOOK_PROFILE, BpfLinkEntry, BpfObjectRegistry, BpfProgEntry, BpfTokenEntry,
+        DEFAULT_ARENA_MAX_PAGES, DEFAULT_BPF_QUOTA_BYTES, check_link_attach_is_trace,
+        check_prog_load_policy, decode_and_precheck_prog, resolve_prog_log_buf, run_prog_repeated,
+        select_prog_run_buffers, verify_prog_with_diag,
+    },
     stream::BpfStreamSet,
     token_cap::{
         BpfAuthTokenGate, DenyAllMlDsaVerifier, SignedBpfLoadReq,
         authorize_signed_bpf_load_verified,
     },
     uapi::{
-        BPF_F_RDONLY_PROG, BPF_OBJ_NAME_LEN, BPF_PROG_TYPE_LSM, BPF_PROG_TYPE_STRUCT_OPS, BpfCmd,
-        BpfCommonAttr, BpfError, BpfJitGateMode, BpfLinkCreateAttr, BpfMapCreateAttr,
-        BpfMapElemAttr, BpfMapType, BpfObjAttr, BpfProgAttachAttr, BpfProgDetachAttr,
-        BpfProgLoadAttr, BpfProgStreamOpenAttr, BpfProgStreamReadAttr, BpfProgTestRunAttr,
-        BpfSyscallRequest, BpfTokenCreateAttr, MAX_BPF_ATTR_SIZE, MAX_SCX_SLICE_NS,
-        ScxDispatchRequest, check_jit_exec_gate, check_lsm_attach_policy, check_scx_rt_isolation,
+        BPF_F_RDONLY_PROG, BpfCmd, BpfCommonAttr, BpfError, BpfJitGateMode, BpfLinkCreateAttr,
+        BpfMapCreateAttr, BpfMapElemAttr, BpfMapType, BpfObjAttr, BpfProgAttachAttr,
+        BpfProgDetachAttr, BpfProgLoadAttr, BpfProgStreamOpenAttr, BpfProgStreamReadAttr,
+        BpfProgTestRunAttr, BpfSyscallRequest, BpfTokenCreateAttr, MAX_BPF_ATTR_SIZE,
+        check_jit_exec_gate,
     },
-    verifier::{
-        VerifiedProgram, VerifierConfig, VerifierMapInfo, collect_referenced_map_fds, verify,
-    },
+    verifier::{VerifiedProgram, VerifierConfig, VerifierMapInfo, collect_referenced_map_fds},
 };
 use bpf_jit::{
     BpfJitPolicy, DispatchPlan, JitArch, JitConfig, JitError, WxJitSlot, WxSealState,
@@ -69,12 +65,6 @@ use crate::{
     sync::SpinLock,
 };
 
-/// Default per-subsystem BPF quota cap (64 MiB) backed by `RT-M3` `ArenaQuota`.
-const DEFAULT_BPF_QUOTA_BYTES: usize = 64 * 1024 * 1024;
-/// Default physical page cap for file-backed `BPF_MAP_TYPE_ARENA` (4096 pages = 16 MiB).
-const DEFAULT_ARENA_MAX_PAGES: usize = 4096;
-/// Active kernel hook profile (fail-closed `MinimalTrace` blocks dynamic kprobe/fentry/fmod_ret).
-const ACTIVE_HOOK_PROFILE: BpfHookProfile = BpfHookProfile::MinimalTrace;
 /// OpenBSD-style default JIT policy: pure-safe interpreter only (zero native JIT emission).
 const ACTIVE_JIT_POLICY: BpfJitPolicy = BpfJitPolicy::InterpreterOnly;
 /// Matching `bpf` execution gate mode for defense-in-depth cross-checking.
@@ -114,12 +104,15 @@ const fn jit_err_to_kernel(err: JitError) -> KernelError {
         _ => KernelError::InvalidValue,
     }
 }
-/// Default `sched_ext` dispatch slice budget (10 ms, within `MAX_SCX_SLICE_NS`).
-const DEFAULT_SCX_SLICE_NS: u64 = if 10_000_000 < MAX_SCX_SLICE_NS {
-    10_000_000
-} else {
-    MAX_SCX_SLICE_NS
-};
+/// Kernel BPF object registry protected by `SpinLock`.
+type BpfState = BpfObjectRegistry<KernelBpfQuota, Arc<SharedAnon>, BpfTokenPolicy>;
+
+fn ensure_quota(state: &mut BpfState) -> Arc<KernelBpfQuota> {
+    state
+        .quota
+        .get_or_insert_with(|| Arc::new(KernelBpfQuota::new(DEFAULT_BPF_QUOTA_BYTES)))
+        .clone()
+}
 
 /// Adapter bridging `RT-M3` `elymalloc_core::ArenaQuota` to `bpf::QuotaAccount`.
 pub struct KernelBpfQuota(ArenaQuota);
@@ -141,15 +134,6 @@ impl QuotaAccount for KernelBpfQuota {
     fn release(&self, bytes: usize) {
         self.0.release(bytes);
     }
-}
-
-/// Verified program record held in [`BpfState`].
-#[allow(dead_code)]
-struct BpfProgEntry {
-    prog_type: u32,
-    expected_attach_type: u32,
-    prog_name: [u8; BPF_OBJ_NAME_LEN],
-    verified: VerifiedProgram,
 }
 
 /// Maximum number of active `BPF_TOKEN` slots tracked in [`KERNEL_BPF_TOKEN_GATE`].
@@ -182,102 +166,6 @@ pub fn authorize_kernel_signed_bpf_load(
     )
     .map_err(bpf_err_to_kernel)?;
     Ok(eff as usize)
-}
-
-/// Delegated `BPF_TOKEN` record held in [`BpfState`].
-struct BpfTokenEntry {
-    policy: BpfTokenPolicy,
-    #[allow(dead_code)]
-    gate_slot: Option<usize>,
-}
-
-/// Active `BPF_LINK_CREATE` record held in [`BpfState`].
-#[allow(dead_code)]
-struct BpfLinkEntry {
-    prog_id: u64,
-    target_fd: u32,
-    attach_type: u32,
-}
-
-/// Kernel-owned BPF object and FD lookup tables protected by `SpinLock`.
-#[allow(dead_code)]
-struct BpfState {
-    maps: BTreeMap<u64, BpfMap<KernelBpfQuota>>,
-    arenas: BTreeMap<u64, ArenaMap<KernelBpfQuota>>,
-    /// Linux v7.4 creation flags stored per `BPF_MAP_TYPE_ARENA` (`BPF_F_SEGV_ON_FAULT`, etc.).
-    arena_flags: BTreeMap<u64, u32>,
-    /// Lazily allocated shared VM backing for `MAP_SHARED` `mmap` of `BPF_MAP_TYPE_ARENA`.
-    arena_backings: BTreeMap<u64, Arc<SharedAnon>>,
-    progs: BTreeMap<u64, BpfProgEntry>,
-    tokens: BTreeMap<u64, BpfTokenEntry>,
-    links: BTreeMap<u64, BpfLinkEntry>,
-    cgroup_attaches: CgroupBpfAttachTable,
-    streams: BTreeMap<u64, BpfStreamSet>,
-    bpffs: BpffsTable,
-    refs: BpfRefTracker,
-    quota: Option<Arc<KernelBpfQuota>>,
-}
-
-impl BpfState {
-    const fn new() -> Self {
-        Self {
-            maps: BTreeMap::new(),
-            arenas: BTreeMap::new(),
-            arena_flags: BTreeMap::new(),
-            arena_backings: BTreeMap::new(),
-            progs: BTreeMap::new(),
-            tokens: BTreeMap::new(),
-            links: BTreeMap::new(),
-            cgroup_attaches: CgroupBpfAttachTable::new(),
-            streams: BTreeMap::new(),
-            bpffs: BpffsTable::new(),
-            refs: BpfRefTracker::new(),
-            quota: None,
-        }
-    }
-
-    fn quota(&mut self) -> Arc<KernelBpfQuota> {
-        self.quota
-            .get_or_insert_with(|| Arc::new(KernelBpfQuota::new(DEFAULT_BPF_QUOTA_BYTES)))
-            .clone()
-    }
-
-    fn object_exists(&self, obj: BpfObjectRef) -> bool {
-        match obj {
-            BpfObjectRef::Map(id) => self.maps.contains_key(&id),
-            BpfObjectRef::Arena(id) => self.arenas.contains_key(&id),
-            BpfObjectRef::Prog(id) => self.progs.contains_key(&id),
-            BpfObjectRef::Token(id) => self.tokens.contains_key(&id),
-            BpfObjectRef::Link(id) => self.links.contains_key(&id),
-        }
-    }
-
-    fn remove_object(&mut self, obj: BpfObjectRef, open_file_id: u64) {
-        if !self.refs.release_fd(obj, open_file_id) {
-            return;
-        }
-        match obj {
-            BpfObjectRef::Map(id) => {
-                self.maps.remove(&id);
-            }
-            BpfObjectRef::Arena(id) => {
-                self.arenas.remove(&id);
-                self.arena_flags.remove(&id);
-                self.arena_backings.remove(&id);
-            }
-            BpfObjectRef::Prog(id) => {
-                self.progs.remove(&id);
-                self.streams.remove(&id);
-                self.cgroup_attaches.remove_by_prog(id);
-            }
-            BpfObjectRef::Token(id) => {
-                self.tokens.remove(&id);
-            }
-            BpfObjectRef::Link(id) => {
-                self.links.remove(&id);
-            }
-        }
-    }
 }
 
 static NEXT_BPF_ID: AtomicU64 = AtomicU64::new(1);
@@ -480,10 +368,9 @@ async fn write_log_buf(log_buf: u64, log_size: u32, msg: &str) {
 
 /// Check `BPF_LINK_CREATE` attach type against the active fail-closed [`BpfHookProfile`].
 fn check_link_attach_allowed(attach_type: u32) -> Result<BpfCapRights> {
-    if let Some(kind) = trace_hook_for_attach_type(attach_type) {
-        ACTIVE_HOOK_PROFILE
-            .check_hook_allowed(kind)
-            .map_err(|_| KernelError::NotPermitted)?;
+    if check_link_attach_is_trace(attach_type, ACTIVE_HOOK_PROFILE)
+        .map_err(|_| KernelError::NotPermitted)?
+    {
         Ok(BpfCapRights::CAP_BPF_ATTACH_TRACE)
     } else {
         Ok(BpfCapRights::CAP_BPF_ATTACH_NET)
@@ -599,7 +486,7 @@ async fn handle_map_create(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
 
     let obj = {
         let mut state = BPF_STATE.lock_save_irq();
-        let quota = state.quota();
+        let quota = ensure_quota(&mut state);
         if map_attr.map_type == BpfMapType::Arena {
             let vsize = if map_attr.map_extra > 0 {
                 map_attr.map_extra
@@ -729,48 +616,26 @@ async fn handle_prog_load(ctx: &ProcessCtx, raw: &[u8], common: BpfCommonAttr) -
     let decoded = BpfProgLoadAttr::decode(raw).map_err(bpf_err_to_kernel)?;
     let attr = validate_single_fetch(decoded, BpfProgLoadAttr::validate)?;
 
-    // Enforce CAP_SYS_ADMIN and policy gates for LSM and sched_ext struct_ops programs.
-    if attr.prog_type == BPF_PROG_TYPE_LSM || attr.prog_type == BPF_PROG_TYPE_STRUCT_OPS {
-        let is_sys_admin = {
-            let caller = current_work();
-            let creds = caller.creds.lock_save_irq();
-            let euid: u32 = creds.euid().into();
-            euid == 0 || creds.caps().is_capable(CapabilitiesFlags::CAP_SYS_ADMIN)
-        };
-        if !is_sys_admin {
-            return Err(KernelError::NotPermitted);
-        }
-        if attr.prog_type == BPF_PROG_TYPE_LSM {
-            check_lsm_attach_policy(
-                attr.attach_btf_id,
-                !matches!(ACTIVE_HOOK_PROFILE, BpfHookProfile::Off),
-            )
-            .map_err(bpf_err_to_kernel)?;
-        } else {
-            let rt_isolated_mask = crate::sched::rt_isolated_cpu_mask();
-            let target_cpu_mask = crate::sched::current_cpu_mask()
-                .map(cpu_mask_to_u64)
-                .unwrap_or(1);
-            check_scx_rt_isolation(ScxDispatchRequest {
-                rt_isolated_mask,
-                target_cpu_mask,
-                slice_ns: DEFAULT_SCX_SLICE_NS,
-                ops_flags: attr.prog_flags as u64,
-            })
-            .map_err(bpf_err_to_kernel)?;
-        }
-    }
+    let is_sys_admin = {
+        let caller = current_work();
+        let creds = caller.creds.lock_save_irq();
+        let euid: u32 = creds.euid().into();
+        euid == 0 || creds.caps().is_capable(CapabilitiesFlags::CAP_SYS_ADMIN)
+    };
+    let rt_isolated_mask = crate::sched::rt_isolated_cpu_mask();
+    let target_cpu_mask = crate::sched::current_cpu_mask()
+        .map(cpu_mask_to_u64)
+        .unwrap_or(1);
+    check_prog_load_policy(
+        &attr,
+        is_sys_admin,
+        ACTIVE_HOOK_PROFILE,
+        rt_isolated_mask,
+        target_cpu_mask,
+    )
+    .map_err(bpf_err_to_kernel)?;
 
-    let log_buf = if attr.log_buf != 0 {
-        attr.log_buf
-    } else {
-        common.log_buf
-    };
-    let log_size = if attr.log_buf != 0 {
-        attr.log_size
-    } else {
-        common.log_size
-    };
+    let (log_buf, log_size) = resolve_prog_log_buf(&attr, common);
 
     let byte_len = (attr.insn_cnt as usize)
         .checked_mul(8)
@@ -782,20 +647,13 @@ async fn handle_prog_load(ctx: &ProcessCtx, raw: &[u8], common: BpfCommonAttr) -
     insn_bytes.resize(byte_len, 0);
     copy_from_user_slice(UA::from_value(attr.insns as usize), &mut insn_bytes).await?;
 
-    let insns = match decode_program(&insn_bytes) {
+    let insns = match decode_and_precheck_prog(&insn_bytes) {
         Ok(insns) => insns,
-        Err(err) => {
-            let msg = format!("bpf decode error: {err:?}");
+        Err(msg) => {
             write_log_buf(log_buf, log_size, &msg).await;
             return Err(KernelError::InvalidValue);
         }
     };
-
-    if let Err(err) = precheck_complexity(&insns, &ComplexityConfig::default()) {
-        let msg = format!("bpf complexity precheck rejected: {err:?}");
-        write_log_buf(log_buf, log_size, &msg).await;
-        return Err(KernelError::InvalidValue);
-    }
 
     let mut vcfg = VerifierConfig::default();
     for fd in collect_referenced_map_fds(&insns) {
@@ -809,10 +667,9 @@ async fn handle_prog_load(ctx: &ProcessCtx, raw: &[u8], common: BpfCommonAttr) -
             });
         }
     }
-    let verified = match verify(&insns, &vcfg) {
+    let verified = match verify_prog_with_diag(&insns, &vcfg) {
         Ok(prog) => prog,
-        Err(err) => {
-            let msg = format!("bpf verify error at pc {}: {:?}", err.pc, err.kind);
+        Err(msg) => {
             write_log_buf(log_buf, log_size, &msg).await;
             return Err(KernelError::InvalidValue);
         }
@@ -1112,24 +969,7 @@ async fn handle_prog_run(ctx: &ProcessCtx, attr_ua: UA, raw: &[u8]) -> Result<us
         DispatchPlan::Interpreter => {}
         DispatchPlan::Jit(_) => return Err(KernelError::NotSupported),
     }
-    let insns: &[BpfInsn] = verified.insns();
-
-    // Prefer `ctx_in` when supplied; otherwise use `data_in` as the program context.
-    let (in_ptr, in_len, out_ptr, out_len) = if attr.ctx_in != 0 {
-        (
-            attr.ctx_in,
-            attr.ctx_size_in as usize,
-            attr.ctx_out,
-            attr.ctx_size_out as usize,
-        )
-    } else {
-        (
-            attr.data_in,
-            attr.data_size_in as usize,
-            attr.data_out,
-            attr.data_size_out as usize,
-        )
-    };
+    let (in_ptr, in_len, out_ptr, out_len) = select_prog_run_buffers(&attr);
     let mut ctx_buf = Vec::new();
     let buf_cap = in_len.max(out_len).max(64);
     ctx_buf
@@ -1140,17 +980,8 @@ async fn handle_prog_run(ctx: &ProcessCtx, attr_ua: UA, raw: &[u8]) -> Result<us
         copy_from_user_slice(UA::from_value(in_ptr as usize), &mut ctx_buf[..in_len]).await?;
     }
 
-    let mut arena_buf = [0u8; 0];
-    let repeat = attr.effective_repeat();
-    let mut last_retval = 0u32;
-    for _ in 0..repeat {
-        let mut env = ExecContext::new(&mut ctx_buf, &mut arena_buf);
-        match execute(insns, &mut env, &mut NoopDispatcher)
-            .map_err(|_| KernelError::InvalidValue)?
-        {
-            ExecResult::Returned(v) | ExecResult::Threw(v) => last_retval = v as u32,
-        }
-    }
+    let last_retval = run_prog_repeated(verified.insns(), &mut ctx_buf, attr.effective_repeat())
+        .map_err(bpf_err_to_kernel)?;
 
     if out_ptr != 0 && out_len > 0 {
         copy_to_user_slice(&ctx_buf[..out_len], UA::from_value(out_ptr as usize)).await?;

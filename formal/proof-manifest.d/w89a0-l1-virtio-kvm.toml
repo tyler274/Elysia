@@ -4,6 +4,7 @@ targets = [
     "crates/drivers/virtio-fs/src/lib.rs",
     "crates/drivers/virtio-vsock/src/lib.rs",
     "crates/kernel/src/drivers/vmm/kvm.rs",
+    "crates/virt/vmm/src/kvm_state.rs",
 ]
 symbols = [
     "VIRTQ_MIN_SIZE",

@@ -10,6 +10,7 @@
 
 extern crate alloc;
 
+pub mod dispatch;
 pub mod drr;
 pub mod pool_vdev;
 
