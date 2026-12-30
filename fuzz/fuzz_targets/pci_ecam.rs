@@ -3,5 +3,5 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    libkernel_fuzz::pci_ecam(data);
+    elysia_fuzz::pci_ecam(data);
 });
