@@ -1,0 +1,32 @@
+# Colocated proof manifest for crates/drivers/elysia-mlx5 (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/mlx5_gpudirect_invariants.rs"
+targets = [
+  "../src/cmd.rs",
+  "../src/wqe_cqe.rs",
+  "../src/doorbell.rs",
+  "../src/gpudirect.rs",
+]
+symbols = [
+  "MAX_CMD_PAYLOAD_BYTES",
+  "MAX_CMD_SLOTS",
+  "BLUEFLAME_ALIGN_BYTES",
+  "DOORBELL_MOVDIRI_BYTES",
+  "GPUDIRECT_PAGE_BYTES",
+  "CQE64_BYTES",
+  "Mlx5CmdQueue",
+  "WqeCtrlSeg",
+  "CqRing",
+  "DoorbellTarget",
+  "GpudirectRegion",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_CMD_PAYLOAD_BYTES = 4096
+MAX_CMD_SLOTS = 32
+BLUEFLAME_ALIGN_BYTES = 64
+DOORBELL_MOVDIRI_BYTES = 4
+GPUDIRECT_PAGE_BYTES = 4096
+CQE64_BYTES = 64

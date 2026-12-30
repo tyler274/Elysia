@@ -1,0 +1,37 @@
+# Colocated proof manifest for crates/drivers/dmabuf-nvme (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/gds_llm_invariants.rs"
+targets = ["../src/gds_llm.rs"]
+symbols = [
+  "StorageBusKind",
+  "TransportClass",
+  "classify_transport",
+  "CuFileStreamHandle",
+  "StreamAdmissionPolicy",
+  "AtomicGdsPinFence",
+  "compare_transport_samples",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_GDS_PINS = 1024
+MAX_STREAM_SLOTS = 32
+
+[[entry]]
+proof = "verus/w69e_dmabuf_nvme_invariants.rs"
+targets = ["../src/hw_safeguards.rs"]
+symbols = [
+  "check_mmio_u32",
+  "check_mmio_u64",
+  "check_pci_vendor_u16",
+  "DmaCompletionState",
+]
+binding = "model-bound"
+
+[entry.constants]
+MMIO_POISON_U32 = 4294967295
+MMIO_POISON_U64 = 18446744073709551615
+PCI_VENDOR_POISON_U16 = 65535
+MAX_SNAPSHOT_SG_ENTRIES = 16
+MAX_DMA_POLL_ITERS = 4096

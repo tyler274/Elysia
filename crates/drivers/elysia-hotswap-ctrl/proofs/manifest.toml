@@ -1,0 +1,20 @@
+# Colocated proof manifest for crates/drivers/elysia-hotswap-ctrl (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/w83d_hotswap_ctrl_perf.rs"
+targets = ["../src/lib.rs"]
+symbols = [
+  "is_valid_hotswap_transition",
+  "HotswapEventQueue",
+  "AtomicHotswapFence",
+  "is_poison_mmio_u32",
+  "is_poison_mmio_u64",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_HOTSWAP_EVENTS = 64
+MAX_DEVPATH_LEN = 128
+MAX_SUBSYSTEM_LEN = 32
+POISON_U32 = 4294967295
+POISON_U64 = 18446744073709551615

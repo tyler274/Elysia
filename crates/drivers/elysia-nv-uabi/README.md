@@ -23,7 +23,7 @@ Zero proprietary NVIDIA headers are referenced or included.
 - Host unit tests (`cargo test -p elysia-nv-uabi --target x86_64-unknown-linux-gnu`),
   Miri Tree Borrows with strict provenance and leak detection enabled, Loom
   DPOR (`#[cfg(all(test, loom))]`), zero-`kani::assume` Kani harnesses, and
-  unbounded Verus SMT invariants in `formal/verus/nvidia_uabi_invariants.rs`.
+  unbounded Verus SMT invariants in `proofs/verus/nvidia_uabi_invariants.rs`.
 
 ## License
 

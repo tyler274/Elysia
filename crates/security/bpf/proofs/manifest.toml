@@ -1,0 +1,90 @@
+# Colocated proof manifest for crates/security/bpf (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/bpf_mldsa_pcc_geo_invariants.rs"
+targets = ["../src/token_cap.rs", "../src/pcc_geo_gate.rs"]
+symbols = [
+  "MlDsaVerifier",
+  "DenyAllMlDsaVerifier",
+  "decode_pq_envelope",
+  "verify_pq_envelope_signature",
+  "authorize_signed_bpf_load_verified",
+  "verify_pcc_with_geo_cost",
+  "precheck_and_verify",
+  "cross_cert_binding_ok",
+]
+binding = "model-bound"
+
+[entry.constants]
+PQ_BPF_SIG_MSG_LEN = 64
+TOKEN_EMPTY = 0
+TOKEN_ACTIVE = 1
+TOKEN_REVOKED = 2
+
+[[entry]]
+proof = "verus/m45_26_ebpf_ld_imm64_invariants.rs"
+targets = [
+  "../src/isa.rs",
+  "../src/verifier.rs",
+  "../src/interp.rs",
+  "../src/pcc.rs",
+]
+symbols = [
+  "is_valid_ld_imm64_src",
+  "validate_instruction",
+  "BPF_PSEUDO_IMM64",
+  "BPF_PSEUDO_MAP_FD",
+  "BPF_PSEUDO_MAP_VALUE",
+  "BPF_PSEUDO_BTF_ID",
+  "BPF_PSEUDO_FUNC",
+  "BPF_PSEUDO_MAP_IDX",
+  "BPF_PSEUDO_MAP_IDX_VALUE",
+]
+binding = "model-bound"
+
+[entry.constants]
+NUM_REGS = 11
+BPF_REG_FP = 10
+BPF_PSEUDO_IMM64 = 0
+BPF_PSEUDO_MAP_FD = 1
+BPF_PSEUDO_MAP_VALUE = 2
+BPF_PSEUDO_BTF_ID = 3
+BPF_PSEUDO_FUNC = 4
+BPF_PSEUDO_MAP_IDX = 5
+BPF_PSEUDO_MAP_IDX_VALUE = 6
+
+[[entry]]
+proof = "lean/M45_26EbpfLdImm64.lean"
+targets = ["../src/isa.rs", "verus/m45_26_ebpf_ld_imm64_invariants.rs"]
+symbols = [
+  "is_valid_ld_imm64_src",
+  "validate_instruction",
+  "BPF_PSEUDO_MAP_FD",
+  "BPF_PSEUDO_MAP_VALUE",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/m45_28_bpf_verifier_parity.rs"
+targets = [
+  "../src/uapi.rs",
+  "../src/complexity.rs",
+  "../src/verifier.rs",
+]
+symbols = [
+  "BpfProgDetachAttr",
+  "is_bounded_induction_cycle",
+  "VerifierMapInfo",
+  "collect_referenced_map_fds",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_BOUNDED_LOOP_ITERS = 256
+BPF_PROG_DETACH_ATTR_SIZE_V1 = 20
+
+[[entry]]
+proof = "lean/M45_28BpfVerifierParity.lean"
+targets = ["../src/uapi.rs", "../src/verifier.rs"]
+symbols = ["BpfProgDetachAttr", "VerifierMapInfo"]
+binding = "model-bound"

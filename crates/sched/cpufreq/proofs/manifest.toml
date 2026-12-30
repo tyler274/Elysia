@@ -1,0 +1,15 @@
+# Colocated proof manifest for crates/sched/cpufreq (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/schedutil_uclamp_sysfs_invariants.rs"
+targets = ["../src/schedutil_unified.rs", "../src/uclamp_sysfs.rs"]
+symbols = [
+  "eval_unified_schedutil",
+  "AtomicSchedutilState",
+  "apply_sched_setattr_uclamp",
+  "parse_cgroup_uclamp",
+]
+binding = "model-bound"
+
+[entry.constants]
+UNIFIED_MAX_UTIL = 1024

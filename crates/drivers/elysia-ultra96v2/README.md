@@ -30,7 +30,7 @@ licensed under `MIT OR Apache-2.0`.
 - Loom DPOR concurrency models for `AtomicRingFence` revoke-vs-submit and
   drain-before-reclaim.
 - Miri Tree Borrows + strict provenance checks (leak detection enabled).
-- Standalone Verus invariants in `formal/verus/w83f_ultra96v2_bsp.rs`.
+- Standalone Verus invariants in `proofs/verus/w83f_ultra96v2_bsp.rs`.
 
 ## Hardware Status
 

@@ -1,0 +1,71 @@
+# Colocated proof manifest for crates/drivers/vgsp (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/w99a_vgsp_rpc_isolation.rs"
+targets = [
+  "../src/rpc.rs",
+  "../src/allowlist.rs",
+  "../src/handle_table.rs",
+  "../src/scheduler.rs",
+  "../src/latch.rs",
+]
+symbols = [
+  "parse_rpc_frame",
+  "validate_rpc_header",
+  "classify_rpc_command",
+  "is_rpc_command_allowed",
+  "authorize_rpc_frame",
+  "TenantHandleTable",
+  "TsgScheduler",
+  "pack_vgsp_latch",
+  "unpack_vgsp_latch",
+  "AtomicVgspLatch",
+]
+binding = "model-bound"
+
+[entry.constants]
+VGSP_RPC_MAGIC = 1447514960
+VGSP_RPC_VERSION = 1
+RPC_HEADER_BYTES = 24
+MAX_RPC_PAYLOAD_BYTES = 65536
+MAX_RPC_FRAME_BYTES = 65560
+MAX_TENANTS = 64
+MAX_HANDLES_PER_TENANT = 256
+MAX_TOTAL_HANDLES = 4096
+MIN_TIMESLICE_US = 100
+MAX_TIMESLICE_US = 20000
+DEFAULT_TIMESLICE_US = 2000
+MAX_TSGS = 64
+MAX_HANG_TIMEOUT_US = 100000
+MAX_TENANT_QUOTA_US = 10000000
+VGSP_FAULT_BIT = 9223372036854775808
+VGSP_EPOCH_SHIFT = 32
+VGSP_EPOCH_MASK = 2147483647
+VGSP_ACTIVE_MASK = 4294967295
+
+[[entry]]
+proof = "verus/w99b_vgsp_vram_gmmu.rs"
+targets = [
+  "../src/vram.rs",
+  "../src/gmmu.rs",
+  "../src/scheduler.rs",
+]
+symbols = [
+  "VRAM_PAGE_SIZE",
+  "MAX_VRAM_SLICES",
+  "GMMU_PTE_VALID_FLAGS",
+  "BAR0_MAX_GUEST_OFFSET",
+  "BAR0_READONLY_END",
+  "MAX_TSGS_PER_TENANT",
+  "MAX_TENANT_AGG_QUOTA_US",
+]
+binding = "model-bound"
+
+[entry.constants]
+VRAM_PAGE_SIZE = 4096
+MAX_VRAM_SLICES = 16
+GMMU_PTE_VALID_FLAGS = 3
+BAR0_MAX_GUEST_OFFSET = 1048576
+BAR0_READONLY_END = 256
+MAX_TSGS_PER_TENANT = 8
+MAX_TENANT_AGG_QUOTA_US = 20000000
