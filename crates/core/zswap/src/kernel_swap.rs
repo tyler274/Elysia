@@ -229,12 +229,7 @@ impl SwapReclaimPipeline {
             let _ = areas.free_slot(swap_type, offset);
             return Err(SwapAreaError::NoSpace);
         }
-        let compressed = pool
-            .stats()
-            .slab
-            .allocated_bytes
-            .min(crate::PAGE_SIZE)
-            .max(1);
+        let compressed = pool.stats().slab.allocated_bytes.clamp(1, crate::PAGE_SIZE);
         let _ = self.mglru.insert(pool_key, offset, compressed, now_ms);
         self.shrinker.record_store_bytes(compressed as u64);
         Ok((swap_type, offset))
