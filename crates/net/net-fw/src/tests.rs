@@ -10,8 +10,8 @@ use crate::netlink::{
     NlAttrIter, NlMsgHdr, parse_nft_message,
 };
 use crate::packet::{
-    IfName, IpAddr, IpPrefix, L4Proto, PacketError, TcpFlags, internet_checksum, parse_ip_packet,
-    update_ipv4_header_checksum, update_l4_checksum,
+    IfName, IpAddr, IpPrefix, L4Proto, MAX_IPV6_EXT_HDRS, PacketError, TcpFlags, internet_checksum,
+    parse_ip_packet, update_ipv4_header_checksum, update_l4_checksum,
 };
 use crate::rpfilter::{RouteEntry, RouteTable, RpFilterMode, RpFilterResult, check_rpfilter};
 use crate::rules::{
@@ -1606,4 +1606,121 @@ fn nft_compat_get_allowlist_and_fail_closed() {
         i32::from_ne_bytes(replies[0][16..20].try_into().unwrap()),
         -errno::ENOENT
     );
+}
+
+fn write_ipv6_header(dst: &mut [u8], next_hdr: u8, payload_len: u16) {
+    dst[..40].fill(0);
+    dst[0] = 0x60;
+    dst[4..6].copy_from_slice(&payload_len.to_be_bytes());
+    dst[6] = next_hdr;
+    dst[7] = 64;
+    dst[23] = 1;
+    dst[39] = 2;
+}
+
+fn build_tcp_hdr(sport: u16, dport: u16, flags: u8) -> [u8; 20] {
+    let mut t = [0u8; 20];
+    t[0..2].copy_from_slice(&sport.to_be_bytes());
+    t[2..4].copy_from_slice(&dport.to_be_bytes());
+    t[12] = 0x50;
+    t[13] = flags;
+    t
+}
+
+#[test]
+fn ipv6_duplicate_fragment_header_rejected_fail_closed() {
+    // Initial fragment (MF=1) followed by atomic fragment (offset=0, MF=0).
+    // Previously line 609 overwrote is_fragment back to false.
+    let mut pkt = [0u8; 40 + 8 + 8 + 20];
+    write_ipv6_header(&mut pkt, 44, 8 + 8 + 20);
+    pkt[40..48].copy_from_slice(&[44, 0, 0x00, 0x01, 0, 0, 0, 1]);
+    pkt[48..56].copy_from_slice(&[6, 0, 0x00, 0x00, 0, 0, 0, 2]);
+    pkt[56..76].copy_from_slice(&build_tcp_hdr(12345, 443, TcpFlags::SYN.0));
+    assert_eq!(parse_ip_packet(&pkt), Err(PacketError::DuplicateFragHeader));
+
+    // Non-initial fragment chained into a second Fragment header must fail closed.
+    let mut pkt2 = [0u8; 40 + 8 + 8];
+    write_ipv6_header(&mut pkt2, 44, 8 + 8);
+    pkt2[40..48].copy_from_slice(&[44, 0, 0x00, 0x08, 0, 0, 0, 1]);
+    pkt2[48..56].copy_from_slice(&[6, 0, 0x00, 0x00, 0, 0, 0, 2]);
+    assert_eq!(
+        parse_ip_packet(&pkt2),
+        Err(PacketError::DuplicateFragHeader)
+    );
+
+    // FirewallEngine drops duplicate fragment packets as malformed.
+    let mut table: Table<1, 1, 0, 0, 0> = Table::new();
+    let mut input = Chain::new_base("in", Hook::Input, 0, Policy::Accept);
+    input.add_rule(Rule::new(Verdict::Accept));
+    table.add_chain(input);
+    let mut fw: FirewallEngine<1, 1, 0, 0, 0, 4, 2, 1> =
+        FirewallEngine::new(table, CtQuota::default(), RpFilterMode::Disabled);
+    let dec = fw.process_packet_bytes(Hook::Input, IfName::EMPTY, IfName::EMPTY, &pkt, 10);
+    assert_eq!(dec.verdict, EvalVerdict::Drop);
+    assert!(dec.malformed);
+    assert_eq!(dec.parse_error, Some(PacketError::DuplicateFragHeader));
+}
+
+#[test]
+fn ipv6_non_initial_fragment_zeroes_ports_and_marks_invalid_tcp_ct() {
+    let mut pkt = [0u8; 40 + 8 + 20];
+    write_ipv6_header(&mut pkt, 44, 8 + 20);
+    // frag_offset = 1 (byte 0x0008), MF = 0, next_hdr = TCP (6).
+    pkt[40..48].copy_from_slice(&[6, 0, 0x00, 0x08, 0, 0, 0, 7]);
+    pkt[48..68].copy_from_slice(&build_tcp_hdr(4444, 22, TcpFlags::SYN.0));
+
+    let parsed = parse_ip_packet(&pkt).unwrap();
+    assert!(parsed.is_fragment);
+    assert_eq!(parsed.proto, L4Proto::Tcp);
+    assert_eq!(parsed.src_port, 0);
+    assert_eq!(parsed.dst_port, 0);
+    assert_eq!(parsed.tcp_flags, TcpFlags::NONE);
+
+    let mut ct: ConntrackTable<4> = ConntrackTable::new(CtQuota::default());
+    assert_eq!(ct.classify(&parsed, 10).state, CtState::Invalid);
+}
+
+#[test]
+fn ipv6_ah_51_extension_header_unwrapped_for_l4_filtering() {
+    // RFC 4302 AH: hdr_len = (payload_len_field + 2) * 4.
+    // Field = 2 -> (2 + 2) * 4 = 16 bytes.
+    let mut pkt = [0u8; 40 + 16 + 20];
+    write_ipv6_header(&mut pkt, 51, 16 + 20);
+    pkt[40] = 6; // TCP
+    pkt[41] = 2; // 16 bytes total
+    pkt[56..76].copy_from_slice(&build_tcp_hdr(50000, 443, TcpFlags::SYN.0));
+
+    let parsed = parse_ip_packet(&pkt).unwrap();
+    assert_eq!(parsed.proto, L4Proto::Tcp);
+    assert_eq!(parsed.src_port, 50000);
+    assert_eq!(parsed.dst_port, 443);
+    assert_eq!(parsed.l4_offset, 56);
+    assert!(!parsed.is_fragment);
+
+    // A DstPort 443 drop rule now catches TCP wrapped in AH(51).
+    let mut table: Table<1, 1, 1, 0, 0> = Table::new();
+    let mut input = Chain::new_base("in", Hook::Input, 0, Policy::Accept);
+    input.add_rule(Rule::new(Verdict::Drop).with_matches(&[Match::DstPort(PortRange::exact(443))]));
+    table.add_chain(input);
+    let mut fw: FirewallEngine<1, 1, 1, 0, 0, 4, 2, 1> =
+        FirewallEngine::new(table, CtQuota::default(), RpFilterMode::Disabled);
+    let dec = fw.process_packet_bytes(Hook::Input, IfName::EMPTY, IfName::EMPTY, &pkt, 10);
+    assert_eq!(dec.verdict, EvalVerdict::Drop);
+    assert!(!dec.malformed);
+
+    // Truncated AH(51) header fails closed.
+    let mut trunc = [0u8; 40 + 8];
+    write_ipv6_header(&mut trunc, 51, 8);
+    trunc[40..48].copy_from_slice(&[6, 2, 0, 0, 0, 0, 0, 0]); // claims 16 bytes, only 8 present
+    assert_eq!(parse_ip_packet(&trunc), Err(PacketError::Truncated));
+
+    // > MAX_IPV6_EXT_HDRS AH headers fail closed.
+    let mut many = [0u8; 40 + (MAX_IPV6_EXT_HDRS + 1) * 8];
+    write_ipv6_header(&mut many, 51, ((MAX_IPV6_EXT_HDRS + 1) * 8) as u16);
+    for i in 0..=MAX_IPV6_EXT_HDRS {
+        let nxt = if i == MAX_IPV6_EXT_HDRS { 6 } else { 51 };
+        let off = 40 + i * 8;
+        many[off..off + 8].copy_from_slice(&[nxt, 0, 0, 0, 0, 0, 0, 0]); // 8-byte AH
+    }
+    assert_eq!(parse_ip_packet(&many), Err(PacketError::TooManyExtHeaders));
 }
