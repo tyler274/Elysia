@@ -24,8 +24,18 @@ use riscv64::sbi::{
 pub mod mmu;
 pub mod trap;
 
+pub use cpufreq_rv::{
+    CpuRawCapacity, RpmiError, SCHED_CAPACITY_SCALE, effective_capacity, fallback_uniform,
+    normalize_capacities,
+};
 pub use mmu::PAGE_OFFSET;
 pub use trap::{Riscv64PtraceGPRegs, Riscv64UserContext, SSTATUS_SIE};
+
+/// Initializes uniform `SCHED_CAPACITY_SCALE` DT capacity entries for RISC-V
+/// harts using [`cpufreq_rv::fallback_uniform`].
+pub fn init_uniform_hart_capacities(out: &mut [u64]) {
+    fallback_uniform(out);
+}
 
 /// Kernel architecture marker implementing `CpuOps`, `VirtualMemory`, and `Arch` for `riscv64`.
 pub struct Riscv64 {}

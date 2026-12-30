@@ -5,6 +5,10 @@
 //! and AMD-Vi invalidation entry points without introducing any `unsafe` code.
 
 pub use elysia_hotplug_bus::*;
+pub use elysia_hotswap_ctrl::{
+    HotswapAction, HotswapCtrlError, HotswapEvent, HotswapPhase, is_poison_mmio_u32,
+    is_valid_hotswap_transition,
+};
 
 use elysia_lib::{error::Result, pci::PciBdf};
 
@@ -44,4 +48,25 @@ pub fn quiesce_slot_power(bdf: PciBdf, pcie_cap_off: u16) -> bool {
 /// before permitting DMA buffer or CXL region reuse.
 pub fn revoke_device_iommu(domain_id: u16) -> Result<()> {
     amd_vi::invalidate_domain_all(domain_id)
+}
+
+/// Validates and encodes a NUL-delimited Linux uevent frame for a PCIe hotplug
+/// transition on `bdf` using [`elysia_hotswap_ctrl::HotswapEvent`].
+pub fn encode_pci_hotswap_uevent(
+    seq: u64,
+    action: HotswapAction,
+    bdf: PciBdf,
+    quiesce_us: u64,
+) -> core::result::Result<alloc::vec::Vec<u8>, HotswapCtrlError> {
+    let devpath = alloc::format!(
+        "/devices/pci{:04x}:{:02x}/{:04x}:{:02x}:{:02x}.{}",
+        bdf.segment,
+        bdf.bus,
+        bdf.segment,
+        bdf.bus,
+        bdf.device,
+        bdf.function,
+    );
+    let event = HotswapEvent::try_new(seq, action, "pci", &devpath, quiesce_us)?;
+    Ok(event.encode_uevent_frame())
 }

@@ -546,9 +546,15 @@ pub mod facade {
         /// AMD cpufreq governor/P-state helpers (`x86_64` only).
         #[cfg(target_arch = "x86_64")]
         pub use ::cpufreq_amd;
+        /// ARM cpufreq, SCMI, CPPC, AMU, EAS, and Apple DVFS models (`aarch64` only).
+        #[cfg(target_arch = "aarch64")]
+        pub use ::cpufreq_arm;
         /// Intel cpufreq governor/P-state helpers (`x86_64` only).
         #[cfg(target_arch = "x86_64")]
         pub use ::cpufreq_intel;
+        /// RISC-V RPMI mailbox, DT capacity, and Sstc FIE models (`riscv64` only).
+        #[cfg(target_arch = "riscv64")]
+        pub use ::cpufreq_rv;
         /// Time/resource partition scheduling crate.
         pub use ::partition;
         /// Real-time admission and executor crate.
@@ -591,8 +597,12 @@ pub mod facade {
         /// Hotplug bus state machine (`x86_64` only).
         #[cfg(target_arch = "x86_64")]
         pub use ::elysia_hotplug_bus;
+        /// Pure-safe hot-swap control plane and uevent framing crate.
+        pub use ::elysia_hotswap_ctrl;
         /// NVIDIA GSP shim interface crate.
         pub use ::elysia_nv_shim;
+        /// Clean-room NVIDIA devfs/procfs UABI and ioctl envelope contracts.
+        pub use ::elysia_nv_uabi;
         /// Input/HID event queue helpers.
         pub use ::input;
         /// IOMMU translation and domain helpers (`x86_64` only).
