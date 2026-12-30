@@ -14,3 +14,29 @@ targets = ["../src/fs.rs", "../src/cp.rs", "../src/sb.rs", "../src/node.rs"]
 symbols = ["F2fs", "Checkpoint"]
 constants = { F2FS_BLKSIZE = 4096, F2FS_INLINE_XATTR = 1 }
 binding = "model-bound"
+
+[[entry]]
+proof = "verus/w77c_pt_f2fs_invariants.rs"
+targets = [
+  "../tests/pt_w77c_corrupt_f2fs.rs",
+  "../src/sb.rs",
+  "../src/cp.rs",
+  "../src/meta.rs",
+  "../src/xattr.rs",
+  "../../../kernel/src/memory/memfd_secret.rs",
+]
+symbols = [
+  "pt_f2fs_superblock_poison_truncation_overflow_and_dual_fallback",
+  "pt_f2fs_checkpoint_torn_mismatch_bitmap_overflow_and_rollback",
+  "pt_f2fs_nat_sit_dentry_xattr_and_node_bounds_fail_closed",
+  "pt_f2fs_faulty_block_device_and_rename_cycle_fail_closed",
+]
+binding = "model-bound"
+
+[entry.constants]
+F2FS_BLKSIZE = 4096
+F2FS_SB_SIZE = 3072
+F2FS_BLOCKS_PER_SEG = 512
+CP_OFF_BITMAP = 192
+MAX_XATTR_ENTRIES = 256
+SIT_ENTRY_SIZE = 74

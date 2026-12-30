@@ -1,0 +1,48 @@
+# Colocated proof manifest for crates/sched/cpufreq-intel (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/w73d_sched_intel_rv_asym_invariants.rs"
+targets = [
+  "../src/hwp.rs",
+  "../src/hfi.rs",
+  "../src/thermal.rs",
+  "../../cpufreq-rv/src/dt_capacity.rs",
+  "../../cpufreq-rv/src/sstc_fie.rs",
+  "../../cpufreq-rv/src/rpmi.rs",
+  "../../asym-sched/src/descriptor.rs",
+  "../../asym-sched/src/eas.rs",
+  "../../sched-policy/src/lib.rs",
+  "../../sched-policy/src/uclamp.rs",
+  "../../sched-state/src/lib.rs",
+]
+symbols = [
+  "HwpCapabilities",
+  "HwpRequest",
+  "HwpFeatures",
+  "HwpStatus",
+  "HwpInterrupt",
+  "HfiFeatures",
+  "parse_hfi_header",
+  "PackageThermStatus",
+  "PackageThermInterrupt",
+  "ThermalLvtEntry",
+  "normalize_capacities_checked",
+  "SstcFieState",
+  "RpmiPerfDomainController",
+  "CoreDescriptor",
+  "validate_opp_table",
+  "should_preempt_rt_or_dl_checked",
+  "CpufreqPolicyState",
+  "validate_sched_weight",
+  "clamp_sched_weight",
+]
+binding = "model-bound"
+
+[entry.constants]
+MSR_POISON_U64 = 18446744073709551615
+CPUID_POISON_U32 = 4294967295
+CSR_POISON_U64 = 18446744073709551615
+MAX_RT_PRIO = 99
+DEADLINE_RT_PRIO = 100
+MIN_SCHED_WEIGHT = 1
+MAX_SCHED_WEIGHT = 88761

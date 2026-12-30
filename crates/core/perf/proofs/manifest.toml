@@ -1,0 +1,7 @@
+# Colocated proof manifest for crates/core/perf (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/perf_ring_invariants.rs"
+targets = ["../src/ring.rs"]
+symbols = ["PerfRingBuf", "PerfettoPhase"]
+binding = "model-bound"

@@ -7,3 +7,31 @@ targets = ["../src/uaccess_fixup.rs"]
 symbols = ["UAccessResult", "UAccessOutcome", "from_status", "reclaim_deferred_fault_ptrs", "reclaim_deferred_fault", "drop_deferred_fault", "poll_uaccess"]
 constants = {}
 binding = "model-bound"
+
+[[entry]]
+proof = "verus/w75d_core_arch_ostd_invariants.rs"
+targets = [
+  "../src/mmio.rs",
+  "../../cpu/src/hw_safeguards.rs",
+  "../../arch/src/hw_safeguards.rs",
+  "../../riscv64/src/pmp.rs",
+]
+symbols = [
+  "check_mmio_bar_window",
+  "CopyOnceDmaDesc",
+  "check_ecam_offset",
+  "check_acpi_table_header",
+  "check_fdt_header",
+  "AtomicIrqStormWindow",
+  "check_iommu_dma_window",
+  "check_pmp_dma_range",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_MMIO_POLL_ITERS = 1000000
+ECAM_MAX_BYTES = 268435456
+ACPI_MIN_HEADER_LEN = 36
+FDT_MIN_HEADER_LEN = 40
+FDT_MAX_TOTALSIZE = 67108864
+MAX_IRQ_BURST = 1024

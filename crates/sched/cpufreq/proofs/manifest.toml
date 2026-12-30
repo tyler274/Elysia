@@ -13,3 +13,13 @@ binding = "model-bound"
 
 [entry.constants]
 UNIFIED_MAX_UTIL = 1024
+
+[[entry]]
+proof = "verus/power_cat_invariants.rs"
+targets = ["../src/power_cat/mod.rs"]
+symbols = ["AmuFieSample", "CatAllocator"]
+binding = "model-bound"
+
+[entry.constants]
+MAX_MBA_DELAY_PCT = 90
+PERMILLE_SCALE = 1000

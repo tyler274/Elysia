@@ -1,0 +1,7 @@
+# Colocated proof manifest for crates/zfs/zfs-container-lease (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/zfs_container_lease_invariants.rs"
+targets = ["../src/lease_fsm.rs"]
+symbols = ["LeaseError", "LeaseMode"]
+binding = "direct"

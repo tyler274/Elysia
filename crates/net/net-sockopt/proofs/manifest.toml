@@ -1,0 +1,57 @@
+# Colocated proof manifest for crates/net/net-sockopt (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/net74_oracle_invariants.rs"
+targets = [
+  "../src/net74_oracle/mod.rs",
+  "../src/net74_oracle/coredump.rs",
+  "../src/net74_oracle/pidfd_thread.rs",
+  "../src/net74_oracle/tcp_roccet.rs",
+  "../src/net74_oracle/nf_memcg.rs",
+]
+symbols = ["CORE_PAGE_SIZE", "CoreError"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/tcp_handle_liveness_and_virtio_net.rs"
+targets = [
+  "../src/tcp_liveness.rs",
+  "../../../kernel/src/net/tcp.rs",
+  "../../../kernel/src/net/mod.rs",
+  "../../../kernel/src/net/syscalls/sockopt.rs",
+  "../../../kernel/src/net/syscalls/accept.rs",
+  "../../../kernel/src/drivers/fs/proc/task/task_file.rs",
+  "../../../kernel/src/process/creds.rs",
+]
+symbols = [
+  "TcpHandleLiveness",
+  "can_poll_tcp_slot",
+  "can_reap_handle",
+  "PollWakerGate",
+  "validate_socklen_u32",
+  "clamp_backlog",
+  "authorize_oom_score_adj_write",
+  "resolve_id_param",
+  "authorize_setgroups",
+  "is_default_eth0_input_allowed",
+]
+binding = "model-bound"
+
+[entry.constants]
+TCP_BACKLOG_MAX = 16
+OOM_SCORE_ADJ_MIN = -1000
+OOM_SCORE_ADJ_MAX = 1000
+SSH_TCP_PORT = 22
+MAX_SUP_GROUPS = 65536
+ID_UNCHANGED_SENTINEL = 4294967295
+
+[[entry]]
+proof = "lean/TcpHandleReapLiveness.lean"
+targets = ["../src/tcp_liveness.rs", "verus/tcp_handle_liveness_and_virtio_net.rs"]
+symbols = [
+  "TcpHandleLiveness",
+  "can_poll_tcp_slot",
+  "can_reap_handle",
+  "is_default_eth0_input_allowed",
+]
+binding = "model-bound"

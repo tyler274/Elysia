@@ -1,0 +1,30 @@
+# Colocated proof manifest for crates/drivers/linuxkpi (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/linuxkpi_nvshim_contracts_invariants.rs"
+targets = [
+  "../src/module_abi.rs",
+  "../src/contracts.rs",
+  "../src/loader_hook.rs",
+  "../../elysia-nv-shim/src/os_interface.rs",
+]
+symbols = [
+  "MODULE_ABI_MAGIC",
+  "MODULE_ABI_VERSION",
+  "ModuleExportTable",
+  "IrqHandlerTable",
+  "DmaCoherentPool",
+  "validate_module_plan",
+  "MAX_OS_ATOMIC_DELAY_US",
+  "PCI_ECAM_CONFIG_BYTES",
+  "OsMapIoSpaceReq",
+  "OsPciConfigReq",
+  "OsAllocTracker",
+]
+binding = "model-bound"
+
+[entry.constants]
+MODULE_ABI_MAGIC = 1162563657
+MODULE_ABI_VERSION = 1
+MAX_OS_ATOMIC_DELAY_US = 1000
+PCI_ECAM_CONFIG_BYTES = 4096

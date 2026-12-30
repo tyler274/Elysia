@@ -1,0 +1,115 @@
+# Colocated proof manifest for crates/virt/vbs (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/svm_npt_invariants.rs"
+targets = ["../src/npt.rs"]
+symbols = ["NptEntry"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/vbs_dma_drtm_invariants.rs"
+targets = ["../src/dma_drtm.rs", "../../../core/memory/src/address_space.rs"]
+symbols = [
+  "AccessKind",
+  "DmaDeviceClass",
+  "IommuLockState",
+  "ProtectedFrameKind",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/vbs_enclave_invariants.rs"
+targets = ["../src/enclave.rs", "../src/lsa_guard.rs"]
+symbols = ["MsealRegion", "SecretClass"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/vbs_gmet_npt_invariants.rs"
+targets = ["../src/gmet_npt.rs", "../src/npt.rs"]
+symbols = [
+  "AccessPerm",
+  "PageOwner",
+  "check_gmet_execute_trap",
+  "normalize_gmet_exit_info1",
+]
+binding = "model-bound"
+
+[entry.constants]
+NPT_2M_PHYS_ADDR_MASK = 4503599625273344
+NPT_NX = 9223372036854775808
+NPT_PAGES_PER_2M = 512
+NPT_PAGE_SIZE = 128
+NPT_PHYS_ADDR_MASK = 4503599627366400
+NPT_PRESENT = 1
+NPT_USER = 4
+NPT_WRITABLE = 2
+PFERR_FETCH = 16
+PFERR_USER = 4
+SVM_MISC_ENABLE_GMET = 8
+
+[[entry]]
+proof = "verus/vbs_hvci_invariants.rs"
+targets = ["../src/hvci.rs"]
+symbols = [
+  "CodePageState",
+  "KeyringOrigin",
+  "SigStatus",
+  "Stage2ExecModel",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/vbs_vsm_invariants.rs"
+targets = ["../src/npt.rs"]
+symbols = ["AccessKind", "AccessPerm"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/vbs_zfs_vault_invariants.rs"
+targets = ["../src/npt.rs", "../src/zfs_vault.rs"]
+symbols = ["PageOwner"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/hvci_gmet_npt_invariants.rs"
+targets = ["../src/hvci_gmet/gmet_2m.rs", "../src/hvci_gmet/npt_disjoint.rs"]
+symbols = [
+  "ExecPriv",
+  "GmetSubpagePerm",
+  "VtlId",
+  "FrameOwner",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/vbs_compat_profile_invariants.rs"
+targets = [
+  "../src/compat_profile/mod.rs",
+  "../src/compat_profile/vbs_profile.rs",
+  "../src/compat_profile/binary_compat.rs",
+]
+symbols = [
+  "VbsProfile",
+  "NptMapping",
+  "validate_npt_mapping",
+  "evaluate_compat",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w68e_elf_multiarch_invariants.rs"
+targets = [
+  "../src/compat_profile/binary_compat.rs",
+  "../../../core/riscv64/src/elf.rs",
+  "../../../kernel/src/process/exec.rs",
+]
+symbols = [
+  "parse_elf32_header",
+  "parse_elf64_header",
+  "parse_elf_header",
+  "BinaryFormat",
+  "TranslationPath",
+  "parse_exec",
+  "checked_phdr_table_size",
+]
+binding = "model-bound"

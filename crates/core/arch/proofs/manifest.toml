@@ -1,0 +1,85 @@
+# Colocated proof manifest for crates/core/arch (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/aarch64_mmu_invariants.rs"
+targets = ["../src/arm64/mmu.rs"]
+symbols = ["ADDRESS", "Access"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/kva_rand_invariants.rs"
+targets = ["../src/paging_arch.rs", "../../elysia-recover/src/cow.rs"]
+symbols = ["page_size"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/xsave_invariants.rs"
+targets = ["../src/x86_64/xsave.rs"]
+symbols = ["Cpuid0dSubleaf0", "Cpuid0dSubleaf1"]
+binding = "model-bound"
+
+[entry.constants]
+ELYSIA_MAX_XSAVE_BYTES = 3072
+XCR0_AVX = 4
+XCR0_HI16_ZMM = 128
+XCR0_OPMASK = 32
+XCR0_PKRU = 512
+XCR0_SSE = 2
+XCR0_X87 = 1
+XCR0_ZMM_HI256 = 64
+
+[[entry]]
+proof = "verus/cfi_mte_invariants.rs"
+targets = ["../src/arm64/cfi_mte.rs", "../src/x86_64/cet_kcfi.rs"]
+symbols = [
+  "PacKeySet",
+  "validate_bti_landing",
+  "MteTagTable",
+  "CetShadowStack",
+  "verify_kcfi_indirect_call",
+  "CfiPolicyLatch",
+]
+binding = "model-bound"
+
+[entry.constants]
+INSN_BTI = 3573752863
+INSN_BTI_C = 3573752927
+INSN_BTI_J = 3573752991
+INSN_BTI_JC = 3573753055
+INSN_PACIASP = 3573752639
+INSN_PACIBSP = 3573752703
+MTE_GRANULE_SIZE = 16
+MTE_TAG_SHIFT = 56
+MTE_TAG_COUNT = 16
+SHSTK_TOKEN_BUSY = 1
+
+[[entry]]
+proof = "verus/direct_map_removal_invariants.rs"
+targets = ["../src/direct_map_policy.rs", "../../memory/src/direct_map_reserve.rs"]
+symbols = ["DirectMapPolicy", "DynamicMapReserve", "EarlyBootAllocLedger"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/m45_25_epoll_apic_spin_vfs_parity.rs"
+targets = [
+  "../src/x86_64/tsc.rs",
+  "../../../fs/fs-dev/src/lib.rs",
+  "../../../fs/vfs/src/lib.rs",
+]
+symbols = ["MIN_TIMER_DEADLINE_US", "MIN_TIMER_DEADLINE_CYCLES_FALLBACK", "MAX_DEVFS_NODES"]
+binding = "model-bound"
+
+[entry.constants]
+MIN_TIMER_DEADLINE_US = 10
+MIN_TIMER_DEADLINE_CYCLES_FALLBACK = 10000
+MAX_DEVFS_NODES = 4096
+
+[[entry]]
+proof = "lean/M45_25EpollApicSpinVfsParity.lean"
+targets = [
+  "../src/x86_64/tsc.rs",
+  "../../../fs/fs-dev/src/lib.rs",
+  "../../../fs/vfs/src/lib.rs",
+]
+symbols = ["MIN_TIMER_DEADLINE_US", "MAX_DEVFS_NODES"]
+binding = "model-bound"

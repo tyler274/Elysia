@@ -1,0 +1,38 @@
+# Colocated proof manifest for crates/fs/fs-cgroup (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/w74e_cgroup_mount_xattr_invariants.rs"
+targets = [
+  "../src/lib.rs",
+  "../../mount/src/lib.rs",
+  "../../xattr/src/lib.rs",
+  "../../fs-sys/src/lib.rs",
+  "../../fs-dev/src/lib.rs",
+  "../../fs-anon/src/lib.rs",
+]
+symbols = [
+  "validate_cgroup_name",
+  "validate_controller_delegation",
+  "parse_cpu_max",
+  "validate_remount_flags",
+  "validate_mount_table_insert",
+  "would_create_bind_cycle",
+  "validate_xattr_list_size",
+  "validate_xattr_access",
+  "validate_sysfs_name",
+  "validate_dev_name",
+  "check_write_bounded",
+  "EventFdCore",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_CGROUP_DEPTH = 64
+MAX_CGROUP_DESCENDANTS = 4096
+MAX_MOUNTS = 1024
+MAX_XATTR_NAME_LEN = 255
+MAX_XATTR_VALUE_SIZE = 2097152
+MAX_XATTR_LIST_SIZE = 65536
+MAX_SYSFS_PATH_SEGMENTS = 32
+MAX_DEVFS_NODES = 4096
+MAX_MEMFD_SIZE = 1073741824

@@ -1,0 +1,30 @@
+# Colocated proof manifest for crates/sched/atg (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "lean/AtgSchedulerCertificate.lean"
+targets = ["../src/error_bound.rs"]
+symbols = ["TwoErrorBound", "ceil_div_pow2"]
+binding = "extracted"
+
+[[entry]]
+proof = "lean/KernelInvariantsNonVacuous.lean"
+targets = ["../src/error_bound.rs"]
+symbols = ["TwoErrorBound", "ceil_div_pow2"]
+binding = "extracted"
+
+[[entry]]
+proof = "verus/atg_geometry_invariants.rs"
+targets = ["../src/lib.rs"]
+symbols = ["AtgError", "convex_hull"]
+binding = "direct"
+
+[[entry]]
+proof = "verus/w70c_tensor_geom_eval_invariants.rs"
+targets = ["../src/tensor_eval.rs", "../../atg-sched/src/eval.rs"]
+symbols = [
+  "mean_width_price",
+  "cut_rank_bound",
+  "cat0_placement_cost",
+  "compare_greedy_vs_atg",
+]
+binding = "model-bound"

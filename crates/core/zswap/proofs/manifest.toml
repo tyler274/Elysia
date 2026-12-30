@@ -1,0 +1,53 @@
+# Colocated proof manifest for crates/core/zswap (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/zram_non_swappable.rs"
+targets = ["../src/zram.rs", "../../memory/src/asi_secret.rs"]
+symbols = [
+  "BackingDeviceKind",
+  "PageSensitivity",
+  "allows_swap_backing",
+  "is_swappable",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/zswap_arc_watermark.rs"
+targets = ["../src/watermark.rs"]
+symbols = ["PressureLevel"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/zswap_cgroup_codec_invariants.rs"
+targets = ["../src/cgroup.rs", "../src/codecs.rs"]
+symbols = ["CgroupId", "CgroupNode"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/zswap_mglru_invariants.rs"
+targets = ["../src/mglru.rs"]
+symbols = ["can_advance_max_seq", "gen_ring_index"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/zswap_slab_invariants.rs"
+targets = ["../src/lib.rs"]
+symbols = ["MAX_FOLIO_ORDER", "PAGE_SIZE"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/zswap_mglru_oracle_invariants.rs"
+targets = ["../src/oracle/pool.rs", "../src/oracle/reclaim_slot.rs"]
+symbols = ["MglruEntry", "FolioTemp", "ReclaimTable"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/zswap_vaes_slab_invariants.rs"
+targets = ["../src/crypto_proofs/slab_slot.rs", "../src/crypto_proofs/swap_crypto.rs"]
+symbols = [
+  "SlabSlot",
+  "SwapGateFlags",
+  "check_swappable",
+  "EphemeralNonceGen",
+]
+binding = "model-bound"

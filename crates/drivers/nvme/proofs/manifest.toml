@@ -1,0 +1,29 @@
+# Colocated proof manifest for crates/drivers/nvme (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/w70g_pt_storage_hw_invariants.rs"
+targets = [
+  "../src/lib.rs",
+  "../../nvme-core/src/gpt.rs",
+  "../../../fs/dm-crypt/src/dm.rs",
+  "../../../fs/storage-proto/src/ahci.rs",
+]
+symbols = [
+  "NVME_REG_DBS",
+  "QUEUE_DEPTH",
+  "MAX_MISMATCHED_CQES",
+  "MAX_DB_STRIDE_BYTES",
+  "MAX_GPT_ARRAY_BYTES",
+  "is_mmio_poison32",
+  "is_mmio_poison64",
+  "checked_doorbell_offset",
+  "validate_cmd_and_prdt",
+]
+binding = "model-bound"
+
+[entry.constants]
+NVME_REG_DBS = 4096
+QUEUE_DEPTH = 64
+MAX_MISMATCHED_CQES = 64
+MAX_DB_STRIDE_BYTES = 131072
+MAX_GPT_ARRAY_BYTES = 1048576

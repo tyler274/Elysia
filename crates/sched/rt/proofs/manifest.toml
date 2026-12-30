@@ -1,0 +1,121 @@
+# Colocated proof manifest for crates/sched/rt (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "lean/RtExecutorBounds.lean"
+targets = ["../src/rt_executor.rs"]
+symbols = ["LOCKS", "LockOutcome"]
+binding = "extracted"
+
+[[entry]]
+proof = "verus/asym_sched_rt_invariants.rs"
+targets = ["../src/rt_asym_lock.rs"]
+symbols = ["RtAsymLockError", "RtDeterminismLock"]
+binding = "direct"
+
+[[entry]]
+proof = "verus/cbs_admission.rs"
+targets = ["../src/cbs.rs"]
+symbols = ["CBS_BANDWIDTH_SCALE", "CbsParams"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/partition_registry_protocol.rs"
+targets = ["../src/lib.rs"]
+symbols = ["RtError", "cache_partition"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/pi_and_edf_invariants.rs"
+targets = ["../src/scx_cpuperf.rs"]
+symbols = ["effective_prio"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/pi_mutex_invariants.rs"
+targets = ["../src/lib.rs"]
+symbols = ["RtError", "cache_partition"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/rt_executor_invariants.rs"
+targets = ["../src/rt_executor.rs"]
+symbols = ["LOCKS", "LockOutcome"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/rt_multicore_isolation.rs"
+targets = ["../src/memguard.rs"]
+symbols = ["AMD_PERFMON_V2_CTL_BASE", "AMD_PERFMON_V2_CTR_BASE"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/rt_partition_invariants.rs"
+targets = ["../src/lib.rs"]
+symbols = ["RtError", "cache_partition"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/sched_ext_rt_isolation.rs"
+targets = ["../src/sched_ext.rs"]
+symbols = ["select_next_class"]
+binding = "model-bound"
+
+[entry.constants]
+SCX_MAX_QUOTA_PPM = 1000000
+
+[[entry]]
+proof = "verus/mitigation_wcet_invariants.rs"
+targets = ["../src/redteam_wcet/mod.rs"]
+symbols = [
+  "Mitigation",
+  "SecurityProfile",
+  "ExploitProbeKind",
+  "MitigationWcetMatrix",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/scx_hint_bpf_token_invariants.rs"
+targets = ["../src/scx_hint_gate.rs", "../../../security/bpf/src/token_cap.rs"]
+symbols = [
+  "ScxFirmwareHintGate",
+  "BpfAuthTokenGate",
+  "BpfTokenCapScope",
+  "authorize_signed_bpf_load",
+]
+binding = "model-bound"
+
+[entry.constants]
+HINT_MAX_CPUPERF = 1024
+TOKEN_EMPTY = 0
+TOKEN_ACTIVE = 1
+TOKEN_REVOKED = 2
+
+[[entry]]
+proof = "verus/arinc653_maf_mif_invariants.rs"
+targets = ["../src/arinc653.rs"]
+symbols = [
+  "Arinc653Mode",
+  "Arinc653Slot",
+  "Arinc653Dispatcher",
+  "slot_remaining_ns",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/rt_det_lock_amd_fw_invariants.rs"
+targets = ["../src/rt_det_lock_gate.rs", "../../cpufreq-amd/src/amd_fw_pipeline.rs"]
+symbols = [
+  "AtomicRtDetLock",
+  "FixedOppLockRequest",
+  "rt_pinned_cppc_req",
+  "select_x3d_ccd",
+]
+binding = "model-bound"
+
+[entry.constants]
+DET_LOCK_UNLOCKED = 0
+DET_LOCK_ENGAGED = 1
+DET_LOCK_SEALED = 2
+X3D_CCD0 = 0
+X3D_CCD1 = 1

@@ -78,3 +78,118 @@ O_TRUNC_FLAG = 512
 O_APPEND_FLAG = 1024
 WRITE_FILE = 2
 MAKE_REG = 256
+
+[[entry]]
+proof = "verus/bpf_cap_invariants.rs"
+targets = ["../src/bpf_cap.rs"]
+symbols = ["BPF_SIG_DIGEST_LEN", "BPF_SIG_FLAG_SBCTL_PKI"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/landlock_invariants.rs"
+targets = ["../src/landlock.rs"]
+symbols = ["CAP_LAST_CAP", "CAP_VALID_MASK"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/pinsyscalls_map_stack_invariants.rs"
+targets = ["../src/pinsyscalls.rs", "../../bpf/src/bpffs.rs"]
+symbols = ["PinEntry", "RipRange", "StackVma"]
+binding = "model-bound"
+
+[entry.constants]
+PAGE_SIZE = 4096
+SIGABRT = 6
+SIGSEGV = 11
+
+[[entry]]
+proof = "verus/seccomp_invariants.rs"
+targets = ["../src/seccomp.rs"]
+symbols = ["AUDIT_ARCH_AARCH64", "AUDIT_ARCH_X86_64"]
+binding = "model-bound"
+
+[entry.constants]
+AUDIT_ARCH_AARCH64 = 3221225655
+AUDIT_ARCH_X86_64 = 3221225534
+BPF_MAXINSNS = 4096
+SECCOMP_DATA_LEN = 64
+SECCOMP_RET_ACTION_FULL = 4294901760
+SECCOMP_RET_ALLOW = 2147418112
+SECCOMP_RET_ERRNO = 327680
+SECCOMP_RET_KILL_PROCESS = 2147483648
+SECCOMP_RET_KILL_THREAD = 0
+SECCOMP_RET_LOG = 2147221504
+SECCOMP_RET_TRACE = 2146435072
+SECCOMP_RET_TRAP = 196608
+SECCOMP_RET_USER_NOTIF = 2143289344
+X32_SYSCALL_BIT = 1073741824
+
+[[entry]]
+proof = "verus/security_invariants.rs"
+targets = ["../src/uaccess.rs", "../src/lib.rs"]
+symbols = ["CANONICAL_USER_END", "MAX_IOV_COUNT"]
+binding = "model-bound"
+
+[entry.constants]
+CANONICAL_USER_END = 140737488355328
+USER_VA_MAX = 140737488351232
+
+[[entry]]
+proof = "verus/landlock_refer_invariants.rs"
+targets = ["../src/landlock.rs"]
+symbols = [
+  "CREATE_RULESET_VERSION",
+  "SUPPORTED_ABI_VERSION",
+  "query_ruleset_version",
+  "check_refer_masks",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/pt1_followup_ptrace_kdebug_invariants.rs"
+targets = ["../src/ptrace.rs", "../../../kernel/src/drivers/fs/proc/kdebug.rs"]
+symbols = [
+  "can_ptrace_or_vm_access",
+  "evaluate_kdebug_access",
+  "KdebugAccess",
+  "read_kdebug",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/eac_linux_v2_invariants.rs"
+targets = ["../src/eac_linux_v2.rs", "../../../drivers/platform/src/philia_handoff.rs"]
+symbols = [
+  "karl_pair_well_formed",
+  "enforce_eac_uki_handoff",
+  "check_eac_v2_gate",
+  "AtomicEacLockdownLatch",
+  "ParsedPhiliaHandoff",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w76h_backlog_sweep_invariants.rs"
+targets = [
+  "../src/pinsyscalls.rs",
+  "../../../core/memory/src/asi_secret.rs",
+  "../../../kernel/src/memory/memfd_secret.rs",
+]
+symbols = [
+  "OpenBsdPinRecord",
+  "parse_openbsd_pinsyscalls",
+  "AtomicPinSyscallsGate",
+  "secret_page_count",
+  "AtomicSecretQuota",
+  "AtomicAsiEpoch",
+]
+binding = "model-bound"
+
+[entry.constants]
+PT_OPENBSD_SYSCALLS = 1705237990
+OPENBSD_PIN_RECORD_SIZE = 8
+MAX_OPENBSD_PIN_RECORDS = 64
+PIN_GATE_ENABLED = 1
+PIN_GATE_SEALED = 2
+PIN_GATE_MAP_STACK = 4
+MAX_MEMFD_SECRET_GLOBAL_PAGES = 65536

@@ -24,3 +24,46 @@ HDA_MMIO_POISON_U32 = 4294967295
 HDA_DMA_ALIGN_BYTES = 128
 UVC_MAX_FRAME_BYTES = 33554432
 UVC_MIN_FRAME_INTERVAL_100NS = 41666
+
+[[entry]]
+proof = "verus/media_iso_ring_invariants.rs"
+targets = ["../src/iso_ring.rs", "../src/loopback.rs"]
+symbols = ["IsoRingIndex", "V4l2LoopbackQueue"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/cyrene_av_stack_invariants.rs"
+targets = [
+  "../src/cyrene_av/hda.rs",
+  "../src/cyrene_av/uac2.rs",
+  "../src/cyrene_av/uvc.rs",
+  "../src/cyrene_av/v4l2loopback.rs",
+]
+symbols = [
+  "is_cyrene_hda_pci_id",
+  "Uac2DeviceProfile",
+  "parse_uvc_packet",
+  "LoopbackFrameQueue",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w96a_alsa_mmap_ring.rs"
+targets = [
+  "../src/uapi.rs",
+  "../src/iso_ring.rs",
+  "../../../kernel/src/drivers/media/audio.rs",
+]
+symbols = [
+  "ALSA_MMAP_MAX_CHANNELS",
+  "ALSA_MMAP_MAX_SAMPLE_BYTES",
+  "ALSA_MMAP_MAX_BUFFER_FRAMES",
+  "SND_PCM_SYNC_PTR_SIZE",
+]
+binding = "model-bound"
+
+[entry.constants]
+ALSA_MMAP_MAX_CHANNELS = 32
+ALSA_MMAP_MAX_SAMPLE_BYTES = 8
+ALSA_MMAP_MAX_BUFFER_FRAMES = 1048576
+SND_PCM_SYNC_PTR_SIZE = 136

@@ -22,3 +22,26 @@ binding = "model-bound"
 MAX_VRR_REFRESH_HZ = 1000
 MAX_HDR_PRIMARY_COORD = 50000
 MAX_HDR_LUMINANCE_NITS = 10000
+
+[[entry]]
+proof = "lean/HdcpStateMachine.lean"
+targets = ["../src/hdcp.rs"]
+symbols = ["ContentProtection", "HdcpVersion", "authenticate"]
+binding = "extracted"
+
+[[entry]]
+proof = "verus/drm_invariants.rs"
+targets = ["../src/gpuvm.rs"]
+symbols = ["GpuVaMapping"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/hdcp_kms_invariants.rs"
+targets = ["../src/hdcp.rs"]
+symbols = ["HdcpConnectorState"]
+binding = "model-bound"
+
+[entry.constants]
+HDCP_LC_MAX_RTT_NS = 20000000
+HDCP_MAX_REPEATER_DEPTH = 4
+HDCP_MAX_REPEATER_DEVICES = 31

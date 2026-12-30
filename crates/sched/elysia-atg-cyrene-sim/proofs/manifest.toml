@@ -1,0 +1,7 @@
+# Colocated proof manifest for crates/sched/elysia-atg-cyrene-sim (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "lean/AtgCyreneCertificate.lean"
+targets = ["../src/cert.rs", "../src/raidz_cut_rank.rs"]
+symbols = ["check_vram_budget"]
+binding = "extracted"

@@ -5,16 +5,18 @@ on:
     branches: [master]
     paths:
       - formal/lean/**
-      - formal/verus/atg_geometry_invariants.rs
-      - formal/verus/zfs_raidz_invariants.rs
+      - crates/**/proofs/lean/**
+      - crates/sched/atg/proofs/verus/atg_geometry_invariants.rs
+      - crates/zfs/elysia-zfs/proofs/verus/zfs_raidz_invariants.rs
       - crates/sched/elysia-atg-cyrene-sim/**
       - scripts/check-lean.sh
       - .github/workflows/lean4.yml
   pull_request:
     paths:
       - formal/lean/**
-      - formal/verus/atg_geometry_invariants.rs
-      - formal/verus/zfs_raidz_invariants.rs
+      - crates/**/proofs/lean/**
+      - crates/sched/atg/proofs/verus/atg_geometry_invariants.rs
+      - crates/zfs/elysia-zfs/proofs/verus/zfs_raidz_invariants.rs
       - crates/sched/elysia-atg-cyrene-sim/**
       - scripts/check-lean.sh
       - .github/workflows/lean4.yml

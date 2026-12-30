@@ -1,0 +1,7 @@
+# Colocated proof manifest for crates/drivers/usb (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/xhci_ring_invariants.rs"
+targets = ["../src/xhci.rs"]
+symbols = ["CMD_BSR_OR_DC_BIT", "CompletionCode"]
+binding = "model-bound"

@@ -1,0 +1,89 @@
+# Colocated proof manifest for crates/core/epoll (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/m45_27_systemd_boot_unblock.rs"
+targets = ["../src/lib.rs", "../../../net/net-sockopt/src/lib.rs"]
+symbols = [
+  "EPOLLERR",
+  "EPOLLHUP",
+  "EPOLL_ALWAYS_MASK",
+  "EPOLLONESHOT",
+  "EPOLLET",
+  "SOL_NETLINK",
+  "NETLINK_LIST_MEMBERSHIPS",
+]
+binding = "model-bound"
+
+[entry.constants]
+EPOLLERR = 8
+EPOLLHUP = 16
+SOL_NETLINK = 270
+NETLINK_LIST_MEMBERSHIPS = 9
+
+[[entry]]
+proof = "lean/M45_27SystemdBootUnblock.lean"
+targets = ["../src/lib.rs", "../../../net/net-sockopt/src/lib.rs"]
+symbols = [
+  "EPOLLERR",
+  "EPOLLHUP",
+  "EPOLL_ALWAYS_MASK",
+  "EPOLLONESHOT",
+  "EPOLLET",
+  "SOL_NETLINK",
+  "NETLINK_LIST_MEMBERSHIPS",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/m45_39_epoll_prune_dontwait.rs"
+targets = [
+  "../src/lib.rs",
+  "../../../net/net-sockopt/src/lib.rs",
+  "../../../net/net-unix/src/lib.rs",
+]
+symbols = [
+  "classify_epoll_add",
+  "decode_send_flags",
+  "decode_recv_flags",
+  "classify_unix_pipe_send",
+  "apply_how",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "lean/M45_39EpollPruneDontwait.lean"
+targets = [
+  "../src/lib.rs",
+  "../../../net/net-sockopt/src/lib.rs",
+  "../../../net/net-unix/src/lib.rs",
+]
+symbols = [
+  "classify_epoll_add",
+  "decode_send_flags",
+  "decode_recv_flags",
+  "classify_unix_pipe_send",
+  "apply_how",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w68h_perf_ipc_vfs_invariants.rs"
+targets = [
+  "../src/lib.rs",
+  "../../../fs/vfs/src/casefold.rs",
+  "../../elysia-core/src/path.rs",
+]
+symbols = [
+  "DENSE_FD_LIMIT",
+  "MAX_CASEFOLD_LEN",
+  "EpollTable",
+  "fold_ascii",
+  "fold_component_into",
+  "Components",
+  "Path",
+]
+binding = "model-bound"
+
+[entry.constants]
+DENSE_FD_LIMIT = 4096
+MAX_CASEFOLD_LEN = 255

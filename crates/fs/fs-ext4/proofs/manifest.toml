@@ -1,0 +1,37 @@
+# Colocated proof manifest for crates/fs/fs-ext4 (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/w72g_perf_ext4_squashfs_unix_invariants.rs"
+targets = [
+  "../src/disk.rs",
+  "../../fs-squashfs/src/lib.rs",
+  "../../../net/net-unix/src/lib.rs",
+]
+symbols = [
+  "crc32c",
+  "SquashFs",
+  "extract_unix_path_slice",
+  "validate_scm_rights_count",
+]
+binding = "model-bound"
+
+[entry.constants]
+DATA_SIZE_MASK = 16777215
+MAX_SCM_RIGHTS_FDS = 253
+
+[[entry]]
+proof = "verus/w76e_fs_perf_audit_invariants.rs"
+targets = [
+  "../src/cache.rs",
+  "../src/extent.rs",
+  "../../fs-xfs/src/crc32c.rs",
+  "../../../zfs/elysia-zfs/src/checksum/fletcher.rs",
+]
+symbols = [
+  "InodeCache",
+  "next_reap_threshold",
+  "fits",
+  "xfs_verify_crc_value",
+  "Fletcher4Hasher",
+]
+binding = "model-bound"

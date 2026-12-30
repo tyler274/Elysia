@@ -21,3 +21,53 @@ targets = ["../src/log.rs", "../src/ag.rs", "../src/inode.rs", "../src/dir.rs"]
 symbols = ["LogRecord", "records_to_replay", "ag_alloc_blocks", "ag_free_blocks", "DinodeV3", "validate_name"]
 constants = { XLOG_REC_HEADER_SIZE = 32, XLOG_CRC_OFFSET = 24, XFS_DINODE_SIZE_V3 = 512, XFS_DINODE_CRC_OFFSET = 100, XFS_MAX_NAME_LEN = 255 }
 binding = "model-bound"
+
+[[entry]]
+proof = "verus/zfs_cow_extent_invariants.rs"
+targets = ["../src/extent.rs", "../../../zfs/elysia-zfs/src/spacemap.rs"]
+symbols = ["Extent"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w72a_fs_mount_dispatch_invariants.rs"
+targets = [
+  "../src/sb.rs",
+  "../../fs-exfat/src/vbr.rs",
+  "../../fs-ntfs/src/boot.rs",
+  "../../fs-nfs/src/nfs3.rs",
+  "../../fs-ceph/src/mds.rs",
+]
+symbols = [
+  "Superblock",
+  "ExfatVbr",
+  "NtfsBootSector",
+  "Read3Args",
+  "Write3Args",
+  "apply_cap_grant",
+  "validate_name",
+]
+binding = "model-bound"
+
+[entry.constants]
+XFS_MIN_BLOCKSIZE = 1024
+XFS_MAX_BLOCKSIZE = 65536
+XFS_MIN_SECTSIZE = 512
+XFS_MAX_INODESIZE = 2048
+MAX_EXFAT_CLUSTER_COUNT = 4294967285
+XFS_POISON_U32 = 4294967295
+CEPH_POISON_U32 = 4294967295
+
+[[entry]]
+proof = "verus/w79c_4fs_pt_gate_invariants.rs"
+targets = [
+  "../tests/pt_w79c_xfs_chaos.rs",
+  "../../../zfs/elysia-zfs/tests/pt_w79c_zfs_chaos.rs",
+  "../../../../scripts/run-4fs-pt-gate.py",
+]
+symbols = [
+  "FlakeyBlockDevice",
+  "FlakeyReadDevice",
+  "replay_prefix",
+  "replay_torn_write",
+]
+binding = "model-bound"

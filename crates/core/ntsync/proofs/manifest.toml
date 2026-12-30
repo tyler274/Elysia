@@ -7,3 +7,24 @@ targets = ["../src/lib.rs", "../src/uapi.rs", "../src/object.rs", "../src/device
 symbols = ["EOWNERDEAD", "NTSYNC_MAX_WAIT_COUNT", "NTSYNC_WAIT_REALTIME", "NtsyncDevice", "ObjState", "acquire_all"]
 constants = { NTSYNC_MAX_WAIT_COUNT = 64, NTSYNC_WAIT_REALTIME = 1, EOWNERDEAD = 130 }
 binding = "model-bound"
+
+[[entry]]
+proof = "verus/ntsync_sud_casefold_invariants.rs"
+targets = [
+  "../src/device.rs",
+  "../src/object.rs",
+  "../../../security/security/src/sud.rs",
+  "../../../fs/vfs/src/casefold.rs",
+]
+symbols = [
+  "NtsyncDevice",
+  "SudConfig",
+  "fold_rel_path_into",
+  "is_safe_wine_rel_path",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_CASEFOLD_LEN = 255
+SYSCALL_DISPATCH_FILTER_ALLOW = 0
+SYSCALL_DISPATCH_FILTER_BLOCK = 1

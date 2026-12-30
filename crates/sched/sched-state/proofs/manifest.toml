@@ -1,0 +1,51 @@
+# Colocated proof manifest for crates/sched/sched-state (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/sched_state_machine.rs"
+targets = ["../src/lib.rs", "../../../core/sync/src/smp_cores.rs"]
+symbols = ["TaskState"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/m52_1_l1_idle_poll_reap.rs"
+targets = [
+  "../src/lib.rs",
+  "../../../fs/pipe/src/lib.rs",
+  "../../../core/exit-state/src/lib.rs",
+]
+symbols = [
+  "IdleAction",
+  "decide_idle_step",
+  "pipe_poll_revents",
+  "ExitParentStep",
+  "next_exit_parent_step",
+  "is_live_peer_task",
+  "should_show_in_proc",
+]
+binding = "model-bound"
+
+[entry.constants]
+POLLIN_BIT = 1
+POLLOUT_BIT = 4
+POLLERR_BIT = 8
+POLLHUP_BIT = 16
+POLLRDNORM_BIT = 64
+POLLWRNORM_BIT = 256
+
+[[entry]]
+proof = "lean/M52_1L1IdlePollReap.lean"
+targets = [
+  "../src/lib.rs",
+  "../../../fs/pipe/src/lib.rs",
+  "../../../core/exit-state/src/lib.rs",
+  "verus/m52_1_l1_idle_poll_reap.rs",
+]
+symbols = [
+  "IdleAction",
+  "decide_idle_step",
+  "ExitParentStep",
+  "next_exit_parent_step",
+  "is_live_peer_task",
+  "empty_poll_wait_pending",
+]
+binding = "model-bound"

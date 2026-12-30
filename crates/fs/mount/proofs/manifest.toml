@@ -1,0 +1,97 @@
+# Colocated proof manifest for crates/fs/mount (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/m45_17_pseudofs_mount_parity_invariants.rs"
+targets = [
+  "../src/lib.rs",
+  "../../fs-dev/src/lib.rs",
+  "../../fs-dev/src/devpts.rs",
+  "../../fs-cgroup/src/lib.rs",
+  "../../vfs/src/lib.rs",
+]
+symbols = [
+  "is_remount_fstype_agnostic",
+  "allows_suid_mount",
+  "validate_suid_remount",
+  "resolve_driver_name",
+  "RamfsQuota",
+  "AtomicRamfsQuota",
+  "DevPtsFs",
+  "pids_admission_allowed",
+]
+binding = "model-bound"
+
+[entry.constants]
+DEVPTS_MAGIC = 7377
+DEVPTS_MAX_PTYS = 1024
+RAMFS_MAGIC = 2240043254
+RAMFS_DEFAULT_MAX_BYTES = 16777216
+RAMFS_MAX_INODES = 4096
+MAX_DEVFS_NODES = 4096
+
+[[entry]]
+proof = "lean/PseudofsMountParity.lean"
+targets = [
+  "../src/lib.rs",
+  "../../fs-dev/src/devpts.rs",
+  "../../fs-cgroup/src/lib.rs",
+  "verus/m45_17_pseudofs_mount_parity_invariants.rs",
+]
+symbols = [
+  "allows_suid_mount",
+  "validate_suid_remount",
+  "RamfsQuota",
+  "pids_admission_allowed",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/m45_35_mount_tree_and_fd_dir.rs"
+targets = [
+  "../src/tree.rs",
+  "../../../core/fd-table/src/lib.rs",
+  "../../stat/src/lib.rs",
+]
+symbols = [
+  "MountNode",
+  "MountTree",
+  "MountMap",
+  "MknodKind",
+  "classify_mknod_mode",
+  "rebase_mount_path",
+  "open_fds",
+  "StatX",
+  "build_statx",
+]
+binding = "model-bound"
+
+[entry.constants]
+ROOT_MOUNT_ID = 1
+STATX_BYTES_LEN = 240
+
+[[entry]]
+proof = "lean/M45_35MountTreeAndFdDir.lean"
+targets = [
+  "../src/tree.rs",
+  "../../../core/fd-table/src/lib.rs",
+  "../../stat/src/lib.rs",
+  "verus/m45_35_mount_tree_and_fd_dir.rs",
+]
+symbols = [
+  "MountTree",
+  "MknodKind",
+  "classify_mknod_mode",
+  "open_fds",
+  "StatX",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "lean/M45_38FirewallFallocateListmount.lean"
+targets = [
+  "../src/tree.rs",
+  "../../../net/net-fw/src/control.rs",
+  "../../../security/bpf/src/cgroup_attach.rs",
+]
+symbols = ["list_mounts", "handle_compat_get", "BpfRefTracker"]
+binding = "model-bound"
