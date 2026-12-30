@@ -49,7 +49,7 @@ pub struct Tty {
 }
 
 impl Tty {
-    pub fn new(console: Arc<dyn Console>) -> Result<Self> {
+    pub fn new(console: Arc<dyn Console>, register_input: bool) -> Result<Self> {
         let meta = Arc::new(SpinLock::new(TtyMetadata::default()));
 
         let this = Self {
@@ -58,10 +58,11 @@ impl Tty {
             input_cooker: Arc::new(SpinLock::new(TtyInputCooker::new(console.clone(), meta)?)),
         };
 
-        let tty_as_handler: Arc<dyn TtyInputHandler> = this.input_cooker.clone();
-
-        console.register_input_handler(Arc::downgrade(&tty_as_handler));
-        super::set_console_input_handler(Arc::downgrade(&tty_as_handler));
+        if register_input {
+            let tty_as_handler: Arc<dyn TtyInputHandler> = this.input_cooker.clone();
+            console.register_input_handler(Arc::downgrade(&tty_as_handler));
+            super::set_console_input_handler(Arc::downgrade(&tty_as_handler));
+        }
 
         Ok(this)
     }

@@ -7,10 +7,10 @@ use crate::{
 use core::ffi::c_char;
 use elysia_lib::{
     error::Result,
-    fs::{attr::FileAttr, path::Path},
+    fs::{FileType, attr::FileAttr, path::Path},
     memory::address::{TUA, UA},
 };
-use stat_abi::{StatInput, encode_stat};
+use stat_abi::{StatInput, encode_rdev, encode_stat};
 
 use super::AtFlags;
 
@@ -25,6 +25,10 @@ pub(crate) async fn write_stat(statbuf: TUA<Stat>, attr: FileAttr) -> Result<()>
         nlink: attr.nlinks,
         uid: attr.uid.into(),
         gid: attr.gid.into(),
+        rdev: match attr.file_type {
+            FileType::CharDevice(d) | FileType::BlockDevice(d) => encode_rdev(d.major, d.minor),
+            _ => 0,
+        },
         size: attr.size,
         block_size: attr.block_size.into(),
         atime: attr.atime,

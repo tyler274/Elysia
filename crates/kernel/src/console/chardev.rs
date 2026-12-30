@@ -1,6 +1,6 @@
 use crate::{
     drivers::{
-        CharDriver, DM, DriverManager, OpenableDevice, ReservedMajors,
+        CharDriver, DriverManager, OpenableDevice, ReservedMajors,
         fs::dev::{devfs, devpts},
         init::PlatformBus,
     },
@@ -250,13 +250,7 @@ impl OpenableDevice for ConsoleDev {
             super::ConsoleState::Buffered => return Err(FsError::NoDevice.into()),
             super::ConsoleState::Device(_, d) => d,
         };
-        let drv = DM
-            .lock_save_irq()
-            .find_char_driver(d.major)
-            .ok_or(FsError::NoDevice)?;
-        drv.get_device(d.minor)
-            .ok_or(FsError::NoDevice)?
-            .open(flags)
+        crate::fs::open_char_device(d, flags, None)
     }
 }
 

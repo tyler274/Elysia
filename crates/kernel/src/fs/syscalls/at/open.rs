@@ -337,6 +337,8 @@ pub async fn sys_openat2(
             && let Some(reopened) = VFS::reopen_magic_link(src, flags, eff_path).await?
         {
             reopened
+        } else if let FileType::CharDevice(d) = ft {
+            crate::fs::open_char_device(d, flags, Some((cur, eff_path)))?
         } else {
             let mut f = match ft {
                 FileType::Directory => OpenFile::new(Box::new(DirFile::new(cur.clone())), flags),
