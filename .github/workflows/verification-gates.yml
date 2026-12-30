@@ -1,0 +1,284 @@
+name: Verification Gates
+
+on:
+  push:
+    branches: [ master ]
+    paths:
+      - 'scripts/run-4fs-pt-gate.py'
+      - 'scripts/test_run_4fs_pt_gate.py'
+      - 'tests/4fs-conformance-baseline.json'
+      - 'scripts/verify_uefi_secureboot.sh'
+      - 'scripts/verify_ovmf_swtpm_encrypted_rpool.sh'
+      - '.github/workflows/verification-gates.yml'
+  pull_request:
+    branches: [ master ]
+    paths:
+      - 'scripts/run-4fs-pt-gate.py'
+      - 'scripts/test_run_4fs_pt_gate.py'
+      - 'tests/4fs-conformance-baseline.json'
+      - 'scripts/verify_uefi_secureboot.sh'
+      - 'scripts/verify_ovmf_swtpm_encrypted_rpool.sh'
+      - '.github/workflows/verification-gates.yml'
+  workflow_dispatch:
+    inputs:
+      observed_4fs_path:
+        description: 'Optional observed 4-FS JSON report path for ratchet comparison'
+        type: string
+        default: ''
+      run_uefi_live:
+        description: 'Run live QEMU/OVMF/swtpm Secure Boot verification (requires pre-staged EFI paths)'
+        type: boolean
+        default: false
+      run_rpool_live:
+        description: 'Run live QEMU/OVMF/swtpm encrypted rpool verification (requires pre-staged EFI paths)'
+        type: boolean
+        default: false
+      elysia_efi_path:
+        description: 'Path to elysia.efi for live UEFI/rpool verification jobs'
+        type: string
+        default: ''
+      philia093_efi_path:
+        description: 'Path to philia093.efi for live UEFI/rpool verification jobs'
+        type: string
+        default: ''
+      pool_img_path:
+        description: 'Optional pre-built encrypted pool image path for verify_ovmf_swtpm_encrypted_rpool.sh'
+        type: string
+        default: ''
+      key_file_path:
+        description: 'Optional 32-byte raw ZFS key file path paired with pool_img_path'
+        type: string
+        default: ''
+      dataset:
+        description: 'Encrypted root dataset name for verify_ovmf_swtpm_encrypted_rpool.sh'
+        type: string
+        default: 'rpool/root'
+      pcr_mask:
+        description: 'Optional comma-separated PCR indices (0..23) for negative PCR-mismatch check'
+        type: string
+        default: ''
+      pool_bus:
+        description: 'Storage bus for encrypted rpool verification'
+        type: choice
+        options:
+          - virtio
+          - nvme
+        default: virtio
+      accel:
+        description: 'QEMU acceleration mode for live verification jobs'
+        type: choice
+        options:
+          - auto
+          - kvm
+          - tcg
+        default: auto
+      timeout:
+        description: 'Per-boot QEMU timeout in seconds'
+        type: string
+        default: '60'
+      gpt_mode:
+        description: 'Pass --gpt to verify_ovmf_swtpm_encrypted_rpool.sh'
+        type: boolean
+        default: false
+      mirror_mode:
+        description: 'Pass --mirror to verify_ovmf_swtpm_encrypted_rpool.sh'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "verification-gates-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+jobs:
+  fourfs-pt-gate:
+    name: 4-FS PT gate - unit tests, baseline validation, and matrix plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Run 4-FS PT gate unit tests, baseline check, and plan
+        env:
+          OBSERVED_4FS_PATH: ${{ inputs.observed_4fs_path }}
+        run: |
+          set -euo pipefail
+          python3 -W error -B -m py_compile scripts/run-4fs-pt-gate.py scripts/test_run_4fs_pt_gate.py
+          python3 -W error -B scripts/test_run_4fs_pt_gate.py
+          args=(--baseline tests/4fs-conformance-baseline.json --check-baseline)
+          if [ -n "${OBSERVED_4FS_PATH}" ]; then
+            if [ ! -f "${OBSERVED_4FS_PATH}" ]; then
+              echo "ERROR: observed_4fs_path not found: ${OBSERVED_4FS_PATH}" >&2
+              exit 1
+            fi
+            args+=(--observed "${OBSERVED_4FS_PATH}")
+          fi
+          python3 -W error -B scripts/run-4fs-pt-gate.py "${args[@]}"
+          python3 -W error -B scripts/run-4fs-pt-gate.py \
+            --baseline tests/4fs-conformance-baseline.json \
+            --mode plan \
+            --slots 4 > "${RUNNER_TEMP}/4fs-pt-plan.json"
+          test -s "${RUNNER_TEMP}/4fs-pt-plan.json"
+
+  uefi-harness-syntax:
+    name: UEFI & encrypted-rpool harnesses - bash syntax check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check bash syntax of verification harnesses
+        run: |
+          set -euo pipefail
+          bash -n scripts/verify_uefi_secureboot.sh
+          bash -n scripts/verify_ovmf_swtpm_encrypted_rpool.sh
+
+  uefi-secureboot-live:
+    name: UEFI Secure Boot live harness (workflow_dispatch)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_uefi_live
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run verify_uefi_secureboot.sh
+        env:
+          ELYSIA_EFI_PATH: ${{ inputs.elysia_efi_path }}
+          PHILIA093_EFI_PATH: ${{ inputs.philia093_efi_path }}
+          QEMU_ACCEL: ${{ inputs.accel }}
+          QEMU_TIMEOUT: ${{ inputs.timeout }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ELYSIA_EFI_PATH}" ] || [ ! -f "${ELYSIA_EFI_PATH}" ]; then
+            echo "ERROR: elysia_efi_path must reference an existing file (got: ${ELYSIA_EFI_PATH})" >&2
+            exit 1
+          fi
+          if [ -z "${PHILIA093_EFI_PATH}" ] || [ ! -f "${PHILIA093_EFI_PATH}" ]; then
+            echo "ERROR: philia093_efi_path must reference an existing file (got: ${PHILIA093_EFI_PATH})" >&2
+            exit 1
+          fi
+          case "${QEMU_ACCEL}" in
+            auto|kvm|tcg) ;;
+            *) echo "ERROR: invalid accel value: ${QEMU_ACCEL}" >&2; exit 1 ;;
+          esac
+          if ! [[ "${QEMU_TIMEOUT}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "ERROR: timeout must be a positive integer (got: ${QEMU_TIMEOUT})" >&2
+            exit 1
+          fi
+          ./scripts/verify_uefi_secureboot.sh \
+            --elysia-efi "${ELYSIA_EFI_PATH}" \
+            --philia093-efi "${PHILIA093_EFI_PATH}" \
+            --accel "${QEMU_ACCEL}" \
+            --timeout "${QEMU_TIMEOUT}"
+
+  ovmf-swtpm-rpool-live:
+    name: OVMF + swtpm encrypted rpool live harness (workflow_dispatch)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_rpool_live
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run verify_ovmf_swtpm_encrypted_rpool.sh
+        env:
+          ELYSIA_EFI_PATH: ${{ inputs.elysia_efi_path }}
+          PHILIA093_EFI_PATH: ${{ inputs.philia093_efi_path }}
+          POOL_IMG_PATH: ${{ inputs.pool_img_path }}
+          KEY_FILE_PATH: ${{ inputs.key_file_path }}
+          DATASET: ${{ inputs.dataset }}
+          PCR_MASK: ${{ inputs.pcr_mask }}
+          POOL_BUS: ${{ inputs.pool_bus }}
+          QEMU_ACCEL: ${{ inputs.accel }}
+          QEMU_TIMEOUT: ${{ inputs.timeout }}
+          GPT_MODE: ${{ inputs.gpt_mode }}
+          MIRROR_MODE: ${{ inputs.mirror_mode }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ELYSIA_EFI_PATH}" ] || [ ! -f "${ELYSIA_EFI_PATH}" ]; then
+            echo "ERROR: elysia_efi_path must reference an existing file (got: ${ELYSIA_EFI_PATH})" >&2
+            exit 1
+          fi
+          if [ -z "${PHILIA093_EFI_PATH}" ] || [ ! -f "${PHILIA093_EFI_PATH}" ]; then
+            echo "ERROR: philia093_efi_path must reference an existing file (got: ${PHILIA093_EFI_PATH})" >&2
+            exit 1
+          fi
+          case "${POOL_BUS}" in
+            virtio|nvme) ;;
+            *) echo "ERROR: invalid pool_bus value: ${POOL_BUS}" >&2; exit 1 ;;
+          esac
+          case "${QEMU_ACCEL}" in
+            auto|kvm|tcg) ;;
+            *) echo "ERROR: invalid accel value: ${QEMU_ACCEL}" >&2; exit 1 ;;
+          esac
+          if ! [[ "${QEMU_TIMEOUT}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "ERROR: timeout must be a positive integer (got: ${QEMU_TIMEOUT})" >&2
+            exit 1
+          fi
+          args=(
+            --elysia-efi "${ELYSIA_EFI_PATH}"
+            --philia093-efi "${PHILIA093_EFI_PATH}"
+            --dataset "${DATASET}"
+            --bus "${POOL_BUS}"
+            --accel "${QEMU_ACCEL}"
+            --timeout "${QEMU_TIMEOUT}"
+          )
+          if [ -n "${POOL_IMG_PATH}" ] || [ -n "${KEY_FILE_PATH}" ]; then
+            if [ -z "${POOL_IMG_PATH}" ] || [ ! -f "${POOL_IMG_PATH}" ] || [ -z "${KEY_FILE_PATH}" ] || [ ! -f "${KEY_FILE_PATH}" ]; then
+              echo "ERROR: pool_img_path and key_file_path must both reference existing files when either is set" >&2
+              exit 1
+            fi
+            args+=(--pool-img "${POOL_IMG_PATH}" --key-file "${KEY_FILE_PATH}")
+          fi
+          if [ -n "${PCR_MASK}" ]; then
+            if ! [[ "${PCR_MASK}" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+              echo "ERROR: invalid pcr_mask (expected comma-separated PCR indices 0..23): ${PCR_MASK}" >&2
+              exit 1
+            fi
+            args+=(--pcr-mask "${PCR_MASK}")
+          fi
+          if [ "${GPT_MODE}" = "true" ]; then
+            args+=(--gpt)
+          fi
+          if [ "${MIRROR_MODE}" = "true" ]; then
+            args+=(--mirror)
+          fi
+          ./scripts/verify_ovmf_swtpm_encrypted_rpool.sh "${args[@]}"
