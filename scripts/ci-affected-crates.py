@@ -153,6 +153,7 @@ LOOM_PACKAGES: tuple[str, ...] = (
     "elysia-nv-shim",
     "elysia-rtl8126",
     "elysia-zfs-container-lease",
+    "elysia-security",
 )
 
 MIRI_CORE_PACKAGES: tuple[str, ...] = (
