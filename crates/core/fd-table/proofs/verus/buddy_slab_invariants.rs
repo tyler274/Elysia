@@ -2,7 +2,7 @@ use vstd::prelude::*;
 
 verus! {
 
-pub spec const MAX_ORDER: nat = 10;
+pub spec const MAX_ORDER: nat = 11;
 pub spec const PAGE_SIZE: nat = 4096;
 pub spec const SLAB_SIZE_BYTES: nat = 16384;
 pub spec const SLAB_MAX_OBJ_SHIFT: nat = 13;
@@ -40,7 +40,7 @@ pub proof fn lemma_pow2_props(n: nat)
 /// - forms a `min(pfn, buddy)` parent strictly aligned to `2^(order + 1)`.
 pub proof fn lemma_buddy_xor_involution_and_alignment(pfn: u64, order: u32)
     requires
-        order <= 10,
+        order <= 11,
         pfn <= 0xFFFF_FFFFu64,
         (pfn & sub(1u64 << order, 1u64)) == 0u64,
     ensures
@@ -58,7 +58,7 @@ pub proof fn lemma_buddy_xor_involution_and_alignment(pfn: u64, order: u32)
                     || (buddy < pfn && pfn == add(buddy, block_pages)))
         }),
 {
-    assert(order <= 10u32 && pfn <= 0xFFFF_FFFFu64 && (pfn & sub(1u64 << order, 1u64)) == 0u64 ==> ({
+    assert(order <= 11u32 && pfn <= 0xFFFF_FFFFu64 && (pfn & sub(1u64 << order, 1u64)) == 0u64 ==> ({
         let block_pages: u64 = 1u64 << order;
         let parent_mask: u64 = sub(1u64 << add(order, 1u32), 1u64);
         let order_mask: u64 = sub(block_pages, 1u64);

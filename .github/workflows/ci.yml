@@ -213,6 +213,21 @@ jobs:
           ./scripts/build-uefi-x86_64.sh --debug --kernel-elf target/x86_64-unknown-none/debug/elysia --out build/elysia-x86_64-debug.efi
           head -c 2 build/elysia-x86_64-debug.efi | grep -q "MZ"
 
+      - name: Build and verify x86_64 release UEFI PE32+ UKI
+        run: |
+          ./scripts/build-uefi-x86_64.sh --release --out build/elysia-x86_64.efi
+          head -c 2 build/elysia-x86_64.efi | grep -q "MZ"
+          sha256sum build/elysia-x86_64.efi > build/elysia-x86_64.efi.sha256
+
+      - name: Upload x86_64 release UEFI EFI artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: elysia-x86_64-release-efi
+          path: |
+            build/elysia-x86_64.efi
+            build/elysia-x86_64.efi.sha256
+          retention-days: 7
+
   libkernel-crates:
     name: Subcrate isolation — no_std checks, feature slices, and standalone crate tests
     runs-on: ubuntu-latest

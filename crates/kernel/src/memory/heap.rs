@@ -4,7 +4,7 @@
 //! Architecture:
 //! - [`ElysiaKernelVmm`] implements [`elymalloc_core::platform::kernel::KernelVmm`]
 //!   over Elysia's buddy physical frame allocator (`PAGE_ALLOC`) mapped linearly at
-//!   `ArchImpl::PAGE_OFFSET` (supporting naturally aligned 4 KiB .. 4 MiB slices
+//!   `ArchImpl::PAGE_OFFSET` (supporting naturally aligned 4 KiB .. 8 MiB slices
 //!   with panic-free OOM returning `null_mut()`).
 //! - Per-CPU TLS slots route directly to `IA32_GS_BASE` on `x86_64` and
 //!   `TPIDR_EL1` on `aarch64`, giving each CPU its own `Theap` (`tid = cpu_id + 1`)
@@ -12,11 +12,7 @@
 //! - IRQ save/restore hooks wrap every allocator metadata spinlock via
 //!   `ArchImpl::disable_interrupts` / `ArchImpl::restore_interrupt_state`.
 
-use core::{
-    ffi::c_void,
-    fmt, ptr,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use core::{ffi::c_void, fmt, ptr};
 
 use elymalloc_core::{
     ElyMalloc,
@@ -26,7 +22,12 @@ use elymalloc_core::{
 };
 use elysia_lib::{
     CpuOps,
-    memory::{PAGE_SIZE, address::PA, allocators::phys::MAX_ORDER, region::PhysMemoryRegion},
+    memory::{
+        PAGE_SIZE,
+        address::PA,
+        allocators::{phys::MAX_ORDER, vmm_health::VmmHealthCounters},
+        region::PhysMemoryRegion,
+    },
 };
 
 use crate::{
@@ -45,12 +46,7 @@ const _: () = {
 #[global_allocator]
 static K_HEAP: ElyMalloc = ElyMalloc;
 
-static VMM_ALLOC_CALLS: AtomicU64 = AtomicU64::new(0);
-static VMM_FREE_CALLS: AtomicU64 = AtomicU64::new(0);
-static VMM_PAGES_ALLOCATED: AtomicU64 = AtomicU64::new(0);
-static VMM_PAGES_FREED: AtomicU64 = AtomicU64::new(0);
-static VMM_OOM_COUNT: AtomicU64 = AtomicU64::new(0);
-static HEAP_CORRUPTION_EVENTS: AtomicU64 = AtomicU64::new(0);
+static VMM_COUNTERS: VmmHealthCounters = VmmHealthCounters::new();
 
 /// Panic-safe telemetry snapshot for `ElyMalloc` (`MI_SECURE`) and Elysia's buddy allocator.
 #[derive(Clone, Copy, Debug)]
@@ -61,6 +57,8 @@ pub struct HeapHealthSnapshot {
     pub pages_freed: u64,
     pub live_pages: u64,
     pub oom_count: u64,
+    pub order_reject_count: u64,
+    pub max_rejected_bytes: u64,
     pub corruption_events: u64,
     pub buddy_total_pages: usize,
     pub buddy_free_pages: usize,
@@ -71,8 +69,7 @@ pub struct HeapHealthSnapshot {
 
 /// Captures a lock-free telemetry snapshot of `ElyMalloc` VMM backing and buddy health.
 pub fn health_snapshot() -> HeapHealthSnapshot {
-    let pages_allocated = VMM_PAGES_ALLOCATED.load(Ordering::Relaxed);
-    let pages_freed = VMM_PAGES_FREED.load(Ordering::Relaxed);
+    let c = VMM_COUNTERS.snapshot();
     let (buddy_total_pages, buddy_free_pages) = PAGE_ALLOC
         .get()
         .map_or((0, 0), |a| (a.total_pages(), a.free_pages()));
@@ -89,13 +86,15 @@ pub fn health_snapshot() -> HeapHealthSnapshot {
     HeapHealthSnapshot {
         quarantine_cap_bytes: option("quarantine").map_or(0, options::get_size),
         zero_on_free: option("zero_on_free").is_some_and(options::is_enabled),
-        alloc_calls: VMM_ALLOC_CALLS.load(Ordering::Relaxed),
-        free_calls: VMM_FREE_CALLS.load(Ordering::Relaxed),
-        pages_allocated,
-        pages_freed,
-        live_pages: pages_allocated.saturating_sub(pages_freed),
-        oom_count: VMM_OOM_COUNT.load(Ordering::Relaxed),
-        corruption_events: HEAP_CORRUPTION_EVENTS.load(Ordering::Relaxed),
+        alloc_calls: c.alloc_calls,
+        free_calls: c.free_calls,
+        pages_allocated: c.pages_allocated,
+        pages_freed: c.pages_freed,
+        live_pages: c.live_pages,
+        oom_count: c.oom_count,
+        order_reject_count: c.order_reject_count,
+        max_rejected_bytes: c.max_rejected_bytes,
+        corruption_events: c.corruption_events,
         buddy_total_pages,
         buddy_free_pages,
         mi_secure: true,
@@ -107,7 +106,7 @@ pub fn format_health_report(w: &mut impl fmt::Write) -> fmt::Result {
     let s = health_snapshot();
     writeln!(
         w,
-        "elymalloc: mi_secure={} vmm_allocs={} vmm_frees={} live_pages={} (alloc={} free={}) oom={} corruptions={}",
+        "elymalloc: mi_secure={} vmm_allocs={} vmm_frees={} live_pages={} (alloc={} free={}) oom={} order_rejects={} max_rejected_bytes={} corruptions={}",
         s.mi_secure,
         s.alloc_calls,
         s.free_calls,
@@ -115,6 +114,8 @@ pub fn format_health_report(w: &mut impl fmt::Write) -> fmt::Result {
         s.pages_allocated,
         s.pages_freed,
         s.oom_count,
+        s.order_reject_count,
+        s.max_rejected_bytes,
         s.corruption_events,
     )?;
     writeln!(
@@ -165,16 +166,16 @@ unsafe impl KernelVmm for ElysiaKernelVmm {
         let pages = needed.div_ceil(PAGE_SIZE);
         let order = pages.next_power_of_two().trailing_zeros() as usize;
         if order > MAX_ORDER {
+            VMM_COUNTERS.record_order_reject(needed as u64);
             return ptr::null_mut();
         }
 
         let Ok(allocation) = page_alloc.alloc_frames(order as u8) else {
-            VMM_OOM_COUNT.fetch_add(1, Ordering::Relaxed);
+            VMM_COUNTERS.record_oom();
             return ptr::null_mut();
         };
         let region = allocation.leak();
-        VMM_ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
-        VMM_PAGES_ALLOCATED.fetch_add((region.size() / PAGE_SIZE) as u64, Ordering::Relaxed);
+        VMM_COUNTERS.record_alloc((region.size() / PAGE_SIZE) as u64);
         let va = region
             .start_address()
             .to_va::<PageOffsetTranslator>()
@@ -204,8 +205,7 @@ unsafe impl KernelVmm for ElysiaKernelVmm {
         }
 
         let pa = PA::from_value(addr - ArchImpl::PAGE_OFFSET);
-        VMM_FREE_CALLS.fetch_add(1, Ordering::Relaxed);
-        VMM_PAGES_FREED.fetch_add(size.div_ceil(PAGE_SIZE) as u64, Ordering::Relaxed);
+        VMM_COUNTERS.record_free(size.div_ceil(PAGE_SIZE) as u64);
         // SAFETY: `ptr` originated from `ElysiaKernelVmm::alloc_pages` via `PageAllocation::leak()`.
         // `FrameAllocatorInner::free_frames` reads the original buddy order from `AllocatedHead`.
         unsafe {
@@ -279,7 +279,7 @@ unsafe fn per_cpu_tls_set(key: usize, val: *mut c_void) {
 /// canary, encoded free-list, or double-free violation.
 fn heap_corruption_abort() -> ! {
     ArchImpl::disable_interrupts();
-    HEAP_CORRUPTION_EVENTS.fetch_add(1, Ordering::Relaxed);
+    VMM_COUNTERS.record_corruption();
     #[cfg(target_arch = "x86_64")]
     {
         crate::arch::x86_64::serial::emergency_write_fmt(format_args!(
