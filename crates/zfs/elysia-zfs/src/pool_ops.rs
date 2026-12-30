@@ -395,8 +395,6 @@ const _: () = assert!(LABEL_WIPE_LEN_BYTES.is_multiple_of(LABEL_WIPE_CHUNK_BYTES
 /// Rejects RAIDZ compound vdevs because per-leaf `vl_vdev_phys` regions cannot be
 /// broadcast verbatim through `RaidzVdev::write_at`.
 pub fn clear_vdev_labels<D: crate::BlockDeviceMut>(dev: &mut D) -> Result<usize, crate::ZfsError> {
-    use crate::BlockDevice as _;
-
     if dev.is_raidz() {
         return Err(crate::ZfsError::InvalidRaidz(
             "RAIDZ force pool destroy requires per-leaf label wipe",
