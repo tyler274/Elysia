@@ -21,7 +21,6 @@ use rt::{
     memguard::{
         AggregateAdmission, CoreBudget, CoreMonitor, DEFAULT_AGGREGATE_TX_PER_SEC,
         MAX_MEMGUARD_CORES, MemGuardConfig, PmuSupport, Regulation,
-        aarch64_pmu_overflow_irq_available,
     },
 };
 
@@ -204,7 +203,7 @@ pub fn probe_platform_plan() -> Option<MemGuardCounterPlan> {
         let caps = ArmPmuV3Capabilities::from_sysregs(dfr0, pmcr, pmceid0, pmceid1);
         // No GIC PMU overflow PPI driver is wired on AArch64 yet; report count-only
         // so regulated admission fails closed.
-        let irq_avail = aarch64_pmu_overflow_irq_available(false, pmu_ver);
+        let irq_avail = rt::memguard::aarch64_pmu_overflow_irq_available(false, pmu_ver);
         select_arm_memguard_counter(caps, 0, irq_avail).ok()
     }
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
