@@ -1,8 +1,8 @@
 //! Concurrent vCPU state and NPT memory-slot generation coordination.
 
-#[cfg(not(loom))]
+#[cfg(not(all(test, loom)))]
 use core::sync::atomic::{AtomicU64, Ordering};
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 use loom::sync::atomic::{AtomicU64, Ordering};
 
 const STATE_SHIFT: u32 = 60;

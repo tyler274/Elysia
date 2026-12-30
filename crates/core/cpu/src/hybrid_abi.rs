@@ -12,9 +12,9 @@
 //!   16-byte aligned SP and TEB, user VA bounds).
 //! - Lock-free monotonic ABI-mode latch with `loom` DPOR verification.
 
-#[cfg(not(loom))]
+#[cfg(not(all(test, loom)))]
 use core::sync::atomic::{AtomicU64, Ordering};
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 use loom::sync::atomic::{AtomicU64, Ordering};
 
 /// Exclusive upper bound of canonical 48-bit user virtual addresses.
@@ -428,7 +428,7 @@ mod tests {
     }
 }
 
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 mod loom_tests {
     use super::*;
     use loom::sync::Arc;

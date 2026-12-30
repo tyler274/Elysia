@@ -2,10 +2,10 @@
 //! frequency-invariant scaling, hierarchical `uclamp` clamping, `EPP` bias,
 //! and lock-free atomic frequency publishing (`DAB-529`).
 
-#[cfg(not(loom))]
+#[cfg(not(all(test, loom)))]
 use core::sync::atomic::{AtomicU32, Ordering};
 
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 use loom::sync::atomic::{AtomicU32, Ordering};
 
 use crate::governors::SchedutilGovernor;
@@ -112,7 +112,7 @@ pub struct AtomicSchedutilState {
 
 impl AtomicSchedutilState {
     /// Construct a new published state initialized to `initial_freq_khz`.
-    #[cfg(not(loom))]
+    #[cfg(not(all(test, loom)))]
     #[must_use]
     pub const fn new(initial_freq_khz: u32) -> Self {
         Self {
@@ -122,7 +122,7 @@ impl AtomicSchedutilState {
     }
 
     /// Construct a new published state under Loom model checking.
-    #[cfg(loom)]
+    #[cfg(all(test, loom))]
     #[must_use]
     pub fn new(initial_freq_khz: u32) -> Self {
         Self {

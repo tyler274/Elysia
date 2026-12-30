@@ -1,10 +1,10 @@
 //! VTL0/VTL1 NPT frame-disjointness verifier and monotonic `W^X` seal latch
 //! (`DAB-289`).
 
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 use loom::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(not(loom))]
+#[cfg(not(all(test, loom)))]
 use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Trust-level identifier for dual-NPT isolation.
@@ -147,7 +147,7 @@ impl Default for WxSealLatch {
 
 impl WxSealLatch {
     /// Constructs an unsealed latch.
-    #[cfg(not(loom))]
+    #[cfg(not(all(test, loom)))]
     #[inline]
     #[must_use]
     pub const fn new() -> Self {
@@ -157,7 +157,7 @@ impl WxSealLatch {
     }
 
     /// Constructs an unsealed latch under Loom.
-    #[cfg(loom)]
+    #[cfg(all(test, loom))]
     #[inline]
     #[must_use]
     pub fn new() -> Self {

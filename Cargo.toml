@@ -5,9 +5,14 @@ exclude = [
     "third_party/ext4plus",
     "crates/drivers/dmabuf-nvme",
     "crates/fs/fs-flash-tier",
+    "crates/fs/storage-proto",
+    "crates/sched/atg-sched",
+    "crates/sched/elysia-atg-cyrene-sim",
     "crates/zfs/elysia-zfs",
+    "crates/zfs/elysia-zfs-cli",
     "crates/zfs/elysia-zfs-ioctl",
     "crates/zfs/elysia-zfs-simd",
+    "crates/zfs/elysia-zfs/fuzz",
     "crates/virt/elysia-riscv64-virt",
 ]
 members = [

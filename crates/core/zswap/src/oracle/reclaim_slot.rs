@@ -1,9 +1,9 @@
 //! Lock-free concurrent writeback, reclaim, and RT/`memfd_secret` opt-out table.
 
-#[cfg(not(loom))]
+#[cfg(not(all(test, loom)))]
 use core::sync::atomic::{AtomicU8, Ordering};
 
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 use loom::sync::atomic::{AtomicU8, Ordering};
 
 /// Base state: folio is resident and unpinned.
@@ -31,7 +31,7 @@ impl<const N: usize> Default for ReclaimTable<N> {
 
 impl<const N: usize> ReclaimTable<N> {
     /// Construct a new table with all slots in [`STATE_RESIDENT`].
-    #[cfg(not(loom))]
+    #[cfg(not(all(test, loom)))]
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -40,7 +40,7 @@ impl<const N: usize> ReclaimTable<N> {
     }
 
     /// Construct a new table under Loom with all slots in [`STATE_RESIDENT`].
-    #[cfg(loom)]
+    #[cfg(all(test, loom))]
     #[must_use]
     pub fn new() -> Self {
         Self {

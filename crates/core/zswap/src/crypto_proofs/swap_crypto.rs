@@ -6,9 +6,9 @@
 //! this module provides the pure-safe structural model verified by Verus, Loom,
 //! Kani, and Miri.
 
-#[cfg(not(loom))]
+#[cfg(not(all(test, loom)))]
 use core::sync::atomic::{AtomicU64, Ordering};
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 use loom::sync::atomic::{AtomicU64, Ordering};
 
 /// Errors returned by swap encryption and non-swappable gating checks.
