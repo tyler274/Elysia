@@ -48,7 +48,21 @@ const MREMAP_FIXED: u64 = 2;
 const MREMAP_DONTUNMAP: u64 = 4;
 
 const ANON_STACK_VMA_NAME: &str = "[anon:stack]";
-const MMAP_SECURITY_POLICY: MitigationPolicy = MitigationPolicy::nx_only();
+
+#[inline]
+fn mmap_security_policy() -> MitigationPolicy {
+    #[cfg(target_arch = "x86_64")]
+    {
+        security::pke_cet::mmap_policy_for_hw(
+            crate::arch::x86_64::cpu_ops::active_cr4_features(),
+            crate::arch::x86_64::cpu_ops::active_xcr0(),
+        )
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        MitigationPolicy::nx_only()
+    }
+}
 
 fn security_err_to_kernel(err: SecurityError) -> KernelError {
     match err {
@@ -109,7 +123,7 @@ pub async fn sys_mmap(
     }
 
     // Enforce NX stack protection policy on `MAP_STACK` mappings.
-    MMAP_SECURITY_POLICY
+    mmap_security_policy()
         .check_mmap_prot(flags, prot)
         .map_err(security_err_to_kernel)?;
 
@@ -603,11 +617,12 @@ fn sys_mprotect_impl(
     } else {
         (false, false, false)
     };
+    let policy = mmap_security_policy();
     if let Some(requested_pkey) = pkey {
         let key_allocated =
             u8::try_from(requested_pkey).is_ok_and(|k| k == 0 || KERNEL_PKEY_POOL.is_allocated(k));
         let verdict = evaluate_pkey_mprotect_lockdown(
-            MMAP_SECURITY_POLICY,
+            policy,
             prot,
             requested_pkey,
             is_sealed,
@@ -624,7 +639,7 @@ fn sys_mprotect_impl(
                 .check_mprotect(prot)
                 .map_err(map_secret_err)?;
         }
-        MMAP_SECURITY_POLICY
+        policy
             .check_mprotect(prot, is_sealed, is_stack)
             .map_err(security_err_to_kernel)?;
     }
@@ -669,7 +684,7 @@ fn sys_mprotect_impl(
 pub fn sys_pkey_alloc(flags: u64, init_val: u64) -> Result<usize> {
     let _ = security::mitigations::validate_pkey_alloc(flags, init_val)
         .map_err(security_err_to_kernel)?;
-    if !MMAP_SECURITY_POLICY.enable_pku {
+    if !mmap_security_policy().enable_pku {
         return Err(KernelError::NoSpace);
     }
     let key = KERNEL_PKEY_POOL.alloc_key().map_err(xom_err_to_kernel)?;
@@ -680,7 +695,7 @@ pub fn sys_pkey_alloc(flags: u64, init_val: u64) -> Result<usize> {
 /// keys not currently allocated in [`KERNEL_PKEY_POOL`].
 pub fn sys_pkey_free(pkey: i32) -> Result<usize> {
     let key = security::mitigations::validate_pkey(pkey).map_err(security_err_to_kernel)?;
-    if !MMAP_SECURITY_POLICY.enable_pku {
+    if !mmap_security_policy().enable_pku {
         if key == 0 {
             return Err(KernelError::InvalidValue);
         }

@@ -480,7 +480,14 @@ fn run_suite<'a>(
     let mut failures = 0;
     let mut passed = 0;
     let mut skipped = 0;
-    for test in tests {
+    let mut ordered: Vec<&'a Test> = tests.into_iter().collect();
+    // Defer the one-way global EAC lockdown latch test so earlier ptrace and
+    // process_vm_writev tests execute before lockdown permanently denies them.
+    ordered.sort_by_key(|t| {
+        t.test_text
+            .ends_with("::test_eac_lockdown_and_vmm_nested_and_cve_selftest")
+    });
+    for test in ordered {
         if let Some(filter) = filter
             && !test.test_text.contains(filter)
         {

@@ -107,8 +107,9 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
     // soon as we are guaranteed not to run in the shared address space again.
     process.complete_vfork();
 
-    // Auto-reap any ephemeral Elysia-ZFS container DatasetLeases held by this TGID.
+    // Auto-reap any ephemeral Elysia-ZFS container DatasetLeases and OCI sandboxes held by this TGID.
     crate::kernel::security_wire::reap_owner_leases(process.tgid.value());
+    crate::kernel::security_wire::reap_owner_sandboxes(process.tgid.value());
 
     // Reparent children to `init`
     {

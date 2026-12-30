@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 
 use crate::SecurityError;
-use crate::mitigations::{PKEY_COUNT, PKEY_DISABLE_ACCESS, PKEY_DISABLE_WRITE};
+use crate::mitigations::{MitigationPolicy, PKEY_COUNT, PKEY_DISABLE_ACCESS, PKEY_DISABLE_WRITE};
 
 /// `CR4` bit 22: Protection Keys Enable (`CR4.PKE`).
 pub const CR4_PKE: u64 = 1 << 22;
@@ -122,6 +122,19 @@ pub const fn validate_pku_hw_enable(cr4: u64, xcr0: u64) -> Result<(), SecurityE
     Ok(())
 }
 
+/// Derives the active mmap `MitigationPolicy` gated by live `CR4.PKE` and `XCR0.PKRU` bits.
+///
+/// Keeps `enable_pku` strictly `false` unless both hardware enable bits are set,
+/// preventing `#GP` faults on guests or CPUs without PKU support.
+#[inline]
+pub const fn mmap_policy_for_hw(cr4: u64, xcr0: u64) -> MitigationPolicy {
+    let mut policy = MitigationPolicy::nx_only();
+    let pku_hw = matches!(validate_pku_hw_enable(cr4, xcr0), Ok(()));
+    policy.caps.pku = pku_hw;
+    policy.enable_pku = pku_hw;
+    policy
+}
+
 /// Validates that supervisor `CET` (`CR4.CET`, `SHSTK`, `ENDBR64`) cannot be weakened.
 #[inline]
 pub const fn validate_supervisor_cet_update(
@@ -161,6 +174,10 @@ mod tests {
             validate_pku_hw_enable(0, XCR0_PKRU),
             Err(SecurityError::Eperm)
         );
+        let pku_off = mmap_policy_for_hw(CR4_PKE, 0);
+        assert!(pku_off.enable_nx && !pku_off.enable_pku && !pku_off.caps.pku);
+        let pku_on = mmap_policy_for_hw(CR4_PKE, XCR0_PKRU);
+        assert!(pku_on.enable_nx && pku_on.enable_pku && pku_on.caps.pku);
 
         let locked = MSR_S_CET_SH_STK_EN | MSR_S_CET_ENDBR_EN;
         assert_eq!(

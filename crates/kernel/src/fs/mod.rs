@@ -960,12 +960,18 @@ impl VFS {
         root: Arc<dyn Inode>,
         task: &Arc<Task>,
     ) -> Result<Arc<dyn Inode>> {
-        let Some(domain) = landlock::active(task) else {
-            return self.resolve_path(path, root, task).await;
+        let inode = match landlock::active(task) {
+            Some(domain) => {
+                let (chain, _) = self.walk_stable(path, root, true, task).await?;
+                landlock::check(&domain, &chain, EXECUTE | READ_FILE).await?;
+                chain.last().unwrap().clone()
+            }
+            None => self.resolve_path(path, root, task).await?,
         };
-        let (chain, _) = self.walk_stable(path, root, true, task).await?;
-        landlock::check(&domain, &chain, EXECUTE | READ_FILE).await?;
-        Ok(chain.last().unwrap().clone())
+        if self.is_noexec_fs(inode.id().fs_id()) {
+            return Err(FsError::PermissionDenied.into());
+        }
+        Ok(inode)
     }
 
     async fn parent_chain(

@@ -40,6 +40,11 @@ pub fn oci_sandbox_op(
         .map_err(map_err)
 }
 
+/// Reaps rootless OCI sandbox instances owned by `owner_pid` on process exit.
+pub fn reap_owner_sandboxes(owner_pid: u32) {
+    let _ = OCI_STATE.lock_save_irq().reap_owner_sandboxes(owner_pid);
+}
+
 /// Automatically notifies owner exit and reaps ephemeral `DatasetLease` entries
 /// belonging to `owner_pid` when that process exits.
 pub fn reap_owner_leases(owner_pid: u32) {
@@ -68,6 +73,11 @@ pub fn eac_lockdown_op(
         .map_err(map_err)
 }
 
+/// Returns whether the engaged `eac-lockdown` BPF LSM permits `ptrace` attach.
+pub fn eac_allows_ptrace(caller_signed_eac: bool) -> bool {
+    EAC_STATE.lock_save_irq().allows_ptrace(caller_signed_eac)
+}
+
 /// Dispatches `PR_ELYSIA_VMM_NESTED_PROBE`.
 pub fn vmm_nested_probe(op: u32, arg2: u64, arg3: u64, arg4: u64) -> Result<usize> {
     security_wire::vmm_nested_probe(op, arg2, arg3, arg4).map_err(map_err)
@@ -79,7 +89,6 @@ pub fn security_selftest(op: u32) -> Result<usize> {
 }
 
 /// Formats a compact diagnostic status line for `/proc/kdebug`.
-#[allow(dead_code)]
 pub fn format_security_wire_report(w: &mut impl fmt::Write) -> fmt::Result {
     let eac_mode = EAC_STATE.lock_save_irq().lockdown_mode();
     let reaped = ZFS_LEASE_STATE.lock_save_irq().reaped_total();

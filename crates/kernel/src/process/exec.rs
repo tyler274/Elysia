@@ -429,6 +429,9 @@ pub async fn kernel_exec(
     argv: Vec<String>,
     envp: Vec<String>,
 ) -> Result<()> {
+    if VFS.is_noexec_fs(inode.id().fs_id()) {
+        return Err(elysia_lib::error::FsError::PermissionDenied.into());
+    }
     let mut buf = [0u8; 4];
     inode.read_at(0, &mut buf).await?;
     if buf == [0x7F, b'E', b'L', b'F'] {
