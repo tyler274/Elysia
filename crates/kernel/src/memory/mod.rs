@@ -24,6 +24,7 @@ pub mod page;
 pub mod process_vm;
 pub mod shared_anon;
 pub mod shared_file;
+pub mod swap;
 pub mod uaccess;
 pub mod userfaultfd;
 

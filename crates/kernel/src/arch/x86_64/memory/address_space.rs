@@ -8,7 +8,10 @@ use elysia_lib::{
         pg_descriptors::{MemoryType, PTE},
         pg_tables::{MapAttributes, PML4Table, map_range},
         pg_tear_down::tear_down_address_space,
-        pg_walk::{get_pte, walk_and_modify_region},
+        pg_walk::{
+            clear_swap_pte_at, get_pte, get_raw_pte, install_swap_pte_at, restore_swap_pte_at,
+            walk_and_modify_region, walk_and_modify_region_raw,
+        },
     },
     error::{KernelError, MapError, Result},
     memory::{
@@ -151,9 +154,11 @@ impl UserAddressSpace for X86_64ProcessAddressSpace {
         };
         let mut claimed_pages = Vec::new();
 
-        walk_and_modify_region(self.pml4_table, va_range, &mut walk_ctx, |_, desc| {
+        walk_and_modify_region_raw(self.pml4_table, va_range, &mut walk_ctx, |_, desc| {
             if let Some(addr) = desc.mapped_address() {
                 claimed_pages.push(addr.to_pfn());
+            } else {
+                crate::memory::swap::release_swap_pte(desc.as_raw());
             }
             PTE::invalid()
         })?;
@@ -253,6 +258,44 @@ impl UserAddressSpace for X86_64ProcessAddressSpace {
 
         shootdown_address_space(self.pml4_table.value());
         Ok(())
+    }
+
+    fn read_pte_raw(&self, va: VA) -> Option<u64> {
+        let mut m = PageOffsetPgTableMapper;
+        get_raw_pte(self.pml4_table, va.page_aligned(), &mut m)
+            .ok()?
+            .map(PageTableEntry::as_raw)
+    }
+    fn install_swap_pte(&mut self, va: VA, raw_swap: u64) -> Result<PageFrame> {
+        let (mut m, inv) = (PageOffsetPgTableMapper, LocalTlbInvalidator::new());
+        let mut ctx = WalkContext {
+            mapper: &mut m,
+            invalidator: &inv,
+        };
+        let pa = install_swap_pte_at(self.pml4_table, va, raw_swap, &mut ctx)?;
+        shootdown_address_space(self.pml4_table.value());
+        pa.map(|p| p.to_pfn())
+            .ok_or(KernelError::MappingError(MapError::NotL3Mapped))
+    }
+    fn clear_swap_pte(&mut self, va: VA) -> Result<Option<u64>> {
+        let (mut m, inv) = (PageOffsetPgTableMapper, LocalTlbInvalidator::new());
+        let mut ctx = WalkContext {
+            mapper: &mut m,
+            invalidator: &inv,
+        };
+        let cleared = clear_swap_pte_at(self.pml4_table, va, &mut ctx)?;
+        if cleared.is_some() {
+            shootdown_address_space(self.pml4_table.value());
+        }
+        Ok(cleared)
+    }
+    fn restore_swap_pte(&mut self, va: VA, raw_swap: u64) -> Result<bool> {
+        let (mut m, inv) = (PageOffsetPgTableMapper, LocalTlbInvalidator::new());
+        let mut ctx = WalkContext {
+            mapper: &mut m,
+            invalidator: &inv,
+        };
+        restore_swap_pte_at(self.pml4_table, va, raw_swap, &mut ctx)
     }
 }
 

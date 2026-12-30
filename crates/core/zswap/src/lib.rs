@@ -16,6 +16,7 @@ extern crate alloc;
 pub mod cgroup;
 pub mod codecs;
 pub mod crypto_proofs;
+pub mod kernel_swap;
 pub mod mglru;
 pub mod oracle;
 pub mod pool;
@@ -42,6 +43,10 @@ pub use codecs::{
     CodecBackend, CodecCapabilities, CodecDispatch, CodecKind, CompressCodec, CompressOutcome,
     DEFAULT_MAX_RATIO_PERMILLE, Lz4ScalarCodec, MAX_RATIO_PERMILLE, PoolCodecAdapter, RleSameCodec,
     ZstdLightCodec, exceeds_ratio_threshold, max_compressed_bytes,
+};
+pub use kernel_swap::{
+    MAX_SWAP_AREAS, SwapAreaEntry, SwapAreaError, SwapAreaSpec, SwapAreaTable, classify_swap_path,
+    zfs_name_conflicts_with_pinned,
 };
 pub use mglru::{
     AnyReclaimer, ClassicLruReclaimer, DEFAULT_ACTIVE_RATIO_PERMILLE, DEFAULT_MIN_TTL_MS,

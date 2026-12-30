@@ -58,6 +58,7 @@ pub fn validate_allocating_region(region: VirtMemoryRegion) -> elysia_core::erro
 #[allow(missing_docs)]
 pub enum WalkOperation<'a, F> {
     Modify(&'a mut F),
+    ModifyRaw(&'a mut F),
     PunchHole,
 }
 
@@ -67,7 +68,7 @@ impl<F> WalkOperation<'_, F> {
         F: FnMut(VA, D) -> D,
     {
         match self {
-            Self::Modify(modifier) => modifier(va, desc),
+            Self::Modify(modifier) | Self::ModifyRaw(modifier) => modifier(va, desc),
             Self::PunchHole => D::invalid(),
         }
     }
@@ -93,6 +94,26 @@ pub trait RecursiveWalker<LeafDesc: PageTableEntry>: PgTable + Sized {
             ctx,
             &mut RejectBlockAllocator,
             &mut WalkOperation::Modify(modifier),
+        )
+    }
+
+    fn walk_raw<F, PM, I>(
+        table_pa: TPA<PgTableArray<Self>>,
+        region: VirtMemoryRegion,
+        ctx: &mut WalkContext<PM, I>,
+        modifier: &mut F,
+    ) -> elysia_core::error::Result<()>
+    where
+        PM: PageTableMapper,
+        I: TLBInvalidator,
+        F: FnMut(VA, LeafDesc) -> LeafDesc,
+    {
+        Self::walk_with_allocator(
+            table_pa,
+            region,
+            ctx,
+            &mut RejectBlockAllocator,
+            &mut WalkOperation::ModifyRaw(modifier),
         )
     }
 

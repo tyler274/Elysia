@@ -107,6 +107,12 @@ pub const PTE_G: u64 = 1 << 5;
 pub const PTE_A: u64 = 1 << 6;
 /// Dirty bit (`PTE[7]`).
 pub const PTE_D: u64 = 1 << 7;
+/// Non-valid software swap-entry marker (`PTE[1]`, valid only when `PTE_V == 0`).
+pub const PTE_SWAP_MARKER: u64 = 1 << 1;
+/// Maximum swap offset stored in `PTE[51:6]` (`46` bits).
+pub const MAX_SWAP_OFFSET: u64 = (1u64 << 46) - 1;
+/// Maximum swap area type stored in `PTE[5:2]` (`4` bits).
+pub const MAX_SWAP_TYPES: u8 = 16;
 
 const PTE_RESERVED_HIGH_MASK: u64 = 0x7Fu64 << 54;
 
@@ -151,6 +157,34 @@ impl Pte64 {
     #[inline]
     pub const fn is_valid(self) -> bool {
         (self.0 & PTE_V) != 0
+    }
+
+    /// Returns `true` if this invalid PTE encodes a software swap entry (`V=0`, `bit 1 = 1`).
+    #[inline]
+    pub const fn is_swap_entry(self) -> bool {
+        !self.is_valid() && (self.0 & PTE_SWAP_MARKER) != 0
+    }
+
+    /// Encodes a non-valid swap PTE `(swap_type, offset)` (`V=0`, `bit 1 = 1`).
+    #[inline]
+    pub const fn from_swap_entry(swap_type: u8, offset: u64) -> Result<Self, RiscvMmuError> {
+        if swap_type >= MAX_SWAP_TYPES || offset > MAX_SWAP_OFFSET {
+            return Err(RiscvMmuError::InvalidPte);
+        }
+        Ok(Self(
+            PTE_SWAP_MARKER | ((swap_type as u64) << 2) | (offset << 6),
+        ))
+    }
+
+    /// Decodes `(swap_type, offset)` when this PTE encodes a software swap entry.
+    #[inline]
+    pub const fn swap_entry(self) -> Option<(u8, u64)> {
+        if !self.is_swap_entry() {
+            return None;
+        }
+        let swap_type = ((self.0 >> 2) & 0xF) as u8;
+        let offset = (self.0 >> 6) & MAX_SWAP_OFFSET;
+        Some((swap_type, offset))
     }
 
     /// Returns `true` if any of `R`, `W`, `X` is set (leaf PTE).

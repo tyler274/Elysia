@@ -197,6 +197,110 @@ where
     Ok(descriptor)
 }
 
+/// Walks `region` invoking `modifier` on every leaf PTE slot, including
+/// hardware-invalid swap entries (`P = 0`).
+pub fn walk_and_modify_region_raw<F, PM, I>(
+    pml4_table: TPA<PgTableArray<PML4Table>>,
+    region: VirtMemoryRegion,
+    ctx: &mut WalkContext<PM, I>,
+    mut modifier: F,
+) -> Result<()>
+where
+    PM: PageTableMapper,
+    I: TLBInvalidator,
+    F: FnMut(VA, PTE) -> PTE,
+{
+    if !region.is_page_aligned() {
+        Err(MapError::VirtNotAligned)?;
+    }
+    if region.size() == 0 {
+        return Ok(());
+    }
+    PML4Table::walk_raw(pml4_table, region, ctx, &mut modifier)
+}
+
+/// Reads the raw 64-bit leaf PTE at `va`, including hardware-invalid swap entries.
+pub fn get_raw_pte<PM: PageTableMapper>(
+    pml4_table: TPA<PgTableArray<PML4Table>>,
+    va: VA,
+    mapper: &mut PM,
+) -> Result<Option<PTE>> {
+    let mut descriptor = None;
+    let mut walk_ctx = WalkContext {
+        mapper,
+        invalidator: &NullTlbInvalidator {},
+    };
+    walk_and_modify_region_raw(
+        pml4_table,
+        VirtMemoryRegion::new(va.page_aligned(), PAGE_SIZE),
+        &mut walk_ctx,
+        |_, pte| {
+            descriptor = Some(pte);
+            pte
+        },
+    )?;
+    Ok(descriptor)
+}
+
+/// Replaces a valid leaf PTE at `va` with `raw_swap`, returning the previous PA.
+pub fn install_swap_pte_at<PM: PageTableMapper, I: TLBInvalidator>(
+    pml4_table: TPA<PgTableArray<PML4Table>>,
+    va: VA,
+    raw_swap: u64,
+    ctx: &mut WalkContext<PM, I>,
+) -> Result<Option<memory::address::PA>> {
+    let mut old_pa = None;
+    walk_and_modify_region_raw(pml4_table, va.page_region(), ctx, |_, pte| {
+        if pte.is_valid()
+            && let Some(pa) = pte.mapped_address()
+        {
+            old_pa = Some(pa);
+            PTE::from_raw(raw_swap)
+        } else {
+            pte
+        }
+    })?;
+    Ok(old_pa)
+}
+
+/// Restores `raw_swap` into an empty (`0`) leaf PTE slot at `va`.
+pub fn restore_swap_pte_at<PM: PageTableMapper, I: TLBInvalidator>(
+    pml4_table: TPA<PgTableArray<PML4Table>>,
+    va: VA,
+    raw_swap: u64,
+    ctx: &mut WalkContext<PM, I>,
+) -> Result<bool> {
+    let mut restored = false;
+    walk_and_modify_region_raw(pml4_table, va.page_region(), ctx, |_, pte| {
+        if pte.as_raw() == 0 {
+            restored = true;
+            PTE::from_raw(raw_swap)
+        } else {
+            pte
+        }
+    })?;
+    Ok(restored)
+}
+
+/// Clears a non-present `x86_64` swap PTE at `va`, returning its raw value if present.
+pub fn clear_swap_pte_at<PM: PageTableMapper, I: TLBInvalidator>(
+    pml4_table: TPA<PgTableArray<PML4Table>>,
+    va: VA,
+    ctx: &mut WalkContext<PM, I>,
+) -> Result<Option<u64>> {
+    let mut cleared = None;
+    walk_and_modify_region_raw(pml4_table, va.page_region(), ctx, |_, pte| {
+        let raw = pte.as_raw();
+        if crate::paging_arch::SwapPteEntry::decode_x86_64(raw).is_some() {
+            cleared = Some(raw);
+            PTE::invalid()
+        } else {
+            pte
+        }
+    })?;
+    Ok(cleared)
+}
+
 // As with `impl_root_walker!`, a generic impl over `X86PgTableRoot` would
 // conflict with the blanket `Translator` impl in `paging::walk`.
 macro_rules! impl_root_translator {

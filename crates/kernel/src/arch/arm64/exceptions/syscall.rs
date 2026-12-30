@@ -69,6 +69,7 @@ use crate::{
             sys_pkey_alloc, sys_pkey_free, sys_pkey_mprotect,
         },
         process_vm::{sys_process_vm_readv, sys_process_vm_writev},
+        swap::{sys_swapoff, sys_swapon},
         userfaultfd::sys_userfaultfd,
     },
     net::syscalls::{
@@ -975,6 +976,8 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         }
         0xde => sys_mmap(&ctx, arg1, arg2, arg3, arg4, arg5.into(), arg6).await,
         0xdf => Ok(0), // fadvise64_64 is a no-op
+        0xe0 => sys_swapon(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
+        0xe1 => sys_swapoff(&ctx, TUA::from_value(arg1 as _)).await,
         0xe2 => sys_mprotect(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3 as _),
         0xe3 => sys_msync(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3).await,
         0xe8 => sys_mincore(&ctx, arg1, arg2 as _, TUA::from_value(arg3 as _)).await,

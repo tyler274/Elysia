@@ -255,6 +255,29 @@ where
     }
 }
 
+fn apply_leaf_entries<T, F, I>(
+    table: T,
+    region: VirtMemoryRegion,
+    invalidator: &I,
+    operation: &mut WalkOperation<F>,
+) where
+    T: PgTable,
+    T::Descriptor: PageTableEntry<RawDescriptor: PartialEq>,
+    I: TLBInvalidator,
+    F: FnMut(VA, T::Descriptor) -> T::Descriptor,
+{
+    let include_invalid = matches!(operation, WalkOperation::ModifyRaw(_));
+    for va in region.iter_pages() {
+        let desc = table.get_desc(va);
+        if desc.is_valid() || include_invalid {
+            let next = operation.apply(va, desc);
+            if next.as_raw() != desc.as_raw() {
+                table.set_desc(va, next, invalidator);
+            }
+        }
+    }
+}
+
 /// Walks every valid leaf descriptor in `region` within a leaf table `T` and
 /// updates each entry via `operation`.
 pub(crate) fn walk_leaf_table<T, F, PM, I>(
@@ -265,20 +288,16 @@ pub(crate) fn walk_leaf_table<T, F, PM, I>(
 ) -> Result<()>
 where
     T: PgTable,
+    T::Descriptor: PageTableEntry<RawDescriptor: PartialEq>,
     PM: PageTableMapper,
     I: TLBInvalidator,
     F: FnMut(VA, T::Descriptor) -> T::Descriptor,
 {
+    let inv = ctx.invalidator;
     // SAFETY: `table_pa` is a valid leaf page table PA mapped via `ctx.mapper`.
     unsafe {
-        ctx.mapper.with_page_table(table_pa, |pgtable| {
-            let table = T::from_ptr(pgtable);
-            for va in region.iter_pages() {
-                let desc = table.get_desc(va);
-                if desc.is_valid() {
-                    table.set_desc(va, operation.apply(va, desc), ctx.invalidator);
-                }
-            }
+        ctx.mapper.with_page_table(table_pa, |p| {
+            apply_leaf_entries(T::from_ptr(p), region, inv, operation);
         })
     }
 }
