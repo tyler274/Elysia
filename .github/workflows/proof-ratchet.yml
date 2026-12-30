@@ -23,21 +23,33 @@ jobs:
         with:
           persist-credentials: false
 
-      # Ubuntu runners ship jq and mawk; the scan takes about a second.
-      - name: Check formal/proof-ratchet.json against the tree
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          rustflags: ""
+
+      - name: Build elysia-xtask
+        run: cargo build --locked -p elysia-xtask --target x86_64-unknown-linux-gnu
+
+      # Keep scripts/proof-ratchet.sh until cfg-filtered miri_tests/miri_doctests
+      # counting is ported to elysia-xtask proof-ratchet.
+      - name: Check formal/proof-ratchet.json and formal/tcb-ratchet.json against the tree
         run: |
           set -o pipefail
           ./scripts/proof-ratchet.sh 2>&1 | tee proof-ratchet.log
+          ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask proof-ratchet | tee -a proof-ratchet.log
 
-      - name: Check proof-to-code manifest and drift
+      - name: Check proof-to-code manifest and drift (pure-Rust elysia-xtask)
         run: |
           set -o pipefail
-          python3 scripts/test_check_proof_drift.py && python3 scripts/check-proof-drift.py | tee -a proof-ratchet.log
+          ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask proof-drift --self-test | tee -a proof-ratchet.log
+          ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask proof-drift | tee -a proof-ratchet.log
 
-      - name: Check Verus-to-Rust model refinement constant parity
+      - name: Check Verus-to-Rust model refinement constant parity (pure-Rust elysia-xtask)
         run: |
           set -o pipefail
-          python3 scripts/test_check_model_refinement.py && python3 scripts/check-model-refinement.py | tee -a proof-ratchet.log
+          ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask model-refinement --self-test | tee -a proof-ratchet.log
+          ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask model-refinement | tee -a proof-ratchet.log
 
       - name: Summarise
         if: always()
