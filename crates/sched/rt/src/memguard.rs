@@ -25,6 +25,232 @@ use vstd::prelude::*;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub const MAX_MEMGUARD_CORES: usize = 32;
 
+/// Nanoseconds per second used to normalize budgets across heterogeneous periods.
+pub const NS_PER_SEC: u64 = 1_000_000_000;
+
+/// Conservative default aggregate DRAM-transaction ceiling (transactions/sec)
+/// shared across all cores for MemGuard admission (`RT-M8.1b`, `DAB-250`).
+pub const DEFAULT_AGGREGATE_TX_PER_SEC: u64 = 100_000_000;
+
+/// Normalizes `(budget, period_ns)` into an upper-bound transaction rate in
+/// transactions per second using overflow-free ceiling division.
+///
+/// Rounding up prevents cores from bypassing the aggregate DRAM bandwidth
+/// ceiling via shorter periods or fractional rates. Returns `None` if
+/// `period_ns == 0` or the normalized rate exceeds `u64::MAX`.
+pub const fn budget_rate_tx_per_sec(budget: u64, period_ns: u64) -> Option<u64> {
+    if period_ns == 0 {
+        return None;
+    }
+    if budget == 0 {
+        return Some(0);
+    }
+    let num = (budget as u128) * (NS_PER_SEC as u128);
+    let den = period_ns as u128;
+    let rate = ((num - 1) / den) + 1;
+    if rate > (u64::MAX as u128) {
+        None
+    } else {
+        Some(rate as u64)
+    }
+}
+
+/// Truthful capability gate for AArch64 PMUv3 overflow interrupts.
+///
+/// Regulated MemGuard requires both an architectural PMUv3 implementation
+/// (`1 <= pmu_ver < 0xF`) and a wired GIC PMU overflow PPI handler.
+pub const fn aarch64_pmu_overflow_irq_available(gic_pmu_ppi_wired: bool, pmu_ver: u8) -> bool {
+    gic_pmu_ppi_wired && pmu_ver >= 1 && pmu_ver != 0xF
+}
+
+/// Per-core normalized bandwidth reservation recorded in [`AggregateAdmission`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CoreRateEntry {
+    /// Whether this core currently holds a MemGuard reservation.
+    pub active: bool,
+    /// Whether this core is throttled on PMU overflow (`false` = monitor-only).
+    pub regulated: bool,
+    /// Admitted per-period transaction budget.
+    pub budget: u64,
+    /// Admitted regulation period in nanoseconds.
+    pub period_ns: u64,
+    /// Upper-bound normalized rate in transactions per second.
+    pub rate_tx_per_sec: u64,
+}
+
+/// Aggregate multi-core DRAM bandwidth admission table (`RT-M8.1b`, `DAB-250`).
+///
+/// Enforces `sum(active_rate_tx_per_sec) <= ceiling_tx_per_sec` across all
+/// [`MAX_MEMGUARD_CORES`] cores simultaneously, normalizing each core's
+/// `(budget, period_ns)` via ceiling division so heterogeneous periods cannot
+/// oversubscribe the guaranteed DRAM bandwidth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AggregateAdmission {
+    ceiling_tx_per_sec: u64,
+    entries: [CoreRateEntry; MAX_MEMGUARD_CORES],
+}
+
+impl AggregateAdmission {
+    /// Creates an empty admission table enforcing `ceiling_tx_per_sec`.
+    pub const fn new(ceiling_tx_per_sec: u64) -> Self {
+        let empty = CoreRateEntry {
+            active: false,
+            regulated: false,
+            budget: 0,
+            period_ns: 0,
+            rate_tx_per_sec: 0,
+        };
+        Self {
+            ceiling_tx_per_sec,
+            entries: [empty; MAX_MEMGUARD_CORES],
+        }
+    }
+
+    /// Configured aggregate ceiling in transactions per second.
+    #[inline]
+    pub const fn ceiling_tx_per_sec(&self) -> u64 {
+        self.ceiling_tx_per_sec
+    }
+
+    /// Sum of reserved normalized rates across all active cores (saturating).
+    pub const fn total_reserved_rate(&self) -> u64 {
+        let mut total: u64 = 0;
+        let mut i: usize = 0;
+        while i < MAX_MEMGUARD_CORES {
+            if self.entries[i].active {
+                total = total.saturating_add(self.entries[i].rate_tx_per_sec);
+            }
+            i += 1;
+        }
+        total
+    }
+
+    /// Unallocated bandwidth remaining below the aggregate ceiling.
+    #[inline]
+    pub const fn remaining_rate(&self) -> u64 {
+        self.ceiling_tx_per_sec
+            .saturating_sub(self.total_reserved_rate())
+    }
+
+    /// Number of cores with active reservations.
+    pub const fn active_cores(&self) -> usize {
+        let mut n: usize = 0;
+        let mut i: usize = 0;
+        while i < MAX_MEMGUARD_CORES {
+            if self.entries[i].active {
+                n += 1;
+            }
+            i += 1;
+        }
+        n
+    }
+
+    /// Reservation currently held by `core`, or `None` if out of range.
+    #[inline]
+    pub const fn entry(&self, core: usize) -> Option<CoreRateEntry> {
+        if core < MAX_MEMGUARD_CORES {
+            Some(self.entries[core])
+        } else {
+            None
+        }
+    }
+
+    /// Returns `true` iff the checked sum of active core rates does not exceed
+    /// `ceiling_tx_per_sec`.
+    pub fn is_valid(&self) -> bool {
+        let mut total: u64 = 0;
+        let mut i: usize = 0;
+        while i < MAX_MEMGUARD_CORES {
+            if self.entries[i].active {
+                match total.checked_add(self.entries[i].rate_tx_per_sec) {
+                    Some(next) => total = next,
+                    None => return false,
+                }
+            }
+            i += 1;
+        }
+        total <= self.ceiling_tx_per_sec
+    }
+
+    /// Updates the aggregate ceiling, failing closed with
+    /// [`RtError::BandwidthExceeded`] if active reservations exceed the new cap.
+    pub fn set_ceiling(&mut self, ceiling_tx_per_sec: u64) -> Result<(), RtError> {
+        let mut total: u64 = 0;
+        let mut i: usize = 0;
+        while i < MAX_MEMGUARD_CORES {
+            if self.entries[i].active {
+                match total.checked_add(self.entries[i].rate_tx_per_sec) {
+                    Some(next) => total = next,
+                    None => return Err(RtError::BandwidthExceeded),
+                }
+            }
+            i += 1;
+        }
+        if total > ceiling_tx_per_sec {
+            return Err(RtError::BandwidthExceeded);
+        }
+        self.ceiling_tx_per_sec = ceiling_tx_per_sec;
+        Ok(())
+    }
+
+    /// Atomically admits or updates `core`'s reservation against the aggregate
+    /// ceiling.
+    ///
+    /// On any error, `self.entries[core]` and all other slots remain unchanged.
+    /// Returns the new aggregate reserved rate on success.
+    pub fn try_admit(
+        &mut self,
+        core: usize,
+        budget: u64,
+        period_ns: u64,
+        regulated: bool,
+    ) -> Result<u64, RtError> {
+        if core >= MAX_MEMGUARD_CORES {
+            return Err(RtError::InvalidCoreBinding);
+        }
+        if period_ns == 0 || (regulated && budget == 0) {
+            return Err(RtError::InvalidSchedule);
+        }
+        let rate = match budget_rate_tx_per_sec(budget, period_ns) {
+            Some(r) => r,
+            None => return Err(RtError::BandwidthExceeded),
+        };
+        let mut other_total: u64 = 0;
+        let mut i: usize = 0;
+        while i < MAX_MEMGUARD_CORES {
+            if i != core && self.entries[i].active {
+                match other_total.checked_add(self.entries[i].rate_tx_per_sec) {
+                    Some(next) => other_total = next,
+                    None => return Err(RtError::BandwidthExceeded),
+                }
+            }
+            i += 1;
+        }
+        let next_total = match other_total.checked_add(rate) {
+            Some(next) => next,
+            None => return Err(RtError::BandwidthExceeded),
+        };
+        if next_total > self.ceiling_tx_per_sec {
+            return Err(RtError::BandwidthExceeded);
+        }
+        self.entries[core] = CoreRateEntry {
+            active: true,
+            regulated,
+            budget,
+            period_ns,
+            rate_tx_per_sec: rate,
+        };
+        Ok(next_total)
+    }
+
+    /// Releases `core`'s reservation, freeing its bandwidth for other cores.
+    pub fn release(&mut self, core: usize) {
+        if core < MAX_MEMGUARD_CORES {
+            self.entries[core] = CoreRateEntry::default();
+        }
+    }
+}
+
 /// Per-core MemGuard budget.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1030,5 +1256,80 @@ mod tests {
         assert!(!desc.counter_overflowed(1 << 2));
         assert!(!desc.counter_overflowed(0));
         assert!(!bad_idx.counter_overflowed(u64::MAX));
+    }
+
+    #[test]
+    fn budget_rate_normalizes_with_ceiling_division() {
+        assert_eq!(budget_rate_tx_per_sec(100, 0), None);
+        assert_eq!(budget_rate_tx_per_sec(0, 1_000), Some(0));
+        assert_eq!(budget_rate_tx_per_sec(256, 10_000_000), Some(25_600));
+        // Fractional rate rounds up so shorter periods cannot under-account.
+        assert_eq!(budget_rate_tx_per_sec(1, NS_PER_SEC + 1), Some(1));
+        assert_eq!(budget_rate_tx_per_sec(3, 2_000_000_000), Some(2));
+        assert_eq!(budget_rate_tx_per_sec(u64::MAX, 1), None);
+        assert_eq!(budget_rate_tx_per_sec(u64::MAX, NS_PER_SEC), Some(u64::MAX));
+    }
+
+    #[test]
+    fn aggregate_admission_enforces_multicore_ceiling_and_rolls_back() {
+        let mut adm = AggregateAdmission::new(100_000);
+        assert!(adm.is_valid());
+        assert_eq!(adm.active_cores(), 0);
+        assert_eq!(adm.remaining_rate(), 100_000);
+
+        // Core 0: 600 tx / 10ms = 60,000 tx/s.
+        assert_eq!(adm.try_admit(0, 600, 10_000_000, true), Ok(60_000));
+        // Core 1: 40 tx / 1ms = 40,000 tx/s (heterogeneous period fits exactly).
+        assert_eq!(adm.try_admit(1, 40, 1_000_000, true), Ok(100_000));
+        assert_eq!(adm.active_cores(), 2);
+        assert_eq!(adm.remaining_rate(), 0);
+
+        // Core 2 cannot oversubscribe, and existing entries remain untouched.
+        assert_eq!(
+            adm.try_admit(2, 1, NS_PER_SEC, true),
+            Err(RtError::BandwidthExceeded)
+        );
+        // Core 0 re-admission above remaining ceiling fails atomically.
+        let prev0 = adm.entry(0);
+        assert_eq!(
+            adm.try_admit(0, 601, 10_000_000, true),
+            Err(RtError::BandwidthExceeded)
+        );
+        assert_eq!(adm.entry(0), prev0);
+        assert_eq!(adm.total_reserved_rate(), 100_000);
+
+        // Shrinking the ceiling below active reservation fails closed.
+        assert_eq!(adm.set_ceiling(99_999), Err(RtError::BandwidthExceeded));
+        assert_eq!(adm.ceiling_tx_per_sec(), 100_000);
+
+        // Releasing Core 1 frees bandwidth for Core 2 and allows lowering ceiling.
+        adm.release(1);
+        assert_eq!(adm.active_cores(), 1);
+        assert_eq!(adm.remaining_rate(), 40_000);
+        assert_eq!(adm.try_admit(2, 400, 10_000_000, false), Ok(100_000));
+        adm.release(0);
+        assert!(adm.set_ceiling(40_000).is_ok());
+
+        // Validation guards.
+        assert_eq!(
+            adm.try_admit(MAX_MEMGUARD_CORES, 1, NS_PER_SEC, true),
+            Err(RtError::InvalidCoreBinding)
+        );
+        assert_eq!(
+            adm.try_admit(0, 0, NS_PER_SEC, true),
+            Err(RtError::InvalidSchedule)
+        );
+        assert_eq!(adm.try_admit(0, 10, 0, true), Err(RtError::InvalidSchedule));
+        assert!(adm.is_valid());
+    }
+
+    #[test]
+    fn aarch64_pmu_overflow_irq_gating_is_truthful() {
+        assert!(!aarch64_pmu_overflow_irq_available(false, 6));
+        assert!(!aarch64_pmu_overflow_irq_available(false, 1));
+        assert!(!aarch64_pmu_overflow_irq_available(true, 0));
+        assert!(!aarch64_pmu_overflow_irq_available(true, 0xF));
+        assert!(aarch64_pmu_overflow_irq_available(true, 1));
+        assert!(aarch64_pmu_overflow_irq_available(true, 6));
     }
 }

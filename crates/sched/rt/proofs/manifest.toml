@@ -119,3 +119,18 @@ DET_LOCK_ENGAGED = 1
 DET_LOCK_SEALED = 2
 X3D_CCD0 = 0
 X3D_CCD1 = 1
+
+[[entry]]
+proof = "verus/memguard_aggregate_invariants.rs"
+targets = ["../src/memguard.rs"]
+symbols = [
+  "AggregateAdmission",
+  "CoreRateEntry",
+  "budget_rate_tx_per_sec",
+  "aarch64_pmu_overflow_irq_available",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_MEMGUARD_CORES = 32
+NS_PER_SEC = 1000000000

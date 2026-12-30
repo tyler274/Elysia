@@ -19,7 +19,8 @@ use perf::pmu::MemGuardCounterPlan;
 use rt::{
     RtError,
     memguard::{
-        CoreBudget, CoreMonitor, MAX_MEMGUARD_CORES, MemGuardConfig, PmuSupport, Regulation,
+        AggregateAdmission, CoreBudget, CoreMonitor, DEFAULT_AGGREGATE_TX_PER_SEC,
+        MAX_MEMGUARD_CORES, MemGuardConfig, PmuSupport, Regulation,
     },
 };
 
@@ -100,6 +101,8 @@ impl CoreMemGuardSlot {
 
 static CORES: [CoreMemGuardSlot; MAX_MEMGUARD_CORES] =
     [const { CoreMemGuardSlot::new() }; MAX_MEMGUARD_CORES];
+static ADMISSION: SpinLock<AggregateAdmission> =
+    SpinLock::new(AggregateAdmission::new(DEFAULT_AGGREGATE_TX_PER_SEC));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
@@ -200,7 +203,8 @@ pub fn probe_platform_plan() -> Option<MemGuardCounterPlan> {
         let caps = ArmPmuV3Capabilities::from_sysregs(dfr0, pmcr, pmceid0, pmceid1);
         // No GIC PMU overflow PPI driver is wired on AArch64 yet; report count-only
         // so regulated admission fails closed.
-        select_arm_memguard_counter(caps, 0, false).ok()
+        let irq_avail = rt::memguard::aarch64_pmu_overflow_irq_available(false, pmu_ver);
+        select_arm_memguard_counter(caps, 0, irq_avail).ok()
     }
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
@@ -386,6 +390,8 @@ pub fn configure_core(core: usize, budget: u64, period_ns: u64, flags: u64) -> R
         slot.throttled.store(false, Ordering::Release);
         slot.period_end_ns.store(0, Ordering::Release);
         slot.armed.store(false, Ordering::Release);
+        drop(st);
+        ADMISSION.lock_save_irq().release(core);
         return Ok(0);
     }
 
@@ -402,6 +408,10 @@ pub fn configure_core(core: usize, budget: u64, period_ns: u64, flags: u64) -> R
     if core != CpuId::this().value() {
         return Err(KernelError::InvalidValue);
     }
+    ADMISSION
+        .lock_save_irq()
+        .try_admit(core, budget, period_ns, regulated)
+        .map_err(map_rt_err)?;
 
     let irq_enabled = regulated && plan.is_regulatable();
     let preload = monitor.programmed();
@@ -531,15 +541,22 @@ pub fn format_status(w: &mut impl Write) -> fmt::Result {
         ),
         None => ("none", "none", 0, false),
     };
+    let (agg_used, agg_cap) = {
+        let adm = ADMISSION.lock_save_irq();
+        (adm.total_reserved_rate(), adm.ceiling_tx_per_sec())
+    };
     writeln!(
         w,
-        "memguard: availability={} provenance={} backend={} event={} counter_bits={} overflow_irq={}",
+        "memguard: availability={} provenance={} backend={} event={} counter_bits={} overflow_irq={} overflow_irq_available={} agg_reserved_tx_s={} agg_ceiling_tx_s={}",
         availability_str(pmu),
         prov.as_str(),
         backend,
         event,
         bits,
         irq,
+        irq,
+        agg_used,
+        agg_cap,
     )?;
 
     let cpus = ArchImpl::cpu_count().min(MAX_MEMGUARD_CORES);
