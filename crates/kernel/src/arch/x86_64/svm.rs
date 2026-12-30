@@ -121,6 +121,16 @@ impl SvmVsmBackend {
         self.caps
     }
 
+    /// Returns the maximum supported nested virtualization depth (`MAX_DISPATCH_DEPTH`)
+    /// when AMD SVM hardware is usable, or `0` otherwise.
+    pub const fn nested_depth_supported(&self) -> u8 {
+        if self.caps.is_some() {
+            crate::drivers::vmm::nested_multi::MAX_DISPATCH_DEPTH
+        } else {
+            0
+        }
+    }
+
     /// Locks the pinned `CR0`/`CR4`/`EFER`/`LSTAR`/`CSTAR` baseline from L0.
     #[allow(dead_code)]
     pub fn lock_pinned_regs(

@@ -153,9 +153,13 @@ impl SysfsAttrOps for KvmAmdNestedAttr {
     }
     fn read(&self) -> Result<String> {
         #[cfg(target_arch = "x86_64")]
-        let enabled = crate::arch::x86_64::svm::probe_vsm_backend()
-            .capabilities()
-            .is_some();
+        let enabled = {
+            let vsm = crate::arch::x86_64::svm::probe_vsm_backend();
+            let depth = vsm.nested_depth_supported();
+            vsm.capabilities().is_some()
+                && depth > 0
+                && crate::drivers::vmm::nested_multi::validate_nested_depth(depth).is_ok()
+        };
         #[cfg(not(target_arch = "x86_64"))]
         let enabled = false;
         Ok(String::from(proc_fmt::format_kvm_nested_param(enabled)))
