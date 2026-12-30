@@ -26,7 +26,9 @@ fn unused_inodes_arithmetic_never_underflows_or_overflows() {
     let ipg: u32 = kani::any();
     let unused: u32 = kani::any();
     let inode_num: u32 = kani::any();
-    kani::assume(ipg > 0);
+    if ipg == 0 {
+        return;
+    }
 
     match ext4plus::checked_used_inode_prefix(ipg, unused) {
         None => {
@@ -51,15 +53,13 @@ fn unused_inodes_arithmetic_never_underflows_or_overflows() {
 #[cfg(kani)]
 #[kani::proof]
 fn next_bg_id_is_bounded_and_bijective_over_window() {
-    let start_bg: u32 = kani::any();
-    let step1: u32 = kani::any();
-    let step2: u32 = kani::any();
-    let bg_count: u32 = kani::any();
-    kani::assume(bg_count > 0);
-    kani::assume(bg_count <= 256);
-    kani::assume(start_bg < bg_count);
-    kani::assume(step1 < bg_count);
-    kani::assume(step2 < bg_count);
+    let bg_count = u32::from(kani::any::<u8>()) + 1;
+    let start_bg = u32::from(kani::any::<u8>());
+    let step1 = u32::from(kani::any::<u8>());
+    let step2 = u32::from(kani::any::<u8>());
+    if !(start_bg < bg_count && step1 < bg_count && step2 < bg_count) {
+        return;
+    }
 
     let id1 = ext4plus::next_bg_id(start_bg, step1, bg_count);
     let id2 = ext4plus::next_bg_id(start_bg, step2, bg_count);
