@@ -1,28 +1,21 @@
-use crate::drivers::fs::proc::{proc_id, static_attr};
-use crate::fs::open_file::OpenFile;
-use crate::process::fd_table::Fd;
-use crate::process::ptrace::check_ptrace_or_vm_access;
-use crate::process::{Tid, find_task_by_tid};
-use crate::sched::current_work;
-use alloc::borrow::ToOwned;
-use alloc::boxed::Box;
-use alloc::format;
-use alloc::string::ToString;
-use alloc::sync::Arc;
-use alloc::vec::Vec;
+use crate::{
+    drivers::fs::proc::{proc_id, static_attr},
+    fs::open_file::OpenFile,
+    process::{Tid, fd_table::Fd, find_task_by_tid, ptrace::check_ptrace_or_vm_access},
+    sched::current_work,
+};
+use alloc::{borrow::ToOwned, boxed::Box, format, string::ToString, sync::Arc, vec::Vec};
 use async_trait::async_trait;
-use elysia_lib::error::Result;
-use elysia_lib::error::{FsError, KernelError};
-use elysia_lib::fs::attr::FileAttr;
-use elysia_lib::fs::pathbuf::PathBuf;
-use elysia_lib::fs::{DirStream, Dirent, FileType, Inode, InodeId, SimpleDirStream, SimpleFile};
+use elysia_lib::{
+    error::{FsError, KernelError, Result},
+    fs::{
+        DirStream, Dirent, FileType, Inode, InodeId, SimpleDirStream, SimpleFile, attr::FileAttr,
+        pathbuf::PathBuf,
+    },
+};
 
 fn fd_entry_type(fd_info: bool) -> FileType {
-    if fd_info {
-        FileType::File
-    } else {
-        FileType::Symlink
-    }
+    [FileType::Symlink, FileType::File][usize::from(fd_info)]
 }
 
 pub struct ProcFdInode {
@@ -32,12 +25,8 @@ pub struct ProcFdInode {
 }
 
 impl ProcFdInode {
-    pub fn new(tid: Tid, fd_info: bool, inode_id: InodeId) -> Self {
-        Self {
-            id: inode_id,
-            tid,
-            fd_info,
-        }
+    pub fn new(tid: Tid, fd_info: bool, id: InodeId) -> Self {
+        Self { id, tid, fd_info }
     }
 
     fn dir_name(&self) -> &str {
@@ -58,17 +47,12 @@ impl Inode for ProcFdInode {
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
         let fd: i32 = name.parse().map_err(|_| FsError::NotFound)?;
         let task = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
-        let fd_table = task.fd_table.lock_save_irq();
-        if fd_table.get(Fd(fd)).is_none() {
-            return Err(FsError::NotFound.into());
-        }
-        let inode_id = proc_id(&[&self.tid.value().to_string(), self.dir_name(), name]);
-        Ok(Arc::new(ProcFdFile::new(
-            self.tid,
-            self.fd_info,
-            fd,
-            inode_id,
-        )))
+        task.fd_table
+            .lock_save_irq()
+            .get(Fd(fd))
+            .ok_or(FsError::NotFound)?;
+        let id = proc_id(&[&self.tid.value().to_string(), self.dir_name(), name]);
+        Ok(Arc::new(ProcFdFile::new(self.tid, self.fd_info, fd, id)))
     }
 
     async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
@@ -103,9 +87,9 @@ pub struct ProcFdFile {
 }
 
 impl ProcFdFile {
-    pub fn new(tid: Tid, fd_info: bool, fd: i32, inode_id: InodeId) -> Self {
+    pub fn new(tid: Tid, fd_info: bool, fd: i32, id: InodeId) -> Self {
         Self {
-            id: inode_id,
+            id,
             tid,
             fd_info,
             fd,

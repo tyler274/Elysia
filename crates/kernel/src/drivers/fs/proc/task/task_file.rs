@@ -1,23 +1,21 @@
 //! `/proc/<pid>/*` kernel facade backed by [`proc_fmt`].
 
-use crate::drivers::fs::proc::{map_proc_err, static_attr};
 use crate::{
-    drivers::fs::cgroup::cgroup_path_for_thread_group,
+    drivers::fs::{
+        cgroup::cgroup_path_for_thread_group,
+        proc::{map_proc_err, static_attr},
+    },
     process::{Tid, find_task_by_tid},
     sched::current_work,
 };
-use alloc::boxed::Box;
-use alloc::format;
-use alloc::string::ToString;
-use alloc::sync::Arc;
-use alloc::vec::Vec;
+use alloc::{boxed::Box, format, string::ToString, sync::Arc, vec::Vec};
 use async_trait::async_trait;
 use core::{any::Any, sync::atomic::Ordering};
-use elysia_lib::error::{FsError, KernelError};
-use elysia_lib::fs::attr::FileAttr;
-use elysia_lib::fs::pathbuf::PathBuf;
-use elysia_lib::fs::{DirStream, FileType, Inode, InodeId};
-use elysia_lib::proc::caps::CapabilitiesFlags;
+use elysia_lib::{
+    error::{FsError, KernelError},
+    fs::{DirStream, FileType, Inode, InodeId, attr::FileAttr, pathbuf::PathBuf},
+    proc::caps::CapabilitiesFlags,
+};
 pub use proc_fmt::TaskFileType;
 use proc_fmt::task_fmt::{
     CapMasks, TaskStatRow, UsernsCallerCreds, UsernsMapState, VmaSpan, apply_userns_write,
@@ -25,6 +23,13 @@ use proc_fmt::task_fmt::{
     format_userns_file, summarize_vmas, task_file_requires_ptrace, task_file_truncatable,
 };
 use proc_fmt::{MapsVmaRow, parse_oom_score_adj};
+
+pub(crate) fn mnt_ns_ino(task: &crate::process::Task) -> u64 {
+    match task.mount_ns.lock_save_irq().as_ref() {
+        None => proc_fmt::INIT_MNT_NS_INO,
+        Some(ns) => proc_fmt::derived_mnt_ns_ino(Arc::as_ptr(ns) as usize as u64),
+    }
+}
 
 pub struct ProcTaskFileInode {
     id: InodeId,
@@ -34,9 +39,9 @@ pub struct ProcTaskFileInode {
 }
 
 impl ProcTaskFileInode {
-    pub fn new(tid: Tid, file_type: TaskFileType, process_stats: bool, inode_id: InodeId) -> Self {
+    pub fn new(tid: Tid, file_type: TaskFileType, process_stats: bool, id: InodeId) -> Self {
         Self {
-            id: inode_id,
+            id,
             process_stats,
             tid,
             file_type,
@@ -172,6 +177,7 @@ impl ProcTaskFileInode {
             TaskFileType::Mountinfo => {
                 return Ok(crate::drivers::fs::proc::render_mountinfo(Some(&task)));
             }
+            TaskFileType::NsMnt => proc_fmt::format_ns_link("mnt", mnt_ns_ino(&task)),
         };
         Ok(text.into_bytes())
     }
@@ -274,6 +280,7 @@ impl Inode for ProcTaskFileInode {
             FileType::File
         };
         let mut attr = static_attr(ftype, self.file_type.mode_bits());
+        attr.id = self.id;
         if let Some(task) = find_task_by_tid(self.tid) {
             let creds = task.creds.lock_save_irq();
             attr.uid = creds.uid();
@@ -306,7 +313,14 @@ impl Inode for ProcTaskFileInode {
                 .as_ref()
                 .map(|e| e.as_str().to_string().into())
                 .ok_or_else(|| FsError::NotFound.into()),
+            TaskFileType::NsMnt => Ok(proc_fmt::format_ns_link("mnt", mnt_ns_ino(&task)).into()),
             _ => Err(KernelError::NotSupported),
         }
+    }
+
+    async fn follow_link(&self) -> elysia_lib::error::Result<Option<Arc<dyn Inode>>> {
+        Ok(matches!(self.file_type, TaskFileType::NsMnt).then(|| {
+            crate::drivers::fs::proc::ProcTextFile::new(self.id, 0o444, Vec::new) as Arc<dyn Inode>
+        }))
     }
 }
