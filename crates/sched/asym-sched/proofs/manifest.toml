@@ -1,0 +1,12 @@
+# Colocated proof manifest for crates/sched/asym-sched (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/asym_assurance_invariants.rs"
+targets = [
+  "../src/assurance_oracle/mod.rs",
+  "../src/assurance_oracle/assurance.rs",
+  "../src/assurance_oracle/topology.rs",
+  "../src/assurance_oracle/migration.rs",
+]
+symbols = ["assurance", "kani_proofs"]
+binding = "model-bound"

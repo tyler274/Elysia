@@ -1,0 +1,68 @@
+# Colocated proof manifest for crates/core/proc-dir (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/m45_16_procfs_mountinfo_invariants.rs"
+targets = [
+  "../src/lib.rs",
+  "../../proc-fmt/src/lib.rs",
+  "../../../fs/fs-sys/src/lib.rs",
+  "../../../fs/fs-dev/src/lib.rs",
+]
+symbols = [
+  "ProcRootEntry",
+  "MountInfoRow",
+  "MountTable",
+  "needs_mount_escape",
+  "encode_octal_escape",
+  "push_escaped_mount_field",
+  "push_mountinfo_line",
+  "push_proc_mounts_line",
+  "validate_modprobe_bytes",
+  "validate_modprobe_path",
+  "format_kvm_nested_param",
+  "validate_symlink_target",
+  "MAX_MOUNTINFO_ENTRIES",
+  "MAX_MOUNTINFO_BYTES",
+  "MAX_MOUNT_FIELD_LEN",
+  "MAX_MODPROBE_PATH_LEN",
+  "MAX_DEVFS_NODES",
+  "MAX_SYMLINK_TARGET_LEN",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_MOUNTINFO_ENTRIES = 256
+MAX_MOUNTINFO_BYTES = 65536
+MAX_MOUNT_FIELD_LEN = 1024
+MAX_MODPROBE_PATH_LEN = 255
+MAX_DEVFS_NODES = 4096
+MAX_SYMLINK_TARGET_LEN = 4096
+
+[[entry]]
+proof = "verus/w74g_perf_stat_procdir_cpufreq_invariants.rs"
+targets = [
+  "../src/lib.rs",
+  "../../../fs/open-flags/src/lib.rs",
+  "../../../fs/seek/src/lib.rs",
+  "../../../fs/stat/src/lib.rs",
+  "../../../fs/statfs-abi/src/lib.rs",
+  "../../../sched/cpufreq/src/lib.rs",
+  "../../../sched/cpufreq/src/uclamp.rs",
+  "../../../sched/cpufreq/src/pelt.rs",
+]
+symbols = [
+  "parse_proc_root_entry_bytes",
+  "format_pid_decimal",
+  "merge_status_flags",
+  "effective_frsize",
+  "normalize_frsize",
+  "statx_mode_for_mask",
+  "resolve_seek_checked",
+  "resolve_pstate_khz",
+  "UclampRange",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_PID_DECIMAL_LEN = 10
+UCLAMP_BUCKETS = 20

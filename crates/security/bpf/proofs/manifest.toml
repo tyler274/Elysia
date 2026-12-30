@@ -88,3 +88,129 @@ proof = "lean/M45_28BpfVerifierParity.lean"
 targets = ["../src/uapi.rs", "../src/verifier.rs"]
 symbols = ["BpfProgDetachAttr", "VerifierMapInfo"]
 binding = "model-bound"
+
+[[entry]]
+proof = "verus/bpf_hooks_invariants.rs"
+targets = ["../src/hooks.rs"]
+symbols = ["BPF_HOOKS_CMDLINE_KEY", "BpfHookProfile"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/bpf_maps_stream_invariants.rs"
+targets = ["../src/maps.rs", "../src/stream.rs"]
+symbols = ["BPF_RINGBUF_BUSY_BIT", "BPF_RINGBUF_DISCARD_BIT"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/bpf_pcc_invariants.rs"
+targets = ["../src/pcc.rs"]
+symbols = ["PccRegFact", "PccRegKind"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/bpf_verifier_invariants.rs"
+targets = ["../src/verifier.rs"]
+symbols = ["AbstractState", "DEFAULT_ARENA_SIZE"]
+binding = "model-bound"
+
+[entry.constants]
+DEFAULT_ARENA_SIZE = 65536
+
+[[entry]]
+proof = "verus/ebpf74_verifier_invariants.rs"
+targets = [
+  "../src/ebpf74/scev.rs",
+  "../src/ebpf74/callx.rs",
+  "../src/ebpf74/unwind.rs",
+  "../src/ebpf74/mldsa.rs",
+]
+symbols = [
+  "verify_scev_bound",
+  "validate_callx_target",
+  "validate_unwind_goto",
+  "MlDsaLevel",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/m45_30_bpf_cgroup_firewall.rs"
+targets = [
+  "../src/cgroup_attach.rs",
+  "../src/uapi.rs",
+  "../../../fs/fs-cgroup/src/lib.rs",
+]
+symbols = [
+  "CgroupBpfAttachTable",
+  "validate_cgroup_attach_flags",
+  "BpfProgAttachAttr",
+  "apply_subtree_control_update",
+  "validate_controller_delegation",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_CGROUP_ATTACHES = 256
+BPF_F_ALLOW_OVERRIDE = 1
+BPF_F_ALLOW_MULTI = 2
+BPF_F_REPLACE = 4
+BPF_CGROUP_ATTACH_FLAGS_MASK = 7
+
+[[entry]]
+proof = "lean/M45_30BpfCgroupFirewall.lean"
+targets = ["../src/cgroup_attach.rs", "../../../fs/fs-cgroup/src/lib.rs"]
+symbols = ["CgroupBpfAttachTable", "validate_cgroup_attach_flags", "apply_subtree_control_update"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/m45_32_firewall_bpf_cgroup_live.rs"
+targets = [
+  "../src/tnum.rs",
+  "../src/verifier.rs",
+  "../../../net/net-fw/src/control.rs",
+]
+symbols = [
+  "Tnum",
+  "RegBounds",
+  "subsumes",
+  "state_subsumes",
+  "NftControlPlane",
+  "encode_nlmsg_done",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_TABLES = 8
+MAX_PRUNE_STATES_PER_PC = 32
+NLMSG_DONE = 3
+NLM_F_MULTI = 2
+NLM_F_DUMP = 768
+
+[[entry]]
+proof = "lean/M45_32FirewallBpfCgroupLive.lean"
+targets = [
+  "../src/tnum.rs",
+  "../src/verifier.rs",
+  "../../../net/net-fw/src/control.rs",
+]
+symbols = ["Tnum", "subsumes", "NftControlPlane"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/pt2_redteam_ebpf_iouring_invariants.rs"
+targets = [
+  "../src/verifier.rs",
+  "../src/ebpf74/callx.rs",
+  "../src/ebpf74/loader.rs",
+  "../../oci-sandbox/src/oci_containment/dataset.rs",
+]
+symbols = ["validate_callx_target_words", "LoaderSlotTable", "DatasetPool"]
+binding = "model-bound"
+
+[entry.constants]
+SLOT_VERIFYING = 1
+SLOT_VERIFIED = 2
+SLOT_REJECTED = 4
+DATASET_ALLOCATING = 1
+DATASET_MOUNTED = 2
+DATASET_REAPING = 3
+BPF_INSN_BYTES = 8

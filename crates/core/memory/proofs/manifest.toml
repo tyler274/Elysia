@@ -14,3 +14,62 @@ targets = ["../src/rand_kva_guard.rs"]
 symbols = ["KvaArch", "KvaRegionKind", "GuardedRegion", "RandKvaGuardState", "compute_randomized_base", "entropy_bits_for_window", "overlaps_removed_direct_map"]
 constants = { MIN_KVA_ENTROPY_BITS = 16, X86_64_REMOVED_DIRECT_MAP_BASE = 18446612682070032384, X86_64_REMOVED_DIRECT_MAP_SIZE = 70368744177664, ARM64_REMOVED_DIRECT_MAP_BASE = 18446462598732840960, ARM64_REMOVED_DIRECT_MAP_SIZE = 70368744177664, MIN_LEAD_GUARD_PAGES = 1, MIN_TRAIL_GUARD_PAGES = 1 }
 binding = "model-bound"
+
+[[entry]]
+proof = "verus/asi_memfd_secret_invariants.rs"
+targets = ["../src/asi_secret.rs", "../../../kernel/src/memory/memfd_secret.rs"]
+symbols = [
+  "AsiFrameEntry",
+  "AsiMode",
+  "BarrierPlan",
+  "CpuSpecCaps",
+  "FrameClass",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/page_table_wx_invariants.rs"
+targets = ["../src/paging/permissions.rs"]
+symbols = ["PtePermissions", "from_cow"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/dab_1829_boot_gap_map.rs"
+targets = ["../src/boot_gap_map.rs", "../../../kernel/src/arch/x86_64/boot/paging.rs"]
+symbols = [
+  "MAX_GAP_RANGES",
+  "PhysRange",
+  "align_page_range_above",
+  "subtract_phys_range_list",
+  "collect_uncovered_page_ranges",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_GAP_RANGES = 64
+
+[[entry]]
+proof = "verus/w73b_core_mem_clone_sync_invariants.rs"
+targets = [
+  "../src/region.rs",
+  "../src/paging/permissions.rs",
+  "../../clone/src/lib.rs",
+  "../../exit-state/src/lib.rs",
+  "../../wait/src/lib.rs",
+]
+symbols = [
+  "checked_overlaps",
+  "checked_wx",
+  "validate_clone3_args",
+  "can_transition_lifecycle",
+  "checked_status_signal_exit",
+]
+binding = "model-bound"
+
+[entry.constants]
+CLONE3_MIN_ARGS_SIZE = 64
+CLONE3_MAX_ARGS_SIZE = 4096
+CLONE3_STACK_ALIGN = 16
+CLONE3_MAX_SET_TID_DEPTH = 32
+CLONE3_MAX_EXIT_SIGNAL = 64
+MAX_WAIT_SIGNAL = 64

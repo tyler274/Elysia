@@ -1,0 +1,13 @@
+# Colocated proof manifest for crates/drivers/pci (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/pcie_switch_invariants.rs"
+targets = ["../src/switch.rs", "../../linuxkpi/src/mmio.rs"]
+symbols = [
+  "BusRange",
+  "MmioWindow",
+  "contains",
+  "contains_addr",
+  "contains_bus",
+]
+binding = "model-bound"

@@ -1,0 +1,47 @@
+# Colocated proof manifest for crates/core/proc-vm (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/vma_cow_invariants.rs"
+targets = ["../src/lib.rs"]
+symbols = ["BRK_PERMISSIONS", "ProcessVM"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/vma_tree_invariants.rs"
+targets = ["../src/lib.rs"]
+symbols = ["BRK_PERMISSIONS", "ProcessVM"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/m53_3_boot_load_perf.rs"
+targets = ["../src/exec_plan.rs", "../../../sched/sched-policy/src/lib.rs"]
+symbols = [
+  "MAX_EXEC_PH_TABLE_BYTES",
+  "INLINE_PHDR_BUF_BYTES",
+  "MAX_EXEC_INTERP_BYTES",
+  "AT_RANDOM_SIZE",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_EXEC_PH_TABLE_BYTES = 65536
+INLINE_PHDR_BUF_BYTES = 512
+MAX_EXEC_INTERP_BYTES = 4096
+AT_RANDOM_SIZE = 16
+
+[[entry]]
+proof = "lean/M53_3BootLoadPerf.lean"
+targets = ["../src/exec_plan.rs", "../../../sched/sched-policy/src/lib.rs"]
+symbols = [
+  "MAX_EXEC_PH_TABLE_BYTES",
+  "INLINE_PHDR_BUF_BYTES",
+  "MAX_EXEC_INTERP_BYTES",
+  "AT_RANDOM_SIZE",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_EXEC_PH_TABLE_BYTES = 65536
+INLINE_PHDR_BUF_BYTES = 512
+MAX_EXEC_INTERP_BYTES = 4096
+AT_RANDOM_SIZE = 16

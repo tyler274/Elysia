@@ -1,0 +1,18 @@
+# Colocated proof manifest for crates/drivers/drm-amd (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/cyrene_peripherals_invariants.rs"
+targets = [
+  "../src/rings.rs",
+  "../../usb/src/usb4_uac2.rs",
+  "../../../net/wireless/src/ring_bounds.rs",
+]
+symbols = ["AmdRingBuffer", "Dcn315PlaneConfig"]
+binding = "model-bound"
+
+[entry.constants]
+ISO_FRAME_MOD = 2048
+PM4_MAX_COUNT_DW = 16384
+SDMA_MAX_COPY_BYTES = 4194304
+UAC2_MAX_CHANNELS = 32
+USB4_GEN3_X2_CAPACITY_MBPS = 40000

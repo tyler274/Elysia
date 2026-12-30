@@ -1,0 +1,84 @@
+# Colocated proof manifest for crates/core/cpu (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/w78e2_casefold_hybrid_abi_invariants.rs"
+targets = [
+  "../src/hybrid_abi.rs",
+  "../../../kernel/src/arch/x86_64/cpu_ops.rs",
+  "../../../kernel/src/arch/x86_64/exceptions/syscall.rs",
+  "../../../fs/fs-tmpfs/src/lib.rs",
+  "../../../fs/fs-ext4/src/lib.rs",
+  "../../../zfs/elysia-zfs/src/zpl.rs",
+]
+symbols = [
+  "is_canonical_48",
+  "validate_user_fs_base",
+  "validate_user_teb_base",
+  "validate_teb_fast_switch",
+  "validate_wow64_teb_pair",
+  "validate_arm64ec_transition",
+  "AtomicGuestAbiLatch",
+  "find_dir_entry_idx",
+  "Ext4Filesystem",
+  "lookup_with_casefold",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w98a_win_gdk_kernel.rs"
+targets = [
+  "../src/fast_veh.rs",
+  "../../proc-vm/src/write_watch.rs",
+  "../../ntsync/src/iocp.rs",
+  "../../../drivers/dmabuf-nvme/src/directstorage.rs",
+  "../../../drivers/input/src/dualsense.rs",
+  "../../../drivers/drm/src/d3dkmt_pacing.rs",
+]
+symbols = [
+  "MAX_VEH_NESTED_DEPTH",
+  "VEH_USER_RFLAGS_MASK",
+  "WIN_PAGE_SIZE",
+  "MAX_PLACEHOLDER_REGIONS",
+  "MAX_WRITE_WATCH_PAGES",
+  "MAX_IOCP_ENTRIES",
+  "MAX_SRWLOCK_SPIN_ITERS",
+  "MAX_DIRECTSTORAGE_QUEUE_DEPTH",
+  "DIRECTSTORAGE_DMA_ALIGN",
+  "DUALSENSE_INPUT_REPORT_BYTES",
+  "DUALSENSE_OUTPUT_REPORT_BYTES",
+  "MAX_DUALSENSE_QUEUE_DEPTH",
+  "MIN_VRR_PERIOD_NS",
+  "MAX_VRR_PERIOD_NS",
+  "MAX_HDR10_NITS",
+  "select_veh_dispatch",
+  "validate_dual_teb_switch",
+  "validate_aarch64_tpidr_pair",
+  "validate_veh_restore",
+  "AtomicVehStats",
+  "PlaceholderTable",
+  "WriteWatchBitmap",
+  "IocpPort",
+  "srwlock_should_yield",
+  "DirectStorageQueue",
+  "validate_win_prefix_case_policy",
+  "DualSenseQueue",
+  "validate_direct_scanout_present",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_VEH_NESTED_DEPTH = 16
+VEH_USER_RFLAGS_MASK = 3285
+WIN_PAGE_SIZE = 4096
+MAX_PLACEHOLDER_REGIONS = 512
+MAX_WRITE_WATCH_PAGES = 4096
+MAX_IOCP_ENTRIES = 1024
+MAX_SRWLOCK_SPIN_ITERS = 64
+MAX_DIRECTSTORAGE_QUEUE_DEPTH = 256
+DIRECTSTORAGE_DMA_ALIGN = 4096
+DUALSENSE_INPUT_REPORT_BYTES = 64
+DUALSENSE_OUTPUT_REPORT_BYTES = 48
+MAX_DUALSENSE_QUEUE_DEPTH = 64
+MIN_VRR_PERIOD_NS = 1000000
+MAX_VRR_PERIOD_NS = 41666667
+MAX_HDR10_NITS = 10000

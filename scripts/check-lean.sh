@@ -347,7 +347,19 @@ EOF
         fi
     fi
 
-    for f in "${REPO_ROOT}/formal/lean"/*.lean; do
+    local lean_scan_files=()
+    mapfile -t lean_scan_files < <(
+        {
+            if [[ -d "${REPO_ROOT}/formal/lean" ]]; then
+                find "${REPO_ROOT}/formal/lean" -maxdepth 1 -type f -name '*.lean' -print
+            fi
+            if [[ -d "${REPO_ROOT}/crates" ]]; then
+                find "${REPO_ROOT}/crates" \( -name target -o -name '.?*' \) -prune -o \
+                    -type f \( -path '*/formal/lean/*.lean' -o -path '*/proofs/lean/*.lean' -o -path '*/proofs/lean/*/*.lean' \) -print
+            fi
+        } | LC_ALL=C sort -u
+    )
+    for f in "${lean_scan_files[@]}"; do
         scan_file "${f}"
     done
     check_refinement_links "${REPO_ROOT}/formal/lean/README.md" "${REPO_ROOT}" >/dev/null

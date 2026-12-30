@@ -1,0 +1,7 @@
+# Colocated proof manifest for crates/fs/fs-tmpfs (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/vfs_fs_invariants.rs"
+targets = ["../src/vfs_policy.rs", "../../fs-ext4/src/extent.rs"]
+symbols = ["fits", "protect", "should_remove_suid"]
+binding = "model-bound"

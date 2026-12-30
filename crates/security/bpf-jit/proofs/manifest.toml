@@ -1,0 +1,37 @@
+# Colocated proof manifest for crates/security/bpf-jit (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/bpf_jit_invariants.rs"
+targets = ["../src/aarch64.rs", "../src/backend.rs"]
+symbols = ["Aarch64JitBackend", "BTI_C_INSN"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w74d_bpfjit_caps_wire_invariants.rs"
+targets = [
+  "../src/policy.rs",
+  "../src/backend.rs",
+  "../src/wx_backend.rs",
+  "../../caps/src/lib.rs",
+  "../../security-wire/src/lib.rs",
+]
+symbols = [
+  "MAX_TAIL_CALL_DEPTH",
+  "validate_tail_call_depth",
+  "validate_branch_disp_i32",
+  "ElysiaWxExecPageBackend",
+  "CapSet",
+  "can_capset_transition",
+  "raise_ambient",
+  "encode_tlv",
+  "decode_next_tlv",
+  "NonceTracker",
+]
+binding = "model-bound"
+
+[entry.constants]
+DEFAULT_MAX_JIT_BYTES = 262144
+MAX_TAIL_CALL_DEPTH = 32
+CAP_LAST_CAP = 40
+WIRE_TLV_HEADER_LEN = 4
+WIRE_MAX_PAYLOAD_LEN = 1024

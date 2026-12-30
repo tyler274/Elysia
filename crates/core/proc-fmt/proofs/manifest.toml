@@ -1,0 +1,162 @@
+# Colocated proof manifest for crates/core/proc-fmt (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "lean/ProcMountinfoInvariants.lean"
+targets = [
+  "../src/lib.rs",
+  "../../../fs/fs-dev/src/lib.rs",
+  "../../proc-dir/proofs/verus/m45_16_procfs_mountinfo_invariants.rs",
+]
+symbols = [
+  "needs_mount_escape",
+  "push_escaped_mount_field",
+  "push_mountinfo_line",
+  "format_kvm_nested_param",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/m45_34_mountinfo_pollpri_sshd.rs"
+targets = [
+  "../src/lib.rs",
+  "../../epoll/src/lib.rs",
+  "../../proc-dir/src/lib.rs",
+  "../../../fs/inotify/src/lib.rs",
+]
+symbols = [
+  "EPOLLPRI",
+  "EPOLL_ALWAYS_MASK",
+  "MAX_EPOLL_NEST_DEPTH",
+  "eval_watch_delivery",
+  "PROC_DEVICES_TEXT",
+  "MountGeneration",
+  "next_mount_gen",
+  "mount_gen_changed",
+  "IN_ISDIR",
+  "INOTIFY_ALLOWED_MASK",
+  "validate_watch_mask",
+]
+binding = "model-bound"
+
+[entry.constants]
+EPOLLPRI = 2
+EPOLLERR = 8
+EPOLLHUP = 16
+MAX_EPOLL_NEST_DEPTH = 4
+IN_ISDIR = 1073741824
+
+[[entry]]
+proof = "lean/M45_34MountinfoPollpriSshd.lean"
+targets = [
+  "../src/lib.rs",
+  "../../epoll/src/lib.rs",
+  "../../../fs/inotify/src/lib.rs",
+]
+symbols = [
+  "MountGeneration",
+  "next_mount_gen",
+  "mount_gen_changed",
+  "EPOLLPRI",
+  "MAX_EPOLL_NEST_DEPTH",
+  "INOTIFY_ALLOWED_MASK",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/m45_40_proc_boot_id.rs"
+targets = [
+  "../src/lib.rs",
+  "../src/task_fmt.rs",
+  "../../epoll/src/lib.rs",
+  "../../../net/net-msg/src/msghdr.rs",
+  "../../../net/net-sockopt/src/dispatch.rs",
+]
+symbols = [
+  "format_boot_id_v4",
+  "copy_slice_at",
+  "clear_edge_bits",
+  "clamp_sendmmsg_vlen",
+  "resolve_getsockopt_bytes",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "lean/M45_40ProcBootId.lean"
+targets = [
+  "../src/lib.rs",
+  "../src/task_fmt.rs",
+  "../../epoll/src/lib.rs",
+  "../../../net/net-msg/src/msghdr.rs",
+  "../../../net/net-sockopt/src/dispatch.rs",
+]
+symbols = [
+  "format_boot_id_v4",
+  "copy_slice_at",
+  "clear_edge_bits",
+  "clamp_sendmmsg_vlen",
+  "resolve_getsockopt_bytes",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/m52_2_proc_statfs_nproc.rs"
+targets = [
+  "../src/sys_info.rs",
+  "../../proc-dir/src/lib.rs",
+  "../../../fs/fs-ext4/src/disk.rs",
+  "../../../fs/fs-fat32/src/lib.rs",
+  "../../../fs/fs-tmpfs/src/lib.rs",
+  "../../../fs/fs-sys/src/lib.rs",
+]
+symbols = [
+  "mask_online_cpu_bytes",
+  "extract_comm_basename",
+  "format_proc_cmdline",
+  "format_cpuinfo",
+  "format_entropy_avail",
+  "parse_statfs_sb",
+  "statfs",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "lean/M52_2ProcStatfsNproc.lean"
+targets = [
+  "../src/sys_info.rs",
+  "../../proc-dir/src/lib.rs",
+  "../../../fs/fs-ext4/src/disk.rs",
+  "../../../fs/fs-fat32/src/lib.rs",
+  "../../../fs/fs-tmpfs/src/lib.rs",
+  "../../../fs/fs-sys/src/lib.rs",
+]
+symbols = [
+  "mask_online_cpu_bytes",
+  "extract_comm_basename",
+  "format_proc_cmdline",
+  "format_cpuinfo",
+  "format_entropy_avail",
+  "parse_statfs_sb",
+  "statfs",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w73h_perf_core_iov_stat_tt_invariants.rs"
+targets = [
+  "../src/lib.rs",
+  "../../../net/tt-sync/src/ptp.rs",
+  "../../iov/src/lib.rs",
+  "../../../fs/copy-range/src/lib.rs",
+]
+symbols = [
+  "format_id_map_into",
+  "push_maps_line",
+  "PtpTimestamp",
+  "compute_e2e_offset_delay",
+  "iov_array_byte_len",
+  "chunk_size_for_pipe",
+]
+binding = "model-bound"
+
+[entry.constants]
+NS_PER_SEC = 1000000000

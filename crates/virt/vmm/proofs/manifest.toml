@@ -1,0 +1,76 @@
+# Colocated proof manifest for crates/virt/vmm (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/nested_npt_invariants.rs"
+targets = ["../src/shadow_npt.rs", "../src/npt.rs"]
+symbols = ["ShadowNptMapping", "ShadowNptTable"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/vmm_cow_svm_invariants.rs"
+targets = [
+  "../src/cow_oracle/mod.rs",
+  "../src/cow_oracle/cow_checkpoint.rs",
+  "../src/cow_oracle/svm_oracle.rs",
+]
+symbols = [
+  "CowEpochTable",
+  "VcpuStateSnapshot",
+  "GuestMemfdFolio",
+  "IommuPerfOptConfig",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w93b_kvm_eventfd.rs"
+targets = ["../src/eventfd.rs", "../../../kernel/src/drivers/vmm/kvm.rs"]
+symbols = [
+  "MAX_IRQCHIP_GSI",
+  "KVM_IRQ_BASE_VECTOR",
+  "EVENT_INJ_VALID",
+  "RFLAGS_IF",
+  "KVM_IOEVENTFD_FLAG_DATAMATCH",
+  "KVM_IOEVENTFD_FLAG_PIO",
+  "GsiPendingBitmap",
+  "matches_ioeventfd",
+  "encode_extint_event_inj",
+  "can_inject_extint",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_IRQCHIP_GSI = 24
+KVM_IRQ_BASE_VECTOR = 32
+EVENT_INJ_VALID = 2147483648
+RFLAGS_IF = 512
+KVM_IOEVENTFD_FLAG_DATAMATCH = 1
+KVM_IOEVENTFD_FLAG_PIO = 2
+
+[[entry]]
+proof = "verus/w95b_gaming_kvm_abi.rs"
+targets = [
+  "../src/eventfd.rs",
+  "../../../kernel/src/drivers/vmm/kvm.rs",
+  "../../../core/futex/src/lib.rs",
+  "../../../core/futex/src/waitv.rs",
+  "../../../core/ntsync/src/uapi.rs",
+  "../../../core/ntsync/src/device.rs",
+]
+symbols = [
+  "KVM_IOEVENTFD_FLAG_DATAMATCH",
+  "KVM_IOEVENTFD_FLAG_PIO",
+  "FUTEX_WAITV_MAX",
+  "NTSYNC_MAX_WAIT_COUNT",
+  "matches_mmio_ioeventfd",
+  "decode_x86_mov_write_operand",
+  "validate_waitv_batch_bounded",
+  "canonical_lock_order",
+  "validate_unique_wait_objs",
+]
+binding = "model-bound"
+
+[entry.constants]
+KVM_IOEVENTFD_FLAG_DATAMATCH = 1
+KVM_IOEVENTFD_FLAG_PIO = 2
+FUTEX_WAITV_MAX = 128
+NTSYNC_MAX_WAIT_COUNT = 64

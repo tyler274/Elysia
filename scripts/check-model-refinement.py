@@ -19,64 +19,64 @@ from pathlib import Path
 PARITY_BINDINGS: tuple[tuple[str, str, str, str], ...] = (
     # zswap
     (
-        "formal/verus/zswap_mglru_invariants.rs",
+        "crates/core/zswap/proofs/verus/zswap_mglru_invariants.rs",
         "PAGE_SIZE_BYTES",
         "crates/core/zswap/src/lib.rs",
         "PAGE_SIZE",
     ),
     # bpf
     (
-        "formal/verus/bpf_verifier_invariants.rs",
+        "crates/security/bpf/proofs/verus/bpf_verifier_invariants.rs",
         "DEFAULT_MAX_PRIVATE_STACK_SIZE",
         "crates/security/bpf/src/verifier.rs",
         "DEFAULT_MAX_STACK_SIZE",
     ),
     (
-        "formal/verus/bpf_verifier_invariants.rs",
+        "crates/security/bpf/proofs/verus/bpf_verifier_invariants.rs",
         "DEFAULT_ARENA_SIZE",
         "crates/security/bpf/src/verifier.rs",
         "DEFAULT_ARENA_SIZE",
     ),
     # vbs
     (
-        "formal/verus/vbs_compat_profile_invariants.rs",
+        "crates/virt/vbs/proofs/verus/vbs_compat_profile_invariants.rs",
         "PAGE_SIZE",
         "crates/virt/vbs/src/npt.rs",
         "PAGE_SIZE",
     ),
     # rdma
     (
-        "formal/verus/rdma_dma_pin_invariants.rs",
+        "crates/net/rdma/proofs/verus/rdma_dma_pin_invariants.rs",
         "PINNED",
         "crates/net/rdma/src/pin.rs",
         "Pinned",
     ),
     (
-        "formal/verus/rdma_dma_pin_invariants.rs",
+        "crates/net/rdma/proofs/verus/rdma_dma_pin_invariants.rs",
         "MAPPED",
         "crates/net/rdma/src/pin.rs",
         "Mapped",
     ),
     (
-        "formal/verus/rdma_dma_pin_invariants.rs",
+        "crates/net/rdma/proofs/verus/rdma_dma_pin_invariants.rs",
         "REVOKING",
         "crates/net/rdma/src/pin.rs",
         "Revoking",
     ),
     (
-        "formal/verus/rdma_dma_pin_invariants.rs",
+        "crates/net/rdma/proofs/verus/rdma_dma_pin_invariants.rs",
         "UNMAPPED",
         "crates/net/rdma/src/pin.rs",
         "Unmapped",
     ),
     (
-        "formal/verus/rdma_dma_pin_invariants.rs",
+        "crates/net/rdma/proofs/verus/rdma_dma_pin_invariants.rs",
         "QUIESCED",
         "crates/net/rdma/src/pin.rs",
         "Quiesced",
     ),
     (
-        "formal/verus/rdma_dma_pin_invariants.rs",
+        "crates/net/rdma/proofs/verus/rdma_dma_pin_invariants.rs",
         "RELEASED",
         "crates/net/rdma/src/pin.rs",
         "Released",
@@ -90,7 +90,7 @@ PARITY_BINDINGS: tuple[tuple[str, str, str, str], ...] = (
     ),
     # elysia-zfs
     (
-        "formal/verus/zfs_raidz_invariants.rs",
+        "crates/zfs/elysia-zfs/proofs/verus/zfs_raidz_invariants.rs",
         "MAX_RAIDZ_DATA_COLS",
         "crates/zfs/elysia-zfs/src/raidz.rs",
         "MAX_RAIDZ_DATA_COLS",

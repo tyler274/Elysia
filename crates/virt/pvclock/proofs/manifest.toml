@@ -1,0 +1,20 @@
+# Colocated proof manifest for crates/virt/pvclock (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/w73f_linuxkpi_vmm_pvclock_invariants.rs"
+targets = [
+  "../src/lib.rs",
+  "../../../drivers/linuxkpi/src/dma.rs",
+  "../../vmm/src/npt.rs",
+  "../../vmm/src/vmexit.rs",
+]
+symbols = [
+  "pvclock_read_ns",
+  "pvclock_seqlock_read_bounded",
+  "MonotonicPvclock",
+  "Kref",
+  "validate_gpa_range",
+  "reject_mmio_poison_u32",
+  "reject_mmio_poison_u64",
+]
+binding = "model-bound"

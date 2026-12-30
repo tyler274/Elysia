@@ -1,0 +1,13 @@
+# Colocated proof manifest for crates/core/fd-table (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/buddy_slab_invariants.rs"
+targets = ["../src/lib.rs", "../../zswap/src/zsmalloc.rs"]
+symbols = ["is_free", "slot_gen"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/sched_fd_perf_invariants.rs"
+targets = ["../src/lib.rs", "../../../sched/rt/src/rt_exec/executor.rs"]
+symbols = ["FdTable", "RtExecutor"]
+binding = "model-bound"

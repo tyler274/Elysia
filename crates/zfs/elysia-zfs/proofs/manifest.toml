@@ -1,5 +1,4 @@
-# Colocated proof manifest for crates/zfs/elysia-zfs (M63.3 Batch 3, Refs DAB-3501).
-# Paths are relative to this proofs/ directory.
+# Colocated proof manifest for crates/zfs/elysia-zfs (relative paths resolve from proofs/).
 
 [[entry]]
 proof = "verus/w75a_nvme_flash_ashift_invariants.rs"
@@ -21,3 +20,83 @@ targets = ["../src/bcachefs_xpoll.rs"]
 symbols = ["StorageTier", "TierCapacity", "classify_and_place_tier", "CoalescingMetaBuffer", "AtomicWriteBufferEpoch", "evaluate_self_heal_scrub", "ScrubStats"]
 constants = { MAX_META_WB_ENTRIES = 64, MAX_META_WB_BYTES = 16777216, MAX_SCRUB_REPLICAS = 8, MAX_SCRUB_REPAIRS = 4, XPOLL_POISON_U32 = 4294967295 }
 binding = "model-bound"
+
+[[entry]]
+proof = "lean/SwapDeadlockFreedom.lean"
+targets = ["../src/swap_bypass.rs"]
+symbols = ["AdminOp"]
+binding = "extracted"
+
+[[entry]]
+proof = "lean/ZfsNvmeP2p.lean"
+targets = ["../src/nvme_p2p.rs"]
+symbols = ["BounceReason", "ChecksumMode"]
+binding = "extracted"
+
+[[entry]]
+proof = "verus/swap_zfs_bypass_invariants.rs"
+targets = ["../src/swap_bypass.rs"]
+symbols = ["AdminOp", "MAX_SWAP_EXTENTS"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/zfs_arc_txg_invariants.rs"
+targets = ["../src/arc_pressure.rs", "../src/txg.rs"]
+symbols = ["ArcPressureAdapter", "ArcPressureSnapshot"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/zfs_crypto_iv_invariants.rs"
+targets = ["../src/crypto/aes_gcm.rs", "../src/crypto/mod.rs"]
+symbols = ["AesCipher", "GHASH_R"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/zfs_crypto_txg_invariants.rs"
+targets = ["../src/crypto/aes_gcm.rs", "../src/crypto/mod.rs"]
+symbols = ["AesCipher", "GHASH_R"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/zfs_dmu_cow_tree.rs"
+targets = ["../src/dmu.rs"]
+symbols = ["CHAIN_END", "DMU_POOL_DIRECTORY_OBJECT"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/zfs_nvme_p2p_invariants.rs"
+targets = ["../src/nvme_p2p.rs", "../../../drivers/dmabuf-nvme/src/zfs_bridge.rs"]
+symbols = ["P2pPlanOutcome", "ZfsBridgeRoute"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/zfs_raidz_invariants.rs"
+targets = ["../src/raidz.rs", "../src/spacemap.rs"]
+symbols = ["GF256_EXP_LUT", "MAX_RAIDZ_DATA_COLS"]
+binding = "model-bound"
+
+[entry.constants]
+MAX_RAIDZ_DATA_COLS = 254
+
+[[entry]]
+proof = "verus/zfs_txg_protocol.rs"
+targets = ["../src/txg.rs"]
+symbols = ["AtomicTxgCrashModel", "BookmarkPreflight"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/zfs_block_arc_gpt_invariants.rs"
+targets = ["../src/block_arc.rs", "../../../kernel/src/drivers/fs/zfs.rs"]
+symbols = [
+  "BlockArcCache",
+  "BlockArcCounters",
+  "ElysiaZfsBlockAdapter",
+  "adapt_p_target",
+  "block_range_for_io",
+]
+binding = "model-bound"
+
+[entry.constants]
+BLOCK_ARC_PAGE_SIZE = 4096
+BLOCK_ARC_DEFAULT_CAPACITY = 1024
+BLOCK_ARC_MAX_CACHED_READ = 131072

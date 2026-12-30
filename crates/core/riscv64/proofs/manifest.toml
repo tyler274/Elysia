@@ -12,3 +12,39 @@ proof = "verus/m51_1_riscv64_arch.rs"
 targets = ["../src/hwprobe.rs", "../src/irq.rs", "../src/trap.rs", "../src/rvv.rs", "../src/sbi.rs"]
 symbols = ["priority_is_masked", "next_timer_deadline", "validate_hwprobe_args", "prepare_user_return", "validate_hart_start_addr", "context_bytes", "can_start", "can_stop"]
 binding = "model-bound"
+
+[[entry]]
+proof = "verus/riscv_mmu_invariants.rs"
+targets = ["../src/sv_mmu.rs"]
+symbols = ["PTE_A", "PTE_D"]
+binding = "model-bound"
+
+[entry.constants]
+PTE_R = 2
+PTE_V = 1
+PTE_W = 4
+PTE_X = 8
+
+[[entry]]
+proof = "verus/riscv_sud_sigsys_invariants.rs"
+targets = ["../src/sud.rs"]
+symbols = [
+  "SudState",
+  "SudTrapDecision",
+  "RiscvSigsysInfo",
+  "SudAtomicFlag",
+]
+binding = "model-bound"
+
+[entry.constants]
+SYS_PRCTL = 167
+PR_SET_SYSCALL_USER_DISPATCH = 59
+PR_SYS_DISPATCH_OFF = 0
+PR_SYS_DISPATCH_ON = 1
+SYSCALL_DISPATCH_FILTER_ALLOW = 0
+SYSCALL_DISPATCH_FILTER_BLOCK = 1
+SIGSYS = 31
+SYS_USER_DISPATCH = 2
+AUDIT_ARCH_RISCV64 = 3221225715
+SI_MAX_SIZE = 128
+SIGSYS_INFO_PREFIX_BYTES = 32

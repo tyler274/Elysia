@@ -1,0 +1,7 @@
+# Colocated proof manifest for crates/fs/fs-ceph (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/wave38_fs_invariants.rs"
+targets = ["../src/osd.rs", "../../fs-ntfs/src/runlist.rs"]
+symbols = ["DataRun", "OsdReplica"]
+binding = "model-bound"

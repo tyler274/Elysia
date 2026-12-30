@@ -13,3 +13,142 @@ targets = ["../src/keyctl.rs", "../src/lib.rs"]
 symbols = ["KEYCTL_LINK", "MAX_KEY_TYPE_BYTES", "MAX_NICE_ENTRIES", "PRIO_PROCESS", "PRIO_PGRP", "PRIO_USER", "NICE_MIN", "NICE_MAX"]
 constants = { KEYCTL_LINK = 8, MAX_KEY_TYPE_BYTES = 32, MAX_NICE_ENTRIES = 4096, PRIO_PROCESS = 0, PRIO_PGRP = 1, PRIO_USER = 2, NICE_MIN = -20, NICE_MAX = 19 }
 binding = "model-bound"
+
+[[entry]]
+proof = "verus/m45_18_systemd262_syscalls.rs"
+targets = [
+  "../src/statmount_openat2.rs",
+  "../src/keyctl.rs",
+  "../../../fs/mount/src/lib.rs",
+  "../../../fs/xattr/src/lib.rs",
+  "../../../net/net-fw/src/control.rs",
+]
+symbols = [
+  "RESOLVE_NO_XDEV",
+  "RESOLVE_NO_MAGICLINKS",
+  "RESOLVE_NO_SYMLINKS",
+  "RESOLVE_BENEATH",
+  "RESOLVE_IN_ROOT",
+  "openat2_step_depth",
+  "openat2_check_symlink",
+  "openat2_check_xdev",
+  "openat2_validate_path",
+  "OPEN_TREE_VALID_FLAGS",
+  "MOUNT_ATTR_SIZE_VER0",
+  "MOUNT_ATTR_MAX_SIZE",
+  "MOUNT_ATTR_RDONLY",
+  "MOUNT_ATTR_NOSUID",
+  "MOUNT_ATTR_NODEV",
+  "MOUNT_ATTR_NOEXEC",
+  "MNT_LOCK_READONLY",
+  "MNT_LOCK_NOSUID",
+  "MNT_LOCK_NODEV",
+  "MNT_LOCK_NOEXEC",
+  "validate_open_tree_flags",
+  "validate_mount_setattr_req",
+  "apply_mount_setattr",
+  "XATTR_ARGS_SIZE_VER0",
+  "XATTR_ARGS_MAX_SIZE",
+  "MAX_XATTR_VALUE_SIZE",
+  "XATTRAT_VALID_AT_FLAGS",
+  "validate_xattrat_args",
+  "KEY_PERM_VALID_MASK",
+  "MAX_KEYRING_ENTRIES",
+  "MAX_KEY_PAYLOAD_BYTES",
+  "MAX_KEY_DESC_BYTES",
+  "KeySerialEpoch",
+  "validate_keyctl_cmd",
+  "validate_key_perm",
+  "validate_key_desc_len",
+  "validate_key_payload_len",
+  "validate_keyring_insert",
+  "check_key_access",
+  "authorize_netfilter_op",
+]
+binding = "model-bound"
+
+[entry.constants]
+RESOLVE_NO_XDEV = 1
+RESOLVE_NO_MAGICLINKS = 2
+RESOLVE_NO_SYMLINKS = 4
+RESOLVE_BENEATH = 8
+RESOLVE_IN_ROOT = 16
+MNT_LOCK_READONLY = 1
+MNT_LOCK_NOSUID = 2
+MNT_LOCK_NODEV = 4
+MNT_LOCK_NOEXEC = 8
+MOUNT_ATTR_SIZE_VER0 = 32
+MOUNT_ATTR_MAX_SIZE = 256
+XATTR_ARGS_SIZE_VER0 = 16
+XATTR_ARGS_MAX_SIZE = 256
+MAX_XATTR_VALUE_SIZE = 2097152
+MAX_KEYRING_ENTRIES = 64
+MAX_KEY_PAYLOAD_BYTES = 4096
+MAX_KEY_DESC_BYTES = 128
+
+[[entry]]
+proof = "lean/M45_18Systemd262Syscalls.lean"
+targets = [
+  "../src/statmount_openat2.rs",
+  "../src/keyctl.rs",
+  "../../../fs/mount/src/lib.rs",
+  "../../../fs/xattr/src/lib.rs",
+  "../../../net/net-fw/src/control.rs",
+  "verus/m45_18_systemd262_syscalls.rs",
+]
+symbols = [
+  "openat2_step_depth",
+  "apply_mount_setattr",
+  "validate_xattrat_args",
+  "check_key_access",
+  "validate_keyring_insert",
+  "authorize_netfilter_op",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/m45_37_local_bus_personality_user.rs"
+targets = ["../src/personality.rs", "../../../net/net-unix/src/lib.rs"]
+symbols = [
+  "PERSONALITY_QUERY",
+  "PER_LINUX",
+  "PER_LINUX32",
+  "PER_MASK",
+  "SECBIT_KEEP_CAPS",
+  "SECBIT_KEEP_CAPS_LOCKED",
+  "SECURE_ALL_LOCKS",
+  "SECUREBITS_MASK",
+  "DEFAULT_UNIX_BUF_SIZE",
+  "unix_path_len",
+  "validate_keepcaps",
+  "keepcaps_retains_permitted",
+  "apply_securebits",
+  "clear_keepcaps_on_exec",
+  "is_id_unchanged",
+  "resolve_res_ids",
+]
+binding = "model-bound"
+
+[entry.constants]
+PER_LINUX = 0
+PER_LINUX32 = 8
+PER_MASK = 255
+SECBIT_KEEP_CAPS = 16
+SECBIT_KEEP_CAPS_LOCKED = 32
+SECURE_ALL_LOCKS = 170
+SECUREBITS_MASK = 255
+DEFAULT_UNIX_BUF_SIZE = 212992
+
+[[entry]]
+proof = "lean/M45_37LocalBusPersonalityUser.lean"
+targets = ["../src/personality.rs", "../../../net/net-unix/src/lib.rs"]
+symbols = [
+  "unix_path_len",
+  "clear_keepcaps_on_exec",
+  "DEFAULT_UNIX_BUF_SIZE",
+  "SECBIT_KEEP_CAPS",
+  "SECBIT_KEEP_CAPS_LOCKED",
+  "SECURE_ALL_LOCKS",
+  "SECUREBITS_MASK",
+]
+binding = "model-bound"

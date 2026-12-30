@@ -1,0 +1,7 @@
+# Colocated proof manifest for crates/core/wait (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/wait_until_protocol.rs"
+targets = ["../src/lib.rs"]
+symbols = ["CLD_CONTINUED", "CLD_DUMPED"]
+binding = "model-bound"

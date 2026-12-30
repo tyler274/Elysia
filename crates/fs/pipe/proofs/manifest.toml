@@ -1,0 +1,67 @@
+# Colocated proof manifest for crates/fs/pipe (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/m45_22_stage2_vfs_new_mount_api.rs"
+targets = ["../src/lib.rs", "../../mount/src/new_mount.rs"]
+symbols = [
+  "FifoCounts",
+  "try_open_fifo",
+  "close_fifo_end",
+  "validate_fsopen_flags",
+  "validate_fspick_flags",
+  "validate_fsmount_req",
+  "validate_move_mount_flags",
+  "decode_fsconfig_cmd",
+  "FsContextPhase",
+  "FsContextState",
+  "AtomicNewMountLatch",
+]
+binding = "model-bound"
+
+[entry.constants]
+FSOPEN_CLOEXEC = 1
+FSMOUNT_CLOEXEC = 1
+MOVE_MOUNT_SET_GROUP = 256
+MAX_FS_CONFIG_ENTRIES = 32
+MAX_NAMED_FIFOS = 256
+NEW_MOUNT_EPOCH_SHIFT = 1
+NEW_MOUNT_FAULT_BIT = 1
+
+[[entry]]
+proof = "lean/M45_22Stage2VfsNewMountApi.lean"
+targets = [
+  "../src/lib.rs",
+  "../../mount/src/new_mount.rs",
+  "verus/m45_22_stage2_vfs_new_mount_api.rs",
+]
+symbols = [
+  "try_open_fifo",
+  "close_fifo_end",
+  "decode_fsconfig_cmd",
+  "FsContextPhase",
+  "AtomicNewMountLatch",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/m45_23_proc_fd_magic_link.rs"
+targets = ["../src/lib.rs"]
+symbols = [
+  "MagicLinkTarget",
+  "MagicLinkOpenAction",
+  "decide_magic_link_open",
+  "try_open_fifo",
+  "close_fifo_end",
+]
+binding = "model-bound"
+
+[[entry]]
+proof = "lean/M45_23ProcFdMagicLink.lean"
+targets = ["../src/lib.rs", "verus/m45_23_proc_fd_magic_link.rs"]
+symbols = [
+  "MagicLinkTarget",
+  "MagicLinkOpenAction",
+  "decide_magic_link_open",
+  "try_open_fifo",
+]
+binding = "model-bound"

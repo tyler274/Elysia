@@ -1,0 +1,11 @@
+# Colocated proof manifest for crates/drivers/drm-intel (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/w73c_drm_intel_msm_invariants.rs"
+targets = ["../src/hw_safeguards.rs", "../../drm-msm/src/hw_safeguards.rs"]
+symbols = ["check_xe_mmio_u32", "check_msm_mmio_u32"]
+binding = "model-bound"
+
+[entry.constants]
+XE_MAX_FENCE_POLL_ITERS = 1024
+MSM_MAX_FENCE_POLL_ITERS = 1024

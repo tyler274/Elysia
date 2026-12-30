@@ -7,3 +7,27 @@ targets = ["../src/flight_recorder.rs"]
 symbols = ["TrampolineContract", "FlightRecord", "FlightRecorder", "build_kernel_fault_report", "encode_disposition_code", "x86_pf_error_to_access_flags"]
 constants = { ELYSIA_ALT_STACK_MIN_BYTES = 16384, ELYSIA_TRAMPOLINE_SP_ALIGN = 16, ELYSIA_TRAMPOLINE_RED_ZONE_BYTES = 512, ELYSIA_FLIGHT_RECORD_SIZE = 48, ELYSIA_TRAMPOLINE_CONTRACT_SIZE = 40 }
 binding = "model-bound"
+
+[[entry]]
+proof = "verus/recover_uffd_mpk_invariants.rs"
+targets = [
+  "../src/partition_reset.rs",
+  "../../userfaultfd/src/mpk_recover.rs",
+  "../../userfaultfd/src/lib.rs",
+]
+symbols = [
+  "ColdPartitionReset",
+  "ColdResetReport",
+  "try_advance_epoch",
+  "MpkRecoveryTracker",
+  "require_user_mode_only",
+  "pkru_clear_key_bits",
+]
+binding = "model-bound"
+
+[entry.constants]
+PARTITION_EPOCH_INITIAL = 1
+MPK_MAX_KEYS = 16
+PKRU_AD_BIT = 1
+PKRU_WD_BIT = 2
+UFFD_USER_MODE_ONLY = 1

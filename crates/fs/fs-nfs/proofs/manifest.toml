@@ -1,0 +1,11 @@
+# Colocated proof manifest for crates/fs/fs-nfs (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/nfs_kerberos_invariants.rs"
+targets = ["../src/zfs_interop.rs", "../src/kerberos.rs"]
+symbols = ["ct_eq_mic", "nfs4_ace_to_zfs", "zfs_ace_to_nfs4"]
+binding = "model-bound"
+
+[entry.constants]
+MIC_TAG_LEN = 16
+RPCSEC_GSS_MAXSEQ = 2147483648

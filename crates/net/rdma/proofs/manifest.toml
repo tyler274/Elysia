@@ -40,3 +40,33 @@ targets = ["../src/loopback.rs", "../src/uverbs.rs", "../src/uapi.rs"]
 symbols = ["validate_loopback_peer", "RoceOpcode", "UverbsFile", "validate_dmabuf_range"]
 constants = { IB_QPT_RC = 2, IB_QPT_UC = 3, IB_QPT_UD = 4, IB_WR_RDMA_READ = 4 }
 binding = "model-bound"
+
+[[entry]]
+proof = "verus/rdma_dma_pin_invariants.rs"
+targets = ["../src/pin.rs", "../src/access.rs"]
+symbols = ["DmaGate"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/rdma_nvirt_oracle_invariants.rs"
+targets = [
+  "../src/rdma_nvirt_oracle/mod.rs",
+  "../src/rdma_nvirt_oracle/rdma_oracle.rs",
+  "../src/rdma_nvirt_oracle/nvirt_oracle.rs",
+]
+symbols = ["kani_proofs", "loom_tests"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w78e1_uverbs0_abi_invariants.rs"
+targets = ["../src/rdma_core.rs", "../../../kernel/src/drivers/chrdev/uverbs.rs"]
+symbols = [
+  "nl_reply_queue_has_room",
+  "validate_ioctl_out_attr_len",
+  "validate_ioctl_port_num",
+  "validate_dmabuf_size",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_NL_REPLIES = 64

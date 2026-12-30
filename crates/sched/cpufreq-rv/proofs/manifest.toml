@@ -1,0 +1,22 @@
+# Colocated proof manifest for crates/sched/cpufreq-rv (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/cpufreq_rv_rpmi_invariants.rs"
+targets = [
+  "../src/rpmi.rs",
+  "../src/dt_capacity.rs",
+  "../src/sstc_fie.rs",
+]
+symbols = [
+  "RpmiPerfDomainController",
+  "RpmiPowerSetStateReq",
+  "effective_capacity",
+  "SstcFieAtomic",
+]
+binding = "model-bound"
+
+[entry.constants]
+RPMI_HEADER_BYTES = 8
+RPMI_NOTIFICATION_HEADER_BYTES = 4
+SCHED_CAPACITY_SHIFT = 10
+FIE_SCALE_BITS = 11

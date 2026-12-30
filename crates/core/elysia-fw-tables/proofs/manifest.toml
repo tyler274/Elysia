@@ -1,0 +1,30 @@
+# Colocated proof manifest for crates/core/elysia-fw-tables (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/w69g_pt_hw_parsers_invariants.rs"
+targets = [
+  "../src/fdt.rs",
+  "../src/acpi.rs",
+  "../../../drivers/pci/src/lib.rs",
+  "../../../drivers/pci/src/amd_vi.rs",
+  "../../../drivers/pci/src/switch.rs",
+  "../../../drivers/pci/src/gsp_msgq.rs",
+  "../../../drivers/usb/src/desc.rs",
+  "../../../drivers/usb/src/enum_sm.rs",
+]
+symbols = [
+  "FDT_RSVMAP_MIN_BYTES",
+  "ranges_overlap",
+  "decode_memory_bar",
+  "ring_ptr_checked",
+  "ring_free_entries_checked",
+  "ring_advance",
+  "read_aer_summary",
+  "reset_root_port",
+  "recv_rpc",
+]
+binding = "model-bound"
+
+[entry.constants]
+FDT_RSVMAP_MIN_BYTES = 16
+RING_ENTRY_SIZE = 16

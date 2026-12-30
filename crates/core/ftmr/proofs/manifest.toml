@@ -7,3 +7,20 @@ targets = ["../src/lockstep.rs", "../src/reintegration.rs"]
 symbols = ["LockstepMode", "LockstepController", "SafetyIslandWatchdog", "DissimilarComMon", "ReplicaLifecycle", "SeuReintegrationController"]
 constants = { MAX_STAGGER_CYCLES = 4, MAX_MISMATCH_THRESHOLD = 8, MAX_REINTEGRATION_LIMIT = 16 }
 binding = "model-bound"
+
+[[entry]]
+proof = "verus/ftmr_voting_invariants.rs"
+targets = [
+  "../src/consensus.rs",
+  "../src/exact.rs",
+  "../src/inexact.rs",
+  "../src/replica_ring.rs",
+  "../../../virt/vmm/src/ftmr_channel.rs",
+]
+symbols = [
+  "OM1_NODES",
+  "SM1_NODES",
+  "ChannelReplicaRing",
+  "TmrReplicaGroup",
+]
+binding = "model-bound"

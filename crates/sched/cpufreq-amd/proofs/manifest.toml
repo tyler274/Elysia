@@ -1,0 +1,26 @@
+# Colocated proof manifest for crates/sched/cpufreq-amd (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/w70e_cat_scmi_eas_invariants.rs"
+targets = [
+  "../src/cat_mba.rs",
+  "../../cpufreq-arm/src/scmi.rs",
+  "../../cpufreq-arm/src/amu.rs",
+]
+symbols = [
+  "HW_POISON_U64",
+  "MAX_L3_CAT_WAY_BITS",
+  "MAX_CLOS_IDS",
+  "MBA_MAX_THROTTLE_PCT",
+  "SCMI_MAX_MSG_BYTES",
+  "AMU_POISON_COUNTER",
+]
+binding = "model-bound"
+
+[entry.constants]
+HW_POISON_U64 = 18446744073709551615
+MAX_L3_CAT_WAY_BITS = 32
+MAX_CLOS_IDS = 128
+MBA_MAX_THROTTLE_PCT = 90
+SCMI_MAX_MSG_BYTES = 512
+AMU_POISON_COUNTER = 18446744073709551615

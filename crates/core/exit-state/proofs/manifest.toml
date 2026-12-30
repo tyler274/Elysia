@@ -1,0 +1,11 @@
+# Colocated proof manifest for crates/core/exit-state (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/crate_refinement_invariants.rs"
+targets = [
+  "../src/lib.rs",
+  "../../iov/src/lib.rs",
+  "../../../fs/statfs-abi/src/lib.rs",
+]
+symbols = ["iov_array_byte_len", "split_fsid_i32", "validate_iov_count"]
+binding = "direct"

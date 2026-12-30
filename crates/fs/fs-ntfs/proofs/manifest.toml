@@ -1,0 +1,7 @@
+# Colocated proof manifest for crates/fs/fs-ntfs (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/vfs_casefold_invariants.rs"
+targets = ["../src/lib.rs", "../../vfs/src/lib.rs"]
+symbols = ["casefold", "lookup"]
+binding = "model-bound"

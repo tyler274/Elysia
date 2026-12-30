@@ -1,0 +1,65 @@
+# Colocated proof manifest for crates/drivers/nvme-core (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/nvme_hmb_gpt_invariants.rs"
+targets = ["../src/gpt.rs", "../src/hmb.rs"]
+symbols = ["CRC32_TABLE", "GPT_ENTRY_MIN_SIZE"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/vvfat_fat16_mbr_invariants.rs"
+targets = [
+  "../src/gpt.rs",
+  "../../../fs/fs-fat32/src/bpb.rs",
+  "../../../fs/fs-fat32/src/fat.rs",
+  "../../../fs/mount/src/lib.rs",
+]
+symbols = [
+  "parse_mbr_partitions",
+  "MbrPartitionEntry",
+  "FatKind",
+  "BiosParameterBlock",
+  "FatEntry",
+  "normalize_fs_name",
+]
+binding = "model-bound"
+
+[entry.constants]
+MBR_ENTRY_COUNT = 4
+MBR_TYPE_EMPTY = 0
+MBR_TYPE_EXTENDED_CHS = 5
+MBR_TYPE_EXTENDED_LBA = 15
+MBR_TYPE_EXTENDED_LINUX = 133
+MBR_TYPE_PROTECTIVE_GPT = 238
+MAX_FAT16_CLUSTERS = 65524
+
+[[entry]]
+proof = "lean/Fat16MbrSeedBounds.lean"
+targets = [
+  "../src/gpt.rs",
+  "../../../fs/fs-fat32/src/bpb.rs",
+  "../../../fs/fs-fat32/src/fat.rs",
+  "verus/vvfat_fat16_mbr_invariants.rs",
+]
+symbols = ["parse_mbr_partitions", "BiosParameterBlock", "FatEntry"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w_dab1829_rootfs_discovery.rs"
+targets = ["../src/gpt.rs", "../../../kernel/src/main.rs"]
+symbols = [
+  "parse_root_label",
+  "parse_ext4_volume_label",
+  "ext4_matches_label",
+  "is_linux_fs_partition",
+  "should_provide_stage2_env",
+]
+binding = "model-bound"
+
+[entry.constants]
+EXT4_SUPERBLOCK_OFFSET = 1024
+EXT4_MAGIC_OFFSET = 56
+EXT4_MAGIC = 61267
+EXT4_VOLUME_NAME_OFFSET = 120
+EXT4_VOLUME_NAME_LEN = 16
+MAX_ROOT_LABEL_LEN = 16

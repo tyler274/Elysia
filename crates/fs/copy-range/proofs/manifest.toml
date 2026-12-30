@@ -1,0 +1,79 @@
+# Colocated proof manifest for crates/fs/copy-range (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/selfhost_syscalls_invariants.rs"
+targets = [
+  "../src/lib.rs",
+  "../../../core/prctl/src/lib.rs",
+  "../../../core/proc-vm/src/vmarea.rs",
+  "../../../kernel/src/fs/pipe.rs",
+]
+symbols = [
+  "validate_splice_flags",
+  "validate_splice_endpoints",
+  "validate_pr_set_mm_addr",
+  "PrSetMmOp",
+  "VMArea",
+]
+binding = "model-bound"
+
+[entry.constants]
+SPLICE_F_MOVE = 1
+SPLICE_F_NONBLOCK = 2
+SPLICE_F_MORE = 4
+SPLICE_F_GIFT = 8
+PR_SET_MM = 35
+PR_SET_MM_MAP_SIZE_BYTES = 104
+
+[[entry]]
+proof = "verus/m45_38_firewall_fallocate_listmount.rs"
+targets = [
+  "../src/lib.rs",
+  "../../mount/src/tree.rs",
+  "../../../net/net-fw/src/netlink.rs",
+  "../../../net/net-fw/src/control.rs",
+  "../../../security/bpf/src/cgroup_attach.rs",
+]
+symbols = [
+  "validate_fallocate",
+  "MntIdReq",
+  "list_mounts",
+  "handle_compat_get",
+  "BpfRefTracker",
+]
+binding = "model-bound"
+
+[entry.constants]
+MNT_ID_REQ_SIZE_VER0 = 24
+MNT_ID_REQ_SIZE_VER1 = 32
+LISTMOUNT_REVERSE = 1
+MAX_LISTMOUNT_NR = 4096
+FALLOC_FL_KEEP_SIZE = 1
+FALLOC_FL_PUNCH_HOLE = 2
+FALLOC_FL_ZERO_RANGE = 16
+NFNL_SUBSYS_NFT_COMPAT = 11
+NFNL_MSG_COMPAT_GET = 0
+
+[[entry]]
+proof = "verus/selfhost_followups_invariants.rs"
+targets = [
+  "../src/lib.rs",
+  "../../xattr/src/lib.rs",
+  "../../../core/itimer/src/lib.rs",
+]
+symbols = [
+  "SpliceProgress",
+  "XattrResolveBase",
+  "resolve_base_for_path",
+  "RUsageWho",
+  "ticks_to_timeval",
+]
+binding = "model-bound"
+
+[entry.constants]
+USECS_PER_SEC = 1000000
+RUSAGE_SELF = 0
+RUSAGE_CHILDREN = -1
+RUSAGE_THREAD = 1
+SYS_GETRUSAGE_X86_64 = 98
+SYS_GETRUSAGE_AARCH64 = 165
