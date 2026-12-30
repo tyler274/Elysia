@@ -5,6 +5,13 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+extern crate alloc;
+
+pub mod loopback;
+pub mod sockaddr;
+pub use loopback::*;
+pub use sockaddr::*;
+
 #[cfg(not(all(test, loom)))]
 use core::sync::atomic::{AtomicU64, Ordering};
 #[cfg(all(test, loom))]

@@ -75,6 +75,7 @@ fs-ntfs = { workspace = true }
 fs-overlay = { workspace = true }
 fs-sys = { workspace = true }
 virtio-fs = { workspace = true }
+virtio-vsock = { workspace = true }
 fs-xfs = { workspace = true }
 inotify = { workspace = true }
 media = { package = "elysia-media", version = "0.1.1", path = "../drivers/media" }

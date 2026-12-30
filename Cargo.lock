@@ -523,6 +523,7 @@ dependencies = [
  "elysia-userfaultfd",
  "elysia-uts",
  "elysia-virtio-fs",
+ "elysia-virtio-vsock",
  "elysia-vmm",
  "elysia-wait",
  "elysia-wireless",

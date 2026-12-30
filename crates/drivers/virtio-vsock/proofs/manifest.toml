@@ -1,0 +1,20 @@
+# Colocated proof manifest for crates/drivers/virtio-vsock (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/dab_3474_af_vsock_invariants.rs"
+targets = ["../src/sockaddr.rs", "../src/lib.rs"]
+symbols = [
+  "VsockAddr",
+  "VsockConnTable",
+  "AF_VSOCK",
+  "SOCKADDR_VM_LEN",
+  "MAX_VSOCK_CONNS",
+  "IOCTL_VM_SOCKETS_GET_LOCAL_CID",
+]
+binding = "model-bound"
+
+[entry.constants]
+AF_VSOCK = 40
+SOCKADDR_VM_LEN = 16
+MAX_VSOCK_CONNS = 64
+IOCTL_VM_SOCKETS_GET_LOCAL_CID = 1977

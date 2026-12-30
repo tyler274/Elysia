@@ -46,19 +46,30 @@ pub async fn sys_socket(
                 let cloexec = (type_ & socket_desc::CLOSE_ON_EXEC) != 0;
                 let nonblock = (type_ & socket_desc::NONBLOCK) != 0;
                 let sock_type = type_ & !(socket_desc::CLOSE_ON_EXEC | socket_desc::NONBLOCK);
-                let kind = classify_netlink_socket(domain, sock_type, protocol)
-                    .ok_or(KernelError::AddressFamilyNotSupported)?;
-                let sock: Box<dyn FileOps> = match kind {
-                    NetlinkKind::Generic => Box::new(crate::net::wireguard::GenlWgSocket::new()),
-                    NetlinkKind::Rdma => {
-                        Box::new(crate::drivers::chrdev::uverbs::RdmaNetlinkSocket::new())
+                if domain == crate::net::AF_VSOCK {
+                    if !virtio_vsock::is_vsock_socket_type(sock_type, protocol) {
+                        return Err(KernelError::InvalidValue);
                     }
-                    NetlinkKind::Netfilter => {
-                        Box::new(crate::net::firewall::NetfilterNetlinkSocket::new())
-                    }
-                    NetlinkKind::Route => Box::new(crate::net::vnet::RtNetlinkSocket::new()),
-                };
-                (sock, cloexec, nonblock)
+                    let sock: Box<dyn FileOps> =
+                        Box::new(crate::net::vsock::VsockSocket::new(sock_type));
+                    (sock, cloexec, nonblock)
+                } else {
+                    let kind = classify_netlink_socket(domain, sock_type, protocol)
+                        .ok_or(KernelError::AddressFamilyNotSupported)?;
+                    let sock: Box<dyn FileOps> = match kind {
+                        NetlinkKind::Generic => {
+                            Box::new(crate::net::wireguard::GenlWgSocket::new())
+                        }
+                        NetlinkKind::Rdma => {
+                            Box::new(crate::drivers::chrdev::uverbs::RdmaNetlinkSocket::new())
+                        }
+                        NetlinkKind::Netfilter => {
+                            Box::new(crate::net::firewall::NetfilterNetlinkSocket::new())
+                        }
+                        NetlinkKind::Route => Box::new(crate::net::vnet::RtNetlinkSocket::new()),
+                    };
+                    (sock, cloexec, nonblock)
+                }
             }
             Err(err) => return Err(map_sock_err(err)),
         };
