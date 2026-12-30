@@ -22,8 +22,11 @@
 #      valid TPM key + unencrypted root dataset -> fails closed.
 #   6. Host OpenZFS verification (when zdb is installed):
 #      zdb -e -bbcc and zdb -e -d on the mutated image.
-#      (When running as root with zpool/zfs, also imports + zfs load-key reads
-#      back /boot_rw_test.txt.)
+#   7. Host OpenZFS import + zfs load-key readback (when running as root with
+#      zpool/zfs, independent of whether zdb is installed).
+#   8. Negative PCR-mismatch boot (when --pcr-mask is provided):
+#      seals the key to a PCR digest that differs from boot-time PCRs via
+#      tpm2_pcrextend + tpm2_policypcr -> fails closed without modifying pool.
 #
 # Usage:
 #   ./scripts/verify_ovmf_swtpm_encrypted_rpool.sh \
@@ -31,7 +34,7 @@
 #       --philia093-efi <philia093.efi> \
 #       [--pool-img <path> [--pool-img-2 <path>] --key-file <path> --dataset <rpool/root>] \
 #       [--unenc-img <path> --unenc-dataset <pool/ds>] \
-#       [--tpm-handle <0x81000001>] \
+#       [--tpm-handle <0x81000001>] [--pcr-mask <csv>] [--pcr-values <file>] \
 #       [--bus <virtio|nvme>] [--gpt] [--mirror] [--switch-topology] \
 #       [--timeout <sec>] [--accel <auto|kvm|tcg>]
 set -euo pipefail
@@ -45,6 +48,8 @@ DATASET="rpool/root"
 UNENC_IMG=""
 UNENC_DATASET=""
 TPM_HANDLE="0x81000001"
+PCR_MASK=""
+PCR_VALUES_FILE=""
 POOL_BUS="virtio"
 GPT_MODE=0
 MIRROR_MODE=0
@@ -63,6 +68,8 @@ while [ "$#" -gt 0 ]; do
         --unenc-img) UNENC_IMG="$2"; shift 2 ;;
         --unenc-dataset) UNENC_DATASET="$2"; shift 2 ;;
         --tpm-handle) TPM_HANDLE="$2"; shift 2 ;;
+        --pcr-mask) PCR_MASK="$2"; shift 2 ;;
+        --pcr-values) PCR_VALUES_FILE="$2"; shift 2 ;;
         --bus) POOL_BUS="$2"; shift 2 ;;
         --gpt) GPT_MODE=1; shift ;;
         --mirror) MIRROR_MODE=1; shift ;;
@@ -81,6 +88,31 @@ if [ -n "${POOL_IMG_2}" ]; then
     MIRROR_MODE=1
 fi
 
+validate_pcr_mask() {
+    local mask="$1"
+    if [ -z "${mask}" ] || [[ "${mask}" == ,* ]] || [[ "${mask}" == *, ]] || [[ "${mask}" == *",,"* ]]; then
+        echo "ERROR: invalid --pcr-mask '${mask}' (expected comma-separated PCR indices 0..23)" >&2
+        exit 2
+    fi
+    local -a parts=()
+    IFS="," read -r -a parts <<< "${mask}"
+    local part
+    for part in "${parts[@]}"; do
+        if ! [[ "${part}" =~ ^[0-9]+$ ]] || [ "${part}" -lt 0 ] || [ "${part}" -gt 23 ]; then
+            echo "ERROR: invalid PCR index '${part}' in --pcr-mask '${mask}' (expected 0..23)" >&2
+            exit 2
+        fi
+    done
+}
+
+if [ -n "${PCR_MASK}" ]; then
+    validate_pcr_mask "${PCR_MASK}"
+fi
+if [ -n "${PCR_VALUES_FILE}" ]; then
+    [ -n "${PCR_MASK}" ] || { echo "ERROR: --pcr-values requires --pcr-mask" >&2; exit 2; }
+    [ -f "${PCR_VALUES_FILE}" ] || { echo "ERROR: --pcr-values not found: ${PCR_VALUES_FILE}" >&2; exit 2; }
+fi
+
 [ -n "${ELYSIA_EFI}" ] && [ -f "${ELYSIA_EFI}" ] || { echo "ERROR: --elysia-efi not found: ${ELYSIA_EFI}" >&2; exit 2; }
 [ -n "${PHILIA093_EFI}" ] && [ -f "${PHILIA093_EFI}" ] || { echo "ERROR: --philia093-efi not found: ${PHILIA093_EFI}" >&2; exit 2; }
 
@@ -96,6 +128,10 @@ TPM2_CREATEPRIMARY="${TPM2_CREATEPRIMARY:-tpm2_createprimary}"
 TPM2_CREATE="${TPM2_CREATE:-tpm2_create}"
 TPM2_LOAD="${TPM2_LOAD:-tpm2_load}"
 TPM2_EVICTCONTROL="${TPM2_EVICTCONTROL:-tpm2_evictcontrol}"
+TPM2_STARTAUTHSESSION="${TPM2_STARTAUTHSESSION:-tpm2_startauthsession}"
+TPM2_POLICYPCR="${TPM2_POLICYPCR:-tpm2_policypcr}"
+TPM2_PCREXTEND="${TPM2_PCREXTEND:-tpm2_pcrextend}"
+TPM2_FLUSHCONTEXT="${TPM2_FLUSHCONTEXT:-tpm2_flushcontext}"
 
 for cmd in \
     "${QEMU_BIN}" "${SWTPM_BIN}" "${SBSIGN_BIN}" "${VIRT_FW_VARS_BIN}" \
@@ -103,6 +139,11 @@ for cmd in \
     "${TPM2_CREATEPRIMARY}" "${TPM2_CREATE}" "${TPM2_LOAD}" "${TPM2_EVICTCONTROL}"; do
     command -v "${cmd}" >/dev/null 2>&1 || { echo "ERROR: required command not found: ${cmd}" >&2; exit 1; }
 done
+if [ -n "${PCR_MASK}" ]; then
+    for cmd in "${TPM2_STARTAUTHSESSION}" "${TPM2_POLICYPCR}" "${TPM2_PCREXTEND}" "${TPM2_FLUSHCONTEXT}"; do
+        command -v "${cmd}" >/dev/null 2>&1 || { echo "ERROR: required command for --pcr-mask not found: ${cmd}" >&2; exit 1; }
+    done
+fi
 
 detect_ovmf() {
     if [ -n "${OVMF_CODE_PATH:-}" ] && [ -n "${OVMF_VARS_PATH:-}" ]; then
@@ -296,9 +337,15 @@ ELYSIA_SIGNED="${WORK_DIR}/elysia.signed.efi"
     --output "${ELYSIA_SIGNED}" "${ELYSIA_EFI}" >/dev/null 2>&1
 
 # Provision an ephemeral swtpm state directory optionally sealing a 32-byte key at TPM_HANDLE.
+# When pcr_mask is non-empty, binds the sealed object to a TPM2_PolicyPCR digest
+# (requiring a policy session on unseal, with userwithauth cleared).
+# When mismatch_extend is 1, extends the first bound PCR before computing the
+# policy digest so boot-time unseal fails closed with a PCR mismatch.
 provision_swtpm_state() {
     local tpm_dir="$1"
     local seal_key_file="${2:-}"
+    local pcr_mask="${3:-}"
+    local mismatch_extend="${4:-0}"
     mkdir -p "${tpm_dir}"
     local tcti_sock="${tpm_dir}/prov.sock"
     local ctrl_sock="${tcti_sock}.ctrl"
@@ -321,15 +368,35 @@ provision_swtpm_state() {
         local tcti="swtpm:path=${tcti_sock}"
         local pdir="${tpm_dir}/ctx"
         mkdir -p "${pdir}"
-        local tpm2_flush="${TPM2_FLUSHCONTEXT:-tpm2_flushcontext}"
         TPM2TOOLS_TCTI="${tcti}" "${TPM2_CREATEPRIMARY}" -C o -g sha256 -G ecc -c "${pdir}/primary.ctx" >/dev/null
-        TPM2TOOLS_TCTI="${tcti}" "${TPM2_CREATE}" -C "${pdir}/primary.ctx" -g sha256 \
-            -i "${seal_key_file}" -u "${pdir}/seal.pub" -r "${pdir}/seal.priv" >/dev/null
-        TPM2TOOLS_TCTI="${tcti}" "${tpm2_flush}" -t >/dev/null 2>&1 || true
+        if [ -n "${pcr_mask}" ]; then
+            if [ "${mismatch_extend}" -eq 1 ]; then
+                local first_pcr="${pcr_mask%%,*}"
+                local ext_digest="0101010101010101010101010101010101010101010101010101010101010101"
+                TPM2TOOLS_TCTI="${tcti}" "${TPM2_PCREXTEND}" "${first_pcr}:sha256=${ext_digest}" >/dev/null
+            fi
+            TPM2TOOLS_TCTI="${tcti}" "${TPM2_STARTAUTHSESSION}" --policy-session -S "${pdir}/policy.ctx" >/dev/null
+            if [ -n "${PCR_VALUES_FILE}" ] && [ "${mismatch_extend}" -eq 0 ]; then
+                TPM2TOOLS_TCTI="${tcti}" "${TPM2_POLICYPCR}" -S "${pdir}/policy.ctx" \
+                    -l "sha256:${pcr_mask}" -f "${PCR_VALUES_FILE}" -L "${pdir}/policy.digest" >/dev/null
+            else
+                TPM2TOOLS_TCTI="${tcti}" "${TPM2_POLICYPCR}" -S "${pdir}/policy.ctx" \
+                    -l "sha256:${pcr_mask}" -L "${pdir}/policy.digest" >/dev/null
+            fi
+            TPM2TOOLS_TCTI="${tcti}" "${TPM2_FLUSHCONTEXT}" "${pdir}/policy.ctx" >/dev/null 2>&1 || true
+            TPM2TOOLS_TCTI="${tcti}" "${TPM2_CREATE}" -C "${pdir}/primary.ctx" -g sha256 \
+                -a "fixedtpm|fixedparent|adminwithpolicy" \
+                -L "${pdir}/policy.digest" \
+                -i "${seal_key_file}" -u "${pdir}/seal.pub" -r "${pdir}/seal.priv" >/dev/null
+        else
+            TPM2TOOLS_TCTI="${tcti}" "${TPM2_CREATE}" -C "${pdir}/primary.ctx" -g sha256 \
+                -i "${seal_key_file}" -u "${pdir}/seal.pub" -r "${pdir}/seal.priv" >/dev/null
+        fi
+        TPM2TOOLS_TCTI="${tcti}" "${TPM2_FLUSHCONTEXT}" -t >/dev/null 2>&1 || true
         TPM2TOOLS_TCTI="${tcti}" "${TPM2_LOAD}" -C "${pdir}/primary.ctx" \
             -u "${pdir}/seal.pub" -r "${pdir}/seal.priv" -c "${pdir}/seal.ctx" >/dev/null
         TPM2TOOLS_TCTI="${tcti}" "${TPM2_EVICTCONTROL}" -C o -c "${pdir}/seal.ctx" "${TPM_HANDLE}" >/dev/null
-        TPM2TOOLS_TCTI="${tcti}" "${tpm2_flush}" -t >/dev/null 2>&1 || true
+        TPM2TOOLS_TCTI="${tcti}" "${TPM2_FLUSHCONTEXT}" -t >/dev/null 2>&1 || true
         rm -rf "${pdir}"
     fi
     kill "${pid}" 2>/dev/null || true
@@ -360,6 +427,10 @@ write_philia093_toml() {
     local out="$1"
     local ds="$2"
     local init_arg="$3"
+    local pcr_opt=""
+    if [ -n "${PCR_MASK}" ]; then
+        pcr_opt="\"--zfs-tpm-pcrs=${PCR_MASK}\", "
+    fi
     cat >"${out}" <<EOF
 version = 1
 
@@ -369,7 +440,7 @@ default-entry = "elysia"
 
 [actions.boot-elysia.chainload]
 path = "\\\\EFI\\\\elysia\\\\elysia.efi"
-options = ["--rootfs=zfs", "--zfs-root-dataset=${ds}", "--zfs-tpm-handle=${TPM_HANDLE}", "--zfs-tpm-require", "--automount=/dev,devfs", "--init=/init", "--init-arg=${init_arg}"]
+options = ["--rootfs=zfs", "--zfs-root-dataset=${ds}", "--zfs-tpm-handle=${TPM_HANDLE}", ${pcr_opt}"--zfs-tpm-require", "--automount=/dev,devfs", "--init=/init", "--init-arg=${init_arg}"]
 
 [entries.elysia]
 title = "Elysia Encrypted ZFS Root"
@@ -498,10 +569,13 @@ assert_grep() {
     fi
 }
 
-echo "[swtpm] provisioning good, wrong, and missing TPM2 state dirs (handle=${TPM_HANDLE})"
-provision_swtpm_state "${WORK_DIR}/tpm-good" "${WORK_DIR}/good.key"
-provision_swtpm_state "${WORK_DIR}/tpm-wrong" "${WORK_DIR}/wrong.key"
+echo "[swtpm] provisioning good, wrong, and missing TPM2 state dirs (handle=${TPM_HANDLE}, pcr_mask=${PCR_MASK:-none})"
+provision_swtpm_state "${WORK_DIR}/tpm-good" "${WORK_DIR}/good.key" "${PCR_MASK}" 0
+provision_swtpm_state "${WORK_DIR}/tpm-wrong" "${WORK_DIR}/wrong.key" "${PCR_MASK}" 0
 provision_swtpm_state "${WORK_DIR}/tpm-missing"
+if [ -n "${PCR_MASK}" ]; then
+    provision_swtpm_state "${WORK_DIR}/tpm-pcr-mismatch" "${WORK_DIR}/good.key" "${PCR_MASK}" 1
+fi
 
 write_philia093_toml "${WORK_DIR}/write.toml" "${DATASET}" "write"
 write_philia093_toml "${WORK_DIR}/verify.toml" "${DATASET}" "verify"
@@ -652,9 +726,15 @@ if [ -n "${UNENC_IMG}" ] && [ -n "${UNENC_DATASET}" ]; then
     echo "  PASS"
 fi
 
-if command -v zdb >/dev/null 2>&1; then
+HAVE_ZDB=0
+command -v zdb >/dev/null 2>&1 && HAVE_ZDB=1
+HAVE_HOST_ZFS=0
+if [ "$(id -u)" -eq 0 ] && command -v zpool >/dev/null 2>&1 && command -v zfs >/dev/null 2>&1; then
+    HAVE_HOST_ZFS=1
+fi
+
+if [ "${HAVE_ZDB}" -eq 1 ] || [ "${HAVE_HOST_ZFS}" -eq 1 ]; then
     POOL_NAME="${DATASET%%/*}"
-    echo "[case 6] OpenZFS zdb -e -bbcc and zdb -e -d on mutated image(s)"
     mkdir -p "${WORK_DIR}/zdb-dir"
     if [ "${GPT_MODE}" -eq 1 ]; then
         dd if="${WORK_DIR}/rpool.img" of="${WORK_DIR}/zdb-dir/${POOL_NAME}-d0.img" \
@@ -669,6 +749,11 @@ if command -v zdb >/dev/null 2>&1; then
             cp "${WORK_DIR}/rpool2.img" "${WORK_DIR}/zdb-dir/${POOL_NAME}-d1.img"
         fi
     fi
+fi
+
+if [ "${HAVE_ZDB}" -eq 1 ]; then
+    POOL_NAME="${DATASET%%/*}"
+    echo "[case 6] OpenZFS zdb -e -bbcc and zdb -e -d on mutated image(s)"
     if [ "${MIRROR_MODE}" -eq 1 ]; then
         zdb -l "${WORK_DIR}/zdb-dir/${POOL_NAME}-d0.img" | grep -q "type: 'mirror'"
         zdb -l "${WORK_DIR}/zdb-dir/${POOL_NAME}-d1.img" | grep -q "type: 'mirror'"
@@ -680,7 +765,7 @@ else
     echo "[case 6] SKIP: zdb not installed on host"
 fi
 
-if [ "$(id -u)" -eq 0 ] && command -v zpool >/dev/null 2>&1 && command -v zfs >/dev/null 2>&1; then
+if [ "${HAVE_HOST_ZFS}" -eq 1 ]; then
     POOL_NAME="${DATASET%%/*}"
     echo "[case 7] OpenZFS host import + zfs load-key readback (${DATASET})"
     mkdir -p "${WORK_DIR}/verify-mnt"
@@ -697,4 +782,31 @@ else
     echo "[case 7] SKIP: host zpool import + zfs load-key readback requires root and zpool/zfs (uid=$(id -u))"
 fi
 
-echo "ALL OVMF + SWTPM ENCRYPTED RPOOL CHECKS PASSED (bus=${POOL_BUS}, gpt=${GPT_MODE}, mirror=${MIRROR_MODE}, switch=${SWITCH_TOPOLOGY}, dataset=${DATASET})"
+if [ -n "${PCR_MASK}" ]; then
+    cp "${WORK_DIR}/rpool.img" "${WORK_DIR}/neg-pcr.img"
+    NEG2_PCR=""
+    if [ "${MIRROR_MODE}" -eq 1 ]; then
+        cp "${WORK_DIR}/rpool2.img" "${WORK_DIR}/neg-pcr2.img"
+        NEG2_PCR="${WORK_DIR}/neg-pcr2.img"
+    fi
+    echo "[case 8] negative TPM2_PolicyPCR mismatch fails boot closed (pcr_mask=${PCR_MASK})"
+    run_vm_case "neg-pcr" "${WORK_DIR}/esp-verify.img" "${WORK_DIR}/tpm-pcr-mismatch" "${WORK_DIR}/neg-pcr.img" "ELYSIA_EXIT=" "${NEG2_PCR}"
+    assert_grep '\[elysia-uefi\] TPM2 unseal FAILED' "${SERIAL_LOG}" "elysia-uefi rejects PCR policy mismatch"
+    assert_grep "Refusing boot:" "${SERIAL_LOG}" "kernel fails closed on PCR mismatch"
+    assert_grep "ELYSIA_EXIT=1" "${SERIAL_LOG}" "non-zero fail-closed exit on PCR mismatch"
+    [ "$(sha256sum "${WORK_DIR}/neg-pcr.img" | awk '{print $1}')" = "${sha_after}" ] || {
+        echo "FAIL: PCR-mismatch boot modified rpool image 1" >&2
+        exit 1
+    }
+    if [ "${MIRROR_MODE}" -eq 1 ]; then
+        [ "$(sha256sum "${WORK_DIR}/neg-pcr2.img" | awk '{print $1}')" = "${sha2_after}" ] || {
+            echo "FAIL: PCR-mismatch boot modified rpool image 2" >&2
+            exit 1
+        }
+    fi
+    echo "  PASS"
+else
+    echo "[case 8] SKIP: pass --pcr-mask <csv> to enable TPM2_PolicyPCR mismatch verification"
+fi
+
+echo "ALL OVMF + SWTPM ENCRYPTED RPOOL CHECKS PASSED (bus=${POOL_BUS}, gpt=${GPT_MODE}, mirror=${MIRROR_MODE}, switch=${SWITCH_TOPOLOGY}, pcr_mask=${PCR_MASK:-none}, dataset=${DATASET})"
