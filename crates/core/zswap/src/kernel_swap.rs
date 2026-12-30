@@ -153,7 +153,6 @@ pub struct ReclaimPlan {
 
 /// Pure-safe cooperative reclaim pipeline unifying [`WatermarkCoordinator`],
 /// [`MglruReclaimer`], and [`ZswapShrinker`] (`DAB-3517` Batch 2).
-#[derive(Debug, Clone)]
 pub struct SwapReclaimPipeline {
     /// Cooperative ARC / `zswap` watermark coordinator.
     pub watermark: WatermarkCoordinator,

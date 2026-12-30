@@ -136,11 +136,11 @@ fn test_swap_stress_smoke() {
     let max_latency_us = t0.elapsed().as_micros() as u64;
 
     // External L2 ZFS swap harness reports live snapshot/destroy -EBUSY & swapoff results.
+    // Note: alloc_count/txg_wait_count/arc_alloc_count/zil_commit_count are literal 0
+    // until kernel SwapBypassStats are exposed via /proc/swaps or an ioctl in Batch 3.
     let ebusy_snapshot = env::var("ELYSIA_SWAP_EBUSY_SNAPSHOT").as_deref() == Ok("1");
     let ebusy_destroy = env::var("ELYSIA_SWAP_EBUSY_DESTROY").as_deref() == Ok("1");
-    let swapoff_ok = env::var("ELYSIA_SWAP_SWAPOFF_OK")
-        .map(|v| v == "1")
-        .unwrap_or(true);
+    let swapoff_ok = env::var("ELYSIA_SWAP_SWAPOFF_OK").as_deref() == Ok("1");
 
     assert_eq!(
         checksum_mismatches, 0,
