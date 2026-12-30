@@ -138,6 +138,7 @@ impl FileOps for ZfsCharFileOps {
             return Err(KernelError::InvalidValue);
         }
         check_zfs_cmd_privilege(hdr.cmd)?;
+        crate::memory::swap::check_zfs_admin_op(&raw.0)?;
         let (encoded, _reply) = crate::drivers::fs::zfs::handle_zfs_ioctl_envelope(&raw.0)?;
         *self.pending_reply.lock_save_irq() = encoded;
         Ok(count)
@@ -198,6 +199,7 @@ impl FileOps for ZfsCharFileOps {
         if snap.remaining() != payload_len {
             return Err(KernelError::InvalidValue);
         }
+        crate::memory::swap::check_zfs_admin_op(&raw.0)?;
         let (encoded, reply) = crate::drivers::fs::zfs::handle_zfs_ioctl_envelope(&raw.0)?;
         validate_user_buf(user_ptr, encoded.len())?;
         copy_to_user_slice(&encoded, user_ptr).await?;

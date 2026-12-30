@@ -499,6 +499,66 @@ pub struct SwapBypassController {
     pub stats: SwapBypassStats,
 }
 
+/// Zero-allocation pre-allocated emergency bounce buffer pool paired with [`SwapMempool`].
+pub struct SwapBouncePool {
+    buffers: [[u8; SWAP_PAGE_SIZE]; SWAP_MEMPOOL_CAPACITY],
+}
+
+impl Default for SwapBouncePool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SwapBouncePool {
+    /// Initializes all [`SWAP_MEMPOOL_CAPACITY`] page-sized bounce buffers with zero allocation.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            buffers: [[0u8; SWAP_PAGE_SIZE]; SWAP_MEMPOOL_CAPACITY],
+        }
+    }
+
+    /// Returns a mutable reference to the bounce buffer bound to descriptor `desc_id`.
+    ///
+    /// # Errors
+    /// Returns [`SwapBypassError::InvalidDescriptor`] if `desc_id >= SWAP_MEMPOOL_CAPACITY`.
+    pub fn buffer_mut(
+        &mut self,
+        desc_id: usize,
+    ) -> Result<&mut [u8; SWAP_PAGE_SIZE], SwapBypassError> {
+        self.buffers
+            .get_mut(desc_id)
+            .ok_or(SwapBypassError::InvalidDescriptor)
+    }
+
+    /// Zeroizes the bounce buffer bound to `desc_id` before releasing the descriptor.
+    pub fn scrub(&mut self, desc_id: usize) {
+        if let Some(buf) = self.buffers.get_mut(desc_id) {
+            buf.fill(0);
+        }
+    }
+}
+
+/// Zero-allocation direct vdev I/O backend invoked at lock rank `0` (`VdevDirectIo`).
+///
+/// Implementations must never acquire `ArcLock`, `TxgSyncLock`, `HeapAlloc`, or `ZilLock`.
+pub trait SwapVdevBackend {
+    /// Submits a single direct bypass I/O using the pre-allocated bounce `buf` and
+    /// invokes `on_complete` with the transport outcome.
+    ///
+    /// # Errors
+    /// Returns [`SwapBypassError`] if submission fails before invoking `on_complete`.
+    fn submit_direct<F>(
+        &mut self,
+        desc: &SwapIoDescriptor,
+        buf: &mut [u8; SWAP_PAGE_SIZE],
+        on_complete: F,
+    ) -> Result<(), SwapBypassError>
+    where
+        F: FnOnce(Result<(), SwapBypassError>);
+}
+
 impl SwapBypassController {
     /// Executes a synchronous direct bypass I/O request (translate -> mempool acquire -> release).
     ///
@@ -526,6 +586,70 @@ impl SwapBypassController {
             SwapIoOp::Write => self.stats.writes += 1,
         }
         Ok(target)
+    }
+
+    /// Submits a zero-allocation direct bypass I/O through `backend` using the
+    /// pre-allocated [`SwapBouncePool`] slot bound to the leased [`SwapMempool`] descriptor.
+    ///
+    /// Always releases `desc` and scrubs its bounce buffer on both success and failure.
+    /// Guarantees `alloc_count == 0`, `txg_wait_count == 0`, `arc_alloc_count == 0`,
+    /// and `zil_commit_count == 0`.
+    pub fn submit_direct_io_with_backend<B: SwapVdevBackend>(
+        &mut self,
+        op: SwapIoOp,
+        swap_offset: u64,
+        bounce: &mut SwapBouncePool,
+        payload: Option<&[u8; SWAP_PAGE_SIZE]>,
+        backend: &mut B,
+    ) -> Result<(PhysicalTarget, [u8; SWAP_PAGE_SIZE]), SwapBypassError> {
+        let target = self.extents.lookup(swap_offset)?;
+        let desc_id = self.mempool.acquire(
+            op,
+            target.vdev_id,
+            target.physical_lba,
+            SWAP_PAGE_SIZE as u32,
+        )?;
+        let desc = self.mempool.slots[desc_id];
+        let buf = match bounce.buffer_mut(desc_id) {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = self.mempool.release(desc_id);
+                return Err(e);
+            }
+        };
+        if matches!(op, SwapIoOp::Write)
+            && let Some(src) = payload
+        {
+            buf.copy_from_slice(src);
+        }
+        let mut completion: Option<Result<(), SwapBypassError>> = None;
+        let submit_res = backend.submit_direct(&desc, buf, |res| {
+            completion = Some(res);
+        });
+        let mut read_out = [0u8; SWAP_PAGE_SIZE];
+        if submit_res.is_ok() && matches!(completion, Some(Ok(()))) && matches!(op, SwapIoOp::Read)
+        {
+            read_out.copy_from_slice(buf);
+        }
+        bounce.scrub(desc_id);
+        let _ = self.mempool.release(desc_id);
+        submit_res?;
+        if let Some(res) = completion {
+            res?;
+        }
+        match op {
+            SwapIoOp::Read => self.stats.reads += 1,
+            SwapIoOp::Write => self.stats.writes += 1,
+        }
+        Ok((target, read_out))
+    }
+
+    /// Rejects administrative operation `op` if any extent in the table is pinned.
+    pub const fn check_admin_op_all(&self, _op: AdminOp) -> Result<(), SwapBypassError> {
+        if self.extents.has_pinned() {
+            return Err(SwapBypassError::SwapExtentPinned);
+        }
+        Ok(())
     }
 }
 
@@ -601,5 +725,98 @@ mod tests {
                 .check_admin_op(slot0, AdminOp::ZfsSnapshot)
                 .is_ok()
         );
+    }
+
+    struct MockVdevBackend {
+        last_page: [u8; SWAP_PAGE_SIZE],
+        fail_next: bool,
+        completed: u64,
+    }
+
+    impl SwapVdevBackend for MockVdevBackend {
+        fn submit_direct<F>(
+            &mut self,
+            desc: &SwapIoDescriptor,
+            buf: &mut [u8; SWAP_PAGE_SIZE],
+            on_complete: F,
+        ) -> Result<(), SwapBypassError>
+        where
+            F: FnOnce(Result<(), SwapBypassError>),
+        {
+            if self.fail_next {
+                self.fail_next = false;
+                on_complete(Err(SwapBypassError::UnmappedOffset));
+                return Err(SwapBypassError::UnmappedOffset);
+            }
+            match desc.op {
+                SwapIoOp::Write => self.last_page.copy_from_slice(buf),
+                SwapIoOp::Read => buf.copy_from_slice(&self.last_page),
+            }
+            self.completed += 1;
+            on_complete(Ok(()));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn direct_bypass_backend_bounce_pool_roundtrip_and_error_release() {
+        let mut ctrl = SwapBypassController {
+            extents: SwapExtentTable::with_uniform_stride(64 * 1024),
+            mempool: SwapMempool::new(),
+            stats: SwapBypassStats::default(),
+        };
+        let slot = ctrl
+            .extents
+            .insert(SwapExtent {
+                swap_offset: 0,
+                len: 64 * 1024,
+                vdev_id: 0,
+                physical_lba: 512,
+                pin_count: 0,
+            })
+            .unwrap();
+        let guard = ctrl.extents.pin(slot).unwrap();
+        assert_eq!(
+            ctrl.check_admin_op_all(AdminOp::ZfsSnapshot),
+            Err(SwapBypassError::SwapExtentPinned)
+        );
+        let mut bounce = SwapBouncePool::new();
+        let mut backend = MockVdevBackend {
+            last_page: [0u8; SWAP_PAGE_SIZE],
+            fail_next: false,
+            completed: 0,
+        };
+        let page = [0xA5u8; SWAP_PAGE_SIZE];
+        ctrl.submit_direct_io_with_backend(
+            SwapIoOp::Write,
+            0,
+            &mut bounce,
+            Some(&page),
+            &mut backend,
+        )
+        .unwrap();
+        let (_, read_back) = ctrl
+            .submit_direct_io_with_backend(SwapIoOp::Read, 0, &mut bounce, None, &mut backend)
+            .unwrap();
+        assert_eq!(read_back, page);
+        assert_eq!(bounce.buffers[0], [0u8; SWAP_PAGE_SIZE]);
+        assert_eq!(ctrl.mempool.in_use(), 0);
+        assert_eq!(backend.completed, 2);
+        assert!(ctrl.stats.is_deadlock_free());
+
+        backend.fail_next = true;
+        assert_eq!(
+            ctrl.submit_direct_io_with_backend(
+                SwapIoOp::Write,
+                0,
+                &mut bounce,
+                Some(&page),
+                &mut backend
+            ),
+            Err(SwapBypassError::UnmappedOffset)
+        );
+        assert_eq!(ctrl.mempool.in_use(), 0);
+        ctrl.extents.unpin(guard).unwrap();
+        assert!(ctrl.check_admin_op_all(AdminOp::ZfsDestroy).is_ok());
     }
 }

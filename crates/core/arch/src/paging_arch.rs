@@ -92,6 +92,110 @@ pub enum PagingError {
     WxViolation,
     /// Requested operation (leaf or table) is invalid at the given [`PageLevel`].
     UnsupportedLevel,
+    /// Swap type or swap offset exceeds the architecture swap-PTE field width.
+    InvalidSwapEntry,
+}
+
+/// Maximum number of active swap areas encoded in a swap PTE (`4` bits).
+pub const MAX_SWAP_TYPES: u8 = 16;
+
+/// Maximum swap page offset encoded in a swap PTE (`46` bits = 256 PiB at 4 KiB).
+pub const MAX_SWAP_OFFSET: u64 = (1u64 << 46) - 1;
+
+/// Architecture-neutral non-present swap page-table entry payload.
+///
+/// Encoding reserves the hardware-invalid bit on every architecture so swap
+/// entries always raise a translation / not-present fault and never collide
+/// with present mappings, `PROT_NONE`, or `CoW`:
+/// - `x86_64`: `P=0` (`bit 0 = 0`), `SWAP_MARKER = 1 << 1`, `type: [5:2]`, `offset: [51:6]`
+/// - `aarch64`: `bits[1:0] = 0b00` (disjoint from `PROT_NONE`/`0b10`), `SWAP_MARKER = 1 << 2`, `type: [6:3]`, `offset: [52:7]`
+/// - `riscv64`: `PTE_V=0` (`bit 0 = 0`), `SWAP_MARKER = 1 << 1`, `type: [5:2]`, `offset: [51:6]`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwapPteEntry {
+    /// Active swap area index (`0..MAX_SWAP_TYPES`).
+    pub swap_type: u8,
+    /// Page offset inside the swap area (`0..=MAX_SWAP_OFFSET`).
+    pub offset: u64,
+}
+
+/// `x86_64` non-present swap PTE marker (`P=0`, `bit 1 = 1`).
+pub const X86_64_SWAP_MARKER: u64 = 1u64 << 1;
+/// `aarch64` invalid-descriptor swap PTE marker (`bits[1:0] = 0b00`, `bit 2 = 1`).
+pub const ARM64_SWAP_MARKER: u64 = 1u64 << 2;
+/// `riscv64` non-valid swap PTE marker (`PTE_V=0`, `bit 1 = 1`).
+pub const RISCV64_SWAP_MARKER: u64 = 1u64 << 1;
+
+impl SwapPteEntry {
+    /// Validates `swap_type` and `offset` fit inside the 4b/46b swap-PTE layout.
+    #[inline]
+    pub const fn validate(self) -> Result<Self, PagingError> {
+        if self.swap_type >= MAX_SWAP_TYPES || self.offset > MAX_SWAP_OFFSET {
+            return Err(PagingError::InvalidSwapEntry);
+        }
+        Ok(self)
+    }
+
+    /// Encodes this swap entry as an `x86_64` non-present leaf PTE (`P=0`, `bit 1 = 1`).
+    #[inline]
+    pub const fn encode_x86_64(self) -> Result<u64, PagingError> {
+        let Ok(e) = self.validate() else {
+            return Err(PagingError::InvalidSwapEntry);
+        };
+        Ok(X86_64_SWAP_MARKER | ((e.swap_type as u64) << 2) | (e.offset << 6))
+    }
+
+    /// Decodes an `x86_64` raw PTE if it holds a swap entry (`P=0`, `bit 1 = 1`).
+    #[inline]
+    pub const fn decode_x86_64(raw: u64) -> Option<Self> {
+        if (raw & 1) != 0 || (raw & X86_64_SWAP_MARKER) == 0 {
+            return None;
+        }
+        let swap_type = ((raw >> 2) & 0xF) as u8;
+        let offset = (raw >> 6) & MAX_SWAP_OFFSET;
+        Some(Self { swap_type, offset })
+    }
+
+    /// Encodes this swap entry as an `aarch64` invalid L3 descriptor (`bits[1:0]=0b00`, `bit 2 = 1`).
+    ///
+    /// Strictly disjoint from `PROT_NONE` (`bits[1:0]=0b10`), block (`0b01`), and page/table (`0b11`).
+    #[inline]
+    pub const fn encode_arm64(self) -> Result<u64, PagingError> {
+        let Ok(e) = self.validate() else {
+            return Err(PagingError::InvalidSwapEntry);
+        };
+        Ok(ARM64_SWAP_MARKER | ((e.swap_type as u64) << 3) | (e.offset << 7))
+    }
+
+    /// Decodes an `aarch64` raw L3 descriptor if it holds a swap entry (`bits[1:0]=0b00`, `bit 2 = 1`).
+    #[inline]
+    pub const fn decode_arm64(raw: u64) -> Option<Self> {
+        if (raw & 0b11) != 0 || (raw & ARM64_SWAP_MARKER) == 0 {
+            return None;
+        }
+        let swap_type = ((raw >> 3) & 0xF) as u8;
+        let offset = (raw >> 7) & MAX_SWAP_OFFSET;
+        Some(Self { swap_type, offset })
+    }
+
+    /// Encodes this swap entry as a `riscv64` non-valid PTE (`PTE_V=0`, `bit 1 = 1`).
+    #[inline]
+    pub const fn encode_riscv64(self) -> Result<u64, PagingError> {
+        let Ok(e) = self.validate() else {
+            return Err(PagingError::InvalidSwapEntry);
+        };
+        Ok(RISCV64_SWAP_MARKER | ((e.swap_type as u64) << 2) | (e.offset << 6))
+    }
+
+    /// Decodes a `riscv64` raw PTE if it holds a swap entry (`PTE_V=0`, `bit 1 = 1`).
+    #[inline]
+    pub const fn decode_riscv64(raw: u64) -> Option<Self> {
+        if (raw & 1) != 0 || (raw & RISCV64_SWAP_MARKER) == 0 {
+            return None;
+        }
+        let swap_type = ((raw >> 2) & 0xF) as u8;
+        let offset = (raw >> 6) & MAX_SWAP_OFFSET;
+        Some(Self { swap_type, offset })
+    }
 }
 
 /// Returns `true` iff `perms` satisfies strict `W^X` (never both writable and executable).
@@ -162,6 +266,12 @@ pub trait PteTrait: Copy + Eq + core::fmt::Debug {
     #[inline]
     fn violates_wx(self) -> bool {
         self.permissions().is_some_and(|p| !is_wx_safe(p))
+    }
+
+    /// Decodes a non-present swap entry from a leaf descriptor, if present.
+    #[inline]
+    fn swap_entry(self) -> Option<SwapPteEntry> {
+        None
     }
 }
 
@@ -309,6 +419,15 @@ impl PteTrait for X86_64Entry {
             PageLevel::L3 => PTE::from_raw(self.raw).permissions(),
         };
         Some(perms)
+    }
+
+    #[inline]
+    fn swap_entry(self) -> Option<SwapPteEntry> {
+        if matches!(self.level, PageLevel::L3) {
+            SwapPteEntry::decode_x86_64(self.raw)
+        } else {
+            None
+        }
     }
 }
 
@@ -462,6 +581,15 @@ impl PteTrait for Arm64Entry {
             PageLevel::L1 => L1Descriptor::from_raw(self.raw).permissions(),
             PageLevel::L2 => L2Descriptor::from_raw(self.raw).permissions(),
             PageLevel::L3 => L3Descriptor::from_raw(self.raw).permissions(),
+        }
+    }
+
+    #[inline]
+    fn swap_entry(self) -> Option<SwapPteEntry> {
+        if matches!(self.level, PageLevel::L3) {
+            SwapPteEntry::decode_arm64(self.raw)
+        } else {
+            None
         }
     }
 }
@@ -679,6 +807,87 @@ mod tests {
     }
 
     #[test]
+    fn swap_pte_roundtrip_and_zero_collision_all_arches() {
+        let samples = [
+            SwapPteEntry {
+                swap_type: 0,
+                offset: 0,
+            },
+            SwapPteEntry {
+                swap_type: 5,
+                offset: 0x12_3456,
+            },
+            SwapPteEntry {
+                swap_type: MAX_SWAP_TYPES - 1,
+                offset: MAX_SWAP_OFFSET,
+            },
+        ];
+        for sample in samples {
+            let x = sample.encode_x86_64().unwrap();
+            assert_eq!(SwapPteEntry::decode_x86_64(x), Some(sample));
+            assert_eq!(x & 1, 0);
+            assert_eq!(X86_64Entry::from_raw(PageLevel::L3, x).mapped_pa(), None);
+            assert_eq!(
+                X86_64Entry::from_raw(PageLevel::L3, x).swap_entry(),
+                Some(sample)
+            );
+
+            let a = sample.encode_arm64().unwrap();
+            assert_eq!(SwapPteEntry::decode_arm64(a), Some(sample));
+            assert_eq!(a & 0b11, 0b00);
+            assert_eq!(Arm64Entry::from_raw(PageLevel::L3, a).mapped_pa(), None);
+            assert_eq!(
+                Arm64Entry::from_raw(PageLevel::L3, a).swap_entry(),
+                Some(sample)
+            );
+
+            let r = sample.encode_riscv64().unwrap();
+            assert_eq!(SwapPteEntry::decode_riscv64(r), Some(sample));
+            assert_eq!(r & 1, 0);
+        }
+
+        // Reject invalid bounds.
+        assert_eq!(
+            SwapPteEntry {
+                swap_type: MAX_SWAP_TYPES,
+                offset: 0
+            }
+            .encode_x86_64(),
+            Err(PagingError::InvalidSwapEntry)
+        );
+        assert_eq!(
+            SwapPteEntry {
+                swap_type: 0,
+                offset: MAX_SWAP_OFFSET + 1
+            }
+            .encode_arm64(),
+            Err(PagingError::InvalidSwapEntry)
+        );
+
+        // Zero, present, and PROT_NONE descriptors must never decode as swap PTEs.
+        assert_eq!(SwapPteEntry::decode_x86_64(0), None);
+        assert_eq!(SwapPteEntry::decode_arm64(0), None);
+        assert_eq!(SwapPteEntry::decode_riscv64(0), None);
+
+        let x86_prot_none = PTE::new_map_pa(
+            PA::from_value(0x4000),
+            X86MemType::WB,
+            PtePermissions::from_raw_bits(false, false, false, true, false),
+        )
+        .as_raw();
+        assert_eq!(SwapPteEntry::decode_x86_64(x86_prot_none), None);
+
+        let arm_prot_none = L3Descriptor::new_map_pa(
+            PA::from_value(0x4000),
+            Arm64MemType::Normal,
+            PtePermissions::from_raw_bits(false, false, false, true, false),
+        )
+        .as_raw();
+        assert_eq!(arm_prot_none & 0b11, 0b10);
+        assert_eq!(SwapPteEntry::decode_arm64(arm_prot_none), None);
+    }
+
+    #[test]
     fn raw_descriptors_match_existing_arch_builders() {
         let pa = 0x0040_0000u64;
         let perms = PtePermissions::rx(true);
@@ -806,5 +1015,24 @@ mod kani_proofs {
         assert_eq!(entry.mapped_pa(), Some(pa));
         assert_eq!(entry.permissions(), Some(perms));
         assert!(!entry.violates_wx());
+    }
+
+    #[kani::proof]
+    fn paging_arch_swap_pte_disjoint_and_roundtrip() {
+        let swap_type = kani::any::<u8>() & (MAX_SWAP_TYPES - 1);
+        let offset = kani::any::<u64>() & MAX_SWAP_OFFSET;
+        let entry = SwapPteEntry { swap_type, offset };
+
+        let x = entry.encode_x86_64().unwrap();
+        assert!((x & 1) == 0);
+        assert_eq!(SwapPteEntry::decode_x86_64(x), Some(entry));
+
+        let a = entry.encode_arm64().unwrap();
+        assert!((a & 0b11) == 0b00);
+        assert_eq!(SwapPteEntry::decode_arm64(a), Some(entry));
+
+        let r = entry.encode_riscv64().unwrap();
+        assert!((r & 1) == 0);
+        assert_eq!(SwapPteEntry::decode_riscv64(r), Some(entry));
     }
 }

@@ -10,8 +10,8 @@ use memory::{
     PAGE_SIZE,
     address::{TPA, VA},
     paging::{
-        NullTlbInvalidator, PageAllocator, PageTableMapper, PagingContext, PgTableArray,
-        TLBInvalidator,
+        NullTlbInvalidator, PaMapper, PageAllocator, PageTableEntry, PageTableMapper,
+        PagingContext, PgTableArray, TLBInvalidator,
         walk::{
             RecursiveWalker, WalkContext, WalkOperation, validate_allocating_region,
             walk_table_level,
@@ -157,6 +157,89 @@ pub fn get_pte<PM: PageTableMapper>(
     )?;
 
     Ok(descriptor)
+}
+
+/// Walks `region` invoking `modifier` on every L3 leaf descriptor, including
+/// hardware-invalid swap entries (`bits[1:0] == 0b00`).
+pub fn walk_and_modify_region_raw<F, PM, I>(
+    l0_table: TPA<PgTableArray<L0Table>>,
+    region: VirtMemoryRegion,
+    ctx: &mut WalkContext<PM, I>,
+    mut modifier: F,
+) -> Result<()>
+where
+    PM: PageTableMapper,
+    I: TLBInvalidator,
+    F: FnMut(VA, L3Descriptor) -> L3Descriptor,
+{
+    if !region.is_page_aligned() {
+        Err(MapError::VirtNotAligned)?;
+    }
+    if region.size() == 0 {
+        return Ok(());
+    }
+    L0Table::walk_raw(l0_table, region, ctx, &mut modifier)
+}
+
+/// Reads the raw 64-bit L3 descriptor at `va`, including hardware-invalid swap entries.
+pub fn get_raw_pte<PM: PageTableMapper>(
+    l0_table: TPA<PgTableArray<L0Table>>,
+    va: VA,
+    mapper: &mut PM,
+) -> Result<Option<L3Descriptor>> {
+    let mut descriptor = None;
+    let mut walk_ctx = WalkContext {
+        mapper,
+        invalidator: &NullTlbInvalidator {},
+    };
+    walk_and_modify_region_raw(
+        l0_table,
+        VirtMemoryRegion::new(va.page_aligned(), PAGE_SIZE),
+        &mut walk_ctx,
+        |_, pte| {
+            descriptor = Some(pte);
+            pte
+        },
+    )?;
+    Ok(descriptor)
+}
+
+/// Replaces a valid L3 descriptor at `va` with `raw_swap`, returning the previous PA.
+pub fn install_swap_pte_at<PM: PageTableMapper, I: TLBInvalidator>(
+    l0_table: TPA<PgTableArray<L0Table>>,
+    va: VA,
+    raw_swap: u64,
+    ctx: &mut WalkContext<PM, I>,
+) -> Result<Option<memory::address::PA>> {
+    let mut old_pa = None;
+    walk_and_modify_region_raw(l0_table, va.page_region(), ctx, |_, pte| {
+        if let Some(pa) = pte.mapped_address() {
+            old_pa = Some(pa);
+            L3Descriptor::from_raw(raw_swap)
+        } else {
+            pte
+        }
+    })?;
+    Ok(old_pa)
+}
+
+/// Clears a non-present `aarch64` swap descriptor at `va`, returning its raw value if present.
+pub fn clear_swap_pte_at<PM: PageTableMapper, I: TLBInvalidator>(
+    l0_table: TPA<PgTableArray<L0Table>>,
+    va: VA,
+    ctx: &mut WalkContext<PM, I>,
+) -> Result<Option<u64>> {
+    let mut cleared = None;
+    walk_and_modify_region_raw(l0_table, va.page_region(), ctx, |_, pte| {
+        let raw = pte.as_raw();
+        if crate::paging_arch::SwapPteEntry::decode_arm64(raw).is_some() {
+            cleared = Some(raw);
+            L3Descriptor::invalid()
+        } else {
+            pte
+        }
+    })?;
+    Ok(cleared)
 }
 
 #[cfg(test)]

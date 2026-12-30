@@ -12,6 +12,7 @@ pub const PROC_STATIC_ENTRIES: &[&str] = &[
     "self",
     "thread-self",
     "stat",
+    "swaps",
     "meminfo",
     "cmdline",
     "cpuinfo",
@@ -34,6 +35,7 @@ pub const PROC_STATIC_ENTRIES: &[&str] = &[
 /// Fixed non-PID `/proc/` entries paired with `is_directory` (`true` for directories).
 pub const PROC_STATIC_FIXED_ENTRIES: &[(&str, bool)] = &[
     ("stat", false),
+    ("swaps", false),
     ("meminfo", false),
     ("cmdline", false),
     ("cpuinfo", false),
@@ -62,6 +64,8 @@ pub enum ProcRootEntry {
     ThreadSelf,
     /// `/proc/stat`.
     Stat,
+    /// `/proc/swaps`.
+    Swaps,
     /// `/proc/meminfo`.
     Meminfo,
     /// `/proc/cmdline`.
@@ -141,6 +145,7 @@ pub fn parse_proc_root_entry_bytes(name: &[u8]) -> Option<ProcRootEntry> {
                 return None;
             }
         }
+        5 if name == b"swaps" => ProcRootEntry::Swaps,
         6 => {
             if name == b"kdebug" {
                 ProcRootEntry::Kdebug
@@ -334,6 +339,7 @@ mod tests {
                 b"self" => Some(ProcRootEntry::Self_),
                 b"thread-self" => Some(ProcRootEntry::ThreadSelf),
                 b"stat" => Some(ProcRootEntry::Stat),
+                b"swaps" => Some(ProcRootEntry::Swaps),
                 b"meminfo" => Some(ProcRootEntry::Meminfo),
                 b"cmdline" => Some(ProcRootEntry::Cmdline),
                 b"cpuinfo" => Some(ProcRootEntry::Cpuinfo),

@@ -323,6 +323,22 @@ pub trait UserAddressSpace: Send + Sync {
     ) -> Result<()>
     where
         Self: Sized;
+
+    /// Reads the raw 64-bit leaf PTE at `va`, including hardware-invalid swap entries.
+    fn read_pte_raw(&self, _va: VA) -> Option<u64> {
+        None
+    }
+
+    /// Replaces the valid leaf mapping at `va` with a raw hardware-invalid swap PTE,
+    /// returning the previously mapped [`PageFrame`].
+    fn install_swap_pte(&mut self, _va: VA, _raw_swap: u64) -> Result<PageFrame> {
+        Err(elysia_core::error::KernelError::NotSupported)
+    }
+
+    /// Clears a non-present swap PTE at `va`, returning its raw value if present.
+    fn clear_swap_pte(&mut self, _va: VA) -> Result<Option<u64>> {
+        Err(elysia_core::error::KernelError::NotSupported)
+    }
 }
 
 /// Represents the kernel's memory context.

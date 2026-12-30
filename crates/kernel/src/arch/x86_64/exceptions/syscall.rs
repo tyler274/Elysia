@@ -98,6 +98,7 @@ use crate::{
             sys_pkey_alloc, sys_pkey_free, sys_pkey_mprotect,
         },
         process_vm::{sys_process_vm_readv, sys_process_vm_writev},
+        swap::{sys_swapoff, sys_swapon},
         uaccess::{copy_from_user, copy_to_user},
         userfaultfd::sys_userfaultfd,
     },
@@ -910,6 +911,8 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             .await
         }
         166 => sys_umount2(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
+        167 => sys_swapon(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
+        168 => sys_swapoff(&ctx, TUA::from_value(arg1 as _)).await,
         169 => sys_reboot(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _).await,
         170 => sys_sethostname(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
         186 => sys_gettid(&ctx).map_err(|e| match e {}),

@@ -75,6 +75,18 @@ pub fn handle_demand_fault_with_mode(
 
     let page_va = faulting_addr.page_aligned();
 
+    if let Some(raw_pte) = vm.mm_mut().address_space_mut().read_pte_raw(page_va)
+        && let Some(swap_res) = super::swap::try_handle_swap_fault(
+            &proc_vm,
+            page_va,
+            access_kind,
+            raw_pte,
+            vma.clone(),
+        )?
+    {
+        return Ok(swap_res);
+    }
+
     if !vma.is_file_backed()
         && !vma.is_shared()
         && let Some(uffd_fut) =

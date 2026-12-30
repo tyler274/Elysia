@@ -88,6 +88,7 @@ fn read_loadavg() -> Vec<u8> {
 fn static_reader(entry: E) -> Option<fn() -> Vec<u8>> {
     Some(match entry {
         E::Stat => read_stat,
+        E::Swaps => crate::memory::swap::format_proc_swaps,
         E::Meminfo => read_meminfo,
         E::Cmdline => || ArchImpl::get_cmdline().unwrap_or_default().into_bytes(),
         E::Cpuinfo => || si::format_default_cpuinfo(ArchImpl::cpu_count()),

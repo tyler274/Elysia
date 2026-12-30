@@ -348,7 +348,7 @@ mod attribute_tests {
         assert_eq!(page.as_raw() & 0b11, 0b11);
         assert_eq!(page.mapping_attributes(), block.mapping_attributes());
         assert!(L2Descriptor::invalid().mapping_attributes().is_none());
-        assert!(page.mark_as_swapped().mapping_attributes().is_none());
+        assert!(page.mark_as_prot_none().mapping_attributes().is_none());
         assert!(
             L2Descriptor::new_next_table(TPA::from_value(0x1000))
                 .mapping_attributes()
@@ -358,35 +358,46 @@ mod attribute_tests {
 }
 
 /// The decoded state of an L3 page descriptor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum L3DescriptorState {
-    /// The entry is not present.
+    /// The entry is unmapped (`0b00` without swap marker, or reserved `0b01`).
     Invalid,
-    /// The entry has been swapped out but retains address information.
-    Swapped,
-    /// The entry is a valid page mapping.
+    /// The entry is a hardware-invalid `PROT_NONE` mapping retaining its frame (`bits[1:0] == 0b10`).
+    ProtNone,
+    /// The entry holds a non-present swap entry (`bits[1:0] == 0b00`, `bit 2 == 1`).
+    SwapEntry,
+    /// The entry is a valid page mapping (`bits[1:0] == 0b11`).
     Valid,
 }
 
 impl L3Descriptor {
-    const SWAPPED_BIT: u64 = 1 << 1;
+    const PROT_NONE_BIT: u64 = 1 << 1;
+    const SWAP_MARKER_BIT: u64 = 1 << 2;
     const STATE_MASK: u64 = 0b11;
 
-    /// Checks if this is a non-present entry (e.g., PROT_NONE or paged to
-    /// disk).
+    /// Classifies this L3 descriptor without conflating `PROT_NONE` (`0b10`)
+    /// and swap entries (`0b00` + `bit 2`).
     pub fn state(self) -> L3DescriptorState {
         match self.0 & Self::STATE_MASK {
+            0b00 if (self.0 & Self::SWAP_MARKER_BIT) != 0 => L3DescriptorState::SwapEntry,
             0b00 => L3DescriptorState::Invalid,
-            0b10 => L3DescriptorState::Swapped,
+            0b10 => L3DescriptorState::ProtNone,
             0b01 => L3DescriptorState::Invalid,
             0b11 => L3DescriptorState::Valid,
             _ => unreachable!(),
         }
     }
 
-    /// Mark an existing PTE as swapped (invalid but containing valid
-    /// information).
-    pub fn mark_as_swapped(self) -> Self {
-        Self(Self::SWAPPED_BIT | (self.0 & !Self::STATE_MASK))
+    /// Marks an existing valid PTE as `PROT_NONE` (`bits[1:0] = 0b10`), retaining
+    /// its physical frame address so teardown still releases the frame.
+    pub fn mark_as_prot_none(self) -> Self {
+        Self(Self::PROT_NONE_BIT | (self.0 & !Self::STATE_MASK))
+    }
+
+    /// Returns `true` iff this descriptor encodes a swap entry (`bits[1:0] = 0b00`, `bit 2 = 1`).
+    #[inline]
+    pub const fn is_swap_entry(self) -> bool {
+        (self.0 & Self::STATE_MASK) == 0 && (self.0 & Self::SWAP_MARKER_BIT) != 0
     }
 }
 
