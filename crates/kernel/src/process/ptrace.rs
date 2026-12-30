@@ -162,7 +162,13 @@ pub fn check_ptrace_or_vm_access(
         security::ptrace::DumpableState::from_raw(target.dumpable.load(Ordering::Acquire) as u32)
             .unwrap_or(security::ptrace::DumpableState::NotDumpable);
     security::ptrace::can_ptrace_or_vm_access(&caller_snap, &target_snap, dumpable, mode)
-        .map_err(|_| KernelError::NotPermitted)
+        .map_err(|_| KernelError::NotPermitted)?;
+    if matches!(mode, security::ptrace::PtraceMode::Attach)
+        && !crate::kernel::security_wire::eac_allows_ptrace(false)
+    {
+        return Err(KernelError::NotPermitted);
+    }
+    Ok(())
 }
 
 pub async fn ptrace_stop(ctx: &ProcessCtx, point: TracePoint) -> bool {

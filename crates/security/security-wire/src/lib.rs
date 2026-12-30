@@ -48,6 +48,7 @@ const MAX_SANDBOX_SLOTS: usize = 8;
 pub struct OciState {
     registry: oci_sandbox::SubIdRegistry<16>,
     sandboxes: [Option<oci_sandbox::SandboxInstance>; MAX_SANDBOX_SLOTS],
+    sandbox_owners: [Option<u32>; MAX_SANDBOX_SLOTS],
     next_peer_gen: u64,
 }
 
@@ -62,8 +63,24 @@ impl OciState {
         Self {
             registry: oci_sandbox::SubIdRegistry::new(),
             sandboxes: [None; MAX_SANDBOX_SLOTS],
+            sandbox_owners: [None; MAX_SANDBOX_SLOTS],
             next_peer_gen: 1,
         }
+    }
+
+    /// Drops rootless OCI sandbox instances created by `owner_pid` on process exit.
+    pub fn reap_owner_sandboxes(&mut self, owner_pid: u32) -> usize {
+        let mut reaped = 0usize;
+        let mut idx = 0usize;
+        while idx < MAX_SANDBOX_SLOTS {
+            if self.sandbox_owners[idx] == Some(owner_pid) {
+                self.sandboxes[idx] = None;
+                self.sandbox_owners[idx] = None;
+                reaped += 1;
+            }
+            idx += 1;
+        }
+        reaped
     }
 
     pub fn dispatch(
@@ -141,6 +158,7 @@ impl OciState {
                     .position(Option::is_none)
                     .ok_or(WireError::NoMemory)?;
                 self.sandboxes[slot] = Some(sb);
+                self.sandbox_owners[slot] = Some(creds.pid);
                 Ok(slot)
             }
             OCI_OP_UPGRADE_TIER => {
@@ -464,6 +482,31 @@ impl EacState {
 
     pub fn lockdown_mode(&self) -> u8 {
         self.lockdown as u8
+    }
+
+    /// Evaluates whether the engaged `eac-lockdown` BPF LSM permits `ptrace` attach.
+    ///
+    /// Returns `true` while lockdown is disengaged (`LockdownMode::None`) so normal
+    /// debugging keeps working until lockdown is explicitly enabled via `prctl(2)`.
+    /// Once engaged (`Integrity`/`Confidentiality`), unsigned callers fail closed.
+    pub fn allows_ptrace(&mut self, caller_signed_eac: bool) -> bool {
+        if !self.lsm.is_engaged() {
+            return true;
+        }
+        let subject = if caller_signed_eac {
+            eac_lockdown::ProcessClass::VerifiedAntiCheat
+        } else {
+            eac_lockdown::ProcessClass::Unprivileged
+        };
+        matches!(
+            self.lsm.check(
+                subject,
+                eac_lockdown::ProcessClass::ProtectedGame,
+                eac_lockdown::BpfLsmAccess::PtraceAttach,
+                caller_signed_eac,
+            ),
+            eac_lockdown::BpfLsmDecision::Allow
+        )
     }
 
     pub fn dispatch(
@@ -960,6 +1003,41 @@ mod tests {
         );
         assert_eq!(st.dispatch(false, EAC_OP_CHECK_LSM, 0, 0, 0), Ok(0));
         assert_eq!(st.dispatch(false, EAC_OP_VALIDATE_CMDLINE, 0, 0, 0), Ok(1));
+    }
+
+    #[test]
+    fn eac_allows_ptrace_and_oci_reap_owner() {
+        let mut eac = EacState::new();
+        assert!(eac.allows_ptrace(false));
+        assert_eq!(eac.dispatch(true, EAC_OP_TRANSITION, 1, 0, 0), Ok(1));
+        assert!(!eac.allows_ptrace(false));
+        assert!(eac.allows_ptrace(true));
+        assert_eq!(eac.lockdown_mode(), 1);
+
+        let mut oci = OciState::new();
+        let u1000 = cred(10, 1000, 1000, false);
+        let u2000 = cred(20, 2000, 2000, false);
+        let s0 = oci
+            .dispatch(u1000, OCI_OP_CREATE_SANDBOX, 0, 1000, 0)
+            .expect("slot 0");
+        let s1 = oci
+            .dispatch(u2000, OCI_OP_CREATE_SANDBOX, 0, 2000, 0)
+            .expect("slot 1");
+        assert_ne!(s0, s1);
+        assert_eq!(oci.reap_owner_sandboxes(99), 0);
+        assert_eq!(oci.reap_owner_sandboxes(10), 1);
+        assert_eq!(
+            oci.dispatch(u1000, OCI_OP_QUERY_TIER, s0 as u64, 0, 0),
+            Err(WireError::NotFound)
+        );
+        assert_eq!(
+            oci.dispatch(u2000, OCI_OP_QUERY_TIER, s1 as u64, 0, 0),
+            Ok(0)
+        );
+        let reused = oci
+            .dispatch(u1000, OCI_OP_CREATE_SANDBOX, 0, 1000, 0)
+            .expect("reused slot");
+        assert_eq!(reused, s0);
     }
 
     #[test]

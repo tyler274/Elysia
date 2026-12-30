@@ -954,6 +954,15 @@ fn kani_pkru_word_preserves_key0_and_xom() {
     let required = MSR_S_CET_SH_STK_EN | MSR_S_CET_ENDBR_EN;
     let res = validate_supervisor_cet_update(CR4_CET, required, new_cet);
     assert_eq!(res.is_ok(), (new_cet & required) == required);
+
+    let cr4: u64 = kani::any();
+    let xcr0: u64 = kani::any();
+    let policy = crate::pke_cet::mmap_policy_for_hw(cr4, xcr0);
+    let expected_pku =
+        (cr4 & crate::pke_cet::CR4_PKE) != 0 && (xcr0 & crate::pke_cet::XCR0_PKRU) != 0;
+    assert!(policy.enable_nx);
+    assert_eq!(policy.enable_pku, expected_pku);
+    assert_eq!(policy.caps.pku, expected_pku);
 }
 
 #[kani::proof]
