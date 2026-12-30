@@ -42,6 +42,7 @@ use crate::sync::SpinLock;
 pub mod blk;
 pub mod net;
 pub mod rng;
+pub mod vsock;
 
 use blk::{VirtioBlkDevice, VirtioBlkHandle};
 use net::VirtioNetDevice;
@@ -511,6 +512,11 @@ fn attach_transport(transport: SomeTransport<'static>, irq: Option<usize>, label
             }
         }
         DeviceType::GPU => crate::drivers::display::virtio::attach_transport(transport, label),
+        DeviceType::Socket => {
+            if let Err(e) = vsock::attach(transport, label) {
+                warn!("Failed to attach virtio-vsock ({label}): {e}");
+            }
+        }
         other => {
             debug!("Ignoring unsupported VirtIO device {other:?} ({label})");
         }

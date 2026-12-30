@@ -5,6 +5,7 @@ pub mod syscalls;
 mod tcp;
 pub(crate) mod unix;
 pub mod vnet;
+pub mod vsock;
 pub mod wireguard;
 
 use crate::drivers::timer::now;
@@ -314,6 +315,7 @@ fn reap_closed_sockets() {
 pub const AF_UNIX: i32 = 1;
 pub const AF_INET: i32 = 2;
 pub const AF_NETLINK: i32 = 16;
+pub const AF_VSOCK: i32 = 40;
 pub const SOCK_STREAM: i32 = 1;
 pub const SOCK_DGRAM: i32 = 2;
 pub const SOCK_RAW: i32 = 3;
@@ -350,6 +352,7 @@ pub enum SockAddr {
     In(SockAddrIn),
     Un(SockAddrUn),
     Nl(SockAddrNl),
+    Vm(SockAddrVm),
 }
 
 impl SockAddr {
@@ -358,6 +361,7 @@ impl SockAddr {
             SockAddr::In(_) => size_of::<SockAddrIn>() as SocketLen,
             SockAddr::Un(_) => size_of::<SockAddrUn>() as SocketLen,
             SockAddr::Nl(_) => size_of::<SockAddrNl>() as SocketLen,
+            SockAddr::Vm(_) => size_of::<SockAddrVm>() as SocketLen,
         }
     }
 
@@ -366,8 +370,21 @@ impl SockAddr {
             SockAddr::In(sain) => as_bytes(sain).to_vec(),
             SockAddr::Un(saun) => as_bytes(saun).to_vec(),
             SockAddr::Nl(sanl) => as_bytes(sanl).to_vec(),
+            SockAddr::Vm(savm) => as_bytes(savm).to_vec(),
         }
     }
+}
+
+#[derive(Copy, Clone, Debug, Pod)]
+#[pod(crate = elysia_lib)]
+#[repr(C)]
+pub struct SockAddrVm {
+    pub svm_family: u16,
+    pub svm_reserved1: u16,
+    pub svm_port: u32,
+    pub svm_cid: u32,
+    pub svm_flags: u8,
+    pub svm_zero: [u8; 3],
 }
 
 #[derive(Copy, Clone, Debug, Pod)]
@@ -398,7 +415,7 @@ pub struct SockAddrUn {
     path: [u8; 108],
 }
 
-crate::impl_user_copyable_pod!(SockAddrIn, SockAddrUn, SockAddrNl);
+crate::impl_user_copyable_pod!(SockAddrIn, SockAddrUn, SockAddrNl, SockAddrVm);
 
 impl TryFrom<SockAddr> for IpEndpoint {
     type Error = KernelError;
@@ -572,6 +589,23 @@ pub async fn parse_sockaddr(uaddr: UA, len: SocketLen) -> Result<SockAddr, Kerne
             }
             let sanl: SockAddrNl = copy_from_user(uaddr.cast()).await?;
             Ok(SockAddr::Nl(sanl))
+        }
+        AF_VSOCK => {
+            if len < virtio_vsock::SOCKADDR_VM_LEN {
+                return Err(KernelError::InvalidValue);
+            }
+            let mut raw = [0u8; virtio_vsock::SOCKADDR_VM_LEN];
+            copy_from_user_slice(uaddr, &mut raw).await?;
+            let decoded =
+                virtio_vsock::VsockAddr::decode(&raw).map_err(|_| KernelError::InvalidValue)?;
+            Ok(SockAddr::Vm(SockAddrVm {
+                svm_family: decoded.svm_family,
+                svm_reserved1: decoded.svm_reserved1,
+                svm_port: decoded.svm_port,
+                svm_cid: decoded.svm_cid,
+                svm_flags: decoded.svm_flags,
+                svm_zero: decoded.svm_zero,
+            }))
         }
         _ => Err(KernelError::AddressFamilyNotSupported),
     }
