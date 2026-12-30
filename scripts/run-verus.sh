@@ -62,14 +62,12 @@ if [[ -n "${NIX_CC:-}" ]] && [[ -z "${LD_LIBRARY_PATH:-}" ]]; then
 fi
 
 FORMAL_DIR="${REPO_ROOT}/formal/verus"
-if [[ ! -d "${FORMAL_DIR}" ]]; then
-    echo "error: missing ${FORMAL_DIR}" >&2
-    exit 1
-fi
 
 mapfile -t PROOFS < <(
     {
-        find "${FORMAL_DIR}" -maxdepth 1 -type f -name '*.rs' -print
+        if [[ -d "${FORMAL_DIR}" ]]; then
+            find "${FORMAL_DIR}" -maxdepth 1 -type f -name '*.rs' -print
+        fi
         if [[ -d "${REPO_ROOT}/crates" ]]; then
             find "${REPO_ROOT}/crates" \( -name target -o -name '.?*' \) -prune -o \
                 -type f \( -path '*/formal/verus/*.rs' -o -path '*/proofs/verus/*.rs' \) -print
