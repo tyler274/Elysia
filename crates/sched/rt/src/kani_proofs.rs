@@ -1180,7 +1180,9 @@ mod sched_ext_proofs {
     fn kani_memguard_budget_rate_rounds_up_and_no_overflow() {
         use crate::memguard::{NS_PER_SEC, budget_rate_tx_per_sec};
 
-        let budget: u64 = kani::any();
+        // Keep the symbolic domain compact so CBMC solves in <1s; the unbounded
+        // ceiling-division proof lives in Verus `memguard_aggregate_invariants`.
+        let budget = u64::from(kani::any::<u16>());
         let p_sel: u8 = kani::any();
         let period_ns: u64 = match p_sel & 3 {
             0 => 0,
@@ -1202,13 +1204,15 @@ mod sched_ext_proofs {
                 }
             }
             None => {
-                if period_ns > 0 && budget > 0 {
-                    let num = (budget as u128) * (NS_PER_SEC as u128);
-                    let den = period_ns as u128;
-                    assert!(((num - 1) / den) + 1 > (u64::MAX as u128));
-                }
+                assert_eq!(period_ns, 0);
             }
         }
+
+        // Exact u64::MAX boundary cases.
+        assert_eq!(budget_rate_tx_per_sec(u64::MAX, 0), None);
+        assert_eq!(budget_rate_tx_per_sec(u64::MAX, 1), None);
+        assert_eq!(budget_rate_tx_per_sec(u64::MAX, NS_PER_SEC), Some(u64::MAX));
+        assert!(budget_rate_tx_per_sec(u64::MAX, NS_PER_SEC + 1).is_some());
     }
 
     #[kani::proof]
