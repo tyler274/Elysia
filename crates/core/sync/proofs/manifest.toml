@@ -72,3 +72,15 @@ symbols = [
   "EXT4_IO_TIMEOUT_RETRIES",
 ]
 binding = "model-bound"
+
+[[entry]]
+proof = "verus/mutex_fifo_fairness_invariants.rs"
+targets = ["../src/mutex.rs"]
+symbols = [
+  "MutexState",
+  "CancelAction",
+  "poll_lock",
+  "unlock",
+  "cancel_waiter",
+]
+binding = "model-bound"

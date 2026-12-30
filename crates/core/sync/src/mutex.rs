@@ -13,6 +13,7 @@ use super::spinlock::SpinLockIrq;
 
 struct MutexState {
     is_locked: bool,
+    granted_to: Option<u64>,
     waiters: VecDeque<(u64, Waker)>,
     next_waiter_id: u64,
 }
@@ -25,8 +26,14 @@ enum CancelAction {
 
 impl MutexState {
     fn poll_lock(&mut self, waiter_id: &mut Option<u64>, waker: &Waker) -> (bool, Option<Waker>) {
-        if !self.is_locked {
+        let can_acquire = !self.is_locked
+            && match self.granted_to {
+                None => self.waiters.is_empty(),
+                Some(granted) => *waiter_id == Some(granted),
+            };
+        if can_acquire {
             self.is_locked = true;
+            self.granted_to = None;
             let removed = if let Some(id) = waiter_id.take()
                 && let Some(pos) = self.waiters.iter().position(|(wid, _)| *wid == id)
             {
@@ -59,15 +66,19 @@ impl MutexState {
         let Some(id) = waiter_id.take() else {
             return CancelAction::None;
         };
-        if let Some(pos) = self.waiters.iter().position(|(wid, _)| *wid == id) {
+        if self.granted_to == Some(id) {
+            if let Some((next_id, next_waker)) = self.waiters.pop_front() {
+                self.granted_to = Some(next_id);
+                CancelAction::Wake(next_waker)
+            } else {
+                self.granted_to = None;
+                CancelAction::None
+            }
+        } else if let Some(pos) = self.waiters.iter().position(|(wid, _)| *wid == id) {
             match self.waiters.remove(pos) {
                 Some((_, w)) => CancelAction::Drop(w),
                 None => CancelAction::None,
             }
-        } else if !self.is_locked
-            && let Some((_, next_waker)) = self.waiters.pop_front()
-        {
-            CancelAction::Wake(next_waker)
         } else {
             CancelAction::None
         }
@@ -75,7 +86,13 @@ impl MutexState {
 
     fn unlock(&mut self) -> Option<Waker> {
         self.is_locked = false;
-        self.waiters.pop_front().map(|(_, next_waker)| next_waker)
+        if let Some((next_id, next_waker)) = self.waiters.pop_front() {
+            self.granted_to = Some(next_id);
+            Some(next_waker)
+        } else {
+            self.granted_to = None;
+            None
+        }
     }
 }
 
@@ -119,6 +136,7 @@ impl<T, CPU: CpuOps> Mutex<T, CPU> {
         Self {
             state: SpinLockIrq::new(MutexState {
                 is_locked: false,
+                granted_to: None,
                 waiters: VecDeque::new(),
                 next_waiter_id: 0,
             }),
@@ -132,6 +150,7 @@ impl<T, CPU: CpuOps> Mutex<T, CPU> {
         Self {
             state: SpinLockIrq::new(MutexState {
                 is_locked: false,
+                granted_to: None,
                 waiters: VecDeque::new(),
                 next_waiter_id: 0,
             }),
@@ -500,5 +519,93 @@ mod tests {
         }
         // SAFETY: All references and futures borrowing `mutex` have been dropped.
         unsafe { drop(Box::from_raw(mutex_ptr)) };
+    }
+
+    #[test]
+    fn fifo_handoff_blocks_barging_and_preserves_order() {
+        let mutex: TestMutex = Mutex::new(0);
+        let mut cx = Context::from_waker(Waker::noop());
+
+        let mut holder = pin!(mutex.lock());
+        let Poll::Ready(g0) = holder.as_mut().poll(&mut cx) else {
+            panic!("holder must acquire immediately");
+        };
+
+        let mut w1 = pin!(mutex.lock());
+        let mut w2 = pin!(mutex.lock());
+        assert!(matches!(w1.as_mut().poll(&mut cx), Poll::Pending));
+        assert!(matches!(w2.as_mut().poll(&mut cx), Poll::Pending));
+
+        // Release holder: ownership is reserved exclusively for W1.
+        drop(g0);
+
+        // Newly arriving barger must not steal the lock from W1.
+        let mut barger1 = pin!(mutex.lock());
+        assert!(matches!(barger1.as_mut().poll(&mut cx), Poll::Pending));
+        // W2 must also wait behind W1.
+        assert!(matches!(w2.as_mut().poll(&mut cx), Poll::Pending));
+
+        let Poll::Ready(g1) = w1.as_mut().poll(&mut cx) else {
+            panic!("granted waiter W1 must acquire immediately");
+        };
+        drop(g1);
+
+        // Now ownership is reserved exclusively for W2; neither barger1 nor a new barger2 may barge.
+        let mut barger2 = pin!(mutex.lock());
+        assert!(matches!(barger1.as_mut().poll(&mut cx), Poll::Pending));
+        assert!(matches!(barger2.as_mut().poll(&mut cx), Poll::Pending));
+
+        let Poll::Ready(g2) = w2.as_mut().poll(&mut cx) else {
+            panic!("granted waiter W2 must acquire immediately");
+        };
+        drop(g2);
+
+        // Next in strict FIFO order is barger1, then barger2.
+        assert!(matches!(barger2.as_mut().poll(&mut cx), Poll::Pending));
+        let Poll::Ready(gb1) = barger1.as_mut().poll(&mut cx) else {
+            panic!("barger1 must acquire after W2");
+        };
+        drop(gb1);
+
+        let Poll::Ready(gb2) = barger2.as_mut().poll(&mut cx) else {
+            panic!("barger2 must acquire last");
+        };
+        drop(gb2);
+    }
+
+    #[test]
+    fn cancel_granted_waiter_passes_handoff_fifo_without_barging() {
+        let mutex: TestMutex = Mutex::new(0);
+        let mut cx = Context::from_waker(Waker::noop());
+
+        let mut holder = pin!(mutex.lock());
+        let Poll::Ready(g0) = holder.as_mut().poll(&mut cx) else {
+            panic!("holder must acquire immediately");
+        };
+
+        let mut w1 = Box::pin(mutex.lock());
+        let mut w2 = pin!(mutex.lock());
+        assert!(matches!(w1.as_mut().poll(&mut cx), Poll::Pending));
+        assert!(matches!(w2.as_mut().poll(&mut cx), Poll::Pending));
+
+        // Release holder: W1 receives the handoff token.
+        drop(g0);
+
+        let mut barger = pin!(mutex.lock());
+        assert!(matches!(barger.as_mut().poll(&mut cx), Poll::Pending));
+
+        // Cancel W1 before it polls again: handoff must pass directly to W2, not barger.
+        drop(w1);
+        assert!(matches!(barger.as_mut().poll(&mut cx), Poll::Pending));
+
+        let Poll::Ready(g2) = w2.as_mut().poll(&mut cx) else {
+            panic!("W2 must inherit handoff token when W1 cancels");
+        };
+        drop(g2);
+
+        let Poll::Ready(gb) = barger.as_mut().poll(&mut cx) else {
+            panic!("barger must acquire after W2");
+        };
+        drop(gb);
     }
 }
