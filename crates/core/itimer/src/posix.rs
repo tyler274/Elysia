@@ -299,23 +299,75 @@ pub const fn encode_itimerspec(spec: PosixTimerSpec) -> [u8; ITIMERSPEC_SIZE] {
     ]
 }
 
+/// Decodes and validates a 32-byte Linux LP64 `struct itimerspec` as a
+/// `(interval, value)` [`Duration`] pair without `u64` nanosecond overflow.
+///
+/// Handles `TIME_T_MAX` (`tv_sec == i64::MAX`, `0 <= tv_nsec < 1_000_000_000`)
+/// while preserving negative/out-of-range rejection and the `CWE-835`
+/// sub-microsecond periodic interval guard.
+pub const fn decode_duration_pair(raw: &[u8]) -> Result<(Duration, Duration), PosixTimerError> {
+    if raw.len() < ITIMERSPEC_SIZE {
+        return Err(PosixTimerError::InvalidValue);
+    }
+    let int_sec = i64::from_ne_bytes([
+        raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+    ]);
+    let int_nsec = i64::from_ne_bytes([
+        raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15],
+    ]);
+    let val_sec = i64::from_ne_bytes([
+        raw[16], raw[17], raw[18], raw[19], raw[20], raw[21], raw[22], raw[23],
+    ]);
+    let val_nsec = i64::from_ne_bytes([
+        raw[24], raw[25], raw[26], raw[27], raw[28], raw[29], raw[30], raw[31],
+    ]);
+    if int_sec < 0
+        || int_nsec < 0
+        || int_nsec >= NS_PER_SEC as i64
+        || val_sec < 0
+        || val_nsec < 0
+        || val_nsec >= NS_PER_SEC as i64
+    {
+        return Err(PosixTimerError::InvalidValue);
+    }
+    let interval = Duration::new(int_sec as u64, int_nsec as u32);
+    let value = Duration::new(val_sec as u64, val_nsec as u32);
+    if !value.is_zero() {
+        match validate_periodic_interval(interval) {
+            Ok(_) => {}
+            Err(_) => return Err(PosixTimerError::InvalidValue),
+        }
+    }
+    Ok((interval, value))
+}
+
 /// Encodes a `(interval, value)` [`Duration`] pair into 32-byte Linux LP64 `struct itimerspec`.
+///
+/// Encodes `(secs, subsec_nanos)` directly without multiplying into `u64`
+/// nanoseconds, clamping `tv_sec` at `i64::MAX` (`TIME_T_MAX`).
 #[must_use]
 pub const fn encode_duration_pair(interval: Duration, value: Duration) -> [u8; ITIMERSPEC_SIZE] {
-    let i_ns = interval.as_nanos();
-    let v_ns = value.as_nanos();
-    encode_itimerspec(PosixTimerSpec {
-        interval_ns: if i_ns > u64::MAX as u128 {
-            u64::MAX
-        } else {
-            i_ns as u64
-        },
-        value_ns: if v_ns > u64::MAX as u128 {
-            u64::MAX
-        } else {
-            v_ns as u64
-        },
+    let i_sec = interval.as_secs();
+    let v_sec = value.as_secs();
+    let is = (if i_sec > i64::MAX as u64 {
+        i64::MAX as u64
+    } else {
+        i_sec
     })
+    .to_ne_bytes();
+    let in_ = (interval.subsec_nanos() as u64).to_ne_bytes();
+    let vs = (if v_sec > i64::MAX as u64 {
+        i64::MAX as u64
+    } else {
+        v_sec
+    })
+    .to_ne_bytes();
+    let vn = (value.subsec_nanos() as u64).to_ne_bytes();
+    [
+        is[0], is[1], is[2], is[3], is[4], is[5], is[6], is[7], in_[0], in_[1], in_[2], in_[3],
+        in_[4], in_[5], in_[6], in_[7], vs[0], vs[1], vs[2], vs[3], vs[4], vs[5], vs[6], vs[7],
+        vn[0], vn[1], vn[2], vn[3], vn[4], vn[5], vn[6], vn[7],
+    ]
 }
 
 /// Result of arming or disarming a POSIX timer.
@@ -696,6 +748,62 @@ mod tests {
         storm[16..24].copy_from_slice(&1i64.to_ne_bytes());
         assert_eq!(
             decode_itimerspec(&storm),
+            Err(PosixTimerError::InvalidValue)
+        );
+        assert_eq!(
+            decode_duration_pair(&storm),
+            Err(PosixTimerError::InvalidValue)
+        );
+    }
+
+    #[test]
+    fn duration_pair_handles_time_t_max_and_rejects_invalid() {
+        let max_val = Duration::new(i64::MAX as u64, 0);
+        let max_with_nsec = Duration::new(i64::MAX as u64, 999_999_999);
+        let encoded = encode_duration_pair(Duration::ZERO, max_val);
+        assert_eq!(
+            decode_duration_pair(&encoded),
+            Ok((Duration::ZERO, max_val))
+        );
+        let encoded_both = encode_duration_pair(max_val, max_with_nsec);
+        assert_eq!(
+            decode_duration_pair(&encoded_both),
+            Ok((max_val, max_with_nsec))
+        );
+        assert_eq!(
+            encode_duration_pair(Duration::ZERO, Duration::MAX),
+            encode_duration_pair(Duration::ZERO, max_with_nsec)
+        );
+        assert_eq!(
+            decode_duration_pair(&encoded[..31]),
+            Err(PosixTimerError::InvalidValue)
+        );
+
+        let mut neg_sec = [0u8; ITIMERSPEC_SIZE];
+        neg_sec[16..24].copy_from_slice(&(-1i64).to_ne_bytes());
+        assert_eq!(
+            decode_duration_pair(&neg_sec),
+            Err(PosixTimerError::InvalidValue)
+        );
+
+        let mut neg_int_sec = [0u8; ITIMERSPEC_SIZE];
+        neg_int_sec[0..8].copy_from_slice(&(-1i64).to_ne_bytes());
+        assert_eq!(
+            decode_duration_pair(&neg_int_sec),
+            Err(PosixTimerError::InvalidValue)
+        );
+
+        let mut bad_nsec = [0u8; ITIMERSPEC_SIZE];
+        bad_nsec[24..32].copy_from_slice(&(NS_PER_SEC as i64).to_ne_bytes());
+        assert_eq!(
+            decode_duration_pair(&bad_nsec),
+            Err(PosixTimerError::InvalidValue)
+        );
+
+        let mut bad_int_nsec = [0u8; ITIMERSPEC_SIZE];
+        bad_int_nsec[8..16].copy_from_slice(&(NS_PER_SEC as i64).to_ne_bytes());
+        assert_eq!(
+            decode_duration_pair(&bad_int_nsec),
             Err(PosixTimerError::InvalidValue)
         );
     }
