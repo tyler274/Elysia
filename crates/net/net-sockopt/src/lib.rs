@@ -35,6 +35,8 @@ pub const SO_PEERCRED: i32 = 17;
 pub const SO_RCVTIMEO_OLD: i32 = 20;
 /// Send timeout (`SO_SNDTIMEO_OLD`, Linux `struct timeval`).
 pub const SO_SNDTIMEO_OLD: i32 = 21;
+/// Attach a classic BPF socket filter (`SO_ATTACH_FILTER`).
+pub const SO_ATTACH_FILTER: i32 = 26;
 /// Timestamp incoming packets (`SO_TIMESTAMP`).
 pub const SO_TIMESTAMP: i32 = 29;
 /// Query listening state (`SO_ACCEPTCONN`).

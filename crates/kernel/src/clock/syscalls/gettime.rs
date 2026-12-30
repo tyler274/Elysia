@@ -17,7 +17,8 @@ pub async fn sys_clock_gettime(
     clockid: i32,
     time_spec: TUA<TimeSpec>,
 ) -> Result<usize> {
-    let time = match ClockId::try_from(clockid).map_err(|_| KernelError::InvalidValue)? {
+    let id = ClockId::try_from(clockid).map_err(|_| KernelError::InvalidValue)?;
+    let time = match id {
         ClockId::Realtime | ClockId::RealtimeCoarse | ClockId::RealtimeAlarm | ClockId::Tai => {
             date()
         }
@@ -26,26 +27,20 @@ pub async fn sys_clock_gettime(
         | ClockId::MonotonicCoarse
         | ClockId::BootTime
         | ClockId::BootTimeAlarm => uptime(),
-        ClockId::ProcessCpuTimeId => {
+        ClockId::ProcessCpuTimeId | ClockId::ThreadCpuTimeId => {
             let task = ctx.shared();
-            let total_time = task.process.stime.load(Ordering::Relaxed) as u64
-                + task.process.utime.load(Ordering::Relaxed) as u64;
-            let last_update = Instant::from_user_normalized(
-                task.process.last_account.load(Ordering::Relaxed) as u64,
-            );
-            let now = now().unwrap();
-            let delta = now - last_update;
-            Duration::from(Instant::from_user_normalized(total_time)) + delta
-        }
-        ClockId::ThreadCpuTimeId => {
-            let task = ctx.shared();
-            let total_time = task.stime.load(Ordering::Relaxed) as u64
-                + task.utime.load(Ordering::Relaxed) as u64;
-            let last_update =
-                Instant::from_user_normalized(task.last_account.load(Ordering::Relaxed) as u64);
-            let now = now().unwrap();
-            let delta = now - last_update;
-            Duration::from(Instant::from_user_normalized(total_time)) + delta
+            let (st, ut, la) = if matches!(id, ClockId::ProcessCpuTimeId) {
+                (
+                    &task.process.stime,
+                    &task.process.utime,
+                    &task.process.last_account,
+                )
+            } else {
+                (&task.stime, &task.utime, &task.last_account)
+            };
+            let total = st.load(Ordering::Relaxed) as u64 + ut.load(Ordering::Relaxed) as u64;
+            let last = Instant::from_user_normalized(la.load(Ordering::Relaxed) as u64);
+            Duration::from(Instant::from_user_normalized(total)) + (now().unwrap() - last)
         }
     };
 

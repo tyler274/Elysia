@@ -417,6 +417,42 @@ pub const fn decide_write(reader_gone: bool, write_ready: bool) -> WritePoll {
     }
 }
 
+/// Returns `true` when a stored `OpenFile` pathname is non-empty and safe to
+/// expose verbatim from `/proc/<pid>/fd/<n>` `readlink`.
+#[must_use]
+pub const fn is_nonempty_proc_path(path: &str) -> bool {
+    !path.is_empty()
+}
+
+/// Formats a Linux-style anonymous pipe magic-link target (`pipe:[<ino>]`).
+/// Returns the byte length written into `out`, or `None` if `out` is too small.
+#[must_use]
+pub fn format_proc_pipe_link(inode_id: u64, out: &mut [u8]) -> Option<usize> {
+    const PREFIX: &[u8] = b"pipe:[";
+    let mut digits = [0u8; 20];
+    let mut n = inode_id;
+    let mut pos = digits.len();
+    if n == 0 {
+        pos -= 1;
+        digits[pos] = b'0';
+    } else {
+        while n > 0 {
+            pos -= 1;
+            digits[pos] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+    }
+    let dlen = digits.len() - pos;
+    let total = PREFIX.len() + dlen + 1;
+    if out.len() < total {
+        return None;
+    }
+    out[..PREFIX.len()].copy_from_slice(PREFIX);
+    out[PREFIX.len()..PREFIX.len() + dlen].copy_from_slice(&digits[pos..]);
+    out[PREFIX.len() + dlen] = b']';
+    Some(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -705,6 +741,18 @@ mod tests {
             }
         );
         assert!(close_fifo_end(&mut c, true, false));
+    }
+
+    #[test]
+    fn proc_pipe_link_helpers() {
+        assert!(!is_nonempty_proc_path(""));
+        assert!(is_nonempty_proc_path("/tmp/foo"));
+        let mut buf = [0u8; 32];
+        assert_eq!(format_proc_pipe_link(0, &mut buf), Some(8));
+        assert_eq!(&buf[..8], b"pipe:[0]");
+        assert_eq!(format_proc_pipe_link(42, &mut buf), Some(9));
+        assert_eq!(&buf[..9], b"pipe:[42]");
+        assert_eq!(format_proc_pipe_link(42, &mut buf[..8]), None);
     }
 }
 

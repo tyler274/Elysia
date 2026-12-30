@@ -64,6 +64,7 @@ pub async fn sys_setsockopt(
             let _ = decode_sock_timeval(&raw).map_err(|_| KernelError::InvalidValue)?;
         }
         SetSockOptAction::Ignore => {}
+        SetSockOptAction::NotSupported => return Err(KernelError::OpNotSupported),
         SetSockOptAction::Unsupported => {
             log::debug!("Ignoring unsupported setsockopt({level}, {optname})");
         }

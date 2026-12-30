@@ -129,10 +129,18 @@ impl SimpleFile for ProcFdFile {
             return Err(KernelError::NotSupported);
         }
         let file = self.target_file()?;
-        if let Some(path) = file.path() {
+        if let Some(path) = file
+            .path()
+            .filter(|p| pipe::is_nonempty_proc_path(p.as_str()))
+        {
             Ok(path.to_owned())
         } else {
             let (ops, _) = &*file.lock().await;
+            if ops.is_pipe()
+                && let Some(i) = file.inode()
+            {
+                return Ok(PathBuf::from(format!("pipe:[{}]", i.id().inode_id())));
+            }
             ops.anonymous_name()
                 .map(PathBuf::from)
                 .ok_or(KernelError::NotSupported)
