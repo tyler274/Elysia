@@ -1,0 +1,23 @@
+# Colocated proof manifest for crates/fs/fs-xfs (M63.3 Batch 1, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/w76a_rw_xfs_v5_invariants.rs"
+targets = ["../src/btree.rs", "../src/dir2.rs", "../src/xattr.rs", "../src/xlog.rs", "../src/disk_fs.rs", "../src/inode.rs"]
+symbols = ["ShortBtreeHeader", "AllocRec", "InobtRec", "DiskXfs", "XlogFrame", "XlogLsnFence", "XlogRing"]
+constants = { XFS_BTREE_SBLOCK_CRC_LEN = 56, XFS_BTREE_LBLOCK_CRC_LEN = 72, XFS_BTREE_MAXLEVELS = 9, XFS_DIR3_DATA_HDR_SIZE = 64, XFS_DIR2_SF_MAX_BYTES = 156, XFS_ATTR_SF_HDR_SIZE = 4, XFS_ATTR_MAX_NAME_LEN = 255, XLOG_SECTOR_HDR_SIZE = 64, XFS_DINODE_SIZE_V3 = 512 }
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w77b_xfs_followups_invariants.rs"
+targets = ["../src/disk_fs.rs", "../src/sb.rs", "../src/extent.rs", "../src/crc32c.rs"]
+symbols = ["DiskXfs", "Superblock", "FreeExtentTree", "crc32c_update"]
+constants = { CRC32C_POLY = 2197175160, XFS_SB_SECTOR_SIZE = 512, XFS_SB_CRC_OFFSET = 224 }
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w77d_xfs_log_perf_invariants.rs"
+targets = ["../src/log.rs", "../src/ag.rs", "../src/inode.rs", "../src/dir.rs"]
+symbols = ["LogRecord", "records_to_replay", "ag_alloc_blocks", "ag_free_blocks", "DinodeV3", "validate_name"]
+constants = { XLOG_REC_HEADER_SIZE = 32, XLOG_CRC_OFFSET = 24, XFS_DINODE_SIZE_V3 = 512, XFS_DINODE_CRC_OFFSET = 100, XFS_MAX_NAME_LEN = 255 }
+binding = "model-bound"

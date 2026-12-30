@@ -1,0 +1,42 @@
+# Colocated proof manifest for crates/net/rdma (M63.3 Batch 1, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/rdma_core_abi_invariants.rs"
+targets = ["../src/rdma_core_abi.rs"]
+symbols = ["QpTransportType", "QpAbiState", "AtomicQpStateWord", "RdmaCmPhase", "RdmaNlResSummary", "is_valid_qp_transition", "validate_qp_capabilities", "validate_cm_lifecycle_step", "decode_nldev_query_header", "encode_nldev_res_get_reply", "encode_nldev_sys_get_reply"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/rdma_discovery_invariants.rs"
+targets = ["../src/discovery.rs"]
+symbols = ["nla_align", "validate_rdma_name", "RdmaDiscoveryEpoch", "build_infiniband_sysfs_tree"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/rdma_ioctl_cm_invariants.rs"
+targets = ["../src/ioctl_dispatch.rs", "../src/rdma_cm.rs"]
+symbols = ["CmStats", "IoctlDispatcher", "IoctlStats", "RdmaCmManager", "UcmConnParam", "validate_ioctl_request"]
+constants = { UVERBS_ATTR_F_MANDATORY = 1, UVERBS_ATTR_F_VALID_OUTPUT = 2, RDMA_CM_MAX_PRIVATE_DATA = 56, RDMA_CM_MAX_RETRY = 7, MAX_CM_EVENTS = 64, MAX_CM_MCAST_PER_ID = 16 }
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/rdma_srq_odp_invariants.rs"
+targets = ["../src/srq_mw.rs", "../src/odp.rs"]
+symbols = ["SharedReceiveQueue", "MemoryWindow", "apply_rdma_atomic", "OdpInvalidationSeq", "OdpMr", "trim_interval"]
+constants = { SRQ_MAX_WR = 4096, MW_TYPE_1 = 1, MW_TYPE_2 = 2, ODP_PAGE_SIZE = 4096, ODP_MAX_FAULT_PAGES = 512 }
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/rdma_transport_vhost_invariants.rs"
+targets = ["../src/transport.rs", "../src/async_vhost.rs"]
+symbols = ["DcqcnController", "InflightUringOp", "RdmaUringRing", "SoftRoceEngine", "SriovHandle", "SriovPfManager", "UetMultiPathScheduler", "UetReorderWindow"]
+constants = { BTH_FECN_BIT = 128, BTH_BECN_BIT = 64, UET_WINDOW_SIZE = 64, MAX_UET_PATHS = 16 }
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w70d_rdma_uc_ud_dmabuf_invariants.rs"
+targets = ["../src/loopback.rs", "../src/uverbs.rs", "../src/uapi.rs"]
+symbols = ["validate_loopback_peer", "RoceOpcode", "UverbsFile", "validate_dmabuf_range"]
+constants = { IB_QPT_RC = 2, IB_QPT_UC = 3, IB_QPT_UD = 4, IB_WR_RDMA_READ = 4 }
+binding = "model-bound"

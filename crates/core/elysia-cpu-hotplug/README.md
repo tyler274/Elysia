@@ -21,7 +21,7 @@ quiesce/rollback planner for Elysia.
 
 ## Verification
 
-- Standalone Verus proof: `formal/verus/w83a_cpu_hotplug.rs`
+- Standalone Verus proof: `crates/core/elysia-cpu-hotplug/proofs/verus/w83a_cpu_hotplug.rs`
 - Proof manifest drop-in: `formal/proof-manifest.d/w83a-cpu-hotplug.toml`
 - Kani harnesses: `src/kani_proofs.rs` (zero `kani::assume`)
 - Loom DPOR models: `src/loom_tests.rs`

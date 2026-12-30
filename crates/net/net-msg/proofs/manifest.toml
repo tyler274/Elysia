@@ -1,0 +1,15 @@
+# Colocated proof manifest for crates/net/net-msg (M63.3 Batch 1, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "lean/M45_33NetlinkCrateExtract.lean"
+targets = ["../src/netlink.rs"]
+symbols = ["NetlinkRxQueue", "can_enqueue", "netlink_errno"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/m45_33_netlink_crate_extract.rs"
+targets = ["../src/netlink.rs", "../src/rtnetlink.rs"]
+symbols = ["NlAddr", "NetlinkErrKind", "netlink_errno", "NetlinkRxQueue", "can_enqueue", "recv_result_len", "encode_nlmsg_done", "encode_nlmsg_error", "encode_nlmsg_error_for_req"]
+constants = { AF_NETLINK = 16, NL_ADDR_LEN = 12, DEFAULT_NL_RX_CAP = 64, NL_EPERM = -1, NL_ENOENT = -2, NL_EIO = -5, NL_EBUSY = -16, NL_EEXIST = -17, NL_EINVAL = -22, NL_ENOSPC = -28, NL_EOPNOTSUPP = -95, NLMSG_ERROR_LEN = 36 }
+binding = "model-bound"

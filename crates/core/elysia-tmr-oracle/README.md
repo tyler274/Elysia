@@ -25,4 +25,4 @@ and bounded fault-campaign runner for Elysia (`RT-M8.6`).
 - Miri: `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test -p elysia-tmr-oracle --target x86_64-unknown-linux-gnu --lib`
 - Loom DPOR: `RUSTFLAGS="--cfg loom" LOOM_MAX_PREEMPTIONS=2 cargo test -p elysia-tmr-oracle --target x86_64-unknown-linux-gnu --release --lib`
 - Kani: `cargo kani -p elysia-tmr-oracle --solver cadical -j`
-- Verus: `verus formal/verus/tmr_wcet_oracle_invariants.rs`
+- Verus: `verus crates/core/elysia-tmr-oracle/proofs/verus/tmr_wcet_oracle_invariants.rs`

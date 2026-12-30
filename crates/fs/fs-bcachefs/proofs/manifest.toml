@@ -1,0 +1,16 @@
+# Colocated proof manifest for crates/fs/fs-bcachefs (M63.3 Batch 1, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/w78a_fs_bcachefs_invariants.rs"
+targets = ["../src/sb.rs", "../src/bkey.rs", "../src/journal.rs", "../src/btree.rs", "../src/alloc.rs", "../src/checksum.rs", "../src/fs.rs"]
+symbols = ["Superblock", "SbLayout", "Bpos", "BchBkey", "JsetEntry", "filter_replay_entries", "BtreeNode", "BucketAllocator", "crc32c", "siphash24", "dentry_hash", "Bcachefs"]
+constants = { BCH_BLKSIZE = 4096, BCH_SB_FIXED_HEADER_SIZE = 752, BCH_SB_LAYOUT_OFFSET = 240, BCH_SB_LAYOUT_SIZE = 512, BCH_SB_MAX_FIELDS = 64, BCH_ROOT_INO = 4096, MAX_BKEY_PAYLOAD_BYTES = 2048, MAX_JOURNAL_REPLAY_ENTRIES = 8192, MAX_BTREE_LEVELS = 8, MAX_RENAME_DEPTH = 256, DEFAULT_BLOCKS_PER_BUCKET = 8 }
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w78c_pt_bcachefs_multifs_invariants.rs"
+targets = ["../tests/pt_w78c_corrupt_bcachefs.rs", "../src/sb.rs", "../src/journal.rs", "../src/btree.rs", "../src/bkey.rs", "../src/fs.rs"]
+symbols = ["pt_bcachefs_superblock_poison_tlv_overflow_and_dual_fallback", "pt_bcachefs_journal_corruption_non_monotonic_and_replay_bounds", "pt_bcachefs_btree_node_and_bkey_bounds_fail_closed", "pt_bcachefs_alloc_bucket_invariants_faulty_dev_and_rename_guards"]
+constants = { BCH_BLKSIZE = 4096, BCH_SB_FIXED_HEADER_SIZE = 752, BCH_SB_LAYOUT_MAX_SLOTS = 61, BCH_SB_MAX_FIELDS = 64, JSET_HDR_SIZE = 56, BSET_HDR_SIZE = 80, MAX_BKEY_PAYLOAD_BYTES = 2048, MAX_JOURNAL_REPLAY_ENTRIES = 8192, MAX_BTREE_LEVELS = 8, MAX_RENAME_DEPTH = 256 }
+binding = "model-bound"

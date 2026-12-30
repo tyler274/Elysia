@@ -1,0 +1,9 @@
+# Colocated proof manifest for crates/core/elysia-recover (M63.3 Batch 1, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/recover_flight_trampoline_invariants.rs"
+targets = ["../src/flight_recorder.rs"]
+symbols = ["TrampolineContract", "FlightRecord", "FlightRecorder", "build_kernel_fault_report", "encode_disposition_code", "x86_pf_error_to_access_flags"]
+constants = { ELYSIA_ALT_STACK_MIN_BYTES = 16384, ELYSIA_TRAMPOLINE_SP_ALIGN = 16, ELYSIA_TRAMPOLINE_RED_ZONE_BYTES = 512, ELYSIA_FLIGHT_RECORD_SIZE = 48, ELYSIA_TRAMPOLINE_CONTRACT_SIZE = 40 }
+binding = "model-bound"

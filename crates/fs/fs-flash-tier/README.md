@@ -22,7 +22,7 @@ cross-pollination core bringing `elysia-zfs` flash engineering to `fs-xfs`,
   `aarch64-unknown-none-softfloat`
 - Host unit tests, Loom DPOR, Miri Tree Borrows strict-provenance (leak-check
   enabled), zero-`kani::assume` Kani proofs, and standalone Verus proof module
-  `formal/verus/w79b_fs_flash_tier_invariants.rs`
+  `crates/fs/fs-flash-tier/proofs/verus/w79b_fs_flash_tier_invariants.rs`
 
 ## License
 

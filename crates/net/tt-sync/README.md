@@ -29,5 +29,5 @@ or duplicating it.
 - Host unit tests & Miri strict-provenance Tree Borrows (leak-ON): `10/10`
 - Loom DPOR concurrency tests (`LOOM_MAX_PREEMPTIONS=2`): `2/2`
 - Kani bounded model checking (zero `kani::assume`): `5/5`
-- Verus (`formal/verus/tt_sync_invariants.rs`, registered in
+- Verus (`crates/net/tt-sync/proofs/verus/tt_sync_invariants.rs`, registered in
   `formal/proof-manifest.toml`): `4 verified, 0 errors`

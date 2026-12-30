@@ -1,0 +1,9 @@
+# Colocated proof manifest for crates/core/elysia-partition (M63.3 Batch 1, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/elysia_partition_invariants.rs"
+targets = ["../src/tump.rs", "../src/amc20_193.rs"]
+symbols = ["TuMpScheduleValidator", "PartitionArch", "AtomicTuMpPhase", "Amc20193Registry", "InterferenceState", "AtomicInterferenceLatch"]
+constants = { MAX_DOMAIN_DESCRIPTORS = 32, MAX_TUMP_SKEW_NS = 1000000, MAX_INTERFERENCE_CHANNELS = 32, MAX_CLOS_ENTRIES = 16 }
+binding = "model-bound"

@@ -1,0 +1,8 @@
+# Colocated proof manifest for crates/net/tt-sync (M63.3 Batch 1, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/tt_sync_invariants.rs"
+targets = ["../src/ptp.rs", "../src/tas.rs", "../src/tte.rs", "../src/sync_bus.rs"]
+symbols = ["compute_e2e_offset_delay", "TasSchedule", "fault_tolerant_midpoint", "AtomicGuardianLatch"]
+binding = "model-bound"

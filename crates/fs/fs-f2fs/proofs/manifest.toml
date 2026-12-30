@@ -1,0 +1,16 @@
+# Colocated proof manifest for crates/fs/fs-f2fs (M63.3 Batch 1, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/w77a_fs_f2fs_invariants.rs"
+targets = ["../src/sb.rs", "../src/cp.rs", "../src/meta.rs", "../src/node.rs", "../src/dir.rs", "../src/xattr.rs", "../src/crc.rs", "../src/fs.rs"]
+symbols = ["Superblock", "Checkpoint", "SitEntry", "SegmentAllocator", "nid_to_nat_pos", "segno_to_sit_pos", "slots_for_name_len", "dentry_hash", "xattr_entry_encoded_len", "locate_data_block", "recover_fsync_data", "rename"]
+constants = { F2FS_BLKSIZE = 4096, F2FS_BLOCKS_PER_SEG = 512, F2FS_HASH_COL_BIT = 2147483648, NR_DENTRY_IN_BLOCK = 214, MAX_ROLL_FORWARD_STEPS = 4096, MAX_RENAME_DEPTH = 256, DEF_ADDRS_PER_INODE = 923, ADDRS_PER_BLOCK = 1018 }
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w78b_f2fs_conformance_invariants.rs"
+targets = ["../src/fs.rs", "../src/cp.rs", "../src/sb.rs", "../src/node.rs"]
+symbols = ["F2fs", "Checkpoint"]
+constants = { F2FS_BLKSIZE = 4096, F2FS_INLINE_XATTR = 1 }
+binding = "model-bound"
