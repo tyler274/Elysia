@@ -6,4 +6,4 @@
 
 [ratchet]
 max_unbound_proofs = 0
-max_orphan_crates = 5
+max_orphan_crates = 0

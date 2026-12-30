@@ -602,6 +602,7 @@ pub mod tests {
         allocators::smalloc::RegionList,
         region::PhysMemoryRegion,
     };
+    #[cfg(test)]
     use alloc::vec::Vec;
     use core::{alloc::Layout, mem::MaybeUninit};
     use core::{mem::ManuallyDrop, ptr}; // For collecting results in tests
@@ -645,11 +646,10 @@ pub mod tests {
             let base_ptr = unsafe { alloc::alloc::alloc(layout) };
             assert!(!base_ptr.is_null(), "Test memory allocation failed");
 
-            // Leaking is a common pattern in kernel test code to get static slices.
-            let mem_region_list: &mut [MaybeUninit<PhysMemoryRegion>] =
-                Vec::from([MaybeUninit::uninit(); 16]).leak();
-            let res_region_list: &mut [MaybeUninit<PhysMemoryRegion>] =
-                Vec::from([MaybeUninit::uninit(); 16]).leak();
+            let mut mem_region_list: [MaybeUninit<PhysMemoryRegion>; 16] =
+                [MaybeUninit::uninit(); 16];
+            let mut res_region_list: [MaybeUninit<PhysMemoryRegion>; 16] =
+                [MaybeUninit::uninit(); 16];
 
             let mut smalloc: Smalloc<IdentityTranslator> = Smalloc::new(
                 RegionList::new(16, mem_region_list.as_mut_ptr().cast()),
@@ -732,10 +732,10 @@ pub mod tests {
             let base_ptr = unsafe { alloc::alloc::alloc(layout) };
             assert!(!base_ptr.is_null(), "Test memory allocation failed");
 
-            let mem_region_list: &mut [MaybeUninit<PhysMemoryRegion>] =
-                Vec::from([MaybeUninit::uninit(); 16]).leak();
-            let res_region_list: &mut [MaybeUninit<PhysMemoryRegion>] =
-                Vec::from([MaybeUninit::uninit(); 16]).leak();
+            let mut mem_region_list: [MaybeUninit<PhysMemoryRegion>; 16] =
+                [MaybeUninit::uninit(); 16];
+            let mut res_region_list: [MaybeUninit<PhysMemoryRegion>; 16] =
+                [MaybeUninit::uninit(); 16];
 
             let mut smalloc: Smalloc<IdentityTranslator> = Smalloc::new(
                 RegionList::new(16, mem_region_list.as_mut_ptr().cast()),

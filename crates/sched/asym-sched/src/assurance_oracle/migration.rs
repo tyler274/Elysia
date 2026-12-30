@@ -1,9 +1,9 @@
 //! Lock-free atomic cross-CCD task migration slot coordinator checked under
 //! Loom DPOR (`#![forbid(unsafe_code)]`).
 
-#[cfg(not(loom))]
+#[cfg(not(all(test, loom)))]
 use core::sync::atomic::{AtomicU64, Ordering};
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 use loom::sync::atomic::{AtomicU64, Ordering};
 
 const RT_LOCKED_BIT: u64 = 1u64 << 63;

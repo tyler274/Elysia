@@ -6,9 +6,9 @@
 //! Uses a packed atomic `(phase, inflight)` word so submission admission and
 //! close initiation linearize cleanly without locks (verified under Loom DPOR).
 
-#[cfg(not(loom))]
+#[cfg(not(all(test, loom)))]
 use core::sync::atomic::{AtomicU64, Ordering};
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 use loom::sync::atomic::{AtomicU64, Ordering};
 
 /// Lifecycle phase of a ring supporting synchronous close cancellation.

@@ -1,9 +1,9 @@
 //! Lock-free `zsmalloc` handle-slot ownership and generation-counter coordinator
 //! (`DAB-303`, `#![forbid(unsafe_code)]`).
 
-#[cfg(not(loom))]
+#[cfg(not(all(test, loom)))]
 use core::sync::atomic::{AtomicU64, Ordering};
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 use loom::sync::atomic::{AtomicU64, Ordering};
 
 const LIVE_BIT: u64 = 1u64 << 63;

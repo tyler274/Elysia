@@ -4,9 +4,9 @@
 //! Models `struct dma_buf_io_ctx`, `struct dma_buf_io_map`, and
 //! `struct nvme_dma_buf_list` (`drivers/nvme/host/pci-dmabuf.h`).
 
-#[cfg(not(loom))]
+#[cfg(not(all(test, loom)))]
 use core::sync::atomic::{AtomicU64, Ordering};
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 use loom::sync::atomic::{AtomicU64, Ordering};
 
 use crate::uapi::{
