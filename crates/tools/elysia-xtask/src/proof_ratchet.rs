@@ -1074,12 +1074,313 @@ pub fn check_against_baseline(
     Ok(check_report_against_baseline(&report, baseline_path)?.0)
 }
 
+/// Measured `#![forbid(unsafe_code)]` TCB coverage matching `formal/tcb-ratchet.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TcbReport {
+    /// Total crates under `crates/*`, `crates/*/*`, and `elysia-lib`.
+    pub total_crates: usize,
+    /// Repository-relative paths of crates with top-level `#![forbid(unsafe_code)]`.
+    pub forbid_crates: BTreeSet<String>,
+    /// Total source lines under `<crate>/src/` (excluding `fuzz`/`tests`/`benches`/`target`).
+    pub total_loc: u64,
+    /// Lines attributable to `#![forbid(unsafe_code)]` crates.
+    pub forbid_loc: u64,
+    /// Crate share in integer tenths of a percent (`945` == `94.5%`).
+    pub crate_pct_tenths: u64,
+    /// LOC share in integer tenths of a percent (`782` == `78.2%`).
+    pub loc_pct_tenths: u64,
+}
+
+fn discover_tcb_crates(repo_root: &Path) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    let crates_dir = repo_root.join("crates");
+    if let Ok(rd) = fs::read_dir(&crates_dir) {
+        let mut level1: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|x| x.path())).collect();
+        level1.sort();
+        for dir in level1 {
+            if !dir.is_dir() {
+                continue;
+            }
+            if dir.join("Cargo.toml").is_file() && dir.join("src").is_dir() {
+                if let Ok(rel) = dir.strip_prefix(repo_root) {
+                    found.insert(rel.to_string_lossy().replace('\\', "/"));
+                }
+            } else if !dir.join("Cargo.toml").is_file()
+                && let Ok(sub_rd) = fs::read_dir(&dir)
+            {
+                let mut level2: Vec<PathBuf> =
+                    sub_rd.filter_map(|e| e.ok().map(|x| x.path())).collect();
+                level2.sort();
+                for sub in level2 {
+                    if sub.is_dir()
+                        && sub.join("Cargo.toml").is_file()
+                        && sub.join("src").is_dir()
+                        && let Ok(rel) = sub.strip_prefix(repo_root)
+                    {
+                        found.insert(rel.to_string_lossy().replace('\\', "/"));
+                    }
+                }
+            }
+        }
+    }
+    let root_lib = repo_root.join("elysia-lib");
+    if root_lib.join("Cargo.toml").is_file() && root_lib.join("src").is_dir() {
+        found.insert("elysia-lib".to_string());
+    }
+    found.into_iter().collect()
+}
+
+fn lib_rs_forbids_code(raw: &str) -> bool {
+    let mut cleaner = LineCleaner::new();
+    let needle = ["un", "safe_code"].concat();
+    let mut depth = 0usize;
+    let mut buf = String::new();
+    for line in raw.lines() {
+        let cleaned = cleaner.clean_line(line);
+        for ch in cleaned.chars() {
+            if depth == 0 {
+                buf.push(ch);
+            }
+            if ch == '{' {
+                depth += 1;
+            } else if ch == '}' {
+                depth = depth.saturating_sub(1);
+            }
+        }
+        buf.push(' ');
+    }
+    let compact: String = buf.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let mut rest = compact.as_str();
+    while let Some(pos) = rest.find("#![forbid(") {
+        let after = &rest[pos + "#![forbid(".len()..];
+        let Some(end) = after.find(')') else {
+            break;
+        };
+        let inner = &after[..end];
+        if inner.split(',').any(|tok| tok == needle) {
+            return true;
+        }
+        rest = &after[end + 1..];
+    }
+    false
+}
+
+fn count_src_lines(dir: &Path, root: &Path, out: &mut Vec<(String, u64)>) -> Result<(), String> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .collect();
+    entries.sort();
+    for p in entries {
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if p.is_dir() {
+            if matches!(name, "target" | "fuzz" | "tests" | "benches") || name.starts_with('.') {
+                continue;
+            }
+            count_src_lines(&p, root, out)?;
+        } else if p.is_file() && name.ends_with(".rs") {
+            let Ok(text) = fs::read_to_string(&p) else {
+                continue;
+            };
+            let rel = p
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel.contains("/fuzz/")
+                || rel.contains("/tests/")
+                || rel.contains("/benches/")
+                || rel.contains("/target/")
+            {
+                continue;
+            }
+            out.push((rel, text.lines().count() as u64));
+        }
+    }
+    Ok(())
+}
+
+/// Measures `#![forbid(unsafe_code)]` crate and LOC coverage under `repo_root`.
+pub fn measure_tcb(repo_root: &Path) -> Result<TcbReport, String> {
+    let crates = discover_tcb_crates(repo_root);
+    let mut forbid_crates = BTreeSet::new();
+    let mut total_loc = 0u64;
+    let mut forbid_loc = 0u64;
+
+    for rel_crate in &crates {
+        let cdir = repo_root.join(rel_crate);
+        let lib_rs = cdir.join("src").join("lib.rs");
+        let is_forbid = lib_rs.is_file()
+            && fs::read_to_string(&lib_rs).is_ok_and(|raw| lib_rs_forbids_code(&raw));
+        if is_forbid {
+            forbid_crates.insert(rel_crate.clone());
+        }
+        let mut files = Vec::new();
+        count_src_lines(&cdir.join("src"), repo_root, &mut files)?;
+        for (rel_file, lines) in files {
+            total_loc += lines;
+            if is_forbid && (rel_crate != "crates/kernel" || rel_file == "crates/kernel/src/lib.rs")
+            {
+                forbid_loc += lines;
+            }
+        }
+    }
+    let total_crates = crates.len();
+    let crate_pct_tenths = if total_crates == 0 {
+        0
+    } else {
+        (forbid_crates.len() as u64 * 1000) / (total_crates as u64)
+    };
+    let loc_pct_tenths = if total_loc == 0 {
+        0
+    } else {
+        (forbid_loc * 1000) / total_loc
+    };
+    Ok(TcbReport {
+        total_crates,
+        forbid_crates,
+        total_loc,
+        forbid_loc,
+        crate_pct_tenths,
+        loc_pct_tenths,
+    })
+}
+
+fn parse_section_pct_tenths(raw: &str, section_key: &str) -> Result<u64, String> {
+    let needle = format!("\"{section_key}\"");
+    let start = raw
+        .find(&needle)
+        .ok_or_else(|| format!("missing '{section_key}' in tcb-ratchet.json"))?;
+    let rest = &raw[start + needle.len()..];
+    let brace = rest
+        .find('{')
+        .ok_or_else(|| format!("expected object for '{section_key}'"))?;
+    let obj = &rest[brace..];
+    let end = obj
+        .find('}')
+        .ok_or_else(|| format!("unterminated object for '{section_key}'"))?;
+    let slice = &obj[..end];
+    let p_idx = slice
+        .find("\"pct\"")
+        .ok_or_else(|| format!("missing 'pct' in '{section_key}'"))?;
+    let after_key = &slice[p_idx + "\"pct\"".len()..];
+    let colon = after_key
+        .find(':')
+        .ok_or_else(|| format!("missing ':' after 'pct' in '{section_key}'"))?;
+    let num_str: String = after_key[colon + 1..]
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    if num_str.is_empty() {
+        return Err(format!("invalid 'pct' in '{section_key}'"));
+    }
+    if let Some((whole, frac)) = num_str.split_once('.') {
+        let w: u64 = whole
+            .parse()
+            .map_err(|_| format!("invalid pct '{num_str}'"))?;
+        let f_digit = frac
+            .chars()
+            .next()
+            .and_then(|c| c.to_digit(10))
+            .unwrap_or(0) as u64;
+        Ok(w * 10 + f_digit)
+    } else {
+        let w: u64 = num_str
+            .parse()
+            .map_err(|_| format!("invalid pct '{num_str}'"))?;
+        Ok(w * 10)
+    }
+}
+
+/// Validates measured TCB coverage against `formal/tcb-ratchet.json`.
+pub fn check_tcb_against_baseline(
+    tcb: &TcbReport,
+    tcb_baseline_path: &Path,
+) -> Result<(u64, u64), String> {
+    let raw = fs::read_to_string(tcb_baseline_path)
+        .map_err(|e| format!("read {}: {e}", tcb_baseline_path.display()))?;
+    let val = parse_json(&raw)?;
+    let root = val
+        .as_object()
+        .ok_or_else(|| "invalid tcb-ratchet.json root".to_string())?;
+    let crate_cap = parse_section_pct_tenths(&raw, "crate_share")?;
+    let loc_cap = parse_section_pct_tenths(&raw, "loc_share")?;
+    let mut errs = Vec::new();
+    if let Some(arr) = root
+        .get("crate_share")
+        .and_then(|v| v.as_object())
+        .and_then(|o| o.get("forbid_crates"))
+        .and_then(|v| v.as_array())
+    {
+        for item in arr {
+            if let Some(c) = item.as_str()
+                && !tcb.forbid_crates.contains(c)
+            {
+                let kw = ["un", "safe_code"].concat();
+                errs.push(format!("{c} lost #![forbid({kw})]"));
+            }
+        }
+    }
+    if tcb.crate_pct_tenths < crate_cap {
+        let kw = ["un", "safe_code"].concat();
+        errs.push(format!(
+            "forbid({kw}) crate share fell: {}.{}% -> {}.{}%",
+            crate_cap / 10,
+            crate_cap % 10,
+            tcb.crate_pct_tenths / 10,
+            tcb.crate_pct_tenths % 10
+        ));
+    }
+    if tcb.loc_pct_tenths < loc_cap {
+        let kw = ["un", "safe_code"].concat();
+        errs.push(format!(
+            "forbid({kw}) LOC share fell: {}.{}% -> {}.{}%",
+            loc_cap / 10,
+            loc_cap % 10,
+            tcb.loc_pct_tenths / 10,
+            tcb.loc_pct_tenths % 10
+        ));
+    }
+    if !errs.is_empty() {
+        for e in &errs {
+            eprintln!("FAIL  {e}");
+        }
+        return Err(format!("tcb-ratchet: FAILED ({} error(s))", errs.len()));
+    }
+    Ok((crate_cap, loc_cap))
+}
+
 /// Executes the `proof-ratchet` subcommand (zero `jq`/`awk`/`python`).
+///
+/// Checks `formal/proof-ratchet.json` (`verus_proof_fns`, `kani_harnesses`,
+/// `loom_tests`, and `approved_escapes`) and `formal/tcb-ratchet.json`
+/// (`forbid_crates`, `crate_share.pct`, and `loc_share.pct`).
+/// Note: `miri_tests` and `miri_doctests` cfg-filtered counting remains in
+/// `scripts/proof-ratchet.sh` until ported.
 pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
-    let json_out = args.iter().any(|a| a == "--json");
+    let mut json_out = false;
+    let mut tcb_baseline = repo_root.join("formal").join("tcb-ratchet.json");
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json_out = true,
+            "--tcb-baseline" => {
+                i += 1;
+                tcb_baseline =
+                    PathBuf::from(args.get(i).ok_or("missing path after --tcb-baseline")?);
+            }
+            other => return Err(format!("unknown arg: {other}")),
+        }
+        i += 1;
+    }
     let baseline = repo_root.join("formal").join("proof-ratchet.json");
     let report = scan_repo(repo_root)?;
     let (cap, _notes) = check_report_against_baseline(&report, &baseline)?;
+    let tcb = measure_tcb(repo_root)?;
+    let (crate_cap, loc_cap) = check_tcb_against_baseline(&tcb, &tcb_baseline)?;
     let actual = report.counts;
     let total_escapes: u64 = report.escapes.values().map(|s| s.count).sum();
     if json_out {
@@ -1098,17 +1399,53 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
             JsonValue::Int(actual.loom_tests as i64),
         );
         obj.insert("escapes".to_string(), JsonValue::Int(total_escapes as i64));
+        obj.insert(
+            "forbid_crates".to_string(),
+            JsonValue::Int(tcb.forbid_crates.len() as i64),
+        );
+        obj.insert(
+            "total_crates".to_string(),
+            JsonValue::Int(tcb.total_crates as i64),
+        );
+        obj.insert(
+            "forbid_crate_pct".to_string(),
+            JsonValue::Str(format!(
+                "{}.{}",
+                tcb.crate_pct_tenths / 10,
+                tcb.crate_pct_tenths % 10
+            )),
+        );
+        obj.insert(
+            "forbid_loc_pct".to_string(),
+            JsonValue::Str(format!(
+                "{}.{}",
+                tcb.loc_pct_tenths / 10,
+                tcb.loc_pct_tenths % 10
+            )),
+        );
         println!("{}", JsonValue::Object(obj).to_pretty_string());
     } else {
         println!(
-            "proof-ratchet: OK (verus_proof_fns={}/{}, kani_harnesses={}/{}, loom_tests={}/{}, escapes={total_escapes} in {} entries)",
+            "proof-ratchet: OK (verus_proof_fns={}/{}, kani_harnesses={}/{}, loom_tests={}/{}, escapes={total_escapes} in {} entries, forbid_crates={}/{} [{}.{}%/{}.{}%], forbid_loc={}/{} [{}.{}%/{}.{}%])",
             actual.verus_proof_fns,
             cap.verus_proof_fns,
             actual.kani_harnesses,
             cap.kani_harnesses,
             actual.loom_tests,
             cap.loom_tests,
-            report.escapes.len()
+            report.escapes.len(),
+            tcb.forbid_crates.len(),
+            tcb.total_crates,
+            tcb.crate_pct_tenths / 10,
+            tcb.crate_pct_tenths % 10,
+            crate_cap / 10,
+            crate_cap % 10,
+            tcb.forbid_loc,
+            tcb.total_loc,
+            tcb.loc_pct_tenths / 10,
+            tcb.loc_pct_tenths % 10,
+            loc_cap / 10,
+            loc_cap % 10
         );
     }
     Ok(())

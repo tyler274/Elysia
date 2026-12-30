@@ -6,10 +6,16 @@ use std::process::Command;
 use elysia_xtask::json::parse_json;
 use elysia_xtask::kernel_facade::{load_baseline, measure_kernel_src};
 use elysia_xtask::lexer::{eval_int_expr, strip_lean_comments, strip_rust_comments};
-use elysia_xtask::proof_drift::{
-    Manifest, check_drift, parse_manifest_fragment, parse_manifest_fragment_with_mode,
+use elysia_xtask::model_refinement::{
+    PARITY_BINDINGS, ParityBinding, check_parity as check_model_parity,
 };
-use elysia_xtask::proof_ratchet::{ScanReport, scan_file_into};
+use elysia_xtask::proof_drift::{
+    Manifest, check_drift, check_drift_with_manifest, discover_orphan_crates,
+    parse_manifest_fragment, parse_manifest_fragment_with_mode,
+};
+use elysia_xtask::proof_ratchet::{
+    ScanReport, check_tcb_against_baseline, measure_tcb, scan_file_into,
+};
 use elysia_xtask::release::{
     BumpKind, SemVer, parse_tier_manifest, sync_dep_line_version, validate_manifest,
 };
@@ -279,4 +285,159 @@ binding = "model-bound"
     let err = check_drift(&tmp).unwrap_err();
     let _ = std::fs::remove_dir_all(&tmp);
     assert!(err.contains("escapes repo root"), "err={err}");
+}
+
+#[test]
+fn model_refinement_parity_matches_repo_and_detects_drift() {
+    let root = repo_root();
+    let (errors, checked) = check_model_parity(&root, PARITY_BINDINGS);
+    assert!(errors.is_empty(), "model refinement errors: {errors:?}");
+    assert_eq!(checked, PARITY_BINDINGS.len());
+
+    let tmp = std::env::temp_dir().join(format!("elysia_xtask_mr_t_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(
+        tmp.join("v.rs"),
+        "pub spec const PAGE_BYTES: nat = 4096;\npub spec const PHASE_DONE: nat = 5;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("r.rs"),
+        "pub const PAGE_SIZE: usize = 1 << 12;\npub enum Phase { Done = 5, }\n",
+    )
+    .unwrap();
+    let ok = [
+        ParityBinding {
+            verus_file: "v.rs",
+            verus_const: "PAGE_BYTES",
+            rust_file: "r.rs",
+            rust_const: "PAGE_SIZE",
+        },
+        ParityBinding {
+            verus_file: "v.rs",
+            verus_const: "PHASE_DONE",
+            rust_file: "r.rs",
+            rust_const: "Done",
+        },
+    ];
+    let (errs, n) = check_model_parity(&tmp, &ok);
+    assert!(errs.is_empty() && n == 2, "errs={errs:?} n={n}");
+
+    std::fs::write(tmp.join("r.rs"), "pub const PAGE_SIZE: usize = 8192;\n").unwrap();
+    let (drift_errs, dn) = check_model_parity(&tmp, &ok[..1]);
+    assert_eq!(dn, 1);
+    assert!(drift_errs[0].contains("drift detected"), "{drift_errs:?}");
+
+    let (miss_errs, mn) = check_model_parity(&tmp, &ok[1..]);
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert_eq!(mn, 0);
+    assert!(miss_errs[0].contains("missing"), "{miss_errs:?}");
+}
+
+#[test]
+fn proof_drift_enforces_orphan_cap_and_unbound_binding_and_as_cast() {
+    let tmp = std::env::temp_dir().join(format!("elysia_xtask_pd_o_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("formal")).unwrap();
+    std::fs::create_dir_all(tmp.join("crates/demo/src")).unwrap();
+    std::fs::create_dir_all(tmp.join("crates/demo/proofs/verus")).unwrap();
+    std::fs::write(
+        tmp.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/demo\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("crates/demo/Cargo.toml"),
+        "[package]\nname = \"demo\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("formal/proof-manifest.toml"),
+        "[ratchet]\nmax_unbound_proofs = 1\nmax_orphan_crates = 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("crates/demo/src/lib.rs"),
+        "pub const DEMO_MAX: usize = 32 as usize;\npub fn demo_fn() {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("crates/demo/proofs/verus/d.rs"),
+        "pub const DEMO_MAX: usize = 32;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("crates/demo/proofs/manifest.toml"),
+        "[[entry]]\nproof = \"verus/d.rs\"\ntargets = [\"../src/lib.rs\"]\nsymbols = [\"demo_fn\"]\nconstants = { DEMO_MAX = 32 }\nbinding = \"model-bound\"\n",
+    )
+    .unwrap();
+    let stats = check_drift_with_manifest(&tmp, &tmp.join("formal/proof-manifest.toml")).unwrap();
+    assert_eq!(stats.orphan_crates, 0);
+    assert_eq!(stats.constants_checked, 1);
+
+    // Unbound entry with binding != model-bound must fail.
+    std::fs::write(
+        tmp.join("crates/demo/proofs/manifest.toml"),
+        "[[entry]]\nproof = \"verus/d.rs\"\ntargets = []\nsymbols = []\nbinding = \"direct\"\n",
+    )
+    .unwrap();
+    let unbound_err =
+        check_drift_with_manifest(&tmp, &tmp.join("formal/proof-manifest.toml")).unwrap_err();
+    assert!(unbound_err.contains("FAILED"), "err={unbound_err}");
+
+    // Restore valid entry and add an orphan crate under crates/.
+    std::fs::write(
+        tmp.join("crates/demo/proofs/manifest.toml"),
+        "[[entry]]\nproof = \"verus/d.rs\"\ntargets = [\"../src/lib.rs\"]\nsymbols = [\"demo_fn\"]\nconstants = { DEMO_MAX = 32 }\nbinding = \"model-bound\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(tmp.join("crates/orphan")).unwrap();
+    std::fs::write(
+        tmp.join("crates/orphan/Cargo.toml"),
+        "[package]\nname = \"orphan\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        discover_orphan_crates(&tmp).unwrap(),
+        vec!["crates/orphan".to_string()]
+    );
+    let orphan_err =
+        check_drift_with_manifest(&tmp, &tmp.join("formal/proof-manifest.toml")).unwrap_err();
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(orphan_err.contains("FAILED"), "err={orphan_err}");
+}
+
+#[test]
+fn proof_ratchet_tcb_matches_repo_and_detects_dropped_forbid() {
+    let root = repo_root();
+    let tcb = measure_tcb(&root).unwrap();
+    assert!(tcb.total_crates >= 100);
+    let (crate_cap, loc_cap) =
+        check_tcb_against_baseline(&tcb, &root.join("formal/tcb-ratchet.json")).unwrap();
+    assert!(tcb.crate_pct_tenths >= crate_cap);
+    assert!(tcb.loc_pct_tenths >= loc_cap);
+
+    let tmp = std::env::temp_dir().join(format!("elysia_xtask_tcb_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("crates/demo/src")).unwrap();
+    std::fs::write(
+        tmp.join("crates/demo/Cargo.toml"),
+        "[package]\nname = \"demo\"\n",
+    )
+    .unwrap();
+    std::fs::write(tmp.join("crates/demo/src/lib.rs"), "pub fn f() {}\n").unwrap();
+    let baseline = tmp.join("tcb-ratchet.json");
+    let kw = ["un", "safe_code"].concat();
+    std::fs::write(
+        &baseline,
+        format!(
+            "{{\"crate_share\":{{\"pct\":100,\"forbid_crates\":[\"crates/demo\"]}},\"loc_share\":{{\"pct\":100.0}}}}"
+        ),
+    )
+    .unwrap();
+    let tmp_tcb = measure_tcb(&tmp).unwrap();
+    let err = check_tcb_against_baseline(&tmp_tcb, &baseline).unwrap_err();
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(err.contains("FAILED"), "kw={kw} err={err}");
 }

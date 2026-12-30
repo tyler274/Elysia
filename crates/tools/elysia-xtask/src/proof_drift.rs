@@ -27,6 +27,23 @@ pub struct ManifestEntry {
     pub binding: String,
 }
 
+/// Summary statistics returned by [`check_drift_with_manifest`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DriftStats {
+    /// Total Verus and Lean proof files discovered on disk.
+    pub proofs_on_disk: usize,
+    /// Total `[[entry]]` records parsed across root and colocated manifests.
+    pub manifest_entries: usize,
+    /// Total declared Rust item symbols verified.
+    pub symbols_checked: usize,
+    /// Total mirrored integer constants verified in both proof and target files.
+    pub constants_checked: usize,
+    /// Entries with empty `targets` (must use `binding = "model-bound"`).
+    pub unbound_proofs: usize,
+    /// Crate directories under `crates/` missing from root `Cargo.toml` workspace.
+    pub orphan_crates: usize,
+}
+
 /// Parsed proof manifest aggregate.
 #[derive(Clone, Debug, Default)]
 pub struct Manifest {
@@ -413,7 +430,7 @@ fn extract_rust_consts(stripped: &str) -> BTreeMap<String, Vec<i128>> {
             {
                 continue;
             }
-            if let Some(val) = eval_int_expr(rhs.trim()) {
+            if let Some(val) = eval_int_expr(rhs_clean(rhs)) {
                 map.entry(name).or_default().push(val);
             }
         }
@@ -443,6 +460,144 @@ fn extract_lean_consts(stripped: &str) -> BTreeMap<String, Vec<i128>> {
     map
 }
 
+fn rhs_clean(rhs: &str) -> &str {
+    let s = rhs.trim();
+    s.split(" as ").next().unwrap_or(s).trim()
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p = pattern.as_bytes();
+    let t = text.as_bytes();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_p: Option<usize> = None;
+    let mut star_t = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star_p = Some(pi);
+            pi += 1;
+            star_t = ti;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn parse_workspace_lists(root_cargo_text: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut in_ws = false;
+    let mut members = Vec::new();
+    let mut excludes = Vec::new();
+    let lines: Vec<&str> = root_cargo_text.lines().collect();
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let line = strip_toml_comment(lines[idx]).trim();
+        idx += 1;
+        if line.is_empty() {
+            continue;
+        }
+        if line == "[workspace]" {
+            in_ws = true;
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_ws = false;
+            continue;
+        }
+        if !in_ws {
+            continue;
+        }
+        let Some((k, v_first)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        if key != "members" && key != "exclude" {
+            continue;
+        }
+        let mut val = v_first.trim().to_string();
+        if val.starts_with('[') && !val.contains(']') {
+            while idx < lines.len() {
+                let cont = strip_toml_comment(lines[idx]).trim();
+                idx += 1;
+                val.push(' ');
+                val.push_str(cont);
+                if cont.contains(']') {
+                    break;
+                }
+            }
+        }
+        let parsed = parse_toml_string_array(&val)?;
+        if key == "members" {
+            members = parsed;
+        } else {
+            excludes = parsed;
+        }
+    }
+    Ok((members, excludes))
+}
+
+fn walk_crate_dirs(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .collect();
+    entries.sort();
+    for p in entries {
+        if !p.is_dir() {
+            continue;
+        }
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name == "target" || name == ".git" {
+            continue;
+        }
+        if p.join("Cargo.toml").is_file() {
+            let rel = p
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(rel);
+        }
+        walk_crate_dirs(root, &p, out)?;
+    }
+    Ok(())
+}
+
+/// Returns crate directories under `crates/` missing from root `Cargo.toml` workspace lists.
+pub fn discover_orphan_crates(repo_root: &Path) -> Result<Vec<String>, String> {
+    let root_cargo = repo_root.join("Cargo.toml");
+    let crates_dir = repo_root.join("crates");
+    if !root_cargo.is_file() || !crates_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let text = fs::read_to_string(&root_cargo)
+        .map_err(|e| format!("read {}: {e}", root_cargo.display()))?;
+    let (members, excludes) = parse_workspace_lists(&text)?;
+    let mut all_crates = Vec::new();
+    walk_crate_dirs(repo_root, &crates_dir, &mut all_crates)?;
+    let mut orphans = Vec::new();
+    for rel in all_crates {
+        if members.iter().any(|pat| glob_match(pat, &rel)) {
+            continue;
+        }
+        if excludes.iter().any(|pat| glob_match(pat, &rel)) {
+            continue;
+        }
+        orphans.push(rel);
+    }
+    orphans.sort();
+    Ok(orphans)
+}
+
 fn normalize_entry_rel(repo_root: &Path, base_dir: &Path, raw: &str) -> Result<String, String> {
     let raw_path = Path::new(raw);
     if raw_path.is_absolute() {
@@ -469,20 +624,41 @@ fn normalize_entry_rel(repo_root: &Path, base_dir: &Path, raw: &str) -> Result<S
     if parts.is_empty() {
         return Err(format!("empty normalized manifest path for '{raw}'"));
     }
-    Ok(parts.join("/"))
+    let joined = parts.join("/");
+    // Reject symlinks that resolve outside `repo_root`.
+    if let Ok(canon_root) = fs::canonicalize(repo_root)
+        && let Ok(canon_target) = fs::canonicalize(repo_root.join(&joined))
+        && !canon_target.starts_with(&canon_root)
+    {
+        return Err(format!("manifest path escapes repo root: '{raw}'"));
+    }
+    Ok(joined)
 }
 
-/// Checks proof-to-code drift across top-level and colocated manifests/proofs.
-pub fn check_drift(repo_root: &Path) -> Result<(usize, usize, usize, usize), String> {
+/// Checks proof-to-code drift across `manifest_path` and colocated manifests/proofs.
+pub fn check_drift_with_manifest(
+    repo_root: &Path,
+    manifest_path: &Path,
+) -> Result<DriftStats, String> {
     let mut manifest = Manifest::default();
-    let main_manifest = repo_root.join("formal").join("proof-manifest.toml");
     parse_manifest_fragment(
-        &fs::read_to_string(&main_manifest)
-            .map_err(|e| format!("read {}: {e}", main_manifest.display()))?,
+        &fs::read_to_string(manifest_path)
+            .map_err(|e| format!("read {}: {e}", manifest_path.display()))?,
         &mut manifest,
     )?;
 
-    let frag_dir = repo_root.join("formal").join("proof-manifest.d");
+    let mut errors = Vec::new();
+    if manifest.max_unbound_proofs.is_none() {
+        errors.push("ratchet.max_unbound_proofs must be a non-negative integer".to_string());
+    }
+    if manifest.max_orphan_crates.is_none() {
+        errors.push("ratchet.max_orphan_crates must be a non-negative integer".to_string());
+    }
+
+    let frag_dir = manifest_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("proof-manifest.d");
     if frag_dir.is_dir() {
         let mut frags: Vec<PathBuf> = fs::read_dir(&frag_dir)
             .map_err(|e| e.to_string())?
@@ -498,11 +674,15 @@ pub fn check_drift(repo_root: &Path) -> Result<(usize, usize, usize, usize), Str
     }
 
     let crates_dir = repo_root.join("crates");
+    let main_canon = fs::canonicalize(manifest_path).ok();
     if crates_dir.is_dir() {
         let mut coloc = Vec::new();
         walk_colocated_manifests(&crates_dir, &mut coloc)?;
         coloc.sort();
         for f in coloc {
+            if main_canon.is_some() && fs::canonicalize(&f).ok() == main_canon {
+                continue;
+            }
             let txt = fs::read_to_string(&f).map_err(|e| e.to_string())?;
             let is_proofs_manifest = f.file_name().and_then(|s| s.to_str())
                 == Some("manifest.toml")
@@ -530,7 +710,6 @@ pub fn check_drift(repo_root: &Path) -> Result<(usize, usize, usize, usize), Str
 
     let discovered = discover_proofs(repo_root)?;
     let mut seen = BTreeSet::new();
-    let mut errors = Vec::new();
     let mut sym_count = 0usize;
     let mut const_count = 0usize;
     let mut unbound = 0usize;
@@ -555,6 +734,13 @@ pub fn check_drift(repo_root: &Path) -> Result<(usize, usize, usize, usize), Str
         }
         if entry.targets.is_empty() {
             unbound += 1;
+            if entry.binding != "model-bound" {
+                errors.push(format!(
+                    "{}: unbound entry with empty targets must be model-bound",
+                    entry.proof
+                ));
+            }
+            continue;
         }
         let mut target_texts = Vec::new();
         let mut target_consts: BTreeMap<String, Vec<i128>> = BTreeMap::new();
@@ -614,7 +800,19 @@ pub fn check_drift(repo_root: &Path) -> Result<(usize, usize, usize, usize), Str
     if let Some(cap) = manifest.max_unbound_proofs
         && unbound > cap
     {
-        errors.push(format!("unbound proofs {unbound} exceed cap {cap}"));
+        errors.push(format!(
+            "unbound proof count {unbound} exceeds ratchet.max_unbound_proofs ({cap})"
+        ));
+    }
+
+    let orphans = discover_orphan_crates(repo_root)?;
+    if let Some(cap) = manifest.max_orphan_crates
+        && orphans.len() > cap
+    {
+        errors.push(format!(
+            "orphan crate count {} exceeds ratchet.max_orphan_crates ({cap}): {orphans:?}",
+            orphans.len()
+        ));
     }
 
     if !errors.is_empty() {
@@ -623,19 +821,120 @@ pub fn check_drift(repo_root: &Path) -> Result<(usize, usize, usize, usize), Str
         }
         return Err(format!("proof-drift: FAILED ({} error(s))", errors.len()));
     }
+    Ok(DriftStats {
+        proofs_on_disk: discovered.len(),
+        manifest_entries: manifest.entries.len(),
+        symbols_checked: sym_count,
+        constants_checked: const_count,
+        unbound_proofs: unbound,
+        orphan_crates: orphans.len(),
+    })
+}
+
+/// Checks proof-to-code drift across top-level and colocated manifests/proofs.
+pub fn check_drift(repo_root: &Path) -> Result<(usize, usize, usize, usize), String> {
+    let stats = check_drift_with_manifest(
+        repo_root,
+        &repo_root.join("formal").join("proof-manifest.toml"),
+    )?;
     Ok((
-        discovered.len(),
-        manifest.entries.len(),
-        sym_count,
-        const_count,
+        stats.proofs_on_disk,
+        stats.manifest_entries,
+        stats.symbols_checked,
+        stats.constants_checked,
     ))
 }
 
-/// Executes the `proof-drift` subcommand.
-pub fn run(repo_root: &Path) -> Result<(), String> {
-    let (proofs, entries, syms, consts) = check_drift(repo_root)?;
+fn run_self_test() -> Result<(), String> {
+    let tmp = std::env::temp_dir().join(format!("elysia_xtask_pd_st_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(tmp.join("formal")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(tmp.join("crates/demo/src")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(tmp.join("crates/demo/proofs/verus")).map_err(|e| e.to_string())?;
+    fs::write(
+        tmp.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/demo\"]\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        tmp.join("crates/demo/Cargo.toml"),
+        "[package]\nname = \"demo\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        tmp.join("formal/proof-manifest.toml"),
+        "[ratchet]\nmax_unbound_proofs = 0\nmax_orphan_crates = 0\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        tmp.join("crates/demo/src/lib.rs"),
+        "pub const DEMO_MAX: usize = 16 as usize;\npub fn demo_fn() {}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        tmp.join("crates/demo/proofs/verus/d.rs"),
+        "pub const DEMO_MAX: usize = 16;\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        tmp.join("crates/demo/proofs/manifest.toml"),
+        "[[entry]]\nproof = \"verus/d.rs\"\ntargets = [\"../src/lib.rs\"]\nsymbols = [\"demo_fn\"]\nconstants = { DEMO_MAX = 16 }\nbinding = \"model-bound\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let stats = check_drift_with_manifest(&tmp, &tmp.join("formal/proof-manifest.toml"))?;
+    if stats.proofs_on_disk != 1 || stats.orphan_crates != 0 || stats.constants_checked != 1 {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(format!("self-test FAIL (ok case): {stats:?}"));
+    }
+
+    fs::create_dir_all(tmp.join("crates/orphan")).map_err(|e| e.to_string())?;
+    fs::write(
+        tmp.join("crates/orphan/Cargo.toml"),
+        "[package]\nname = \"orphan\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let err = check_drift_with_manifest(&tmp, &tmp.join("formal/proof-manifest.toml")).unwrap_err();
+    let _ = fs::remove_dir_all(&tmp);
+    if !err.contains("proof-drift: FAILED") {
+        return Err(format!("self-test FAIL (orphan case): {err}"));
+    }
+    println!("proof-drift --self-test: PASS");
+    Ok(())
+}
+
+/// Executes the `proof-drift [--repo-root PATH] [--manifest PATH] [--self-test]` subcommand.
+pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    let mut root = PathBuf::from(repo_root);
+    let mut manifest_opt: Option<PathBuf> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--self-test" => return run_self_test(),
+            "--repo-root" => {
+                i += 1;
+                root = PathBuf::from(args.get(i).ok_or("missing path after --repo-root")?);
+            }
+            "--manifest" => {
+                i += 1;
+                manifest_opt = Some(PathBuf::from(
+                    args.get(i).ok_or("missing path after --manifest")?,
+                ));
+            }
+            other => return Err(format!("unknown arg: {other}")),
+        }
+        i += 1;
+    }
+    let manifest_path =
+        manifest_opt.unwrap_or_else(|| root.join("formal").join("proof-manifest.toml"));
+    let stats = check_drift_with_manifest(&root, &manifest_path)?;
     println!(
-        "proof-drift: OK (proofs={proofs}, entries={entries}, symbols={syms}, constants={consts}, unbound=0)"
+        "proof-drift: OK (proofs={}, entries={}, symbols={}, constants={}, unbound={}, orphans={})",
+        stats.proofs_on_disk,
+        stats.manifest_entries,
+        stats.symbols_checked,
+        stats.constants_checked,
+        stats.unbound_proofs,
+        stats.orphan_crates
     );
     Ok(())
 }

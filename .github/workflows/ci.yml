@@ -23,14 +23,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          rustflags: ""
+
+      - name: Build elysia-xtask
+        run: cargo build --locked -p elysia-xtask --target x86_64-unknown-linux-gnu
+
       - name: Run TCB & pure-safe unsafe audit
         run: ./scripts/tcb-unsafe-audit.sh
 
-      - name: Check residual legacy identifier refs (monotonic ratchet)
-        run: bash scripts/check-no-stale-brand-refs.sh --self-test && bash scripts/check-no-stale-brand-refs.sh
+      - name: Check residual legacy identifier refs (pure-Rust elysia-xtask)
+        run: |
+          ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask stale-brand --self-test
+          ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask stale-brand
 
-      - name: Check kernel facade thinness boundary (monotonic ratchet)
-        run: python3 -W error -B scripts/check-kernel-facade-boundary.py --self-test && python3 -W error -B scripts/check-kernel-facade-boundary.py --check
+      - name: Check kernel facade thinness boundary (pure-Rust elysia-xtask)
+        run: ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask kernel-facade-boundary --check
 
       - name: Test CI affected-crates selector
         run: python3 scripts/test_ci_affected_crates.py
