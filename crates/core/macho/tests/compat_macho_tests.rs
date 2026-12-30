@@ -1,6 +1,6 @@
 //! Integration tests for `elysia-macho` (synthetic clean-room inputs only).
 
-use macho::{
+use macho::compat::{
     ApfsHookOp, ApfsHookRequest, ArchKind, AtomicDarwinLatch, BSD_SYSCALL_CLASS,
     BSD_SYSCALL_CLASS_SHIFT, CAP_APFS_CLONE, CAP_BSD_FS, CAP_BSD_PROC, CAP_DISPATCH, CAP_KQUEUE,
     CAP_MACH_IPC, CPU_TYPE_ARM64, CPU_TYPE_X86_64, CoreAudioStreamDesc, DarwinSyscallRoute,

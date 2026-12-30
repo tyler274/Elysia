@@ -1,5 +1,6 @@
 //! Clean-room `no_std` macOS binary compatibility foundation (`DAB-1842`, Milestone M43.1).
 //!
+//! Consolidated into `crates/core/macho` under `macho::compat` (`DAB-3475`).
 //! Licensed `MIT OR Apache-2.0`. Zero Apple SDK/framework headers, zero
 //! APSL/GPL source code, and zero committed macOS binaries or blobs.
 //!
@@ -10,12 +11,6 @@
 //! - `bridges`: CoreAudio to `elysian-pipewire` and Metal `MTLB` to Vulkan 1.3
 //!   SPIR-V clean-room bridge contracts.
 //! - `latch`: Lock-free absorbing loader fault and epoch latch.
-
-#![no_std]
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
-
-extern crate alloc;
 
 pub mod bridges;
 pub mod darwin_ipc;

@@ -201,7 +201,7 @@ manifest in the same atomic commit.
 | `bpf_*.rs`, `ebpf74_*.rs`, `landlock*.rs`, `seccomp*.rs`, `security*.rs`, `eac_*.rs`, `cve_*.rs`, `exploit_*.rs`, `w68d_*`, `w74d_*` | `crates/security/` |
 | `vfs_*.rs`, `nfs_*.rs`, `wave38_fs_*.rs`, `w72a_*`, `w74e_*`, `w76a_*`, `w77*`, `w78a_*`, `w78b_*`, `w78c_*`, `w79b_*`, `w79c_*`, `w_dab1829_*` | `crates/fs/` |
 | `atg_*.rs`, `asym_*.rs`, `arinc653_*.rs`, `cbs_*.rs`, `cpufreq_*.rs`, `pi_*.rs`, `rt_*.rs`, `sched_*.rs`, `schedutil_*.rs`, `scx_*.rs`, `power_cat_*.rs`, `tmr_*.rs`, `AtgSchedulerCertificate.lean`, `AtgCyreneCertificate.lean`, `RtExecutorBounds.lean` | `crates/sched/` |
-| `aarch64_mmu_*.rs`, `riscv_*.rs`, `buddy_slab_*.rs`, `direct_map_*.rs`, `kva_*.rs`, `mseal_*.rs`, `page_table_*.rs`, `vma_*.rs`, `xsave_*.rs`, `zswap_*.rs`, `zram_*.rs`, `ftmr_*.rs`, `ntsync_*.rs`, `ostd_*.rs`, `perf_*.rs`, `recover_*.rs`, `uring74_*.rs`, `w98a_*`, `w100a_*`, `w100c_*`, `SwapDeadlockFreedom.lean` | `crates/core/` (and `crates/compat/macho` for `w100c_*`/`w69c_*`) |
+| `aarch64_mmu_*.rs`, `riscv_*.rs`, `buddy_slab_*.rs`, `direct_map_*.rs`, `kva_*.rs`, `mseal_*.rs`, `page_table_*.rs`, `vma_*.rs`, `xsave_*.rs`, `zswap_*.rs`, `zram_*.rs`, `ftmr_*.rs`, `ntsync_*.rs`, `ostd_*.rs`, `perf_*.rs`, `recover_*.rs`, `uring74_*.rs`, `w98a_*`, `w100a_*`, `w100c_*`, `SwapDeadlockFreedom.lean` | `crates/core/` (and `crates/core/macho/proofs/` for `w100c_*`/`w69c_*`) |
 | `crate_refinement_*.rs`, `model_refinement_*.rs`, `KernelInvariantsNonVacuous.lean` | `crates/verification/model-refinement` / repo root `formal/` |
 
 ## 7. Automated Discovery and CI Ratchets
