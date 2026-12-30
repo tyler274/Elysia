@@ -177,7 +177,7 @@ readme = pathlib.Path(sys.argv[1])
 root = pathlib.Path(sys.argv[2])
 checked = 0
 for lineno, line in enumerate(readme.read_text(encoding="utf-8").splitlines(), 1):
-    if not line.startswith("| `formal/lean/"):
+    if not line.startswith(("| `formal/lean/", "| `crates/")):
         continue
     cols = [c.strip() for c in line.strip().strip("|").split("|")]
     if len(cols) != 4:
@@ -427,7 +427,7 @@ if [[ ${#files[@]} -eq 0 ]]; then
             fi
             if [[ -d "${REPO_ROOT}/crates" ]]; then
                 find "${REPO_ROOT}/crates" \( -name target -o -name '.?*' \) -prune -o \
-                    -type f -path '*/formal/lean/*.lean' -print
+                    -type f \( -path '*/formal/lean/*.lean' -o -path '*/proofs/lean/*.lean' -o -path '*/proofs/lean/*/*.lean' \) -print
             fi
         } | LC_ALL=C sort -u
     )

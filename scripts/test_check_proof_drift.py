@@ -300,6 +300,80 @@ binding = "extracted"
             self.assertEqual(errors, [])
             self.assertEqual(stats["proofs_on_disk"], 2)
 
+    def test_unified_proofs_manifest_relative_paths_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = self._build_valid_tree(root)
+            write(
+                root,
+                "crates/core/demo/proofs/verus/u_inv.rs",
+                "pub const U_LIMIT: usize = 32;\nfn main() {}\n",
+            )
+            write(
+                root,
+                "crates/core/demo/proofs/lean/Unified.lean",
+                "def U_LIMIT : Nat := 32\ntheorem ok : True := by trivial\n",
+            )
+            write(
+                root,
+                "crates/core/demo/src/uni.rs",
+                "pub const U_LIMIT: usize = 32;\npub fn uni_step() {}\n",
+            )
+            write(
+                root,
+                "crates/core/demo/proofs/manifest.toml",
+                """
+[[entry]]
+proof = "verus/u_inv.rs"
+targets = ["../src/uni.rs"]
+symbols = ["uni_step"]
+constants = { U_LIMIT = 32 }
+binding = "model-bound"
+
+[[entry]]
+proof = "lean/Unified.lean"
+targets = ["../src/uni.rs"]
+symbols = ["uni_step"]
+constants = { U_LIMIT = 32 }
+binding = "extracted"
+""",
+            )
+            errors, stats = MOD.check_manifest(root, manifest)
+            self.assertEqual(errors, [])
+            self.assertEqual(stats["proofs_on_disk"], 4)
+            self.assertEqual(stats["manifest_entries"], 4)
+
+    def test_unified_proofs_manifest_rejects_escape_and_ratchet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = self._build_valid_tree(root)
+            write(
+                root,
+                "crates/core/demo/proofs/verus/u_inv.rs",
+                "fn main() {}\n",
+            )
+            write(
+                root,
+                "crates/core/demo/proofs/manifest.toml",
+                """
+[[entry]]
+proof = "verus/u_inv.rs"
+targets = ["../../../../../../etc/passwd"]
+symbols = []
+binding = "model-bound"
+""",
+            )
+            errors, _ = MOD.check_manifest(root, manifest)
+            self.assertTrue(any("escapes repo root" in e for e in errors))
+
+            write(
+                root,
+                "crates/core/demo/proofs/manifest.toml",
+                "[ratchet]\nmax_unbound_proofs = 99\n",
+            )
+            errors, _ = MOD.check_manifest(root, manifest)
+            self.assertTrue(any("must not define [ratchet]" in e for e in errors))
+
 
 if __name__ == "__main__":
     unittest.main()
