@@ -2,7 +2,11 @@
 #![forbid(unsafe_code)]
 
 use crate::{
-    memory::{fault::FaultResolution, page::ClaimedPage, uaccess::cstr::UserCStr},
+    drivers::{
+        chrdev::zvol::{lookup_zvol_minor, query_zvol_stats},
+        timer::uptime,
+    },
+    memory::{PAGE_ALLOC, fault::FaultResolution, page::ClaimedPage, uaccess::cstr::UserCStr},
     process::ProcVM,
     sched::syscall_ctx::ProcessCtx,
     sync::{OnceLock, SpinLock},
@@ -21,35 +25,60 @@ use elysia_lib::{
     proc::caps::CapabilitiesFlags,
 };
 use elysia_zfs::swap_bypass::{
-    AdminOp, SwapBypassController, SwapExtent, SwapExtentTable, SwapMempool, SwapPinnedGuard,
+    AdminOp, SWAP_PAGE_SIZE, SwapBouncePool, SwapBypassController, SwapBypassError, SwapExtent,
+    SwapExtentTable, SwapIoDescriptor, SwapIoOp, SwapMempool, SwapPinnedGuard, SwapVdevBackend,
 };
 use elysia_zfs_ioctl::{DevZfsTransportCodec, ZfsIoctlRequest};
 use zswap::{
-    MAX_SWAP_AREAS, RleCompressor, SwapAreaError, SwapAreaSpec, SwapAreaTable, ZswapConfig,
-    ZswapPool, classify_swap_path,
+    MAX_SWAP_AREAS, MemoryTelemetry, RleCompressor, SwapAreaError, SwapAreaSpec, SwapAreaTable,
+    SwapReclaimPipeline, ZswapConfig, ZswapPool, classify_swap_path,
 };
 
 struct SwapKernelState {
     areas: SwapAreaTable,
     pool: ZswapPool<RleCompressor>,
+    reclaim: SwapReclaimPipeline,
     bypass: SwapBypassController,
+    bounce: Box<SwapBouncePool>,
     pins: [Option<SwapPinnedGuard>; MAX_SWAP_AREAS],
+}
+
+struct ZeroAllocSinkBackend;
+
+impl SwapVdevBackend for ZeroAllocSinkBackend {
+    fn submit_direct<F>(
+        &mut self,
+        _desc: &SwapIoDescriptor,
+        _buf: &mut [u8; SWAP_PAGE_SIZE],
+        on_complete: F,
+    ) -> core::result::Result<(), SwapBypassError>
+    where
+        F: FnOnce(core::result::Result<(), SwapBypassError>),
+    {
+        on_complete(Ok(()));
+        Ok(())
+    }
 }
 
 impl SwapKernelState {
     fn new() -> Self {
+        let pool_pages = 1024usize;
+        let pool_bytes = pool_pages * PAGE_SIZE;
         Self {
             areas: SwapAreaTable::new(),
             pool: ZswapPool::with_rle(ZswapConfig {
-                max_pages: 1024,
-                max_bytes: 1024 * PAGE_SIZE,
+                max_pages: pool_pages,
+                max_bytes: pool_bytes,
                 reject_incompressible: false,
             }),
+            reclaim: SwapReclaimPipeline::with_pool_capacity(pool_bytes as u64)
+                .expect("default SwapReclaimPipeline config must be valid"),
             bypass: SwapBypassController {
                 extents: SwapExtentTable::new(),
                 mempool: SwapMempool::new(),
                 stats: Default::default(),
             },
+            bounce: Box::new(SwapBouncePool::new()),
             pins: [None; MAX_SWAP_AREAS],
         }
     }
@@ -127,19 +156,31 @@ pub async fn sys_swapon(ctx: &ProcessCtx, path_ptr: TUA<c_char>, _flags: i32) ->
         .copy_from_user(&mut buf)
         .await?;
     let (kind, zfs_dataset) = classify_swap_path(path);
+    let total_pages = if zfs_dataset.is_some()
+        && let Some(minor) = lookup_zvol_minor(path)
+    {
+        let stats = query_zvol_stats(minor)?;
+        if stats.readonly {
+            return Err(FsError::ReadOnlyFilesystem.into());
+        }
+        stats.volsize / (PAGE_SIZE as u64)
+    } else {
+        65_536
+    };
     let spec = SwapAreaSpec {
         path: String::from(path),
         kind,
-        total_pages: 65_536,
+        total_pages,
         priority: -1,
         zfs_dataset: zfs_dataset.clone(),
     };
     let mut st = state().lock_save_irq();
     let swap_type = st.areas.swapon(spec).map_err(map_area_err)?;
     if zfs_dataset.is_some() {
+        let len_bytes = total_pages.saturating_mul(PAGE_SIZE as u64);
         let ext = SwapExtent {
             swap_offset: (swap_type as u64) * 65_536 * (PAGE_SIZE as u64),
-            len: 65_536 * (PAGE_SIZE as u64),
+            len: len_bytes,
             vdev_id: 0,
             physical_lba: 0,
             pin_count: 0,
@@ -184,9 +225,60 @@ pub fn release_swap_pte(raw: u64) {
     };
     if let Some(lock) = SWAP_STATE.get() {
         let mut st = lock.lock_save_irq();
-        let _ = st.pool.free(pool_key(entry));
+        let key = pool_key(entry);
+        st.reclaim.release_tracked_key(key);
+        let _ = st.pool.free(key);
         let _ = st.areas.free_slot(entry.swap_type, entry.offset);
     }
+}
+pub fn maybe_trigger_low_watermark_reclaim() {
+    let Some(lock) = SWAP_STATE.get() else {
+        return;
+    };
+    let Some(pa) = PAGE_ALLOC.get() else {
+        return;
+    };
+    let (total_pages, free_pages) = (pa.total_pages(), pa.free_pages());
+    let mut st = lock.lock_save_irq();
+    if !st.reclaim.should_reclaim(total_pages, free_pages) {
+        return;
+    }
+    let zswap_pages = st.pool.stats().slab.allocated_pages as u64;
+    let telemetry = MemoryTelemetry {
+        total_pages: total_pages as u64,
+        free_pages: free_pages as u64,
+        arc_pages: 0,
+        arc_clean_pages: 0,
+        anon_cold_pages: 0,
+        zswap_pages,
+        zswap_max_pages: 1024,
+        swap_backing_free_pages: if st.areas.active_count() > 0 { 1024 } else { 0 },
+    };
+    let now_ms = uptime().as_millis() as u64;
+    let Ok(plan) = st.reclaim.evaluate_and_plan(telemetry, now_ms) else {
+        return;
+    };
+    let mut sink = ZeroAllocSinkBackend;
+    let mut payload = [0u8; SWAP_PAGE_SIZE];
+    for key in plan.writeback_keys {
+        if st.pool.load(key, &mut payload).is_ok() {
+            let swap_type = key >> 46;
+            let rel_off = key & ((1u64 << 46) - 1);
+            let byte_off = swap_type
+                .saturating_mul(65_536)
+                .saturating_add(rel_off)
+                .saturating_mul(PAGE_SIZE as u64);
+            let SwapKernelState { bypass, bounce, .. } = &mut *st;
+            let _ = bypass.submit_direct_io_with_backend(
+                SwapIoOp::Write,
+                byte_off,
+                bounce,
+                Some(&payload),
+                &mut sink,
+            );
+        }
+    }
+    payload.fill(0);
 }
 pub fn try_handle_swap_fault(
     proc_vm: &Arc<SpinLock<ProcVM>>,
@@ -224,7 +316,9 @@ pub fn try_handle_swap_fault(
             Ok(()) => {
                 new_page.leak();
                 let mut st = state().lock_save_irq();
-                let _ = st.pool.free(pool_key(entry));
+                let key = pool_key(entry);
+                st.reclaim.release_tracked_key(key);
+                let _ = st.pool.free(key);
                 let _ = st.areas.free_slot(entry.swap_type, entry.offset);
                 Ok(())
             }

@@ -161,6 +161,7 @@ pub fn handle_demand_fault_with_mode(
     }
 
     let mut new_page = ClaimedPage::alloc_zeroed()?;
+    super::swap::maybe_trigger_low_watermark_reclaim();
 
     if let Some(vma_read) = vma.resolve_fault(faulting_addr) {
         drop(vm);
@@ -276,6 +277,7 @@ pub fn handle_protection_fault(
             Ok(FaultResolution::Resolved)
         } else {
             let mut new_page = ClaimedPage::alloc_zeroed()?;
+            super::swap::maybe_trigger_low_watermark_reclaim();
 
             // Otherwise, copy data from the new page, map it and decrement
             // the refcount on the shared page.

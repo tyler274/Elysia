@@ -302,18 +302,42 @@ where
     }
 }
 
+enum LeafScan {
+    Mapped(usize, memory::address::PA),
+    Swap(usize, u64),
+}
+
+fn find_next_leaf_or_swap<T: PgTable<Descriptor: PaMapper<RawDescriptor = u64>>>(
+    table: T,
+    cursor: usize,
+) -> Option<LeafScan> {
+    for i in cursor..T::DESCRIPTORS_PER_PAGE {
+        let desc = table.get_idx(i);
+        if let Some(addr) = desc.mapped_address() {
+            return Some(LeafScan::Mapped(i, addr));
+        }
+        let raw = desc.as_raw();
+        if raw != 0 {
+            return Some(LeafScan::Swap(i, raw));
+        }
+    }
+    None
+}
+
 /// Tears down a leaf page table `T`, clearing slots before freeing data frames
-/// when `control` returns [`TeardownAction::FreeAndClear`].
-pub(crate) fn tear_down_leaf_table<T, Control, Dealloc, PM, I>(
+/// when `control` returns [`TeardownAction::FreeAndClear`], and invoking `on_swap`
+/// for any non-zero hardware-invalid leaf descriptor.
+pub(crate) fn tear_down_leaf_table_with_swap<T, Control, Dealloc, PM, I>(
     table_pa: TPA<PgTableArray<T>>,
     ctx: &mut WalkContext<PM, I>,
     base_va: VA,
     depth: u8,
     control: &mut Control,
     deallocator: &mut Dealloc,
+    on_swap: &mut dyn FnMut(u64),
 ) -> Result<()>
 where
-    T: PgTable<Descriptor: PaMapper>,
+    T: PgTable<Descriptor: PaMapper<RawDescriptor = u64>>,
     PM: PageTableMapper,
     I: TLBInvalidator,
     Control: FnMut(&TeardownEntry) -> TeardownAction,
@@ -324,19 +348,18 @@ where
     loop {
         // SAFETY: `table_pa` is a valid leaf page table PA mapped via `ctx.mapper`.
         let next_item = unsafe {
-            ctx.mapper.with_page_table(table_pa, |pgtable| {
-                let table = T::from_ptr(pgtable);
-                for i in cursor..T::DESCRIPTORS_PER_PAGE {
-                    if let Some(addr) = table.get_idx(i).mapped_address() {
-                        return Some((i, addr));
-                    }
-                }
-                None
-            })?
+            ctx.mapper
+                .with_page_table(table_pa, |p| find_next_leaf_or_swap(T::from_ptr(p), cursor))?
         };
 
-        let Some((found_idx, addr)) = next_item else {
-            break;
+        let (found_idx, addr) = match next_item {
+            None => break,
+            Some(LeafScan::Swap(idx, raw)) => {
+                on_swap(raw);
+                cursor = idx + 1;
+                continue;
+            }
+            Some(LeafScan::Mapped(idx, addr)) => (idx, addr),
         };
 
         let entry_va = base_va.add_bytes(found_idx << T::Descriptor::MAP_SHIFT);
@@ -371,13 +394,15 @@ where
 }
 
 /// Tears down a table-only root page table (`PML4Table` / `L0Table`), applying
-/// `canonicalize` to each root slot's virtual base address before recursing.
-pub(crate) fn tear_down_root_table<R, Control, Dealloc, PM, I, C>(
+/// `canonicalize` to each root slot's virtual base address before recursing and
+/// forwarding `on_swap` to leaf tables.
+pub(crate) fn tear_down_root_table_with_swap<R, Control, Dealloc, PM, I, C>(
     root_table: TPA<PgTableArray<R>>,
     ctx: &mut WalkContext<PM, I>,
     canonicalize: C,
     mut control: Control,
     mut deallocator: Dealloc,
+    on_swap: &mut dyn FnMut(u64),
 ) -> Result<()>
 where
     R: TableMapperTable,
@@ -417,13 +442,14 @@ where
         let action = control(&entry);
 
         if !matches!(action, TeardownAction::Skip) {
-            <R::Descriptor as TableMapper>::NextLevel::tear_down(
+            <R::Descriptor as TableMapper>::NextLevel::tear_down_with_swap(
                 next_addr,
                 ctx,
                 entry_va,
                 1,
                 &mut control,
                 &mut deallocator,
+                on_swap,
             )?;
 
             if matches!(action, TeardownAction::FreeAndClear) {

@@ -93,6 +93,26 @@ pub trait RecursiveTeardownWalker: PgTable + Sized {
         I: TLBInvalidator,
         Control: FnMut(&TeardownEntry) -> TeardownAction,
         Dealloc: FnMut(PhysMemoryRegion);
+
+    /// Like [`Self::tear_down`], additionally invoking `on_swap` for each raw
+    /// hardware-invalid non-zero leaf descriptor encountered (swap entries).
+    fn tear_down_with_swap<Control, Dealloc, PM, I>(
+        table_pa: TPA<PgTableArray<Self>>,
+        ctx: &mut WalkContext<PM, I>,
+        base_va: VA,
+        depth: u8,
+        control: &mut Control,
+        deallocator: &mut Dealloc,
+        _on_swap: &mut dyn FnMut(u64),
+    ) -> elysia_core::error::Result<()>
+    where
+        PM: PageTableMapper,
+        I: TLBInvalidator,
+        Control: FnMut(&TeardownEntry) -> TeardownAction,
+        Dealloc: FnMut(PhysMemoryRegion),
+    {
+        Self::tear_down(table_pa, ctx, base_va, depth, control, deallocator)
+    }
 }
 
 /// Blanket impl for intermediate table levels whose descriptors support both
@@ -114,6 +134,32 @@ where
         depth: u8,
         control: &mut Control,
         deallocator: &mut Dealloc,
+    ) -> elysia_core::error::Result<()>
+    where
+        PM: PageTableMapper,
+        I: TLBInvalidator,
+        Control: FnMut(&TeardownEntry) -> TeardownAction,
+        Dealloc: FnMut(PhysMemoryRegion),
+    {
+        Self::tear_down_with_swap(
+            table_pa,
+            ctx,
+            base_va,
+            depth,
+            control,
+            deallocator,
+            &mut |_| {},
+        )
+    }
+
+    fn tear_down_with_swap<Control, Dealloc, PM, I>(
+        table_pa: TPA<PgTableArray<Self>>,
+        ctx: &mut WalkContext<PM, I>,
+        base_va: VA,
+        depth: u8,
+        control: &mut Control,
+        deallocator: &mut Dealloc,
+        on_swap: &mut dyn FnMut(u64),
     ) -> elysia_core::error::Result<()>
     where
         PM: PageTableMapper,
@@ -159,13 +205,14 @@ where
 
                     if !matches!(action, TeardownAction::Skip) {
                         // Recurse into the child table first.
-                        <T::Descriptor as TableMapper>::NextLevel::tear_down(
+                        <T::Descriptor as TableMapper>::NextLevel::tear_down_with_swap(
                             table_addr,
                             ctx,
                             entry_va,
                             child_depth,
                             control,
                             deallocator,
+                            on_swap,
                         )?;
 
                         // Clear the PTE in this table before releasing the child

@@ -13,7 +13,7 @@ use elysia_lib::{
     arch::arm64::memory::{
         pg_descriptors::{L3Descriptor, MemoryType},
         pg_tables::{L0Table, MapAttributes, map_range},
-        pg_tear_down::tear_down_address_space,
+        pg_tear_down::tear_down_address_space_with_swap,
         pg_walk::{
             clear_swap_pte_at, get_pte, get_raw_pte, install_swap_pte_at, restore_swap_pte_at,
             walk_and_modify_region, walk_and_modify_region_raw,
@@ -248,13 +248,14 @@ impl Drop for Arm64ProcessAddressSpace {
             invalidator: &AllEl0TlbInvalidator::new(),
         };
 
-        if tear_down_address_space(
+        if tear_down_address_space_with_swap(
             self.l0_table,
             &mut walk_ctx,
             |_| TeardownAction::Free,
             |region| unsafe {
                 PAGE_ALLOC.get().unwrap().alloc_from_region(region);
             },
+            &mut crate::memory::swap::release_swap_pte,
         )
         .is_err()
         {
