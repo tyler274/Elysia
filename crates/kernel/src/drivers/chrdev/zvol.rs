@@ -167,6 +167,26 @@ impl ZvolBacking {
         }
     }
 
+    fn read_direct_pinned(&self, offset: u64, out: &mut [u8; 4096]) -> Result<()> {
+        match self {
+            Self::Live(dev) => dev
+                .lock_save_irq()
+                .read_direct_pinned(offset, out)
+                .map_err(zvol_err),
+            Self::Snapshot(_) => Err(KernelError::Fs(FsError::ReadOnlyFilesystem)),
+        }
+    }
+
+    fn write_direct_pinned(&self, offset: u64, data: &[u8; 4096]) -> Result<()> {
+        match self {
+            Self::Live(dev) => dev
+                .lock_save_irq()
+                .write_direct_pinned(offset, data)
+                .map_err(zvol_err),
+            Self::Snapshot(_) => Err(KernelError::Fs(FsError::ReadOnlyFilesystem)),
+        }
+    }
+
     fn trim_discard(&self, offset: u64, len: u64) -> Result<u64> {
         match self {
             Self::Live(dev) => dev
@@ -457,6 +477,43 @@ pub fn register_zvol_snapshot(parent_minor: u64, snap_name: &str) -> Result<u64>
 /// Looks up the allocated minor number for a canonical `/dev/zvol/<pool>/<vol>[@<snap>]` path.
 pub fn lookup_zvol_minor(path: &str) -> Option<u64> {
     ZVOL_REGISTRY.lock_save_irq().by_path.get(path).copied()
+}
+
+/// Pinned direct-I/O handle referencing a live ZVOL without touching `ZVOL_REGISTRY`.
+pub struct ZvolDirectHandle {
+    minor: u64,
+    backing: Arc<ZvolBacking>,
+}
+
+impl ZvolDirectHandle {
+    /// Returns the minor number bound to this handle.
+    pub const fn minor(&self) -> u64 {
+        self.minor
+    }
+
+    /// Reads one 4 KiB page directly without heap allocation, ARC, TXG, or ZIL.
+    pub fn read_direct_page(&self, offset: u64, out: &mut [u8; 4096]) -> Result<()> {
+        self.backing.read_direct_pinned(offset, out)
+    }
+
+    /// Writes one 4 KiB page in place without heap allocation, CoW, ARC, TXG, or ZIL.
+    pub fn write_direct_page(&self, offset: u64, data: &[u8; 4096]) -> Result<()> {
+        self.backing.write_direct_pinned(offset, data)
+    }
+}
+
+/// Opens a direct-I/O handle for a live writable ZVOL minor.
+pub fn open_zvol_direct(minor: u64) -> Result<ZvolDirectHandle> {
+    let backing = ZVOL_REGISTRY
+        .lock_save_irq()
+        .by_minor
+        .get(&minor)
+        .map(|entry| Arc::clone(&entry.backing))
+        .ok_or(KernelError::Fs(FsError::NotFound))?;
+    if !matches!(&*backing, ZvolBacking::Live(_)) || backing.is_readonly() {
+        return Err(KernelError::Fs(FsError::ReadOnlyFilesystem));
+    }
+    Ok(ZvolDirectHandle { minor, backing })
 }
 
 /// Returns runtime statistics for a live ZVOL minor.

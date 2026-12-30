@@ -9,6 +9,7 @@ on:
       - 'tests/4fs-conformance-baseline.json'
       - 'scripts/verify_uefi_secureboot.sh'
       - 'scripts/verify_ovmf_swtpm_encrypted_rpool.sh'
+      - 'scripts/verify_swap_stress_qemu.sh'
       - 'usertest/src/swap_stress.rs'
       - '.github/workflows/verification-gates.yml'
   pull_request:
@@ -19,6 +20,7 @@ on:
       - 'tests/4fs-conformance-baseline.json'
       - 'scripts/verify_uefi_secureboot.sh'
       - 'scripts/verify_ovmf_swtpm_encrypted_rpool.sh'
+      - 'scripts/verify_swap_stress_qemu.sh'
       - 'usertest/src/swap_stress.rs'
       - '.github/workflows/verification-gates.yml'
   workflow_dispatch:
@@ -35,6 +37,17 @@ on:
         description: 'Run live QEMU/OVMF/swtpm encrypted rpool verification (requires pre-staged EFI paths)'
         type: boolean
         default: false
+      run_swap_stress_live:
+        description: 'Run live 128 MiB or 256 MiB QEMU swap stress verification (DAB-3517)'
+        type: boolean
+        default: false
+      swap_ram_mib:
+        description: 'Guest RAM size in MiB for swap stress verification (128 or 256)'
+        type: choice
+        options:
+          - '128'
+          - '256'
+        default: '128'
       elysia_efi_path:
         description: 'Path to elysia.efi for live UEFI/rpool verification jobs'
         type: string
@@ -173,13 +186,59 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify swap_stress.rs schema keys
+      - name: Verify swap_stress.rs schema keys, live /proc/kdebug wiring, and runner syntax
         run: |
           set -euo pipefail
           test -f usertest/src/swap_stress.rs
+          test -f scripts/verify_swap_stress_qemu.sh
+          bash -n scripts/verify_swap_stress_qemu.sh
           for key in SWAP_STRESS_JSON alloc_count txg_wait_count arc_alloc_count zil_commit_count non_swappable_refusals ebusy_snapshot ebusy_destroy checksum_mismatches swapoff_ok max_latency_us; do
             grep -q "${key}" usertest/src/swap_stress.rs
           done
+          grep -q 'swap_bypass: ' usertest/src/swap_stress.rs
+          grep -q '/proc/kdebug' usertest/src/swap_stress.rs
+          if grep -Fq '\"alloc_count\":0' usertest/src/swap_stress.rs || grep -Fq '"alloc_count":0' usertest/src/swap_stress.rs; then
+            echo "ERROR: swap_stress.rs still emits literal alloc_count:0" >&2
+            exit 1
+          fi
+          if grep -q 'ZeroAllocSinkBackend' crates/kernel/src/memory/swap.rs; then
+            echo "ERROR: swap.rs still references ZeroAllocSinkBackend" >&2
+            exit 1
+          fi
+
+  swap-stress-qemu-live:
+    name: Swap deadlock 128-256 MiB QEMU stress runner (workflow_dispatch)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_swap_stress_live
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run verify_swap_stress_qemu.sh
+        env:
+          ELYSIA_EFI_PATH: ${{ inputs.elysia_efi_path }}
+          SWAP_RAM_MIB: ${{ inputs.swap_ram_mib }}
+          QEMU_ACCEL: ${{ inputs.accel }}
+          QEMU_TIMEOUT: ${{ inputs.timeout }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ELYSIA_EFI_PATH}" ] || [ ! -f "${ELYSIA_EFI_PATH}" ]; then
+            echo "ERROR: elysia_efi_path must reference an existing file (got: ${ELYSIA_EFI_PATH})" >&2
+            exit 1
+          fi
+          ./scripts/verify_swap_stress_qemu.sh \
+            --elysia-efi "${ELYSIA_EFI_PATH}" \
+            --ram-mib "${SWAP_RAM_MIB}" \
+            --accel "${QEMU_ACCEL}" \
+            --timeout "${QEMU_TIMEOUT}"
 
   uefi-secureboot-live:
     name: UEFI Secure Boot live harness (workflow_dispatch)
