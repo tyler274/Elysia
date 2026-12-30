@@ -12,6 +12,9 @@ rust-version = "1.85"
 name = "fs_f2fs"
 path = "src/lib.rs"
 
+[dependencies]
+fs-flash-tier = { version = "0.1.0", path = "../fs-flash-tier" }
+
 [features]
 default = ["std"]
 std = []

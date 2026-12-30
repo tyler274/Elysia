@@ -359,9 +359,27 @@ fn zfs_cli_parity_subcommands_against_real_pool_image() {
     let (ok, _, err) = run_zfs(&["program", "-m", "0", &img_s, &script_s]);
     assert!(!ok);
     assert!(err.contains("memory limit"));
-    let (ok, _, err) = run_zfs(&["program", "-n", "-t", "10000", &img_s, &script_s]);
+    let (ok, out, err) = run_zfs(&["program", "-n", "-t", "10000", &img_s, &script_s]);
+    assert!(ok, "zfs program -n failed: {err}");
+    assert!(out.contains("dry-run"), "unexpected output: {out}");
+    assert!(
+        out.contains("rolled_back: true"),
+        "unexpected output: {out}"
+    );
+    let (ok, out, err) = run_zfs(&["program", "-j", "-n", "-t", "10000", &img_s, &script_s]);
+    assert!(ok, "zfs program -j -n failed: {err}");
+    assert!(out.contains("\"dry_run\":true"), "unexpected json: {out}");
+    assert!(
+        out.contains("\"rolled_back\":true"),
+        "unexpected json: {out}"
+    );
+    let ro_script = dir.0.join("ro_fail.lua");
+    fs::write(&ro_script, "return zfs.sync.snapshot('tank/data@zcp_ro')\n")
+        .expect("write ro_fail lua script");
+    let ro_script_s = ro_script.to_string_lossy().into_owned();
+    let (ok, _, err) = run_zfs(&["program", "-n", "-t", "10000", &img_s, &ro_script_s]);
     assert!(!ok);
-    assert!(err.contains("zcp"));
+    assert!(err.contains("failed"), "unexpected error: {err}");
 }
 
 #[test]

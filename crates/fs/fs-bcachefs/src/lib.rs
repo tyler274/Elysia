@@ -396,3 +396,24 @@ mod tests {
         }
     }
 }
+
+/// Computes the shared NVMe flash block and write-alignment policy for bcachefs.
+pub fn flash_block_policy(
+    geo: fs_flash_tier::NvmeFlashGeometry,
+) -> core::result::Result<fs_flash_tier::FsBlockPolicy, fs_flash_tier::FlashError> {
+    geo.policy_for(fs_flash_tier::FsKind::Bcachefs)
+}
+
+#[cfg(test)]
+mod flash_tier_tests {
+    use super::flash_block_policy;
+    use fs_flash_tier::{NVME_NSFEAT_OPTPERF, NvmeFlashGeometry};
+
+    #[test]
+    fn bcachefs_uses_shared_flash_tier_policy() {
+        let geo = NvmeFlashGeometry::from_identify_ns(12, 3, NVME_NSFEAT_OPTPERF).unwrap();
+        let pol = flash_block_policy(geo).unwrap();
+        assert!(pol.block_shift >= 12);
+        assert!(pol.write_align_bytes >= 16_384);
+    }
+}

@@ -474,9 +474,9 @@ struct RedactArgs {
 #[derive(Debug, Args)]
 struct ProgramArgs {
     #[arg(short = 'j')]
-    _json: bool,
+    json: bool,
     #[arg(short = 'n')]
-    _dry_run: bool,
+    dry_run: bool,
     #[arg(short = 't')]
     instruction_limit: Option<u64>,
     #[arg(short = 'm')]
@@ -565,7 +565,7 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         ZfsCmd::Wait(a) => cmd_wait(a, out),
         ZfsCmd::Zone(a) => cmd_zone(a),
         ZfsCmd::Redact(a) => cmd_redact(a),
-        ZfsCmd::Program(a) => cmd_program(a),
+        ZfsCmd::Program(a) => cmd_program(a, out),
     }
 }
 
@@ -3274,11 +3274,79 @@ fn cmd_redact(parsed: RedactArgs) -> Result<(), String> {
 }
 
 /// Maximum channel program instruction limit accepted by `zfs program -t`.
-pub const MAX_PROGRAM_INSTRUCTIONS: u64 = 100_000_000;
+pub const MAX_PROGRAM_INSTRUCTIONS: u64 = zcp::ZCP_MAX_INSTRLIMIT;
 /// Maximum channel program memory limit accepted by `zfs program -m` (100 MiB).
-pub const MAX_PROGRAM_MEMORY_BYTES: u64 = 100 * 1024 * 1024;
+pub const MAX_PROGRAM_MEMORY_BYTES: u64 = zcp::ZCP_MAX_MEMLIMIT as u64;
 
-fn cmd_program(parsed: ProgramArgs) -> Result<(), String> {
+fn json_escape_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn zcp_value_to_json(val: &zcp::ZcpValue) -> String {
+    match val {
+        zcp::ZcpValue::Nil => String::from("null"),
+        zcp::ZcpValue::Bool(b) => String::from(if *b { "true" } else { "false" }),
+        zcp::ZcpValue::Int(i) => i.to_string(),
+        zcp::ZcpValue::Str(s) => json_escape_str(s),
+        zcp::ZcpValue::Function(id) => json_escape_str(&format!("function({id})")),
+        zcp::ZcpValue::Table(map) => {
+            let mut parts = Vec::with_capacity(map.len());
+            for (k, v) in map {
+                let key_s = match k {
+                    zcp::ZcpKey::Bool(b) => String::from(if *b { "true" } else { "false" }),
+                    zcp::ZcpKey::Int(i) => i.to_string(),
+                    zcp::ZcpKey::Str(s) => s.clone(),
+                };
+                parts.push(format!(
+                    "{}:{}",
+                    json_escape_str(&key_s),
+                    zcp_value_to_json(v)
+                ));
+            }
+            format!("{{{}}}", parts.join(","))
+        }
+    }
+}
+
+fn seed_zcp_host<D: elysia_zfs::BlockDevice>(
+    pool: &ZfsPool<D>,
+) -> Result<zcp::MemoryZcpHost, String> {
+    let mut host = zcp::MemoryZcpHost::new();
+    let datasets = pool
+        .list_datasets()
+        .map_err(|e| format!("list datasets for channel program: {e}"))?;
+    for ds in &datasets {
+        host.insert_dataset(&ds.name, zcp::ZcpDatasetKind::Filesystem)
+            .map_err(|e| format!("seed dataset '{}': {e}", ds.name))?;
+        if let Ok(snaps) = pool.list_snapshots(&ds.name) {
+            for snap in snaps {
+                let snap_path = format!("{}@{}", ds.name, snap.name);
+                host.insert_dataset(&snap_path, zcp::ZcpDatasetKind::Snapshot)
+                    .map_err(|e| format!("seed snapshot '{snap_path}': {e}"))?;
+            }
+        }
+    }
+    Ok(host)
+}
+
+fn cmd_program(parsed: ProgramArgs, out: &mut dyn Write) -> Result<(), String> {
     if let Some(t) = parsed.instruction_limit
         && (t == 0 || t > MAX_PROGRAM_INSTRUCTIONS)
     {
@@ -3298,15 +3366,97 @@ fn cmd_program(parsed: ProgramArgs) -> Result<(), String> {
             "usage: zfs program [-jn] [-t <instruction limit>] [-m <memory limit (b)>] <pool.img> <program file> [lua args...]",
         ));
     }
+    let img = &parsed.pos[0];
     let script = &parsed.pos[1];
-    if !std::path::Path::new(script).is_file() {
+    let file = std::fs::File::open(script)
+        .map_err(|_| format!("cannot open channel program '{script}': file does not exist"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("stat channel program '{script}': {e}"))?;
+    if !meta.is_file() {
         return Err(format!(
             "cannot open channel program '{script}': file does not exist"
         ));
     }
-    Err(format!(
-        "zfs program '{script}' awaits Track 18M wiring of zcp (ZFS_IOC_CHANNEL_PROGRAM)"
-    ))
+    let mut source = String::new();
+    let max_bytes = zcp::ZCP_MAX_PROGRAM_BYTES as u64;
+    file.take(max_bytes + 1)
+        .read_to_string(&mut source)
+        .map_err(|e| format!("read channel program '{script}': {e}"))?;
+    if source.len() > zcp::ZCP_MAX_PROGRAM_BYTES {
+        return Err(format!(
+            "channel program '{script}' exceeds max source size ({} bytes)",
+            zcp::ZCP_MAX_PROGRAM_BYTES
+        ));
+    }
+    let mem_limit = match parsed.memory_limit {
+        Some(m) => usize::try_from(m)
+            .map_err(|_| format!("invalid memory limit {m}: exceeds addressable memory"))?,
+        None => zcp::ZCP_DEFAULT_MEMLIMIT,
+    };
+    let limits = zcp::ZcpLimits {
+        instr_limit: parsed
+            .instruction_limit
+            .unwrap_or(zcp::ZCP_DEFAULT_INSTRLIMIT),
+        mem_limit,
+        max_call_depth: zcp::ZCP_DEFAULT_CALL_DEPTH,
+        read_only: parsed.dry_run,
+    };
+    let mut argv = std::collections::BTreeMap::new();
+    for (idx, arg) in parsed.pos[2..].iter().enumerate() {
+        let one_based = i64::try_from(idx + 1).map_err(|_| String::from("too many lua args"))?;
+        argv.insert(zcp::ZcpKey::Int(one_based), zcp::ZcpValue::Str(arg.clone()));
+    }
+    let mut args_map = std::collections::BTreeMap::new();
+    args_map.insert(
+        zcp::ZcpKey::Str(String::from("argv")),
+        zcp::ZcpValue::Table(argv),
+    );
+    let lua_args = zcp::ZcpValue::Table(args_map);
+
+    let dev = FileDevice::open(img).map_err(|e| format!("open `{img}`: {e}"))?;
+    let pool = ZfsPool::open(&dev).map_err(|e| format!("open pool `{img}`: {e}"))?;
+    let mut host = seed_zcp_host(&pool)?;
+    let outcome = if parsed.dry_run {
+        zcp::eval_program_dry_run(&source, lua_args, limits, &mut host)
+    } else {
+        zcp::eval_program(&source, lua_args, limits, &mut host)
+    }
+    .map_err(|e| format!("channel program '{script}' failed: {e}"))?;
+
+    if parsed.json {
+        let logs_json: Vec<String> = outcome.logs.iter().map(|l| json_escape_str(l)).collect();
+        let _ = writeln!(
+            out,
+            "{{\"dry_run\":{},\"storage\":\"memory\",\"committed\":{},\"rolled_back\":{},\"instrs_used\":{},\"mem_peak\":{},\"return\":{},\"logs\":[{}]}}",
+            parsed.dry_run,
+            outcome.committed,
+            outcome.rolled_back,
+            outcome.usage.instrs_used,
+            outcome.usage.mem_peak,
+            zcp_value_to_json(&outcome.value),
+            logs_json.join(",")
+        );
+    } else {
+        let _ = writeln!(out, "Channel program output:");
+        if parsed.dry_run {
+            let _ = writeln!(out, "    mode: dry-run (rolled back)");
+        } else {
+            let _ = writeln!(
+                out,
+                "    mode: simulated in-memory (on-disk ZCP sync not yet wired)"
+            );
+        }
+        let _ = writeln!(out, "    return: {}", outcome.value);
+        let _ = writeln!(out, "    instrs_used: {}", outcome.usage.instrs_used);
+        let _ = writeln!(out, "    mem_peak: {}", outcome.usage.mem_peak);
+        let _ = writeln!(out, "    committed: {}", outcome.committed);
+        let _ = writeln!(out, "    rolled_back: {}", outcome.rolled_back);
+        for line in &outcome.logs {
+            let _ = writeln!(out, "    log: {line}");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -3415,5 +3565,24 @@ mod tests {
             .collect();
         assert!(crate::dispatch(&args2, &mut out2, &mut err2).is_err());
         assert!(String::from_utf8_lossy(&err2).contains("cannot be inherited"));
+    }
+
+    #[test]
+    fn zcp_json_escapes_strings_and_encodes_tables() {
+        assert_eq!(
+            json_escape_str("a\"b\\c\n\t\x01"),
+            "\"a\\\"b\\\\c\\n\\t\\u0001\""
+        );
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(
+            zcp::ZcpKey::Str(String::from("ok")),
+            zcp::ZcpValue::Bool(true),
+        );
+        map.insert(zcp::ZcpKey::Int(2), zcp::ZcpValue::Int(-7));
+        map.insert(zcp::ZcpKey::Bool(false), zcp::ZcpValue::Nil);
+        assert_eq!(
+            zcp_value_to_json(&zcp::ZcpValue::Table(map)),
+            "{\"false\":null,\"2\":-7,\"ok\":true}"
+        );
     }
 }

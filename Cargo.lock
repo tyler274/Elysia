@@ -530,6 +530,7 @@ dependencies = [
  "elysia-xattr",
  "elysia-zfs",
  "elysia-zfs-ioctl",
+ "elysia-zfs-simd",
  "elysia-zswap",
  "fdt-parser",
  "futures",
@@ -737,6 +738,9 @@ version = "0.1.1"
 [[package]]
 name = "elysia-fs-bcachefs"
 version = "0.1.1"
+dependencies = [
+ "fs-flash-tier",
+]
 
 [[package]]
 name = "elysia-fs-ceph"
@@ -792,6 +796,9 @@ dependencies = [
 [[package]]
 name = "elysia-fs-f2fs"
 version = "0.1.1"
+dependencies = [
+ "fs-flash-tier",
+]
 
 [[package]]
 name = "elysia-fs-fat32"
@@ -866,6 +873,9 @@ dependencies = [
 [[package]]
 name = "elysia-fs-xfs"
 version = "0.1.1"
+dependencies = [
+ "fs-flash-tier",
+]
 
 [[package]]
 name = "elysia-ftmr"
@@ -1450,6 +1460,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "elysia-zfs-simd"
+version = "0.1.0"
+dependencies = [
+ "elysia-zfs",
+]
+
+[[package]]
 name = "elysia-zswap"
 version = "0.2.3"
 dependencies = [
@@ -1550,6 +1567,10 @@ name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
+
+[[package]]
+name = "fs-flash-tier"
+version = "0.1.0"
 
 [[package]]
 name = "futures"

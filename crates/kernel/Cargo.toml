@@ -101,6 +101,7 @@ elysia-cpu-hotplug = { version = "0.1.1", path = "../core/elysia-cpu-hotplug" }
 elysia-macros = { version = "0.1.1", path = "../macros" }
 elysia-zfs = { version = "0.1.2", path = "../zfs/elysia-zfs" }
 elysia-zfs-ioctl = { version = "0.1.1", path = "../zfs/elysia-zfs-ioctl" }
+elysia-zfs-simd = { version = "0.1.0", path = "../zfs/elysia-zfs-simd", default-features = false }
 elymalloc-core = { package = "elymalloc", version = "3.8.5", default-features = false, features = ["kernel"] }
 
 async-trait = { workspace = true }
