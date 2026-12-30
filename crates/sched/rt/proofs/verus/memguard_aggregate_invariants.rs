@@ -20,7 +20,7 @@ pub mod memguard_aggregate_invariants {
         if num == 0 {
             0
         } else {
-            ((num - 1) / den) + 1
+            (((num as int - 1) / (den as int)) + 1) as nat
         }
     }
 
@@ -32,18 +32,22 @@ pub mod memguard_aggregate_invariants {
             spec_ceil_div(num, den) * den >= num,
             (spec_ceil_div(num, den) - 1) * den < num,
     {
-        let q = ((num - 1) / den) as nat;
-        assert(spec_ceil_div(num, den) == q + 1);
-        assert((num - 1) == q * den + ((num - 1) % den)) by (nonlinear_arith)
+        let n: int = (num as int) - 1;
+        let d: int = den as int;
+        let q: int = n / d;
+        let r: int = n % d;
+        assert(n >= 0 && d > 0);
+        assert(n == q * d + r && 0 <= r && r < d && q >= 0) by (nonlinear_arith)
             requires
-                den > 0,
-                q == (num - 1) / den,
+                n >= 0,
+                d > 0,
+                q == n / d,
+                r == n % d,
         ;
-        assert(((num - 1) % den) < den) by (nonlinear_arith)
-            requires
-                den > 0,
-        ;
-        assert((q + 1) * den == q * den + den) by (nonlinear_arith);
+        assert(spec_ceil_div(num, den) as int == q + 1);
+        assert((q + 1) * d == q * d + d) by (nonlinear_arith);
+        assert((q + 1) * d >= num as int);
+        assert(q * d < num as int);
     }
 
     pub open spec fn spec_sum_rates(rates: Seq<nat>) -> nat

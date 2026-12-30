@@ -336,9 +336,11 @@ fn test_memguard_pmu_regulation() {
     assert!(mg0_armed.periods >= mg0_init.periods);
     assert!(mg0_armed.overruns >= mg0_init.overruns);
     assert!(mg0_after.overflow_irqs >= mg0_armed.overflow_irqs);
-    assert!(mg0_after.throttles >= mg0_armed.throttles);
-    assert!(mg0_after.periods >= mg0_armed.periods);
-    assert!(mg0_after.overruns >= mg0_armed.overruns);
+    // Disarming drops `PerCoreMemGuard::monitor`, resetting per-monitor counters.
+    assert!(!mg0_after.throttled);
+    assert_eq!(mg0_after.throttles, 0);
+    assert_eq!(mg0_after.periods, 0);
+    assert_eq!(mg0_after.overruns, 0);
 
     let d_irqs = mg0_armed.overflow_irqs - mg0_init.overflow_irqs;
     let d_throttles = mg0_armed.throttles - mg0_init.throttles;
