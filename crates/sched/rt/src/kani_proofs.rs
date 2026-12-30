@@ -1175,4 +1175,93 @@ mod sched_ext_proofs {
             }
         }
     }
+
+    #[kani::proof]
+    fn kani_memguard_budget_rate_rounds_up_and_no_overflow() {
+        use crate::memguard::{NS_PER_SEC, budget_rate_tx_per_sec};
+
+        let budget: u64 = kani::any();
+        let p_sel: u8 = kani::any();
+        let period_ns: u64 = match p_sel & 3 {
+            0 => 0,
+            1 => 1,
+            2 => 10_000_000,
+            _ => NS_PER_SEC + 1,
+        };
+        match budget_rate_tx_per_sec(budget, period_ns) {
+            Some(rate) => {
+                assert!(period_ns > 0);
+                let num = (budget as u128) * (NS_PER_SEC as u128);
+                let den = period_ns as u128;
+                assert!((rate as u128) * den >= num);
+                if budget == 0 {
+                    assert_eq!(rate, 0);
+                } else {
+                    assert!(rate > 0);
+                    assert!(((rate - 1) as u128) * den < num);
+                }
+            }
+            None => {
+                if period_ns > 0 && budget > 0 {
+                    let num = (budget as u128) * (NS_PER_SEC as u128);
+                    let den = period_ns as u128;
+                    assert!(((num - 1) / den) + 1 > (u64::MAX as u128));
+                }
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn kani_memguard_aggregate_admission_enforces_ceiling() {
+        use crate::memguard::{AggregateAdmission, NS_PER_SEC};
+
+        let ceiling: u64 = kani::any();
+        let mut adm = AggregateAdmission::new(ceiling);
+        let core0_b: u64 = kani::any();
+        let core1_b: u64 = kani::any();
+        let r0: bool = kani::any();
+        let r1: bool = kani::any();
+        let p0: u64 = if kani::any() { NS_PER_SEC } else { 10_000_000 };
+        let p1: u64 = if kani::any() { NS_PER_SEC } else { 1_000_000 };
+
+        let prev0 = adm.entry(0);
+        if let Ok(total) = adm.try_admit(0, core0_b, p0, r0) {
+            assert!(total <= ceiling);
+            assert_eq!(total, adm.total_reserved_rate());
+            assert!(adm.is_valid());
+        } else {
+            assert_eq!(adm.entry(0), prev0);
+        }
+
+        let prev1 = adm.entry(1);
+        let prev_total = adm.total_reserved_rate();
+        if let Ok(total) = adm.try_admit(1, core1_b, p1, r1) {
+            assert!(total <= ceiling);
+            assert_eq!(total, adm.total_reserved_rate());
+            assert!(adm.is_valid());
+        } else {
+            assert_eq!(adm.entry(1), prev1);
+            assert_eq!(adm.total_reserved_rate(), prev_total);
+        }
+
+        let before_release = adm.total_reserved_rate();
+        adm.release(0);
+        assert!(adm.total_reserved_rate() <= before_release);
+        assert!(adm.is_valid());
+    }
+
+    #[kani::proof]
+    fn kani_memguard_aarch64_ppi_gating_fail_closed() {
+        use crate::memguard::aarch64_pmu_overflow_irq_available;
+
+        let wired: bool = kani::any();
+        let pmu_ver: u8 = kani::any();
+        let avail = aarch64_pmu_overflow_irq_available(wired, pmu_ver);
+        if !wired || pmu_ver == 0 || pmu_ver == 0xF {
+            assert!(!avail);
+        } else {
+            assert!(avail);
+        }
+    }
 }

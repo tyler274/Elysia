@@ -22,6 +22,9 @@ struct MemGuardHeader<'a> {
     event: &'a str,
     counter_bits: u32,
     overflow_irq: bool,
+    overflow_irq_available: bool,
+    agg_reserved_tx_s: u64,
+    agg_ceiling_tx_s: u64,
 }
 
 #[derive(Debug, Default)]
@@ -54,6 +57,9 @@ fn parse_header(kdebug: &str) -> MemGuardHeader<'_> {
         event: field(line, "event="),
         counter_bits: field(line, "counter_bits=").parse().unwrap(),
         overflow_irq: field(line, "overflow_irq=").parse().unwrap(),
+        overflow_irq_available: field(line, "overflow_irq_available=").parse().unwrap(),
+        agg_reserved_tx_s: field(line, "agg_reserved_tx_s=").parse().unwrap(),
+        agg_ceiling_tx_s: field(line, "agg_ceiling_tx_s=").parse().unwrap(),
     }
 }
 
@@ -154,6 +160,9 @@ fn test_memguard_pmu_regulation() {
         hdr.provenance
     );
     assert_eq!(mg0_init.mode, "off");
+    assert_eq!(hdr.overflow_irq_available, hdr.overflow_irq);
+    assert!(hdr.agg_ceiling_tx_s > 0);
+    assert!(hdr.agg_reserved_tx_s <= hdr.agg_ceiling_tx_s);
 
     let _affinity_guard = AffinityGuard::save();
     let cpus = online_cpus();
@@ -176,20 +185,43 @@ fn test_memguard_pmu_regulation() {
             Some(libc::EOPNOTSUPP)
         );
         let after = fs::read_to_string("/proc/kdebug").expect("read /proc/kdebug");
+        let after_hdr = parse_header(&after);
         assert_eq!(parse_core(&after, 0).mode, "off");
+        assert_eq!(after_hdr.agg_reserved_tx_s, hdr.agg_reserved_tx_s);
         eprintln!(
-            "memguard: provenance={} availability={} backend={} event={} bits={} irq={} (regulated admission failed closed with EOPNOTSUPP)",
+            "memguard: provenance={} availability={} backend={} event={} bits={} irq={} overflow_irq_available={} agg_reserved_tx_s={} agg_ceiling_tx_s={} (regulated admission failed closed with EOPNOTSUPP)",
             hdr.provenance,
             hdr.availability,
             hdr.backend,
             hdr.event,
             hdr.counter_bits,
             hdr.overflow_irq,
+            hdr.overflow_irq_available,
+            hdr.agg_reserved_tx_s,
+            hdr.agg_ceiling_tx_s,
         );
         return;
     }
 
-    assert!(hdr.overflow_irq && hdr.counter_bits > 0);
+    assert!(hdr.overflow_irq && hdr.overflow_irq_available && hdr.counter_bits > 0);
+    // Verify aggregate multi-core ceiling fails closed with EBUSY without mutating state.
+    let over_budget = hdr.agg_ceiling_tx_s.saturating_add(1);
+    if (over_budget as u128) <= (1u128 << hdr.counter_bits.min(64)) {
+        assert!(pin_current_thread(0), "pin thread for ceiling check");
+        thread::sleep(Duration::from_millis(1));
+        assert_eq!(
+            prctl_memguard(0, over_budget, 1_000_000_000, MEMGUARD_FLAG_REGULATED),
+            -1,
+            "oversubscribed aggregate budget must fail closed"
+        );
+        assert_eq!(IoError::last_os_error().raw_os_error(), Some(libc::EBUSY));
+        let unchanged = fs::read_to_string("/proc/kdebug").expect("read /proc/kdebug");
+        assert_eq!(parse_core(&unchanged, 0).mode, "off");
+        assert_eq!(
+            parse_header(&unchanged).agg_reserved_tx_s,
+            hdr.agg_reserved_tx_s
+        );
+    }
     // Keep coordinator off throttled CPU 0 when a second vCPU is available.
     if cpus >= 2 {
         let _ = pin_current_thread(1);
@@ -278,6 +310,7 @@ fn test_memguard_pmu_regulation() {
     let start = Instant::now();
     thread::sleep(Duration::from_millis(80));
     let armed_kdebug = fs::read_to_string("/proc/kdebug").expect("read /proc/kdebug");
+    let armed_hdr = parse_header(&armed_kdebug);
     let mg0_armed = parse_core(&armed_kdebug, 0);
     stop.store(true, Ordering::Release);
 
@@ -288,18 +321,40 @@ fn test_memguard_pmu_regulation() {
     let elapsed_ms = start.elapsed().as_millis();
 
     let after_kdebug = fs::read_to_string("/proc/kdebug").expect("read /proc/kdebug");
+    let after_hdr = parse_header(&after_kdebug);
     let mg0_after = parse_core(&after_kdebug, 0);
 
     assert_eq!(mg0_armed.mode, "regulated");
     assert_eq!(mg0_armed.budget, 256);
     assert_eq!(mg0_after.mode, "off");
+    assert!(armed_hdr.agg_reserved_tx_s > hdr.agg_reserved_tx_s);
+    assert!(armed_hdr.agg_reserved_tx_s <= armed_hdr.agg_ceiling_tx_s);
+    assert_eq!(after_hdr.agg_reserved_tx_s, hdr.agg_reserved_tx_s);
+
+    assert!(mg0_armed.overflow_irqs >= mg0_init.overflow_irqs);
+    assert!(mg0_armed.throttles >= mg0_init.throttles);
+    assert!(mg0_armed.periods >= mg0_init.periods);
+    assert!(mg0_armed.overruns >= mg0_init.overruns);
+    assert!(mg0_after.overflow_irqs >= mg0_armed.overflow_irqs);
+    assert!(mg0_after.throttles >= mg0_armed.throttles);
+    assert!(mg0_after.periods >= mg0_armed.periods);
+    assert!(mg0_after.overruns >= mg0_armed.overruns);
+
+    let d_irqs = mg0_armed.overflow_irqs - mg0_init.overflow_irqs;
+    let d_throttles = mg0_armed.throttles - mg0_init.throttles;
+    let d_periods = mg0_armed.periods - mg0_init.periods;
+    let d_overruns = mg0_armed.overruns - mg0_init.overruns;
     assert!(
-        mg0_armed.overflow_irqs > mg0_init.overflow_irqs
-            || mg0_armed.throttles > mg0_init.throttles
-            || mg0_armed.periods > mg0_init.periods,
-        "expected PMU activity on armed core 0 (provenance={}): {mg0_armed:?}",
+        d_irqs > 0 || d_throttles > 0 || d_periods > 0,
+        "expected PMU delta on armed core 0 (provenance={}): init={mg0_init:?} armed={mg0_armed:?}",
         hdr.provenance
     );
+    let passes = stream_iters.load(Ordering::Acquire);
+    let c_iters = compute_iters.load(Ordering::Acquire);
+    assert!(passes > 0, "expected streamer loop progress");
+    if cpus >= 2 {
+        assert!(c_iters > 0, "expected compute thread progress");
+    }
 
     let prov_note = if hdr.provenance == "guest" {
         "virtual PMU in guest (not a bare-metal interference bound)"
@@ -308,17 +363,17 @@ fn test_memguard_pmu_regulation() {
     };
     eprintln!(
         "memguard: {prov_note}; backend={} event={} cpus={cpus} elapsed_ms={elapsed_ms} \
-used={} throttled={} throttles={} overruns={} periods={} overflow_irqs={} stream_passes={} compute_iters={}",
+overflow_irq_available={} agg_reserved_armed={} agg_reserved_after={} agg_ceiling={} \
+used={} throttled={} d_throttles={d_throttles} d_overruns={d_overruns} d_periods={d_periods} \
+d_irqs={d_irqs} stream_passes={passes} compute_iters={c_iters}",
         hdr.backend,
         hdr.event,
+        hdr.overflow_irq_available,
+        armed_hdr.agg_reserved_tx_s,
+        after_hdr.agg_reserved_tx_s,
+        hdr.agg_ceiling_tx_s,
         mg0_armed.used,
         mg0_armed.throttled,
-        mg0_armed.throttles,
-        mg0_armed.overruns,
-        mg0_armed.periods,
-        mg0_armed.overflow_irqs,
-        stream_iters.load(Ordering::Acquire),
-        compute_iters.load(Ordering::Acquire),
     );
 }
 
