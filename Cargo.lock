@@ -504,6 +504,7 @@ dependencies = [
  "elysia-pvclock",
  "elysia-rdma",
  "elysia-rt",
+ "elysia-rtc-cmos",
  "elysia-rtl8126",
  "elysia-sched-partition",
  "elysia-sched-policy",
@@ -1213,6 +1214,10 @@ dependencies = [
  "loom",
  "proptest",
 ]
+
+[[package]]
+name = "elysia-rtc-cmos"
+version = "0.1.0"
 
 [[package]]
 name = "elysia-rtl8126"
