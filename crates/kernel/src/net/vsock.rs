@@ -107,13 +107,16 @@ impl SocketOps for VsockSocket {
             return Err(KernelError::InvalidValue);
         }
         let acc = poll_fn(|cx| {
+            let tok = (!nonblock).then(|| socket_wait_queue().lock_save_irq().register(cx.waker()));
             if let Some(a) = broker().lock_save_irq().pop_accept(lid) {
+                if let Some(t) = tok {
+                    socket_wait_queue().lock_save_irq().remove(t);
+                }
                 return Poll::Ready(Ok(a));
             }
             if nonblock {
                 return Poll::Ready(Err(KernelError::TryAgain));
             }
-            socket_wait_queue().lock_save_irq().register(cx.waker());
             Poll::Pending
         })
         .await?;
@@ -131,13 +134,16 @@ impl SocketOps for VsockSocket {
         let id = self.1.lock_save_irq().ok_or(KernelError::BrokenPipe)?;
         let peer = info(Some(id)).and_then(|i| i.1).map(vm);
         let data = poll_fn(|cx| {
+            let tok = (!nb).then(|| socket_wait_queue().lock_save_irq().register(cx.waker()));
             if let Some(d) = broker().lock_save_irq().try_recv(id, n) {
+                if let Some(t) = tok {
+                    socket_wait_queue().lock_save_irq().remove(t);
+                }
                 return Poll::Ready(Ok(d));
             }
             if nb {
                 return Poll::Ready(Err(KernelError::TryAgain));
             }
-            socket_wait_queue().lock_save_irq().register(cx.waker());
             Poll::Pending
         })
         .await?;

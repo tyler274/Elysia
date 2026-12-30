@@ -313,6 +313,9 @@ impl<const N: usize> VsockConnTable<N> {
         let listener_id = self
             .find_listener(dst_cid, dst_port)
             .ok_or(VsockAddrError::NotFound)?;
+        if existing_client_id.is_none() && self.entries.iter().filter(|e| e.is_none()).count() < 2 {
+            return Err(VsockAddrError::TableFull);
+        }
         let (client_id, client_cid, client_port) = match existing_client_id {
             Some(id) => {
                 let entry = self.get(id).ok_or(VsockAddrError::NotFound)?;
@@ -465,6 +468,19 @@ mod tests {
             tbl.connect_loopback(None, 2, 7000),
             Err(VsockAddrError::InvalidCid)
         );
+    }
+
+    #[test]
+    fn connect_loopback_with_single_free_slot_does_not_leak() {
+        let mut tbl: VsockConnTable<2> = VsockConnTable::new(VMADDR_CID_LOCAL as u32);
+        let (lid, _, _) = tbl.bind(VMADDR_CID_LOCAL as u32, 8080).unwrap();
+        assert_eq!(tbl.listen(lid), Ok(()));
+        assert_eq!(tbl.active_count(), 1);
+        assert_eq!(
+            tbl.connect_loopback(None, VMADDR_CID_LOCAL as u32, 8080),
+            Err(VsockAddrError::TableFull)
+        );
+        assert_eq!(tbl.active_count(), 1);
     }
 }
 

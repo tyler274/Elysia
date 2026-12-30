@@ -26,11 +26,11 @@ pub fn is_device_present() -> bool {
 /// Validates and activates a probed `virtio-vsock` transport.
 #[cfg(target_arch = "x86_64")]
 pub fn attach(mut transport: StrictTransport, label: &str) -> elysia_lib::error::Result<()> {
+    let max_q = transport.max_queue_size(0).min(u16::MAX as u32) as u16;
+    let ring = VsockRing::new(max_q).map_err(|_| elysia_lib::error::KernelError::Other("vsock"))?;
     VSOCK_LATCH
         .activate()
         .map_err(|_| elysia_lib::error::KernelError::InUse)?;
-    let max_q = transport.max_queue_size(0).min(u16::MAX as u32) as u16;
-    let ring = VsockRing::new(max_q).map_err(|_| elysia_lib::error::KernelError::Other("vsock"))?;
     let mut info = VSOCK_INFO.lock_save_irq();
     (info.1, info.2) = (true, ring.size());
     crate::net::vsock::set_local_cid(info.0);
