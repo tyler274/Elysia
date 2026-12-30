@@ -10,6 +10,8 @@ pub mod memguard;
 pub mod perf;
 pub mod power;
 pub mod rand;
+#[forbid(unsafe_code)]
+pub mod resilience_wire;
 pub mod security_wire;
 pub mod sysinfo;
 pub mod uname;
