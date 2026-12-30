@@ -14,7 +14,7 @@ path = "src/lib.rs"
 
 [dependencies]
 bitflags = { workspace = true }
-elymalloc-core = { package = "elymalloc", version = "3.8.3", default-features = false, features = ["kernel"] }
+elymalloc-core = { package = "elymalloc", version = "3.8.5", default-features = false, features = ["kernel"] }
 security = { package = "elysia-security", version = "0.2.3", path = "../../security/security" }
 
 [target.'cfg(loom)'.dependencies]

@@ -416,9 +416,9 @@ dependencies = [
 
 [[package]]
 name = "elymalloc"
-version = "3.8.3"
+version = "3.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1e473cb26d348a561b336bd12bef4b01ae559de385730fb1b34014774def0cb"
+checksum = "b22ceb3f7c673d1be6a1240b8db62ea35c56d76fe1ee66cc8eb6e55431da4ea0"
 dependencies = [
  "libc",
  "windows-sys 0.59.0",
