@@ -203,7 +203,7 @@ impl DirStream for ReadDirWrapper {
                 self.current_off += 1;
                 Ok(Some(Dirent {
                     id: InodeId::from_fsid_and_inodeid(self.fs_id, entry.inode.get() as u64),
-                    name: entry.file_name().as_str().unwrap().to_string(),
+                    name: String::from_utf8_lossy(entry.file_name().as_ref()).into_owned(),
                     file_type: ext4_file_type(entry.file_type().map_err(ext4_err)?),
                     offset: self.current_off,
                 }))
@@ -952,7 +952,7 @@ where
                 .map_err(ext4_err)?;
             while let Some(entry) = entries.next().await {
                 let entry = entry.map_err(ext4_err)?;
-                if !matches!(entry.file_name().as_str().unwrap(), "." | "..") {
+                if !matches!(entry.file_name().as_ref(), b"." | b"..") {
                     return Err(FsError::DirectoryNotEmpty.into());
                 }
             }
@@ -1126,7 +1126,7 @@ where
                     .map_err(ext4_err)?;
                 while let Some(entry) = entries.next().await {
                     let entry = entry.map_err(ext4_err)?;
-                    if !matches!(entry.file_name().as_str().unwrap(), "." | "..") {
+                    if !matches!(entry.file_name().as_ref(), b"." | b"..") {
                         return Err(FsError::DirectoryNotEmpty.into());
                     }
                 }
