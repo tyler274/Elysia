@@ -1,0 +1,23 @@
+# Colocated proof manifest for crates/zfs/elysia-zfs (M63.3 Batch 3, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/w75a_nvme_flash_ashift_invariants.rs"
+targets = ["../src/flash_geometry.rs", "../src/nvme_p2p.rs"]
+symbols = ["NvmeNamespaceGeometry", "AshiftDecision", "AshiftSource", "select_pool_ashift", "resolve_ashift", "physical_lba_ranges_overlap", "plan_extent_io_with_geometry", "plan_cow_write_txg_with_geometry"]
+constants = { FLASH_ASHIFT_MIN = 9, FLASH_ASHIFT_FLOOR = 12, FLASH_ASHIFT_MAX = 16, DEFAULT_FLASH_ASHIFT = 12, NVME_LEGACY_LBADS = 9, NVME_NATIVE_4K_LBADS = 12 }
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w75f_zfs_dmu_zap_perf_invariants.rs"
+targets = ["../src/dmu.rs"]
+symbols = ["DnodePhys", "resolve_dnode_blkptr", "read_zap_entries", "encode_micro_zap", "parse_micro_zap", "parse_fat_zap_leaf", "zap_hash", "encode_fat_zap"]
+constants = { DNODE_SIZE = 512, DNODE_CORE_SIZE = 64, ZAP_LEAF_CHUNKSIZE = 24, ZAP_LEAF_ARRAY_BYTES = 21 }
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/w79a_bcachefs_to_zfs_invariants.rs"
+targets = ["../src/bcachefs_xpoll.rs"]
+symbols = ["StorageTier", "TierCapacity", "classify_and_place_tier", "CoalescingMetaBuffer", "AtomicWriteBufferEpoch", "evaluate_self_heal_scrub", "ScrubStats"]
+constants = { MAX_META_WB_ENTRIES = 64, MAX_META_WB_BYTES = 16777216, MAX_SCRUB_REPLICAS = 8, MAX_SCRUB_REPAIRS = 4, XPOLL_POISON_U32 = 4294967295 }
+binding = "model-bound"

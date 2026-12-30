@@ -1,0 +1,9 @@
+# Colocated proof manifest for crates/verification/model-refinement (M63.3 Batch 3, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/model_refinement_invariants.rs"
+targets = ["../src/lib.rs"]
+symbols = ["RefinementError", "RefinementPair", "RefinementStats", "run_refinement_trace"]
+constants = { MAX_TRACE_STEPS = 4096 }
+binding = "model-bound"
