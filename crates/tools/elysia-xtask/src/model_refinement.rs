@@ -343,7 +343,7 @@ pub fn extract_symbol_value_from_text(text: &str, symbol: &str) -> Option<i128> 
             continue;
         }
         let name = lhs
-            .split(|c: char| !is_ident_byte(c as u8))
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
             .rfind(|tok| !tok.is_empty())
             .unwrap_or("");
         if name == symbol

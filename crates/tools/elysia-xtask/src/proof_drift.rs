@@ -625,12 +625,18 @@ fn normalize_entry_rel(repo_root: &Path, base_dir: &Path, raw: &str) -> Result<S
         return Err(format!("empty normalized manifest path for '{raw}'"));
     }
     let joined = parts.join("/");
-    // Reject symlinks that resolve outside `repo_root`.
-    if let Ok(canon_root) = fs::canonicalize(repo_root)
-        && let Ok(canon_target) = fs::canonicalize(repo_root.join(&joined))
-        && !canon_target.starts_with(&canon_root)
-    {
-        return Err(format!("manifest path escapes repo root: '{raw}'"));
+    // Reject symlinks (including dangling symlinks) that resolve outside `repo_root`.
+    if let Ok(canon_root) = fs::canonicalize(repo_root) {
+        let full = repo_root.join(&joined);
+        if let Ok(canon_target) = fs::canonicalize(&full) {
+            if !canon_target.starts_with(&canon_root) {
+                return Err(format!("manifest path escapes repo root: '{raw}'"));
+            }
+        } else if let Ok(meta) = fs::symlink_metadata(&full)
+            && meta.file_type().is_symlink()
+        {
+            return Err(format!("dangling symlink not allowed in manifest: '{raw}'"));
+        }
     }
     Ok(joined)
 }

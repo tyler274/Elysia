@@ -55,7 +55,7 @@ jobs:
       - name: Run elysian-release-guard checks
         run: |
           set -euo pipefail
-          GUARD="_elysian_realm/crates/elysian-release-guard/Cargo.toml"
+          GUARD="_elysian_realm/crates/build/elysian-release-guard/Cargo.toml"
           if [[ -f "${GUARD}" ]]; then
             HOST_TARGET="$(rustc -vV | awk '/^host:/{print $2}')"
             cargo run --target "${HOST_TARGET}" --manifest-path "${GUARD}" -- check-workspace crates/zfs/elysia-zfs/Cargo.toml
