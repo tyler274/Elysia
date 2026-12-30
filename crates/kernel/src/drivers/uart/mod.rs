@@ -184,8 +184,8 @@ struct UartInstance {
 
 impl OpenableDevice for UartInstance {
     fn open(&self, flags: OpenFlags) -> Result<Arc<OpenFile>> {
-        let tty = Tty::new(self.driver.clone())?;
-
+        let register_input = (flags & OpenFlags::O_ACCMODE) != OpenFlags::O_WRONLY;
+        let tty = Tty::new(self.driver.clone(), register_input)?;
         Ok(Arc::new(OpenFile::new(Box::new(tty), flags)))
     }
 }

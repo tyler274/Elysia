@@ -20,6 +20,7 @@ use core::any::Any;
 use core::sync::atomic::{AtomicU64, Ordering};
 use dir::DirFile;
 use elysia_lib::{
+    driver::CharDevDescriptor,
     error::{FsError, KernelError, Result},
     fs::{
         BlockDevice, FS_ID_START, FileType, Filesystem, Inode, InodeId, OpenFlags,
@@ -1176,18 +1177,7 @@ impl VFS {
             FileType::Symlink => return Err(FsError::Loop.into()),
             FileType::BlockDevice(_) => return Err(FsError::NoDevice.into()),
             FileType::CharDevice(d) => {
-                let drv = DM
-                    .lock_save_irq()
-                    .find_char_driver(d.major)
-                    .ok_or(FsError::NoDevice)?;
-                let mut of = drv
-                    .get_device(d.minor)
-                    .ok_or(FsError::NoDevice)?
-                    .open(flags)?;
-                if let Some(f) = Arc::get_mut(&mut of) {
-                    f.update(target_inode, eff_path.to_owned());
-                }
-                return Ok(of);
+                return open_char_device(d, flags, Some((target_inode, eff_path)));
             }
             FileType::Fifo => {
                 pipe::open_pipe_chan(Some(mp_key(target_inode.id())), None, flags).await?
@@ -1445,6 +1435,20 @@ pub(crate) async fn assign_created_owner(
         attr.gid = target_gid;
         let _ = child.setattr(attr).await;
     }
+}
+
+pub(crate) fn open_char_device(
+    d: CharDevDescriptor,
+    flags: OpenFlags,
+    target: Option<(Arc<dyn Inode>, &Path)>,
+) -> Result<Arc<OpenFile>> {
+    let drv = DM.lock_save_irq().find_char_driver(d.major);
+    let dev = drv.ok_or(FsError::NoDevice)?.get_device(d.minor);
+    let mut of = dev.ok_or(FsError::NoDevice)?.open(flags)?;
+    if let (Some((inode, p)), Some(f)) = (target, Arc::get_mut(&mut of)) {
+        f.update(inode, p.to_owned());
+    }
+    Ok(of)
 }
 
 pub static VFS: VFS = VFS::new();
