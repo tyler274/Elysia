@@ -872,3 +872,245 @@ fn unused_inodes_boundary_math_and_bg_wrap() {
     assert_eq!(ext4plus::next_bg_id(u32::MAX, 0, 3), 0);
     assert_eq!(ext4plus::next_bg_id(u32::MAX, 2, 3), 2);
 }
+
+#[test]
+fn dir_checksum_tail_predicate_checks_exact_layout() {
+    let block_size = 64usize;
+    let mut buf = [0u8; 64];
+    let tail_off = block_size - 12;
+    buf[tail_off + 4..tail_off + 6].copy_from_slice(&12u16.to_le_bytes());
+    buf[tail_off + 6] = 0;
+    buf[tail_off + 7] = 0xDE;
+
+    assert!(ext4plus::is_dir_checksum_tail(
+        true, &buf, tail_off, 12, block_size
+    ));
+    assert!(!ext4plus::is_dir_checksum_tail(
+        false, &buf, tail_off, 12, block_size
+    ));
+    assert!(!ext4plus::is_dir_checksum_tail(
+        true,
+        &buf,
+        tail_off - 12,
+        12,
+        block_size
+    ));
+    assert!(!ext4plus::is_dir_checksum_tail(
+        true, &buf, tail_off, 16, block_size
+    ));
+    buf[tail_off] = 1;
+    assert!(!ext4plus::is_dir_checksum_tail(
+        true, &buf, tail_off, 12, block_size
+    ));
+    buf[tail_off] = 0;
+    buf[tail_off + 7] = 0x01;
+    assert!(!ext4plus::is_dir_checksum_tail(
+        true, &buf, tail_off, 12, block_size
+    ));
+}
+
+#[tokio::test]
+#[ignore = "requires mkfs.ext4 and e2fsck; creates isolated images under build/ext4-tests"]
+async fn dir_checksum_tail_preserved_for_short_names_and_passes_e2fsck() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/ext4-tests")
+        .join(format!("dir-tail-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+
+    for (block_size, label) in [("1024", "1k"), ("4096", "4k")] {
+        let image = base.join(format!("ext4-dir-tail-{label}.img"));
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&image)
+            .unwrap();
+        file.set_len(32 * 1024 * 1024).unwrap();
+        drop(file);
+        run(
+            Command::new("mkfs.ext4")
+                .args([
+                    "-q",
+                    "-F",
+                    "-t",
+                    "ext4",
+                    "-b",
+                    block_size,
+                    "-I",
+                    "256",
+                    "-O",
+                    "metadata_csum,metadata_csum_seed",
+                ])
+                .arg(&image),
+            &[0],
+        );
+
+        let fs = mount(&image).await;
+        let root = fs.root_inode().await.unwrap();
+        let mode = FilePermissions::from_bits_truncate(0o644);
+        let dir_mode = FilePermissions::from_bits_truncate(0o755);
+        let dir = root
+            .create("s", FileType::Directory, dir_mode, None)
+            .await
+            .unwrap();
+
+        let mut names = Vec::with_capacity(150);
+        names.extend(
+            ["src", "lib", "d1", "a", "b2", "xy"]
+                .into_iter()
+                .map(String::from),
+        );
+        for i in 0..144 {
+            names.push(format!("f{i}"));
+        }
+
+        for name in &names {
+            dir.create(name, FileType::File, mode, None).await.unwrap();
+        }
+
+        let mut listed = Vec::new();
+        let mut stream = dir.readdir(0).await.unwrap();
+        while let Some(entry) = stream.next_entry().await.unwrap() {
+            if entry.name != "." && entry.name != ".." {
+                listed.push(entry.name);
+            }
+        }
+        listed.sort();
+        let mut expected = names.clone();
+        expected.sort();
+        assert_eq!(listed, expected, "listed mismatch for {label}");
+
+        for name in &names {
+            dir.unlink(name).await.unwrap();
+        }
+        drop(dir);
+        root.unlink("s").await.unwrap();
+        fs.sync().await.unwrap();
+        drop(root);
+        drop(fs);
+
+        run(Command::new("e2fsck").args(["-fn"]).arg(&image), &[0]);
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+#[ignore = "requires mkfs.ext4 and e2fsck; creates isolated images under build/ext4-tests"]
+async fn non_utf8_dir_entry_does_not_panic() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/ext4-tests")
+        .join(format!("non-utf8-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let image = base.join("ext4-non-utf8.img");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&image)
+        .unwrap();
+    file.set_len(16 * 1024 * 1024).unwrap();
+    drop(file);
+    run(
+        Command::new("mkfs.ext4")
+            .args([
+                "-q",
+                "-F",
+                "-t",
+                "ext4",
+                "-b",
+                "4096",
+                "-I",
+                "256",
+                "-O",
+                "metadata_csum,metadata_csum_seed",
+            ])
+            .arg(&image),
+        &[0],
+    );
+
+    // Create a directory containing a file named "badname", then patch its
+    // first name byte on disk to invalid UTF-8 (0xFF) and recompute the
+    // directory block CRC32C checksum using ext4plus via a second mount check.
+    let fs = mount(&image).await;
+    let root = fs.root_inode().await.unwrap();
+    let dir_mode = FilePermissions::from_bits_truncate(0o755);
+    let mode = FilePermissions::from_bits_truncate(0o644);
+    let sub = root
+        .create("sub", FileType::Directory, dir_mode, None)
+        .await
+        .unwrap();
+    let target = root
+        .create("dst", FileType::Directory, dir_mode, None)
+        .await
+        .unwrap();
+    sub.create("badname", FileType::File, mode, None)
+        .await
+        .unwrap();
+    let _ = target;
+    fs.sync().await.unwrap();
+    drop(sub);
+    drop(root);
+    drop(fs);
+
+    // Patch "badname" -> [0xFF, b'a', ...] in raw image and let e2fsck -fy fix
+    // only the dir block checksum so the entry is a valid Linux non-UTF-8 name.
+    let ext_out = Command::new("debugfs")
+        .args(["-R", "blocks /sub"])
+        .arg(&image)
+        .output()
+        .expect("debugfs required");
+    let block_num: u64 = String::from_utf8_lossy(&ext_out.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let img_file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&image)
+        .unwrap();
+    let mut blk = [0u8; 4096];
+    img_file.read_exact_at(&mut blk, block_num * 4096).unwrap();
+    let pos = blk
+        .windows(7)
+        .position(|w| w == b"badname")
+        .expect("expected badname in /sub block");
+    blk[pos] = 0xFF;
+    img_file.write_all_at(&blk, block_num * 4096).unwrap();
+    drop(img_file);
+    run(Command::new("e2fsck").args(["-fy"]).arg(&image), &[0, 1]);
+
+    let reopened = mount(&image).await;
+    let root = reopened.root_inode().await.unwrap();
+    let sub = root.lookup("sub").await.unwrap();
+
+    // readdir must not panic and must emit replacement character.
+    let mut saw_replacement = false;
+    let mut stream = sub.readdir(0).await.unwrap();
+    while let Some(entry) = stream.next_entry().await.unwrap() {
+        if entry.name.contains('\u{FFFD}') {
+            saw_replacement = true;
+        }
+    }
+    assert!(saw_replacement, "expected lossy UTF-8 replacement name");
+
+    // unlink (rmdir emptiness check) must return DirectoryNotEmpty, not panic.
+    let unlink_err = root.unlink("sub").await.unwrap_err();
+    assert_eq!(unlink_err, KernelError::Fs(FsError::DirectoryNotEmpty));
+
+    // rename over non-empty dir must return DirectoryNotEmpty, not panic.
+    let rename_err = root
+        .rename_from(root.clone(), "dst", "sub", false)
+        .await
+        .unwrap_err();
+    assert_eq!(rename_err, KernelError::Fs(FsError::DirectoryNotEmpty));
+
+    let _ = fs::remove_dir_all(&base);
+}

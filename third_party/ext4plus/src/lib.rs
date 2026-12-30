@@ -182,6 +182,7 @@ use util::{u64_from_usize, usize_from_u32};
 pub use block_group::{
     checked_used_inode_prefix, next_bg_id, next_unused_inodes_count,
 };
+pub use dir::is_dir_checksum_tail;
 pub use dir_entry::{DirEntry, DirEntryName, DirEntryNameError};
 pub use features::IncompatibleFeatures;
 pub use file_type::FileType;

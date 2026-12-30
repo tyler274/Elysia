@@ -78,6 +78,34 @@ fn next_bg_id_is_bounded_and_bijective_over_window() {
     }
 }
 
+#[cfg(kani)]
+#[kani::proof]
+fn dir_checksum_tail_only_matches_exact_end_record() {
+    let has_csum: bool = kani::any();
+    let block_size = 64usize;
+    let mut buf = [0u8; 64];
+    let off = usize::from(kani::any::<u8>());
+    let rec_len = usize::from(kani::any::<u8>());
+    let inode_b0: u8 = kani::any();
+    let name_len: u8 = kani::any();
+    let file_type: u8 = kani::any();
+
+    if off + 12 <= block_size {
+        buf[off] = inode_b0;
+        buf[off + 6] = name_len;
+        buf[off + 7] = file_type;
+    }
+
+    let matched = ext4plus::is_dir_checksum_tail(has_csum, &buf, off, rec_len, block_size);
+    let expected = has_csum
+        && rec_len == 12
+        && off == block_size - 12
+        && inode_b0 == 0
+        && name_len == 0
+        && file_type == 0xDE;
+    assert_eq!(matched, expected);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

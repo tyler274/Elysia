@@ -70,6 +70,32 @@ fn dir_entry_error(inode: InodeIndex) -> Ext4Error {
     CorruptKind::DirEntry(inode).into()
 }
 
+/// Returns `true` if the entry at `off` is a 12-byte `ext4_dir_entry_tail`
+/// checksum record at the end of a `metadata_csum` directory block.
+#[inline]
+pub fn is_dir_checksum_tail(
+    has_metadata_checksums: bool,
+    block_buf: &[u8],
+    off: usize,
+    rec_len_usize: usize,
+    block_size: usize,
+) -> bool {
+    if !has_metadata_checksums || rec_len_usize != 12 {
+        return false;
+    }
+    let Some(rec_end) = off.checked_add(rec_len_usize) else {
+        return false;
+    };
+    if rec_end != block_size {
+        return false;
+    }
+    let Some(entry) = block_buf.get(off..rec_end) else {
+        return false;
+    };
+    let inode_field = read_u32le(entry, 0);
+    inode_field == 0 && entry[6] == 0 && entry[7] == 0xDE
+}
+
 #[inline]
 fn checked_add_usize(
     lhs: usize,
@@ -159,6 +185,17 @@ pub(crate) async fn add_dir_entry(
 
             if rec_len_usize < 8 || rec_end > block_size {
                 return Err(dir_entry_error(dir_inode.index));
+            }
+
+            if is_dir_checksum_tail(
+                fs.has_metadata_checksums(),
+                &block_buf,
+                off,
+                rec_len_usize,
+                block_size,
+            ) {
+                off = rec_end;
+                continue;
             }
 
             // `inode == 0` indicates "special" entry or unused; treat it as fully free.
@@ -334,6 +371,17 @@ pub(crate) async fn remove_dir_entry(
 
             if rec_len_usize < 8 || rec_end > block_size_usize {
                 return Err(dir_entry_error(dir_inode.index));
+            }
+
+            if is_dir_checksum_tail(
+                fs.has_metadata_checksums(),
+                &block_buf,
+                off,
+                rec_len_usize,
+                block_size_usize,
+            ) {
+                off = rec_end;
+                continue;
             }
 
             if inode_field != 0 {
@@ -993,6 +1041,17 @@ pub(crate) async fn add_dir_entry_htree(
             return Err(dir_entry_error(dir_inode.index));
         }
 
+        if is_dir_checksum_tail(
+            fs.has_metadata_checksums(),
+            &block_buf,
+            off,
+            rec_len_usize,
+            block_size,
+        ) {
+            off = rec_end;
+            continue;
+        }
+
         let used = if inode_field == 0 {
             0usize
         } else {
@@ -1157,6 +1216,17 @@ pub(crate) async fn remove_dir_entry_htree(
 
             if rec_len_usize < 8 || rec_end > block_size {
                 return Err(dir_entry_error(dir_inode.index));
+            }
+
+            if is_dir_checksum_tail(
+                fs.has_metadata_checksums(),
+                &block_buf,
+                off,
+                rec_len_usize,
+                block_size,
+            ) {
+                off = rec_end;
+                continue;
             }
 
             if inode_field != 0 {
