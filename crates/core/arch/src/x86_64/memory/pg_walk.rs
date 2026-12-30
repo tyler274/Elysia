@@ -251,7 +251,9 @@ pub fn install_swap_pte_at<PM: PageTableMapper, I: TLBInvalidator>(
 ) -> Result<Option<memory::address::PA>> {
     let mut old_pa = None;
     walk_and_modify_region_raw(pml4_table, va.page_region(), ctx, |_, pte| {
-        if let Some(pa) = pte.mapped_address() {
+        if pte.is_valid()
+            && let Some(pa) = pte.mapped_address()
+        {
             old_pa = Some(pa);
             PTE::from_raw(raw_swap)
         } else {
@@ -259,6 +261,25 @@ pub fn install_swap_pte_at<PM: PageTableMapper, I: TLBInvalidator>(
         }
     })?;
     Ok(old_pa)
+}
+
+/// Restores `raw_swap` into an empty (`0`) leaf PTE slot at `va`.
+pub fn restore_swap_pte_at<PM: PageTableMapper, I: TLBInvalidator>(
+    pml4_table: TPA<PgTableArray<PML4Table>>,
+    va: VA,
+    raw_swap: u64,
+    ctx: &mut WalkContext<PM, I>,
+) -> Result<bool> {
+    let mut restored = false;
+    walk_and_modify_region_raw(pml4_table, va.page_region(), ctx, |_, pte| {
+        if pte.as_raw() == 0 {
+            restored = true;
+            PTE::from_raw(raw_swap)
+        } else {
+            pte
+        }
+    })?;
+    Ok(restored)
 }
 
 /// Clears a non-present `x86_64` swap PTE at `va`, returning its raw value if present.

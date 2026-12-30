@@ -262,6 +262,7 @@ fn apply_leaf_entries<T, F, I>(
     operation: &mut WalkOperation<F>,
 ) where
     T: PgTable,
+    T::Descriptor: PageTableEntry<RawDescriptor: PartialEq>,
     I: TLBInvalidator,
     F: FnMut(VA, T::Descriptor) -> T::Descriptor,
 {
@@ -287,6 +288,7 @@ pub(crate) fn walk_leaf_table<T, F, PM, I>(
 ) -> Result<()>
 where
     T: PgTable,
+    T::Descriptor: PageTableEntry<RawDescriptor: PartialEq>,
     PM: PageTableMapper,
     I: TLBInvalidator,
     F: FnMut(VA, T::Descriptor) -> T::Descriptor,

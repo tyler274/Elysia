@@ -130,6 +130,8 @@ pub fn check_zfs_admin_op(raw_envelope: &[u8]) -> Result<()> {
         ZfsIoctlRequest::Snapshot(r) => (r.dataset_name.as_str(), AdminOp::ZfsSnapshot),
         ZfsIoctlRequest::Destroy(name) => (name.as_str(), AdminOp::ZfsDestroy),
         ZfsIoctlRequest::PoolDestroy(r) => (r.pool_name.as_str(), AdminOp::ZfsDestroy),
+        ZfsIoctlRequest::Rollback(r) => (r.snap_name.as_str(), AdminOp::ZfsDestroy),
+        ZfsIoctlRequest::Rename(r) => (r.src_name.as_str(), AdminOp::ZfsDestroy),
         _ => return Ok(()),
     };
     let st = lock.lock_save_irq();
@@ -162,11 +164,22 @@ pub async fn sys_swapon(ctx: &ProcessCtx, path_ptr: TUA<c_char>, _flags: i32) ->
             physical_lba: 0,
             pin_count: 0,
         };
-        if let Ok(slot) = st.bypass.extents.insert(ext)
-            && let Ok(guard) = st.bypass.extents.pin(slot)
-        {
-            st.pins[usize::from(swap_type)] = Some(guard);
-        }
+        let slot = match st.bypass.extents.insert(ext) {
+            Ok(s) => s,
+            Err(_) => {
+                let _ = st.areas.swapoff(path);
+                return Err(KernelError::NoSpace);
+            }
+        };
+        let guard = match st.bypass.extents.pin(slot) {
+            Ok(g) => g,
+            Err(_) => {
+                let _ = st.bypass.extents.remove(slot);
+                let _ = st.areas.swapoff(path);
+                return Err(FsError::Busy.into());
+            }
+        };
+        st.pins[usize::from(swap_type)] = Some(guard);
     }
     Ok(0)
 }
@@ -179,7 +192,9 @@ pub async fn sys_swapoff(ctx: &ProcessCtx, path_ptr: TUA<c_char>) -> Result<usiz
     let mut st = state().lock_save_irq();
     let removed = st.areas.swapoff(path).map_err(map_area_err)?;
     if let Some(guard) = st.pins[usize::from(removed.swap_type)].take() {
+        let slot = guard.slot;
         let _ = st.bypass.extents.unpin(guard);
+        let _ = st.bypass.extents.remove(slot);
     }
     Ok(0)
 }
@@ -190,7 +205,7 @@ pub fn release_swap_pte(raw: u64) {
     if let Some(lock) = SWAP_STATE.get() {
         let mut st = lock.lock_save_irq();
         let _ = st.pool.free(pool_key(entry));
-        let _ = st.areas.free_slot(entry.swap_type);
+        let _ = st.areas.free_slot(entry.swap_type, entry.offset);
     }
 }
 pub fn try_handle_swap_fault(
@@ -230,11 +245,17 @@ pub fn try_handle_swap_fault(
                 new_page.leak();
                 let mut st = state().lock_save_irq();
                 let _ = st.pool.free(pool_key(entry));
-                let _ = st.areas.free_slot(entry.swap_type);
+                let _ = st.areas.free_slot(entry.swap_type, entry.offset);
                 Ok(())
             }
             Err(KernelError::MappingError(MapError::AlreadyMapped)) => Ok(()),
-            Err(e) => Err(e),
+            Err(e) => {
+                let _ = vm
+                    .mm_mut()
+                    .address_space_mut()
+                    .restore_swap_pte(page_va, raw_pte);
+                Err(e)
+            }
         }
     }))))
 }

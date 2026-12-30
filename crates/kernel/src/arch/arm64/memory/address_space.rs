@@ -15,8 +15,8 @@ use elysia_lib::{
         pg_tables::{L0Table, MapAttributes, map_range},
         pg_tear_down::tear_down_address_space,
         pg_walk::{
-            clear_swap_pte_at, get_pte, get_raw_pte, install_swap_pte_at, walk_and_modify_region,
-            walk_and_modify_region_raw,
+            clear_swap_pte_at, get_pte, get_raw_pte, install_swap_pte_at, restore_swap_pte_at,
+            walk_and_modify_region, walk_and_modify_region_raw,
         },
     },
     error::{KernelError, MapError, Result},
@@ -230,6 +230,14 @@ impl UserAddressSpace for Arm64ProcessAddressSpace {
             invalidator: &inv,
         };
         clear_swap_pte_at(self.l0_table, va, &mut ctx)
+    }
+    fn restore_swap_pte(&mut self, va: VA, raw_swap: u64) -> Result<bool> {
+        let (mut m, inv) = (PageOffsetPgTableMapper {}, AllEl0TlbInvalidator::new());
+        let mut ctx = WalkContext {
+            mapper: &mut m,
+            invalidator: &inv,
+        };
+        restore_swap_pte_at(self.l0_table, va, raw_swap, &mut ctx)
     }
 }
 

@@ -9,8 +9,8 @@ use elysia_lib::{
         pg_tables::{MapAttributes, PML4Table, map_range},
         pg_tear_down::tear_down_address_space,
         pg_walk::{
-            clear_swap_pte_at, get_pte, get_raw_pte, install_swap_pte_at, walk_and_modify_region,
-            walk_and_modify_region_raw,
+            clear_swap_pte_at, get_pte, get_raw_pte, install_swap_pte_at, restore_swap_pte_at,
+            walk_and_modify_region, walk_and_modify_region_raw,
         },
     },
     error::{KernelError, MapError, Result},
@@ -288,6 +288,14 @@ impl UserAddressSpace for X86_64ProcessAddressSpace {
             shootdown_address_space(self.pml4_table.value());
         }
         Ok(cleared)
+    }
+    fn restore_swap_pte(&mut self, va: VA, raw_swap: u64) -> Result<bool> {
+        let (mut m, inv) = (PageOffsetPgTableMapper, LocalTlbInvalidator::new());
+        let mut ctx = WalkContext {
+            mapper: &mut m,
+            invalidator: &inv,
+        };
+        restore_swap_pte_at(self.pml4_table, va, raw_swap, &mut ctx)
     }
 }
 

@@ -339,6 +339,11 @@ pub trait UserAddressSpace: Send + Sync {
     fn clear_swap_pte(&mut self, _va: VA) -> Result<Option<u64>> {
         Err(elysia_core::error::KernelError::NotSupported)
     }
+
+    /// Restores a swap PTE at `va` iff the leaf slot is currently empty (`0`).
+    fn restore_swap_pte(&mut self, _va: VA, _raw_swap: u64) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// Represents the kernel's memory context.

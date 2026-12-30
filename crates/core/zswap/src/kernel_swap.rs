@@ -4,6 +4,7 @@
 //! slot allocation, sensitivity gating, and `/proc/swaps` formatting outside
 //! `crates/kernel/src/` so the kernel module stays a thin facade.
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
@@ -50,8 +51,12 @@ pub struct SwapAreaEntry {
     pub priority: i32,
     /// Backing ZFS dataset pinned for the lifetime of this swap area.
     pub zfs_dataset: Option<String>,
-    /// Next sequential allocation cursor (wrapped within `total_pages`).
+    /// Next monotonic unused allocation cursor (`0..=total_pages`).
     pub next_offset: u64,
+    /// Set of currently occupied logical offsets (prevents wrap aliasing).
+    in_use: BTreeSet<u64>,
+    /// Reusable offsets freed before `next_offset`.
+    free_list: Vec<u64>,
 }
 
 impl SwapAreaEntry {
@@ -81,6 +86,8 @@ pub enum SwapAreaError {
     Busy,
     /// Swap area has no free slots remaining.
     NoSpace,
+    /// Attempted to release an offset that is not currently allocated.
+    InvalidOffset,
     /// Priority outside Linux's accepted range.
     InvalidPriority,
 }
@@ -94,19 +101,36 @@ impl From<ZramError> for SwapAreaError {
     }
 }
 
-/// Classifies a swap device/file path into its backing kind and optional ZFS dataset name.
+/// Classifies a swap device/file path into its backing kind and optional ZFS dataset name,
+/// collapsing repeated slashes (e.g. `/dev/zvol//tank/swap` -> `tank/swap`).
 #[must_use]
 pub fn classify_swap_path(path: &str) -> (BackingDeviceKind, Option<String>) {
-    if path.starts_with("/dev/zram") {
+    let mut normalized = String::with_capacity(path.len());
+    let mut prev_slash = false;
+    for ch in path.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                normalized.push('/');
+            }
+            prev_slash = true;
+        } else {
+            normalized.push(ch);
+            prev_slash = false;
+        }
+    }
+    if normalized.starts_with("/dev/zram") {
         (BackingDeviceKind::Zram, None)
-    } else if let Some(ds) = path.strip_prefix("/dev/zvol/") {
-        (BackingDeviceKind::Nvme, Some(String::from(ds)))
-    } else if path.starts_with("/dev/nvme") {
+    } else if let Some(ds) = normalized.strip_prefix("/dev/zvol/") {
+        let trimmed = ds.trim_end_matches('/');
+        if trimmed.is_empty() {
+            (BackingDeviceKind::RawBlock, None)
+        } else {
+            (BackingDeviceKind::RawBlock, Some(String::from(trimmed)))
+        }
+    } else if normalized.starts_with("/dev/nvme") {
         (BackingDeviceKind::Nvme, None)
-    } else if path.starts_with("/dev/vd") {
-        (BackingDeviceKind::VirtioBlk, None)
     } else {
-        (BackingDeviceKind::ZfsFile, None)
+        (BackingDeviceKind::RawBlock, None)
     }
 }
 
@@ -188,6 +212,8 @@ impl SwapAreaTable {
             priority: spec.priority,
             zfs_dataset: spec.zfs_dataset,
             next_offset: 0,
+            in_use: BTreeSet::new(),
+            free_list: Vec::new(),
         });
         Ok(swap_type)
     }
@@ -234,15 +260,30 @@ impl SwapAreaTable {
         let entry = self.slots[best_idx]
             .as_mut()
             .ok_or(SwapAreaError::NotFound)?;
-        let offset = entry.next_offset;
-        entry.next_offset = (entry.next_offset + 1) % entry.total_pages;
+        let offset = if let Some(recycled) = entry.free_list.pop() {
+            recycled
+        } else if entry.next_offset < entry.total_pages {
+            let off = entry.next_offset;
+            entry.next_offset += 1;
+            off
+        } else {
+            return Err(SwapAreaError::NoSpace);
+        };
+        if !entry.in_use.insert(offset) {
+            return Err(SwapAreaError::InvalidOffset);
+        }
         entry.used_pages += 1;
         Ok((entry.swap_type, offset))
     }
 
-    /// Releases one previously allocated logical slot back to `swap_type`.
-    pub fn free_slot(&mut self, swap_type: u8) -> Result<(), SwapAreaError> {
+    /// Releases a previously allocated logical `offset` back to `swap_type`,
+    /// rejecting unknown or double-freed offsets.
+    pub fn free_slot(&mut self, swap_type: u8, offset: u64) -> Result<(), SwapAreaError> {
         let entry = self.get_mut(swap_type).ok_or(SwapAreaError::NotFound)?;
+        if !entry.in_use.remove(&offset) {
+            return Err(SwapAreaError::InvalidOffset);
+        }
+        entry.free_list.push(offset);
         entry.used_pages = entry.used_pages.saturating_sub(1);
         Ok(())
     }
@@ -277,11 +318,13 @@ impl SwapAreaTable {
         let page_kib = (PAGE_SIZE / 1024) as u64;
         for entry in self.slots.iter().flatten() {
             let kind = match entry.kind {
-                BackingDeviceKind::Nvme
-                | BackingDeviceKind::VirtioBlk
-                | BackingDeviceKind::Ahci
-                | BackingDeviceKind::Zram => "partition",
-                BackingDeviceKind::LoopFile | BackingDeviceKind::ZfsFile => "file",
+                BackingDeviceKind::Nvme | BackingDeviceKind::RawBlock | BackingDeviceKind::Zram => {
+                    if entry.zfs_dataset.is_some() || entry.path.starts_with("/dev/") {
+                        "partition"
+                    } else {
+                        "file"
+                    }
+                }
             };
             let size_kib = entry.total_pages.saturating_mul(page_kib);
             let used_kib = entry.used_pages.saturating_mul(page_kib);
@@ -336,7 +379,15 @@ mod tests {
             table.swapoff("/dev/zvol/tank/swap"),
             Err(SwapAreaError::Busy)
         );
-        table.free_slot(slot_t).expect("free slot");
+        assert_eq!(
+            table.free_slot(slot_t, 99),
+            Err(SwapAreaError::InvalidOffset)
+        );
+        table.free_slot(slot_t, off).expect("free slot");
+        assert_eq!(
+            table.free_slot(slot_t, off),
+            Err(SwapAreaError::InvalidOffset)
+        );
 
         let swaps = String::from_utf8(table.format_proc_swaps()).expect("utf8");
         assert!(swaps.starts_with("Filename\t"));
@@ -345,6 +396,44 @@ mod tests {
         let removed = table.swapoff("/dev/zvol/tank/swap").expect("swapoff");
         assert_eq!(removed.swap_type, 0);
         assert!(!table.is_zfs_dataset_pinned("tank/swap"));
+    }
+
+    #[test]
+    fn alloc_slot_never_aliases_live_offsets_and_normalizes_paths() {
+        assert_eq!(
+            classify_swap_path("/dev//zram0"),
+            (BackingDeviceKind::Zram, None)
+        );
+        assert_eq!(
+            classify_swap_path("/dev/zvol//tank/swap/"),
+            (BackingDeviceKind::RawBlock, Some(String::from("tank/swap")))
+        );
+
+        let mut table = SwapAreaTable::new();
+        table
+            .swapon(SwapAreaSpec {
+                path: String::from("/swapfile"),
+                kind: BackingDeviceKind::Nvme,
+                total_pages: 3,
+                priority: 1,
+                zfs_dataset: None,
+            })
+            .unwrap();
+        let (t0, o0) = table.alloc_slot().unwrap();
+        let (_, o1) = table.alloc_slot().unwrap();
+        let (_, o2) = table.alloc_slot().unwrap();
+        assert_eq!((o0, o1, o2), (0, 1, 2));
+        assert_eq!(table.alloc_slot(), Err(SwapAreaError::NoSpace));
+
+        // Free only middle slot; next alloc MUST reuse slot 1 without touching 0 or 2.
+        table.free_slot(t0, o1).unwrap();
+        let (_, o_reused) = table.alloc_slot().unwrap();
+        assert_eq!(o_reused, o1);
+        assert_eq!(table.alloc_slot(), Err(SwapAreaError::NoSpace));
+        table.free_slot(t0, o0).unwrap();
+        table.free_slot(t0, o_reused).unwrap();
+        table.free_slot(t0, o2).unwrap();
+        assert!(table.swapoff("/swapfile").is_ok());
     }
 
     #[test]

@@ -318,6 +318,26 @@ impl SwapExtentTable {
         Ok(())
     }
 
+    /// Removes an unpinned extent at `slot`, returning [`SwapBypassError::SwapExtentPinned`]
+    /// if `pin_count > 0`.
+    ///
+    /// # Errors
+    /// Returns [`SwapBypassError::UnmappedOffset`] or [`SwapBypassError::SwapExtentPinned`].
+    pub fn remove(&mut self, slot: usize) -> Result<SwapExtent, SwapBypassError> {
+        if slot >= MAX_SWAP_EXTENTS {
+            return Err(SwapBypassError::UnmappedOffset);
+        }
+        let Some(ext) = self.slots[slot] else {
+            return Err(SwapBypassError::UnmappedOffset);
+        };
+        if ext.pin_count > 0 {
+            return Err(SwapBypassError::SwapExtentPinned);
+        }
+        self.slots[slot] = None;
+        self.count -= 1;
+        Ok(ext)
+    }
+
     /// Returns `true` if any extent in the table currently has `pin_count > 0`.
     #[must_use]
     pub const fn has_pinned(&self) -> bool {
@@ -634,9 +654,8 @@ impl SwapBypassController {
         bounce.scrub(desc_id);
         let _ = self.mempool.release(desc_id);
         submit_res?;
-        if let Some(res) = completion {
-            res?;
-        }
+        let completion_res = completion.ok_or(SwapBypassError::InvalidDescriptor)?;
+        completion_res?;
         match op {
             SwapIoOp::Read => self.stats.reads += 1,
             SwapIoOp::Write => self.stats.writes += 1,
@@ -730,6 +749,7 @@ mod tests {
     struct MockVdevBackend {
         last_page: [u8; SWAP_PAGE_SIZE],
         fail_next: bool,
+        drop_completion: bool,
         completed: u64,
     }
 
@@ -743,6 +763,10 @@ mod tests {
         where
             F: FnOnce(Result<(), SwapBypassError>),
         {
+            if self.drop_completion {
+                self.drop_completion = false;
+                return Ok(());
+            }
             if self.fail_next {
                 self.fail_next = false;
                 on_complete(Err(SwapBypassError::UnmappedOffset));
@@ -784,6 +808,7 @@ mod tests {
         let mut backend = MockVdevBackend {
             last_page: [0u8; SWAP_PAGE_SIZE],
             fail_next: false,
+            drop_completion: false,
             completed: 0,
         };
         let page = [0xA5u8; SWAP_PAGE_SIZE];
@@ -816,7 +841,29 @@ mod tests {
             Err(SwapBypassError::UnmappedOffset)
         );
         assert_eq!(ctrl.mempool.in_use(), 0);
+        // Fail closed when backend returns Ok(()) without invoking on_complete.
+        backend.drop_completion = true;
+        let writes_before = ctrl.stats.writes;
+        assert_eq!(
+            ctrl.submit_direct_io_with_backend(
+                SwapIoOp::Write,
+                0,
+                &mut bounce,
+                Some(&page),
+                &mut backend
+            ),
+            Err(SwapBypassError::InvalidDescriptor)
+        );
+        assert_eq!(ctrl.mempool.in_use(), 0);
+        assert_eq!(ctrl.stats.writes, writes_before);
+        assert_eq!(bounce.buffers[0], [0u8; SWAP_PAGE_SIZE]);
+        assert_eq!(
+            ctrl.extents.remove(slot),
+            Err(SwapBypassError::SwapExtentPinned)
+        );
         ctrl.extents.unpin(guard).unwrap();
         assert!(ctrl.check_admin_op_all(AdminOp::ZfsDestroy).is_ok());
+        assert!(ctrl.extents.remove(slot).is_ok());
+        assert!(ctrl.extents.is_empty());
     }
 }

@@ -1,7 +1,7 @@
 //! Page table walking and per-entry modification.
 
 use super::{
-    pg_descriptors::L3Descriptor,
+    pg_descriptors::{L3Descriptor, L3DescriptorState},
     pg_tables::{L0Table, L3Table},
 };
 use crate::pg_ops;
@@ -213,7 +213,9 @@ pub fn install_swap_pte_at<PM: PageTableMapper, I: TLBInvalidator>(
 ) -> Result<Option<memory::address::PA>> {
     let mut old_pa = None;
     walk_and_modify_region_raw(l0_table, va.page_region(), ctx, |_, pte| {
-        if let Some(pa) = pte.mapped_address() {
+        if matches!(pte.state(), L3DescriptorState::Valid)
+            && let Some(pa) = pte.mapped_address()
+        {
             old_pa = Some(pa);
             L3Descriptor::from_raw(raw_swap)
         } else {
@@ -221,6 +223,25 @@ pub fn install_swap_pte_at<PM: PageTableMapper, I: TLBInvalidator>(
         }
     })?;
     Ok(old_pa)
+}
+
+/// Restores `raw_swap` into an empty (`0`) L3 leaf descriptor slot at `va`.
+pub fn restore_swap_pte_at<PM: PageTableMapper, I: TLBInvalidator>(
+    l0_table: TPA<PgTableArray<L0Table>>,
+    va: VA,
+    raw_swap: u64,
+    ctx: &mut WalkContext<PM, I>,
+) -> Result<bool> {
+    let mut restored = false;
+    walk_and_modify_region_raw(l0_table, va.page_region(), ctx, |_, pte| {
+        if pte.as_raw() == 0 {
+            restored = true;
+            L3Descriptor::from_raw(raw_swap)
+        } else {
+            pte
+        }
+    })?;
+    Ok(restored)
 }
 
 /// Clears a non-present `aarch64` swap descriptor at `va`, returning its raw value if present.
