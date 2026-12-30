@@ -23,6 +23,46 @@ use core::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 pub(crate) type BlockGroupIndex = u32;
 
+pub(crate) const EXT4_BG_INODE_UNINIT: u16 = 0x0001;
+pub(crate) const EXT4_BG_BLOCK_UNINIT: u16 = 0x0002;
+pub(crate) const EXT4_BG_INODE_ZEROED: u16 = 0x0004;
+
+/// Computes the initialized inode high-water prefix (`ipg - unused_inodes`).
+pub fn checked_used_inode_prefix(
+    ipg: u32,
+    unused_inodes: u32,
+) -> Option<u32> {
+    ipg.checked_sub(unused_inodes)
+}
+
+/// Computes the updated `unused_inodes_count` after allocating `inode_num`.
+pub fn next_unused_inodes_count(
+    ipg: u32,
+    used_prefix: u32,
+    inode_num: u32,
+) -> Option<u32> {
+    let min_used_prefix = inode_num.checked_add(1)?;
+    if min_used_prefix > ipg {
+        return None;
+    }
+    if min_used_prefix > used_prefix {
+        ipg.checked_sub(min_used_prefix)
+    } else {
+        ipg.checked_sub(used_prefix)
+    }
+}
+
+/// Returns the block group visited at `step` starting from `start_bg`.
+pub fn next_bg_id(start_bg: u32, step: u32, bg_count: u32) -> u32 {
+    let start = start_bg % bg_count;
+    let rem = bg_count.wrapping_sub(start);
+    if step < rem {
+        start.wrapping_add(step)
+    } else {
+        step.wrapping_sub(rem)
+    }
+}
+
 pub(crate) enum BlockGroupDescriptorBytes {
     OnDisk32([u8; BlockGroupDescriptor::SIZE_IN_BYTES_ON_DISK_32]),
     OnDisk64([u8; BlockGroupDescriptor::SIZE_IN_BYTES_ON_DISK_64]),
@@ -353,6 +393,22 @@ impl BlockGroupDescriptor {
 
     pub(crate) fn set_used_dirs_count(&self, count: u32) {
         self.used_dirs_count.store(count, Ordering::Relaxed);
+    }
+
+    pub(crate) fn flags(&self) -> u16 {
+        self.flags.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_flags(&self, flags: u16) {
+        self.flags.store(flags, Ordering::Relaxed);
+    }
+
+    pub(crate) fn clear_flag(&self, flag: u16) {
+        let _ = self.flags.fetch_and(!flag, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_flag(&self, flag: u16) {
+        let _ = self.flags.fetch_or(flag, Ordering::Relaxed);
     }
 
     pub(crate) fn block_bitmap_checksum(&self) -> TruncatedChecksum {

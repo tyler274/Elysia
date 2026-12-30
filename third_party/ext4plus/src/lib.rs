@@ -154,7 +154,10 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use bitmap::BitmapHandle;
-use block_group::{BlockGroupDescriptor, BlockGroupIndex};
+use block_group::{
+    BlockGroupDescriptor, BlockGroupIndex, EXT4_BG_BLOCK_UNINIT,
+    EXT4_BG_INODE_UNINIT, EXT4_BG_INODE_ZEROED,
+};
 use block_index::FsBlockIndex;
 use core::fmt::{self, Debug, Formatter};
 use core::num::NonZeroU32;
@@ -176,6 +179,9 @@ use superblock::Superblock;
 use sync::PtrPrimitive;
 use util::{u64_from_usize, usize_from_u32};
 
+pub use block_group::{
+    checked_used_inode_prefix, next_bg_id, next_unused_inodes_count,
+};
 pub use dir_entry::{DirEntry, DirEntryName, DirEntryNameError};
 pub use features::IncompatibleFeatures;
 pub use file_type::FileType;
@@ -188,6 +194,32 @@ pub use reader::Ext4Read;
 pub use resolve::FollowSymlinks;
 pub use uuid::Uuid;
 pub use writer::Ext4Write;
+
+fn mark_bitmap_tail(buf: &mut [u8], valid_bits: u32) {
+    let total_bits = u64_from_usize(buf.len()).saturating_mul(8);
+    let valid = u64::from(valid_bits).min(total_bits);
+    let first_byte = usize::try_from(valid / 8).unwrap_or(buf.len());
+    let first_bit = usize::try_from(valid % 8).unwrap_or(0);
+    if first_byte < buf.len() {
+        if first_bit > 0 {
+            let mask = 0xFFu8 << first_bit;
+            buf[first_byte] |= mask;
+            if let Some(rest) = buf.get_mut(first_byte.saturating_add(1)..) {
+                rest.fill(0xFF);
+            }
+        } else {
+            buf[first_byte..].fill(0xFF);
+        }
+    }
+}
+
+fn mark_bitmap_bit(buf: &mut [u8], bit_index: u32) {
+    let byte_index = usize_from_u32(bit_index / 8);
+    let bit_offset = bit_index % 8;
+    if let Some(byte) = buf.get_mut(byte_index) {
+        *byte |= 1u8 << bit_offset;
+    }
+}
 
 struct Ext4Inner {
     superblock: Superblock,
@@ -547,78 +579,166 @@ impl Ext4 {
         bitmap_handle.query(block_offset, self).await
     }
 
+    fn blocks_in_block_group(&self, bg_id: BlockGroupIndex) -> u32 {
+        let bpg = self.0.superblock.blocks_per_group().get();
+        let nbg = self.0.superblock.num_block_groups();
+        if bg_id.saturating_add(1) < nbg {
+            return bpg;
+        }
+        let data_blocks = self
+            .0
+            .superblock
+            .blocks_count()
+            .saturating_sub(u64::from(self.0.superblock.first_data_block()));
+        let group_offset = u64::from(bg_id).saturating_mul(u64::from(bpg));
+        let rem = data_blocks.saturating_sub(group_offset);
+        u32::try_from(rem.min(u64::from(bpg))).unwrap_or(bpg)
+    }
+
+    #[maybe_async::maybe_async]
+    async fn init_uninit_inode_bitmap(
+        &self,
+        bg_id: BlockGroupIndex,
+        bg: &BlockGroupDescriptor,
+    ) -> Result<(), Ext4Error> {
+        let sb = &self.0.superblock;
+        let block_size = sb.block_size().to_usize();
+        let ipg = sb.inodes_per_block_group().get();
+        let mut buf = vec![0u8; block_size];
+        mark_bitmap_tail(&mut buf, ipg);
+
+        let inode_bitmap_handle = self.get_inode_bitmap_handle(bg_id);
+        inode_bitmap_handle.write_full_block(&buf, self).await?;
+
+        if (bg.flags() & EXT4_BG_INODE_ZEROED) == 0 {
+            let itable_bytes =
+                u64::from(ipg).saturating_mul(u64::from(sb.inode_size()));
+            let itable_blocks = itable_bytes.div_ceil(sb.block_size().to_u64());
+            let first_block = bg.inode_table_first_block();
+            let zeroes = vec![0u8; block_size];
+            for i in 0..itable_blocks {
+                let block = first_block
+                    .checked_add(i)
+                    .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
+                self.write_to_block(block, 0, &zeroes).await?;
+            }
+            bg.set_flag(EXT4_BG_INODE_ZEROED);
+        }
+
+        bg.set_inode_bitmap_checksum(
+            inode_bitmap_handle.calc_checksum_from_bytes(&buf, self),
+        );
+        bg.clear_flag(EXT4_BG_INODE_UNINIT);
+        bg.write(self).await?;
+        Ok(())
+    }
+
+    #[maybe_async::maybe_async]
+    async fn init_uninit_block_bitmap(
+        &self,
+        bg_id: BlockGroupIndex,
+        bg: &BlockGroupDescriptor,
+    ) -> Result<(), Ext4Error> {
+        let sb = &self.0.superblock;
+        let block_size = sb.block_size().to_usize();
+        let bpg = sb.blocks_per_group().get();
+        let blocks_in_group = self.blocks_in_block_group(bg_id);
+        let mut buf = vec![0u8; block_size];
+        mark_bitmap_tail(&mut buf, blocks_in_group);
+
+        let group_start = u64::from(sb.first_data_block())
+            .saturating_add(u64::from(bg_id).saturating_mul(u64::from(bpg)));
+        let group_end = group_start.saturating_add(u64::from(blocks_in_group));
+
+        if sb.bg_has_super(bg_id) {
+            let meta_blocks = 1u64
+                .saturating_add(sb.gdt_blocks())
+                .saturating_add(u64::from(sb.reserved_gdt_blocks()));
+            let count = meta_blocks.min(u64::from(blocks_in_group));
+            for offset in 0..count {
+                if let Ok(bit) = u32::try_from(offset) {
+                    mark_bitmap_bit(&mut buf, bit);
+                }
+            }
+        }
+
+        let mark_if_in_group = |buf: &mut [u8], abs_block: FsBlockIndex| {
+            if abs_block >= group_start && abs_block < group_end {
+                if let Ok(bit) = u32::try_from(abs_block.saturating_sub(group_start)) {
+                    mark_bitmap_bit(buf, bit);
+                }
+            }
+        };
+
+        mark_if_in_group(&mut buf, bg.block_bitmap_block());
+        mark_if_in_group(&mut buf, bg.inode_bitmap_block());
+
+        let itable_bytes = u64::from(sb.inodes_per_block_group().get())
+            .saturating_mul(u64::from(sb.inode_size()));
+        let itable_blocks = itable_bytes.div_ceil(sb.block_size().to_u64());
+        let itable_start = bg.inode_table_first_block();
+        for i in 0..itable_blocks {
+            if let Some(block) = itable_start.checked_add(i) {
+                mark_if_in_group(&mut buf, block);
+            }
+        }
+
+        let block_bitmap_handle = self.get_block_bitmap_handle(bg_id);
+        block_bitmap_handle.write_full_block(&buf, self).await?;
+        bg.set_block_bitmap_checksum(
+            block_bitmap_handle.calc_checksum_from_bytes(&buf, self),
+        );
+        bg.clear_flag(EXT4_BG_BLOCK_UNINIT);
+        bg.write(self).await?;
+        Ok(())
+    }
+
     #[maybe_async::maybe_async]
     pub(crate) async fn alloc_inode(
         &self,
         inode_type: FileType,
     ) -> Result<InodeIndex, Ext4Error> {
-        let mut bg_id = 0;
-        let mut bg_count = self.0.superblock.num_block_groups();
-        let mut rewind = false;
-        while bg_id <= bg_count {
-            if bg_id == bg_count {
-                if rewind {
-                    break;
-                }
-                bg_count = bg_id;
-                bg_id = 0;
-                rewind = true;
-                continue;
-            }
-
+        let bg_count = self.0.superblock.num_block_groups();
+        let ipg = self.0.superblock.inodes_per_block_group().get();
+        for bg_id in 0..bg_count {
             let bg = self.get_block_group_descriptor(bg_id);
 
             let free_inodes = bg.free_inodes_count();
             let used_dirs = bg.used_dirs_count();
 
             if free_inodes > 0 {
+                let unused_inodes = bg.unused_inodes_count();
+                let used_prefix = checked_used_inode_prefix(ipg, unused_inodes)
+                    .ok_or(
+                        CorruptKind::BlockGroupDescriptorTooManyUnusedInodes {
+                            block_group_num: bg_id,
+                            num_unused_inodes: unused_inodes,
+                        },
+                    )?;
+
                 let inode_bitmap_handle = self.get_inode_bitmap_handle(bg_id);
+                if (bg.flags() & EXT4_BG_INODE_UNINIT) != 0 {
+                    self.init_uninit_inode_bitmap(bg_id, bg).await?;
+                }
                 let Some(inode_num) = inode_bitmap_handle
-                    .find_first(
-                        false,
-                        ..self.0.superblock.inodes_per_block_group().get(),
-                        self,
-                    )
+                    .find_first(false, ..ipg, self)
                     .await?
                 else {
                     continue;
                 };
+                let new_unused_inodes =
+                    next_unused_inodes_count(ipg, used_prefix, inode_num).ok_or(
+                        CorruptKind::BlockGroupDescriptorTooManyUnusedInodes {
+                            block_group_num: bg_id,
+                            num_unused_inodes: unused_inodes,
+                        },
+                    )?;
+
                 inode_bitmap_handle.set(inode_num, true, self).await?;
                 self.update_inode_bitmap_checksum(bg_id, inode_bitmap_handle)
                     .await?;
                 bg.set_free_inodes_count(free_inodes.checked_sub(1).unwrap());
-                if self
-                    .0
-                    .superblock
-                    .inodes_per_block_group()
-                    .get()
-                    .checked_sub(bg.unused_inodes_count())
-                    .ok_or(
-                        CorruptKind::BlockGroupDescriptorTooManyUnusedInodes {
-                            block_group_num: bg_id,
-                            num_unused_inodes: bg.unused_inodes_count(),
-                        },
-                    )?
-                    .checked_sub(1)
-                    .ok_or(
-                        CorruptKind::BlockGroupDescriptorTooManyUnusedInodes {
-                            block_group_num: bg_id,
-                            num_unused_inodes: bg.unused_inodes_count(),
-                        },
-                    )?
-                    <= inode_num
-                {
-                    bg.set_unused_inodes_count(
-                        self.0
-                            .superblock
-                            .inodes_per_block_group()
-                            .get()
-                            .checked_sub(inode_num)
-                            .unwrap()
-                            .checked_sub(1)
-                            .unwrap(),
-                    );
-                }
+                bg.set_unused_inodes_count(new_unused_inodes);
 
                 if matches!(inode_type, FileType::Directory) {
                     bg.set_used_dirs_count(used_dirs.saturating_add(1));
@@ -632,23 +752,13 @@ impl Ext4 {
 
                 return Ok(InodeIndex::try_from(
                     inode_num
-                        .checked_add(
-                            self.0
-                                .superblock
-                                .inodes_per_block_group()
-                                .get()
-                                .checked_mul(bg_id)
-                                .unwrap(),
-                        )
+                        .checked_add(ipg.checked_mul(bg_id).unwrap())
                         .unwrap()
                         .checked_add(1)
                         .unwrap(),
                 )
                 .unwrap());
             }
-
-            // Will never overflow
-            bg_id = bg_id.saturating_add(1);
         }
         Err(Ext4Error::NoSpace)
     }
@@ -715,6 +825,19 @@ impl Ext4 {
     ) -> Result<(), Ext4Error> {
         let (block_group_index, block_offset) =
             self.block_block_group_location(block)?;
+        if block_offset >= self.blocks_in_block_group(block_group_index) {
+            return Err(CorruptKind::BlockWrite {
+                block_index: block,
+                original_block_index: block,
+                offset_within_block: 0,
+                write_len: self.0.superblock.block_size().to_usize(),
+            }
+            .into());
+        }
+        let bg = self.get_block_group_descriptor(block_group_index);
+        if (bg.flags() & EXT4_BG_BLOCK_UNINIT) != 0 {
+            self.init_uninit_block_bitmap(block_group_index, bg).await?;
+        }
         let block_bitmap_handle =
             self.get_block_bitmap_handle(block_group_index);
         if block_bitmap_handle.query(block_offset, self).await? {
@@ -727,7 +850,6 @@ impl Ext4 {
         )
         .await?;
         // Set number of free blocks in block group
-        let bg = self.get_block_group_descriptor(block_group_index);
         let free_blocks = bg.free_blocks_count();
         bg.set_free_blocks_count(free_blocks.checked_sub(1).unwrap());
         bg.write(self).await?;
@@ -741,21 +863,14 @@ impl Ext4 {
         &self,
         inode_index: InodeIndex,
     ) -> Result<FsBlockIndex, Ext4Error> {
-        let mut bg_id = (inode_index.get() - 1)
+        let bg_count = self.0.superblock.num_block_groups();
+        if bg_count == 0 {
+            return Err(Ext4Error::NoSpace);
+        }
+        let start_bg = (inode_index.get().saturating_sub(1))
             / self.0.superblock.inodes_per_block_group();
-        let mut bg_count = self.0.superblock.num_block_groups();
-        let mut rewind = false;
-        while bg_id <= bg_count {
-            if bg_id == bg_count {
-                if rewind {
-                    break;
-                }
-                bg_count = bg_id;
-                bg_id = 0;
-                rewind = true;
-                continue;
-            }
-
+        for step in 0..bg_count {
+            let bg_id = next_bg_id(start_bg, step, bg_count);
             let bg = self.get_block_group_descriptor(bg_id);
 
             let free_blocks = bg.free_blocks_count();
@@ -764,20 +879,24 @@ impl Ext4 {
             // Done with guard to remove unwrap
             if let Some(free_blocks) = NonZeroU32::new(free_blocks) {
                 let block_bitmap_handle = self.get_block_bitmap_handle(bg_id);
-                let Some(block_num) =
-                    block_bitmap_handle.find_first(false, .., self).await?
+                if (bg.flags() & EXT4_BG_BLOCK_UNINIT) != 0 {
+                    self.init_uninit_block_bitmap(bg_id, bg).await?;
+                }
+                let limit = self.blocks_in_block_group(bg_id);
+                let Some(block_num) = block_bitmap_handle
+                    .find_first(false, ..limit, self)
+                    .await?
                 else {
                     continue;
                 };
                 block_bitmap_handle.set(block_num, true, self).await?;
                 self.update_block_bitmap_checksum(bg_id, block_bitmap_handle)
                     .await?;
-                bg.set_free_blocks_count(free_blocks.get() - 1u32);
+                bg.set_free_blocks_count(free_blocks.get().saturating_sub(1));
                 bg.write(self).await?;
                 self.0.superblock.dec_free_blocks_count(1);
                 self.0.superblock.write(self).await?;
 
-                // Zero out the new block
                 let block_index = u64::from(bg_id)
                     .checked_mul(
                         NonZeroU64::from(self.0.superblock.blocks_per_group())
@@ -793,9 +912,6 @@ impl Ext4 {
 
                 return Ok(block_index);
             }
-
-            // Will never overflow
-            bg_id = bg_id.saturating_add(1);
         }
         Err(Ext4Error::NoSpace)
     }
@@ -807,29 +923,26 @@ impl Ext4 {
         inode_index: InodeIndex,
         num_blocks: NonZeroU32,
     ) -> Result<FsBlockIndex, Ext4Error> {
-        let mut bg_id = (inode_index.get() - 1)
+        let bg_count = self.0.superblock.num_block_groups();
+        if bg_count == 0 {
+            return Err(Ext4Error::NoSpace);
+        }
+        let start_bg = (inode_index.get().saturating_sub(1))
             / self.0.superblock.inodes_per_block_group();
-        let mut bg_count = self.0.superblock.num_block_groups();
-        let mut rewind = false;
-        while bg_id <= bg_count {
-            if bg_id == bg_count {
-                if rewind {
-                    break;
-                }
-                bg_count = bg_id;
-                bg_id = 0;
-                rewind = true;
-                continue;
-            }
-
+        for step in 0..bg_count {
+            let bg_id = next_bg_id(start_bg, step, bg_count);
             let bg = self.get_block_group_descriptor(bg_id);
 
             let free_blocks = bg.free_blocks_count();
 
             if free_blocks >= num_blocks.get() {
                 let block_bitmap_handle = self.get_block_bitmap_handle(bg_id);
+                if (bg.flags() & EXT4_BG_BLOCK_UNINIT) != 0 {
+                    self.init_uninit_block_bitmap(bg_id, bg).await?;
+                }
+                let limit = self.blocks_in_block_group(bg_id);
                 let Some(block_num) = block_bitmap_handle
-                    .find_first_n(num_blocks.into(), false, .., self)
+                    .find_first_n(num_blocks.into(), false, ..limit, self)
                     .await?
                 else {
                     continue;
@@ -861,7 +974,6 @@ impl Ext4 {
                 .ok_or(Ext4Error::NoSpace)?;
                 return Ok(block_index);
             }
-            bg_id = bg_id.saturating_add(1);
         }
         Err(Ext4Error::NoSpace)
     }

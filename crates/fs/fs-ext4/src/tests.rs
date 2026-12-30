@@ -627,3 +627,248 @@ async fn symlink_mode_0777_and_owner_setattr_e2fsck() {
     }
     let _ = fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+#[ignore = "requires mkfs.ext4 and e2fsck; creates isolated images under build/ext4-tests"]
+async fn alloc_inode_crosses_uninit_bg_and_passes_e2fsck() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/ext4-tests")
+        .join(format!("uninit-inode-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let image = base.join("ext4-uninit-inode.img");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&image)
+        .unwrap();
+    file.set_len(60 * 1024 * 1024).unwrap();
+    drop(file);
+    run(
+        Command::new("mkfs.ext4")
+            .args([
+                "-q",
+                "-F",
+                "-t",
+                "ext4",
+                "-b",
+                "1024",
+                "-I",
+                "256",
+                "-N",
+                "1024",
+                "-O",
+                "metadata_csum,metadata_csum_seed",
+                "-E",
+                "lazy_itable_init=0",
+            ])
+            .arg(&image),
+        &[0],
+    );
+
+    let dump_before = Command::new("dumpe2fs")
+        .arg(&image)
+        .output()
+        .expect("dumpe2fs required");
+    let dump_before_text = String::from_utf8_lossy(&dump_before.stdout);
+    assert!(
+        dump_before_text.contains("INODE_UNINIT"),
+        "expected INODE_UNINIT groups in test image:\n{dump_before_text}"
+    );
+    assert!(
+        dump_before_text.contains("BLOCK_UNINIT"),
+        "expected BLOCK_UNINIT groups in test image:\n{dump_before_text}"
+    );
+
+    let fs = mount(&image).await;
+    let root = fs.root_inode().await.unwrap();
+    let mode = FilePermissions::from_bits_truncate(0o644);
+    let dir_mode = FilePermissions::from_bits_truncate(0o755);
+
+    let mut dirs = Vec::new();
+    for d in 0..10 {
+        let dir = root
+            .create(&format!("d{d:02}"), FileType::Directory, dir_mode, None)
+            .await
+            .unwrap();
+        dirs.push(dir);
+    }
+
+    // Allocate across BG 0..BG 4 (ipg = 128), crossing INODE_UNINIT and
+    // INODE_UNINIT | BLOCK_UNINIT groups.
+    for i in 0..640 {
+        let dir = &dirs[i / 64];
+        let name = format!("f{i:04}");
+        let inode = dir.create(&name, FileType::File, mode, None).await.unwrap();
+        if i % 8 == 0 {
+            let payload = vec![(i & 0xFF) as u8; 1024];
+            assert_eq!(inode.write_at(0, &payload).await.unwrap(), 1024);
+        }
+    }
+
+    // Free a subset of inodes across earlier groups and reallocate to exercise
+    // high-water unused_inodes_count reuse without underflow.
+    for i in (0..320).step_by(4) {
+        let dir = &dirs[i / 64];
+        dir.unlink(&format!("f{i:04}")).await.unwrap();
+    }
+    for i in 0..80 {
+        let dir = &dirs[i / 10];
+        let name = format!("r{i:04}");
+        dir.create(&name, FileType::File, mode, None).await.unwrap();
+    }
+
+    fs.sync().await.unwrap();
+    drop(dirs);
+    drop(root);
+    drop(fs);
+
+    run(Command::new("e2fsck").args(["-fn"]).arg(&image), &[0]);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+#[ignore = "requires mkfs.ext4 and e2fsck; creates isolated images under build/ext4-tests"]
+async fn alloc_block_crosses_block_uninit_and_fragmented_group_passes_e2fsck() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/ext4-tests")
+        .join(format!("uninit-block-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let image = base.join("ext4-uninit-block.img");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&image)
+        .unwrap();
+    // 60 MiB at 1 KiB blocks produces a partial final group plus BLOCK_UNINIT
+    // groups (e.g., BG 4 and BG 6).
+    file.set_len(60 * 1024 * 1024).unwrap();
+    drop(file);
+    run(
+        Command::new("mkfs.ext4")
+            .args([
+                "-q",
+                "-F",
+                "-t",
+                "ext4",
+                "-b",
+                "1024",
+                "-I",
+                "256",
+                "-N",
+                "1024",
+                "-O",
+                "metadata_csum,metadata_csum_seed",
+                "-E",
+                "lazy_itable_init=0",
+            ])
+            .arg(&image),
+        &[0],
+    );
+
+    let fs = mount(&image).await;
+    let root = fs.root_inode().await.unwrap();
+    let mode = FilePermissions::from_bits_truncate(0o644);
+    let dir_mode = FilePermissions::from_bits_truncate(0o755);
+
+    // Fragment early groups with alternating 1-block files across single-block
+    // subdirectories, then unlink even files so multi-block contiguous requests
+    // cannot fit in the holes and must advance cleanly across groups without
+    // looping.
+    let mut frag_dirs = Vec::new();
+    for d in 0..4 {
+        let frag = root
+            .create(&format!("frag{d}"), FileType::Directory, dir_mode, None)
+            .await
+            .unwrap();
+        for i in 0..50 {
+            let f = frag
+                .create(&format!("b{i:03}"), FileType::File, mode, None)
+                .await
+                .unwrap();
+            let data = vec![0x41u8; 1024];
+            assert_eq!(f.write_at(0, &data).await.unwrap(), 1024);
+        }
+        for i in (0..50).step_by(2) {
+            frag.unlink(&format!("b{i:03}")).await.unwrap();
+        }
+        frag_dirs.push(frag);
+    }
+
+    // Write large multi-block files across groups including BLOCK_UNINIT BG 4/6.
+    // Total ~45 MiB forces allocations well past BG 0..BG 3 into BG 4..BG 7.
+    let big = root
+        .create("big", FileType::Directory, dir_mode, None)
+        .await
+        .unwrap();
+    let mut expected_bytes = Vec::new();
+    for i in 0..45u8 {
+        let f = big
+            .create(&format!("blob{i:02}.bin"), FileType::File, mode, None)
+            .await
+            .unwrap();
+        let payload = vec![i.wrapping_mul(37).wrapping_add(11); 1024 * 1024];
+        assert_eq!(f.write_at(0, &payload).await.unwrap(), payload.len());
+        expected_bytes.push((format!("blob{i:02}.bin"), payload[0]));
+    }
+
+    fs.sync().await.unwrap();
+    drop(big);
+    drop(frag_dirs);
+    drop(root);
+    drop(fs);
+
+    run(Command::new("e2fsck").args(["-fn"]).arg(&image), &[0]);
+
+    let reopened = mount(&image).await;
+    let root = reopened.root_inode().await.unwrap();
+    let big = root.lookup("big").await.unwrap();
+    let mut buf = vec![0u8; 4096];
+    for (name, byte) in expected_bytes {
+        let f = big.lookup(&name).await.unwrap();
+        assert_eq!(f.read_at(0, &mut buf).await.unwrap(), 4096);
+        assert!(buf.iter().all(|&b| b == byte), "mismatch in {name}");
+        assert_eq!(f.read_at(1024 * 1024 - 4096, &mut buf).await.unwrap(), 4096);
+        assert!(buf.iter().all(|&b| b == byte), "tail mismatch in {name}");
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn unused_inodes_boundary_math_and_bg_wrap() {
+    let ipg = 8192;
+    assert_eq!(ext4plus::checked_used_inode_prefix(ipg, ipg), Some(0));
+    assert_eq!(ext4plus::next_unused_inodes_count(ipg, 0, 0), Some(8191));
+    assert_eq!(ext4plus::next_unused_inodes_count(ipg, 0, 8191), Some(0));
+    assert_eq!(ext4plus::checked_used_inode_prefix(ipg, 0), Some(ipg));
+    assert_eq!(ext4plus::next_unused_inodes_count(ipg, ipg, 0), Some(0));
+    assert_eq!(ext4plus::next_unused_inodes_count(ipg, ipg, 8191), Some(0));
+    assert_eq!(ext4plus::checked_used_inode_prefix(ipg, 100), Some(8092));
+    assert_eq!(
+        ext4plus::next_unused_inodes_count(ipg, 8092, 8091),
+        Some(100)
+    );
+    assert_eq!(
+        ext4plus::next_unused_inodes_count(ipg, 8092, 8092),
+        Some(99)
+    );
+    assert_eq!(ext4plus::checked_used_inode_prefix(ipg, ipg + 1), None);
+    assert_eq!(ext4plus::checked_used_inode_prefix(ipg, u32::MAX), None);
+    assert_eq!(ext4plus::next_unused_inodes_count(ipg, 0, ipg), None);
+    assert_eq!(ext4plus::next_unused_inodes_count(ipg, 0, u32::MAX), None);
+
+    let count = 5;
+    let visited: Vec<u32> = (0..count)
+        .map(|step| ext4plus::next_bg_id(3, step, count))
+        .collect();
+    assert_eq!(visited, vec![3, 4, 0, 1, 2]);
+    assert_eq!(ext4plus::next_bg_id(u32::MAX, 0, 3), 0);
+    assert_eq!(ext4plus::next_bg_id(u32::MAX, 2, 3), 2);
+}

@@ -20,6 +20,64 @@ fn extent_is_contained_without_wrap() {
     }
 }
 
+#[cfg(kani)]
+#[kani::proof]
+fn unused_inodes_arithmetic_never_underflows_or_overflows() {
+    let ipg: u32 = kani::any();
+    let unused: u32 = kani::any();
+    let inode_num: u32 = kani::any();
+    if ipg == 0 {
+        return;
+    }
+
+    match ext4plus::checked_used_inode_prefix(ipg, unused) {
+        None => {
+            assert!(unused > ipg);
+        }
+        Some(used_prefix) => {
+            assert!(used_prefix <= ipg);
+            assert_eq!(u64::from(used_prefix) + u64::from(unused), u64::from(ipg));
+            if inode_num < ipg {
+                let next_unused = ext4plus::next_unused_inodes_count(ipg, used_prefix, inode_num)
+                    .expect("valid inode_num must produce a value");
+                assert!(next_unused <= unused);
+                assert!(next_unused < ipg);
+                assert!(u64::from(inode_num) + 1 + u64::from(next_unused) <= u64::from(ipg));
+            } else {
+                assert!(ext4plus::next_unused_inodes_count(ipg, used_prefix, inode_num).is_none());
+            }
+        }
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn next_bg_id_is_bounded_and_bijective_over_window() {
+    let bg_count = u32::from(kani::any::<u8>()) + 1;
+    let start_bg = u32::from(kani::any::<u8>());
+    let step1 = u32::from(kani::any::<u8>());
+    let step2 = u32::from(kani::any::<u8>());
+    if !(start_bg < bg_count && step1 < bg_count && step2 < bg_count) {
+        return;
+    }
+
+    let id1 = ext4plus::next_bg_id(start_bg, step1, bg_count);
+    let id2 = ext4plus::next_bg_id(start_bg, step2, bg_count);
+    assert!(id1 < bg_count);
+    assert!(id2 < bg_count);
+    if step1 != step2 {
+        assert_ne!(id1, id2);
+    }
+    if step1 == 0 {
+        assert_eq!(id1, start_bg);
+    }
+    if step1 < bg_count - 1 {
+        let next = ext4plus::next_bg_id(start_bg, step1 + 1, bg_count);
+        let expected_next = if id1 == bg_count - 1 { 0 } else { id1 + 1 };
+        assert_eq!(next, expected_next);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
