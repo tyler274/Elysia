@@ -1301,7 +1301,7 @@ mod direct_swap_tests {
             volmode: ZvolMode::Dev,
             compression: None,
         };
-        let mut dev = ZvolDevice::new(spec, 64 * 1024, false).expect("zvol create");
+        let mut dev = ZvolDevice::new(spec, 256 * 1024, false).expect("zvol create");
         let seed = [0xA5u8; 4096];
         let next = [0x5Au8; 4096];
         let mut out = [0u8; 4096];
