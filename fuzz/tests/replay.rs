@@ -34,20 +34,20 @@ fn replay(target: &str, run: fn(&[u8])) {
 
 #[test]
 fn squashfs_mount_corpus() {
-    replay("squashfs_mount", libkernel_fuzz::squashfs_mount);
+    replay("squashfs_mount", elysia_fuzz::squashfs_mount);
 }
 
 #[test]
 fn fat32_mount_corpus() {
-    replay("fat32_mount", libkernel_fuzz::fat32_mount);
+    replay("fat32_mount", elysia_fuzz::fat32_mount);
 }
 
 #[test]
 fn ext4_mount_corpus() {
-    replay("ext4_mount", libkernel_fuzz::ext4_mount);
+    replay("ext4_mount", elysia_fuzz::ext4_mount);
 }
 
 #[test]
 fn pci_ecam_corpus() {
-    replay("pci_ecam", libkernel_fuzz::pci_ecam);
+    replay("pci_ecam", elysia_fuzz::pci_ecam);
 }

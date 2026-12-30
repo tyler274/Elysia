@@ -122,7 +122,8 @@ jobs:
                 if [ -n "${token}" ]; then
                   local user="oauth2"
                   case "${name}" in
-                    CODEBERG|GITEA) user="token" ;;
+                    CODEBERG) user="${MIRROR_CODEBERG_USER:-x-access-token}" ;;
+                    GITEA) user="${MIRROR_GITEA_USER:-x-access-token}" ;;
                   esac
                   echo "Mirroring ${DEFAULT_BRANCH} and tags to ${name} (HTTPS)..."
                   ACTIVE_MIRROR_USER="${user}" \

@@ -1,4 +1,4 @@
-# `libkernel-fuzz`
+# `elysia-fuzz`
 
 libFuzzer parser targets, checked-in seed corpora and a corpus replay test for elysia-lib
 
@@ -13,7 +13,7 @@ libFuzzer parser targets, checked-in seed corpora and a corpus replay test for e
 ## Build & Test
 
 ```sh
-cargo test -p libkernel-fuzz
+cargo test -p elysia-fuzz
 ```
 
 *(Target-specific `no_std`/UEFI crates may require `--target` flags matching repository CI.)*
