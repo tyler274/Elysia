@@ -83,7 +83,7 @@ PARITY_BINDINGS: tuple[tuple[str, str, str, str], ...] = (
     ),
     # model-refinement framework
     (
-        "formal/verus/model_refinement_invariants.rs",
+        "crates/verification/model-refinement/proofs/verus/model_refinement_invariants.rs",
         "MAX_TRACE_STEPS",
         "crates/verification/model-refinement/src/lib.rs",
         "MAX_TRACE_STEPS",
