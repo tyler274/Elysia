@@ -25,8 +25,8 @@ use elysia_zfs::swap_bypass::{
 };
 use elysia_zfs_ioctl::{DevZfsTransportCodec, ZfsIoctlRequest};
 use zswap::{
-    AnonSwapMeta, MAX_SWAP_AREAS, RleCompressor, SwapAreaError, SwapAreaSpec, SwapAreaTable,
-    ZswapConfig, ZswapPool, anon_page_swappable, classify_swap_path,
+    MAX_SWAP_AREAS, RleCompressor, SwapAreaError, SwapAreaSpec, SwapAreaTable, ZswapConfig,
+    ZswapPool, classify_swap_path,
 };
 
 struct SwapKernelState {
@@ -92,25 +92,6 @@ fn decode_arch_swap(raw: u64) -> Option<SwapPteEntry> {
     {
         SwapPteEntry::decode_riscv64(raw)
     }
-}
-pub fn encode_arch_swap(entry: SwapPteEntry) -> Result<u64> {
-    #[cfg(target_arch = "x86_64")]
-    let res = entry.encode_x86_64();
-    #[cfg(target_arch = "aarch64")]
-    let res = entry.encode_arm64();
-    #[cfg(target_arch = "riscv64")]
-    let res = entry.encode_riscv64();
-    res.map_err(|_| KernelError::InvalidValue)
-}
-pub fn can_swap_vma_page(vma: &VMArea, mlocked: bool) -> bool {
-    let vma_name =
-        (vma.name() == zswap::MEMFD_SECRET_VMA_NAME).then_some(zswap::MEMFD_SECRET_VMA_NAME);
-    anon_page_swappable(AnonSwapMeta {
-        vma_name,
-        mlocked,
-        ..AnonSwapMeta::default()
-    })
-    .is_ok()
 }
 pub fn format_proc_swaps() -> Vec<u8> {
     SWAP_STATE.get().map_or_else(
