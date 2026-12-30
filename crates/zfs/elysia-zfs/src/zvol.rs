@@ -978,7 +978,7 @@ impl ZvolDevice {
         for blk_idx in first..=last {
             let Some(existing) = self.blocks.get(&blk_idx) else {
                 return Err(ZvolError::NoSpace {
-                    requested: data.len() as u64,
+                    required: data.len() as u64,
                     available: 0,
                 });
             };
@@ -994,7 +994,7 @@ impl ZvolDevice {
             let blk_off = (cur % self.volblocksize) as usize;
             let chunk = (bs - blk_off).min(data.len() - done);
             let existing = self.blocks.get_mut(&blk_idx).ok_or(ZvolError::NoSpace {
-                requested: data.len() as u64,
+                required: data.len() as u64,
                 available: 0,
             })?;
             let buf = Arc::get_mut(existing).ok_or(ZvolError::Busy)?;

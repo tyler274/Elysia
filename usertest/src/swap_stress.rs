@@ -65,6 +65,9 @@ fn verify_page(buf: &[u8], page_idx: usize, epoch: u64) -> bool {
 }
 
 struct SwapBypassCounters {
+    active: u64,
+    reads: u64,
+    writes: u64,
     alloc_count: u64,
     txg_wait_count: u64,
     arc_alloc_count: u64,
@@ -86,6 +89,9 @@ fn read_swap_bypass_counters() -> SwapBypassCounters {
         .find(|l| l.starts_with("swap_bypass: "))
         .unwrap_or_else(|| panic!("missing swap_bypass: line in /proc/kdebug:\n{kdebug}"));
     SwapBypassCounters {
+        active: parse_kdebug_u64(line, "active"),
+        reads: parse_kdebug_u64(line, "reads"),
+        writes: parse_kdebug_u64(line, "writes"),
         alloc_count: parse_kdebug_u64(line, "alloc_count"),
         txg_wait_count: parse_kdebug_u64(line, "txg_wait_count"),
         arc_alloc_count: parse_kdebug_u64(line, "arc_alloc_count"),
@@ -166,7 +172,18 @@ fn test_swap_stress_smoke() {
     let max_latency_us = t0.elapsed().as_micros() as u64;
 
     // Read live kernel SwapBypassStats from /proc/kdebug.
+    // Note: this smoke test alone exercises zram_ioctl + /proc/swaps + live /proc/kdebug
+    // reads; set ELYSIA_SWAP_REQUIRE_LIVE_BYPASS=1 when an L2 zvol swap harness drives
+    // PinnedZvolVdevBackend so active==1 and reads+writes>0 are strictly enforced.
     let bypass = read_swap_bypass_counters();
+    let require_live_bypass = env::var("ELYSIA_SWAP_REQUIRE_LIVE_BYPASS").as_deref() == Ok("1");
+    if require_live_bypass {
+        assert_eq!(bypass.active, 1, "SWAP_STATE was never initialized");
+        assert!(
+            bypass.reads.saturating_add(bypass.writes) > 0,
+            "PinnedZvolVdevBackend executed zero direct I/O operations"
+        );
+    }
     // External L2 ZFS swap harness reports live snapshot/destroy -EBUSY & swapoff results.
     let ebusy_snapshot = env::var("ELYSIA_SWAP_EBUSY_SNAPSHOT").as_deref() == Ok("1");
     let ebusy_destroy = env::var("ELYSIA_SWAP_EBUSY_DESTROY").as_deref() == Ok("1");
@@ -180,6 +197,10 @@ fn test_swap_stress_smoke() {
     assert_eq!(bypass.txg_wait_count, 0, "swap bypass waited on TXG");
     assert_eq!(bypass.arc_alloc_count, 0, "swap bypass allocated ARC");
     assert_eq!(bypass.zil_commit_count, 0, "swap bypass committed ZIL");
+    println!(
+        "SWAP_BYPASS_LIVE={{\"active\":{},\"reads\":{},\"writes\":{}}}",
+        bypass.active, bypass.reads, bypass.writes,
+    );
     println!(
         "SWAP_STRESS_JSON={{\"alloc_count\":{},\"txg_wait_count\":{},\"arc_alloc_count\":{},\"zil_commit_count\":{},\"non_swappable_refusals\":{non_swappable_refusals},\"ebusy_snapshot\":{ebusy_snapshot},\"ebusy_destroy\":{ebusy_destroy},\"checksum_mismatches\":{checksum_mismatches},\"swapoff_ok\":{swapoff_ok},\"max_latency_us\":{max_latency_us}}}",
         bypass.alloc_count, bypass.txg_wait_count, bypass.arc_alloc_count, bypass.zil_commit_count,

@@ -157,12 +157,15 @@ pub fn format_proc_swaps() -> Vec<u8> {
     )
 }
 pub fn format_swap_bypass_status(w: &mut impl core::fmt::Write) -> core::fmt::Result {
-    let stats = SWAP_STATE
+    let (active, stats) = SWAP_STATE
         .get()
-        .map_or_else(SwapBypassStats::default, |s| s.lock_save_irq().bypass.stats);
+        .map_or((0u8, SwapBypassStats::default()), |s| {
+            (1u8, s.lock_save_irq().bypass.stats)
+        });
     writeln!(
         w,
-        "swap_bypass: reads={} writes={} alloc_count={} txg_wait_count={} arc_alloc_count={} zil_commit_count={}",
+        "swap_bypass: active={} reads={} writes={} alloc_count={} txg_wait_count={} arc_alloc_count={} zil_commit_count={}",
+        active,
         stats.reads,
         stats.writes,
         stats.alloc_count,
