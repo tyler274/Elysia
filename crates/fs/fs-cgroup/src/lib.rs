@@ -26,6 +26,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use elysia_core::{
     CpuOps,
     error::{FsError, KernelError, Result},
+    proc::ids::{Gid, Uid},
 };
 use sync::spinlock::SpinLockIrq as SpinLock;
 use vfs::{
@@ -324,6 +325,10 @@ impl CgroupLimit {
 }
 
 struct CgroupNodeState {
+    uid: Uid,
+    gid: Gid,
+    permissions: FilePermissions,
+    file_meta: BTreeMap<u8, (Uid, Gid, FilePermissions)>,
     frozen: bool,
     max_descendants: CgroupLimit,
     max_depth: CgroupLimit,
@@ -338,6 +343,10 @@ struct CgroupNodeState {
 impl Default for CgroupNodeState {
     fn default() -> Self {
         Self {
+            uid: Uid::new_root(),
+            gid: Gid::new_root_group(),
+            permissions: FilePermissions::from_bits_retain(0o755),
+            file_meta: BTreeMap::new(),
             frozen: false,
             max_descendants: CgroupLimit::default(),
             max_depth: CgroupLimit::default(),
@@ -456,10 +465,13 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupDirInode<C, H> {
     }
 
     fn dir_attr(&self) -> FileAttr {
+        let state = self.state.lock_save_irq();
         FileAttr {
             id: self.id,
             file_type: FileType::Directory,
-            permissions: FilePermissions::from_bits_retain(0o755),
+            permissions: state.permissions,
+            uid: state.uid,
+            gid: state.gid,
             ..FileAttr::default()
         }
     }
@@ -475,7 +487,30 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> Inode for CgroupDirInode<
         Ok(self.dir_attr())
     }
 
+    async fn setattr(&self, attr: FileAttr) -> Result<()> {
+        if attr.file_type != FileType::Directory {
+            return Err(KernelError::InvalidValue);
+        }
+        let mut state = self.state.lock_save_irq();
+        state.uid = attr.uid;
+        state.gid = attr.gid;
+        state.permissions = FilePermissions::from_bits_truncate(attr.permissions.bits() & 0o7777);
+        Ok(())
+    }
+
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
+        if name == "." {
+            return Ok(self.arc());
+        }
+        if name == ".." {
+            return Ok(self
+                .parent
+                .lock_save_irq()
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .unwrap_or_else(|| self.arc()));
+        }
+
         if let Some(child) = self.children.lock_save_irq().get(name).cloned() {
             return Ok(child);
         }
@@ -587,10 +622,18 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupControlInode<C, H> 
     }
 
     fn attr(&self) -> FileAttr {
+        let state = self.node.state.lock_save_irq();
+        let (uid, gid, permissions) = state.file_meta.get(&(self.kind as u8)).copied().unwrap_or((
+            Uid::new_root(),
+            Gid::new_root_group(),
+            self.kind.permissions(),
+        ));
         FileAttr {
             id: self.id,
             file_type: FileType::File,
-            permissions: self.kind.permissions(),
+            permissions,
+            uid,
+            gid,
             ..FileAttr::default()
         }
     }
@@ -866,6 +909,19 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> Inode for CgroupControlIn
 
     async fn getattr(&self) -> Result<FileAttr> {
         Ok(self.attr())
+    }
+
+    async fn setattr(&self, attr: FileAttr) -> Result<()> {
+        if attr.file_type != FileType::File {
+            return Err(KernelError::InvalidValue);
+        }
+        let perms = FilePermissions::from_bits_truncate(attr.permissions.bits() & 0o7777);
+        self.node
+            .state
+            .lock_save_irq()
+            .file_meta
+            .insert(self.kind as u8, (attr.uid, attr.gid, perms));
+        Ok(())
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -1782,5 +1838,98 @@ mod tests {
             controllers.truncate(0).await,
             Err(KernelError::Fs(FsError::ReadOnlyFilesystem))
         ));
+    }
+
+    #[tokio::test]
+    async fn dot_dotdot_lookup_and_delegated_setattr() {
+        let host = Arc::new(MockHost::new());
+        let fs = CgroupFs::<MockCpuOps, _>::new(host);
+        let root = fs.root_inode().await.expect("root");
+        let user_slice = root
+            .create(
+                "user.slice",
+                FileType::Directory,
+                FilePermissions::from_bits_retain(0o755),
+                None,
+            )
+            .await
+            .expect("user.slice");
+        let delegated = user_slice
+            .create(
+                "user-1000.slice",
+                FileType::Directory,
+                FilePermissions::from_bits_retain(0o755),
+                None,
+            )
+            .await
+            .expect("user-1000.slice");
+
+        assert_eq!(root.lookup(".").await.expect("root .").id(), root.id());
+        assert_eq!(root.lookup("..").await.expect("root ..").id(), root.id());
+        assert_eq!(
+            user_slice.lookup("..").await.expect("user.slice ..").id(),
+            root.id()
+        );
+        assert_eq!(
+            delegated.lookup(".").await.expect("delegated .").id(),
+            delegated.id()
+        );
+        assert_eq!(
+            delegated.lookup("..").await.expect("delegated ..").id(),
+            user_slice.id()
+        );
+
+        let mut dir_attr = delegated.getattr().await.expect("delegated getattr");
+        dir_attr.uid = Uid::new(1000);
+        dir_attr.gid = Gid::new(100);
+        dir_attr.permissions = FilePermissions::from_bits_retain(0o750);
+        delegated
+            .setattr(dir_attr)
+            .await
+            .expect("delegated dir setattr");
+        let got_dir = delegated.getattr().await.expect("delegated getattr after");
+        assert_eq!(got_dir.uid, Uid::new(1000));
+        assert_eq!(got_dir.gid, Gid::new(100));
+        assert_eq!(
+            got_dir.permissions,
+            FilePermissions::from_bits_retain(0o750)
+        );
+
+        let mut bad_dir = got_dir;
+        bad_dir.file_type = FileType::File;
+        assert_eq!(
+            delegated.setattr(bad_dir).await,
+            Err(KernelError::InvalidValue)
+        );
+
+        let procs = delegated
+            .lookup("cgroup.procs")
+            .await
+            .expect("cgroup.procs");
+        let mut file_attr = procs.getattr().await.expect("procs getattr");
+        file_attr.uid = Uid::new(1000);
+        file_attr.gid = Gid::new(100);
+        file_attr.permissions = FilePermissions::from_bits_retain(0o660);
+        procs.setattr(file_attr).await.expect("procs setattr");
+        let got_file = delegated
+            .lookup("cgroup.procs")
+            .await
+            .expect("procs re-lookup")
+            .getattr()
+            .await
+            .expect("procs getattr after");
+        assert_eq!(got_file.uid, Uid::new(1000));
+        assert_eq!(got_file.gid, Gid::new(100));
+        assert_eq!(
+            got_file.permissions,
+            FilePermissions::from_bits_retain(0o660)
+        );
+
+        let mut bad_file = got_file;
+        bad_file.file_type = FileType::Directory;
+        assert_eq!(
+            procs.setattr(bad_file).await,
+            Err(KernelError::InvalidValue)
+        );
     }
 }

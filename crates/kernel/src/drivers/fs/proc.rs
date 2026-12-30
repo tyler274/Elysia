@@ -217,7 +217,10 @@ impl SimpleFile for ProcTextFile {
         self.id
     }
     async fn getattr(&self) -> Result<FileAttr> {
-        Ok(static_attr(FileType::File, self.mode))
+        Ok(FileAttr {
+            id: self.id,
+            ..static_attr(FileType::File, self.mode)
+        })
     }
     async fn read(&self) -> Result<Vec<u8>> {
         match self.reader {

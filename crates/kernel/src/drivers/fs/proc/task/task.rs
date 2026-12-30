@@ -1,14 +1,13 @@
-use crate::drivers::fs::proc::task::ProcTaskInode;
-use crate::drivers::fs::proc::{proc_id, static_attr};
-use crate::process::{Tid, find_task_by_tid};
-use alloc::boxed::Box;
-use alloc::string::ToString;
-use alloc::sync::Arc;
-use alloc::vec::Vec;
+use crate::{
+    drivers::fs::proc::{proc_id, static_attr, task::ProcTaskInode},
+    process::{Tid, find_task_by_tid},
+};
+use alloc::{boxed::Box, string::ToString, sync::Arc, vec::Vec};
 use async_trait::async_trait;
-use elysia_lib::error::FsError;
-use elysia_lib::fs::attr::FileAttr;
-use elysia_lib::fs::{DirStream, Dirent, FileType, Inode, InodeId, SimpleDirStream};
+use elysia_lib::{
+    error::FsError,
+    fs::{DirStream, Dirent, FileType, Inode, InodeId, SimpleDirStream, attr::FileAttr},
+};
 
 pub struct ProcTaskDirInode {
     id: InodeId,
@@ -32,13 +31,13 @@ impl Inode for ProcTaskDirInode {
     }
 
     async fn lookup(&self, name: &str) -> elysia_lib::error::Result<Arc<dyn Inode>> {
-        let tid = match name.parse::<u32>() {
-            Ok(tid) => Tid(tid),
-            Err(_) => return Err(FsError::NotFound.into()),
-        };
-        let inode_id = proc_id(&[&self.tid.value().to_string(), &tid.value().to_string()]);
+        let tid = name
+            .parse::<u32>()
+            .map(Tid)
+            .map_err(|_| FsError::NotFound)?;
+        let id = proc_id(&[&self.tid.value().to_string(), &tid.value().to_string()]);
         find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
-        Ok(Arc::new(ProcTaskInode::new(self.tid, true, inode_id)))
+        Ok(Arc::new(ProcTaskInode::new(self.tid, true, id)))
     }
 
     async fn readdir(&self, start_offset: u64) -> elysia_lib::error::Result<Box<dyn DirStream>> {

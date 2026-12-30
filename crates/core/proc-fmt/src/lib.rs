@@ -37,7 +37,55 @@ pub const PROC_TASK_DIR_ENTRIES: &[(&str, u8)] = &[
     ("gid_map", 0),
     ("oom_score_adj", 0),
     ("mountinfo", 0),
+    ("ns", 1),
 ];
+
+/// Linux `PROC_MNT_INIT_INO` assigned to the initial mount namespace.
+pub const INIT_MNT_NS_INO: u64 = 0xF000_0001;
+
+/// Static directory entries exposed under `/proc/<pid>/ns/` (`kind`: `2` = symlink).
+pub const PROC_NS_DIR_ENTRIES: &[(&str, u8)] = &[("mnt", 2)];
+
+/// Static entries for `/proc/<pid>/` (`kind == 0`, includes `"task"`), `/proc/<pid>/task/<tid>/`
+/// (`kind == 1`), and `/proc/<pid>/ns/` (`kind == 2`).
+#[must_use]
+pub fn task_dir_entries(kind: u8) -> alloc::vec::Vec<(&'static str, u8)> {
+    match kind {
+        2 => PROC_NS_DIR_ENTRIES.to_vec(),
+        1 => PROC_TASK_DIR_ENTRIES.to_vec(),
+        _ => {
+            let mut out = PROC_TASK_DIR_ENTRIES.to_vec();
+            out.push(("task", 1));
+            out
+        }
+    }
+}
+
+/// Maps a `/proc/<pid>/ns/<name>` segment to its [`TaskFileType`].
+#[must_use]
+pub fn parse_ns_entry(name: &str) -> Option<TaskFileType> {
+    match name {
+        "mnt" => Some(TaskFileType::NsMnt),
+        _ => None,
+    }
+}
+
+/// Formats a `/proc/<pid>/ns/<kind>` magic-link target (`"<kind>:[<ino>]"`).
+#[must_use]
+pub fn format_ns_link(kind: &str, ino: u64) -> String {
+    alloc::format!("{kind}:[{ino}]")
+}
+
+/// Deterministically derives a non-pointer namespace inode in `0xF000_0002..=0xFFFF_FFFF`
+/// for a private mount namespace identity token.
+#[must_use]
+pub const fn derived_mnt_ns_ino(token: u64) -> u64 {
+    let mut x = token ^ 0x9E37_79B9_7F4A_7C15;
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    INIT_MNT_NS_INO + 1 + (x % 0x0FFF_FFFE)
+}
 
 /// Supported `/proc/<pid>/<name>` entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +120,8 @@ pub enum TaskFileType {
     OomScoreAdj,
     /// `/proc/<pid>/mountinfo`.
     Mountinfo,
+    /// `/proc/<pid>/ns/mnt` magic symlink.
+    NsMnt,
 }
 
 impl TaskFileType {
@@ -87,7 +137,7 @@ impl TaskFileType {
     /// Returns whether this entry is exposed as a symbolic link.
     #[must_use]
     pub const fn is_symlink(self) -> bool {
-        matches!(self, Self::Cwd | Self::Root | Self::Exe)
+        matches!(self, Self::Cwd | Self::Root | Self::Exe | Self::NsMnt)
     }
 }
 
@@ -805,6 +855,12 @@ pub enum ProcSysDir {
     Kernel,
     /// `/proc/sys/kernel/random`.
     KernelRandom,
+    /// `/proc/sys/net`.
+    SysNet,
+    /// `/proc/sys/net/ipv4`.
+    SysNetIpv4,
+    /// `/proc/sys/net/ipv6`.
+    SysNetIpv6,
     /// `/proc/net`.
     Net,
 }
@@ -841,12 +897,15 @@ impl ProcSysDir {
     pub fn lookup(self, name: &str) -> Option<ProcSysChild> {
         match (self, name) {
             (Self::Root, "kernel") => Some(ProcSysChild::Dir(Self::Kernel)),
+            (Self::Root, "net") => Some(ProcSysChild::Dir(Self::SysNet)),
             (Self::Kernel, "random") => Some(ProcSysChild::Dir(Self::KernelRandom)),
             (Self::Kernel, n) => SysctlKind::from_name(n).map(ProcSysChild::Sysctl),
             (Self::KernelRandom, "boot_id") => Some(ProcSysChild::Sysctl(SysctlKind::BootId)),
             (Self::KernelRandom, "entropy_avail") => {
                 Some(ProcSysChild::Sysctl(SysctlKind::EntropyAvail))
             }
+            (Self::SysNet, "ipv4") => Some(ProcSysChild::Dir(Self::SysNetIpv4)),
+            (Self::SysNet, "ipv6") => Some(ProcSysChild::Dir(Self::SysNetIpv6)),
             (Self::Net, "dev") => Some(ProcSysChild::Sysctl(SysctlKind::NetDev)),
             _ => None,
         }
@@ -859,6 +918,9 @@ impl ProcSysDir {
             Self::Root => &["sys"],
             Self::Kernel => &["sys", "kernel"],
             Self::KernelRandom => &["sys", "kernel", "random"],
+            Self::SysNet => &["sys", "net"],
+            Self::SysNetIpv4 => &["sys", "net", "ipv4"],
+            Self::SysNetIpv6 => &["sys", "net", "ipv6"],
             Self::Net => &["net"],
         }
     }
@@ -867,7 +929,10 @@ impl ProcSysDir {
     #[must_use]
     pub const fn entries(self) -> &'static [(&'static str, ProcSysChild)] {
         match self {
-            Self::Root => &[("kernel", ProcSysChild::Dir(Self::Kernel))],
+            Self::Root => &[
+                ("kernel", ProcSysChild::Dir(Self::Kernel)),
+                ("net", ProcSysChild::Dir(Self::SysNet)),
+            ],
             Self::Kernel => &[
                 ("modprobe", ProcSysChild::Sysctl(SysctlKind::Modprobe)),
                 ("domainname", ProcSysChild::Sysctl(SysctlKind::Domainname)),
@@ -881,6 +946,11 @@ impl ProcSysDir {
                     ProcSysChild::Sysctl(SysctlKind::EntropyAvail),
                 ),
             ],
+            Self::SysNet => &[
+                ("ipv4", ProcSysChild::Dir(Self::SysNetIpv4)),
+                ("ipv6", ProcSysChild::Dir(Self::SysNetIpv6)),
+            ],
+            Self::SysNetIpv4 | Self::SysNetIpv6 => &[],
             Self::Net => &[("dev", ProcSysChild::Sysctl(SysctlKind::NetDev))],
         }
     }
@@ -1597,6 +1667,45 @@ mod tests {
             ProcSysDir::Net.entries(),
             &[("dev", ProcSysChild::Sysctl(SysctlKind::NetDev))]
         );
+        assert_eq!(
+            ProcSysDir::Root.lookup("net"),
+            Some(ProcSysChild::Dir(ProcSysDir::SysNet))
+        );
+        assert_eq!(
+            ProcSysDir::SysNet.lookup("ipv4"),
+            Some(ProcSysChild::Dir(ProcSysDir::SysNetIpv4))
+        );
+        assert_eq!(
+            ProcSysDir::SysNet.lookup("ipv6"),
+            Some(ProcSysChild::Dir(ProcSysDir::SysNetIpv6))
+        );
+        assert_eq!(ProcSysDir::SysNet.lookup("nope"), None);
+        assert_eq!(ProcSysDir::SysNetIpv4.segments(), &["sys", "net", "ipv4"]);
+        assert_eq!(ProcSysDir::SysNetIpv6.segments(), &["sys", "net", "ipv6"]);
+        assert_eq!(
+            ProcSysDir::SysNet.entries(),
+            &[
+                ("ipv4", ProcSysChild::Dir(ProcSysDir::SysNetIpv4)),
+                ("ipv6", ProcSysChild::Dir(ProcSysDir::SysNetIpv6)),
+            ]
+        );
+        assert!(ProcSysDir::SysNetIpv4.entries().is_empty());
+        assert!(ProcSysDir::SysNetIpv6.entries().is_empty());
+        assert!(PROC_TASK_DIR_ENTRIES.contains(&("ns", 1)));
+        assert!(task_dir_entries(0).contains(&("task", 1)));
+        assert!(!task_dir_entries(1).contains(&("task", 1)));
+        assert_eq!(task_dir_entries(2), &[("mnt", 2)]);
+        assert_eq!(parse_ns_entry("mnt"), Some(TaskFileType::NsMnt));
+        assert_eq!(parse_ns_entry("nope"), None);
+        assert_eq!("mnt".parse::<TaskFileType>(), Err(()));
+        assert!(TaskFileType::NsMnt.is_symlink());
+        assert_eq!(format_ns_link("mnt", INIT_MNT_NS_INO), "mnt:[4026531841]");
+        let d1 = derived_mnt_ns_ino(0x1234);
+        let d2 = derived_mnt_ns_ino(0x1234);
+        let d3 = derived_mnt_ns_ino(0x5678);
+        assert_eq!(d1, d2);
+        assert_ne!(d1, d3);
+        assert!(d1 > INIT_MNT_NS_INO && d1 <= 0xFFFF_FFFF);
         assert!(SysctlKind::EntropyAvail.is_read_only());
         assert!(SysctlKind::NetDev.is_read_only());
         assert!(sys_info::read_static_sysctl(SysctlKind::EntropyAvail).is_some());
