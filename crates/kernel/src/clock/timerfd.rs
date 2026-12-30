@@ -124,14 +124,14 @@ async fn wait_until_ready(inner: Arc<TimerFdInner>) {
             if let Some(dl) = deadline {
                 dl.sleep().await;
             } else {
-                core::future::pending().await;
+                core::future::pending::<()>().await;
             }
         };
         let f_clk = async {
             if let Some(cg) = cancel_gen {
                 clock_was_set_since(cg).await;
             } else {
-                core::future::pending().await;
+                core::future::pending::<()>().await;
             }
         };
         let mut f_dl = core::pin::pin!(f_dl.fuse());
