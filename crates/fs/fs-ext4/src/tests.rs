@@ -869,6 +869,6 @@ fn unused_inodes_boundary_math_and_bg_wrap() {
         .map(|step| ext4plus::next_bg_id(3, step, count))
         .collect();
     assert_eq!(visited, vec![3, 4, 0, 1, 2]);
-    assert_eq!(ext4plus::next_bg_id(u32::MAX, 0, 3), u32::MAX % 3);
-    assert_eq!(ext4plus::next_bg_id(u32::MAX, 2, 3), (u32::MAX % 3 + 2) % 3);
+    assert_eq!(ext4plus::next_bg_id(u32::MAX, 0, 3), 0);
+    assert_eq!(ext4plus::next_bg_id(u32::MAX, 2, 3), 2);
 }
