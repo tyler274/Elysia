@@ -30,7 +30,7 @@ Zero external runtime dependencies (`loom` is dev-only under `cfg(loom)`).
   decoupler safety, and IOMMU region isolation.
 - Zero-`kani::assume` Kani harnesses (`src/kani_proofs.rs`), Loom DPOR tests
   (`src/loom_tests.rs`), Miri Tree Borrows strict-provenance leak-ON checks,
-  and standalone Verus SMT invariants (`formal/verus/w83e_fpga_mgr.rs`).
+  and standalone Verus SMT invariants (`proofs/verus/w83e_fpga_mgr.rs`).
 
 ## License
 

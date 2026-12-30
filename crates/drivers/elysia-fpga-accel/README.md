@@ -33,7 +33,7 @@ Physical FPGA bitstream execution is `[hardware-blocked]` in host-only CI.
 
 ## Verification
 
-- Standalone Verus proof: `formal/verus/w84b_fpga_accel.rs`
+- Standalone Verus proof: `proofs/verus/w84b_fpga_accel.rs`
 - Proof manifest drop-in: `formal/proof-manifest.d/w84b-fpga-accel.toml`
 - Kani harnesses: `src/kani_proofs.rs` (zero `kani::assume`)
 - Loom DPOR models: `src/loom_tests.rs`

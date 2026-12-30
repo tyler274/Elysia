@@ -28,4 +28,4 @@ strict IOMMU revocation state machines (`DAB-1429`, `M23.2`).
 - Miri (Tree Borrows, leak-ON): `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test -p elysia-hotplug-bus --lib`
 - Loom DPOR: `RUSTFLAGS="--cfg loom" cargo test -p elysia-hotplug-bus --lib loom_tests`
 - Kani: `cargo kani -p elysia-hotplug-bus --solver cadical`
-- Verus: `formal/verus/w83b_bus_hotplug_iommu.rs` (manifest: `formal/proof-manifest.d/w83b-bus-hotplug.toml`)
+- Verus: `proofs/verus/w83b_bus_hotplug_iommu.rs` (manifest: `proofs/manifest.toml`)

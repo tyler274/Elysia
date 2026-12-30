@@ -22,7 +22,7 @@ contract crate for Elysia (`MIT OR Apache-2.0`).
 - Host unit tests (`cargo test -p elysia-mlx5 --target x86_64-unknown-linux-gnu`),
   Miri Tree Borrows with strict provenance and leak detection enabled, Loom
   DPOR (`#[cfg(all(test, loom))]`), zero-`kani::assume` Kani harnesses, and
-  unbounded Verus SMT invariants in `formal/verus/mlx5_gpudirect_invariants.rs`.
+  unbounded Verus SMT invariants in `proofs/verus/mlx5_gpudirect_invariants.rs`.
 
 ## License
 
