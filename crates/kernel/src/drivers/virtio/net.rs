@@ -150,7 +150,7 @@ impl InterruptHandler for VirtioNetDevice {
         let status = self.dev.lock_save_irq().ack_interrupt();
         if !status.is_empty() {
             self.irq_count.fetch_add(1, Ordering::Relaxed);
-            crate::net::process_packets();
+            crate::net::request_poll();
         }
     }
 }

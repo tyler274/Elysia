@@ -5,7 +5,7 @@ use crate::per_cpu_shared;
 use crate::process::Tid;
 use crate::sync::{OnceLock, SpinLock};
 use alloc::boxed::Box;
-use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{collections::BTreeMap, sync::Arc};
 use core::{
     future::Future,
     ops::{Add, Sub},
@@ -180,7 +180,10 @@ impl InterruptHandler for SysTimer {
     fn handle_irq(&self, _desc: InterruptDescriptor) {
         let now = self.driver.now();
         let mg_next = crate::kernel::memguard::on_timer_tick(uptime().as_nanos() as u64);
-        let mut due: Vec<WakeupKind> = Vec::new();
+        // Drain due wakeups into a fixed stack array to avoid heap allocations in IRQ context.
+        let mut due: [Option<WakeupKind>; 64] = [const { None }; 64];
+        let mut due_len = 0usize;
+        let mut has_more_due = false;
 
         {
             let mut wake_q = WAKEUP_Q.get().lock_save_irq();
@@ -194,7 +197,12 @@ impl InterruptHandler for SysTimer {
 
             while let Some(entry) = wake_q.events.first_entry() {
                 if entry.key().0 <= now {
-                    due.push(entry.remove());
+                    if due_len >= due.len() {
+                        has_more_due = true;
+                        break;
+                    }
+                    due[due_len] = Some(entry.remove());
+                    due_len += 1;
                 } else {
                     break;
                 }
@@ -202,7 +210,8 @@ impl InterruptHandler for SysTimer {
 
             // Fallback periodic preemption tick in 50 ms, clamped by any active
             // MemGuard replenishment boundary on this core.
-            let fallback = self.driver.now() + Duration::from_millis(50);
+            let fallback =
+                self.driver.now() + Duration::from_millis(if has_more_due { 0 } else { 50 });
             let next_deadline = match (wake_q.earliest_deadline(), mg_next) {
                 (Some(a), Some(d)) => Some(a.min(now + d)),
                 (Some(a), None) => Some(a),
@@ -214,7 +223,7 @@ impl InterruptHandler for SysTimer {
 
         // Dispatch wakers and timer callbacks after dropping `wake_q` to
         // preserve lock ordering with the scheduler runqueue lock.
-        for what in due {
+        for what in due[..due_len].iter_mut().filter_map(Option::take) {
             match what {
                 WakeupKind::Task(waker) => waker.wake(),
                 WakeupKind::Timer(tid, timer_id, callback) => {
