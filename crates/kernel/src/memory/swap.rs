@@ -103,15 +103,14 @@ pub fn encode_arch_swap(entry: SwapPteEntry) -> Result<u64> {
     res.map_err(|_| KernelError::InvalidValue)
 }
 pub fn can_swap_vma_page(vma: &VMArea, mlocked: bool) -> bool {
-    let meta = AnonSwapMeta {
-        sensitivity: None,
-        vma_name: Some(vma.name()),
+    let vma_name =
+        (vma.name() == zswap::MEMFD_SECRET_VMA_NAME).then_some(zswap::MEMFD_SECRET_VMA_NAME);
+    anon_page_swappable(AnonSwapMeta {
+        vma_name,
         mlocked,
-        is_hard_rt: false,
-        is_dma_pinned: false,
-        is_vtl1_private: false,
-    };
-    anon_page_swappable(meta).is_ok()
+        ..AnonSwapMeta::default()
+    })
+    .is_ok()
 }
 pub fn format_proc_swaps() -> Vec<u8> {
     SWAP_STATE.get().map_or_else(
