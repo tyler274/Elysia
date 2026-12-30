@@ -330,6 +330,29 @@ impl Superblock {
         self.block_group_descriptor_size
     }
 
+    pub(crate) fn reserved_gdt_blocks(&self) -> u16 {
+        read_u16le(&self.data, 0xCE)
+    }
+
+    pub(crate) fn gdt_blocks(&self) -> u64 {
+        let total_bytes = u64::from(self.num_block_groups())
+            .saturating_mul(u64::from(self.block_group_descriptor_size()));
+        total_bytes.div_ceil(self.block_size().to_u64())
+    }
+
+    pub(crate) fn bg_has_super(&self, bg_id: u32) -> bool {
+        if !self
+            .read_only_compatible_features()
+            .contains(ReadOnlyCompatibleFeatures::SPARSE_SUPERBLOCKS)
+        {
+            return true;
+        }
+        if bg_id == 0 || bg_id == 1 {
+            return true;
+        }
+        is_power_of(bg_id, 3) || is_power_of(bg_id, 5) || is_power_of(bg_id, 7)
+    }
+
     /// Number of block groups in this filesystem
     pub fn num_block_groups(&self) -> u32 {
         self.num_block_groups
@@ -459,6 +482,19 @@ impl Superblock {
     pub fn mmp_block(&self) -> FsBlockIndex {
         read_u64le(&self.data, 0x168)
     }
+}
+
+fn is_power_of(mut val: u32, base: u32) -> bool {
+    if val < 1 || base <= 1 {
+        return false;
+    }
+    while val > 1 {
+        if !val.is_multiple_of(base) {
+            return false;
+        }
+        val /= base;
+    }
+    true
 }
 
 fn check_incompat_features(

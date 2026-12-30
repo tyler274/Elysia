@@ -1,10 +1,11 @@
 use crate::block_index::FsBlockIndex;
 use crate::checksum::Checksum;
+use crate::error::CorruptKind;
 use crate::{Ext4, Ext4Error};
 
 use crate::util::usize_from_u32;
 use alloc::vec;
-use core::ops::RangeBounds;
+use core::ops::{Bound, RangeBounds};
 
 fn calc_index(byte_index: u32, bit_index: u32) -> u32 {
     byte_index
@@ -66,6 +67,26 @@ impl BitmapHandle {
         Ok(())
     }
 
+    /// Overwrite the entire bitmap block with `data`.
+    #[maybe_async::maybe_async]
+    pub(crate) async fn write_full_block(
+        &self,
+        data: &[u8],
+        ext4: &Ext4,
+    ) -> Result<(), Ext4Error> {
+        let block_size = ext4.0.superblock.block_size().to_usize();
+        if data.len() != block_size {
+            return Err(CorruptKind::BlockWrite {
+                block_index: self.block,
+                original_block_index: self.block,
+                offset_within_block: 0,
+                write_len: data.len(),
+            }
+            .into());
+        }
+        ext4.write_to_block(self.block, 0, data).await
+    }
+
     /// Find the first bit in the bitmap with value `value`, and return its index.
     /// Returns `Ok(None)` if no such bit is found.
     #[maybe_async::maybe_async]
@@ -75,35 +96,26 @@ impl BitmapHandle {
         range: impl RangeBounds<u32>,
         ext4: &Ext4,
     ) -> Result<Option<u32>, Ext4Error> {
-        let mut dst = [0; 1];
-        for byte_index in 0..ext4.0.superblock.block_size().to_u32() {
-            ext4.read_from_block(self.block, byte_index, &mut dst)
-                .await?;
-            if value {
-                // Look for a bit with value 1.
-                if dst[0] != 0 {
-                    for bit_index in 0..8 {
-                        if (dst[0] & (1 << bit_index)) != 0 {
-                            let index = calc_index(byte_index, bit_index);
-                            if !range.contains(&(index)) {
-                                continue;
-                            }
-                            return Ok(Some(index));
-                        }
-                    }
+        let block_size_u32 = ext4.0.superblock.block_size().to_u32();
+        let mut buf = vec![0u8; usize_from_u32(block_size_u32)];
+        ext4.read_from_block(self.block, 0, &mut buf).await?;
+
+        for byte_index in 0..block_size_u32 {
+            let byte = buf[usize_from_u32(byte_index)];
+            if (value && byte == 0) || (!value && byte == 0xFF) {
+                continue;
+            }
+            for bit_index in 0..8 {
+                let index = calc_index(byte_index, bit_index);
+                match range.end_bound() {
+                    Bound::Excluded(&end) if index >= end => return Ok(None),
+                    Bound::Included(&end) if index > end => return Ok(None),
+                    _ => {}
                 }
-            } else {
-                // Look for a bit with value 0.
-                if dst[0] != 0xFF {
-                    for bit_index in 0..8 {
-                        if (dst[0] & (1 << bit_index)) == 0 {
-                            let index = calc_index(byte_index, bit_index);
-                            if !range.contains(&(index)) {
-                                continue;
-                            }
-                            return Ok(Some(index));
-                        }
-                    }
+                if ((byte & (1 << bit_index)) != 0) == value
+                    && range.contains(&index)
+                {
+                    return Ok(Some(index));
                 }
             }
         }
@@ -120,16 +132,29 @@ impl BitmapHandle {
         range: impl RangeBounds<u32>,
         ext4: &Ext4,
     ) -> Result<Option<u32>, Ext4Error> {
-        let mut dst = [0; 1];
-        let mut count: u32 = 0;
-        for byte_index in 0..ext4.0.superblock.block_size().to_u32() {
-            ext4.read_from_block(self.block, byte_index, &mut dst)
-                .await?;
-            for bit_index in 0..8 {
-                if ((dst[0] & (1 << bit_index)) != 0) == value {
-                    let index = calc_index(byte_index, bit_index);
+        if n == 0 {
+            return Ok(None);
+        }
+        let block_size_u32 = ext4.0.superblock.block_size().to_u32();
+        let mut buf = vec![0u8; usize_from_u32(block_size_u32)];
+        ext4.read_from_block(self.block, 0, &mut buf).await?;
 
-                    if !range.contains(&(index)) {
+        let mut count: u32 = 0;
+        for byte_index in 0..block_size_u32 {
+            let byte = buf[usize_from_u32(byte_index)];
+            if (value && byte == 0) || (!value && byte == 0xFF) {
+                count = 0;
+                continue;
+            }
+            for bit_index in 0..8 {
+                let index = calc_index(byte_index, bit_index);
+                match range.end_bound() {
+                    Bound::Excluded(&end) if index >= end => return Ok(None),
+                    Bound::Included(&end) if index > end => return Ok(None),
+                    _ => {}
+                }
+                if ((byte & (1 << bit_index)) != 0) == value {
+                    if !range.contains(&index) {
                         count = 0;
                         continue;
                     }
@@ -151,14 +176,11 @@ impl BitmapHandle {
         Ok(None)
     }
 
-    #[maybe_async::maybe_async]
-    pub(crate) async fn calc_checksum(
+    pub(crate) fn calc_checksum_from_bytes(
         &self,
+        data: &[u8],
         ext4: &Ext4,
-        block_group_index: u32,
-    ) -> Result<u32, Ext4Error> {
-        let mut dst = vec![0; ext4.0.superblock.block_size().to_usize()];
-        ext4.read_from_block(self.block, 0, &mut dst).await?;
+    ) -> u32 {
         let mut checksum =
             Checksum::with_seed(ext4.0.superblock.checksum_seed());
 
@@ -168,10 +190,22 @@ impl BitmapHandle {
             (usize_from_u32(inodes_per_group).checked_add(7).unwrap()) / 8
         } else {
             ext4.0.superblock.block_size().to_usize()
-        };
+        }
+        .min(data.len());
 
-        checksum.update(&dst[..bytes_to_hash]);
-        Ok(checksum.finalize())
+        checksum.update(&data[..bytes_to_hash]);
+        checksum.finalize()
+    }
+
+    #[maybe_async::maybe_async]
+    pub(crate) async fn calc_checksum(
+        &self,
+        ext4: &Ext4,
+        _block_group_index: u32,
+    ) -> Result<u32, Ext4Error> {
+        let mut dst = vec![0; ext4.0.superblock.block_size().to_usize()];
+        ext4.read_from_block(self.block, 0, &mut dst).await?;
+        Ok(self.calc_checksum_from_bytes(&dst, ext4))
     }
 }
 
