@@ -54,7 +54,7 @@ fn encode_page_req(page_idx: u64, sensitivity: u8, flags: u8, now_ms: u64, data:
     buf
 }
 
-fn zram_ioctl(fd: i32, req: libc::c_ulong, ptr: *mut libc::c_void) -> Result<i64, i32> {
+pub(crate) fn zram_ioctl(fd: i32, req: libc::c_ulong, ptr: *mut libc::c_void) -> Result<i64, i32> {
     let rc = unsafe { libc::ioctl(fd, req as _, ptr) };
     if rc < 0 {
         Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0))

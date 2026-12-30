@@ -10,7 +10,13 @@ use alloc::vec::Vec;
 use core::fmt::Write as _;
 
 use crate::PAGE_SIZE;
+use crate::mglru::{MglruReclaimer, ReclaimConfig, ReclaimPolicy};
+use crate::pool::{Compressor, ZswapPool};
+use crate::shrinker::{ShrinkerConfig, ZswapShrinker};
 use crate::uapi::{AnonSwapMeta, anon_page_swappable};
+use crate::watermark::{
+    MemoryTelemetry, ReclaimDirective, WatermarkConfig, WatermarkCoordinator, used_permille,
+};
 use crate::zram::{BackingDeviceKind, ZramError, check_swap_backing_allowed};
 
 /// Maximum number of concurrently active swap areas (fits in a 4-bit PTE type field).
@@ -131,6 +137,109 @@ pub fn classify_swap_path(path: &str) -> (BackingDeviceKind, Option<String>) {
         (BackingDeviceKind::Nvme, None)
     } else {
         (BackingDeviceKind::RawBlock, None)
+    }
+}
+
+/// Result of one cooperative reclaim evaluation and optional shrink pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReclaimPlan {
+    /// Cooperative ARC/`zswap`/writeback directive emitted by [`WatermarkCoordinator`].
+    pub directive: ReclaimDirective,
+    /// Logical pool keys selected by [`ZswapShrinker`] for direct bypass writeback.
+    pub writeback_keys: Vec<u64>,
+    /// Number of entries aged by [`MglruReclaimer`] during this pass.
+    pub aged_entries: usize,
+}
+
+/// Pure-safe cooperative reclaim pipeline unifying [`WatermarkCoordinator`],
+/// [`MglruReclaimer`], and [`ZswapShrinker`] (`DAB-3517` Batch 2).
+pub struct SwapReclaimPipeline {
+    /// Cooperative ARC / `zswap` watermark coordinator.
+    pub watermark: WatermarkCoordinator,
+    /// Multi-generational LRU tracker over compressed swap entries.
+    pub mglru: MglruReclaimer,
+    /// Hysteresis-gated proactive writeback shrinker.
+    pub shrinker: ZswapShrinker,
+}
+
+impl SwapReclaimPipeline {
+    /// Constructs a pipeline using validated default configs for `pool_capacity_bytes`.
+    pub fn with_pool_capacity(pool_capacity_bytes: u64) -> Result<Self, crate::ZswapError> {
+        let shrink_cfg = ShrinkerConfig {
+            pool_capacity_bytes,
+            ..ShrinkerConfig::default()
+        };
+        Ok(Self {
+            watermark: WatermarkCoordinator::new(WatermarkConfig::default())?,
+            mglru: MglruReclaimer::new(ReclaimConfig::default())?,
+            shrinker: ZswapShrinker::new(shrink_cfg)?,
+        })
+    }
+
+    /// Cheap lock-free check indicating whether free RAM crossed the elevated watermark.
+    #[must_use]
+    pub const fn should_reclaim(&self, total_pages: usize, free_pages: usize) -> bool {
+        if total_pages == 0 {
+            return false;
+        }
+        used_permille(total_pages as u64, free_pages as u64)
+            >= self.watermark.config().elevated_water_permille
+    }
+
+    /// Evaluates `telemetry` and, when pressured, runs a bounded `ZswapShrinker` +
+    /// `MglruReclaimer` pass returning the logical keys due for bypass writeback.
+    pub fn evaluate_and_plan(
+        &mut self,
+        telemetry: MemoryTelemetry,
+        now_ms: u64,
+    ) -> Result<ReclaimPlan, crate::ZswapError> {
+        let directive = self.watermark.evaluate(telemetry);
+        let emergency = matches!(directive.level, crate::watermark::PressureLevel::Critical);
+        if directive.zswap_writeback_pages == 0 && !emergency {
+            return Ok(ReclaimPlan {
+                directive,
+                writeback_keys: Vec::new(),
+                aged_entries: 0,
+            });
+        }
+        let report = self
+            .shrinker
+            .run_if_pressured(&mut self.mglru, now_ms, emergency)?;
+        Ok(ReclaimPlan {
+            directive,
+            writeback_keys: report.evicted_offsets,
+            aged_entries: report.aged_entries,
+        })
+    }
+
+    /// Stores an anonymous page through the sensitivity guard into `pool`, tracks
+    /// it in `mglru`, updates shrinker occupancy, and returns the encoded pool key.
+    pub fn admit_anon_page<C: Compressor>(
+        &mut self,
+        areas: &mut SwapAreaTable,
+        pool: &mut ZswapPool<C>,
+        page: &[u8],
+        meta: AnonSwapMeta,
+        now_ms: u64,
+    ) -> Result<(u8, u64), SwapAreaError> {
+        anon_page_swappable(meta).map_err(|_| SwapAreaError::InvalidOffset)?;
+        let (swap_type, offset) = areas.alloc_slot()?;
+        let pool_key = ((swap_type as u64) << 46) | offset;
+        if pool.store(pool_key, page).is_err() {
+            let _ = areas.free_slot(swap_type, offset);
+            return Err(SwapAreaError::NoSpace);
+        }
+        let compressed = pool.stats().slab.allocated_bytes.clamp(1, crate::PAGE_SIZE);
+        let _ = self.mglru.insert(pool_key, offset, compressed, now_ms);
+        self.shrinker.record_store_bytes(compressed as u64);
+        Ok((swap_type, offset))
+    }
+
+    /// Removes a swapped slot from `mglru` and updates shrinker occupancy on free/swap-in.
+    pub fn release_tracked_key(&mut self, pool_key: u64) {
+        if let Some(ev) = self.mglru.remove(pool_key) {
+            self.shrinker.record_free_bytes(ev.compressed_bytes as u64);
+        }
     }
 }
 
@@ -482,5 +591,61 @@ mod tests {
             }),
             Err(ZramError::NonSwappable)
         );
+    }
+
+    #[test]
+    fn reclaim_pipeline_admits_normal_refuses_secret_and_plans_writeback() {
+        let mut areas = SwapAreaTable::new();
+        areas
+            .swapon(SwapAreaSpec {
+                path: String::from("/dev/zvol/tank/swap"),
+                kind: BackingDeviceKind::RawBlock,
+                total_pages: 16,
+                priority: 10,
+                zfs_dataset: Some(String::from("tank/swap")),
+            })
+            .unwrap();
+        let mut pool = ZswapPool::with_rle(crate::pool::ZswapConfig {
+            max_pages: 64,
+            max_bytes: 64 * PAGE_SIZE,
+            reject_incompressible: false,
+        });
+        let mut pipe = SwapReclaimPipeline::with_pool_capacity(4 * PAGE_SIZE as u64).unwrap();
+        assert!(!pipe.should_reclaim(1000, 500));
+        assert!(pipe.should_reclaim(1000, 100));
+
+        let secret = AnonSwapMeta {
+            vma_name: Some(crate::MEMFD_SECRET_VMA_NAME),
+            ..AnonSwapMeta::default()
+        };
+        let page = [0x42u8; PAGE_SIZE];
+        assert!(
+            pipe.admit_anon_page(&mut areas, &mut pool, &page, secret, 10)
+                .is_err()
+        );
+        let (st, off) = pipe
+            .admit_anon_page(&mut areas, &mut pool, &page, AnonSwapMeta::default(), 10)
+            .expect("normal page admitted");
+        let plan = pipe
+            .evaluate_and_plan(
+                MemoryTelemetry {
+                    total_pages: 1000,
+                    free_pages: 50,
+                    arc_pages: 300,
+                    arc_clean_pages: 200,
+                    anon_cold_pages: 200,
+                    zswap_pages: 1,
+                    zswap_max_pages: 64,
+                    swap_backing_free_pages: 512,
+                },
+                10_000,
+            )
+            .expect("plan ok");
+        assert!(plan.directive.zswap_writeback_pages > 0 || plan.directive.arc_shrink_pages > 0);
+        let key = ((st as u64) << 46) | off;
+        pipe.release_tracked_key(key);
+        pool.free(key).unwrap();
+        areas.free_slot(st, off).unwrap();
+        assert!(areas.swapoff("/dev/zvol/tank/swap").is_ok());
     }
 }

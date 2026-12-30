@@ -9,6 +9,7 @@ on:
       - 'tests/4fs-conformance-baseline.json'
       - 'scripts/verify_uefi_secureboot.sh'
       - 'scripts/verify_ovmf_swtpm_encrypted_rpool.sh'
+      - 'usertest/src/swap_stress.rs'
       - '.github/workflows/verification-gates.yml'
   pull_request:
     branches: [ master ]
@@ -18,6 +19,7 @@ on:
       - 'tests/4fs-conformance-baseline.json'
       - 'scripts/verify_uefi_secureboot.sh'
       - 'scripts/verify_ovmf_swtpm_encrypted_rpool.sh'
+      - 'usertest/src/swap_stress.rs'
       - '.github/workflows/verification-gates.yml'
   workflow_dispatch:
     inputs:
@@ -155,6 +157,29 @@ jobs:
           set -euo pipefail
           bash -n scripts/verify_uefi_secureboot.sh
           bash -n scripts/verify_ovmf_swtpm_encrypted_rpool.sh
+
+  swap-stress-gate:
+    name: Swap deadlock stress contract check (DAB-3517)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify swap_stress.rs schema keys
+        run: |
+          set -euo pipefail
+          test -f usertest/src/swap_stress.rs
+          for key in SWAP_STRESS_JSON alloc_count txg_wait_count arc_alloc_count zil_commit_count non_swappable_refusals ebusy_snapshot ebusy_destroy checksum_mismatches swapoff_ok max_latency_us; do
+            grep -q "${key}" usertest/src/swap_stress.rs
+          done
 
   uefi-secureboot-live:
     name: UEFI Secure Boot live harness (workflow_dispatch)

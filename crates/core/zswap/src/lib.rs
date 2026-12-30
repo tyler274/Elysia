@@ -45,8 +45,8 @@ pub use codecs::{
     ZstdLightCodec, exceeds_ratio_threshold, max_compressed_bytes,
 };
 pub use kernel_swap::{
-    MAX_SWAP_AREAS, SwapAreaEntry, SwapAreaError, SwapAreaSpec, SwapAreaTable, classify_swap_path,
-    zfs_name_conflicts_with_pinned,
+    MAX_SWAP_AREAS, ReclaimPlan, SwapAreaEntry, SwapAreaError, SwapAreaSpec, SwapAreaTable,
+    SwapReclaimPipeline, classify_swap_path, zfs_name_conflicts_with_pinned,
 };
 pub use mglru::{
     AnyReclaimer, ClassicLruReclaimer, DEFAULT_ACTIVE_RATIO_PERMILLE, DEFAULT_MIN_TTL_MS,

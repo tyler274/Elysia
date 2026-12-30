@@ -30,7 +30,41 @@ impl RecursiveTeardownWalker for L3Table {
         Control: FnMut(&TeardownEntry) -> TeardownAction,
         Dealloc: FnMut(PhysMemoryRegion),
     {
-        pg_ops::tear_down_leaf_table(table_pa, ctx, base_va, depth, control, deallocator)
+        pg_ops::tear_down_leaf_table_with_swap(
+            table_pa,
+            ctx,
+            base_va,
+            depth,
+            control,
+            deallocator,
+            &mut |_| {},
+        )
+    }
+
+    fn tear_down_with_swap<Control, Dealloc, PM, I>(
+        table_pa: TPA<PgTableArray<Self>>,
+        ctx: &mut WalkContext<PM, I>,
+        base_va: VA,
+        depth: u8,
+        control: &mut Control,
+        deallocator: &mut Dealloc,
+        on_swap: &mut dyn FnMut(u64),
+    ) -> Result<()>
+    where
+        PM: PageTableMapper,
+        I: TLBInvalidator,
+        Control: FnMut(&TeardownEntry) -> TeardownAction,
+        Dealloc: FnMut(PhysMemoryRegion),
+    {
+        pg_ops::tear_down_leaf_table_with_swap(
+            table_pa,
+            ctx,
+            base_va,
+            depth,
+            control,
+            deallocator,
+            on_swap,
+        )
     }
 }
 
@@ -69,9 +103,32 @@ where
     Control: FnMut(&TeardownEntry) -> TeardownAction,
     Dealloc: FnMut(PhysMemoryRegion),
 {
-    // L0Descriptor cannot encode block mappings, so iterate entries explicitly
-    // rather than relying on the blanket RecursiveTeardownWalker impl.
-    pg_ops::tear_down_root_table(l0_table, ctx, |va| va, control, deallocator)
+    pg_ops::tear_down_root_table_with_swap(
+        l0_table,
+        ctx,
+        |va| va,
+        control,
+        deallocator,
+        &mut |_| {},
+    )
+}
+
+/// Like [`tear_down_address_space`], invoking `on_swap` for each non-zero
+/// hardware-invalid leaf descriptor so swap slots are released on exit.
+pub fn tear_down_address_space_with_swap<Control, Dealloc, PM, I>(
+    l0_table: TPA<PgTableArray<L0Table>>,
+    ctx: &mut WalkContext<PM, I>,
+    control: Control,
+    deallocator: Dealloc,
+    on_swap: &mut dyn FnMut(u64),
+) -> Result<()>
+where
+    PM: PageTableMapper,
+    I: TLBInvalidator,
+    Control: FnMut(&TeardownEntry) -> TeardownAction,
+    Dealloc: FnMut(PhysMemoryRegion),
+{
+    pg_ops::tear_down_root_table_with_swap(l0_table, ctx, |va| va, control, deallocator, on_swap)
 }
 
 #[cfg(test)]

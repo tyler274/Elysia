@@ -8,7 +8,7 @@
   ],
   "max": {
     "rs_files": 342,
-    "total_lines": 86886,
+    "total_lines": 86996,
     "non_wiring_lines": 68773,
     "atomic_refs": 458,
     "ordering_refs": 544
