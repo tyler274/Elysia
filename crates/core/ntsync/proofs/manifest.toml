@@ -1,0 +1,9 @@
+# Colocated proof manifest for crates/core/ntsync (M63.3 Batch 1, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/ntsync_conformance_invariants.rs"
+targets = ["../src/lib.rs", "../src/uapi.rs", "../src/object.rs", "../src/device.rs"]
+symbols = ["EOWNERDEAD", "NTSYNC_MAX_WAIT_COUNT", "NTSYNC_WAIT_REALTIME", "NtsyncDevice", "ObjState", "acquire_all"]
+constants = { NTSYNC_MAX_WAIT_COUNT = 64, NTSYNC_WAIT_REALTIME = 1, EOWNERDEAD = 130 }
+binding = "model-bound"

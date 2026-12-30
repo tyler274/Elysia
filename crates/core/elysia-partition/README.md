@@ -26,4 +26,4 @@ to provide:
 - Miri: `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test -p elysia-partition --target x86_64-unknown-linux-gnu --lib`
 - Loom DPOR: `RUSTFLAGS="--cfg loom" LOOM_MAX_PREEMPTIONS=2 cargo test -p elysia-partition --target x86_64-unknown-linux-gnu --release --lib`
 - Kani: `cargo kani -p elysia-partition --solver cadical -j`
-- Verus: `verus formal/verus/elysia_partition_invariants.rs`
+- Verus: `verus crates/core/elysia-partition/proofs/verus/elysia_partition_invariants.rs`

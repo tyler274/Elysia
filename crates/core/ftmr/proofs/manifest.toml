@@ -1,0 +1,9 @@
+# Colocated proof manifest for crates/core/ftmr (M63.3 Batch 1, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/ftmr_lockstep_seu_invariants.rs"
+targets = ["../src/lockstep.rs", "../src/reintegration.rs"]
+symbols = ["LockstepMode", "LockstepController", "SafetyIslandWatchdog", "DissimilarComMon", "ReplicaLifecycle", "SeuReintegrationController"]
+constants = { MAX_STAGGER_CYCLES = 4, MAX_MISMATCH_THRESHOLD = 8, MAX_REINTEGRATION_LIMIT = 16 }
+binding = "model-bound"

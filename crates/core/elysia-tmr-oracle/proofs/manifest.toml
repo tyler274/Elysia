@@ -1,0 +1,9 @@
+# Colocated proof manifest for crates/core/elysia-tmr-oracle (M63.3 Batch 1, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/tmr_wcet_oracle_invariants.rs"
+targets = ["../src/oracle.rs", "../src/wcet.rs", "../src/campaign.rs"]
+symbols = ["TmrVmOracle", "OracleState", "AtomicOracleLatch", "WcetEvaluator", "WcetVerdict", "FaultCampaignRunner", "AtomicCampaignCounter"]
+constants = { MAX_WCET_SAMPLES = 64, MAX_CAMPAIGN_CASES = 32 }
+binding = "model-bound"

@@ -1,0 +1,16 @@
+# Colocated proof manifest for crates/core/memory (M63.3 Batch 1, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/mseal_xom_invariants.rs"
+targets = ["../src/mseal_xom.rs"]
+symbols = ["MsealLatch", "PkeyAllocator", "Aarch64XomPerm", "encode_pkru_xom"]
+constants = { SEAL_MSEAL = 1, SEAL_IMMUTABLE = 2, SEAL_TEXT_WX = 4, PKEY_COUNT = 16 }
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/rand_kva_guard_invariants.rs"
+targets = ["../src/rand_kva_guard.rs"]
+symbols = ["KvaArch", "KvaRegionKind", "GuardedRegion", "RandKvaGuardState", "compute_randomized_base", "entropy_bits_for_window", "overlaps_removed_direct_map"]
+constants = { MIN_KVA_ENTROPY_BITS = 16, X86_64_REMOVED_DIRECT_MAP_BASE = 18446612682070032384, X86_64_REMOVED_DIRECT_MAP_SIZE = 70368744177664, ARM64_REMOVED_DIRECT_MAP_BASE = 18446462598732840960, ARM64_REMOVED_DIRECT_MAP_SIZE = 70368744177664, MIN_LEAD_GUARD_PAGES = 1, MIN_TRAIL_GUARD_PAGES = 1 }
+binding = "model-bound"

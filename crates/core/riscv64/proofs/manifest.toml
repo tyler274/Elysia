@@ -1,0 +1,14 @@
+# Colocated proof manifest for crates/core/riscv64 (M63.3 Batch 1, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "lean/M51_1Riscv64Arch.lean"
+targets = ["../src/hwprobe.rs", "../src/irq.rs", "../src/rvv.rs", "../src/sbi.rs"]
+symbols = ["priority_is_masked", "next_timer_deadline", "validate_hwprobe_args", "context_bytes", "can_start", "can_stop"]
+binding = "model-bound"
+
+[[entry]]
+proof = "verus/m51_1_riscv64_arch.rs"
+targets = ["../src/hwprobe.rs", "../src/irq.rs", "../src/trap.rs", "../src/rvv.rs", "../src/sbi.rs"]
+symbols = ["priority_is_masked", "next_timer_deadline", "validate_hwprobe_args", "prepare_user_return", "validate_hart_start_addr", "context_bytes", "can_start", "can_stop"]
+binding = "model-bound"

@@ -1,0 +1,9 @@
+# Colocated proof manifest for crates/core/elysia-ostd (M63.3 Batch 1, Refs DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/w79g_uaccess_fixup_invariants.rs"
+targets = ["../src/uaccess_fixup.rs"]
+symbols = ["UAccessResult", "UAccessOutcome", "from_status", "reclaim_deferred_fault_ptrs", "reclaim_deferred_fault", "drop_deferred_fault", "poll_uaccess"]
+constants = {}
+binding = "model-bound"
