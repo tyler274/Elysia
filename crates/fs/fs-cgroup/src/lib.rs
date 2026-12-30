@@ -1888,10 +1888,7 @@ mod tests {
         let got_dir = delegated.getattr().await.expect("delegated getattr after");
         assert_eq!(u32::from(got_dir.uid), 1000);
         assert_eq!(u32::from(got_dir.gid), 100);
-        assert_eq!(
-            got_dir.permissions,
-            FilePermissions::from_bits_retain(0o750)
-        );
+        assert_eq!(got_dir.permissions.bits(), 0o750);
 
         let mut bad_dir = got_dir;
         bad_dir.file_type = FileType::File;
@@ -1918,10 +1915,7 @@ mod tests {
             .expect("procs getattr after");
         assert_eq!(u32::from(got_file.uid), 1000);
         assert_eq!(u32::from(got_file.gid), 100);
-        assert_eq!(
-            got_file.permissions,
-            FilePermissions::from_bits_retain(0o660)
-        );
+        assert_eq!(got_file.permissions.bits(), 0o660);
 
         let mut bad_file = got_file;
         bad_file.file_type = FileType::Directory;
