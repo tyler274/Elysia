@@ -527,3 +527,54 @@ fn kani_nft_expr_reg_and_cmp_bounds() {
     let op: u32 = kani::any();
     assert_eq!(is_valid_cmp_op(op), op <= NFT_CMP_GTE);
 }
+
+#[kani::proof]
+#[kani::solver(cadical)]
+#[kani::unwind(4)]
+fn kani_ipv6_frag_latch_and_ah_bounds() {
+    use crate::packet::PacketError;
+
+    // 40-byte IPv6 header + 2 chained extension headers (16 bytes) = 56 bytes max.
+    let mut pkt = [0u8; 56];
+    pkt[0] = 0x60;
+    let h1_kind = match kani::any::<u8>() & 0x03 {
+        0 => 44u8,
+        1 => 51u8,
+        2 => 0u8,
+        _ => 60u8,
+    };
+    let h2_kind = match kani::any::<u8>() & 0x03 {
+        0 => 44u8,
+        1 => 51u8,
+        2 => 6u8,
+        _ => 59u8,
+    };
+    pkt[4..6].copy_from_slice(&16u16.to_be_bytes());
+    pkt[6] = h1_kind;
+    pkt[40] = h2_kind;
+    pkt[41] = kani::any::<u8>() & 0x03;
+    pkt[42] = kani::any::<u8>();
+    pkt[43] = kani::any::<u8>();
+    pkt[48] = 59; // No Next Header
+    pkt[49] = kani::any::<u8>() & 0x03;
+    pkt[50] = kani::any::<u8>();
+    pkt[51] = kani::any::<u8>();
+
+    let res = parse_ip_packet(&pkt);
+    if h1_kind == 44 && h2_kind == 44 {
+        assert_eq!(res, Err(PacketError::DuplicateFragHeader));
+    }
+    if let Ok(parsed) = res
+        && h1_kind == 44
+    {
+        let off1 = u16::from_be_bytes([pkt[42], pkt[43]]) >> 3;
+        let mf1 = (pkt[43] & 0x01) != 0;
+        if off1 != 0 || mf1 {
+            assert!(parsed.is_fragment);
+        }
+        if off1 != 0 {
+            assert_eq!(parsed.src_port, 0);
+            assert_eq!(parsed.dst_port, 0);
+        }
+    }
+}

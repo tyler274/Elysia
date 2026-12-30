@@ -23,6 +23,8 @@ pub enum PacketError {
     InvalidUdpLength,
     /// Too many IPv6 extension headers were encountered.
     TooManyExtHeaders,
+    /// More than one IPv6 Fragment header (`44`) was encountered (RFC 8200 section 4.5).
+    DuplicateFragHeader,
     /// Unrecognized or unsupported network state during parsing.
     UnsupportedProtocol,
 }
@@ -566,6 +568,7 @@ fn parse_ipv6(buf: &[u8]) -> Result<ParsedPacket, PacketError> {
     let dst_ip = IpAddr::V6(dst_bytes);
 
     let mut offset = 40usize;
+    let mut seen_frag = false;
     let mut is_fragment = false;
     let mut ext_count = 0usize;
 
@@ -577,7 +580,7 @@ fn parse_ipv6(buf: &[u8]) -> Result<ParsedPacket, PacketError> {
                     return Err(PacketError::TooManyExtHeaders);
                 }
                 ext_count += 1;
-                if offset + 2 > total_len {
+                if offset.checked_add(2).is_none_or(|end| end > total_len) {
                     return Err(PacketError::Truncated);
                 }
                 let ext_next = buf[offset];
@@ -593,23 +596,53 @@ fn parse_ipv6(buf: &[u8]) -> Result<ParsedPacket, PacketError> {
                 }
                 next_hdr = ext_next;
             }
-            // Fragment header (44)
-            44 => {
+            // Authentication Header (51, RFC 4302 section 2.2: length in 4-byte units minus 2).
+            51 => {
                 if ext_count >= MAX_IPV6_EXT_HDRS {
                     return Err(PacketError::TooManyExtHeaders);
                 }
                 ext_count += 1;
-                if offset + 8 > total_len {
+                if offset.checked_add(2).is_none_or(|end| end > total_len) {
+                    return Err(PacketError::Truncated);
+                }
+                let ext_next = buf[offset];
+                let hdr_len = (buf[offset + 1] as usize)
+                    .checked_add(2)
+                    .and_then(|v| v.checked_mul(4))
+                    .ok_or(PacketError::LengthMismatch)?;
+                offset = offset
+                    .checked_add(hdr_len)
+                    .ok_or(PacketError::LengthMismatch)?;
+                if offset > total_len {
+                    return Err(PacketError::Truncated);
+                }
+                next_hdr = ext_next;
+            }
+            // Fragment header (44, RFC 8200 section 4.5: at most one per packet).
+            44 => {
+                if seen_frag {
+                    return Err(PacketError::DuplicateFragHeader);
+                }
+                seen_frag = true;
+                if ext_count >= MAX_IPV6_EXT_HDRS {
+                    return Err(PacketError::TooManyExtHeaders);
+                }
+                ext_count += 1;
+                if offset.checked_add(8).is_none_or(|end| end > total_len) {
                     return Err(PacketError::Truncated);
                 }
                 let ext_next = buf[offset];
                 let frag_off_flags = u16::from_be_bytes([buf[offset + 2], buf[offset + 3]]);
                 let frag_offset = frag_off_flags >> 3;
                 let more_frags = (frag_off_flags & 0x0001) != 0;
-                is_fragment = frag_offset != 0 || more_frags;
+                // Latch monotonically so a subsequent header can never clear fragment status.
+                is_fragment |= frag_offset != 0 || more_frags;
                 offset += 8;
                 next_hdr = ext_next;
                 if frag_offset != 0 {
+                    if next_hdr == 44 {
+                        return Err(PacketError::DuplicateFragHeader);
+                    }
                     return Ok(ParsedPacket {
                         src_ip,
                         dst_ip,
