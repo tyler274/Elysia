@@ -141,6 +141,51 @@ fn loom_async_mutex_contention_and_cancel_drop() {
 }
 
 #[test]
+fn loom_async_mutex_fifo_handoff_blocks_barging() {
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(1);
+    builder.max_branches = 10_000;
+    builder.check(|| {
+        let mutex = Arc::new(Mutex::<usize, MockCpuOps>::new(0));
+        let holder_guard = block_on(mutex.lock());
+
+        // Queue waiter W1 at the head of the FIFO queue while the lock is held.
+        let mut fut_w1 = pin!(mutex.lock());
+        assert!(matches!(
+            fut_w1
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        ));
+
+        // Release holder: ownership transfers exclusively to W1 (`granted_to`).
+        drop(holder_guard);
+
+        // A concurrent barger must NOT steal the lock from W1.
+        let m_barger = Arc::clone(&mutex);
+        let barger = thread::spawn(move || {
+            let mut g = block_on(m_barger.lock());
+            assert_eq!(*g, 1, "barger must run strictly after granted waiter W1");
+            *g = 2;
+        });
+
+        let Poll::Ready(mut g1) = fut_w1
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!("granted waiter W1 must acquire immediately on next poll");
+        };
+        assert_eq!(*g1, 0);
+        *g1 = 1;
+        drop(g1);
+
+        barger.join().unwrap();
+        let final_g = block_on(mutex.lock());
+        assert_eq!(*final_g, 2);
+    });
+}
+
+#[test]
 fn loom_async_rwlock_readers_writers_exclusion() {
     let mut builder = loom::model::Builder::new();
     builder.preemption_bound = Some(1);
