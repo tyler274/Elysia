@@ -11,11 +11,6 @@ use virtio_vsock::{AtomicVsockLatch, VMADDR_CID_LOCAL, VsockRing};
 static VSOCK_LATCH: AtomicVsockLatch = AtomicVsockLatch::new();
 static VSOCK_INFO: SpinLock<(u32, bool, u16)> = SpinLock::new((VMADDR_CID_LOCAL as u32, false, 0));
 
-/// Returns the active local `AF_VSOCK` CID (`VMADDR_CID_LOCAL = 1` when unattached).
-pub fn local_cid() -> u32 {
-    VSOCK_INFO.lock_save_irq().0
-}
-
 /// Returns `true` when a `virtio-vsock` transport was probed and validated.
 #[allow(dead_code)]
 pub fn is_device_present() -> bool {

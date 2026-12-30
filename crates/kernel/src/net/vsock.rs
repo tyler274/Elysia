@@ -244,7 +244,7 @@ impl SocketOps for VsockSocket {
     }
     async fn ioctl(&mut self, _c: &mut FileCtx, request: usize, argp: usize) -> Result<usize> {
         if request == IOCTL_VM_SOCKETS_GET_LOCAL_CID {
-            let cid = crate::drivers::virtio::vsock::local_cid().to_le_bytes();
+            let cid = broker().lock_save_irq().local_cid().to_le_bytes();
             copy_to_user_slice(&cid, UA::from_value(argp)).await?;
             return Ok(0);
         }
