@@ -1,7 +1,7 @@
 //! Clean-room Darwin BSD syscall dispatch, `mach_msg2`, `kqueue`, and
 //! `libdispatch` capability-bounded ABI contracts plus APFS-to-ZFS hooks.
 
-use crate::MachoError;
+use super::MachoError;
 
 /// Shift placing the Darwin syscall class nibble in the upper byte.
 pub const BSD_SYSCALL_CLASS_SHIFT: u32 = 24;

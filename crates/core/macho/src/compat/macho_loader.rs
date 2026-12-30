@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use crate::MachoError;
+use super::MachoError;
 
 /// Fat32 universal binary magic (big-endian on disk).
 pub const FAT_MAGIC: u32 = 0xCAFE_BABE;

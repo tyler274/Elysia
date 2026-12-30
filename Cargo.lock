@@ -954,13 +954,6 @@ name = "elysia-linuxkpi"
 version = "0.1.1"
 
 [[package]]
-name = "elysia-macho"
-version = "0.1.0"
-dependencies = [
- "loom",
-]
-
-[[package]]
 name = "elysia-macros"
 version = "0.1.1"
 dependencies = [

@@ -1,15 +1,15 @@
 //! Zero-`assume` Kani bounded model-checking proofs for `elysia-macho`.
 
-use crate::bridges::{
+use super::bridges::{
     CoreAudioStreamDesc, MAX_AUDIO_CHANNELS, MAX_AUDIO_FRAMES, MAX_AUDIO_SAMPLE_RATE,
     MIN_AUDIO_SAMPLE_RATE, validate_coreaudio_stream,
 };
-use crate::darwin_ipc::{
+use super::darwin_ipc::{
     CAP_BSD_FS, CAP_BSD_PROC, CAP_MACH_IPC, MAX_MACH_MSG_BYTES, MachMsg2Header,
     decode_darwin_syscall, validate_mach_msg2,
 };
-use crate::latch::{DARWIN_EPOCH_MASK, pack_darwin_latch, unpack_darwin_latch};
-use crate::macho_loader::{
+use super::latch::{DARWIN_EPOCH_MASK, pack_darwin_latch, unpack_darwin_latch};
+use super::macho_loader::{
     VM_PROT_EXECUTE, VM_PROT_WRITE, resolve_chained_rebase, validate_wx_prot,
 };
 

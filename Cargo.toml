@@ -16,7 +16,6 @@ exclude = [
     "crates/virt/elysia-riscv64-virt",
 ]
 members = [
-    "crates/compat/macho",
     "crates/tools/elysia-xtask",
     "crates/security/cve-proofs",
     "crates/drivers/drm",

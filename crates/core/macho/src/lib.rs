@@ -13,6 +13,7 @@ extern crate alloc;
 
 pub mod chained_fixups;
 pub mod codesig;
+pub mod compat;
 pub mod darwin_abi;
 pub mod header;
 pub mod load_cmd;

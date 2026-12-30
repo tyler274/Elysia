@@ -1,7 +1,7 @@
 //! Clean-room CoreAudio to `elysian-pipewire` and Metal (`MTLB` / AIR) to
 //! Vulkan 1.3 SPIR-V lowering trait and validation contracts.
 
-use crate::MachoError;
+use super::MachoError;
 
 /// Minimum supported CoreAudio sample rate in Hz.
 pub const MIN_AUDIO_SAMPLE_RATE: u32 = 8_000;

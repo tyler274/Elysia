@@ -1,9 +1,9 @@
-//! Loom DPOR concurrency verification for [`crate::latch::AtomicDarwinLatch`].
+//! Loom DPOR concurrency verification for [`super::latch::AtomicDarwinLatch`].
 
 use loom::sync::Arc;
 use loom::thread;
 
-use crate::latch::AtomicDarwinLatch;
+use super::latch::AtomicDarwinLatch;
 
 #[test]
 fn loom_darwin_latch_fault_absorbs_slice_load() {
