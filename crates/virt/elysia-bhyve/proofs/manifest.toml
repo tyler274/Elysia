@@ -1,10 +1,10 @@
-# Drop-in proof manifest entry for Wave 72 Track 72E (DAB-114, DAB-1213).
+# Colocated proof manifest for crates/virt/elysia-bhyve (relative paths resolve from proofs/).
 
 [[entry]]
-proof = "formal/verus/w72e_bhyve_rv64_sigframe_invariants.rs"
+proof = "verus/w72e_bhyve_rv64_sigframe_invariants.rs"
 targets = [
-  "crates/virt/elysia-bhyve/src/exit_guard.rs",
-  "crates/virt/elysia-riscv64-virt/src/sigframe.rs",
+  "../src/exit_guard.rs",
+  "../../elysia-riscv64-virt/src/sigframe.rs",
 ]
 symbols = [
   "validate_io_exit",
