@@ -28,7 +28,7 @@ use crate::memory::uaccess::{copy_from_user_slice, copy_to_user, copy_to_user_sl
 use crate::process::fd_table::{Fd, FdFlags};
 use crate::sched::syscall_ctx::ProcessCtx;
 use crate::sync::SpinLock;
-use itimer::{ITIMERSPEC_SIZE, decode_itimerspec, encode_duration_pair};
+use itimer::{ITIMERSPEC_SIZE, decode_duration_pair, encode_duration_pair};
 
 fn clock_from_id(id: ClockId) -> Result<TimerClock> {
     match itimer::PosixTimerClock::from_clock_id(id) {
@@ -289,11 +289,8 @@ pub async fn sys_timerfd_settime(
     }
     let mut raw = [0u8; ITIMERSPEC_SIZE];
     copy_from_user_slice(UA::from_value(new_value.value()), &mut raw).await?;
-    let raw_spec = decode_itimerspec(&raw).map_err(|_| KernelError::InvalidValue)?;
-    let spec = TimerSpec {
-        interval: Duration::from_nanos(raw_spec.interval_ns),
-        value: Duration::from_nanos(raw_spec.value_ns),
-    };
+    let (interval, value) = decode_duration_pair(&raw).map_err(|_| KernelError::InvalidValue)?;
+    let spec = TimerSpec { interval, value };
     let old = with_timerfd(ctx, fd, |t| t.settime(flags, spec)).await?;
     if !old_value.is_null() {
         let enc = encode_duration_pair(old.interval, old.value);
