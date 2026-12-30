@@ -177,7 +177,7 @@ pub const fn classify_pool_destroy_status(is_read_only_mount: bool, force: bool)
     } else if !force {
         ReplyStatus::Busy
     } else {
-        ReplyStatus::NotSupported
+        ReplyStatus::Ok
     }
 }
 
@@ -596,8 +596,25 @@ where
         ),
         ZfsIoctlRequest::PoolDestroy(r) => {
             if let Some(m) = find_mount_for_pool(mounts, &r.pool_name) {
-                let is_ro = m.with_rw(false, |_, w| w.is_none())?;
-                (classify_pool_destroy_status(is_ro, r.force), 0, 0, 0)
+                let is_raidz = m.dev().is_raidz();
+                m.with_rw(false, |txg, writer| {
+                    let st = classify_pool_destroy_status(writer.is_none(), r.force);
+                    if st != ReplyStatus::Ok {
+                        return (st, 0, 0, 0);
+                    }
+                    if is_raidz {
+                        return (ReplyStatus::NotSupported, 0, 0, 0);
+                    }
+                    let mut dev = m.dev().clone();
+                    match elysia_zfs::pool_ops::clear_vdev_labels(&mut dev) {
+                        Ok(cleared) => {
+                            // Drop the live TXG writer only after label wipe + flush succeed.
+                            writer.take();
+                            (ReplyStatus::Ok, txg, 0, cleared as u64)
+                        }
+                        Err(_) => (ReplyStatus::IoChecksum, txg, 1, 0),
+                    }
+                })?
             } else {
                 (ReplyStatus::NotFound, 0, 0, 0)
             }
@@ -1238,10 +1255,7 @@ mod tests {
             classify_pool_destroy_status(false, false),
             ReplyStatus::Busy
         );
-        assert_eq!(
-            classify_pool_destroy_status(false, true),
-            ReplyStatus::NotSupported
-        );
+        assert_eq!(classify_pool_destroy_status(false, true), ReplyStatus::Ok);
         assert!(exact_pool_name_matches("tank", "tank"));
         assert!(!exact_pool_name_matches("tank", ""));
         assert!(!exact_pool_name_matches("tank", "tank/foo"));

@@ -372,10 +372,10 @@ static __attribute__((noreturn)) void run_p0_ioctls(int rw, const char *dev, con
 
     rc = do_pool_set_props(zfd, pool, "bootfs", "plain", 26, &st);
     check_rc("RW_POOL_SET_PROPS_UNIMPL", rc, st, -EOPNOTSUPP, REPLY_NOT_SUPPORTED);
-    rc = do_pool_destroy(zfd, pool, 1, 27, &st);
-    check_rc("RW_POOL_DESTROY_FORCE_UNIMPL", rc, st, -EOPNOTSUPP, REPLY_NOT_SUPPORTED);
-    rc = do_set_prop(zfd, pool_ds, "compression", "lz4", 28, &st);
+    rc = do_set_prop(zfd, pool_ds, "compression", "lz4", 27, &st);
     check_rc("RW_SET_PROP_MISSING_DS", rc, st, -ENOENT, REPLY_NOT_FOUND);
+    rc = do_pool_destroy(zfd, pool, 1, 28, &st);
+    check_rc("RW_POOL_DESTROY_FORCE", rc, st, 0, REPLY_OK);
     sys(SYS_CLOSE, zfd, 0, 0, 0, 0);
     puts1("ZFS_P0_RW_EOPNOTSUPP=-95\n");
     done(1, "ZFS_P0_RW_OK");
