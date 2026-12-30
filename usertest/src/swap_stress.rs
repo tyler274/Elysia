@@ -2,8 +2,9 @@
 //!
 //! Zero-`unsafe` test reusing `crate::zram::zram_ioctl` and inspecting `/proc/swaps`.
 //! Emits a single machine-parseable line:
-//!   `SWAP_STRESS_JSON={"alloc_count":0,"txg_wait_count":0,"arc_alloc_count":0,"zil_commit_count":0,"non_swappable_refusals":N,"ebusy_snapshot":bool,"ebusy_destroy":bool,"checksum_mismatches":N,"swapoff_ok":bool,"max_latency_us":N}`
-//! matching `elysian-oracle swap-deadlock-gate` 1:1.
+//!   `SWAP_STRESS_JSON={"alloc_count":N,"txg_wait_count":N,"arc_alloc_count":N,"zil_commit_count":N,"non_swappable_refusals":N,"ebusy_snapshot":bool,"ebusy_destroy":bool,"checksum_mismatches":N,"swapoff_ok":bool,"max_latency_us":N}`
+//! populated from live `/proc/kdebug` `swap_bypass:` counters and matching
+//! `elysian-oracle swap-deadlock-gate` 1:1.
 
 use crate::register_test;
 use crate::zram::zram_ioctl;
@@ -61,6 +62,35 @@ fn verify_page(buf: &[u8], page_idx: usize, epoch: u64) -> bool {
     let mut expected = [0u8; PAGE_SIZE];
     fill_page(&mut expected, page_idx, epoch);
     buf == expected
+}
+
+struct SwapBypassCounters {
+    alloc_count: u64,
+    txg_wait_count: u64,
+    arc_alloc_count: u64,
+    zil_commit_count: u64,
+}
+
+fn parse_kdebug_u64(line: &str, key: &str) -> u64 {
+    let prefix = format!("{key}=");
+    line.split_whitespace()
+        .find_map(|tok| tok.strip_prefix(&prefix))
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or_else(|| panic!("missing or invalid '{key}' in /proc/kdebug line: {line}"))
+}
+
+fn read_swap_bypass_counters() -> SwapBypassCounters {
+    let kdebug = fs::read_to_string("/proc/kdebug").expect("read /proc/kdebug");
+    let line = kdebug
+        .lines()
+        .find(|l| l.starts_with("swap_bypass: "))
+        .unwrap_or_else(|| panic!("missing swap_bypass: line in /proc/kdebug:\n{kdebug}"));
+    SwapBypassCounters {
+        alloc_count: parse_kdebug_u64(line, "alloc_count"),
+        txg_wait_count: parse_kdebug_u64(line, "txg_wait_count"),
+        arc_alloc_count: parse_kdebug_u64(line, "arc_alloc_count"),
+        zil_commit_count: parse_kdebug_u64(line, "zil_commit_count"),
+    }
 }
 
 fn test_swap_stress_smoke() {
@@ -135,9 +165,9 @@ fn test_swap_stress_smoke() {
     }
     let max_latency_us = t0.elapsed().as_micros() as u64;
 
+    // Read live kernel SwapBypassStats from /proc/kdebug.
+    let bypass = read_swap_bypass_counters();
     // External L2 ZFS swap harness reports live snapshot/destroy -EBUSY & swapoff results.
-    // Note: alloc_count/txg_wait_count/arc_alloc_count/zil_commit_count are literal 0
-    // until kernel SwapBypassStats are exposed via /proc/swaps or an ioctl in Batch 3.
     let ebusy_snapshot = env::var("ELYSIA_SWAP_EBUSY_SNAPSHOT").as_deref() == Ok("1");
     let ebusy_destroy = env::var("ELYSIA_SWAP_EBUSY_DESTROY").as_deref() == Ok("1");
     let swapoff_ok = env::var("ELYSIA_SWAP_SWAPOFF_OK").as_deref() == Ok("1");
@@ -146,8 +176,13 @@ fn test_swap_stress_smoke() {
         checksum_mismatches, 0,
         "swap stress detected page corruption"
     );
+    assert_eq!(bypass.alloc_count, 0, "swap bypass triggered heap alloc");
+    assert_eq!(bypass.txg_wait_count, 0, "swap bypass waited on TXG");
+    assert_eq!(bypass.arc_alloc_count, 0, "swap bypass allocated ARC");
+    assert_eq!(bypass.zil_commit_count, 0, "swap bypass committed ZIL");
     println!(
-        "SWAP_STRESS_JSON={{\"alloc_count\":0,\"txg_wait_count\":0,\"arc_alloc_count\":0,\"zil_commit_count\":0,\"non_swappable_refusals\":{non_swappable_refusals},\"ebusy_snapshot\":{ebusy_snapshot},\"ebusy_destroy\":{ebusy_destroy},\"checksum_mismatches\":{checksum_mismatches},\"swapoff_ok\":{swapoff_ok},\"max_latency_us\":{max_latency_us}}}"
+        "SWAP_STRESS_JSON={{\"alloc_count\":{},\"txg_wait_count\":{},\"arc_alloc_count\":{},\"zil_commit_count\":{},\"non_swappable_refusals\":{non_swappable_refusals},\"ebusy_snapshot\":{ebusy_snapshot},\"ebusy_destroy\":{ebusy_destroy},\"checksum_mismatches\":{checksum_mismatches},\"swapoff_ok\":{swapoff_ok},\"max_latency_us\":{max_latency_us}}}",
+        bypass.alloc_count, bypass.txg_wait_count, bypass.arc_alloc_count, bypass.zil_commit_count,
     );
 }
 

@@ -3,7 +3,7 @@
 
 use crate::{
     drivers::{
-        chrdev::zvol::{lookup_zvol_minor, query_zvol_stats},
+        chrdev::zvol::{ZvolDirectHandle, lookup_zvol_minor, open_zvol_direct, query_zvol_stats},
         timer::uptime,
     },
     memory::{PAGE_ALLOC, fault::FaultResolution, page::ClaimedPage, uaccess::cstr::UserCStr},
@@ -25,8 +25,9 @@ use elysia_lib::{
     proc::caps::CapabilitiesFlags,
 };
 use elysia_zfs::swap_bypass::{
-    AdminOp, SWAP_PAGE_SIZE, SwapBouncePool, SwapBypassController, SwapBypassError, SwapExtent,
-    SwapExtentTable, SwapIoDescriptor, SwapIoOp, SwapMempool, SwapPinnedGuard, SwapVdevBackend,
+    AdminOp, SWAP_PAGE_SIZE, SwapBouncePool, SwapBypassController, SwapBypassError,
+    SwapBypassStats, SwapExtent, SwapExtentTable, SwapIoDescriptor, SwapIoOp, SwapMempool,
+    SwapPinnedGuard, SwapVdevBackend,
 };
 use elysia_zfs_ioctl::{DevZfsTransportCodec, ZfsIoctlRequest};
 use zswap::{
@@ -42,22 +43,46 @@ struct SwapKernelState {
     bounce: Box<SwapBouncePool>,
     scratch: Box<[u8; SWAP_PAGE_SIZE]>,
     pins: [Option<SwapPinnedGuard>; MAX_SWAP_AREAS],
+    zvol_backends: [Option<ZvolDirectHandle>; MAX_SWAP_AREAS],
 }
 
-struct ZeroAllocSinkBackend;
+struct PinnedZvolVdevBackend<'a> {
+    handle: &'a ZvolDirectHandle,
+}
 
-impl SwapVdevBackend for ZeroAllocSinkBackend {
+impl SwapVdevBackend for PinnedZvolVdevBackend<'_> {
     fn submit_direct<F>(
         &mut self,
-        _desc: &SwapIoDescriptor,
-        _buf: &mut [u8; SWAP_PAGE_SIZE],
+        desc: &SwapIoDescriptor,
+        buf: &mut [u8; SWAP_PAGE_SIZE],
         on_complete: F,
     ) -> core::result::Result<(), SwapBypassError>
     where
         F: FnOnce(core::result::Result<(), SwapBypassError>),
     {
-        on_complete(Ok(()));
-        Ok(())
+        if desc.len as usize != SWAP_PAGE_SIZE {
+            let err = SwapBypassError::UnalignedAccess;
+            on_complete(Err(err));
+            return Err(err);
+        }
+        let Some(zvol_off) = desc.physical_lba.checked_mul(512) else {
+            let err = SwapBypassError::Overflow;
+            on_complete(Err(err));
+            return Err(err);
+        };
+        let io_res = match desc.op {
+            SwapIoOp::Read => self.handle.read_direct_page(zvol_off, buf),
+            SwapIoOp::Write => self.handle.write_direct_page(zvol_off, buf),
+        };
+        let mapped = io_res.map_err(|e| match e {
+            KernelError::InUse | KernelError::Fs(FsError::ReadOnlyFilesystem) => {
+                SwapBypassError::SwapExtentPinned
+            }
+            KernelError::NoSpace => SwapBypassError::UnmappedOffset,
+            _ => SwapBypassError::InvalidDescriptor,
+        });
+        on_complete(mapped);
+        mapped
     }
 }
 
@@ -82,6 +107,7 @@ impl SwapKernelState {
             bounce: Box::new(SwapBouncePool::new()),
             scratch: Box::new([0u8; SWAP_PAGE_SIZE]),
             pins: [None; MAX_SWAP_AREAS],
+            zvol_backends: [const { None }; MAX_SWAP_AREAS],
         }
     }
 }
@@ -130,6 +156,21 @@ pub fn format_proc_swaps() -> Vec<u8> {
         |s| s.lock_save_irq().areas.format_proc_swaps(),
     )
 }
+pub fn format_swap_bypass_status(w: &mut impl core::fmt::Write) -> core::fmt::Result {
+    let stats = SWAP_STATE
+        .get()
+        .map_or_else(SwapBypassStats::default, |s| s.lock_save_irq().bypass.stats);
+    writeln!(
+        w,
+        "swap_bypass: reads={} writes={} alloc_count={} txg_wait_count={} arc_alloc_count={} zil_commit_count={}",
+        stats.reads,
+        stats.writes,
+        stats.alloc_count,
+        stats.txg_wait_count,
+        stats.arc_alloc_count,
+        stats.zil_commit_count,
+    )
+}
 pub fn check_zfs_admin_op(raw_envelope: &[u8]) -> Result<()> {
     let Some(lock) = SWAP_STATE.get() else {
         return Ok(());
@@ -158,7 +199,7 @@ pub async fn sys_swapon(ctx: &ProcessCtx, path_ptr: TUA<c_char>, _flags: i32) ->
         .copy_from_user(&mut buf)
         .await?;
     let (kind, zfs_dataset) = classify_swap_path(path);
-    let total_pages = if zfs_dataset.is_some() {
+    let (total_pages, zvol_handle) = if zfs_dataset.is_some() {
         let Some(minor) = lookup_zvol_minor(path) else {
             return Err(FsError::NotFound.into());
         };
@@ -166,9 +207,10 @@ pub async fn sys_swapon(ctx: &ProcessCtx, path_ptr: TUA<c_char>, _flags: i32) ->
         if stats.readonly {
             return Err(FsError::ReadOnlyFilesystem.into());
         }
-        stats.volsize / (PAGE_SIZE as u64)
+        let handle = open_zvol_direct(minor)?;
+        (stats.volsize / (PAGE_SIZE as u64), Some(handle))
     } else {
-        65_536
+        (65_536, None)
     };
     let spec = SwapAreaSpec {
         path: String::from(path),
@@ -179,19 +221,24 @@ pub async fn sys_swapon(ctx: &ProcessCtx, path_ptr: TUA<c_char>, _flags: i32) ->
     };
     let mut st = state().lock_save_irq();
     let swap_type = st.areas.swapon(spec).map_err(map_area_err)?;
-    if zfs_dataset.is_some() {
+    if let Some(handle) = zvol_handle {
+        let vdev_id = u32::try_from(handle.minor()).unwrap_or(0);
         let Some(len_bytes) = total_pages.checked_mul(PAGE_SIZE as u64) else {
             let _ = st.areas.swapoff(path);
+            drop(st);
+            drop(handle);
             return Err(KernelError::InvalidValue);
         };
         let Some(swap_offset) = ((swap_type as u64) << 46).checked_mul(PAGE_SIZE as u64) else {
             let _ = st.areas.swapoff(path);
+            drop(st);
+            drop(handle);
             return Err(KernelError::InvalidValue);
         };
         let ext = SwapExtent {
             swap_offset,
             len: len_bytes,
-            vdev_id: 0,
+            vdev_id,
             physical_lba: 0,
             pin_count: 0,
         };
@@ -199,6 +246,8 @@ pub async fn sys_swapon(ctx: &ProcessCtx, path_ptr: TUA<c_char>, _flags: i32) ->
             Ok(s) => s,
             Err(_) => {
                 let _ = st.areas.swapoff(path);
+                drop(st);
+                drop(handle);
                 return Err(KernelError::NoSpace);
             }
         };
@@ -207,10 +256,13 @@ pub async fn sys_swapon(ctx: &ProcessCtx, path_ptr: TUA<c_char>, _flags: i32) ->
             Err(_) => {
                 let _ = st.bypass.extents.remove(slot);
                 let _ = st.areas.swapoff(path);
+                drop(st);
+                drop(handle);
                 return Err(FsError::Busy.into());
             }
         };
         st.pins[usize::from(swap_type)] = Some(guard);
+        st.zvol_backends[usize::from(swap_type)] = Some(handle);
     }
     Ok(0)
 }
@@ -220,13 +272,17 @@ pub async fn sys_swapoff(ctx: &ProcessCtx, path_ptr: TUA<c_char>) -> Result<usiz
     let path = UserCStr::from_ptr(path_ptr)
         .copy_from_user(&mut buf)
         .await?;
-    let mut st = state().lock_save_irq();
-    let removed = st.areas.swapoff(path).map_err(map_area_err)?;
-    if let Some(guard) = st.pins[usize::from(removed.swap_type)].take() {
-        let slot = guard.slot;
-        let _ = st.bypass.extents.unpin(guard);
-        let _ = st.bypass.extents.remove(slot);
-    }
+    let old_handle = {
+        let mut st = state().lock_save_irq();
+        let removed = st.areas.swapoff(path).map_err(map_area_err)?;
+        if let Some(guard) = st.pins[usize::from(removed.swap_type)].take() {
+            let slot = guard.slot;
+            let _ = st.bypass.extents.unpin(guard);
+            let _ = st.bypass.extents.remove(slot);
+        }
+        st.zvol_backends[usize::from(removed.swap_type)].take()
+    };
+    drop(old_handle);
     Ok(0)
 }
 pub fn release_swap_pte(raw: u64) {
@@ -271,7 +327,6 @@ pub fn maybe_trigger_low_watermark_reclaim() {
     let Ok(plan) = st.reclaim.evaluate_and_plan(telemetry, now_ms) else {
         return;
     };
-    let mut sink = ZeroAllocSinkBackend;
     for key in plan.writeback_keys {
         let loaded = {
             let SwapKernelState { pool, scratch, .. } = &mut *st;
@@ -282,14 +337,19 @@ pub fn maybe_trigger_low_watermark_reclaim() {
                 bypass,
                 bounce,
                 scratch,
+                zvol_backends,
                 ..
             } = &mut *st;
+            let Some(Some(handle)) = zvol_backends.get((key >> 46) as usize) else {
+                continue;
+            };
+            let mut backend = PinnedZvolVdevBackend { handle };
             let _ = bypass.submit_direct_io_with_backend(
                 SwapIoOp::Write,
                 byte_off,
                 bounce,
                 Some(&**scratch),
-                &mut sink,
+                &mut backend,
             );
         }
     }

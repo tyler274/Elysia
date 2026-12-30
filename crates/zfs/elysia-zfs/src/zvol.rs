@@ -949,6 +949,62 @@ impl ZvolDevice {
         Ok(out.len())
     }
 
+    /// Reads `[offset, offset + out.len())` without heap allocation, ARC, TXG, or ZIL.
+    pub fn read_direct_pinned(&mut self, offset: u64, out: &mut [u8]) -> Result<(), ZvolError> {
+        checked_volume_range(offset, out.len() as u64, self.volsize)?;
+        read_from_block_map(&self.blocks, self.volblocksize, offset, out);
+        self.reads = self.reads.saturating_add(1);
+        Ok(())
+    }
+
+    /// Writes `[offset, offset + data.len())` in place into preallocated, uniquely
+    /// owned blocks without heap allocation, CoW cloning, ARC, TXG, or ZIL.
+    ///
+    /// Fails closed before mutating any byte with [`ZvolError::ReadOnly`],
+    /// [`ZvolError::NoSpace`] (unallocated block), or [`ZvolError::Busy`]
+    /// (block shared with a snapshot).
+    pub fn write_direct_pinned(&mut self, offset: u64, data: &[u8]) -> Result<(), ZvolError> {
+        if self.readonly {
+            return Err(ZvolError::ReadOnly);
+        }
+        checked_volume_range(offset, data.len() as u64, self.volsize)?;
+        if data.is_empty() {
+            return Ok(());
+        }
+        let Some((first, last)) = covered_block_span(offset, data.len() as u64, self.volblocksize)?
+        else {
+            return Ok(());
+        };
+        for blk_idx in first..=last {
+            let Some(existing) = self.blocks.get(&blk_idx) else {
+                return Err(ZvolError::NoSpace {
+                    requested: data.len() as u64,
+                    available: 0,
+                });
+            };
+            if Arc::strong_count(existing) != 1 {
+                return Err(ZvolError::Busy);
+            }
+        }
+        let bs = self.volblocksize as usize;
+        let mut done = 0usize;
+        while done < data.len() {
+            let cur = offset + (done as u64);
+            let blk_idx = cur / self.volblocksize;
+            let blk_off = (cur % self.volblocksize) as usize;
+            let chunk = (bs - blk_off).min(data.len() - done);
+            let existing = self.blocks.get_mut(&blk_idx).ok_or(ZvolError::NoSpace {
+                requested: data.len() as u64,
+                available: 0,
+            })?;
+            let buf = Arc::get_mut(existing).ok_or(ZvolError::Busy)?;
+            buf[blk_off..blk_off + chunk].copy_from_slice(&data[done..done + chunk]);
+            done += chunk;
+        }
+        self.writes = self.writes.saturating_add(1);
+        Ok(())
+    }
+
     /// Writes bytes to `[offset, offset + data.len())` with copy-on-write snapshot isolation
     /// and automatic hole preservation for all-zero unallocated writes.
     pub fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<usize, ZvolError> {
@@ -1222,6 +1278,59 @@ impl ZvolDevice {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod direct_swap_tests {
+    use super::{ZvolCreateSpec, ZvolDevice, ZvolError, ZvolMode};
+    use alloc::string::String;
+
+    #[test]
+    fn direct_pinned_io_in_place_and_fail_closed() {
+        let spec = ZvolCreateSpec {
+            pool: String::from("tank"),
+            volume: String::from("swap"),
+            volsize: 16 * 1024,
+            volblocksize: 4096,
+            sparse: false,
+            create_parents: false,
+            explicit_refreservation: None,
+            readonly: false,
+            wce: true,
+            volmode: ZvolMode::Dev,
+            compression: None,
+        };
+        let mut dev = ZvolDevice::new(spec, 64 * 1024, false).expect("zvol create");
+        let seed = [0xA5u8; 4096];
+        let next = [0x5Au8; 4096];
+        let mut out = [0u8; 4096];
+
+        assert!(matches!(
+            dev.write_direct_pinned(0, &next),
+            Err(ZvolError::NoSpace { .. })
+        ));
+        dev.write_at(0, &seed).expect("seed block 0");
+        dev.write_direct_pinned(0, &next)
+            .expect("in-place write on unique block");
+        dev.read_direct_pinned(0, &mut out)
+            .expect("direct read block 0");
+        assert_eq!(out, next);
+
+        dev.create_snapshot("s0").expect("snapshot");
+        assert!(matches!(
+            dev.write_direct_pinned(0, &seed),
+            Err(ZvolError::Busy)
+        ));
+        dev.read_direct_pinned(0, &mut out)
+            .expect("direct read preserved");
+        assert_eq!(out, next);
+
+        dev.set_readonly(true);
+        assert!(matches!(
+            dev.write_direct_pinned(0, &seed),
+            Err(ZvolError::ReadOnly)
+        ));
     }
 }
 
