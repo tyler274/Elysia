@@ -4,6 +4,7 @@ use crate::arm64_nv2::{
     Arm64Nv2State, Nv2AccessAction, Nv2Sysreg, VNCR_PAGE_SIZE, classify_vncr_redirect,
     validate_nv2_state,
 };
+use crate::dispatch::{NestedArch, NestedVcpuCtx};
 use crate::hyperv::{
     MAX_NESTED_DEPTH, MIN_GUEST_VSOCK_CID, VMADDR_CID_ANY, VMADDR_CID_HOST, VMBUS_OFFER_MSG_SIZE,
     VmbusChannelFsm, VmbusOfferMsg, VmbusRingHeader, hvsock_guid_to_vsock_port,
@@ -138,6 +139,27 @@ fn kani_hvsock_cid_isolation_and_depth_cap() {
         } else {
             assert_eq!(src, VMADDR_CID_HOST);
             assert_eq!(dst, bound);
+        }
+    }
+}
+
+#[kani::proof]
+fn kani_nested_vcpu_ctx_depth_and_mode_invariant() {
+    let arch_idx: u8 = kani::any();
+    let arch = match arch_idx % 3 {
+        0 => NestedArch::Vmx12,
+        1 => NestedArch::Arm64Nv2,
+        _ => NestedArch::RiscvH,
+    };
+    let start_depth: u8 = kani::any();
+    match NestedVcpuCtx::new(arch, start_depth) {
+        Ok(ctx) => {
+            assert!(ctx.depth() <= MAX_NESTED_DEPTH);
+            assert!(!ctx.is_in_l2());
+            assert_eq!(ctx.exit_count(), 0);
+        }
+        Err(_) => {
+            assert!(start_depth > MAX_NESTED_DEPTH);
         }
     }
 }

@@ -153,7 +153,9 @@ impl SysfsAttrOps for KvmAmdNestedAttr {
     }
     fn read(&self) -> Result<String> {
         #[cfg(target_arch = "x86_64")]
-        let enabled = crate::arch::x86_64::svm::probe_svm().is_some();
+        let enabled = crate::arch::x86_64::svm::probe_vsm_backend()
+            .capabilities()
+            .is_some();
         #[cfg(not(target_arch = "x86_64"))]
         let enabled = false;
         Ok(String::from(proc_fmt::format_kvm_nested_param(enabled)))

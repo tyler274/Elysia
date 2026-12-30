@@ -525,6 +525,7 @@ dependencies = [
  "elysia-virtio-fs",
  "elysia-virtio-vsock",
  "elysia-vmm",
+ "elysia-vmm-nested-multi",
  "elysia-wait",
  "elysia-wireless",
  "elysia-xattr",
@@ -545,6 +546,7 @@ dependencies = [
  "smoltcp",
  "time",
  "tock-registers",
+ "vbs",
  "virtio-drivers",
  "zerocopy",
 ]

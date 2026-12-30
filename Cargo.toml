@@ -205,6 +205,8 @@ stat-abi = { package = "elysia-stat-abi", version = "0.1.1", path = "crates/fs/s
 statfs-abi = { package = "elysia-statfs-abi", version = "0.1.1", path = "crates/fs/statfs-abi" }
 tty = { package = "elysia-tty", version = "0.1.1", path = "crates/drivers/tty" }
 uts = { package = "elysia-uts", version = "0.1.1", path = "crates/core/uts" }
+vbs = { version = "0.1.0", path = "crates/virt/vbs" }
+vmm-nested-multi = { package = "elysia-vmm-nested-multi", version = "0.1.1", path = "crates/virt/vmm-nested-multi" }
 wait = { package = "elysia-wait", version = "0.1.1", path = "crates/core/wait" }
 xattr = { package = "elysia-xattr", version = "0.1.1", path = "crates/fs/xattr" }
 inotify = { package = "elysia-inotify", version = "0.1.1", path = "crates/fs/inotify" }
