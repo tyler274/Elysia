@@ -35,16 +35,9 @@ impl From<Duration> for TimeSpec {
 impl TimeSpec {
     pub async fn copy_from_user(src: TUA<Self>) -> Result<Self> {
         let timespec = copy_from_user(src).await?;
-
-        // Sanity checking.
-        if timespec.tv_nsec > 999_999_999 {
+        if timespec.tv_sec < 0 || timespec.tv_nsec >= itimer::NS_PER_SEC {
             return Err(KernelError::InvalidValue);
         }
-
-        if timespec.tv_sec < 0 {
-            return Err(KernelError::InvalidValue);
-        }
-
         Ok(timespec)
     }
 }
