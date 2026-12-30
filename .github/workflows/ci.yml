@@ -28,8 +28,10 @@ jobs:
         with:
           rustflags: ""
 
-      - name: Build elysia-xtask
-        run: cargo build --locked -p elysia-xtask --target x86_64-unknown-linux-gnu
+      - name: Build and test elysia-xtask
+        run: |
+          cargo build --locked -p elysia-xtask --target x86_64-unknown-linux-gnu
+          cargo test --locked -p elysia-xtask --target x86_64-unknown-linux-gnu
 
       - name: Run TCB & pure-safe unsafe audit
         run: ./scripts/tcb-unsafe-audit.sh
@@ -40,7 +42,9 @@ jobs:
           ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask stale-brand
 
       - name: Check kernel facade thinness boundary (pure-Rust elysia-xtask)
-        run: ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask kernel-facade-boundary --check
+        run: |
+          ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask kernel-facade-boundary --self-test
+          ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask kernel-facade-boundary --check
 
       - name: Test CI affected-crates selector
         run: python3 scripts/test_ci_affected_crates.py

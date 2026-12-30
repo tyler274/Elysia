@@ -3,18 +3,20 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use elysia_xtask::json::parse_json;
+use elysia_xtask::json::{compare_nonneg_decimals, parse_json};
 use elysia_xtask::kernel_facade::{load_baseline, measure_kernel_src};
 use elysia_xtask::lexer::{eval_int_expr, strip_lean_comments, strip_rust_comments};
 use elysia_xtask::model_refinement::{
     PARITY_BINDINGS, ParityBinding, check_parity as check_model_parity,
+    extract_symbol_value_from_text,
 };
 use elysia_xtask::proof_drift::{
     Manifest, check_drift, check_drift_with_manifest, discover_orphan_crates,
     parse_manifest_fragment, parse_manifest_fragment_with_mode,
 };
 use elysia_xtask::proof_ratchet::{
-    ScanReport, check_tcb_against_baseline, measure_tcb, scan_file_into,
+    ScanReport, check_tcb_against_baseline, check_tcb_against_baseline_exact, measure_tcb,
+    scan_file_into, scan_repo as scan_proof_repo,
 };
 use elysia_xtask::release::{
     BumpKind, SemVer, parse_tier_manifest, sync_dep_line_version, validate_manifest,
@@ -440,4 +442,77 @@ fn proof_ratchet_tcb_matches_repo_and_detects_dropped_forbid() {
     let err = check_tcb_against_baseline(&tmp_tcb, &baseline).unwrap_err();
     let _ = std::fs::remove_dir_all(&tmp);
     assert!(err.contains("FAILED"), "kw={kw} err={err}");
+}
+
+#[test]
+fn json_decimal_exact_comparison_and_tcb_comment_safety() {
+    let a = parse_json("94.55").unwrap().as_nonneg_decimal().unwrap();
+    let b = parse_json("94.5").unwrap().as_nonneg_decimal().unwrap();
+    let c = parse_json("94").unwrap().as_nonneg_decimal().unwrap();
+    assert_eq!(
+        compare_nonneg_decimals(a, b),
+        Some(std::cmp::Ordering::Greater)
+    );
+    assert_eq!(
+        compare_nonneg_decimals(b, a),
+        Some(std::cmp::Ordering::Less)
+    );
+    assert_eq!(
+        compare_nonneg_decimals(c, b),
+        Some(std::cmp::Ordering::Less)
+    );
+
+    // Decoy "crate_share"/"pct" text inside $comment must never fool JSON lookup.
+    let tmp = std::env::temp_dir().join(format!("elysia_xtask_tcb_dec_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let kw = ["un", "safe_code"].concat();
+    std::fs::create_dir_all(tmp.join("crates/demo/src")).unwrap();
+    std::fs::write(
+        tmp.join("crates/demo/Cargo.toml"),
+        "[package]\nname = \"demo\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("crates/demo/src/lib.rs"),
+        format!("#![forbid({kw})]\npub fn f() {{}}\n"),
+    )
+    .unwrap();
+    let baseline = tmp.join("tcb-ratchet.json");
+    std::fs::write(
+        &baseline,
+        "{\"$comment\":\"crate_share { pct: 999 }\",\"crate_share\":{\"pct\":99.95,\"forbid_crates\":[\"crates/demo\"]},\"loc_share\":{\"pct\":100.0}}",
+    )
+    .unwrap();
+    let tcb = measure_tcb(&tmp).unwrap();
+    let (cc, lc) = check_tcb_against_baseline_exact(&tcb, &baseline).unwrap();
+    assert_eq!(cc, (9995, 2));
+    assert_eq!(lc, (100, 0));
+
+    // Multi-digit decimal cap (99.95% > 99.9%) must fail closed rather than truncating to 99.9%.
+    let mut lower = tcb.clone();
+    lower.crate_pct_tenths = 999;
+    let err = check_tcb_against_baseline_exact(&lower, &baseline).unwrap_err();
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(err.contains("FAILED"), "err={err}");
+
+    // Non-ASCII character immediately preceding an enum discriminant must not truncate via `as u8`.
+    let non_ascii = "pub enum E { \u{0141}Done = 7, Ok = 9, }";
+    assert_eq!(extract_symbol_value_from_text(non_ascii, "Ok"), Some(9));
+    assert_eq!(extract_symbol_value_from_text(non_ascii, "Done"), Some(7));
+}
+
+#[test]
+fn proof_ratchet_counts_miri_tests_and_doctests_on_repo() {
+    let root = repo_root();
+    let report = scan_proof_repo(&root).unwrap();
+    assert!(
+        report.counts.miri_tests >= 1900,
+        "miri_tests={}",
+        report.counts.miri_tests
+    );
+    assert!(
+        report.counts.miri_doctests >= 20,
+        "miri_doctests={}",
+        report.counts.miri_doctests
+    );
 }

@@ -14,6 +14,8 @@ pub enum JsonValue {
     Bool(bool),
     /// Signed 64-bit integer.
     Int(i64),
+    /// Exact decimal/scientific number representation preserved verbatim.
+    Decimal(String),
     /// UTF-8 string.
     Str(String),
     /// Ordered JSON array.
@@ -43,6 +45,16 @@ impl JsonValue {
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Self::Int(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    /// Parses a non-negative integer or decimal JSON number as exact `(mantissa, scale)`
+    /// representing `mantissa * 10^(-scale)` without floating-point rounding or truncation.
+    pub fn as_nonneg_decimal(&self) -> Option<(u128, u32)> {
+        match self {
+            Self::Int(n) if *n >= 0 => Some((*n as u128, 0)),
+            Self::Decimal(s) => parse_nonneg_decimal_str(s),
             _ => None,
         }
     }
@@ -97,6 +109,7 @@ impl JsonValue {
             Self::Bool(true) => out.push_str("true"),
             Self::Bool(false) => out.push_str("false"),
             Self::Int(n) => out.push_str(&n.to_string()),
+            Self::Decimal(s) => out.push_str(s),
             Self::Str(s) => out.push_str(&Self::escape_string(s)),
             Self::Array(items) => {
                 if items.is_empty() {
@@ -282,9 +295,10 @@ impl<'a> Parser<'a> {
         if let Ok(n) = s.parse::<i64>() {
             Ok(JsonValue::Int(n))
         } else if s.contains('.') || s.contains('e') || s.contains('E') {
-            // Convert float percentages (e.g. tcb-ratchet shares) into scaled integer bps.
-            let f: f64 = s.parse().map_err(|_| format!("invalid number '{s}'"))?;
-            Ok(JsonValue::Int((f * 100.0).round() as i64))
+            if s.parse::<f64>().is_err() {
+                return Err(format!("invalid number '{s}'"));
+            }
+            Ok(JsonValue::Decimal(s.to_string()))
         } else {
             Err(format!("integer overflow or invalid number '{s}'"))
         }
@@ -340,6 +354,49 @@ impl<'a> Parser<'a> {
                 _ => return Err(format!("expected ',' or '}}' at {}", self.pos)),
             }
         }
+    }
+}
+
+/// Parses a non-negative plain decimal string (`"94"`, `"76.4"`, `"94.55"`) into
+/// `(mantissa, scale)` representing `mantissa * 10^(-scale)`.
+pub fn parse_nonneg_decimal_str(s: &str) -> Option<(u128, u32)> {
+    if s.is_empty() || s.starts_with('-') || s.contains(['e', 'E']) {
+        return None;
+    }
+    let (whole, frac) = match s.split_once('.') {
+        Some((w, f)) => {
+            if w.is_empty() || f.is_empty() || f.contains('.') {
+                return None;
+            }
+            (w, f)
+        }
+        None => (s, ""),
+    };
+    if !whole.bytes().all(|b| b.is_ascii_digit()) || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let trimmed_frac = frac.trim_end_matches('0');
+    let mut digits = String::with_capacity(whole.len() + trimmed_frac.len());
+    digits.push_str(whole);
+    digits.push_str(trimmed_frac);
+    let mantissa: u128 = digits.parse().ok()?;
+    let scale = u32::try_from(trimmed_frac.len()).ok()?;
+    Some((mantissa, scale))
+}
+
+/// Compares two exact non-negative decimals `(m1, s1)` and `(m2, s2)` (`m * 10^(-s)`).
+pub fn compare_nonneg_decimals(a: (u128, u32), b: (u128, u32)) -> Option<std::cmp::Ordering> {
+    let (m1, s1) = a;
+    let (m2, s2) = b;
+    if s1 == s2 {
+        return Some(m1.cmp(&m2));
+    }
+    if s1 < s2 {
+        let pow = 10u128.checked_pow(s2 - s1)?;
+        Some(m1.checked_mul(pow)?.cmp(&m2))
+    } else {
+        let pow = 10u128.checked_pow(s1 - s2)?;
+        Some(m1.cmp(&m2.checked_mul(pow)?))
     }
 }
 

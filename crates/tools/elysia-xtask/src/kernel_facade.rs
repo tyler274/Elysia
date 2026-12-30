@@ -207,6 +207,42 @@ pub fn load_baseline(path: &Path) -> Result<FacadeMetrics, String> {
     })
 }
 
+fn run_self_test() -> Result<(), String> {
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let tmp =
+        TempDirGuard(std::env::temp_dir().join(format!("elysia_xtask_kf_{}", std::process::id())));
+    let _ = fs::remove_dir_all(&tmp.0);
+    let ksrc = tmp.0.join("crates/kernel/src");
+    fs::create_dir_all(ksrc.join("arch/x86_64")).map_err(|e| e.to_string())?;
+    fs::write(ksrc.join("lib.rs"), "pub fn init() {}\n").map_err(|e| e.to_string())?;
+    fs::write(ksrc.join("arch/x86_64/boot.rs"), "pub fn boot() {}\n").map_err(|e| e.to_string())?;
+    let m = measure_kernel_src(&tmp.0)?;
+    if m.rs_files != 2 || m.total_lines != 2 || m.non_wiring_lines != 0 {
+        return Err(format!("self-test FAIL (wiring): {m:?}"));
+    }
+    fs::write(
+        ksrc.join("logic.rs"),
+        "use core::sync::atomic::Ordering;\npub fn f() { let _ = Ordering::Relaxed; }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let m2 = measure_kernel_src(&tmp.0)?;
+    let (viols, _) = m2.compare(&m);
+    if viols.is_empty() {
+        return Err("self-test FAIL: expected facade regression violation".to_string());
+    }
+    let (ok_viols, _) = m2.compare(&m2);
+    if !ok_viols.is_empty() {
+        return Err(format!("self-test FAIL (exact cap): {ok_viols:?}"));
+    }
+    println!("kernel-facade-boundary --self-test: PASS");
+    Ok(())
+}
+
 /// Executes the `kernel-facade-boundary` subcommand.
 pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let mut update = false;
@@ -215,6 +251,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
+            "--self-test" => return run_self_test(),
             "--check" => update = false,
             "--update" => update = true,
             "--json" => json_out = true,

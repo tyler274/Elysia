@@ -179,6 +179,14 @@ pub fn scan_repo(repo_root: &Path, allow_path: &Path, max_entries: usize) -> Res
     Ok(rules.len())
 }
 
+struct TempDirGuard(std::path::PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn run_self_test() -> Result<(), String> {
     let legacy = ["CU", "RIE", "_FC_EXIT=0"].concat();
     if !line_matches_stale_brand(&legacy) {
@@ -187,48 +195,43 @@ fn run_self_test() -> Result<(), String> {
     if line_matches_stale_brand("clean elysia file") {
         return Err("self-test FAIL: unexpected hit on clean line".to_string());
     }
-    let tmp = std::env::temp_dir().join(format!("elysia_xtask_sb_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let tmp =
+        TempDirGuard(std::env::temp_dir().join(format!("elysia_xtask_sb_{}", std::process::id())));
+    let _ = fs::remove_dir_all(&tmp.0);
+    fs::create_dir_all(&tmp.0).map_err(|e| e.to_string())?;
     let init = Command::new("git")
-        .args(["-C", &tmp.to_string_lossy(), "init", "-q"])
+        .args(["-C", &tmp.0.to_string_lossy(), "init", "-q"])
         .status()
         .map_err(|e| format!("git init failed: {e}"))?;
     if !init.success() {
-        let _ = fs::remove_dir_all(&tmp);
         return Err("self-test FAIL: git init failed".to_string());
     }
-    fs::write(tmp.join("ok.txt"), "clean file\n").map_err(|e| e.to_string())?;
+    fs::write(tmp.0.join("ok.txt"), "clean file\n").map_err(|e| e.to_string())?;
     let add_ok = Command::new("git")
-        .args(["-C", &tmp.to_string_lossy(), "add", "ok.txt"])
+        .args(["-C", &tmp.0.to_string_lossy(), "add", "ok.txt"])
         .status()
         .map_err(|e| e.to_string())?;
     if !add_ok.success() {
-        let _ = fs::remove_dir_all(&tmp);
         return Err("self-test FAIL: git add ok.txt failed".to_string());
     }
-    let allow = tmp.join("allow.txt");
+    let allow = tmp.0.join("allow.txt");
     fs::write(&allow, "# empty\n").map_err(|e| e.to_string())?;
-    scan_repo(&tmp, &allow, 0)?;
+    scan_repo(&tmp.0, &allow, 0)?;
 
-    fs::write(tmp.join("bad.txt"), format!("legacy {legacy}\n")).map_err(|e| e.to_string())?;
+    fs::write(tmp.0.join("bad.txt"), format!("legacy {legacy}\n")).map_err(|e| e.to_string())?;
     let add_bad = Command::new("git")
-        .args(["-C", &tmp.to_string_lossy(), "add", "bad.txt"])
+        .args(["-C", &tmp.0.to_string_lossy(), "add", "bad.txt"])
         .status()
         .map_err(|e| e.to_string())?;
     if !add_bad.success() {
-        let _ = fs::remove_dir_all(&tmp);
         return Err("self-test FAIL: git add bad.txt failed".to_string());
     }
-    if scan_repo(&tmp, &allow, 0).is_ok() {
-        let _ = fs::remove_dir_all(&tmp);
+    if scan_repo(&tmp.0, &allow, 0).is_ok() {
         return Err("self-test FAIL: expected bad.txt to fail".to_string());
     }
     fs::write(&allow, "bad.txt # upstream attribution\n").map_err(|e| e.to_string())?;
-    scan_repo(&tmp, &allow, 1)?;
-    let ceiling_ok = scan_repo(&tmp, &allow, 0).is_ok();
-    let _ = fs::remove_dir_all(&tmp);
-    if ceiling_ok {
+    scan_repo(&tmp.0, &allow, 1)?;
+    if scan_repo(&tmp.0, &allow, 0).is_ok() {
         return Err("self-test FAIL: expected ceiling overflow to fail".to_string());
     }
     println!("stale-brand --self-test: PASS");
