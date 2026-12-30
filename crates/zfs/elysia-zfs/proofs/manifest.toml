@@ -100,3 +100,18 @@ binding = "model-bound"
 BLOCK_ARC_PAGE_SIZE = 4096
 BLOCK_ARC_DEFAULT_CAPACITY = 1024
 BLOCK_ARC_MAX_CACHED_READ = 131072
+
+[[entry]]
+proof = "verus/dab_3489_pool_destroy_invariants.rs"
+targets = ["../src/pool_ops.rs", "../../elysia-zfs-ioctl/src/dispatch.rs"]
+symbols = [
+  "clear_vdev_labels",
+  "classify_pool_destroy_status",
+  "LABEL_WIPE_CHUNK_BYTES",
+  "LABEL_WIPE_LEN_BYTES",
+]
+binding = "model-bound"
+
+[entry.constants]
+LABEL_WIPE_CHUNK_BYTES = 4096
+LABEL_WIPE_LEN_BYTES = 245760

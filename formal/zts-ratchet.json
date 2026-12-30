@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "project": "elysia",
+  "tracking": "DAB-489",
+  "description": "Baseline ratchet for the deterministic elysia-zfs zts-suite differential lifecycle oracle and OpenZFS zdb verification stages.",
+  "ratchet_policy": {
+    "allow_stage_removal": false,
+    "allow_count_regression": false,
+    "require_openzfs_zdb_differential": true
+  },
+  "baseline": {
+    "stages_total": 13,
+    "stages_passed_floor": 13,
+    "pools": [
+      "zts_single",
+      "zts_raidz1",
+      "zts_enc",
+      "zts_enc_pass"
+    ],
+    "stages": [
+      { "mode": "single", "name": "format_pool" },
+      { "mode": "single", "name": "dataset_write_snapshot_clone" },
+      { "mode": "single", "name": "zfs_send_i_validate_drr" },
+      { "mode": "single", "name": "corrupt_leaf_and_scrub_heal" },
+      { "mode": "single", "name": "zdb_bbcc_zero_leaks" },
+      { "mode": "raidz1", "name": "format_pool" },
+      { "mode": "raidz1", "name": "dataset_write_snapshot_clone" },
+      { "mode": "raidz1", "name": "zfs_send_i_validate_drr" },
+      { "mode": "raidz1", "name": "corrupt_leaf_and_scrub_heal" },
+      { "mode": "raidz1", "name": "zdb_bbcc_zero_leaks" },
+      { "mode": "encrypted", "name": "encrypted_write_snapshot_clone" },
+      { "mode": "encrypted", "name": "encrypted_change_key_and_reject_old_key" },
+      { "mode": "encrypted", "name": "encrypted_decrypt_and_zdb_clean" }
+    ]
+  },
+  "oracle_test": "crates/zfs/elysia-zfs-cli/tests/cli_oracle_tests.rs::zts_suite_and_bench_simd_and_openzfs_zdb_oracle",
+  "source_applet": "crates/zfs/elysia-zfs-cli/src/zts.rs"
+}

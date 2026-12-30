@@ -34,7 +34,7 @@
 #       --philia093-efi <philia093.efi> \
 #       [--pool-img <path> [--pool-img-2 <path>] --key-file <path> --dataset <rpool/root>] \
 #       [--unenc-img <path> --unenc-dataset <pool/ds>] \
-#       [--tpm-handle <0x81000001>] [--pcr-mask <csv>] [--pcr-values <file>] \
+#       [--tpm-handle <0x81000001>] [--pcr-mask <csv>|--zfs-tpm-pcrs=<csv>] [--pcr-values <file>] \
 #       [--bus <virtio|nvme>] [--gpt] [--mirror] [--switch-topology] \
 #       [--timeout <sec>] [--accel <auto|kvm|tcg>]
 set -euo pipefail
@@ -68,7 +68,9 @@ while [ "$#" -gt 0 ]; do
         --unenc-img) UNENC_IMG="$2"; shift 2 ;;
         --unenc-dataset) UNENC_DATASET="$2"; shift 2 ;;
         --tpm-handle) TPM_HANDLE="$2"; shift 2 ;;
-        --pcr-mask) PCR_MASK="$2"; shift 2 ;;
+        --pcr-mask|--zfs-tpm-pcrs) PCR_MASK="$2"; shift 2 ;;
+        --zfs-tpm-pcrs=*) PCR_MASK="${1#--zfs-tpm-pcrs=}"; shift ;;
+        --pcr-mask=*) PCR_MASK="${1#--pcr-mask=}"; shift ;;
         --pcr-values) PCR_VALUES_FILE="$2"; shift 2 ;;
         --bus) POOL_BUS="$2"; shift 2 ;;
         --gpt) GPT_MODE=1; shift ;;
@@ -733,26 +735,28 @@ if [ "$(id -u)" -eq 0 ] && command -v zpool >/dev/null 2>&1 && command -v zfs >/
     HAVE_HOST_ZFS=1
 fi
 
-if [ "${HAVE_ZDB}" -eq 1 ] || [ "${HAVE_HOST_ZFS}" -eq 1 ]; then
-    POOL_NAME="${DATASET%%/*}"
-    mkdir -p "${WORK_DIR}/zdb-dir"
+copy_pool_images_to_dir() {
+    local out_dir="$1"
+    local pool_name="$2"
+    mkdir -p "${out_dir}"
     if [ "${GPT_MODE}" -eq 1 ]; then
-        dd if="${WORK_DIR}/rpool.img" of="${WORK_DIR}/zdb-dir/${POOL_NAME}-d0.img" \
+        dd if="${WORK_DIR}/rpool.img" of="${out_dir}/${pool_name}-d0.img" \
             bs=1M skip="${GPT_P2_START_MIB}" count="${GPT_POOL_MIB}" status=none
         if [ "${MIRROR_MODE}" -eq 1 ]; then
-            dd if="${WORK_DIR}/rpool2.img" of="${WORK_DIR}/zdb-dir/${POOL_NAME}-d1.img" \
+            dd if="${WORK_DIR}/rpool2.img" of="${out_dir}/${pool_name}-d1.img" \
                 bs=1M skip="${GPT_P2_START_MIB}" count="${GPT_POOL_MIB}" status=none
         fi
     else
-        cp "${WORK_DIR}/rpool.img" "${WORK_DIR}/zdb-dir/${POOL_NAME}-d0.img"
+        cp "${WORK_DIR}/rpool.img" "${out_dir}/${pool_name}-d0.img"
         if [ "${MIRROR_MODE}" -eq 1 ]; then
-            cp "${WORK_DIR}/rpool2.img" "${WORK_DIR}/zdb-dir/${POOL_NAME}-d1.img"
+            cp "${WORK_DIR}/rpool2.img" "${out_dir}/${pool_name}-d1.img"
         fi
     fi
-fi
+}
 
 if [ "${HAVE_ZDB}" -eq 1 ]; then
     POOL_NAME="${DATASET%%/*}"
+    copy_pool_images_to_dir "${WORK_DIR}/zdb-dir" "${POOL_NAME}"
     echo "[case 6] OpenZFS zdb -e -bbcc and zdb -e -d on mutated image(s)"
     if [ "${MIRROR_MODE}" -eq 1 ]; then
         zdb -l "${WORK_DIR}/zdb-dir/${POOL_NAME}-d0.img" | grep -q "type: 'mirror'"
@@ -767,9 +771,10 @@ fi
 
 if [ "${HAVE_HOST_ZFS}" -eq 1 ]; then
     POOL_NAME="${DATASET%%/*}"
+    copy_pool_images_to_dir "${WORK_DIR}/host-import-dir" "${POOL_NAME}"
     echo "[case 7] OpenZFS host import + zfs load-key readback (${DATASET})"
     mkdir -p "${WORK_DIR}/verify-mnt"
-    zpool import -f -N -d "${WORK_DIR}/zdb-dir" -R "${WORK_DIR}/verify-mnt" "${POOL_NAME}"
+    zpool import -f -N -d "${WORK_DIR}/host-import-dir" -R "${WORK_DIR}/verify-mnt" "${POOL_NAME}"
     HOST_IMPORTED_POOL="${POOL_NAME}"
     zfs load-key -L "file://${WORK_DIR}/good.key" "${DATASET}"
     zfs mount "${DATASET}"

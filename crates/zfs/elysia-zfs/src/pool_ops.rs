@@ -379,6 +379,46 @@ pub fn plan_pool_destroy(
     })
 }
 
+/// Chunk size used when zeroing redundant vdev labels during forced pool destroy.
+pub const LABEL_WIPE_CHUNK_BYTES: usize = 4096;
+
+/// Byte count cleared inside each 256 KiB vdev label (`vl_vdev_phys` + `vl_uberblock` ring).
+pub const LABEL_WIPE_LEN_BYTES: usize = 245_760;
+
+const _: () =
+    assert!(LABEL_WIPE_LEN_BYTES == crate::label::VDEV_LABEL_SIZE - crate::label::VDEV_PHYS_OFFSET);
+const _: () = assert!(LABEL_WIPE_LEN_BYTES.is_multiple_of(LABEL_WIPE_CHUNK_BYTES));
+
+/// Zeroes `vl_vdev_phys` and `vl_uberblock` across all four redundant vdev labels
+/// (`L0..L3`) and flushes the device so a force-destroyed pool cannot be re-imported.
+///
+/// Rejects RAIDZ compound vdevs because per-leaf `vl_vdev_phys` regions cannot be
+/// broadcast verbatim through `RaidzVdev::write_at`.
+pub fn clear_vdev_labels<D: crate::BlockDeviceMut>(dev: &mut D) -> Result<usize, crate::ZfsError> {
+    if dev.is_raidz() {
+        return Err(crate::ZfsError::InvalidRaidz(
+            "RAIDZ force pool destroy requires per-leaf label wipe",
+        ));
+    }
+    let aligned = crate::label::aligned_vdev_size(dev.size())?;
+    let zeros = [0u8; LABEL_WIPE_CHUNK_BYTES];
+    for label_idx in 0..crate::label::VDEV_LABELS {
+        let base = crate::label::vdev_label_offset(
+            aligned,
+            label_idx,
+            crate::label::VDEV_PHYS_OFFSET as u64,
+        )?;
+        let mut wiped = 0usize;
+        while wiped < LABEL_WIPE_LEN_BYTES {
+            let chunk = (LABEL_WIPE_LEN_BYTES - wiped).min(LABEL_WIPE_CHUNK_BYTES);
+            dev.write_at(base + wiped as u64, &zeros[..chunk])?;
+            wiped += chunk;
+        }
+    }
+    dev.flush()?;
+    Ok(crate::label::VDEV_LABELS)
+}
+
 /// Plans `ZFS_IOC_POOL_REGUID`.
 pub fn plan_pool_reguid(
     state: &PoolTopologyState,
@@ -939,6 +979,41 @@ mod tests {
             plan_pool_import(&pool, 0, false),
             Err(PoolOpError::PoolNotFound)
         );
+    }
+
+    #[test]
+    fn clear_vdev_labels_zeroes_phys_and_uberblock_rings() {
+        use crate::BlockDevice;
+        use crate::label::{
+            VDEV_LABEL_SIZE, VDEV_LABELS, VDEV_MIN_LABELS_DEVICE_SIZE, VDEV_PHYS_OFFSET,
+            vdev_label_offset,
+        };
+
+        let mut tiny = crate::VecDevice::new(
+            alloc::vec![0xAAu8; (VDEV_MIN_LABELS_DEVICE_SIZE - 4096) as usize],
+        );
+        assert!(matches!(
+            clear_vdev_labels(&mut tiny),
+            Err(crate::ZfsError::DeviceTooSmall { .. })
+        ));
+
+        let size = VDEV_MIN_LABELS_DEVICE_SIZE + 4096 * 64;
+        let mut dev = crate::VecDevice::new(alloc::vec![0xA5u8; size as usize]);
+        assert_eq!(clear_vdev_labels(&mut dev), Ok(VDEV_LABELS));
+        let bytes = dev.as_slice();
+        for idx in 0..VDEV_LABELS {
+            let pad_off = vdev_label_offset(size, idx, 0).expect("pad offset") as usize;
+            let phys_off = vdev_label_offset(size, idx, VDEV_PHYS_OFFSET as u64)
+                .expect("phys offset") as usize;
+            assert!(bytes[pad_off..phys_off].iter().all(|&b| b == 0xA5));
+            assert!(
+                bytes[phys_off..pad_off + VDEV_LABEL_SIZE]
+                    .iter()
+                    .all(|&b| b == 0)
+            );
+        }
+        assert!(crate::probe_vdev(&dev).is_err());
+        assert_eq!(dev.size(), size);
     }
 }
 
