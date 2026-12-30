@@ -14,8 +14,6 @@ use crate::memory::uaccess::{copy_from_user, copy_from_user_slice};
 use crate::sync::OnceLock;
 use crate::sync::SpinLock;
 use alloc::boxed::Box;
-#[cfg(target_arch = "x86_64")]
-use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -51,7 +49,9 @@ const ETH_TYPE_IPV4: u16 = 0x0800;
 #[cfg(target_arch = "x86_64")]
 const ETH_TYPE_IPV6: u16 = 0x86DD;
 #[cfg(target_arch = "x86_64")]
-const MAX_RX_FRAMES_PER_POLL: usize = 64;
+const MAX_RX_FRAMES_PER_POLL: usize = net_sockopt::frame_pool::MAX_RX_FRAMES_PER_POLL;
+#[cfg(target_arch = "x86_64")]
+const MAX_ETH_FRAME_LEN: usize = net_sockopt::frame_pool::MAX_ETH_FRAME_LEN;
 #[cfg(target_arch = "x86_64")]
 const MAX_POLL_ROUNDS: usize = 4;
 
@@ -88,6 +88,10 @@ fn zombie_sockets() -> &'static SpinLock<Vec<ZombieSocket>> {
 
 #[cfg(target_arch = "x86_64")]
 static NET_POLL_ACTIVE: AtomicBool = AtomicBool::new(false);
+#[cfg(target_arch = "x86_64")]
+static NET_POLL_GATE: OnceLock<net_sockopt::tcp_liveness::PollWakerGate> = OnceLock::new();
+#[cfg(target_arch = "x86_64")]
+static NET_PHY: OnceLock<SpinLock<VirtioNetPhy>> = OnceLock::new();
 
 #[cfg(target_arch = "x86_64")]
 struct PollActiveGuard;
@@ -141,47 +145,33 @@ fn allow_eth_frame(frame: &[u8], is_rx: bool) -> bool {
 }
 
 #[cfg(target_arch = "x86_64")]
-struct VirtioNetPhy {
-    rx_queue: VecDeque<Vec<u8>>,
-    tx_queue: Vec<Vec<u8>>,
-}
+struct VirtioNetPhy(net_sockopt::frame_pool::NetFramePool);
 
 #[cfg(target_arch = "x86_64")]
 impl VirtioNetPhy {
     fn new() -> Self {
-        Self {
-            rx_queue: VecDeque::new(),
-            tx_queue: Vec::new(),
-        }
+        Self(net_sockopt::frame_pool::NetFramePool::default())
     }
 }
 
 #[cfg(target_arch = "x86_64")]
-struct VirtioRxToken(Vec<u8>);
-
+struct VirtioRxToken<'a>(&'a [u8]);
 #[cfg(target_arch = "x86_64")]
-impl RxToken for VirtioRxToken {
-    fn consume<R, F>(self, f: F) -> R
-    where
-        F: FnOnce(&[u8]) -> R,
-    {
-        f(&self.0)
+impl RxToken for VirtioRxToken<'_> {
+    fn consume<R, F: FnOnce(&[u8]) -> R>(self, f: F) -> R {
+        f(self.0)
     }
 }
 
 #[cfg(target_arch = "x86_64")]
-struct VirtioTxToken<'a>(&'a mut Vec<Vec<u8>>);
-
+struct VirtioTxToken<'a>(&'a mut Vec<u8>);
 #[cfg(target_arch = "x86_64")]
 impl TxToken for VirtioTxToken<'_> {
-    fn consume<R, F>(self, len: usize, f: F) -> R
-    where
-        F: FnOnce(&mut [u8]) -> R,
-    {
-        let mut buf = vec![0u8; len];
-        let result = f(&mut buf);
-        if allow_eth_frame(&buf, false) {
-            self.0.push(buf);
+    fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
+        self.0.resize(len, 0);
+        let result = f(self.0);
+        if !allow_eth_frame(self.0, false) {
+            self.0.clear();
         }
         result
     }
@@ -190,30 +180,25 @@ impl TxToken for VirtioTxToken<'_> {
 #[cfg(target_arch = "x86_64")]
 impl Device for VirtioNetPhy {
     type RxToken<'a>
-        = VirtioRxToken
+        = VirtioRxToken<'a>
     where
         Self: 'a;
     type TxToken<'a>
         = VirtioTxToken<'a>
     where
         Self: 'a;
-
-    fn receive(
-        &mut self,
-        _timestamp: SmolInstant,
-    ) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
-        let frame = self.rx_queue.pop_front()?;
-        Some((VirtioRxToken(frame), VirtioTxToken(&mut self.tx_queue)))
+    fn receive(&mut self, _: SmolInstant) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
+        self.0
+            .next_rx_and_tx()
+            .map(|(rx, tx)| (VirtioRxToken(rx), VirtioTxToken(tx)))
     }
-
-    fn transmit(&mut self, _timestamp: SmolInstant) -> Option<Self::TxToken<'_>> {
-        Some(VirtioTxToken(&mut self.tx_queue))
+    fn transmit(&mut self, _: SmolInstant) -> Option<Self::TxToken<'_>> {
+        self.0.next_tx().map(VirtioTxToken)
     }
-
     fn capabilities(&self) -> DeviceCapabilities {
         let mut caps = DeviceCapabilities::default();
         caps.medium = Medium::Ethernet;
-        caps.max_transmission_unit = 1514;
+        caps.max_transmission_unit = MAX_ETH_FRAME_LEN;
         caps.max_burst_size = Some(16);
         caps
     }
@@ -248,6 +233,8 @@ pub fn register_virtio_net(dev: Arc<VirtioNetDevice>) {
 
     *virtio_net_slot().lock_save_irq() = Some(dev);
     *net_iface().lock_save_irq() = Some(iface);
+    let _ = NET_POLL_GATE.set(net_sockopt::tcp_liveness::PollWakerGate::new());
+    let _ = NET_PHY.set(SpinLock::new(VirtioNetPhy::new()));
     if let Some(prefix) = firewall::IpPrefix::v4(
         DEFAULT_IPV4_ADDR.0,
         DEFAULT_IPV4_ADDR.1,
@@ -256,6 +243,10 @@ pub fn register_virtio_net(dev: Arc<VirtioNetDevice>) {
         DEFAULT_IPV4_PREFIX,
     ) {
         let _ = firewall::configure_route(prefix, "eth0", 10);
+    }
+    // Default route so strict rpfilter accepts replies from routed IPv4 peers.
+    if let Some(default_v4) = firewall::IpPrefix::v4(0, 0, 0, 0, 0) {
+        let _ = firewall::configure_route(default_v4, "eth0", 100);
     }
     let _ = firewall::allow_input_tcp_port("eth0", net_sockopt::tcp_liveness::SSH_TCP_PORT);
     log::info!(
@@ -438,26 +429,29 @@ impl From<IpEndpoint> for SockAddr {
 
 #[cfg(target_arch = "x86_64")]
 fn pump_rx_round(dev: &Arc<VirtioNetDevice>) -> (usize, bool) {
-    let mut phy = VirtioNetPhy::new();
+    let mut phy = NET_PHY
+        .get_or_init(|| SpinLock::new(VirtioNetPhy::new()))
+        .lock_save_irq();
+    phy.0.reset_round();
     let mut rx_count = 0usize;
-    while rx_count < MAX_RX_FRAMES_PER_POLL {
-        let mut frame = Vec::new();
-        if !dev.try_receive_packet(&mut frame) {
+    while let Some(slot) = phy.0.next_rx_fill_slot() {
+        if !dev.try_receive_packet(slot) {
             break;
         }
         rx_count += 1;
-        if allow_eth_frame(&frame, true) {
-            phy.rx_queue.push_back(frame);
+        if allow_eth_frame(slot, true) {
+            phy.0.commit_rx();
         }
     }
-    let had_rx = !phy.rx_queue.is_empty();
+    let had_rx = phy.0.has_rx();
     let poll_res = net_iface().lock_save_irq().as_mut().map(|iface| {
         let mut sock_guard = sockets().lock_save_irq();
-        iface.poll(smoltcp_now(), &mut phy, &mut sock_guard)
+        iface.poll(smoltcp_now(), &mut *phy, &mut sock_guard)
     });
-    let had_tx = !phy.tx_queue.is_empty();
-    for frame in phy.tx_queue {
-        if let Err(e) = dev.transmit_packet(&frame) {
+    let mut had_tx = false;
+    for frame in phy.0.tx_frames() {
+        had_tx = true;
+        if let Err(e) = dev.transmit_packet(frame) {
             log::debug!("virtio-net TX dropped: {e}");
             break;
         }
@@ -470,12 +464,32 @@ fn pump_rx_round(dev: &Arc<VirtioNetDevice>) -> (usize, bool) {
     (rx_count, active || had_tx)
 }
 
+/// Marks network RX/TX polling pending without allocating or taking locks (IRQ-safe).
+pub fn request_poll() {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(gate) = NET_POLL_GATE.get() {
+        let _ = gate.publish_and_should_wake();
+    }
+}
+
+/// Drains deferred network polling outside hard-IRQ context.
+pub fn poll_if_pending() {
+    #[cfg(target_arch = "x86_64")]
+    if NET_POLL_GATE.get().is_some_and(|g| g.take_event()) {
+        process_packets();
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 pub fn process_packets() {
-    let _guard = NET_POLL_ACTIVE
+    if NET_POLL_ACTIVE
         .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .ok()
-        .map(|_| PollActiveGuard);
+        .is_err()
+    {
+        request_poll();
+        return;
+    }
+    let _guard = PollActiveGuard;
     let dev = virtio_net_slot().lock_save_irq().clone();
     let mut woke = false;
     if let Some(dev) = dev {
@@ -508,29 +522,10 @@ pub fn process_packets() {
     socket_wait_queue().lock_save_irq().wake_all();
 }
 
-/// Non-blocking timer-tick poll hook: skips if another CPU is already pumping
-/// packets so periodic ticks cannot pile up on SMP.
-#[cfg(target_arch = "x86_64")]
+/// IRQ-safe timer tick hook: defers `smoltcp` polling to `poll_if_pending()`.
 pub fn poll_from_timer() {
-    if NET_POLL_ACTIVE
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        return;
-    }
-    let _guard = PollActiveGuard;
-    let Some(dev) = virtio_net_slot().lock_save_irq().clone() else {
-        return;
-    };
-    let (_, woke) = pump_rx_round(&dev);
-    reap_closed_sockets();
-    if woke {
-        socket_wait_queue().lock_save_irq().wake_all();
-    }
+    request_poll();
 }
-
-#[cfg(not(target_arch = "x86_64"))]
-pub fn poll_from_timer() {}
 
 /// Filters an inbound IP packet through the live firewall before handing it to `smoltcp`.
 #[allow(dead_code)]
@@ -702,26 +697,34 @@ impl SocketOps for UdpSocket {
         ctx: &mut crate::fs::open_file::FileCtx,
         buf: UA,
         count: usize,
-        _f: sops::RecvFlags,
+        flags: sops::RecvFlags,
         _a: Option<SockAddr>,
     ) -> Result<(usize, Option<SockAddr>), KernelError> {
+        use crate::process::thread_group::signal::{InterruptResult, Interruptable};
         self.ensure_bound()?;
+        let nonblock = ctx.flags.contains(elysia_lib::fs::OpenFlags::O_NONBLOCK)
+            || flags.contains(sops::RecvFlags::MSG_DONTWAIT);
         let mut kbuf = Self::alloc_udp_buf(count.min(65_507))?;
-        let mut got = self.try_recv(&mut kbuf)?;
-        if got.is_none() {
-            if ctx.flags.contains(elysia_lib::fs::OpenFlags::O_NONBLOCK) {
+        loop {
+            process_packets();
+            if let Some((n, from)) = self.try_recv(&mut kbuf)? {
+                if n > 0 {
+                    crate::memory::uaccess::copy_to_user_slice(&kbuf[..n], buf).await?;
+                }
+                return Ok((n, Some(from)));
+            }
+            if nonblock {
                 return Err(KernelError::TryAgain);
             }
-            tcp::wait_socket_event(|| self.with_udp(|s| s.can_recv())).await;
-            got = self.try_recv(&mut kbuf)?;
+            if matches!(
+                tcp::wait_socket_event(|| self.with_udp(|s| s.can_recv()))
+                    .interruptable()
+                    .await,
+                InterruptResult::Interrupted
+            ) {
+                return Err(KernelError::Interrupted);
+            }
         }
-        let Some((n, from)) = got else {
-            return Err(KernelError::TryAgain);
-        };
-        if n > 0 {
-            crate::memory::uaccess::copy_to_user_slice(&kbuf[..n], buf).await?;
-        }
-        Ok((n, Some(from)))
     }
     fn socket_domain(&self) -> i32 {
         AF_INET

@@ -6,6 +6,7 @@
 #![warn(missing_docs)]
 
 pub mod dispatch;
+pub mod frame_pool;
 pub mod net74_oracle;
 pub mod tcp_liveness;
 

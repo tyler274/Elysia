@@ -29,6 +29,8 @@ pub fn dispatch_userspace_task(frame: *mut UserCtx) {
     'dispatch: loop {
         match state {
             State::PickNewTask => {
+                // Drain deferred network IRQ polling outside hard-IRQ context before scheduling.
+                crate::net::poll_if_pending();
                 // Pick a new task, potentially context switching to a new task.
                 schedule();
                 // SAFETY: As above.
