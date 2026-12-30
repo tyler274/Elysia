@@ -1,0 +1,14 @@
+[package]
+name = "elysia-rtc-cmos"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pure-safe no_std MC146818 CMOS RTC decoder and Unix-epoch converter for Elysia x86_64 guests"
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[package.metadata.elysia]
+unsafe_audit = "pure-safe"
+
+[lints]
+workspace = true

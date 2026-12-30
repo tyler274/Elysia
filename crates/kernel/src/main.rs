@@ -333,6 +333,7 @@ async fn probe_ext4_label_matches(
 
 #[cfg(target_arch = "x86_64")]
 async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
+    drivers::rtc::register_cmos_rtc();
     init_realtime_clock();
     let explicit_init = opts.init.is_some();
     let mut init = opts.init.unwrap_or_else(|| PathBuf::from("/bin/usertest"));

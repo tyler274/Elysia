@@ -137,6 +137,7 @@ nested-svm = { workspace = true }
 nvme = { workspace = true }
 nvme-core = { workspace = true }
 pvclock = { workspace = true }
+rtc-cmos = { workspace = true }
 usb = { workspace = true }
 vmm = { workspace = true }
 zerocopy = { version = "0.8.48", default-features = false }
