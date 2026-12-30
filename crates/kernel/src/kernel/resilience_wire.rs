@@ -83,31 +83,26 @@ pub fn format_resilience_status(w: &mut impl fmt::Write) -> fmt::Result {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(super) fn verify_self_check_and_status() {
     use alloc::string::String;
 
-    #[cfg_attr(target_os = "none", elysia_macros::ktest)]
-    #[cfg_attr(not(target_os = "none"), test)]
-    fn resilience_wire_self_check_and_status() {
-        let (atg_ok, ftmr_ok, tmr_ok) = resilience_self_check();
-        assert!(atg_ok && ftmr_ok && tmr_ok);
-        assert_eq!(blocked_gate_count(), 6);
-        assert_eq!(PR_REGION_PAGE_SIZE, 4096);
-        assert_eq!(MAX_PR_REGIONS, 8);
-        assert_eq!(MAX_CMD_SLOTS, 32);
+    let (atg_ok, ftmr_ok, tmr_ok) = resilience_self_check();
+    assert!(atg_ok && ftmr_ok && tmr_ok);
+    assert_eq!(blocked_gate_count(), 6);
+    assert_eq!(PR_REGION_PAGE_SIZE, 4096);
+    assert_eq!(MAX_PR_REGIONS, 8);
+    assert_eq!(MAX_CMD_SLOTS, 32);
 
-        let mut quorum = QuorumState::new(DegradationPolicy::STRICT).expect("quorum");
-        assert!(matches!(
-            vote(&mut quorum, [Some(42u32), Some(42u32), Some(99u32)]),
-            ExactVote::Agreed { value: 42, .. }
-        ));
+    let mut quorum = QuorumState::new(DegradationPolicy::STRICT).expect("quorum");
+    assert!(matches!(
+        vote(&mut quorum, [Some(42u32), Some(42u32), Some(99u32)]),
+        ExactVote::Agreed { value: 42, .. }
+    ));
 
-        let mut out = String::new();
-        format_resilience_status(&mut out).expect("format status");
-        assert!(out.contains("resilience_wire:"));
-        assert!(out.contains("recover_faults=0"));
-        assert!(out.contains("atg_ok=1 ftmr_ok=1 tmr_ok=1"));
-        assert!(out.contains("ultra96v2_blocked=6"));
-    }
+    let mut out = String::new();
+    format_resilience_status(&mut out).expect("format status");
+    assert!(out.contains("resilience_wire:"));
+    assert!(out.contains("recover_faults=0"));
+    assert!(out.contains("atg_ok=1 ftmr_ok=1 tmr_ok=1"));
+    assert!(out.contains("ultra96v2_blocked=6"));
 }
