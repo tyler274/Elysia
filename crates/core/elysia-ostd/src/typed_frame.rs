@@ -151,7 +151,7 @@ mod tests {
     impl PageAllocGetter<MockCpuOps> for TestAllocGetter {
         fn global_page_alloc() -> &'static FrameAllocator<MockCpuOps> {
             &FIXTURE
-                .get_or_init(|| TestFixture::new(&[(0, 8 * 1024 * 1024)], &[]))
+                .get_or_init(|| TestFixture::new(&[(0, 16 * 1024 * 1024)], &[]))
                 .allocator
         }
     }

@@ -4,6 +4,7 @@ mod frame;
 pub mod phys;
 pub mod slab;
 pub mod smalloc;
+pub mod vmm_health;
 
 #[cfg(test)]
 mod tests {

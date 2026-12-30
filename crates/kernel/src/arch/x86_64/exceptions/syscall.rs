@@ -1484,7 +1484,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
-        425..=427 | 443 => Err(KernelError::NotSupported), // io_uring_*, quotactl_fd
+        312 | 425..=427 | 443 => Err(KernelError::NotSupported), // kcmp, io_uring_*, quotactl_fd
         429 => sys_move_mount(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _, arg5 as _).await,
         430 => sys_fsopen(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
         431 => sys_fsconfig(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _, arg5 as _).await,

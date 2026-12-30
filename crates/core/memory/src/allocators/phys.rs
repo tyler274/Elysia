@@ -29,8 +29,8 @@ use super::{
 };
 
 /// The maximum order for the buddy system. This corresponds to blocks of size
-/// 2^MAX_ORDER pages.
-pub const MAX_ORDER: usize = 10;
+/// 2^MAX_ORDER pages (8 MiB / 2048 pages at 4 KiB page size).
+pub const MAX_ORDER: usize = 11;
 
 pub(super) struct FrameAllocatorInner {
     frame_list: FrameList,

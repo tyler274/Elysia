@@ -608,7 +608,8 @@ pub async fn sys_execve(
 ) -> Result<usize> {
     crate::process::capsicum::check_global(&ctx.shared().process)?;
     let task = ctx.shared().clone();
-    let mut buf = vec![0u8; 4096];
+    const MAX_ARG_STRLEN: usize = 128 * 1024;
+    let mut buf = vec![0u8; MAX_ARG_STRLEN];
     let mut argv = Vec::new();
     let mut envp = Vec::new();
     let mut total_bytes: usize = 0;
