@@ -6,7 +6,7 @@
 
 use vstd::prelude::*;
 
-#[path = "../../crates/zfs/zfs-container-lease/src/lease_fsm.rs"]
+#[path = "../../src/lease_fsm.rs"]
 pub mod lease_fsm;
 
 verus! {

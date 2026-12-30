@@ -6,7 +6,7 @@
 
 use vstd::prelude::*;
 
-#[path = "../../crates/sched/rt/src/rt_asym_lock.rs"]
+#[path = "../../src/rt_asym_lock.rs"]
 pub mod rt_asym_lock;
 
 verus! {

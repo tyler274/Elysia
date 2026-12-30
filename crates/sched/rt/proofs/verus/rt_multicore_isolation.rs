@@ -10,7 +10,7 @@ pub enum RtError {
     MemGuardUnavailable,
 }
 
-#[path = "../../crates/sched/rt/src/memguard.rs"]
+#[path = "../../src/memguard.rs"]
 pub mod memguard;
 
 verus! {
@@ -248,7 +248,7 @@ pub proof fn lemma_throttled_iff_budget_consumed(r: SpecRegulator, deltas: Seq<n
 // Machine-checked 64-bit specification and refinement for
 // `crates/sched/rt/src/memguard.rs` (`MemGuardConfig`, `CoreRegulator`,
 // and `CoreMonitor`). The production module above is verified directly via
-// `#[path = "../../crates/sched/rt/src/memguard.rs"]` and `verus_spec`
+// `#[path = "../../src/memguard.rs"]` and `verus_spec`
 // contracts against the pure specification functions below.
 
 pub open spec fn spec_u64_max() -> nat {

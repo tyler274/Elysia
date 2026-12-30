@@ -6,7 +6,7 @@
 
 use vstd::prelude::*;
 
-#[path = "../../crates/sched/atg/src/lib.rs"]
+#[path = "../../src/lib.rs"]
 pub mod atg;
 
 verus! {

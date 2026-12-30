@@ -6,16 +6,16 @@
 
 use vstd::prelude::*;
 
-#[path = "../../crates/security/caps/src/lib.rs"]
+#[path = "../../../../security/caps/src/lib.rs"]
 pub mod caps;
 
-#[path = "../../crates/core/iov/src/lib.rs"]
+#[path = "../../../iov/src/lib.rs"]
 pub mod iov;
 
-#[path = "../../crates/core/exit-state/src/lib.rs"]
+#[path = "../../src/lib.rs"]
 pub mod exit_state;
 
-#[path = "../../crates/fs/statfs-abi/src/lib.rs"]
+#[path = "../../../../fs/statfs-abi/src/lib.rs"]
 pub mod statfs_abi;
 
 verus! {
