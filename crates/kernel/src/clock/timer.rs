@@ -1,6 +1,7 @@
 //! Kernel timer callback namespace IDs, implemented in pure-safe `elysia-itimer`.
 
-pub use itimer::{TimerNamespace, make_timer_id, parse_timer_id};
+#[cfg(test)]
+use itimer::{TimerNamespace, make_timer_id, parse_timer_id};
 
 #[cfg(test)]
 mod tests {

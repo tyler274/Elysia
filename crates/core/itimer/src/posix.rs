@@ -299,6 +299,25 @@ pub const fn encode_itimerspec(spec: PosixTimerSpec) -> [u8; ITIMERSPEC_SIZE] {
     ]
 }
 
+/// Encodes a `(interval, value)` [`Duration`] pair into 32-byte Linux LP64 `struct itimerspec`.
+#[must_use]
+pub const fn encode_duration_pair(interval: Duration, value: Duration) -> [u8; ITIMERSPEC_SIZE] {
+    let i_ns = interval.as_nanos();
+    let v_ns = value.as_nanos();
+    encode_itimerspec(PosixTimerSpec {
+        interval_ns: if i_ns > u64::MAX as u128 {
+            u64::MAX
+        } else {
+            i_ns as u64
+        },
+        value_ns: if v_ns > u64::MAX as u128 {
+            u64::MAX
+        } else {
+            v_ns as u64
+        },
+    })
+}
+
 /// Result of arming or disarming a POSIX timer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArmedTimerOutcome {
@@ -650,6 +669,13 @@ mod tests {
         };
         let raw = encode_itimerspec(spec);
         assert_eq!(decode_itimerspec(&raw), Ok(spec));
+        assert_eq!(
+            encode_duration_pair(
+                Duration::from_nanos(spec.interval_ns),
+                Duration::from_nanos(spec.value_ns)
+            ),
+            raw
+        );
         assert_eq!(
             decode_itimerspec(&raw[..31]),
             Err(PosixTimerError::InvalidValue)
