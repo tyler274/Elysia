@@ -228,6 +228,7 @@ pub struct ITimers {
     // virtual is a reserved keyword
     pub virtual_: Option<ITimer>,
     pub prof: Option<ITimer>,
+    pub posix: itimer::PosixTimerTable,
 }
 
 pub struct Task {

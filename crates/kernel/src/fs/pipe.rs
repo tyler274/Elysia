@@ -24,7 +24,6 @@ use elysia_lib::{
     fs::{
         FileType, Inode, InodeId, OpenFlags, SeekFrom,
         attr::{FileAttr, FilePermissions},
-        pathbuf::PathBuf,
     },
     memory::{
         PAGE_SIZE,
@@ -251,25 +250,16 @@ impl FileOps for PipeEnd {
                 NonblockReadDecision::WouldBlock => Err(KernelError::TryAgain),
             };
         }
-        self.readat(u_buf, count, 0).await
-    }
-    async fn readat(&mut self, u_buf: UA, count: usize, _off: u64) -> Result<usize> {
-        if !self.can_read {
-            return Err(KernelError::BadFd);
-        }
-        if count == 0 {
-            return Ok(0);
-        }
         read_pipe_blocking(
             || self.chan.buf.try_copy_to_user(u_buf, count),
             || self.wait_read_or_eof(),
         )
         .await
     }
-    async fn write(&mut self, _ctx: &mut FileCtx, u_buf: UA, count: usize) -> Result<usize> {
-        self.writeat(u_buf, count, 0).await
+    async fn readat(&mut self, _u_buf: UA, _count: usize, _off: u64) -> Result<usize> {
+        Err(KernelError::SeekPipe)
     }
-    async fn writeat(&mut self, u_buf: UA, count: usize, _off: u64) -> Result<usize> {
+    async fn write(&mut self, _ctx: &mut FileCtx, u_buf: UA, count: usize) -> Result<usize> {
         if !self.can_write {
             return Err(KernelError::BadFd);
         }
@@ -278,6 +268,9 @@ impl FileOps for PipeEnd {
         }
         self.do_write(self.chan.buf.copy_from_user(u_buf, count))
             .await
+    }
+    async fn writeat(&mut self, _u_buf: UA, _count: usize, _off: u64) -> Result<usize> {
+        Err(KernelError::SeekPipe)
     }
     async fn seek(&mut self, _ctx: &mut FileCtx, _pos: SeekFrom) -> Result<u64> {
         Err(KernelError::SeekPipe)
@@ -352,8 +345,8 @@ pub async fn sys_pipe2(ctx: &ProcessCtx, fds: TUA<[Fd; 2]>, flags: u32) -> Resul
             OpenFile::new(Box::new(reader), sf | OpenFlags::O_RDONLY),
             OpenFile::new(Box::new(writer), sf | OpenFlags::O_WRONLY),
         );
-        rf.update(inode.clone(), PathBuf::new());
-        wf.update(inode, PathBuf::new());
+        rf.set_inode(inode.clone());
+        wf.set_inode(inode);
         let ff = if flags.contains(OpenFlags::O_CLOEXEC) {
             FdFlags::CLOEXEC
         } else {

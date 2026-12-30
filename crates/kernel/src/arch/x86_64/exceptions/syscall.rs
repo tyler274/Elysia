@@ -29,7 +29,10 @@ use crate::{
     clock::{
         syscalls::{
             gettime::{sys_clock_getres, sys_clock_gettime, sys_getrusage, sys_time},
-            itimer::{sys_alarm, sys_getitimer, sys_setitimer},
+            itimer::{
+                sys_alarm, sys_getitimer, sys_setitimer, sys_timer_create, sys_timer_delete,
+                sys_timer_getoverrun, sys_timer_gettime, sys_timer_settime,
+            },
             settime::sys_clock_settime,
             timeofday::{sys_gettimeofday, sys_settimeofday},
         },
@@ -1017,6 +1020,11 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         217 => sys_getdents64(&ctx, arg1.into(), TUA::from_value(arg2 as _), arg3 as _).await,
         218 => sys_set_tid_address(&mut ctx, TUA::from_value(arg1 as _)),
         221 => Ok(0), // fadvise64 no-op
+        222 => sys_timer_create(&ctx, arg1 as _, arg2 as _, arg3 as _).await,
+        223 => sys_timer_settime(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _).await,
+        224 => sys_timer_gettime(&ctx, arg1 as _, UA::from_value(arg2 as _)).await,
+        225 => sys_timer_getoverrun(&ctx, arg1 as _),
+        226 => sys_timer_delete(&ctx, arg1 as _),
         227 => sys_clock_settime(arg1 as _, TUA::from_value(arg2 as _)).await,
         228 => sys_clock_gettime(&ctx, arg1 as _, TUA::from_value(arg2 as _)).await,
         229 => sys_clock_getres(arg1 as _, TUA::from_value(arg2 as _)).await,
@@ -1473,6 +1481,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        425..=427 | 443 => Err(KernelError::NotSupported), // io_uring_*, quotactl_fd
         429 => sys_move_mount(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _, arg5 as _).await,
         430 => sys_fsopen(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
         431 => sys_fsconfig(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _, arg5 as _).await,

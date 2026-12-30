@@ -20,64 +20,35 @@ use timerfd::{
 };
 
 use crate::clock::realtime::{clock_set_generation, clock_was_set_since, date};
-use crate::clock::timespec::TimeSpec;
 use crate::clock::{ClockId, Deadline};
 use crate::drivers::timer::uptime;
 use crate::fs::fops::FileOps;
 use crate::fs::open_file::{FileCtx, OpenFile};
-use crate::memory::uaccess::copy_to_user;
+use crate::memory::uaccess::{copy_from_user_slice, copy_to_user, copy_to_user_slice};
 use crate::process::fd_table::{Fd, FdFlags};
 use crate::sched::syscall_ctx::ProcessCtx;
 use crate::sync::SpinLock;
+use itimer::{ITIMERSPEC_SIZE, PosixTimerSpec, decode_itimerspec, encode_itimerspec};
 
-/// Linux `struct itimerspec` (32 bytes on 64-bit targets).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, elysia_lib::pod::Pod)]
-#[pod(crate = elysia_lib)]
-pub struct ITimerSpec {
-    pub it_interval: TimeSpec,
-    pub it_value: TimeSpec,
+fn spec_to_core(spec: PosixTimerSpec) -> TimerSpec {
+    TimerSpec {
+        interval: Duration::from_nanos(spec.interval_ns),
+        value: Duration::from_nanos(spec.value_ns),
+    }
 }
 
-const _: () = {
-    assert!(size_of::<ITimerSpec>() == 32);
-};
-
-crate::impl_user_copyable_pod!(ITimerSpec);
-
-impl ITimerSpec {
-    async fn copy_from_user(src: TUA<Self>) -> Result<Self> {
-        let interval = TimeSpec::copy_from_user(TUA::from_value(src.value())).await?;
-        let value =
-            TimeSpec::copy_from_user(TUA::from_value(src.value() + size_of::<TimeSpec>())).await?;
-        Ok(Self {
-            it_interval: interval,
-            it_value: value,
-        })
-    }
-
-    fn to_core(self) -> TimerSpec {
-        TimerSpec {
-            interval: Duration::from(self.it_interval),
-            value: Duration::from(self.it_value),
-        }
-    }
-
-    fn from_core(spec: TimerSpec) -> Self {
-        Self {
-            it_interval: TimeSpec::from(spec.interval),
-            it_value: TimeSpec::from(spec.value),
-        }
+fn core_to_spec(spec: TimerSpec) -> PosixTimerSpec {
+    PosixTimerSpec {
+        interval_ns: spec.interval.as_nanos().min(u64::MAX as u128) as u64,
+        value_ns: spec.value.as_nanos().min(u64::MAX as u128) as u64,
     }
 }
 
 fn clock_from_id(id: ClockId) -> Result<TimerClock> {
-    match id {
-        ClockId::Realtime | ClockId::RealtimeAlarm => Ok(TimerClock::Realtime),
-        ClockId::Monotonic | ClockId::BootTime | ClockId::BootTimeAlarm => {
-            Ok(TimerClock::Monotonic)
-        }
-        _ => Err(KernelError::InvalidValue),
+    match itimer::PosixTimerClock::from_clock_id(id) {
+        Some(itimer::PosixTimerClock::Realtime) => Ok(TimerClock::Realtime),
+        Some(itimer::PosixTimerClock::Monotonic) => Ok(TimerClock::Monotonic),
+        None => Err(KernelError::InvalidValue),
     }
 }
 
@@ -163,39 +134,27 @@ async fn wait_until_ready(inner: Arc<TimerFdInner>) {
             return;
         }
 
-        match (deadline, cancel_gen) {
-            (Some(dl), Some(cg)) => {
-                let mut f_dl = core::pin::pin!(dl.sleep().fuse());
-                let mut f_cfg =
-                    core::pin::pin!(wait_config_change(inner.clone(), config_gen).fuse());
-                let mut f_clk = core::pin::pin!(clock_was_set_since(cg).fuse());
-                futures::select_biased! {
-                    _ = f_dl => {}
-                    _ = f_cfg => {}
-                    _ = f_clk => {}
-                }
+        let f_dl = async {
+            if let Some(dl) = deadline {
+                dl.sleep().await;
+            } else {
+                core::future::pending().await
             }
-            (Some(dl), None) => {
-                let mut f_dl = core::pin::pin!(dl.sleep().fuse());
-                let mut f_cfg =
-                    core::pin::pin!(wait_config_change(inner.clone(), config_gen).fuse());
-                futures::select_biased! {
-                    _ = f_dl => {}
-                    _ = f_cfg => {}
-                }
+        };
+        let f_clk = async {
+            if let Some(cg) = cancel_gen {
+                clock_was_set_since(cg).await;
+            } else {
+                core::future::pending().await
             }
-            (None, Some(cg)) => {
-                let mut f_cfg =
-                    core::pin::pin!(wait_config_change(inner.clone(), config_gen).fuse());
-                let mut f_clk = core::pin::pin!(clock_was_set_since(cg).fuse());
-                futures::select_biased! {
-                    _ = f_cfg => {}
-                    _ = f_clk => {}
-                }
-            }
-            (None, None) => {
-                wait_config_change(inner.clone(), config_gen).await;
-            }
+        };
+        let mut f_dl = core::pin::pin!(f_dl.fuse());
+        let mut f_cfg = core::pin::pin!(wait_config_change(inner.clone(), config_gen).fuse());
+        let mut f_clk = core::pin::pin!(f_clk.fuse());
+        futures::select_biased! {
+            _ = f_dl => {}
+            _ = f_cfg => {}
+            _ = f_clk => {}
         }
     }
 }
@@ -216,20 +175,20 @@ impl TimerFd {
         }
     }
 
-    pub fn settime(&self, flags: i32, new_spec: ITimerSpec) -> Result<ITimerSpec> {
+    pub fn settime(&self, flags: i32, new_spec: PosixTimerSpec) -> Result<PosixTimerSpec> {
         let mut st = self.inner.state.lock_save_irq();
         let now = clock_now(st.core.clock());
         let old = st
             .core
-            .settime(flags, new_spec.to_core(), now, clock_set_generation())
+            .settime(flags, spec_to_core(new_spec), now, clock_set_generation())
             .map_err(map_err)?;
         st.wakers.wake_all();
-        Ok(ITimerSpec::from_core(old))
+        Ok(core_to_spec(old))
     }
 
-    pub fn gettime(&self) -> ITimerSpec {
+    pub fn gettime(&self) -> PosixTimerSpec {
         let st = self.inner.state.lock_save_irq();
-        ITimerSpec::from_core(st.core.current_spec(clock_now(st.core.clock())))
+        core_to_spec(st.core.current_spec(clock_now(st.core.clock())))
     }
 
     async fn read_impl(&self, buf: UA, count: usize, nonblock: bool) -> Result<usize> {
@@ -317,53 +276,46 @@ pub async fn sys_timerfd_create(ctx: &ProcessCtx, clockid: i32, flags: i32) -> R
     Ok(fd.as_raw() as usize)
 }
 
+async fn with_timerfd<T>(
+    ctx: &ProcessCtx,
+    fd: Fd,
+    f: impl FnOnce(&TimerFd) -> Result<T>,
+) -> Result<T> {
+    let file = ctx
+        .shared()
+        .fd_table
+        .lock_save_irq()
+        .get(fd)
+        .ok_or(KernelError::BadFd)?;
+    let (ops, _) = &mut *file.lock().await;
+    f(ops.as_timerfd().ok_or(KernelError::InvalidValue)?)
+}
+
 pub async fn sys_timerfd_settime(
     ctx: &ProcessCtx,
     fd: Fd,
     flags: i32,
-    new_value: TUA<ITimerSpec>,
-    old_value: TUA<ITimerSpec>,
+    new_value: TUA<u8>,
+    old_value: TUA<u8>,
 ) -> Result<usize> {
     if new_value.is_null() {
         return Err(KernelError::Fault);
     }
-    let spec = ITimerSpec::copy_from_user(new_value).await?;
-    let file = ctx
-        .shared()
-        .fd_table
-        .lock_save_irq()
-        .get(fd)
-        .ok_or(KernelError::BadFd)?;
-    let old = {
-        let (ops, _) = &mut *file.lock().await;
-        let timerfd = ops.as_timerfd().ok_or(KernelError::InvalidValue)?;
-        timerfd.settime(flags, spec)?
-    };
+    let mut raw = [0u8; ITIMERSPEC_SIZE];
+    copy_from_user_slice(UA::from_value(new_value.value()), &mut raw).await?;
+    let spec = decode_itimerspec(&raw).map_err(|_| KernelError::InvalidValue)?;
+    let old = with_timerfd(ctx, fd, |t| t.settime(flags, spec)).await?;
     if !old_value.is_null() {
-        copy_to_user(old_value, old).await?;
+        copy_to_user_slice(&encode_itimerspec(old), UA::from_value(old_value.value())).await?;
     }
     Ok(0)
 }
 
-pub async fn sys_timerfd_gettime(
-    ctx: &ProcessCtx,
-    fd: Fd,
-    curr_value: TUA<ITimerSpec>,
-) -> Result<usize> {
+pub async fn sys_timerfd_gettime(ctx: &ProcessCtx, fd: Fd, curr_value: TUA<u8>) -> Result<usize> {
     if curr_value.is_null() {
         return Err(KernelError::Fault);
     }
-    let file = ctx
-        .shared()
-        .fd_table
-        .lock_save_irq()
-        .get(fd)
-        .ok_or(KernelError::BadFd)?;
-    let spec = {
-        let (ops, _) = &mut *file.lock().await;
-        let timerfd = ops.as_timerfd().ok_or(KernelError::InvalidValue)?;
-        timerfd.gettime()
-    };
-    copy_to_user(curr_value, spec).await?;
+    let spec = with_timerfd(ctx, fd, |t| Ok(t.gettime())).await?;
+    copy_to_user_slice(&encode_itimerspec(spec), UA::from_value(curr_value.value())).await?;
     Ok(0)
 }

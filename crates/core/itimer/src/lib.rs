@@ -5,6 +5,10 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+/// Pure-safe POSIX interval timers (`timer_create`..`timer_delete`).
+pub mod posix;
+pub use posix::*;
+
 use core::time::Duration;
 
 /// Microseconds per second.
