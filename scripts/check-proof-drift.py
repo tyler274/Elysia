@@ -3,10 +3,14 @@
 
 Reads ``formal/proof-manifest.toml`` (stdlib ``tomllib`` only) and checks:
 1. Every ``formal/verus/*.rs`` and ``formal/lean/**/*.lean`` file (plus any
-   colocated ``crates/**/formal/verus/*.rs``, ``crates/**/formal/lean/**/*.lean``,
-   and legacy ``crates/*/verus/*.rs`` when present) is registered in the manifest
-   (or a ``formal/proof-manifest.d/*.toml`` / ``crates/**/formal/proof-manifest.toml``
-   fragment) with no duplicate or stale entries.
+   colocated ``crates/**/formal/{verus/*.rs,lean/**/*.lean}``,
+   ``crates/**/proofs/{verus/*.rs,lean/**/*.lean}``, and legacy
+   ``crates/*/verus/*.rs`` when present) is registered in the manifest
+   (or a ``formal/proof-manifest.d/*.toml``,
+   ``crates/**/formal/proof-manifest.toml``, or
+   ``crates/**/proofs/manifest.toml`` fragment) with no duplicate or stale
+   entries. Relative paths inside ``proofs/manifest.toml`` resolve against
+   its containing ``proofs/`` directory and must stay within ``repo_root``.
 2. Every entry declares a valid ``binding`` (``direct``, ``extracted``, or
    ``model-bound``) and every declared target file exists.
 3. Every declared symbol matches an actual Rust item definition (``fn``,
@@ -296,13 +300,16 @@ def discover_proof_files(repo_root: Path) -> list[str]:
             )
             rel_dir = Path(dirpath).relative_to(repo_root).as_posix()
             parts = rel_dir.split("/")
-            if len(parts) >= 3 and parts[-2:] == ["formal", "verus"]:
+            if len(parts) >= 3 and parts[-2:] in (["formal", "verus"], ["proofs", "verus"]):
                 for fname in filenames:
                     if fname.endswith(".rs"):
                         found.add(f"{rel_dir}/{fname}")
-            elif "formal" in parts and "lean" in parts:
-                f_idx = len(parts) - 1 - parts[::-1].index("formal")
-                if f_idx + 1 < len(parts) and parts[f_idx + 1] == "lean":
+            elif ("formal" in parts or "proofs" in parts) and "lean" in parts:
+                f_idx = max(
+                    (i for i, seg in enumerate(parts) if seg in ("formal", "proofs")),
+                    default=-1,
+                )
+                if f_idx >= 0 and f_idx + 1 < len(parts) and parts[f_idx + 1] == "lean":
                     for fname in filenames:
                         if fname.endswith(".lean"):
                             found.add(f"{rel_dir}/{fname}")
@@ -310,7 +317,7 @@ def discover_proof_files(repo_root: Path) -> list[str]:
 
 
 def discover_colocated_manifests(repo_root: Path) -> list[Path]:
-    """Discover colocated ``crates/**/formal/proof-manifest.toml`` fragments."""
+    """Discover colocated ``formal/proof-manifest.toml`` and ``proofs/manifest.toml`` files."""
     found: list[Path] = []
     crates_dir = repo_root / "crates"
     if not crates_dir.is_dir():
@@ -319,9 +326,24 @@ def discover_colocated_manifests(repo_root: Path) -> list[Path]:
         dirnames[:] = sorted(
             d for d in dirnames if d not in ("target", ".git") and not d.startswith(".")
         )
-        if Path(dirpath).name == "formal" and "proof-manifest.toml" in filenames:
+        name = Path(dirpath).name
+        if name == "formal" and "proof-manifest.toml" in filenames:
             found.append(Path(dirpath) / "proof-manifest.toml")
+        elif name == "proofs" and "manifest.toml" in filenames:
+            found.append(Path(dirpath) / "manifest.toml")
     return sorted(found)
+
+
+def _resolve_relative_to_base(repo_root: Path, base_dir: Path, raw: str) -> str | None:
+    """Resolve ``raw`` relative to ``base_dir`` and return repo-root POSIX path, or None if invalid."""
+    if not isinstance(raw, str) or not raw or os.path.isabs(raw):
+        return None
+    root_res = repo_root.resolve()
+    resolved = (base_dir / raw).resolve()
+    try:
+        return resolved.relative_to(root_res).as_posix()
+    except ValueError:
+        return None
 
 
 def discover_orphan_crates(repo_root: Path) -> list[str]:
@@ -408,7 +430,39 @@ def check_manifest(repo_root: Path, manifest_path: Path) -> tuple[list[str], dic
                 f"drop-in [[entry]] must be a list of tables: {frag_path.relative_to(repo_root).as_posix()}"
             )
             continue
-        entries.extend(frag_entries)
+        is_proofs_manifest = frag_path.name == "manifest.toml" and frag_path.parent.name == "proofs"
+        for frag_entry in frag_entries:
+            if not is_proofs_manifest or not isinstance(frag_entry, dict):
+                entries.append(frag_entry)
+                continue
+            entry_copy = dict(frag_entry)
+            frag_rel = frag_path.relative_to(repo_root).as_posix()
+            raw_proof = entry_copy.get("proof")
+            if isinstance(raw_proof, str) and raw_proof:
+                norm_proof = _resolve_relative_to_base(repo_root, frag_path.parent, raw_proof)
+                if norm_proof is None:
+                    errors.append(
+                        f"{frag_rel}: proof path escapes repo root or is absolute: {raw_proof!r}"
+                    )
+                    continue
+                entry_copy["proof"] = norm_proof
+            raw_targets = entry_copy.get("targets", [])
+            if isinstance(raw_targets, list) and all(isinstance(t, str) for t in raw_targets):
+                norm_targets: list[str] = []
+                bad_target = False
+                for t in raw_targets:
+                    nt = _resolve_relative_to_base(repo_root, frag_path.parent, t)
+                    if nt is None:
+                        errors.append(
+                            f"{frag_rel}: target path escapes repo root or is absolute: {t!r}"
+                        )
+                        bad_target = True
+                        break
+                    norm_targets.append(nt)
+                if bad_target:
+                    continue
+                entry_copy["targets"] = norm_targets
+            entries.append(entry_copy)
 
     on_disk = discover_proof_files(repo_root)
     on_disk_set = set(on_disk)

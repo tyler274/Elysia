@@ -72,12 +72,12 @@ mapfile -t PROOFS < <(
         find "${FORMAL_DIR}" -maxdepth 1 -type f -name '*.rs' -print
         if [[ -d "${REPO_ROOT}/crates" ]]; then
             find "${REPO_ROOT}/crates" \( -name target -o -name '.?*' \) -prune -o \
-                -type f -path '*/formal/verus/*.rs' -print
+                -type f \( -path '*/formal/verus/*.rs' -o -path '*/proofs/verus/*.rs' \) -print
         fi
     } | LC_ALL=C sort -u
 )
 if [[ ${#PROOFS[@]} -eq 0 ]]; then
-    echo "error: no .rs proof files found in ${FORMAL_DIR} or crates/**/formal/verus/" >&2
+    echo "error: no .rs proof files found in ${FORMAL_DIR}, crates/**/formal/verus/, or crates/**/proofs/verus/" >&2
     exit 1
 fi
 

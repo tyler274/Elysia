@@ -213,3 +213,70 @@ fn release_bump_validates_tiers_and_semver_monotonic() {
         None
     );
 }
+
+#[test]
+fn proof_drift_supports_unified_proofs_layout_and_rejects_escape() {
+    let tmp = std::env::temp_dir().join(format!("elysia_xtask_pd_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("formal")).unwrap();
+    std::fs::create_dir_all(tmp.join("crates/demo/src")).unwrap();
+    std::fs::create_dir_all(tmp.join("crates/demo/proofs/verus")).unwrap();
+    std::fs::create_dir_all(tmp.join("crates/demo/proofs/lean")).unwrap();
+    std::fs::write(
+        tmp.join("formal/proof-manifest.toml"),
+        "[ratchet]\nmax_unbound_proofs = 0\nmax_orphan_crates = 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("crates/demo/src/lib.rs"),
+        "pub const DEMO_MAX: usize = 16;\npub fn demo_fn() {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("crates/demo/proofs/verus/d.rs"),
+        "pub const DEMO_MAX: usize = 16;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("crates/demo/proofs/lean/D.lean"),
+        "def DEMO_MAX : Nat := 16\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("crates/demo/proofs/manifest.toml"),
+        r#"
+[[entry]]
+proof = "verus/d.rs"
+targets = ["../src/lib.rs"]
+symbols = ["demo_fn"]
+constants = { DEMO_MAX = 16 }
+binding = "model-bound"
+
+[[entry]]
+proof = "lean/D.lean"
+targets = ["../src/lib.rs"]
+symbols = ["demo_fn"]
+constants = { DEMO_MAX = 16 }
+binding = "extracted"
+"#,
+    )
+    .unwrap();
+
+    let (proofs, entries, syms, consts) = check_drift(&tmp).unwrap();
+    assert_eq!((proofs, entries, syms, consts), (2, 2, 2, 2));
+
+    std::fs::write(
+        tmp.join("crates/demo/proofs/manifest.toml"),
+        r#"
+[[entry]]
+proof = "verus/d.rs"
+targets = ["../../../../../etc/passwd"]
+symbols = []
+binding = "model-bound"
+"#,
+    )
+    .unwrap();
+    let err = check_drift(&tmp).unwrap_err();
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(err.contains("escapes repo root"), "err={err}");
+}

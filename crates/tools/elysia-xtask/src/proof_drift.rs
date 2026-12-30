@@ -1,7 +1,8 @@
 //! Pure-Rust replacement for `scripts/check-proof-drift.py`.
 //!
-//! Discovers both top-level `formal/{verus/*.rs,lean/**/*.lean,proof-manifest.d/*.toml}`
-//! and colocated `crates/**/formal/{verus/*.rs,lean/**/*.lean,proof-manifest.toml}`.
+//! Discovers top-level `formal/{verus/*.rs,lean/**/*.lean,proof-manifest.d/*.toml}`,
+//! colocated `crates/**/formal/{verus/*.rs,lean/**/*.lean,proof-manifest.toml}`,
+//! and unified `crates/**/proofs/{verus/*.rs,lean/**/*.lean,manifest.toml}`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -297,7 +298,7 @@ fn walk_colocated_proofs(
             if name == "target" || name.starts_with('.') {
                 continue;
             }
-            if name == "formal" {
+            if name == "formal" || name == "proofs" {
                 let v = p.join("verus");
                 if v.is_dir() {
                     walk_ext(root, &v, "rs", out)?;
@@ -309,10 +310,12 @@ fn walk_colocated_proofs(
                 continue;
             }
             if name == "verus"
-                && p.parent()
-                    .and_then(|x| x.file_name())
-                    .and_then(|s| s.to_str())
-                    != Some("formal")
+                && !matches!(
+                    p.parent()
+                        .and_then(|x| x.file_name())
+                        .and_then(|s| s.to_str()),
+                    Some("formal" | "proofs")
+                )
             {
                 // Legacy crates/*/verus/*.rs pattern.
                 walk_ext(root, &p, "rs", out)?;
@@ -336,6 +339,13 @@ fn walk_colocated_manifests(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), St
             }
             if name == "formal" {
                 let m = p.join("proof-manifest.toml");
+                if m.is_file() {
+                    out.push(m);
+                }
+                continue;
+            }
+            if name == "proofs" {
+                let m = p.join("manifest.toml");
                 if m.is_file() {
                     out.push(m);
                 }
@@ -433,6 +443,35 @@ fn extract_lean_consts(stripped: &str) -> BTreeMap<String, Vec<i128>> {
     map
 }
 
+fn normalize_entry_rel(repo_root: &Path, base_dir: &Path, raw: &str) -> Result<String, String> {
+    let raw_path = Path::new(raw);
+    if raw_path.is_absolute() {
+        return Err(format!("absolute path not allowed in manifest: '{raw}'"));
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let rel_base = base_dir
+        .strip_prefix(repo_root)
+        .map_err(|_| format!("manifest dir escapes repo root: {}", base_dir.display()))?;
+    for comp in rel_base.components().chain(raw_path.components()) {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(s) => {
+                parts.push(s.to_string_lossy().into_owned());
+            }
+            std::path::Component::ParentDir => {
+                if parts.pop().is_none() {
+                    return Err(format!("manifest path escapes repo root: '{raw}'"));
+                }
+            }
+            _ => return Err(format!("invalid manifest path component in '{raw}'")),
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!("empty normalized manifest path for '{raw}'"));
+    }
+    Ok(parts.join("/"))
+}
+
 /// Checks proof-to-code drift across top-level and colocated manifests/proofs.
 pub fn check_drift(repo_root: &Path) -> Result<(usize, usize, usize, usize), String> {
     let mut manifest = Manifest::default();
@@ -465,8 +504,27 @@ pub fn check_drift(repo_root: &Path) -> Result<(usize, usize, usize, usize), Str
         coloc.sort();
         for f in coloc {
             let txt = fs::read_to_string(&f).map_err(|e| e.to_string())?;
+            let is_proofs_manifest = f.file_name().and_then(|s| s.to_str())
+                == Some("manifest.toml")
+                && f.parent()
+                    .and_then(|p| p.file_name())
+                    .and_then(|s| s.to_str())
+                    == Some("proofs");
+            let start_idx = manifest.entries.len();
             parse_manifest_fragment_with_mode(&txt, &mut manifest, false)
                 .map_err(|e| format!("{}: {e}", f.display()))?;
+            if is_proofs_manifest && let Some(base_dir) = f.parent() {
+                for entry in &mut manifest.entries[start_idx..] {
+                    if !entry.proof.is_empty() {
+                        entry.proof = normalize_entry_rel(repo_root, base_dir, &entry.proof)
+                            .map_err(|e| format!("{}: {e}", f.display()))?;
+                    }
+                    for t in &mut entry.targets {
+                        *t = normalize_entry_rel(repo_root, base_dir, t)
+                            .map_err(|e| format!("{}: {e}", f.display()))?;
+                    }
+                }
+            }
         }
     }
 
