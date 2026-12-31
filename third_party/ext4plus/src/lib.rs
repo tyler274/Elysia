@@ -156,9 +156,7 @@ use alloc::vec::Vec;
 use bitmap::BitmapHandle;
 use block_group::{
     BlockGroupDescriptor, BlockGroupIndex, EXT4_BG_BLOCK_UNINIT,
-    EXT4_BG_INODE_UNINIT, EXT4_BG_INODE_ZEROED, checked_bg_free_blocks_add,
-    checked_bg_free_blocks_sub, count_free_bitmap_bits,
-    find_first_n_free_in_buf,
+    EXT4_BG_INODE_UNINIT, EXT4_BG_INODE_ZEROED, find_first_n_free_in_buf,
 };
 use block_index::FsBlockIndex;
 use core::fmt::{self, Debug, Formatter};
