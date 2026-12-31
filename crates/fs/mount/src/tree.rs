@@ -733,6 +733,7 @@ pub struct MountMap<V> {
     meta: BTreeMap<u64, MountMetaEntry>,
     nosuid_ids: BTreeSet<u64>,
     security: MountSecurityTable,
+    self_pivot_old_root_pending: bool,
 }
 
 impl<V> Default for MountMap<V> {
@@ -751,6 +752,7 @@ impl<V> MountMap<V> {
             meta: BTreeMap::new(),
             nosuid_ids: BTreeSet::new(),
             security: MountSecurityTable::new(),
+            self_pivot_old_root_pending: false,
         }
     }
 
@@ -1168,6 +1170,7 @@ impl<V> MountMap<V> {
     pub fn pivot_to_root(&mut self, new_root_id: u64) -> Result<Vec<V>, MountError> {
         let old_prefix = self.meta.get(&new_root_id).map(|m| m.mount_point.clone());
         let evicted_ids = self.tree.pivot_to_root(new_root_id)?;
+        self.self_pivot_old_root_pending = false;
         let new_root_val = self.values.remove(&new_root_id);
         let new_root_meta = self.meta.remove(&new_root_id);
         let new_root_nosuid = self.nosuid_ids.remove(&new_root_id);
@@ -1221,6 +1224,7 @@ impl<V> MountMap<V> {
         let old_root_nosuid = self.nosuid_ids.remove(&ROOT_MOUNT_ID);
 
         let evicted = self.pivot_to_root(new_root_id)?;
+        self.self_pivot_old_root_pending = put_old.is_none();
 
         if let (Some((old_parent, old_mp_key, rel_path)), Some(old_key), Some(old_val)) =
             (put_old, old_root_key, old_root_val)
@@ -1249,6 +1253,29 @@ impl<V> MountMap<V> {
             }
         }
         Ok(evicted)
+    }
+
+    /// Returns `true` when `pivot_root(".", ".")` left a stacked old root waiting
+    /// to be detached by `umount2(".", MNT_DETACH)`.
+    #[must_use]
+    pub const fn has_self_pivot_old_root(&self) -> bool {
+        self.self_pivot_old_root_pending
+    }
+
+    /// Consumes a pending stacked old-root overlay left by `pivot_root(".", ".")`
+    /// when `target_key` matches the current root mount (`ROOT_MOUNT_ID`).
+    pub fn pop_self_pivot_old_root(&mut self, target_key: (u64, u64)) -> bool {
+        if self.self_pivot_old_root_pending
+            && self
+                .tree
+                .node(ROOT_MOUNT_ID)
+                .is_some_and(|n| n.root_key == target_key || n.mp_key == target_key)
+        {
+            self.self_pivot_old_root_pending = false;
+            true
+        } else {
+            false
+        }
     }
 
     /// Returns the highest (most recently attached) mount ID whose root filesystem ID matches `fs_id`.
@@ -1324,6 +1351,7 @@ impl<V> MountMap<V> {
             meta: self.meta.clone(),
             nosuid_ids: self.nosuid_ids.clone(),
             security: self.security.clone(),
+            self_pivot_old_root_pending: self.self_pivot_old_root_pending,
         }
     }
 }
@@ -2038,6 +2066,8 @@ mod tests {
         let _ = ns
             .pivot_root_with_old(mr, Some((mr, (10, 500), "/oldroot")))
             .unwrap();
+        assert!(!ns.has_self_pivot_old_root());
+        assert!(!ns.pop_self_pivot_old_root((10, 2)));
         assert_eq!(ns.meta(ROOT_MOUNT_ID).unwrap().mount_point, "/");
         assert_eq!(
             ns.child(ROOT_MOUNT_ID, (10, 6)).map(|(id, _)| id),
@@ -2052,13 +2082,22 @@ mod tests {
         let removed = ns.remove_by_mp_or_root((10, 500));
         assert_eq!(removed, alloc::vec!["old_root"]);
 
-        // Self-pivot (pivot_root(".", ".")) leaves new root without cycle.
+        // Self-pivot (pivot_root(".", ".")) leaves new root without cycle and
+        // arms a one-shot stacked old-root detach marker on ROOT_MOUNT_ID.
         let mut ns2 = MountMap::new();
         let r2 = ns2.set_root((10, 2), "r2").unwrap();
         let m2 = ns2.attach(r2, (10, 7), (20, 1), "m2", false).unwrap().0;
         ns2.pivot_root_with_old(m2, None).unwrap();
         assert_eq!(ns2.len(), 1);
         assert_eq!(ns2.tree.node(ROOT_MOUNT_ID).unwrap().root_key, (20, 1));
+        assert!(ns2.has_self_pivot_old_root());
+        assert!(!ns2.pop_self_pivot_old_root((99, 99)));
+        assert!(ns2.has_self_pivot_old_root());
+        let projected = ns2.map_values(|v| *v);
+        assert!(projected.has_self_pivot_old_root());
+        assert!(ns2.pop_self_pivot_old_root((20, 1)));
+        assert!(!ns2.has_self_pivot_old_root());
+        assert!(!ns2.pop_self_pivot_old_root((20, 1)));
     }
 
     #[test]
