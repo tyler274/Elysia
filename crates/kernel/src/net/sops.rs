@@ -178,27 +178,46 @@ impl<T: SocketOps> FileOps for T {
         SocketOps::poll_write_ready(self)
     }
     async fn read(&mut self, ctx: &mut FileCtx, buf: UA, count: usize) -> Result<usize> {
-        self.recv(ctx, buf, count, RecvFlags::empty())
-            .await
-            .map(|(len, _)| len)
+        let rcvtimeo = ctx.rcvtimeo;
+        crate::net::syscalls::run_with_timeout(
+            rcvtimeo,
+            self.recv(ctx, buf, count, RecvFlags::empty()),
+        )
+        .await
+        .map(|(len, _)| len)
     }
     async fn readat(&mut self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
         Err(KernelError::NotSupported)
     }
     async fn write(&mut self, ctx: &mut FileCtx, buf: UA, count: usize) -> Result<usize> {
-        self.send(ctx, buf, count, SendFlags::empty()).await
+        let sndtimeo = ctx.sndtimeo;
+        crate::net::syscalls::run_with_timeout(
+            sndtimeo,
+            self.send(ctx, buf, count, SendFlags::empty()),
+        )
+        .await
     }
     async fn readv(&mut self, ctx: &mut FileCtx, iovecs: &[IoVec]) -> Result<usize> {
         if has_multi_dgram_iov(self, iovecs) {
-            let (data, _) = self.recv_bytes(ctx, RecvFlags::empty()).await?;
+            let rcvtimeo = ctx.rcvtimeo;
+            let (data, _) = crate::net::syscalls::run_with_timeout(
+                rcvtimeo,
+                self.recv_bytes(ctx, RecvFlags::empty()),
+            )
+            .await?;
             return scatter_dgram_iovs(&data, iovecs).await.map(|(n, _)| n);
         }
         let mut total = 0usize;
         for v in iovecs.iter().filter(|v| v.iov_len > 0) {
-            let n = self.read(ctx, v.iov_base, v.iov_len).await?;
-            total += n;
-            if n < v.iov_len {
-                break;
+            match self.read(ctx, v.iov_base, v.iov_len).await {
+                Ok(n) => {
+                    total += n;
+                    if n < v.iov_len {
+                        break;
+                    }
+                }
+                Err(KernelError::TryAgain) if total > 0 => break,
+                Err(e) => return Err(e),
             }
         }
         Ok(total)
@@ -206,16 +225,24 @@ impl<T: SocketOps> FileOps for T {
     async fn writev(&mut self, ctx: &mut FileCtx, iovecs: &[IoVec]) -> Result<usize> {
         if has_multi_dgram_iov(self, iovecs) {
             let data = coalesce_dgram_iovs(iovecs).await?;
-            return self
-                .send_bytes_to(ctx, data, SendFlags::empty(), None)
-                .await;
+            let sndtimeo = ctx.sndtimeo;
+            return crate::net::syscalls::run_with_timeout(
+                sndtimeo,
+                self.send_bytes_to(ctx, data, SendFlags::empty(), None),
+            )
+            .await;
         }
         let mut total = 0usize;
         for v in iovecs.iter().filter(|v| v.iov_len > 0) {
-            let n = self.write(ctx, v.iov_base, v.iov_len).await?;
-            total += n;
-            if n < v.iov_len {
-                break;
+            match self.write(ctx, v.iov_base, v.iov_len).await {
+                Ok(n) => {
+                    total += n;
+                    if n < v.iov_len {
+                        break;
+                    }
+                }
+                Err(KernelError::TryAgain) if total > 0 => break,
+                Err(e) => return Err(e),
             }
         }
         Ok(total)

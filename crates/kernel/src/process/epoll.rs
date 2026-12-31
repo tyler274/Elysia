@@ -24,6 +24,7 @@ use elysia_lib::{
     error::{FsError, KernelError, Result},
     fs::OpenFlags,
     memory::address::TUA,
+    sync::waker_set::{OVERFLOW_TOKEN, WakerSet},
 };
 use epoll::{
     EPOLL_CLOEXEC, EPOLLET, EpollError, EpollEventDesc, EpollTable, validate_create_flags,
@@ -70,13 +71,76 @@ fn map_err(err: EpollError) -> KernelError {
         EpollError::NotFound => FsError::NotFound.into(),
     }
 }
+type EpollTableArc = Arc<SpinLock<EpollTable<Arc<OpenFile>>>>;
+type EpollWakersArc = Arc<SpinLock<WakerSet>>;
+type WatchedTable = (EpollTableArc, EpollWakersArc, u64);
+
+fn wake_epoll_change_wakers(cw: &EpollWakersArc) {
+    let waiters = cw.lock_save_irq().take_all();
+    for (_, (waker, ())) in waiters {
+        waker.wake();
+    }
+}
+
+struct EpollWakerGuards {
+    tokens: Vec<(EpollWakersArc, u64)>,
+}
+
+impl EpollWakerGuards {
+    fn new() -> Self {
+        Self { tokens: Vec::new() }
+    }
+
+    fn refresh(&mut self, tables: &[WatchedTable], waker: &core::task::Waker) {
+        if self.tokens.len() != tables.len() {
+            self.clear();
+            self.tokens.reserve(tables.len());
+            for (_, cw, _) in tables {
+                let tok = cw.lock_save_irq().register(waker);
+                self.tokens.push((cw.clone(), tok));
+            }
+            return;
+        }
+        for ((_, cw, _), (_, tok)) in tables.iter().zip(self.tokens.iter_mut()) {
+            let old = *tok;
+            let new_tok = cw
+                .lock_save_irq()
+                .refresh_or_register(old, waker)
+                .unwrap_or_else(|| {
+                    waker.wake_by_ref();
+                    OVERFLOW_TOKEN
+                });
+            if new_tok != old {
+                let removed = cw.lock_save_irq().take_token(old);
+                drop(removed);
+                *tok = new_tok;
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        for (cw, tok) in self.tokens.drain(..) {
+            let removed = cw.lock_save_irq().take_token(tok);
+            drop(removed);
+        }
+    }
+}
+
+impl Drop for EpollWakerGuards {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 pub struct Epoll {
-    watches: Arc<SpinLock<EpollTable<Arc<OpenFile>>>>,
+    watches: EpollTableArc,
+    change_wakers: EpollWakersArc,
 }
 impl Epoll {
     pub fn new() -> Self {
         Self {
             watches: Arc::new(SpinLock::new(EpollTable::new())),
+            change_wakers: Arc::new(SpinLock::new(WakerSet::new())),
         }
     }
 }
@@ -99,38 +163,91 @@ fn snapshot_watches(
         .collect()
 }
 fn poll_nested_epoll(
-    root: Arc<SpinLock<EpollTable<Arc<OpenFile>>>>,
+    root: EpollTableArc,
+    root_wakers: EpollWakersArc,
 ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'static>> {
     Box::pin(async move {
-        let mut budget = epoll::EpollNestBudget::default();
-        let mut queue = Vec::new();
-        if budget.enter_table(Arc::as_ptr(&root) as usize, 0) {
-            queue.push((root, 0usize));
-        }
-        let mut futs: Vec<PollFut> = Vec::new();
-        while let Some((watches, depth)) = queue.pop() {
-            for (_fd, _g, _ev, file, flags) in snapshot_watches(&watches) {
-                if let Some(tbl) = file.epoll_watches().cloned() {
-                    if budget.enter_table(Arc::as_ptr(&tbl) as usize, depth + 1) {
-                        queue.push((tbl, depth + 1));
+        let mut rebuilds = 0u32;
+        loop {
+            let mut budget = epoll::EpollNestBudget::default();
+            let mut queue = Vec::new();
+            let mut watched_tables: Vec<WatchedTable> = Vec::new();
+            if budget.enter_table(Arc::as_ptr(&root) as usize, 0) {
+                queue.push((root.clone(), root_wakers.clone(), 0usize));
+            }
+            let mut futs: Vec<PollFut> = Vec::new();
+            while let Some((watches, wakers, depth)) = queue.pop() {
+                let (obs_gen, items) = {
+                    let guard = watches.lock_save_irq();
+                    let items: Vec<_> = guard
+                        .active_watches()
+                        .map(|(_fd, desc, _wgen, file)| {
+                            (
+                                file.clone(),
+                                PollFlags::from_bits_truncate(desc.events as _),
+                            )
+                        })
+                        .collect();
+                    (guard.change_gen(), items)
+                };
+                watched_tables.push((watches, wakers, obs_gen));
+                for (file, flags) in items {
+                    if let Some((tbl, cw)) = file
+                        .epoll_watches()
+                        .cloned()
+                        .zip(file.epoll_change_wakers().cloned())
+                    {
+                        if budget.enter_table(Arc::as_ptr(&tbl) as usize, depth + 1) {
+                            queue.push((tbl, cw, depth + 1));
+                        }
+                    } else if budget.take_leaf(Arc::as_ptr(&file) as usize) {
+                        futs.push(Box::pin(file.poll_peek(flags).await));
                     }
-                } else if budget.take_leaf(Arc::as_ptr(&file) as usize) {
-                    futs.push(Box::pin(file.poll_peek(flags).await));
                 }
             }
-        }
-        poll_fn(move |cx| {
-            let mut ready = false;
-            futs.retain_mut(|fut| match fut.as_mut().poll(cx) {
-                Poll::Ready(res) => {
-                    ready |= res.is_ok_and(|r| !r.is_empty());
-                    false
+            let mut guards = EpollWakerGuards::new();
+            let changed = poll_fn(|cx| {
+                let mut ready = false;
+                futs.retain_mut(|fut| match fut.as_mut().poll(cx) {
+                    Poll::Ready(res) => {
+                        ready |= res.is_ok_and(|r| !r.is_empty());
+                        false
+                    }
+                    Poll::Pending => true,
+                });
+                if ready {
+                    return Poll::Ready(false);
                 }
-                Poll::Pending => true,
-            });
-            ready.then_some(Ok(())).map_or(Poll::Pending, Poll::Ready)
-        })
-        .await
+                guards.refresh(&watched_tables, cx.waker());
+                if watched_tables
+                    .iter()
+                    .any(|(tbl, _, obs_gen)| tbl.lock_save_irq().change_gen() != *obs_gen)
+                {
+                    return Poll::Ready(true);
+                }
+                Poll::Pending
+            })
+            .await;
+            drop(guards);
+            if !changed {
+                return Ok(());
+            }
+            rebuilds += 1;
+            if rebuilds >= 4 {
+                rebuilds = 0;
+                let mut yielded = false;
+                poll_fn(|cx| {
+                    if yielded {
+                        Poll::Ready(())
+                    } else {
+                        yielded = true;
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    }
+                })
+                .await;
+            }
+        }
     })
 }
 #[async_trait::async_trait]
@@ -152,10 +269,13 @@ impl FileOps for Epoll {
         Err(KernelError::NotSupported)
     }
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
-        poll_nested_epoll(self.watches.clone())
+        poll_nested_epoll(self.watches.clone(), self.change_wakers.clone())
     }
-    fn as_epoll_watches(&self) -> Option<Arc<SpinLock<EpollTable<Arc<OpenFile>>>>> {
+    fn as_epoll_watches(&self) -> Option<EpollTableArc> {
         Some(self.watches.clone())
+    }
+    fn as_epoll_change_wakers(&self) -> Option<EpollWakersArc> {
+        Some(self.change_wakers.clone())
     }
 }
 pub async fn sys_epoll_create1(ctx: &ProcessCtx, flags: u32) -> Result<usize> {
@@ -191,7 +311,12 @@ pub(crate) fn prune_closed_files(task: &crate::process::Task, closed: &[(Fd, Arc
         let fds = task.fd_table.lock_save_irq();
         let tables: Vec<_> = fds
             .iter_entries()
-            .filter_map(|(_, f)| f.epoll_watches().cloned())
+            .filter_map(|(_, f)| {
+                Some((
+                    f.epoll_watches().cloned()?,
+                    f.epoll_change_wakers().cloned(),
+                ))
+            })
             .collect();
         if tables.is_empty() {
             return;
@@ -204,12 +329,19 @@ pub(crate) fn prune_closed_files(task: &crate::process::Task, closed: &[(Fd, Arc
         (tables, to_prune)
     };
     let mut dropped = Vec::new();
-    for tbl_arc in tables {
-        let mut tbl = tbl_arc.lock_save_irq();
-        for (fd, file) in &to_prune {
-            if let Some((_, old)) = tbl.remove_if(fd.as_raw(), |h| Arc::ptr_eq(h, file)) {
-                dropped.push(old);
+    for (tbl_arc, cw_opt) in tables {
+        let mut changed = false;
+        {
+            let mut tbl = tbl_arc.lock_save_irq();
+            for (fd, file) in &to_prune {
+                if let Some((_, old)) = tbl.remove_if(fd.as_raw(), |h| Arc::ptr_eq(h, file)) {
+                    dropped.push(old);
+                    changed = true;
+                }
             }
+        }
+        if changed && let Some(cw) = cw_opt {
+            wake_epoll_change_wakers(&cw);
         }
     }
     drop(dropped);
@@ -260,6 +392,9 @@ pub async fn sys_epoll_ctl(
         }
     };
     drop(dropped);
+    if let Some(cw) = epoll_file.epoll_change_wakers() {
+        wake_epoll_change_wakers(cw);
+    }
     Ok(0)
 }
 pub async fn sys_epoll_pwait(

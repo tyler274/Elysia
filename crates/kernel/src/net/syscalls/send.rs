@@ -28,10 +28,11 @@ pub async fn sys_sendto(
     let socket = ops
         .as_socket()
         .ok_or(elysia_lib::error::KernelError::NotASocket)?;
+    let sndtimeo = ctx.sndtimeo;
     if addr.is_null() || addrlen == 0 {
         // No destination address, use connected peer
-        return socket.send(ctx, buf, len, flags).await;
+        return super::run_with_timeout(sndtimeo, socket.send(ctx, buf, len, flags)).await;
     }
     let addr = parse_sockaddr(addr, addrlen).await?;
-    socket.sendto(ctx, buf, len, flags, addr).await
+    super::run_with_timeout(sndtimeo, socket.sendto(ctx, buf, len, flags, addr)).await
 }

@@ -62,3 +62,24 @@ pub(super) async fn reply_opt(
     crate::memory::uaccess::copy_to_user(len_ptr, out_len as crate::net::SocketLen).await?;
     Ok(0)
 }
+
+pub(crate) async fn run_with_timeout<T>(
+    timeout: net_sockopt::SockTimeval,
+    fut: impl core::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    let Some(duration) = timeout.to_duration() else {
+        return fut.await;
+    };
+    let mut sleep_fut = core::pin::pin!(crate::drivers::timer::sleep(duration));
+    let mut io_fut = core::pin::pin!(fut);
+    core::future::poll_fn(|cx| {
+        if let core::task::Poll::Ready(res) = io_fut.as_mut().poll(cx) {
+            return core::task::Poll::Ready(res);
+        }
+        if sleep_fut.as_mut().poll(cx).is_ready() {
+            return core::task::Poll::Ready(Err(KernelError::TryAgain));
+        }
+        core::task::Poll::Pending
+    })
+    .await
+}

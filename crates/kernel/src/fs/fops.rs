@@ -187,6 +187,14 @@ pub trait FileOps: Send + Sync {
         None
     }
 
+    /// Returns the waker set notified on `epoll_ctl` mutations when this file is an `epoll` fd.
+    fn as_epoll_change_wakers(
+        &self,
+    ) -> Option<alloc::sync::Arc<crate::sync::SpinLock<elysia_lib::sync::waker_set::WakerSet>>>
+    {
+        None
+    }
+
     /// Moves the file's cursor to a new position.
     /// Returns the new position from the start of the file.
     async fn seek(&mut self, _ctx: &mut FileCtx, _pos: SeekFrom) -> Result<u64> {

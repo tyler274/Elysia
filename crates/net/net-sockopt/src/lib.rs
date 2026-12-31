@@ -95,6 +95,25 @@ pub struct SockTimeval {
 impl SockTimeval {
     /// Zero timeout (disables socket send/receive timeout).
     pub const ZERO: Self = Self { sec: 0, usec: 0 };
+
+    /// Converts this timeout to a [`core::time::Duration`], returning `None`
+    /// when zero or negative (disables timeout).
+    #[must_use]
+    pub const fn to_duration(self) -> Option<core::time::Duration> {
+        if self.sec <= 0 && self.usec <= 0 {
+            None
+        } else {
+            let sec = if self.sec < 0 { 0u64 } else { self.sec as u64 };
+            let usec = if self.usec < 0 {
+                0u64
+            } else if self.usec > MAX_TIMEVAL_USEC {
+                MAX_TIMEVAL_USEC as u64
+            } else {
+                self.usec as u64
+            };
+            Some(core::time::Duration::new(sec, (usec as u32) * 1_000))
+        }
+    }
 }
 
 /// Decodes and validates a Linux LP64 `struct timeval` byte slice.
@@ -350,6 +369,20 @@ mod tests {
         assert_eq!(
             decode_sock_timeval(&big_usec),
             Err(SockOptError::InvalidValue)
+        );
+        assert_eq!(SockTimeval::ZERO.to_duration(), None);
+        assert_eq!((SockTimeval { sec: -1, usec: 0 }).to_duration(), None);
+        assert_eq!(
+            tv.to_duration(),
+            Some(core::time::Duration::new(5, 250_000_000))
+        );
+        assert_eq!(
+            (SockTimeval {
+                sec: 0,
+                usec: 2_000_000
+            })
+            .to_duration(),
+            Some(core::time::Duration::new(0, 999_999_000))
         );
     }
 }
