@@ -153,6 +153,8 @@ pvclock = { workspace = true }
 rtc-cmos = { workspace = true }
 usb = { workspace = true }
 vbs = { workspace = true }
+vfio-mdev = { workspace = true }
+vgsp = { workspace = true }
 vmm = { workspace = true }
 vmm-nested-multi = { workspace = true }
 zerocopy = { version = "0.8.48", default-features = false }

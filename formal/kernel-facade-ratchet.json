@@ -7,9 +7,9 @@
     "src/arch/**"
   ],
   "max": {
-    "rs_files": 342,
-    "total_lines": 87869,
-    "non_wiring_lines": 69107,
+    "rs_files": 343,
+    "total_lines": 88493,
+    "non_wiring_lines": 69731,
     "atomic_refs": 458,
     "ordering_refs": 544
   }
