@@ -820,6 +820,17 @@ where
         fs: Weak<TmpFs<C, G, T>>,
         permissions: FilePermissions,
     ) -> Arc<Self> {
+        Self::new_with_owner(id, fs_id, fs, permissions, 0, 0)
+    }
+
+    fn new_with_owner(
+        id: u64,
+        fs_id: u64,
+        fs: Weak<TmpFs<C, G, T>>,
+        permissions: FilePermissions,
+        uid: u32,
+        gid: u32,
+    ) -> Arc<Self> {
         let inode_id = InodeId::from_fsid_and_inodeid(fs_id, id);
         Arc::new_cyclic(|weak_this| Self {
             entries: SpinLockIrq::new(Vec::new()),
@@ -829,6 +840,8 @@ where
                 file_type: FileType::Directory,
                 block_size: BLOCK_SZ as _,
                 permissions,
+                uid: u64::from(uid).into(),
+                gid: u64::from(gid).into(),
                 ..Default::default()
             }),
             case_sensitivity: SpinLockIrq::new(CaseSensitivity::Sensitive),
@@ -976,6 +989,111 @@ impl<C: CpuOps> Inode for TmpFsSocketInode<C> {
     }
 }
 
+/// Default POSIX mode for a newly mounted `tmpfs` root directory (`drwxrwxrwt`).
+pub const TMPFS_DEFAULT_ROOT_MODE: u16 = 0o1777;
+
+/// Parsed Linux `tmpfs` mount options applied at mount time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TmpFsMountOptions {
+    /// Root directory permission bits (masked to `0o7777`).
+    pub mode: u16,
+    /// Root directory owner user ID.
+    pub uid: u32,
+    /// Root directory owner group ID.
+    pub gid: u32,
+    /// Optional filesystem byte limit (`size=`).
+    pub max_bytes: Option<u64>,
+    /// Optional filesystem inode limit (`nr_inodes=`).
+    pub max_inodes: Option<u64>,
+}
+
+impl Default for TmpFsMountOptions {
+    fn default() -> Self {
+        Self {
+            mode: TMPFS_DEFAULT_ROOT_MODE,
+            uid: 0,
+            gid: 0,
+            max_bytes: None,
+            max_inodes: None,
+        }
+    }
+}
+
+fn parse_tmpfs_mode(val: &str) -> Option<u16> {
+    let s = val
+        .strip_prefix("0o")
+        .or_else(|| val.strip_prefix("0O"))
+        .unwrap_or(val);
+    let parsed = u16::from_str_radix(s, 8).ok()?;
+    Some(parsed & 0o7777)
+}
+
+fn parse_tmpfs_size(val: &str) -> Option<u64> {
+    if val.is_empty() || val.ends_with('%') {
+        return None;
+    }
+    let (digits, mult) = match val.as_bytes().last().copied()? {
+        b'k' | b'K' => (&val[..val.len() - 1], 1024u64),
+        b'm' | b'M' => (&val[..val.len() - 1], 1024u64 * 1024),
+        b'g' | b'G' => (&val[..val.len() - 1], 1024u64 * 1024 * 1024),
+        _ => (val, 1u64),
+    };
+    let n = digits.parse::<u64>().ok()?;
+    if n == 0 {
+        return None;
+    }
+    n.checked_mul(mult)
+}
+
+/// Parses comma-separated Linux `tmpfs` mount options.
+///
+/// Supports `mode=`, `uid=`, `gid=`, `size=` (bytes or `k`/`K`/`m`/`M`/`g`/`G`,
+/// tolerating percentage values without failing), and `nr_inodes=`. Harmless
+/// Linux mount flags and unknown options are ignored so mounts remain compatible.
+#[must_use]
+pub fn parse_tmpfs_mount_options(options: &str) -> TmpFsMountOptions {
+    let mut opts = TmpFsMountOptions::default();
+    for raw in options.split(',') {
+        let token = raw.trim();
+        if token.is_empty() {
+            continue;
+        }
+        if let Some((key, val)) = token.split_once('=') {
+            let key = key.trim();
+            let val = val.trim();
+            match key {
+                "mode" => {
+                    if let Some(mode) = parse_tmpfs_mode(val) {
+                        opts.mode = mode;
+                    }
+                }
+                "uid" => {
+                    if let Ok(uid) = val.parse::<u32>() {
+                        opts.uid = uid;
+                    }
+                }
+                "gid" => {
+                    if let Ok(gid) = val.parse::<u32>() {
+                        opts.gid = gid;
+                    }
+                }
+                "size" => {
+                    if let Some(bytes) = parse_tmpfs_size(val) {
+                        opts.max_bytes = Some(bytes);
+                    }
+                }
+                "nr_inodes" => {
+                    if let Some(inodes) = val.parse::<u64>().ok().filter(|&n| n > 0) {
+                        opts.max_inodes = Some(inodes);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    opts
+}
+
 /// An in-memory temporary filesystem backed by page allocations.
 pub struct TmpFs<C, G, T>
 where
@@ -1000,7 +1118,20 @@ where
 {
     /// Creates a new tmpfs instance with the given filesystem ID.
     pub fn new(fs_id: u64) -> Arc<Self> {
-        Self::new_inner(fs_id, 0x0102_1994, None)
+        Self::new_inner(fs_id, 0x0102_1994, None, TmpFsMountOptions::default())
+    }
+
+    /// Creates a new tmpfs instance configured with parsed [`TmpFsMountOptions`].
+    pub fn new_with_options(fs_id: u64, opts: TmpFsMountOptions) -> Arc<Self> {
+        let quota = if opts.max_bytes.is_some() || opts.max_inodes.is_some() {
+            Some(Arc::new(mount::AtomicRamfsQuota::new(
+                opts.max_bytes.unwrap_or(u64::MAX),
+                opts.max_inodes.unwrap_or(u64::MAX),
+            )))
+        } else {
+            None
+        };
+        Self::new_inner(fs_id, 0x0102_1994, quota, opts)
     }
 
     /// Creates a bounded quota-capped `ramfs` instance enforcing `max_bytes`
@@ -1012,16 +1143,24 @@ where
             Some(Arc::new(mount::AtomicRamfsQuota::new(
                 max_bytes, max_inodes,
             ))),
+            TmpFsMountOptions::default(),
         )
     }
 
-    fn new_inner(fs_id: u64, magic: u64, quota: Option<Arc<mount::AtomicRamfsQuota>>) -> Arc<Self> {
+    fn new_inner(
+        fs_id: u64,
+        magic: u64,
+        quota: Option<Arc<mount::AtomicRamfsQuota>>,
+        opts: TmpFsMountOptions,
+    ) -> Arc<Self> {
         Arc::new_cyclic(|weak_fs| {
-            let root = TmpFsDirInode::new(
+            let root = TmpFsDirInode::new_with_owner(
                 1,
                 fs_id,
                 weak_fs.clone(),
-                FilePermissions::from_bits_retain(0o766),
+                FilePermissions::from_bits_truncate(opts.mode),
+                opts.uid,
+                opts.gid,
             );
 
             Self {
@@ -1065,11 +1204,22 @@ where
         let pa = G::global_page_alloc();
         let (total_pages, free_pages) = (pa.total_pages() as u64, pa.free_pages() as u64);
         let (blocks, blocks_free, files, files_free) = if let Some(q) = &self.quota {
-            let max_b = q.max_bytes() / (PAGE_SIZE as u64);
-            let used_b = q.used_bytes().div_ceil(PAGE_SIZE as u64);
-            let free_b = max_b.saturating_sub(used_b).min(free_pages);
-            let max_i = q.max_inodes();
-            (max_b, free_b, max_i, max_i.saturating_sub(q.used_inodes()))
+            let (max_b, free_b) = if q.max_bytes() == u64::MAX {
+                (total_pages, free_pages)
+            } else {
+                let mb = q.max_bytes() / (PAGE_SIZE as u64);
+                let ub = q.used_bytes().div_ceil(PAGE_SIZE as u64);
+                (mb, mb.saturating_sub(ub).min(free_pages))
+            };
+            let (max_i, free_i) = if q.max_inodes() == u64::MAX {
+                let used_i = self.next_inode_id.load(Ordering::Relaxed);
+                let mi = total_pages.max(used_i);
+                (mi, mi.saturating_sub(used_i))
+            } else {
+                let mi = q.max_inodes();
+                (mi, mi.saturating_sub(q.used_inodes()))
+            };
+            (max_b, free_b, max_i, free_i)
         } else {
             let used_i = self.next_inode_id.load(Ordering::Relaxed);
             let max_i = total_pages.max(used_i);
@@ -1901,5 +2051,94 @@ mod tests {
             dir_b.lookup("..").await.expect("dir_b .. desc").id(),
             other.id()
         );
+    }
+
+    #[test]
+    fn parse_tmpfs_mount_options_handles_standard_and_unknown_flags() {
+        assert_eq!(
+            parse_tmpfs_mount_options(""),
+            TmpFsMountOptions {
+                mode: 0o1777,
+                uid: 0,
+                gid: 0,
+                max_bytes: None,
+                max_inodes: None,
+            }
+        );
+        assert_eq!(
+            parse_tmpfs_mount_options("mode=0700,uid=1000,gid=100"),
+            TmpFsMountOptions {
+                mode: 0o700,
+                uid: 1000,
+                gid: 100,
+                max_bytes: None,
+                max_inodes: None,
+            }
+        );
+        assert_eq!(parse_tmpfs_mount_options("mode=755").mode, 0o755);
+        assert_eq!(parse_tmpfs_mount_options("mode=0o750").mode, 0o750);
+        assert_eq!(parse_tmpfs_mount_options("mode=0O711").mode, 0o711);
+        assert_eq!(
+            parse_tmpfs_mount_options("mode=0700,mode=invalid").mode,
+            0o700
+        );
+        assert_eq!(
+            parse_tmpfs_mount_options("size=64m").max_bytes,
+            Some(64 * 1024 * 1024)
+        );
+        assert_eq!(
+            parse_tmpfs_mount_options("size=128K").max_bytes,
+            Some(128 * 1024)
+        );
+        assert_eq!(
+            parse_tmpfs_mount_options("size=2G").max_bytes,
+            Some(2 * 1024 * 1024 * 1024)
+        );
+        assert_eq!(parse_tmpfs_mount_options("size=4096").max_bytes, Some(4096));
+        assert_eq!(parse_tmpfs_mount_options("size=50%").max_bytes, None);
+        assert_eq!(parse_tmpfs_mount_options("size=0").max_bytes, None);
+        assert_eq!(
+            parse_tmpfs_mount_options("size=18446744073709551615g").max_bytes,
+            None
+        );
+        assert_eq!(
+            parse_tmpfs_mount_options("nr_inodes=256").max_inodes,
+            Some(256)
+        );
+        assert_eq!(parse_tmpfs_mount_options("nr_inodes=0").max_inodes, None);
+        assert_eq!(
+            parse_tmpfs_mount_options(
+                "noswap,huge=advise,mpol=default,seclabel,nodev,nosuid,noexec,strictatime,relatime,unknown_opt=foo,mode=0755,uid=42,gid=43,size=50%"
+            ),
+            TmpFsMountOptions {
+                mode: 0o755,
+                uid: 42,
+                gid: 43,
+                max_bytes: None,
+                max_inodes: None,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn root_mode_and_mount_options_apply_to_root_inode() {
+        init_allocator();
+        let default_fs = TestTmpFs::new(91);
+        let default_root = default_fs.root_inode().await.expect("default root");
+        let default_attr = default_root.getattr().await.expect("default getattr");
+        assert_eq!(default_attr.permissions.bits(), 0o1777);
+        assert_eq!(u32::from(default_attr.uid), 0);
+        assert_eq!(u32::from(default_attr.gid), 0);
+
+        let opts = parse_tmpfs_mount_options("mode=0700,uid=1000,gid=100,size=64m");
+        let fs = TestTmpFs::new_with_options(92, opts);
+        let root = fs.root_inode().await.expect("opts root");
+        let attr = root.getattr().await.expect("opts getattr");
+        assert_eq!(attr.permissions.bits(), 0o700);
+        assert_eq!(u32::from(attr.uid), 1000);
+        assert_eq!(u32::from(attr.gid), 100);
+        let st = fs.statfs().await.expect("opts statfs");
+        assert_eq!(st.blocks, (64 * 1024 * 1024) / (PAGE_SIZE as u64));
+        assert!(st.files > 0 && st.files < u64::MAX);
     }
 }
