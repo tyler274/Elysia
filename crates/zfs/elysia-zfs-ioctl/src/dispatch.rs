@@ -11,8 +11,12 @@ use elysia_zfs::{
 };
 
 use crate::{
-    DevZfsTransportCodec, KeyFormat, KeyLoadReq, ReplyStatus, ScanMode, ZfsIoctlReply,
-    ZfsIoctlRequest, is_readonly_dataset_prop, is_readonly_pool_prop,
+    ChannelProgramReq, DevZfsTransportCodec, KeyFormat, KeyLoadReq, ReplyStatus, ScanMode,
+    ZfsIoctlReply, ZfsIoctlRequest, is_readonly_dataset_prop, is_readonly_pool_prop,
+};
+use zcp::{
+    MemoryZcpHost, ZCP_MAX_CALL_DEPTH, ZCP_MAX_INSTRLIMIT, ZCP_MAX_MEMLIMIT, ZCP_MAX_PROGRAM_BYTES,
+    ZcpDatasetKind, ZcpError, ZcpLimits, ZcpValue, eval_program, eval_program_dry_run,
 };
 
 /// Error returned by [`parse_zfs_mount_options`] or [`dispatch_zfs_ioctl_envelope`].
@@ -725,6 +729,7 @@ where
         ZfsIoctlRequest::PoolDiscardCheckpoint(r) => {
             dispatch_pool_vdev_status(mounts, &r.pool_name)
         }
+        ZfsIoctlRequest::ChannelProgram(r) => dispatch_channel_program(mounts, r)?,
         _ => (ReplyStatus::ReadOnly, 0, 0, 0),
     };
     Ok(out)
@@ -1194,6 +1199,163 @@ where
     out.unwrap_or((ReplyStatus::IoChecksum, 0, 1, 0))
 }
 
+/// Maximum datasets seeded into the in-memory ZCP host per ioctl call.
+const ZCP_MAX_SEED_DATASETS: usize = 1024;
+/// Maximum snapshots seeded into the in-memory ZCP host per ioctl call.
+const ZCP_MAX_SEED_SNAPSHOTS: usize = 4096;
+
+/// Maps a [`ZcpError`] into its fail-closed `/dev/zfs` [`ReplyStatus`].
+#[must_use]
+pub const fn map_zcp_err(err: &ZcpError) -> ReplyStatus {
+    match err {
+        ZcpError::ProgramTooLarge
+        | ZcpError::InstrLimitExceeded
+        | ZcpError::MemLimitExceeded
+        | ZcpError::CallDepthExceeded => ReplyStatus::TooBig,
+        ZcpError::ReadOnlyViolation | ZcpError::PermissionDenied => ReplyStatus::NotPermitted,
+        ZcpError::NotFound => ReplyStatus::NotFound,
+        ZcpError::Busy => ReplyStatus::Busy,
+        ZcpError::InvalidLimit
+        | ZcpError::InvalidArg
+        | ZcpError::NameTooLong
+        | ZcpError::AlreadyExists
+        | ZcpError::LexError { .. }
+        | ZcpError::ParseError { .. } => ReplyStatus::InvalidArg,
+        ZcpError::RuntimeError { .. } | ZcpError::TypeError(_) | ZcpError::DivByZero => {
+            ReplyStatus::IoChecksum
+        }
+    }
+}
+
+/// Validates [`ChannelProgramReq`] sandbox limits before executing ZCP code.
+fn validate_channel_program_limits(req: &ChannelProgramReq) -> Result<ZcpLimits, ReplyStatus> {
+    if req.pool_name.is_empty() || req.pool_name.contains(['/', '@']) {
+        return Err(ReplyStatus::InvalidArg);
+    }
+    if req.program.len() > ZCP_MAX_PROGRAM_BYTES {
+        return Err(ReplyStatus::TooBig);
+    }
+    if req.instr_limit == 0 {
+        return Err(ReplyStatus::InvalidArg);
+    }
+    if req.instr_limit > ZCP_MAX_INSTRLIMIT {
+        return Err(ReplyStatus::TooBig);
+    }
+    if req.mem_limit == 0 {
+        return Err(ReplyStatus::InvalidArg);
+    }
+    if req.mem_limit > ZCP_MAX_MEMLIMIT as u64 {
+        return Err(ReplyStatus::TooBig);
+    }
+    let Ok(mem_limit) = usize::try_from(req.mem_limit) else {
+        return Err(ReplyStatus::TooBig);
+    };
+    if req.max_call_depth == 0 {
+        return Err(ReplyStatus::InvalidArg);
+    }
+    if req.max_call_depth > ZCP_MAX_CALL_DEPTH as u32 {
+        return Err(ReplyStatus::TooBig);
+    }
+    let Ok(max_call_depth) = usize::try_from(req.max_call_depth) else {
+        return Err(ReplyStatus::TooBig);
+    };
+    let limits = ZcpLimits {
+        instr_limit: req.instr_limit,
+        mem_limit,
+        max_call_depth,
+        read_only: !req.sync,
+    };
+    limits.validate().map_err(|err| map_zcp_err(&err))?;
+    Ok(limits)
+}
+
+/// Evaluates a validated channel program against `host` under strict sandbox limits.
+///
+/// Executes in-memory against `host` (dry-run rolls back unconditionally and blocks
+/// `zfs.sync.*` with `ReplyStatus::NotPermitted`; limit violations return
+/// `ReplyStatus::TooBig`).
+#[must_use]
+pub fn eval_channel_program_with_host(
+    req: &ChannelProgramReq,
+    host: &mut MemoryZcpHost,
+    is_read_only_mount: bool,
+    txg: u64,
+) -> IoctlOutcome {
+    let limits = match validate_channel_program_limits(req) {
+        Ok(limits) => limits,
+        Err(status) => return (status, txg, 0, 0),
+    };
+    if req.sync && is_read_only_mount {
+        return (ReplyStatus::ReadOnly, txg, 0, 0);
+    }
+    let res = if req.sync {
+        eval_program(&req.program, ZcpValue::Nil, limits, host)
+    } else {
+        eval_program_dry_run(&req.program, ZcpValue::Nil, limits, host)
+    };
+    match res {
+        Ok(outcome) => (ReplyStatus::Ok, txg, 0, outcome.usage.instrs_used),
+        Err(err) => (map_zcp_err(&err), txg, 0, 0),
+    }
+}
+
+/// Dispatches `ZFS_IOC_CHANNEL_PROGRAM` against a mounted pool.
+///
+/// Seeds a bounded [`MemoryZcpHost`] snapshot from the pool's dataset and snapshot
+/// listings outside the mount's RW lock, then evaluates the program via `zcp`.
+/// Mutations remain confined to the in-memory host until on-disk ZCP TXG commit
+/// is implemented.
+pub fn dispatch_channel_program<D, M>(
+    mounts: &[M],
+    req: &ChannelProgramReq,
+) -> Result<IoctlOutcome, DispatchError>
+where
+    D: BlockDevice + BlockDeviceMut + Clone,
+    M: MountAccess<D>,
+{
+    if let Err(status) = validate_channel_program_limits(req) {
+        return Ok((status, 0, 0, 0));
+    }
+    let Some(m) = find_mount_for_pool(mounts, &req.pool_name) else {
+        return Ok((ReplyStatus::NotFound, 0, 0, 0));
+    };
+    let (txg, is_read_only) = m.with_rw(false, |txg, writer| (txg, writer.is_none()))?;
+    if req.sync && is_read_only {
+        return Ok((ReplyStatus::ReadOnly, txg, 0, 0));
+    }
+    let pool = match m.open_pool() {
+        Ok(pool) => pool,
+        Err(_) => return Ok((ReplyStatus::IoChecksum, txg, 1, 0)),
+    };
+    let mut host = MemoryZcpHost::new();
+    let _ = host.insert_dataset(pool.name(), ZcpDatasetKind::Filesystem);
+    if let Ok(datasets) = pool.list_datasets() {
+        let mut snap_count = 0usize;
+        for ds in datasets.iter().take(ZCP_MAX_SEED_DATASETS) {
+            let _ = host.insert_dataset(&ds.name, ZcpDatasetKind::Filesystem);
+            if snap_count >= ZCP_MAX_SEED_SNAPSHOTS {
+                continue;
+            }
+            if let Ok(snaps) = pool.list_snapshots(&ds.name) {
+                for snap in snaps {
+                    if snap_count >= ZCP_MAX_SEED_SNAPSHOTS {
+                        break;
+                    }
+                    let full = alloc::format!("{}@{}", ds.name, snap.name);
+                    let _ = host.insert_dataset(&full, ZcpDatasetKind::Snapshot);
+                    snap_count += 1;
+                }
+            }
+        }
+    }
+    Ok(eval_channel_program_with_host(
+        req,
+        &mut host,
+        is_read_only,
+        txg,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1284,5 +1446,204 @@ mod tests {
         assert!(store.key_for("tank/enc").unwrap().1.authenticated);
         store.evict_unauthenticated("tank/enc", &k);
         assert!(store.contains_key("tank/enc"));
+    }
+
+    fn seeded_zcp_host() -> MemoryZcpHost {
+        let mut host = MemoryZcpHost::new();
+        host.insert_dataset("tank", ZcpDatasetKind::Filesystem)
+            .unwrap();
+        host.insert_dataset("tank/a", ZcpDatasetKind::Filesystem)
+            .unwrap();
+        host.insert_dataset("tank/a@s1", ZcpDatasetKind::Snapshot)
+            .unwrap();
+        host
+    }
+
+    fn channel_req(program: &str, sync: bool) -> ChannelProgramReq {
+        ChannelProgramReq {
+            pool_name: String::from("tank"),
+            program: String::from(program),
+            instr_limit: 10_000,
+            mem_limit: 64 * 1024,
+            max_call_depth: 16,
+            sync,
+        }
+    }
+
+    #[test]
+    fn channel_program_wire_and_status_codes() {
+        assert_eq!(crate::ZFS_IOC_CHANNEL_PROGRAM, 0x5A48);
+        assert_eq!(
+            crate::ZfsIoctlCmd::from_raw(crate::ZFS_IOC_CHANNEL_PROGRAM),
+            Ok(crate::ZfsIoctlCmd::ChannelProgram)
+        );
+        assert_eq!(ReplyStatus::NotPermitted as u32, 1);
+        assert_eq!(ReplyStatus::from_raw(1), Ok(ReplyStatus::NotPermitted));
+        assert_eq!(ReplyStatus::TooBig as u32, 7);
+        assert_eq!(ReplyStatus::from_raw(7), Ok(ReplyStatus::TooBig));
+
+        let req =
+            ZfsIoctlRequest::ChannelProgram(channel_req("return zfs.exists('tank/a')", false));
+        let wire = DevZfsTransportCodec::encode_request(&req, 9, 0).expect("encode");
+        let (hdr, dec) = DevZfsTransportCodec::decode_request(&wire).expect("decode");
+        assert_eq!(hdr.cmd, crate::ZfsIoctlCmd::ChannelProgram);
+        assert_eq!(hdr.seq, 9);
+        assert_eq!(dec, req);
+    }
+
+    #[test]
+    fn channel_program_error_mapping() {
+        assert_eq!(map_zcp_err(&ZcpError::ProgramTooLarge), ReplyStatus::TooBig);
+        assert_eq!(
+            map_zcp_err(&ZcpError::InstrLimitExceeded),
+            ReplyStatus::TooBig
+        );
+        assert_eq!(
+            map_zcp_err(&ZcpError::MemLimitExceeded),
+            ReplyStatus::TooBig
+        );
+        assert_eq!(
+            map_zcp_err(&ZcpError::CallDepthExceeded),
+            ReplyStatus::TooBig
+        );
+        assert_eq!(
+            map_zcp_err(&ZcpError::ReadOnlyViolation),
+            ReplyStatus::NotPermitted
+        );
+        assert_eq!(
+            map_zcp_err(&ZcpError::PermissionDenied),
+            ReplyStatus::NotPermitted
+        );
+        assert_eq!(
+            map_zcp_err(&ZcpError::InvalidLimit),
+            ReplyStatus::InvalidArg
+        );
+        assert_eq!(map_zcp_err(&ZcpError::DivByZero), ReplyStatus::IoChecksum);
+    }
+
+    #[test]
+    fn channel_program_dry_run_sync_and_limits() {
+        let mut host = seeded_zcp_host();
+
+        // Dry-run check succeeds and rolls back.
+        let ok_dry = eval_channel_program_with_host(
+            &channel_req("assert(zfs.check.snapshot('tank/a@dry') == 0)", false),
+            &mut host,
+            true,
+            42,
+        );
+        assert_eq!(ok_dry.0, ReplyStatus::Ok);
+        assert_eq!(ok_dry.1, 42);
+        assert!(ok_dry.3 > 0);
+        assert!(!host.exists("tank/a@dry"));
+
+        // Dry-run rejects zfs.sync.* with EPERM (NotPermitted).
+        let denied = eval_channel_program_with_host(
+            &channel_req("return zfs.sync.snapshot('tank/a@nope')", false),
+            &mut host,
+            false,
+            43,
+        );
+        assert_eq!(denied, (ReplyStatus::NotPermitted, 43, 0, 0));
+        assert!(!host.exists("tank/a@nope"));
+
+        // Sync mode on a read-only mount fails closed with EROFS.
+        let ro_sync = eval_channel_program_with_host(
+            &channel_req("return zfs.sync.snapshot('tank/a@ro')", true),
+            &mut host,
+            true,
+            44,
+        );
+        assert_eq!(ro_sync, (ReplyStatus::ReadOnly, 44, 0, 0));
+
+        // Oversized program and sandbox limits fail closed with E2BIG (TooBig).
+        let mut big_prog = channel_req("", false);
+        big_prog.program = "a".repeat(ZCP_MAX_PROGRAM_BYTES + 1);
+        assert_eq!(
+            eval_channel_program_with_host(&big_prog, &mut host, false, 1).0,
+            ReplyStatus::TooBig
+        );
+        let mut big_instr = channel_req("return 1", false);
+        big_instr.instr_limit = ZCP_MAX_INSTRLIMIT + 1;
+        assert_eq!(
+            eval_channel_program_with_host(&big_instr, &mut host, false, 1).0,
+            ReplyStatus::TooBig
+        );
+        let mut big_mem = channel_req("return 1", false);
+        big_mem.mem_limit = (ZCP_MAX_MEMLIMIT as u64) + 1;
+        assert_eq!(
+            eval_channel_program_with_host(&big_mem, &mut host, false, 1).0,
+            ReplyStatus::TooBig
+        );
+        let mut big_depth = channel_req("return 1", false);
+        big_depth.max_call_depth = (ZCP_MAX_CALL_DEPTH as u32) + 1;
+        assert_eq!(
+            eval_channel_program_with_host(&big_depth, &mut host, false, 1).0,
+            ReplyStatus::TooBig
+        );
+
+        // Zero limits and dataset/snapshot pool names fail closed with EINVAL.
+        let mut zero_instr = channel_req("return 1", false);
+        zero_instr.instr_limit = 0;
+        assert_eq!(
+            eval_channel_program_with_host(&zero_instr, &mut host, false, 1).0,
+            ReplyStatus::InvalidArg
+        );
+        let mut bad_pool = channel_req("return 1", false);
+        bad_pool.pool_name = String::from("tank/a");
+        assert_eq!(
+            eval_channel_program_with_host(&bad_pool, &mut host, false, 1).0,
+            ReplyStatus::InvalidArg
+        );
+
+        // Runtime instruction exhaustion returns E2BIG and rolls back.
+        let mut loop_req = channel_req("zfs.sync.snapshot('tank/a@loop'); while true do end", true);
+        loop_req.instr_limit = 200;
+        assert_eq!(
+            eval_channel_program_with_host(&loop_req, &mut host, false, 1).0,
+            ReplyStatus::TooBig
+        );
+        assert!(!host.exists("tank/a@loop"));
+
+        // Runtime memory exhaustion returns E2BIG.
+        let mut mem_req = channel_req(
+            "local s = 'aaaaaaaa'; for i = 1, 20 do s = s .. s end; return #s",
+            false,
+        );
+        mem_req.mem_limit = 4096;
+        assert_eq!(
+            eval_channel_program_with_host(&mem_req, &mut host, false, 1).0,
+            ReplyStatus::TooBig
+        );
+
+        // Runtime call depth exhaustion returns E2BIG.
+        let mut rec_req = channel_req("function f(n) return f(n + 1) end; return f(0)", false);
+        rec_req.max_call_depth = 8;
+        assert_eq!(
+            eval_channel_program_with_host(&rec_req, &mut host, false, 1).0,
+            ReplyStatus::TooBig
+        );
+
+        // Sync error rolls back partial mutations.
+        let err_sync = eval_channel_program_with_host(
+            &channel_req("zfs.sync.snapshot('tank/a@partial'); error('boom')", true),
+            &mut host,
+            false,
+            1,
+        );
+        assert_eq!(err_sync.0, ReplyStatus::IoChecksum);
+        assert!(!host.exists("tank/a@partial"));
+
+        // Valid sync program commits on the in-memory host.
+        let ok_sync = eval_channel_program_with_host(
+            &channel_req("return zfs.sync.snapshot('tank/a@ok')", true),
+            &mut host,
+            false,
+            50,
+        );
+        assert_eq!(ok_sync.0, ReplyStatus::Ok);
+        assert_eq!(ok_sync.1, 50);
+        assert!(ok_sync.3 > 0);
+        assert!(host.exists("tank/a@ok"));
     }
 }

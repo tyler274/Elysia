@@ -11,6 +11,7 @@ repository = "https://github.com/tyler274/Elysia"
 readme = "README.md"
 [dependencies]
 elysia-zfs = { version = "0.1.2", path = "../elysia-zfs" }
+zcp = { version = "0.1.0", path = "../zcp" }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 proptest = "1.6"
