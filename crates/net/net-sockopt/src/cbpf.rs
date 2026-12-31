@@ -272,10 +272,10 @@ const fn validate_insn(pc: usize, insn: SockFilter, len: usize) -> Result<(), Cb
                     if src != BPF_K {
                         return Err(CbpfError::InvalidOpcode);
                     }
-                    let Some(target) = pc
-                        .checked_add(1)
-                        .and_then(|n| n.checked_add(insn.k as usize))
-                    else {
+                    let Some(next) = pc.checked_add(1) else {
+                        return Err(CbpfError::InvalidJump);
+                    };
+                    let Some(target) = next.checked_add(insn.k as usize) else {
                         return Err(CbpfError::InvalidJump);
                     };
                     if target >= len {
@@ -283,16 +283,13 @@ const fn validate_insn(pc: usize, insn: SockFilter, len: usize) -> Result<(), Cb
                     }
                 }
                 BPF_JEQ | BPF_JGT | BPF_JGE | BPF_JSET => {
-                    let Some(jt) = pc
-                        .checked_add(1)
-                        .and_then(|n| n.checked_add(insn.jt as usize))
-                    else {
+                    let Some(next) = pc.checked_add(1) else {
                         return Err(CbpfError::InvalidJump);
                     };
-                    let Some(jf) = pc
-                        .checked_add(1)
-                        .and_then(|n| n.checked_add(insn.jf as usize))
-                    else {
+                    let Some(jt) = next.checked_add(insn.jt as usize) else {
+                        return Err(CbpfError::InvalidJump);
+                    };
+                    let Some(jf) = next.checked_add(insn.jf as usize) else {
                         return Err(CbpfError::InvalidJump);
                     };
                     if jt >= len || jf >= len {
