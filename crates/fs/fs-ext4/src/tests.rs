@@ -1114,3 +1114,89 @@ async fn non_utf8_dir_entry_does_not_panic() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+#[ignore = "requires mkfs.ext4 and e2fsck; creates isolated images under build/ext4-tests"]
+async fn unlinked_open_file_reused_as_directory_returns_directory() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/ext4-tests")
+        .join(format!("inode-reuse-dir-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let image = base.join("ext4-reuse.img");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&image)
+        .unwrap();
+    file.set_len(8 * 1024 * 1024).unwrap();
+    drop(file);
+    run(
+        Command::new("mkfs.ext4")
+            .args([
+                "-q",
+                "-F",
+                "-t",
+                "ext4",
+                "-b",
+                "4096",
+                "-I",
+                "256",
+                "-O",
+                "metadata_csum,metadata_csum_seed",
+            ])
+            .arg(&image),
+        &[0],
+    );
+
+    let fs = mount(&image).await;
+    let root = fs.root_inode().await.unwrap();
+    let file_mode = FilePermissions::from_bits_truncate(0o644);
+    let dir_mode = FilePermissions::from_bits_truncate(0o755);
+
+    // Create a file, keep its handle open, unlink it, and immediately create a
+    // directory so the allocator reuses the same inode number.
+    let old_file = root
+        .create("victim", FileType::File, file_mode, None)
+        .await
+        .unwrap();
+    let old_id = old_file.id();
+    old_file.write_at(0, b"open-unlinked").await.unwrap();
+    root.unlink("victim").await.unwrap();
+
+    let new_dir = root
+        .create("newdir", FileType::Directory, dir_mode, None)
+        .await
+        .unwrap();
+    assert_eq!(new_dir.id(), old_id);
+    assert_eq!(
+        new_dir.getattr().await.unwrap().file_type,
+        FileType::Directory
+    );
+
+    let looked_up = root.lookup("newdir").await.unwrap();
+    assert_eq!(looked_up.id(), old_id);
+    assert_eq!(
+        looked_up.getattr().await.unwrap().file_type,
+        FileType::Directory
+    );
+    let mut stream = looked_up.readdir(0).await.unwrap();
+    assert!(stream.next_entry().await.unwrap().is_some());
+
+    // Old handle must still reflect the unlinked file, not the new directory.
+    assert_eq!(old_file.getattr().await.unwrap().file_type, FileType::File);
+
+    drop(stream);
+    drop(looked_up);
+    drop(new_dir);
+    drop(old_file);
+    drop(root);
+    fs.sync().await.unwrap();
+    drop(fs);
+
+    run(Command::new("e2fsck").args(["-fn"]).arg(&image), &[0]);
+    let _ = fs::remove_dir_all(&base);
+}

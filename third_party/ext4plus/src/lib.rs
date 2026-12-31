@@ -1220,9 +1220,14 @@ impl Ext4 {
     ) -> Result<(), Ext4Error> {
         let blocks = FileBlocks::from_inode(&inode, self.clone())?;
         blocks.free_all().await?;
+        let old_file_acl = inode.file_acl();
+        inode.set_file_acl(0);
         inode.set_size_in_bytes(0);
         inode.set_links_count(0);
         inode.write(self).await?;
+        if old_file_acl != 0 {
+            inode.release_xattr_block(self, old_file_acl).await?;
+        }
         // TODO: Fix dtime handling
         inode.zero(self).await?;
         self.free_inode(inode).await

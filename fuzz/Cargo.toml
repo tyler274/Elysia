@@ -51,3 +51,6 @@ path = "fuzz_targets/pci_ecam.rs"
 test = false
 doc = false
 bench = false
+
+[patch.crates-io]
+ext4plus = { path = "../third_party/ext4plus" }

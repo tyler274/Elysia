@@ -8,6 +8,7 @@
 //! Extended attribute support.
 
 use crate::Ext4;
+use crate::checksum::Checksum;
 use crate::error::{CorruptKind, Ext4Error};
 use crate::features::{CompatibleFeatures, FilesystemFeature};
 use crate::inode::Inode;
@@ -194,36 +195,42 @@ fn parse_xattr_entries(
     Ok(entries)
 }
 
-fn serialize_xattrs_to_ibody(
-    storage_len: usize,
+fn calc_xattr_block_checksum(
+    block: &[u8],
+    block_nr: u64,
+    checksum_seed: u32,
+) -> u32 {
+    let mut checksum = Checksum::with_seed(checksum_seed);
+    checksum.update(&block_nr.to_le_bytes());
+    checksum.update(&block[..0x10]);
+    checksum.update_u32_le(0);
+    if block.len() > 0x14 {
+        checksum.update(&block[0x14..]);
+    }
+    checksum.finalize()
+}
+
+fn serialize_xattrs_into(
+    storage: &mut [u8],
+    entries_start: usize,
+    value_base: usize,
     entries: &[XattrEntry],
-) -> Result<Vec<u8>, Ext4Error> {
-    let mut storage = vec![0; storage_len];
-    if entries.is_empty() {
-        return Ok(storage);
-    }
-
-    if storage_len < EXT4_XATTR_IBODY_HEADER_SIZE + 4 {
-        return Err(Ext4Error::NoSpace);
-    }
-
-    write_u32le(&mut storage, 0, EXT4_XATTR_MAGIC);
-
-    let mut entry_offset = EXT4_XATTR_IBODY_HEADER_SIZE;
-    let mut value_cursor = storage_len;
+) -> Result<(), Ext4Error> {
+    let mut entry_offset = entries_start;
+    let mut value_cursor = storage.len();
 
     for entry in entries {
-        let record_len = align_4(
-            EXT4_XATTR_ENTRY_BASE_SIZE
-                .checked_add(entry.name.len())
-                .unwrap(),
-        );
-        let value_len = entry.value.len();
-        let value_padded_len = align_4(value_len);
-
         if entry.name.len() > usize::from(u8::MAX) {
             return Err(Ext4Error::InvalidXattrName);
         }
+
+        let record_len = align_4(
+            EXT4_XATTR_ENTRY_BASE_SIZE
+                .checked_add(entry.name.len())
+                .ok_or(Ext4Error::NoSpace)?,
+        );
+        let value_len = entry.value.len();
+        let value_padded_len = align_4(value_len);
 
         let next_entry_offset = entry_offset
             .checked_add(record_len)
@@ -247,23 +254,19 @@ fn serialize_xattrs_to_ibody(
         } else {
             u16::try_from(
                 value_cursor
-                    .checked_sub(EXT4_XATTR_IBODY_HEADER_SIZE)
+                    .checked_sub(value_base)
                     .ok_or(Ext4Error::NoSpace)?,
             )
             .map_err(|_| Ext4Error::NoSpace)?
         };
-        write_u16le(
-            &mut storage,
-            entry_offset.checked_add(2).unwrap(),
-            value_offs,
-        );
-        write_u32le(&mut storage, entry_offset.checked_add(4).unwrap(), 0);
+        write_u16le(storage, entry_offset.checked_add(2).unwrap(), value_offs);
+        write_u32le(storage, entry_offset.checked_add(4).unwrap(), 0);
         write_u32le(
-            &mut storage,
+            storage,
             entry_offset.checked_add(8).unwrap(),
             u32::try_from(value_len).map_err(|_| Ext4Error::NoSpace)?,
         );
-        write_u32le(&mut storage, entry_offset.checked_add(12).unwrap(), 0);
+        write_u32le(storage, entry_offset.checked_add(12).unwrap(), 0);
         let name_offset = entry_offset
             .checked_add(EXT4_XATTR_ENTRY_BASE_SIZE)
             .unwrap();
@@ -278,6 +281,53 @@ fn serialize_xattrs_to_ibody(
 
         entry_offset = entry_offset.checked_add(record_len).unwrap();
     }
+
+    Ok(())
+}
+
+fn serialize_xattrs_to_ibody(
+    storage_len: usize,
+    entries: &[XattrEntry],
+) -> Result<Vec<u8>, Ext4Error> {
+    let mut storage = vec![0; storage_len];
+    if entries.is_empty() {
+        return Ok(storage);
+    }
+
+    if storage_len < EXT4_XATTR_IBODY_HEADER_SIZE + 4 {
+        return Err(Ext4Error::NoSpace);
+    }
+
+    write_u32le(&mut storage, 0, EXT4_XATTR_MAGIC);
+    serialize_xattrs_into(
+        &mut storage,
+        EXT4_XATTR_IBODY_HEADER_SIZE,
+        EXT4_XATTR_IBODY_HEADER_SIZE,
+        entries,
+    )?;
+
+    Ok(storage)
+}
+
+fn serialize_xattrs_to_block(
+    block_size: usize,
+    entries: &[XattrEntry],
+) -> Result<Vec<u8>, Ext4Error> {
+    if block_size < EXT4_XATTR_BLOCK_HEADER_SIZE + 4 {
+        return Err(Ext4Error::NoSpace);
+    }
+
+    let mut storage = vec![0; block_size];
+    write_u32le(&mut storage, 0, EXT4_XATTR_MAGIC);
+    // h_refcount = 1, h_blocks = 1, h_hash = 0, h_checksum = 0.
+    write_u32le(&mut storage, 4, 1);
+    write_u32le(&mut storage, 8, 1);
+    serialize_xattrs_into(
+        &mut storage,
+        EXT4_XATTR_BLOCK_HEADER_SIZE,
+        0,
+        entries,
+    )?;
 
     Ok(storage)
 }
@@ -405,14 +455,144 @@ impl Inode {
             .map(|entry| entry.value))
     }
 
+    /// Releases a reference to an external xattr block, freeing it only when
+    /// `h_refcount` drops from 1 to 0.
+    #[maybe_async::maybe_async]
+    pub(crate) async fn release_xattr_block(
+        &self,
+        ext4: &Ext4,
+        block_index: u64,
+    ) -> Result<(), Ext4Error> {
+        let mut block = ext4.read_block(block_index).await?;
+        if block.len() < EXT4_XATTR_BLOCK_HEADER_SIZE
+            || read_u32le(&block, 0) != EXT4_XATTR_MAGIC
+        {
+            return Err(CorruptKind::Xattr(self.index).into());
+        }
+        let refcount = read_u32le(&block, 4);
+        if refcount > 1 {
+            write_u32le(&mut block, 4, refcount.checked_sub(1).unwrap());
+            if ext4.has_metadata_checksums() {
+                let csum = calc_xattr_block_checksum(
+                    &block,
+                    block_index,
+                    ext4.0.superblock.checksum_seed(),
+                );
+                write_u32le(&mut block, 0x10, csum);
+            }
+            ext4.write_to_block(block_index, 0, &block).await
+        } else if refcount == 1 {
+            ext4.free_block(block_index).await
+        } else {
+            Err(CorruptKind::Xattr(self.index).into())
+        }
+    }
+
+    #[maybe_async::maybe_async]
+    async fn write_xattr_entries(
+        &mut self,
+        ext4: &Ext4,
+        entries: &[XattrEntry],
+    ) -> Result<(), Ext4Error> {
+        let ibody_start = xattr_body_start(self);
+        let ibody_len = self.inode_data.len().saturating_sub(ibody_start);
+        let old_ibody =
+            self.inode_data.get(ibody_start..).unwrap_or(&[]).to_vec();
+        let old_file_acl = self.file_acl();
+        let old_fs_blocks = self.fs_blocks(ext4)?;
+
+        match serialize_xattrs_to_ibody(ibody_len, entries) {
+            Ok(serialized) => {
+                if ibody_start < self.inode_data.len() {
+                    self.inode_data[ibody_start..].copy_from_slice(&serialized);
+                }
+                if old_file_acl != 0 {
+                    let new_fs_blocks = old_fs_blocks
+                        .checked_sub(1)
+                        .ok_or(CorruptKind::InodeBlockCount(self.index))?;
+                    self.set_file_acl(0);
+                    self.set_fs_blocks(new_fs_blocks, ext4)?;
+                }
+                if let Err(err) = self.write(ext4).await {
+                    if ibody_start < self.inode_data.len() {
+                        self.inode_data[ibody_start..]
+                            .copy_from_slice(&old_ibody);
+                    }
+                    self.set_file_acl(old_file_acl);
+                    let _ = self.set_fs_blocks(old_fs_blocks, ext4);
+                    return Err(err);
+                }
+                if old_file_acl != 0 {
+                    self.release_xattr_block(ext4, old_file_acl).await?;
+                }
+                Ok(())
+            }
+            Err(Ext4Error::NoSpace) => {
+                // Serialize before allocating so oversized xattr sets fail
+                // without leaking a block or mutating the inode.
+                let block_size = ext4.0.superblock.block_size().to_usize();
+                let mut block_bytes =
+                    serialize_xattrs_to_block(block_size, entries)?;
+                let new_block = ext4.alloc_block(self.index).await?;
+                if ext4.has_metadata_checksums() {
+                    let csum = calc_xattr_block_checksum(
+                        &block_bytes,
+                        new_block,
+                        ext4.0.superblock.checksum_seed(),
+                    );
+                    write_u32le(&mut block_bytes, 0x10, csum);
+                }
+                if let Err(err) =
+                    ext4.write_to_block(new_block, 0, &block_bytes).await
+                {
+                    let _ = ext4.free_block(new_block).await;
+                    return Err(err);
+                }
+                if old_file_acl == 0 {
+                    let new_fs_blocks = match old_fs_blocks.checked_add(1) {
+                        Some(v) => v,
+                        None => {
+                            let _ = ext4.free_block(new_block).await;
+                            return Err(CorruptKind::InodeBlockCount(
+                                self.index,
+                            )
+                            .into());
+                        }
+                    };
+                    if let Err(err) = self.set_fs_blocks(new_fs_blocks, ext4) {
+                        let _ = ext4.free_block(new_block).await;
+                        return Err(err);
+                    }
+                }
+                if ibody_start < self.inode_data.len() {
+                    self.inode_data[ibody_start..].fill(0);
+                }
+                self.set_file_acl(new_block);
+                if let Err(err) = self.write(ext4).await {
+                    if ibody_start < self.inode_data.len() {
+                        self.inode_data[ibody_start..]
+                            .copy_from_slice(&old_ibody);
+                    }
+                    self.set_file_acl(old_file_acl);
+                    let _ = self.set_fs_blocks(old_fs_blocks, ext4);
+                    let _ = ext4.free_block(new_block).await;
+                    return Err(err);
+                }
+                if old_file_acl != 0 {
+                    self.release_xattr_block(ext4, old_file_acl).await?;
+                }
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// Set an extended attribute on the inode.
     ///
-    /// The attribute is replaced if it already exists.
-    ///
-    /// Currently, writes are limited to attribute sets that fit entirely
-    /// inside the inode body. Existing external xattr blocks can still be
-    /// read, and will be removed if all attributes fit inline after the
-    /// update.
+    /// The attribute is replaced if it already exists. Attributes that fit
+    /// inline are stored in the inode body; otherwise an external xattr block
+    /// is allocated (and released when attributes fit inline again or the
+    /// inode is deleted).
     #[maybe_async::maybe_async]
     pub async fn set_xattr<N, V>(
         &mut self,
@@ -455,25 +635,7 @@ impl Inode {
                 .cmp(&(b.name_index, b.name.as_slice()))
         });
 
-        let ibody_start = xattr_body_start(self);
-        let ibody_len = self.inode_data.len().saturating_sub(ibody_start);
-        let serialized = serialize_xattrs_to_ibody(ibody_len, &entries)?;
-
-        if ibody_start < self.inode_data.len() {
-            self.inode_data[ibody_start..].copy_from_slice(&serialized);
-        } else if !serialized.is_empty() {
-            return Err(Ext4Error::NoSpace);
-        }
-
-        let file_acl = self.file_acl();
-        if file_acl != 0 {
-            ext4.free_block(file_acl).await?;
-            self.set_file_acl(0);
-            let fs_blocks = self.fs_blocks(ext4)?;
-            self.set_fs_blocks(fs_blocks.checked_sub(1).unwrap(), ext4)?;
-        }
-
-        self.write(ext4).await
+        self.write_xattr_entries(ext4, &entries).await
     }
 
     /// Remove an extended attribute from the inode.
@@ -507,30 +669,13 @@ impl Inode {
             return Err(Ext4Error::NotFound);
         }
 
-        let ibody_start = xattr_body_start(self);
-        let ibody_len = self.inode_data.len().saturating_sub(ibody_start);
-        let serialized = serialize_xattrs_to_ibody(ibody_len, &entries)?;
-
-        if ibody_start < self.inode_data.len() {
-            self.inode_data[ibody_start..].copy_from_slice(&serialized);
-        }
-
-        let file_acl = self.file_acl();
-        if file_acl != 0 {
-            ext4.free_block(file_acl).await?;
-            self.set_file_acl(0);
-            let fs_blocks = self.fs_blocks(ext4)?;
-            self.set_fs_blocks(fs_blocks.checked_sub(1).unwrap(), ext4)?;
-        }
-
-        self.write(ext4).await
+        self.write_xattr_entries(ext4, &entries).await
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_xattr_name;
-    use crate::error::Ext4Error;
+    use super::*;
 
     #[test]
     fn test_parse_xattr_name() {
@@ -550,5 +695,123 @@ mod tests {
             parse_xattr_name(b"invalid"),
             Err(Ext4Error::InvalidXattrName)
         ));
+    }
+
+    #[test]
+    fn test_serialize_xattrs_to_block_and_tiny_ibody() {
+        let acl = vec![
+            0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x06, 0x00, 0xff, 0xff, 0xff,
+            0xff, 0x04, 0x00, 0x04, 0x00, 0xff, 0xff, 0xff, 0xff, 0x20, 0x00,
+            0x04, 0x00, 0xff, 0xff, 0xff, 0xff,
+        ];
+        let entries = vec![XattrEntry {
+            name_index: EXT4_XATTR_POSIX_ACL_ACCESS,
+            name: Vec::new(),
+            value: acl.clone(),
+        }];
+        assert!(matches!(
+            serialize_xattrs_to_ibody(0, &entries),
+            Err(Ext4Error::NoSpace)
+        ));
+        let mut block = serialize_xattrs_to_block(1024, &entries).unwrap();
+        assert_eq!(read_u32le(&block, 0), EXT4_XATTR_MAGIC);
+        assert_eq!(read_u32le(&block, 4), 1);
+        assert_eq!(read_u32le(&block, 8), 1);
+        let csum = calc_xattr_block_checksum(&block, 42, 0x1234_5678);
+        write_u32le(&mut block, 0x10, csum);
+        assert_eq!(read_u32le(&block, 0x10), csum);
+
+        let too_big = vec![XattrEntry {
+            name_index: EXT4_XATTR_USER,
+            name: b"big".to_vec(),
+            value: vec![0xab; 1024],
+        }];
+        assert!(matches!(
+            serialize_xattrs_to_block(1024, &too_big),
+            Err(Ext4Error::NoSpace)
+        ));
+    }
+
+    #[cfg(feature = "std")]
+    #[maybe_async::test(
+        feature = "sync",
+        async(not(feature = "sync"), tokio::test)
+    )]
+    async fn test_external_xattr_block_acl_round_trip_and_free() {
+        use crate::FileType;
+        use crate::inode::{InodeCreationOptions, InodeFlags, InodeMode};
+        use crate::test_util::load_test_disk1_rw;
+
+        let fs = load_test_disk1_rw().await;
+        let free_before = fs.0.superblock.free_blocks_count();
+        let mut inode = fs
+            .create_inode(InodeCreationOptions {
+                file_type: FileType::Regular,
+                mode: InodeMode::S_IFREG
+                    | InodeMode::S_IRUSR
+                    | InodeMode::S_IWUSR,
+                uid: 0,
+                gid: 0,
+                time: Default::default(),
+                flags: InodeFlags::empty(),
+            })
+            .await
+            .unwrap();
+
+        let acl = vec![0x02u8; 28];
+        let big = vec![0x5au8; 256];
+        inode
+            .set_xattr(&fs, "system.posix_acl_access", &acl)
+            .await
+            .unwrap();
+        // Force spill to an external xattr block even on 256-byte inodes.
+        inode.set_xattr(&fs, "user.big", &big).await.unwrap();
+        let xattr_block = inode.file_acl();
+        assert_ne!(xattr_block, 0);
+        assert_eq!(inode.fs_blocks(&fs).unwrap(), 1);
+        assert_eq!(fs.0.superblock.free_blocks_count(), free_before - 1);
+
+        let disk_inode = Inode::read(&fs, inode.index).await.unwrap();
+        assert_eq!(disk_inode.file_acl(), xattr_block);
+        assert_eq!(
+            disk_inode
+                .get_xattr(&fs, "system.posix_acl_access")
+                .await
+                .unwrap(),
+            Some(acl.clone())
+        );
+        assert_eq!(
+            disk_inode.get_xattr(&fs, "user.big").await.unwrap(),
+            Some(big)
+        );
+        let raw_block = fs.read_block(xattr_block).await.unwrap();
+        assert_eq!(read_u32le(&raw_block, 0), EXT4_XATTR_MAGIC);
+        assert_eq!(read_u32le(&raw_block, 4), 1);
+        assert_eq!(read_u32le(&raw_block, 8), 1);
+        if fs.has_metadata_checksums() {
+            let expected = calc_xattr_block_checksum(
+                &raw_block,
+                xattr_block,
+                fs.0.superblock.checksum_seed(),
+            );
+            assert_eq!(read_u32le(&raw_block, 0x10), expected);
+        }
+
+        // Removing one attr while another still exceeds ibody must succeed.
+        let mut updated = disk_inode;
+        updated.set_xattr(&fs, "user.keep", b"1").await.unwrap();
+        updated.remove_xattr(&fs, "user.keep").await.unwrap();
+        assert_ne!(updated.file_acl(), 0);
+        assert_eq!(
+            updated
+                .get_xattr(&fs, "system.posix_acl_access")
+                .await
+                .unwrap(),
+            Some(acl)
+        );
+
+        // Deleting the inode must release the external xattr block.
+        fs.delete_file(updated).await.unwrap();
+        assert_eq!(fs.0.superblock.free_blocks_count(), free_before);
     }
 }

@@ -521,7 +521,9 @@ where
         }
         let new_path = self.path.join(name);
         let new_inode_id = new_inode.index;
-        let new_inode_inner = fs.shared_inode_inner(new_inode).await?;
+        // Always replace any live entry for a reused inode number so a newly
+        // created directory/file never inherits a still-open unlinked wrapper.
+        let new_inode_inner = fs.insert_fresh_inode_inner(new_inode).await;
         Ok(Arc::new(Ext4Inode::<CPU> {
             fs_ref: self.fs_ref.clone(),
             id: new_inode_id,
@@ -710,10 +712,12 @@ where
                 .map_err(ext4_err)?;
             inode.write(&fs.inner).await.map_err(ext4_err)?;
             inner_dir.link(entry, &mut inode).await.map_err(ext4_err)?;
+            fs.inode_cache.lock().await.remove(inode.index);
             fs.set_dir_empty(self.id, false);
             return Ok(());
         }
-        fs.inner
+        let sym = fs
+            .inner
             .symlink(
                 inner_dir,
                 entry,
@@ -724,6 +728,7 @@ where
             )
             .await
             .map_err(ext4_err)?;
+        fs.inode_cache.lock().await.remove(sym.index);
         fs.set_dir_empty(self.id, false);
         Ok(())
     }
@@ -898,23 +903,51 @@ where
             CasefoldLookupResult::AmbiguousCollision => Err(FsError::AlreadyExists.into()),
         }
     }
-    // Caller holds namespace. On a cache miss, refresh the inode after checking
-    // the cache: a writer could have closed the last handle since the parent's
-    // get_entry read its snapshot. No new writer can open it during this reload.
+    fn inode_cache_tag(inode: &ExtInode) -> u64 {
+        let type_code = match inode.file_type() {
+            ext4plus::FileType::Regular => 1u64,
+            ext4plus::FileType::Directory => 2,
+            ext4plus::FileType::CharacterDevice => 3,
+            ext4plus::FileType::BlockDevice => 4,
+            ext4plus::FileType::Fifo => 5,
+            ext4plus::FileType::Socket => 6,
+            ext4plus::FileType::Symlink => 7,
+        };
+        (type_code << 32) | u64::from(inode.generation())
+    }
+
+    // Caller holds namespace. Unconditionally replaces any prior cached entry
+    // for a freshly allocated inode number (even if an old unlinked handle is
+    // still held open).
+    async fn insert_fresh_inode_inner(&self, inner: InodeInner) -> Arc<Mutex<InodeInner, CPU>> {
+        let inode_id = inner.index;
+        let tag = Self::inode_cache_tag(&inner);
+        self.inode_cache
+            .lock()
+            .await
+            .insert_fresh(inode_id, tag, Mutex::new(inner))
+    }
+
+    // Caller holds namespace. On a cache miss or identity-tag mismatch, refresh
+    // the inode after checking the cache: a writer could have closed the last
+    // handle since the parent's get_entry read its snapshot. No new writer can
+    // open it during this reload.
     async fn shared_inode_inner(&self, inner: InodeInner) -> Result<Arc<Mutex<InodeInner, CPU>>> {
         let inode_id = inner.index;
-        if let Some(existing) = self.inode_cache.lock().await.get(inode_id) {
+        let tag = Self::inode_cache_tag(&inner);
+        if let Some(existing) = self.inode_cache.lock().await.get(inode_id, tag) {
             return Ok(existing);
         }
         let fresh = ExtInode::read(&self.inner, inode_id)
             .await
             .map_err(ext4_err)?;
+        let fresh_tag = Self::inode_cache_tag(&fresh);
         let inner = InodeInner::new(fresh, &self.inner).await;
         Ok(self
             .inode_cache
             .lock()
             .await
-            .get_or_insert_with(inode_id, || Mutex::new(inner)))
+            .get_or_insert_with(inode_id, fresh_tag, || Mutex::new(inner)))
     }
 
     // Caller holds namespace and parent. Keep the child locked from selecting
