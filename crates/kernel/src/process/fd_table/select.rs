@@ -7,8 +7,10 @@ use elysia_lib::{
 };
 
 use super::Fd;
+#[cfg(target_arch = "x86_64")]
+use crate::clock::syscalls::itimer::TimeVal;
 use crate::{
-    clock::{syscalls::itimer::TimeVal, timespec::TimeSpec},
+    clock::timespec::TimeSpec,
     drivers::timer::sleep,
     memory::uaccess::{
         UserCopyable, copy_from_user, copy_obj_array_from_user, copy_objs_to_user, copy_to_user,
