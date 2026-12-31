@@ -1,7 +1,10 @@
 //! Bounded Kani formal verification proofs for `proc-vm` (`M9`).
 
 use crate::memory_map::seal_split;
-use crate::vmarea::{FaultValidation, VMAPermissions, VMArea, VMAreaKind};
+use crate::vmarea::{
+    FAULT_AROUND_PAGES, FaultValidation, VMAPermissions, VMArea, VMAreaKind,
+    plan_file_fault_cluster,
+};
 use memory::{
     PAGE_SIZE, address::VA, address_space::AccessKind, paging::permissions::PtePermissions,
     region::VirtMemoryRegion,
@@ -192,4 +195,37 @@ fn kani_seal_survives_split_and_blocks_merge() {
     unsealed.sealed = false;
     assert!(!left.can_merge_with(&unsealed));
     assert!(!unsealed.can_merge_with(&left));
+}
+
+/// `plan_file_fault_cluster` stays bounded to `FAULT_AROUND_PAGES`, within the
+/// VMA and file extent, always contains the faulting page, and returns `None`
+/// iff the faulting page lies outside the VMA or file-backed range.
+#[kani::proof]
+fn kani_plan_file_fault_cluster_bounds_and_contains_fault() {
+    let base_pages: usize = (kani::any::<u8>() as usize) % 64;
+    let vma_pages: usize = ((kani::any::<u8>() as usize) % 48) + 1;
+    let file_off_pages: u64 = (kani::any::<u8>() as u64) % 32;
+    let file_len: u64 = kani::any::<u16>() as u64 * 64;
+    let fault_rel_pages: usize = (kani::any::<u8>() as usize) % 64;
+
+    let vma_start = base_pages * PAGE_SIZE;
+    let vma_end = vma_start + vma_pages * PAGE_SIZE;
+    let file_off = file_off_pages * PAGE_SIZE as u64;
+    let fault_page = vma_start + fault_rel_pages * PAGE_SIZE;
+
+    if let Some(plan) = plan_file_fault_cluster(vma_start, vma_end, file_off, file_len, fault_page)
+    {
+        let start = plan.start_va.value();
+        let end = start + plan.page_count * PAGE_SIZE;
+        assert!(plan.page_count >= 1 && plan.page_count <= FAULT_AROUND_PAGES);
+        assert!(start >= vma_start && end <= vma_end);
+        assert!(fault_page >= start && fault_page < end);
+        assert!(plan.read_len >= 1 && plan.read_len <= plan.page_count * PAGE_SIZE);
+        assert!(plan.file_offset >= file_off);
+        assert!(plan.file_offset + plan.read_len as u64 <= file_off + file_len);
+    } else {
+        let in_vma = fault_page >= vma_start && fault_page < vma_end;
+        let fault_file_off = file_off + (fault_rel_pages * PAGE_SIZE) as u64;
+        assert!(!in_vma || fault_file_off >= file_off + file_len);
+    }
 }

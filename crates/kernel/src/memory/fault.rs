@@ -7,6 +7,7 @@ use crate::{
 };
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use elysia_lib::{
     error::{IoError, KernelError, MapError, Result},
     memory::{
@@ -164,6 +165,31 @@ pub fn handle_demand_fault_with_mode(
     super::swap::maybe_trigger_low_watermark_reclaim();
 
     if let Some(vma_read) = vma.resolve_fault(faulting_addr) {
+        let cluster = vma.resolve_fault_cluster(faulting_addr).map(|plan| {
+            let fault_idx = (page_va.value() - plan.start_va.value()) / PAGE_SIZE;
+            let mut unmapped_mask: u16 = 0;
+            for i in 0..plan.page_count {
+                let nva = VA::from_value(plan.start_va.value() + i * PAGE_SIZE);
+                if i == fault_idx
+                    || vm
+                        .mm_mut()
+                        .address_space_mut()
+                        .read_pte_raw(nva)
+                        .is_none_or(|raw| raw == 0)
+                {
+                    unmapped_mask |= 1u16 << i;
+                }
+            }
+            let mut first = fault_idx;
+            while first > 0 && (unmapped_mask & (1u16 << (first - 1))) != 0 {
+                first -= 1;
+            }
+            let mut last = fault_idx;
+            while last + 1 < plan.page_count && (unmapped_mask & (1u16 << (last + 1))) != 0 {
+                last += 1;
+            }
+            (plan, fault_idx, first, last)
+        });
         drop(vm);
 
         Ok(FaultResolution::Deferred(Box::new(async move {
@@ -175,10 +201,64 @@ pub fn handle_demand_fault_with_mode(
                 return Err(IoError::OutOfBounds.into());
             }
 
-            let pg_buf = &mut new_page.as_slice_mut()
-                [vma_read.page_offset..vma_read.page_offset + vma_read.read_len];
+            let mut neighbors: Vec<(VA, ClaimedPage)> = Vec::new();
+            let mut clustered = false;
+            if let Some((plan, fault_idx, first, last)) = cluster
+                && last > first
+            {
+                let start_off = first * PAGE_SIZE;
+                let cluster_va = VA::from_value(plan.start_va.value() + start_off);
+                let cluster_file_off = plan.file_offset + start_off as u64;
+                let span_bytes = (last - first + 1) * PAGE_SIZE;
+                let max_bytes = plan.read_len.saturating_sub(start_off).min(span_bytes);
+                let eof_avail = file_size.saturating_sub(cluster_file_off);
+                let read_len = eof_avail.min(max_bytes as u64) as usize;
+                let mut buf = Vec::new();
+                if read_len > 0 && buf.try_reserve_exact(read_len).is_ok() {
+                    buf.resize(read_len, 0);
+                    let mut done = 0usize;
+                    while done < read_len {
+                        let n = vma_read
+                            .inode
+                            .read_at(cluster_file_off + done as u64, &mut buf[done..read_len])
+                            .await?;
+                        if n == 0 {
+                            break;
+                        }
+                        done += n;
+                    }
+                    let fault_rel = fault_idx - first;
+                    let fault_off = fault_rel * PAGE_SIZE;
+                    if fault_off < done {
+                        let copy_len = vma_read.read_len.min(done - fault_off);
+                        new_page.as_slice_mut()[..copy_len]
+                            .copy_from_slice(&buf[fault_off..fault_off + copy_len]);
+                    }
+                    for rel in 0..=(last - first) {
+                        if rel == fault_rel {
+                            continue;
+                        }
+                        let off = rel * PAGE_SIZE;
+                        if off >= done {
+                            break;
+                        }
+                        let Ok(mut npage) = ClaimedPage::alloc_zeroed() else {
+                            break;
+                        };
+                        let copy_len = (done - off).min(PAGE_SIZE);
+                        npage.as_slice_mut()[..copy_len].copy_from_slice(&buf[off..off + copy_len]);
+                        neighbors.push((VA::from_value(cluster_va.value() + off), npage));
+                    }
+                    drop(buf);
+                    clustered = true;
+                }
+            }
 
-            vma_read.inode.read_at(vma_read.file_offset, pg_buf).await?;
+            if !clustered {
+                let pg_buf = &mut new_page.as_slice_mut()
+                    [vma_read.page_offset..vma_read.page_offset + vma_read.read_len];
+                vma_read.inode.read_at(vma_read.file_offset, pg_buf).await?;
+            }
 
             // Since the above may have put the task to sleep, revalidate the
             // VMA access.
@@ -195,17 +275,16 @@ pub fn handle_demand_fault_with_mode(
                 return Ok(());
             }
 
-            match vm.mm_mut().address_space_mut().map_page(
-                new_page.pa().to_pfn(),
-                page_va,
-                PtePermissions::from(vma.permissions()),
-            ) {
+            let perms = PtePermissions::from(vma.permissions());
+            match vm
+                .mm_mut()
+                .address_space_mut()
+                .map_page(new_page.pa().to_pfn(), page_va, perms)
+            {
                 Ok(_) => {
                     // We mapped our page, leak it for reclamation by the
                     // address-space tear-down code.
                     new_page.leak();
-
-                    Ok(())
                 }
                 Err(KernelError::MappingError(MapError::AlreadyMapped)) => {
                     // Another CPU mapped the page for us, since we've validated the
@@ -214,10 +293,28 @@ pub fn handle_demand_fault_with_mode(
                     // been mapped by the other CPU.
                     //
                     // Do not leak the page, since it's not going to be used.
-                    Ok(())
                 }
-                e => e,
+                e => return e,
             }
+
+            for (nva, npage) in neighbors {
+                let slot_empty = vm
+                    .mm_mut()
+                    .address_space_mut()
+                    .read_pte_raw(nva)
+                    .is_none_or(|raw| raw == 0);
+                if slot_empty
+                    && vm
+                        .mm_mut()
+                        .address_space_mut()
+                        .map_page(npage.pa().to_pfn(), nva, perms)
+                        .is_ok()
+                {
+                    npage.leak();
+                }
+            }
+
+            Ok(())
         })))
     } else {
         // Anonymous mapping, no need to defer.

@@ -25,6 +25,103 @@ use object::{
 };
 use vfs::{Inode, InodeId};
 
+/// Number of contiguous 4 KiB pages targeted by a file-backed fault-around
+/// cluster (64 KiB, matching `virtio-blk`'s single-request chunk size and
+/// Linux's default `fault_around_bytes`).
+pub const FAULT_AROUND_PAGES: usize = 16;
+
+/// Planned contiguous file-backed read window covering a faulting page and
+/// adjacent pages within the same [`VMArea`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultClusterPlan {
+    /// Page-aligned starting virtual address of the cluster.
+    pub start_va: VA,
+    /// Starting byte offset within the backing file.
+    pub file_offset: u64,
+    /// Total number of pages in `[start_va, start_va + page_count * PAGE_SIZE)`.
+    pub page_count: usize,
+    /// Exact number of bytes to read from the backing file (`<= page_count * PAGE_SIZE`).
+    pub read_len: usize,
+}
+
+/// Computes a natural-aligned [`FAULT_AROUND_PAGES`] cluster plan containing
+/// `fault_page_va` within `[vma_start_va, vma_end_va)` and clamped to
+/// `[file_off, file_off + file_len)`.
+///
+/// Returns `None` when `fault_page_va` lies outside the VMA, when the mapping
+/// or faulting address is not page-aligned, or when the faulting page has no
+/// file-backed bytes.
+pub const fn plan_file_fault_cluster(
+    vma_start_va: usize,
+    vma_end_va: usize,
+    file_off: u64,
+    file_len: u64,
+    fault_page_va: usize,
+) -> Option<FaultClusterPlan> {
+    if vma_start_va & PAGE_MASK != 0 || fault_page_va & PAGE_MASK != 0 {
+        return None;
+    }
+    if fault_page_va < vma_start_va || fault_page_va >= vma_end_va {
+        return None;
+    }
+    let Some(vma_file_end) = file_off.checked_add(file_len) else {
+        return None;
+    };
+    let fault_rel = (fault_page_va - vma_start_va) as u64;
+    let Some(fault_file_off) = file_off.checked_add(fault_rel) else {
+        return None;
+    };
+    if fault_file_off >= vma_file_end {
+        return None;
+    }
+
+    let window_bytes = FAULT_AROUND_PAGES * PAGE_SIZE;
+    let window_mask = window_bytes - 1;
+    let aligned_start = fault_page_va & !window_mask;
+    let start_va = if aligned_start < vma_start_va {
+        vma_start_va
+    } else {
+        aligned_start
+    };
+    let vma_end_page = vma_end_va & !PAGE_MASK;
+    let raw_end = match aligned_start.checked_add(window_bytes) {
+        Some(end) if end < vma_end_page => end,
+        _ => vma_end_page,
+    };
+    let Some(start_rel) = start_va.checked_sub(vma_start_va) else {
+        return None;
+    };
+    let Some(cluster_file_off) = file_off.checked_add(start_rel as u64) else {
+        return None;
+    };
+    let remaining_file_bytes = vma_file_end.saturating_sub(cluster_file_off);
+    if raw_end <= start_va || remaining_file_bytes == 0 {
+        return None;
+    }
+    let span_bytes = raw_end - start_va;
+    let read_len = if (span_bytes as u64) < remaining_file_bytes {
+        span_bytes
+    } else {
+        remaining_file_bytes as usize
+    };
+    let page_count = read_len.div_ceil(PAGE_SIZE);
+    if page_count == 0 || page_count > FAULT_AROUND_PAGES {
+        return None;
+    }
+    let Some(cluster_end) = start_va.checked_add(page_count * PAGE_SIZE) else {
+        return None;
+    };
+    if fault_page_va < start_va || fault_page_va >= cluster_end {
+        return None;
+    }
+    Some(FaultClusterPlan {
+        start_va: VA::from_value(start_va),
+        file_offset: cluster_file_off,
+        page_count,
+        read_len,
+    })
+}
+
 /// Describes the permissions assigned for this VMA.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VMAPermissions {
@@ -480,6 +577,25 @@ impl VMArea {
             read_len: final_read_len,
             inode: mapping.file.clone(),
         })
+    }
+
+    /// Computes a natural-aligned [`FAULT_AROUND_PAGES`] file-backed read
+    /// cluster containing `faulting_addr` within this VMA.
+    ///
+    /// Returns `None` for anonymous/shared mappings, unaligned ELF segments,
+    /// or pure-BSS pages, in which case callers fall back to [`Self::resolve_fault`].
+    pub fn resolve_fault_cluster(&self, faulting_addr: VA) -> Option<FaultClusterPlan> {
+        let mapping = match &self.kind {
+            VMAreaKind::File(mapping) => mapping,
+            VMAreaKind::Anon | VMAreaKind::SharedAnon(_) => return None,
+        };
+        plan_file_fault_cluster(
+            self.region.start_address().value(),
+            self.region.end_address().value(),
+            mapping.offset(),
+            mapping.file_len(),
+            faulting_addr.page_aligned().value(),
+        )
     }
 
     /// Returns the memory permissions for this VMA.
@@ -946,5 +1062,43 @@ pub mod tests {
         let result = vma.shrink_to(new_region);
 
         assert!(matches!(result.kind, VMAreaKind::Anon));
+    }
+
+    #[test]
+    fn fault_cluster_aligns_and_clamps_to_vma_and_filesz() {
+        let vma = create_test_vma(0x30000, 0x20000, 0x8000, 0x20000);
+        let plan = vma
+            .resolve_fault_cluster(VA::from_value(0x35123))
+            .expect("aligned full file fault should cluster");
+        assert_eq!(plan.start_va, VA::from_value(0x30000));
+        assert_eq!(plan.file_offset, 0x8000);
+        assert_eq!(plan.page_count, FAULT_AROUND_PAGES);
+        assert_eq!(plan.read_len, FAULT_AROUND_PAGES * PAGE_SIZE);
+
+        // Partial tail file mapping stops before pure-BSS pages.
+        let mixed = create_test_vma(0x30000, 0x5000, 0x8000, 0x1250);
+        let mixed_plan = mixed
+            .resolve_fault_cluster(VA::from_value(0x31000))
+            .expect("mixed page should cluster up to filesz");
+        assert_eq!(mixed_plan.start_va, VA::from_value(0x30000));
+        assert_eq!(mixed_plan.file_offset, 0x8000);
+        assert_eq!(mixed_plan.page_count, 2);
+        assert_eq!(mixed_plan.read_len, 0x1250);
+        assert!(
+            mixed
+                .resolve_fault_cluster(VA::from_value(0x32000))
+                .is_none()
+        );
+
+        // Unaligned mapping falls back cleanly to single-page resolve_fault.
+        let unaligned = create_test_vma(0x30100, 0x4000, 0x8100, 0x4000);
+        assert!(
+            unaligned
+                .resolve_fault_cluster(VA::from_value(0x31000))
+                .is_none()
+        );
+
+        // Sub-page VMA falls back cleanly.
+        assert!(plan_file_fault_cluster(0x1000, 0x1800, 0, 0x800, 0x1000).is_none());
     }
 }
