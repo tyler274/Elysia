@@ -42,9 +42,29 @@ pub const PROC_TASK_DIR_ENTRIES: &[(&str, u8)] = &[
 
 /// Linux `PROC_MNT_INIT_INO` assigned to the initial mount namespace.
 pub const INIT_MNT_NS_INO: u64 = 0xF000_0001;
+/// Linux `PROC_NET_INIT_INO` assigned to the initial network namespace.
+pub const INIT_NET_NS_INO: u64 = 0xF000_0000;
+/// Linux `PROC_IPC_INIT_INO` assigned to the initial IPC namespace.
+pub const INIT_IPC_NS_INO: u64 = 0xEFFF_FFFF;
+/// Linux `PROC_UTS_INIT_INO` assigned to the initial UTS namespace.
+pub const INIT_UTS_NS_INO: u64 = 0xEFFF_FFFE;
+/// Linux `PROC_USER_INIT_INO` assigned to the initial user namespace.
+pub const INIT_USER_NS_INO: u64 = 0xEFFF_FFFD;
+/// Linux `PROC_PID_INIT_INO` assigned to the initial PID namespace.
+pub const INIT_PID_NS_INO: u64 = 0xEFFF_FFFC;
+/// Linux `PROC_CGROUP_INIT_INO` assigned to the initial cgroup namespace.
+pub const INIT_CGROUP_NS_INO: u64 = 0xEFFF_FFFB;
 
 /// Static directory entries exposed under `/proc/<pid>/ns/` (`kind`: `2` = symlink).
-pub const PROC_NS_DIR_ENTRIES: &[(&str, u8)] = &[("mnt", 2)];
+pub const PROC_NS_DIR_ENTRIES: &[(&str, u8)] = &[
+    ("cgroup", 2),
+    ("ipc", 2),
+    ("mnt", 2),
+    ("net", 2),
+    ("pid", 2),
+    ("user", 2),
+    ("uts", 2),
+];
 
 /// Static entries for `/proc/<pid>/` (`kind == 0`, includes `"task"`), `/proc/<pid>/task/<tid>/`
 /// (`kind == 1`), and `/proc/<pid>/ns/` (`kind == 2`).
@@ -65,7 +85,13 @@ pub fn task_dir_entries(kind: u8) -> alloc::vec::Vec<(&'static str, u8)> {
 #[must_use]
 pub fn parse_ns_entry(name: &str) -> Option<TaskFileType> {
     match name {
+        "cgroup" => Some(TaskFileType::NsCgroup),
+        "ipc" => Some(TaskFileType::NsIpc),
         "mnt" => Some(TaskFileType::NsMnt),
+        "net" => Some(TaskFileType::NsNet),
+        "pid" => Some(TaskFileType::NsPid),
+        "user" => Some(TaskFileType::NsUser),
+        "uts" => Some(TaskFileType::NsUts),
         _ => None,
     }
 }
@@ -74,6 +100,17 @@ pub fn parse_ns_entry(name: &str) -> Option<TaskFileType> {
 #[must_use]
 pub fn format_ns_link(kind: &str, ino: u64) -> String {
     alloc::format!("{kind}:[{ino}]")
+}
+
+/// Deterministically derives a non-pointer namespace inode in `0xF000_0002..=0xFFFF_FFFF`
+/// from `(domain_seed, token)` so private namespaces never collide with init inodes.
+#[must_use]
+pub const fn derived_ns_ino(domain_seed: u64, token: u64) -> u64 {
+    let mut x = token ^ domain_seed.rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15;
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    INIT_MNT_NS_INO + 1 + (x % 0x0FFF_FFFE)
 }
 
 /// Deterministically derives a non-pointer namespace inode in `0xF000_0002..=0xFFFF_FFFF`
@@ -122,6 +159,18 @@ pub enum TaskFileType {
     Mountinfo,
     /// `/proc/<pid>/ns/mnt` magic symlink.
     NsMnt,
+    /// `/proc/<pid>/ns/user` magic symlink.
+    NsUser,
+    /// `/proc/<pid>/ns/uts` magic symlink.
+    NsUts,
+    /// `/proc/<pid>/ns/ipc` magic symlink.
+    NsIpc,
+    /// `/proc/<pid>/ns/pid` magic symlink.
+    NsPid,
+    /// `/proc/<pid>/ns/net` magic symlink.
+    NsNet,
+    /// `/proc/<pid>/ns/cgroup` magic symlink.
+    NsCgroup,
 }
 
 impl TaskFileType {
@@ -134,10 +183,55 @@ impl TaskFileType {
         }
     }
 
+    /// Returns whether this entry is a `/proc/<pid>/ns/*` magic symlink.
+    #[must_use]
+    pub const fn is_ns_link(self) -> bool {
+        matches!(
+            self,
+            Self::NsMnt
+                | Self::NsUser
+                | Self::NsUts
+                | Self::NsIpc
+                | Self::NsPid
+                | Self::NsNet
+                | Self::NsCgroup
+        )
+    }
+
+    /// Returns the `/proc/<pid>/ns/<kind>` link prefix for namespace entries.
+    #[must_use]
+    pub const fn ns_kind_name(self) -> Option<&'static str> {
+        match self {
+            Self::NsCgroup => Some("cgroup"),
+            Self::NsIpc => Some("ipc"),
+            Self::NsMnt => Some("mnt"),
+            Self::NsNet => Some("net"),
+            Self::NsPid => Some("pid"),
+            Self::NsUser => Some("user"),
+            Self::NsUts => Some("uts"),
+            _ => None,
+        }
+    }
+
+    /// Returns the Linux init namespace inode number for namespace entries.
+    #[must_use]
+    pub const fn init_ns_ino(self) -> Option<u64> {
+        match self {
+            Self::NsCgroup => Some(INIT_CGROUP_NS_INO),
+            Self::NsIpc => Some(INIT_IPC_NS_INO),
+            Self::NsMnt => Some(INIT_MNT_NS_INO),
+            Self::NsNet => Some(INIT_NET_NS_INO),
+            Self::NsPid => Some(INIT_PID_NS_INO),
+            Self::NsUser => Some(INIT_USER_NS_INO),
+            Self::NsUts => Some(INIT_UTS_NS_INO),
+            _ => None,
+        }
+    }
+
     /// Returns whether this entry is exposed as a symbolic link.
     #[must_use]
     pub const fn is_symlink(self) -> bool {
-        matches!(self, Self::Cwd | Self::Root | Self::Exe | Self::NsMnt)
+        matches!(self, Self::Cwd | Self::Root | Self::Exe) || self.is_ns_link()
     }
 }
 
@@ -1694,18 +1788,57 @@ mod tests {
         assert!(PROC_TASK_DIR_ENTRIES.contains(&("ns", 1)));
         assert!(task_dir_entries(0).contains(&("task", 1)));
         assert!(!task_dir_entries(1).contains(&("task", 1)));
-        assert_eq!(task_dir_entries(2), &[("mnt", 2)]);
-        assert_eq!(parse_ns_entry("mnt"), Some(TaskFileType::NsMnt));
+        assert_eq!(task_dir_entries(2), PROC_NS_DIR_ENTRIES);
+        assert_eq!(
+            PROC_NS_DIR_ENTRIES,
+            &[
+                ("cgroup", 2),
+                ("ipc", 2),
+                ("mnt", 2),
+                ("net", 2),
+                ("pid", 2),
+                ("user", 2),
+                ("uts", 2),
+            ]
+        );
+        for (name, ft, init_ino) in [
+            ("cgroup", TaskFileType::NsCgroup, INIT_CGROUP_NS_INO),
+            ("ipc", TaskFileType::NsIpc, INIT_IPC_NS_INO),
+            ("mnt", TaskFileType::NsMnt, INIT_MNT_NS_INO),
+            ("net", TaskFileType::NsNet, INIT_NET_NS_INO),
+            ("pid", TaskFileType::NsPid, INIT_PID_NS_INO),
+            ("user", TaskFileType::NsUser, INIT_USER_NS_INO),
+            ("uts", TaskFileType::NsUts, INIT_UTS_NS_INO),
+        ] {
+            assert_eq!(parse_ns_entry(name), Some(ft));
+            assert!(ft.is_ns_link());
+            assert!(ft.is_symlink());
+            assert_eq!(ft.ns_kind_name(), Some(name));
+            assert_eq!(ft.init_ns_ino(), Some(init_ino));
+            let derived = derived_ns_ino(init_ino, 0x1234);
+            assert!(derived > INIT_MNT_NS_INO && derived <= 0xFFFF_FFFF);
+        }
+        assert!(!TaskFileType::Status.is_ns_link());
+        assert_eq!(TaskFileType::Status.ns_kind_name(), None);
+        assert_eq!(TaskFileType::Status.init_ns_ino(), None);
         assert_eq!(parse_ns_entry("nope"), None);
         assert_eq!("mnt".parse::<TaskFileType>(), Err(()));
-        assert!(TaskFileType::NsMnt.is_symlink());
         assert_eq!(format_ns_link("mnt", INIT_MNT_NS_INO), "mnt:[4026531841]");
+        assert_eq!(
+            format_ns_link("user", INIT_USER_NS_INO),
+            "user:[4026531837]"
+        );
         let d1 = derived_mnt_ns_ino(0x1234);
         let d2 = derived_mnt_ns_ino(0x1234);
         let d3 = derived_mnt_ns_ino(0x5678);
         assert_eq!(d1, d2);
         assert_ne!(d1, d3);
         assert!(d1 > INIT_MNT_NS_INO && d1 <= 0xFFFF_FFFF);
+        let u1 = derived_ns_ino(INIT_USER_NS_INO, 0x1234);
+        let u2 = derived_ns_ino(INIT_USER_NS_INO, 0x1234);
+        let m1 = derived_ns_ino(INIT_MNT_NS_INO, 0x1234);
+        assert_eq!(u1, u2);
+        assert_ne!(u1, m1);
         assert!(SysctlKind::EntropyAvail.is_read_only());
         assert!(SysctlKind::NetDev.is_read_only());
         assert!(sys_info::read_static_sysctl(SysctlKind::EntropyAvail).is_some());

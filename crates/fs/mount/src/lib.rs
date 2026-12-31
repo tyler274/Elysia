@@ -187,7 +187,7 @@ pub const OPEN_TREE_CLONE: u32 = 1;
 pub const OPEN_TREE_CLOEXEC: u32 = 0o2_000_000;
 /// `AT_SYMLINK_NOFOLLOW` bit for `open_tree(2)` and `mount_setattr(2)`.
 pub const AT_SYMLINK_NOFOLLOW_RAW: u32 = 0x100;
-/// `AT_NO_AUTOMOUNT` bit for `mount_setattr(2)`.
+/// `AT_NO_AUTOMOUNT` bit for `open_tree(2)` and `mount_setattr(2)`.
 pub const AT_NO_AUTOMOUNT_RAW: u32 = 0x800;
 /// `AT_EMPTY_PATH` bit for `open_tree(2)` and `mount_setattr(2)`.
 pub const AT_EMPTY_PATH_RAW: u32 = 0x1000;
@@ -197,6 +197,7 @@ pub const AT_RECURSIVE_RAW: u32 = 0x8000;
 pub const OPEN_TREE_VALID_FLAGS: u32 = OPEN_TREE_CLONE
     | OPEN_TREE_CLOEXEC
     | AT_SYMLINK_NOFOLLOW_RAW
+    | AT_NO_AUTOMOUNT_RAW
     | AT_EMPTY_PATH_RAW
     | AT_RECURSIVE_RAW;
 
@@ -1156,7 +1157,9 @@ mod tests {
         assert!(!would_create_bind_cycle("/a/b", "/a/c"));
 
         assert_eq!(
-            validate_open_tree_flags(OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_EMPTY_PATH_RAW),
+            validate_open_tree_flags(
+                OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_EMPTY_PATH_RAW | AT_NO_AUTOMOUNT_RAW
+            ),
             Ok(())
         );
         assert_eq!(
@@ -1175,6 +1178,12 @@ mod tests {
         );
         assert_eq!(
             validate_mount_setattr_req(0, MOUNT_ATTR_SIZE_VER0, MOUNT_ATTR_IDMAP, 0, 0),
+            Err(MountError::OpNotSupported)
+        );
+        let mut idmap_raw = [0u8; MOUNT_ATTR_SIZE_VER0];
+        idmap_raw[0..8].copy_from_slice(&MOUNT_ATTR_IDMAP.to_le_bytes());
+        assert_eq!(
+            decode_mount_attr(&idmap_raw, AT_EMPTY_PATH_RAW),
             Err(MountError::OpNotSupported)
         );
         assert_eq!(
