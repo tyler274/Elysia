@@ -22,6 +22,13 @@ use security::{
 use elysia_nv_shim::uvm::{
     UVM_DEINITIALIZE, UVM_DEV_MINOR_DEFAULT, UVM_INITIALIZE, UvmInitializeParams, UvmSession,
 };
+use elysia_nv_uabi::{
+    dev_nodes::{
+        NVIDIA_CHAR_MAJOR, NVIDIA_CTL_MINOR as UABI_CTL_MINOR,
+        NVIDIA_MODESET_MINOR as UABI_MODESET_MINOR, NvDevNode,
+    },
+    ioctl_abi::{IoctlError, NvIoctlHeader, validate_ioctl_envelope},
+};
 
 use crate::drivers::fs::dev::devfs;
 use crate::drivers::init::PlatformBus;
@@ -35,7 +42,6 @@ use crate::memory::uaccess::{
 };
 use crate::sync::SpinLock;
 
-const NV_IOCTL_MAGIC: usize = b'F' as usize;
 const NV_ESC_RM_FREE: usize = 0x29;
 const NV_ESC_RM_CONTROL: usize = 0x2A;
 const NV_ESC_RM_ALLOC: usize = 0x2B;
@@ -125,6 +131,9 @@ const _: () = {
     assert!(size_of::<NvOs00FreeParams>() == 16);
     assert!(size_of::<NvUvmInitIoctl>() == size_of::<UvmInitializeParams>());
     assert!(align_of::<NvUvmInitIoctl>() == align_of::<UvmInitializeParams>());
+    assert!(ReservedMajors::Nvidia as u32 == NVIDIA_CHAR_MAJOR);
+    assert!(NVIDIA_CTL_MINOR == UABI_CTL_MINOR as u64);
+    assert!(NVIDIA_MODESET_MINOR == UABI_MODESET_MINOR as u64);
 };
 
 // SAFETY: All NVIDIA escape UAPI structures above are `#[repr(C)]` plain POD data.
@@ -320,12 +329,27 @@ impl FileOps for NvidiaFileOps {
         if self.minor == NVIDIA_GPU0_MINOR && attached_gpus().is_empty() {
             return Err(FsError::NotFound.into());
         }
-        let ioc_type = (request >> 8) & 0xFF;
-        let ioc_nr = request & 0xFF;
-        let ioc_size = (request >> 16) & 0x3FFF;
-        if ioc_type != NV_IOCTL_MAGIC {
-            return Err(KernelError::NotATty);
+        let req_u32 = u32::try_from(request).map_err(|_| KernelError::NotATty)?;
+        let nv_node = match self.minor {
+            NVIDIA_CTL_MINOR => NvDevNode::Control,
+            NVIDIA_GPU0_MINOR => NvDevNode::Gpu(0),
+            NVIDIA_MODESET_MINOR => NvDevNode::Modeset,
+            _ => return Err(KernelError::NotATty),
+        };
+        let header = NvIoctlHeader::decode(req_u32);
+        let validated = validate_ioctl_envelope(nv_node, req_u32, usize::from(header.size))
+            .map_err(|err| match err {
+                IoctlError::WrongNodeMagic => KernelError::NotATty,
+                IoctlError::PayloadTooLarge
+                | IoctlError::SizeMismatch
+                | IoctlError::ZeroPayload
+                | IoctlError::UnexpectedPayload => KernelError::InvalidValue,
+            })?;
+        if matches!(nv_node, NvDevNode::Modeset) {
+            return Err(KernelError::OpNotSupported);
         }
+        let ioc_nr = usize::from(validated.header.nr);
+        let ioc_size = validated.payload_len;
 
         match ioc_nr {
             NV_ESC_CARD_INFO => {

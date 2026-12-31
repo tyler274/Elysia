@@ -17,6 +17,7 @@ use crate::{
     sync::OnceLock,
 };
 use aarch64_cpu::asm::barrier::{SY, isb};
+use aarch64_cpu::registers::{CNTFRQ_EL0, Readable};
 use core::{
     arch::naked_asm,
     cell::SyncUnsafeCell,
@@ -229,6 +230,12 @@ pub fn save_idmap(addr: PA) {
 pub fn secondary_booted() {
     let id = ArchImpl::id();
     let _ = crate::kernel::cpu_hotplug::mark_cpu_online(id);
+    let const_freq_khz = CNTFRQ_EL0.get() / 1000;
+    let fie_scale = cpufreq_arm::amu::AmuFieState::new(const_freq_khz, const_freq_khz)
+        .map_or(cpufreq_arm::amu::SCHED_CAPACITY_SCALE, |s| {
+            s.last_freq_scale()
+        });
+    log::debug!("CPU {id} AMU FIE initial scale={fie_scale}");
 
     info!("CPU {id} online.");
 
