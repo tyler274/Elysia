@@ -42,6 +42,9 @@ impl Inode for ProcTaskInode {
         let tid_s = self.tid.value().to_string();
         let id = proc_id(&[&tid_s, name]);
         if self.kind == 2 {
+            if name == ".." {
+                return Ok(Arc::new(Self::new(self.tid, false, proc_id(&[&tid_s]))));
+            }
             let ft = proc_fmt::parse_ns_entry(name).ok_or(FsError::NotFound)?;
             let ino = find_task_by_tid(self.tid).map_or_else(
                 || ft.init_ns_ino().unwrap_or(proc_fmt::INIT_MNT_NS_INO),
