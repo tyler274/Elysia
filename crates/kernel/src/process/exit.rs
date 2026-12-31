@@ -81,11 +81,18 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
         (tids, others)
     };
     let mut list = TASK_LIST.lock_save_irq();
-    group_tids.into_iter().for_each(|tid| {
-        list.remove(&tid);
-    });
+    for tid in &group_tids {
+        list.remove(tid);
+    }
     list.remove(&task.descriptor().tid());
     drop(list);
+    if let Some(ns) = task.pid_ns.lock_save_irq().clone() {
+        let mut ns_guard = ns.lock_save_irq();
+        for tid in &group_tids {
+            ns_guard.unregister_task(tid.value());
+        }
+        ns_guard.unregister_task(task.descriptor().tid().value());
+    }
     // Wake signaled siblings so executors promptly drop their futures and pinned refs.
     for other in siblings_to_wake {
         crate::sched::waker::create_waker(other).wake();
@@ -202,7 +209,11 @@ pub async fn sys_exit(ctx: &mut ProcessCtx, exit_code: usize) -> Result<usize> {
         })
         .count();
 
-    TASK_LIST.lock_save_irq().remove(&task.descriptor().tid());
+    let exiting_tid = task.descriptor().tid();
+    TASK_LIST.lock_save_irq().remove(&exiting_tid);
+    if let Some(ns) = task.pid_ns.lock_save_irq().clone() {
+        ns.lock_save_irq().unregister_task(exiting_tid.value());
+    }
 
     if decide_thread_exit(live_tasks) == ThreadExitDecision::EscalateToGroupExit {
         // We are the last task. This is equivalent to an exit_group. The exit

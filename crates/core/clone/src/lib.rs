@@ -7,6 +7,7 @@
 
 use bitflags::bitflags;
 
+pub mod pid_ns;
 pub mod pidfd_rseq;
 
 bitflags! {
@@ -119,6 +120,10 @@ impl ClonePlan {
         if flags.contains(CloneFlags::CLONE_THREAD)
             && !flags.contains(CloneFlags::CLONE_SIGHAND | CloneFlags::CLONE_VM)
         {
+            return Err(CloneError::InvalidValue);
+        }
+
+        if flags.contains(CloneFlags::CLONE_THREAD) && flags.contains(CloneFlags::CLONE_NEWPID) {
             return Err(CloneError::InvalidValue);
         }
 
@@ -284,6 +289,17 @@ mod tests {
         assert_eq!(
             ClonePlan::validate(
                 (CloneFlags::CLONE_THREAD | CloneFlags::CLONE_VM).bits(),
+                true
+            ),
+            Err(CloneError::InvalidValue)
+        );
+        assert_eq!(
+            ClonePlan::validate(
+                (CloneFlags::CLONE_THREAD
+                    | CloneFlags::CLONE_VM
+                    | CloneFlags::CLONE_SIGHAND
+                    | CloneFlags::CLONE_NEWPID)
+                    .bits(),
                 true
             ),
             Err(CloneError::InvalidValue)

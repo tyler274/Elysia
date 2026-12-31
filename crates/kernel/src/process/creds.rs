@@ -278,8 +278,12 @@ pub fn sys_setfsgid(ctx: &ProcessCtx, _new_id: usize) -> core::result::Result<us
 }
 
 pub fn sys_gettid(ctx: &ProcessCtx) -> core::result::Result<usize, Infallible> {
-    let tid: u32 = ctx.shared().tid.0;
-
+    let task = ctx.shared();
+    let g = task.tid.0;
+    let tid = match task.pid_ns.lock_save_irq().as_ref() {
+        Some(ns) => ns.lock_save_irq().lookup_tid(g).unwrap_or(g),
+        None => g,
+    };
     Ok(tid as _)
 }
 

@@ -41,5 +41,19 @@ pub async fn sys_unshare(ctx: &ProcessCtx, unshare_flags: u32) -> Result<usize> 
         *mnt_ns = Some(Arc::new(SpinLock::new(forked)));
     }
 
+    if flags.contains(CloneFlags::CLONE_NEWPID) {
+        // Per Linux unshare(2), CLONE_NEWPID applies to subsequent children, not the caller.
+        *task.pid_ns_for_children.lock_save_irq() =
+            Some(Arc::new(SpinLock::new(clone::pid_ns::PidNamespace::new())));
+    }
+
+    if flags.contains(CloneFlags::CLONE_NEWIPC) {
+        *task.ipc_ns.lock_save_irq() = Some(Arc::new(0u8));
+    }
+
+    if flags.contains(CloneFlags::CLONE_NEWNET) {
+        *task.net_ns.lock_save_irq() = Some(Arc::new(0u8));
+    }
+
     Ok(0)
 }
