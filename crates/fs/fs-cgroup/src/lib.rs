@@ -1809,7 +1809,8 @@ mod tests {
             .await
             .expect("move 10");
         let n = pcur.read_at(0, &mut buf).await.expect("read pids.current");
-        assert_eq!(core::str::from_utf8(&buf[..n]).expect("utf8"), "1\n");
+        // MockHost::new() seeds tgid 10 with 2 live threads ([10, 11]).
+        assert_eq!(core::str::from_utf8(&buf[..n]).expect("utf8"), "2\n");
         assert_eq!(
             fs.check_pids_admission(Some(10)),
             Err(KernelError::TryAgain)
@@ -1819,10 +1820,10 @@ mod tests {
         assert_eq!(fs.check_pids_admission(Some(10)), Ok(()));
 
         // Atomic reservation closes the concurrent clone() TOCTOU race.
-        pmax.write_at(0, b"2").await.expect("write pids.max=2");
+        pmax.write_at(0, b"3").await.expect("write pids.max=3");
         let g1 = fs
             .try_reserve_tgid(200, Some(10))
-            .expect("reserve 200 (1 existing + 1 reserved == 2)");
+            .expect("reserve 200 (2 existing threads + 1 reserved == 3)");
         assert!(matches!(
             fs.try_reserve_tgid(201, Some(10)),
             Err(KernelError::TryAgain)
