@@ -1359,6 +1359,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zcp::ZcpSyncHost;
 
     #[test]
     fn parse_zfs_mount_options_valid_and_invalid() {
