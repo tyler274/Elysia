@@ -732,7 +732,7 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupControlInode<C, H> 
                 format!("{}\n", state.pids_max.as_string()).into_bytes()
             }
             CgroupFileKind::PidsCurrent => {
-                format!("{}\n", fs.subtree_tgids(&self.node).len()).into_bytes()
+                format!("{}\n", fs.subtree_pids_count(&self.node)).into_bytes()
             }
         };
 
@@ -934,24 +934,27 @@ pub struct CgroupFs<C: CpuOps, H: CgroupHost> {
     next_inode_id: AtomicU64,
     // Lock order: `memberships -> pending_pids -> parent -> state -> host(TG_LIST)`.
     memberships: SpinLock<BTreeMap<u32, Weak<CgroupDirInode<C, H>>>, C>,
-    pending_pids: SpinLock<BTreeSet<u32>, C>,
+    // Maps reserved id (`tgid` for fork/clone, `tid` for `CLONE_THREAD`) to owning `tgid`.
+    pending_pids: SpinLock<BTreeMap<u32, u32>, C>,
 }
 
-/// RAII reservation guard returned by [`CgroupFs::try_reserve_tgid`].
+/// RAII reservation guard returned by [`CgroupFs::try_reserve_tgid`] or
+/// [`CgroupFs::try_reserve_thread`].
 ///
 /// Rolls back the reserved slot on drop unless [`Self::commit`] is called.
 pub struct PidsReservationGuard<C: CpuOps + Send + Sync + 'static, H: CgroupHost> {
     fs: Arc<CgroupFs<C, H>>,
-    tgid: u32,
+    id: u32,
+    remove_membership: bool,
     committed: bool,
 }
 
 impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> PidsReservationGuard<C, H> {
-    /// Commits the reserved thread group slot, leaving it active in `memberships`.
+    /// Commits the reserved slot, leaving membership tracking active.
     pub fn commit(mut self) {
         self.committed = true;
         let _memberships = self.fs.memberships.lock_save_irq();
-        self.fs.pending_pids.lock_save_irq().remove(&self.tgid);
+        self.fs.pending_pids.lock_save_irq().remove(&self.id);
     }
 }
 
@@ -959,8 +962,10 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> Drop for PidsReservationG
     fn drop(&mut self) {
         if !self.committed {
             let mut memberships = self.fs.memberships.lock_save_irq();
-            memberships.remove(&self.tgid);
-            self.fs.pending_pids.lock_save_irq().remove(&self.tgid);
+            if self.remove_membership {
+                memberships.remove(&self.id);
+            }
+            self.fs.pending_pids.lock_save_irq().remove(&self.id);
         }
     }
 }
@@ -978,7 +983,7 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
                 root,
                 next_inode_id: AtomicU64::new(2),
                 memberships: SpinLock::new(BTreeMap::new()),
-                pending_pids: SpinLock::new(BTreeSet::new()),
+                pending_pids: SpinLock::new(BTreeMap::new()),
             }
         });
         let _ = root_slot;
@@ -1019,21 +1024,47 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
         &self,
         start: &Arc<CgroupDirInode<C, H>>,
         memberships: &BTreeMap<u32, Weak<CgroupDirInode<C, H>>>,
-        pending: &BTreeSet<u32>,
+        pending: &BTreeMap<u32, u32>,
     ) -> Result<()> {
         let mut current = Some(start.clone());
         while let Some(node) = current {
             let limit = node.state.lock_save_irq().pids_max;
             if limit != CgroupLimit::Max {
-                let count = memberships
-                    .iter()
-                    .filter(|(tgid, membership)| {
-                        membership
-                            .upgrade()
-                            .is_some_and(|m| m.is_same_or_descendant_of(&node))
-                            && (pending.contains(*tgid) || self.host.tgid_exists(**tgid))
-                    })
-                    .count() as u64;
+                let mut count = 0u64;
+                for (tgid, membership) in memberships.iter() {
+                    let Some(m) = membership.upgrade() else {
+                        continue;
+                    };
+                    if !m.is_same_or_descendant_of(&node) {
+                        continue;
+                    }
+                    let live_tids = self.host.tids_for_tgid(*tgid);
+                    let live_count = if !live_tids.is_empty() {
+                        live_tids.len() as u64
+                    } else if self.host.tgid_exists(*tgid) {
+                        1
+                    } else {
+                        0
+                    };
+                    count = count.saturating_add(live_count);
+                }
+                for (&pending_id, &owner_tgid) in pending.iter() {
+                    let owner_node = memberships
+                        .get(&owner_tgid)
+                        .and_then(Weak::upgrade)
+                        .unwrap_or_else(|| self.root.clone());
+                    if !owner_node.is_same_or_descendant_of(&node) {
+                        continue;
+                    }
+                    let already_live = if pending_id == owner_tgid {
+                        self.host.tgid_exists(pending_id)
+                    } else {
+                        self.host.tids_for_tgid(owner_tgid).contains(&pending_id)
+                    };
+                    if !already_live {
+                        count = count.saturating_add(1);
+                    }
+                }
                 if !pids_admission_allowed(count, limit) {
                     return Err(KernelError::TryAgain);
                 }
@@ -1070,12 +1101,38 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
             .unwrap_or_else(|| self.root.clone());
         self.check_admission_locked(&start, &memberships, &pending)?;
         memberships.insert(tgid, Arc::downgrade(&start));
-        pending.insert(tgid);
+        pending.insert(tgid, tgid);
         drop(pending);
         drop(memberships);
         Ok(PidsReservationGuard {
             fs: Arc::clone(self),
-            tgid,
+            id: tgid,
+            remove_membership: true,
+            committed: false,
+        })
+    }
+
+    /// Atomically checks every ancestor's `pids.max` limit and reserves a new
+    /// `CLONE_THREAD` task `tid` inside existing thread group `tgid`.
+    pub fn try_reserve_thread(
+        self: &Arc<Self>,
+        tid: u32,
+        tgid: u32,
+    ) -> Result<PidsReservationGuard<C, H>> {
+        let memberships = self.memberships.lock_save_irq();
+        let mut pending = self.pending_pids.lock_save_irq();
+        let start = memberships
+            .get(&tgid)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| self.root.clone());
+        self.check_admission_locked(&start, &memberships, &pending)?;
+        pending.insert(tid, tgid);
+        drop(pending);
+        drop(memberships);
+        Ok(PidsReservationGuard {
+            fs: Arc::clone(self),
+            id: tid,
+            remove_membership: false,
             committed: false,
         })
     }
@@ -1092,7 +1149,9 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
     pub fn unregister_tgid(&self, tgid: u32) {
         let mut memberships = self.memberships.lock_save_irq();
         memberships.remove(&tgid);
-        self.pending_pids.lock_save_irq().remove(&tgid);
+        self.pending_pids
+            .lock_save_irq()
+            .retain(|_, owner| *owner != tgid);
     }
 
     fn move_thread_group(&self, tgid: u32, destination: Arc<CgroupDirInode<C, H>>) -> Result<()> {
@@ -1142,6 +1201,15 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
                 }
             })
             .collect()
+    }
+
+    fn subtree_pids_count(&self, node: &Arc<CgroupDirInode<C, H>>) -> u64 {
+        self.subtree_tgids(node)
+            .into_iter()
+            .fold(0u64, |acc, tgid| {
+                let n = self.host.tids_for_tgid(tgid).len() as u64;
+                acc.saturating_add(n.max(1))
+            })
     }
 
     fn has_live_processes_direct(&self, node: &Arc<CgroupDirInode<C, H>>) -> bool {
@@ -1741,7 +1809,8 @@ mod tests {
             .await
             .expect("move 10");
         let n = pcur.read_at(0, &mut buf).await.expect("read pids.current");
-        assert_eq!(core::str::from_utf8(&buf[..n]).expect("utf8"), "1\n");
+        // MockHost::new() seeds tgid 10 with 2 live threads ([10, 11]).
+        assert_eq!(core::str::from_utf8(&buf[..n]).expect("utf8"), "2\n");
         assert_eq!(
             fs.check_pids_admission(Some(10)),
             Err(KernelError::TryAgain)
@@ -1751,10 +1820,10 @@ mod tests {
         assert_eq!(fs.check_pids_admission(Some(10)), Ok(()));
 
         // Atomic reservation closes the concurrent clone() TOCTOU race.
-        pmax.write_at(0, b"2").await.expect("write pids.max=2");
+        pmax.write_at(0, b"3").await.expect("write pids.max=3");
         let g1 = fs
             .try_reserve_tgid(200, Some(10))
-            .expect("reserve 200 (1 existing + 1 reserved == 2)");
+            .expect("reserve 200 (2 existing threads + 1 reserved == 3)");
         assert!(matches!(
             fs.try_reserve_tgid(201, Some(10)),
             Err(KernelError::TryAgain)
@@ -1923,5 +1992,61 @@ mod tests {
             procs.setattr(bad_file).await,
             Err(KernelError::InvalidValue)
         );
+    }
+
+    #[tokio::test]
+    async fn clone_thread_try_reserve_enforces_pids_max_and_updates_pids_current() {
+        let host = Arc::new(MockHost::new());
+        host.state.lock_save_irq().procs.insert(10, alloc::vec![10]);
+        let fs = CgroupFs::<MockCpuOps, _>::new(Arc::clone(&host));
+        let root = fs.root_inode().await.expect("root");
+        let grp = root
+            .create("app", FileType::Directory, FilePermissions::empty(), None)
+            .await
+            .expect("app");
+        grp.lookup("cgroup.procs")
+            .await
+            .expect("procs")
+            .write_at(0, b"10")
+            .await
+            .expect("move 10");
+        let pmax = grp.lookup("pids.max").await.expect("pids.max");
+        let pcur = grp.lookup("pids.current").await.expect("pids.current");
+        pmax.write_at(0, b"2").await.expect("pids.max=2");
+        assert_eq!(read_string(&pcur).await, "1\n");
+
+        // Reserve one CLONE_THREAD task: fills cap (1 live + 1 reserved == 2).
+        let g1 = fs.try_reserve_thread(11, 10).expect("reserve thread 11");
+        assert!(matches!(
+            fs.try_reserve_thread(12, 10),
+            Err(KernelError::TryAgain)
+        ));
+        assert!(matches!(
+            fs.try_reserve_tgid(20, Some(10)),
+            Err(KernelError::TryAgain)
+        ));
+
+        // Uncommitted guard drop rolls back thread reservation without removing tgid 10.
+        drop(g1);
+        assert_eq!(read_string(&pcur).await, "1\n");
+        let g2 = fs
+            .try_reserve_thread(13, 10)
+            .expect("reserve thread 13 after rollback");
+        host.state
+            .lock_save_irq()
+            .procs
+            .get_mut(&10)
+            .expect("tgid 10")
+            .push(13);
+        g2.commit();
+        assert_eq!(read_string(&pcur).await, "2\n");
+        assert!(matches!(
+            fs.try_reserve_thread(14, 10),
+            Err(KernelError::TryAgain)
+        ));
+        assert!(matches!(
+            fs.try_reserve_tgid(21, Some(10)),
+            Err(KernelError::TryAgain)
+        ));
     }
 }

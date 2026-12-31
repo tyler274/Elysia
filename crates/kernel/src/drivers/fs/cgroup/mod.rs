@@ -86,6 +86,13 @@ pub fn try_reserve_tgid(
     cgroupfs().try_reserve_tgid(tgid, parent.map(|p| p.tgid.value()))
 }
 
+pub fn try_reserve_thread(
+    tid: u32,
+    tgid: Tgid,
+) -> Result<fs_cgroup::PidsReservationGuard<ArchImpl, KernelCgroupHost>> {
+    cgroupfs().try_reserve_thread(tid, tgid.value())
+}
+
 pub fn register_thread_group(tg: &Arc<ThreadGroup>, parent: Option<&Arc<ThreadGroup>>) {
     cgroupfs().register_tgid(tg.tgid.value(), parent.map(|p| p.tgid.value()));
 }

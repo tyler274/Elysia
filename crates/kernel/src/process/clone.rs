@@ -65,6 +65,7 @@ pub async fn sys_clone(
     // `TracePoint::VFork`.
     let should_trace_new_tsk = ptrace_stop(ctx, trace_point).await;
 
+    let mut thread_pids_guard = None;
     let new_task = {
         let tid = Tid::next_tid();
 
@@ -92,6 +93,10 @@ pub async fn sys_clone(
                 // set.
                 return Err(KernelError::InvalidValue);
             }
+            thread_pids_guard = Some(crate::drivers::fs::cgroup::try_reserve_thread(
+                tid.value(),
+                current_task.process.tgid,
+            )?);
 
             // A new task within this thread group.
             current_task.process.clone()
@@ -302,6 +307,10 @@ pub async fn sys_clone(
         .tasks
         .lock_save_irq()
         .insert(desc.tid, Arc::downgrade(&work));
+
+    if let Some(guard) = thread_pids_guard {
+        guard.commit();
+    }
 
     sched::insert_work_cross_cpu(work);
 
