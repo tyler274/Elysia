@@ -133,9 +133,13 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
         ExitParentStep::NotifyChildState,
         next_exit_parent_step(false),
     );
-    parent
-        .child_notifiers
-        .child_update(task.descriptor().tgid(), exit_code);
+    let exit_ticks = crate::clock::syscalls::gettime::load_tg_cpu_ticks(&process)
+        .saturating_add(process.child_notifiers.reaped_children_ticks());
+    parent.child_notifiers.child_update_with_rusage(
+        task.descriptor().tgid(),
+        exit_code,
+        exit_ticks,
+    );
     let _ = next_exit_parent_step(true);
     parent.children.lock_save_irq().remove(&process.tgid);
 

@@ -124,6 +124,8 @@ impl ChildState {
 
 struct NotifierState {
     children: BTreeMap<Tgid, ChildState>,
+    child_rusage: BTreeMap<Tgid, wait::CpuTicks>,
+    reaped_children: wait::CpuTicks,
     ptrace: BTreeMap<Tid, TraceTrap>,
 }
 
@@ -131,6 +133,8 @@ impl NotifierState {
     fn new() -> Self {
         Self {
             children: BTreeMap::new(),
+            child_rusage: BTreeMap::new(),
+            reaped_children: wait::CpuTicks::ZERO,
             ptrace: BTreeMap::new(),
         }
     }
@@ -163,6 +167,28 @@ impl Notifiers {
         });
     }
 
+    pub fn child_update_with_rusage(
+        &self,
+        tgid: Tgid,
+        new_state: ChildState,
+        ticks: wait::CpuTicks,
+    ) {
+        self.inner.update(|state| {
+            state.children.insert(tgid, new_state);
+            state.child_rusage.insert(tgid, ticks);
+            WakeupType::All
+        });
+    }
+
+    pub fn reaped_children_ticks(&self) -> wait::CpuTicks {
+        let mut ticks = wait::CpuTicks::ZERO;
+        self.inner.update(|state| {
+            ticks = state.reaped_children;
+            WakeupType::None
+        });
+        ticks
+    }
+
     pub fn ptrace_notify(&self, tid: Tid, ptrace_trap: TraceTrap) {
         self.inner.update(|state| {
             state.ptrace.insert(tid, ptrace_trap);
@@ -176,10 +202,12 @@ impl Notifiers {
 
 fn find_child_event(
     children: &mut BTreeMap<Tgid, ChildState>,
+    child_rusage: &mut BTreeMap<Tgid, wait::CpuTicks>,
+    reaped_children: &mut wait::CpuTicks,
     pid: PidT,
     flags: WaitFlags,
     remove_entry: bool,
-) -> Option<(PidT, WaitEvent)> {
+) -> Option<(PidT, WaitEvent, wait::CpuTicks)> {
     let key = if pid == -1 {
         children.iter().find_map(|(k, v)| {
             if v.matches_wait_flags(flags) {
@@ -218,13 +246,26 @@ fn find_child_event(
     }?;
 
     if remove_entry {
-        children
-            .remove_entry(&key)
-            .map(|(k, v)| (k.value() as PidT, WaitEvent::Child(v)))
+        let (k, v) = children.remove_entry(&key)?;
+        let is_exit = matches!(
+            v,
+            ChildState::NormalExit { .. } | ChildState::SignalExit { .. }
+        );
+        let ticks = if is_exit {
+            let t = child_rusage.remove(&k).unwrap_or(wait::CpuTicks::ZERO);
+            *reaped_children = reaped_children.saturating_add(t);
+            t
+        } else {
+            wait::CpuTicks::ZERO
+        };
+        Some((k.value() as PidT, WaitEvent::Child(v), ticks))
     } else {
-        children
+        let v = *children.get(&key)?;
+        let ticks = child_rusage
             .get(&key)
-            .map(|v| (key.value() as PidT, WaitEvent::Child(*v)))
+            .copied()
+            .unwrap_or(wait::CpuTicks::ZERO);
+        Some((key.value() as PidT, WaitEvent::Child(v), ticks))
     }
 }
 
@@ -232,7 +273,7 @@ fn find_ptrace_event(
     ptrace: &mut BTreeMap<Tid, TraceTrap>,
     pid: PidT,
     remove_entry: bool,
-) -> Option<(PidT, WaitEvent)> {
+) -> Option<(PidT, WaitEvent, wait::CpuTicks)> {
     // Ptrace events are always eligible for collection regardless of wait
     // flags. The WSTOPPED/WUNTRACED filtering only governs non-traced
     // group-stop events in the children map.
@@ -252,7 +293,11 @@ fn find_ptrace_event(
         *ptrace.get(&key)?
     };
 
-    Some((key.value() as PidT, WaitEvent::Ptrace(event)))
+    Some((
+        key.value() as PidT,
+        WaitEvent::Ptrace(event),
+        wait::CpuTicks::ZERO,
+    ))
 }
 
 fn find_event(
@@ -260,10 +305,32 @@ fn find_event(
     pid: PidT,
     flags: WaitFlags,
     remove_entry: bool,
-) -> Option<(PidT, WaitEvent)> {
+) -> Option<(PidT, WaitEvent, wait::CpuTicks)> {
     // Ptrace events are always eligible and take priority.
-    find_ptrace_event(&mut state.ptrace, pid, remove_entry)
-        .or_else(|| find_child_event(&mut state.children, pid, flags, remove_entry))
+    find_ptrace_event(&mut state.ptrace, pid, remove_entry).or_else(|| {
+        find_child_event(
+            &mut state.children,
+            &mut state.child_rusage,
+            &mut state.reaped_children,
+            pid,
+            flags,
+            remove_entry,
+        )
+    })
+}
+
+fn resolve_event_rusage(pid: PidT, event: WaitEvent, exit_ticks: wait::CpuTicks) -> RUsage {
+    let ticks = if matches!(
+        event,
+        WaitEvent::Child(ChildState::NormalExit { .. } | ChildState::SignalExit { .. })
+    ) {
+        exit_ticks
+    } else {
+        ThreadGroup::get(Tgid::from_pid_t(pid))
+            .map(|tg| crate::clock::syscalls::gettime::load_tg_cpu_ticks(&tg))
+            .unwrap_or(wait::CpuTicks::ZERO)
+    };
+    crate::clock::syscalls::gettime::rusage_from_ticks(ticks)
 }
 
 pub async fn sys_wait4(
@@ -279,34 +346,35 @@ pub async fn sys_wait4(
 
     let child_proc_count = task.process.children.lock_save_irq().iter().count();
 
-    let (ret_pid, event) = if child_proc_count == 0 || flags.contains(WaitFlags::WNOHANG) {
-        // Special case for no children. See if there are any pending child
-        // notification events without sleeping. If there are no children and no
-        // pending events, return ECHILD.
-        let mut ret = None;
-        task.process.child_notifiers.inner.update(|s| {
-            ret = find_event(s, pid, flags, true);
-            WakeupType::None
-        });
+    let (ret_pid, event, exit_ticks) =
+        if child_proc_count == 0 || flags.contains(WaitFlags::WNOHANG) {
+            // Special case for no children. See if there are any pending child
+            // notification events without sleeping. If there are no children and no
+            // pending events, return ECHILD.
+            let mut ret = None;
+            task.process.child_notifiers.inner.update(|s| {
+                ret = find_event(s, pid, flags, true);
+                WakeupType::None
+            });
 
-        match ret {
-            Some(ret) => ret,
-            None if child_proc_count == 0 => return Err(KernelError::NoChildProcess),
-            None => return Ok(0),
-        }
-    } else {
-        match task
-            .process
-            .child_notifiers
-            .inner
-            .wait_until(|state| find_event(state, pid, flags, true))
-            .interruptable()
-            .await
-        {
-            InterruptResult::Interrupted => return Err(KernelError::Interrupted),
-            InterruptResult::Uninterrupted(r) => r,
-        }
-    };
+            match ret {
+                Some(ret) => ret,
+                None if child_proc_count == 0 => return Err(KernelError::NoChildProcess),
+                None => return Ok(0),
+            }
+        } else {
+            match task
+                .process
+                .child_notifiers
+                .inner
+                .wait_until(|state| find_event(state, pid, flags, true))
+                .interruptable()
+                .await
+            {
+                InterruptResult::Interrupted => return Err(KernelError::Interrupted),
+                InterruptResult::Uninterrupted(r) => r,
+            }
+        };
 
     if !stat_addr.is_null() {
         match event {
@@ -329,7 +397,7 @@ pub async fn sys_wait4(
     }
 
     if !rusage.is_null() {
-        copy_to_user(rusage, RUsage::default()).await?;
+        copy_to_user(rusage, resolve_event_rusage(ret_pid, event, exit_ticks)).await?;
     }
 
     Ok(ret_pid as _)
@@ -380,8 +448,8 @@ pub async fn sys_waitid(
     let child_proc_count = task.process.children.lock_save_irq().iter().count();
 
     // Try immediate check if no children or WNOHANG
-    let (pid, event) = if child_proc_count == 0 || flags.contains(WaitFlags::WNOHANG) {
-        let mut ret: Option<(PidT, WaitEvent)> = None;
+    let (pid, event, exit_ticks) = if child_proc_count == 0 || flags.contains(WaitFlags::WNOHANG) {
+        let mut ret: Option<(PidT, WaitEvent, wait::CpuTicks)> = None;
 
         task.process.child_notifiers.inner.update(|s| {
             // Don't consume on WNOWAIT.
@@ -449,7 +517,7 @@ pub async fn sys_waitid(
     }
 
     if !rusage.is_null() {
-        copy_to_user(rusage, RUsage::default()).await?;
+        copy_to_user(rusage, resolve_event_rusage(pid, event, exit_ticks)).await?;
     }
 
     // If WNOWAIT was specified, don't consume the state; our helpers already honored that
