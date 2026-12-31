@@ -30,8 +30,8 @@ use elysia_core::{
     error::{KernelError, Result},
 };
 use ext4plus::prelude::{
-    AsyncIterator, AsyncSkip, Dir, DirEntryName, Ext4, Ext4Error, Ext4Read, Ext4Write, File,
-    FollowSymlinks, Inode as ExtInode, InodeCreationOptions, InodeFlags, InodeMode, Metadata,
+    AsyncIterator, Dir, DirEntryName, Ext4, Ext4Error, Ext4Read, Ext4Write, File, FollowSymlinks,
+    Inode as ExtInode, InodeCreationOptions, InodeFlags, InodeMode, Metadata,
     PathBuf as ExtPathBuf, ReadDir, read_at, write_at,
 };
 use log::error;
@@ -176,21 +176,18 @@ fn ext4_attr(meta: Metadata) -> FileAttr {
     }
 }
 
-/// Wraps an ext4 directory iterator to produce VFS [`Dirent`] entries.
+/// Wraps an ext4 directory iterator to produce VFS [`Dirent`] entries using
+/// stable logical byte offsets so concurrent unlinks never shift surviving
+/// entries across `getdents64` batches.
 pub struct ReadDirWrapper {
-    inner: AsyncSkip<ReadDir>,
+    inner: ReadDir,
     fs_id: u64,
-    current_off: u64,
 }
 
 impl ReadDirWrapper {
-    /// Creates a new `ReadDirWrapper` starting at the given offset.
-    pub fn new(inner: ReadDir, fs_id: u64, start_offset: u64) -> Self {
-        Self {
-            inner: inner.skip(start_offset as usize),
-            fs_id,
-            current_off: start_offset,
-        }
+    /// Creates a new `ReadDirWrapper` backed by an offset-positioned [`ReadDir`].
+    pub fn new(inner: ReadDir, fs_id: u64) -> Self {
+        Self { inner, fs_id }
     }
 }
 
@@ -200,12 +197,12 @@ impl DirStream for ReadDirWrapper {
         match self.inner.next().await {
             Some(entry) => {
                 let entry = entry.map_err(ext4_err)?;
-                self.current_off += 1;
+                let offset = self.inner.next_byte_offset();
                 Ok(Some(Dirent {
                     id: InodeId::from_fsid_and_inodeid(self.fs_id, entry.inode.get() as u64),
                     name: String::from_utf8_lossy(entry.file_name().as_ref()).into_owned(),
                     file_type: ext4_file_type(entry.file_type().map_err(ext4_err)?),
-                    offset: self.current_off,
+                    offset,
                 }))
             }
             None => Ok(None),
@@ -595,9 +592,9 @@ where
         }
         let fs = self.fs_ref.upgrade().unwrap();
         Ok(Box::new(ReadDirWrapper::new(
-            ReadDir::new(fs.inner.clone(), &inner, self.path.clone()).map_err(ext4_err)?,
+            ReadDir::new_at_offset(fs.inner.clone(), &inner, self.path.clone(), start_offset)
+                .map_err(ext4_err)?,
             fs.id(),
-            start_offset,
         )))
     }
 
@@ -1466,6 +1463,110 @@ mod concurrency_tests {
         drop(dirs);
         drop(sibling_a);
         drop(sibling_b);
+        drop(root);
+        ext4_fs.sync().await.unwrap();
+        drop(ext4_fs);
+
+        run_cmd(Command::new("e2fsck").args(["-fn"]).arg(&image), &[0]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires mkfs.ext4 and e2fsck; creates isolated images under build/ext4-tests"]
+    async fn readdir_batch_read_while_unlinking_leaves_zero_entries() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../build/ext4-tests")
+            .join(format!("readdir-unlink-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let image = base.join("ext4-readdir.img");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&image)
+            .unwrap();
+        file.set_len(8 * 1024 * 1024).unwrap();
+        drop(file);
+        run_cmd(
+            Command::new("mkfs.ext4")
+                .args([
+                    "-q",
+                    "-F",
+                    "-t",
+                    "ext4",
+                    "-b",
+                    "4096",
+                    "-I",
+                    "256",
+                    "-O",
+                    "metadata_csum,metadata_csum_seed",
+                ])
+                .arg(&image),
+            &[0],
+        );
+
+        let opened = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&image)
+            .unwrap();
+        let ext4_fs =
+            Ext4Filesystem::new(BlockBuffer::<MockCpuOps>::new(Box::new(ImgDev(opened))), 1)
+                .await
+                .unwrap();
+        let root = ext4_fs.root_inode().await.unwrap();
+        let dir_mode = FilePermissions::from_bits_truncate(0o755);
+        let file_mode = FilePermissions::from_bits_truncate(0o644);
+        let dir = root
+            .create("features", FileType::Directory, dir_mode, None)
+            .await
+            .unwrap();
+
+        // Long names guarantee multiple 4 KiB directory blocks.
+        const COUNT: usize = 250;
+        for i in 0..COUNT {
+            dir.create(
+                &format!("gen_SvgFilterElement_{i:04}.rs"),
+                FileType::File,
+                file_mode,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+
+        let mut cursor = 0u64;
+        let mut unlinked = 0usize;
+        loop {
+            let mut stream = dir.readdir(cursor).await.unwrap();
+            let mut batch = Vec::new();
+            for _ in 0..7 {
+                match stream.next_entry().await.unwrap() {
+                    Some(entry) => {
+                        cursor = entry.offset;
+                        batch.push(entry.name);
+                    }
+                    None => break,
+                }
+            }
+            drop(stream);
+            if batch.is_empty() {
+                break;
+            }
+            for name in batch {
+                if name != "." && name != ".." {
+                    dir.unlink(&name).await.unwrap();
+                    unlinked += 1;
+                }
+            }
+        }
+        assert_eq!(unlinked, COUNT);
+        root.unlink("features").await.unwrap();
+
+        drop(dir);
         drop(root);
         ext4_fs.sync().await.unwrap();
         drop(ext4_fs);
