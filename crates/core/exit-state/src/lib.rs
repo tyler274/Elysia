@@ -142,6 +142,68 @@ pub const fn next_exit_parent_step(notified: bool) -> ExitParentStep {
     }
 }
 
+/// Primary Linux `reboot(2)` magic (`LINUX_REBOOT_MAGIC1`).
+pub const LINUX_REBOOT_MAGIC1: u32 = 0xfee1_dead;
+/// Linux `reboot(2)` secondary magic (`LINUX_REBOOT_MAGIC2`).
+pub const LINUX_REBOOT_MAGIC2: u32 = 672_274_793;
+/// Linux `reboot(2)` secondary magic (`LINUX_REBOOT_MAGIC2A`).
+pub const LINUX_REBOOT_MAGIC2A: u32 = 852_072_454;
+/// Linux `reboot(2)` secondary magic (`LINUX_REBOOT_MAGIC2B`).
+pub const LINUX_REBOOT_MAGIC2B: u32 = 369_367_448;
+/// Linux `reboot(2)` secondary magic (`LINUX_REBOOT_MAGIC2C`).
+pub const LINUX_REBOOT_MAGIC2C: u32 = 537_993_216;
+/// Disable Ctrl-Alt-Del reboot (`LINUX_REBOOT_CMD_CAD_OFF`).
+pub const LINUX_REBOOT_CMD_CAD_OFF: u32 = 0x0000_0000;
+/// Enable Ctrl-Alt-Del reboot (`LINUX_REBOOT_CMD_CAD_ON`).
+pub const LINUX_REBOOT_CMD_CAD_ON: u32 = 0x89ab_cdef;
+/// Halt the system (`LINUX_REBOOT_CMD_HALT`).
+pub const LINUX_REBOOT_CMD_HALT: u32 = 0xcdef_0123;
+/// Power off the system (`LINUX_REBOOT_CMD_POWER_OFF`).
+pub const LINUX_REBOOT_CMD_POWER_OFF: u32 = 0x4321_fedc;
+/// Restart the system (`LINUX_REBOOT_CMD_RESTART`).
+pub const LINUX_REBOOT_CMD_RESTART: u32 = 0x0123_4567;
+/// Restart with an optional boot command string (`LINUX_REBOOT_CMD_RESTART2`).
+pub const LINUX_REBOOT_CMD_RESTART2: u32 = 0xa1b2_c3d4;
+
+/// Decoded action for Linux `reboot(2)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebootAction {
+    /// Sync (bounded) and power off.
+    PowerOff,
+    /// Sync (bounded) and halt.
+    Halt,
+    /// Sync (bounded) and restart.
+    Restart,
+    /// Sync (bounded) and restart with optional argument.
+    Restart2,
+    /// Enable Ctrl-Alt-Del handling.
+    CadOn,
+    /// Disable Ctrl-Alt-Del handling.
+    CadOff,
+}
+
+/// Validates `reboot(2)` magic values and decodes the requested command.
+#[must_use]
+pub const fn decode_reboot_cmd(magic: u32, magic2: u32, op: u32) -> Option<RebootAction> {
+    if magic != LINUX_REBOOT_MAGIC1
+        || (magic2 != LINUX_REBOOT_MAGIC2
+            && magic2 != LINUX_REBOOT_MAGIC2A
+            && magic2 != LINUX_REBOOT_MAGIC2B
+            && magic2 != LINUX_REBOOT_MAGIC2C)
+    {
+        return None;
+    }
+    match op {
+        LINUX_REBOOT_CMD_POWER_OFF => Some(RebootAction::PowerOff),
+        LINUX_REBOOT_CMD_HALT => Some(RebootAction::Halt),
+        LINUX_REBOOT_CMD_RESTART => Some(RebootAction::Restart),
+        LINUX_REBOOT_CMD_RESTART2 => Some(RebootAction::Restart2),
+        LINUX_REBOOT_CMD_CAD_ON => Some(RebootAction::CadOn),
+        LINUX_REBOOT_CMD_CAD_OFF => Some(RebootAction::CadOff),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,6 +291,53 @@ mod tests {
             ExitParentStep::UnlinkFromChildren
         );
     }
+
+    #[test]
+    fn reboot_cmd_decodes_halt_restart2_and_rejects_bad_magic() {
+        for m2 in [
+            LINUX_REBOOT_MAGIC2,
+            LINUX_REBOOT_MAGIC2A,
+            LINUX_REBOOT_MAGIC2B,
+            LINUX_REBOOT_MAGIC2C,
+        ] {
+            assert_eq!(
+                decode_reboot_cmd(LINUX_REBOOT_MAGIC1, m2, LINUX_REBOOT_CMD_POWER_OFF),
+                Some(RebootAction::PowerOff)
+            );
+            assert_eq!(
+                decode_reboot_cmd(LINUX_REBOOT_MAGIC1, m2, LINUX_REBOOT_CMD_HALT),
+                Some(RebootAction::Halt)
+            );
+            assert_eq!(
+                decode_reboot_cmd(LINUX_REBOOT_MAGIC1, m2, LINUX_REBOOT_CMD_RESTART),
+                Some(RebootAction::Restart)
+            );
+            assert_eq!(
+                decode_reboot_cmd(LINUX_REBOOT_MAGIC1, m2, LINUX_REBOOT_CMD_RESTART2),
+                Some(RebootAction::Restart2)
+            );
+            assert_eq!(
+                decode_reboot_cmd(LINUX_REBOOT_MAGIC1, m2, LINUX_REBOOT_CMD_CAD_ON),
+                Some(RebootAction::CadOn)
+            );
+            assert_eq!(
+                decode_reboot_cmd(LINUX_REBOOT_MAGIC1, m2, LINUX_REBOOT_CMD_CAD_OFF),
+                Some(RebootAction::CadOff)
+            );
+        }
+        assert_eq!(
+            decode_reboot_cmd(0, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_RESTART2),
+            None
+        );
+        assert_eq!(
+            decode_reboot_cmd(LINUX_REBOOT_MAGIC1, 0, LINUX_REBOOT_CMD_HALT),
+            None
+        );
+        assert_eq!(
+            decode_reboot_cmd(LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, 0xdead_beef),
+            None
+        );
+    }
 }
 
 #[cfg(kani)]
@@ -283,5 +392,30 @@ mod kani_proofs {
             next_exit_parent_step(notified) == ExitParentStep::NotifyChildState,
             !notified
         );
+    }
+
+    #[kani::proof]
+    fn kani_decode_reboot_cmd_sound() {
+        let m1: u32 = kani::any();
+        let m2: u32 = kani::any();
+        let op: u32 = kani::any();
+        if let Some(action) = decode_reboot_cmd(m1, m2, op) {
+            assert_eq!(m1, LINUX_REBOOT_MAGIC1);
+            assert!(
+                m2 == LINUX_REBOOT_MAGIC2
+                    || m2 == LINUX_REBOOT_MAGIC2A
+                    || m2 == LINUX_REBOOT_MAGIC2B
+                    || m2 == LINUX_REBOOT_MAGIC2C
+            );
+            let expected = match action {
+                RebootAction::PowerOff => LINUX_REBOOT_CMD_POWER_OFF,
+                RebootAction::Halt => LINUX_REBOOT_CMD_HALT,
+                RebootAction::Restart => LINUX_REBOOT_CMD_RESTART,
+                RebootAction::Restart2 => LINUX_REBOOT_CMD_RESTART2,
+                RebootAction::CadOn => LINUX_REBOOT_CMD_CAD_ON,
+                RebootAction::CadOff => LINUX_REBOOT_CMD_CAD_OFF,
+            };
+            assert_eq!(op, expected);
+        }
     }
 }
