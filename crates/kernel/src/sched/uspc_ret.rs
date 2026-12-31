@@ -5,7 +5,8 @@ use crate::{
         ctx::UserCtx,
         exit::kernel_exit_with_signal,
         thread_group::{
-            signal::{SigId, ksigaction::KSignalAction},
+            ProcessState,
+            signal::{SigId, SigSet, ksigaction::KSignalAction},
             wait::ChildState,
         },
     },
@@ -17,6 +18,15 @@ enum State {
     PickNewTask,
     ProcessKernelWork,
     ReturnToUserspace,
+}
+
+fn has_pending_signals(task: &crate::process::Task, signals: SigSet) -> bool {
+    task.pending_signals.load().intersects(signals)
+        || task
+            .process
+            .pending_signals
+            .lock_save_irq()
+            .intersects(signals)
 }
 
 /// Prepares return to userspace with a valid `frame`; halts idle CPUs in-kernel.
@@ -167,12 +177,19 @@ pub fn dispatch_userspace_task(frame: *mut UserCtx) {
                         ptrace.notify_tracer_of_trap(ctx.shared());
                         drop(ptrace);
 
-                        if current_work().state.try_pending_stop() {
-                            state = State::PickNewTask;
-                        } else {
-                            // Woken concurrently (tracer already resumed us).
-                            state = State::ProcessKernelWork;
+                        while !current_work().state.try_pending_stop() {
+                            let still_stopped = ctx.task().ptrace.lock_save_irq().is_stopped();
+                            let exiting =
+                                *ctx.task().process.state.lock_save_irq() == ProcessState::Exiting;
+                            if !still_stopped
+                                || exiting
+                                || has_pending_signals(ctx.shared(), SigSet::SIGKILL)
+                            {
+                                state = State::ProcessKernelWork;
+                                continue 'dispatch;
+                            }
                         }
+                        state = State::PickNewTask;
                         continue 'dispatch;
                     }
                     drop(ptrace);
@@ -212,13 +229,34 @@ pub fn dispatch_userspace_task(frame: *mut UserCtx) {
                                 parent.deliver_signal(SigId::SIGCHLD);
                             }
 
-                            for thr_weak in process.tasks.lock_save_irq().values() {
-                                if let Some(thr) = thr_weak.upgrade() {
-                                    let _ = thr.state.try_pending_stop();
+                            let stop_abort = SigSet::SIGKILL.union(SigSet::SIGCONT);
+                            let tasks: alloc::vec::Vec<_> = process
+                                .tasks
+                                .lock_save_irq()
+                                .values()
+                                .filter_map(|w| w.upgrade())
+                                .collect();
+                            let mut aborted = false;
+                            for thr in tasks {
+                                while !thr.state.try_pending_stop() {
+                                    if *process.state.lock_save_irq() == ProcessState::Exiting
+                                        || thr.pending_signals.load().intersects(stop_abort)
+                                        || has_pending_signals(ctx.shared(), stop_abort)
+                                    {
+                                        aborted = true;
+                                        break;
+                                    }
+                                }
+                                if aborted {
+                                    break;
                                 }
                             }
 
-                            state = State::PickNewTask;
+                            state = if aborted {
+                                State::ProcessKernelWork
+                            } else {
+                                State::PickNewTask
+                            };
                             continue 'dispatch;
                         }
                         Some(KSignalAction::Continue) => {

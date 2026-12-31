@@ -133,7 +133,9 @@ pub fn sys_tgkill(ctx: &ProcessCtx, tgid: PidT, tid: PidT, signal: UserSigId) ->
     let sig: SigId = signal.try_into()?;
     task.pending_signals.insert(sig.into());
     task.notify_signal_waiters();
-    crate::sched::waker::create_waker(task).wake();
+    if task.tid != current_task.tid {
+        crate::sched::waker::create_waker(task).wake();
+    }
     Ok(0)
 }
 
