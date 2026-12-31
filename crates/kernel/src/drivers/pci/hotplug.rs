@@ -5,10 +5,7 @@
 //! and AMD-Vi invalidation entry points without introducing any `unsafe` code.
 
 pub use elysia_hotplug_bus::*;
-pub use elysia_hotswap_ctrl::{
-    HotswapAction, HotswapCtrlError, HotswapEvent, HotswapPhase, is_poison_mmio_u32,
-    is_valid_hotswap_transition,
-};
+pub use elysia_hotswap_ctrl::{HotswapAction, HotswapCtrlError, HotswapEvent};
 
 use elysia_lib::{error::Result, pci::PciBdf};
 
