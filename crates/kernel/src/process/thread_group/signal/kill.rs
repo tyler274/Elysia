@@ -88,7 +88,8 @@ pub fn sys_tkill(ctx: &ProcessCtx, tid: PidT, signal: UserSigId) -> Result<usize
     let current_task = ctx.shared();
     let signal: SigId = signal.try_into()?;
     if current_task.tid == target_tid {
-        current_task.process.queue_signal(signal);
+        current_task.pending_signals.insert(signal.into());
+        current_task.notify_signal_waiters();
     } else {
         let task = current_task
             .process
@@ -97,7 +98,9 @@ pub fn sys_tkill(ctx: &ProcessCtx, tid: PidT, signal: UserSigId) -> Result<usize
             .get(&target_tid)
             .and_then(|t| t.upgrade())
             .ok_or(KernelError::NoProcess)?;
-        task.process.queue_signal(signal);
+        task.pending_signals.insert(signal.into());
+        task.notify_signal_waiters();
+        crate::sched::waker::create_waker(task).wake();
     }
     Ok(0)
 }

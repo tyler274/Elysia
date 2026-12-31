@@ -42,10 +42,15 @@ async fn read_opt(p: TUA<c_char>, b: &mut [u8]) -> Result<Option<&str>> {
     }
 }
 
-async fn res_path(p: TUA<c_char>, t: &Arc<Task>) -> Result<Arc<dyn Inode>> {
+async fn res_path(p: TUA<c_char>, t: &Arc<Task>, nofollow: bool) -> Result<Arc<dyn Inode>> {
     let mut b = [0u8; 1024];
-    VFS.resolve_path(Path::new(read_str(p, &mut b).await?), VFS.root_inode(), t)
-        .await
+    let root = t.root.lock_save_irq().0.clone();
+    let path = Path::new(read_str(p, &mut b).await?);
+    if nofollow {
+        VFS.resolve_path_nofollow(path, root, t).await
+    } else {
+        VFS.resolve_path(path, root, t).await
+    }
 }
 
 fn map_err(e: MountError) -> KernelError {
@@ -381,11 +386,13 @@ pub async fn sys_pivot_root(
     Ok(0)
 }
 
-pub async fn sys_umount2(ctx: &ProcessCtx, target: TUA<c_char>, _flags: i32) -> Result<usize> {
+pub async fn sys_umount2(ctx: &ProcessCtx, target: TUA<c_char>, flags: i32) -> Result<usize> {
     cap_ok(ctx)?;
-    let n = res_path(target, ctx.shared()).await?;
+    let plan = decode_umount_flags(flags).map_err(map_err)?;
+    let n = res_path(target, ctx.shared(), plan.nofollow).await?;
     let k = key_of(&n);
-    VFS.unmount(n, ctx.shared()).await?;
+    VFS.unmount_with_opts(n, plan.skip_sync, ctx.shared())
+        .await?;
     MOUNT_SEC.lock_save_irq().remove(k);
     Ok(0)
 }

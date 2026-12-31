@@ -1,11 +1,36 @@
 use crate::{ArchImpl, arch::Arch, sched::syscall_ctx::ProcessCtx};
 use core::sync::atomic::AtomicBool;
+use core::time::Duration;
 use elysia_lib::{
     error::{KernelError, Result},
     proc::caps::CapabilitiesFlags,
 };
+use exit_state::{RebootAction, decode_reboot_cmd};
 
 pub static CAD_ENABLED: AtomicBool = AtomicBool::new(false);
+
+const REBOOT_SYNC_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn sync_all_bounded(timeout: Duration) {
+    let mut sleep_fut = core::pin::pin!(crate::drivers::timer::sleep(timeout));
+    let mut sync_fut = core::pin::pin!(crate::fs::VFS.sync_all());
+    let timed_out = core::future::poll_fn(|cx| {
+        if sync_fut.as_mut().poll(cx).is_ready() {
+            return core::task::Poll::Ready(false);
+        }
+        if sleep_fut.as_mut().poll(cx).is_ready() {
+            return core::task::Poll::Ready(true);
+        }
+        core::task::Poll::Pending
+    })
+    .await;
+    if timed_out {
+        log::warn!(
+            "VFS::sync_all timed out after {}s during reboot; proceeding",
+            timeout.as_secs()
+        );
+    }
+}
 
 pub async fn sys_reboot(
     ctx: &ProcessCtx,
@@ -21,45 +46,23 @@ pub async fn sys_reboot(
         .caps()
         .check_capable(CapabilitiesFlags::CAP_SYS_BOOT)?;
 
-    const LINUX_REBOOT_MAGIC1: u32 = 0xfee1_dead;
-    const LINUX_REBOOT_MAGIC2: u32 = 672274793;
-    const LINUX_REBOOT_MAGIC2A: u32 = 852072454;
-    const LINUX_REBOOT_MAGIC2B: u32 = 369367448;
-    const LINUX_REBOOT_MAGIC2C: u32 = 537993216;
-    const LINUX_REBOOT_CMD_CAD_OFF: u32 = 0x0000_0000;
-    const LINUX_REBOOT_CMD_CAD_ON: u32 = 0x89ab_cdef;
-    // const LINUX_REBOOT_CMD_HALT: u32 = 0xcdef_0123;
-    // const LINUX_REBOOT_CMD_KEXEC: u32 = 0x4558_4543;
-    const LINUX_REBOOT_CMD_POWER_OFF: u32 = 0x4321_fedc;
-    const LINUX_REBOOT_CMD_RESTART: u32 = 0x0123_4567;
-    // const LINUX_REBOOT_CMD_RESTART2: u32 = 0xa1b2_c3d4;
-    // const LINUX_REBOOT_CMD_SW_SUSPEND: u32 = 0xd000_fce1;
-    if magic != LINUX_REBOOT_MAGIC1
-        || (magic2 != LINUX_REBOOT_MAGIC2
-            && magic2 != LINUX_REBOOT_MAGIC2A
-            && magic2 != LINUX_REBOOT_MAGIC2B
-            && magic2 != LINUX_REBOOT_MAGIC2C)
-    {
-        return Err(KernelError::InvalidValue);
-    }
-    match op {
-        LINUX_REBOOT_CMD_POWER_OFF => {
-            let _ = crate::fs::VFS.sync_all().await;
+    let action = decode_reboot_cmd(magic, magic2, op).ok_or(KernelError::InvalidValue)?;
+    match action {
+        RebootAction::PowerOff | RebootAction::Halt => {
+            sync_all_bounded(REBOOT_SYNC_TIMEOUT).await;
             ArchImpl::power_off()
         }
-        LINUX_REBOOT_CMD_RESTART => {
-            let _ = crate::fs::VFS.sync_all().await;
+        RebootAction::Restart | RebootAction::Restart2 => {
+            sync_all_bounded(REBOOT_SYNC_TIMEOUT).await;
             ArchImpl::restart()
         }
-        LINUX_REBOOT_CMD_CAD_ON => {
+        RebootAction::CadOn => {
             CAD_ENABLED.store(true, core::sync::atomic::Ordering::SeqCst);
             Ok(0)
         }
-        LINUX_REBOOT_CMD_CAD_OFF => {
+        RebootAction::CadOff => {
             CAD_ENABLED.store(false, core::sync::atomic::Ordering::SeqCst);
             Ok(0)
         }
-        // TODO: Implement other reboot operations.
-        _ => Err(KernelError::InvalidValue),
     }
 }

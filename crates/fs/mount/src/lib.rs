@@ -110,6 +110,53 @@ pub enum MountAction {
 
 /// Hard cap on mount table entries preventing unbounded mount DoS (`CWE-400`).
 pub const MAX_MOUNTS: usize = 1024;
+/// `umount2(2)` force unmount flag (`MNT_FORCE`).
+pub const MNT_FORCE: u32 = 0x1;
+/// `umount2(2)` lazy detach flag (`MNT_DETACH`).
+pub const MNT_DETACH: u32 = 0x2;
+/// `umount2(2)` mark mount as expired (`MNT_EXPIRE`).
+pub const MNT_EXPIRE: u32 = 0x4;
+/// `umount2(2)` do not dereference final symlink (`UMOUNT_NOFOLLOW`).
+pub const UMOUNT_NOFOLLOW: u32 = 0x8;
+/// Valid bitmask accepted by `umount2(2)`.
+pub const UMOUNT_VALID_FLAGS: u32 = MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW;
+
+/// Validated `umount2(2)` execution plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UmountPlan {
+    /// Skip blocking `fs.sync()` before detaching (`MNT_DETACH` or `MNT_FORCE`).
+    pub skip_sync: bool,
+    /// Do not follow a trailing symlink on the target path (`UMOUNT_NOFOLLOW`).
+    pub nofollow: bool,
+    /// Lazy detach requested (`MNT_DETACH`).
+    pub detach: bool,
+    /// Force unmount requested (`MNT_FORCE`).
+    pub force: bool,
+    /// Mark-expired requested (`MNT_EXPIRE`).
+    pub expire: bool,
+}
+
+/// Validates Linux `umount2(2)` flags, rejecting unknown/negative bits and
+/// invalid `MNT_EXPIRE | (MNT_FORCE | MNT_DETACH)` combinations.
+pub const fn decode_umount_flags(flags: i32) -> Result<UmountPlan, MountError> {
+    let bits = flags as u32;
+    if (bits & !UMOUNT_VALID_FLAGS) != 0 {
+        return Err(MountError::InvalidValue);
+    }
+    let force = (bits & MNT_FORCE) != 0;
+    let detach = (bits & MNT_DETACH) != 0;
+    let expire = (bits & MNT_EXPIRE) != 0;
+    if expire && (force || detach) {
+        return Err(MountError::InvalidValue);
+    }
+    Ok(UmountPlan {
+        skip_sync: detach || force,
+        nofollow: (bits & UMOUNT_NOFOLLOW) != 0,
+        detach,
+        force,
+        expire,
+    })
+}
 /// Linux `DEVPTS_SUPER_MAGIC` reported by `devpts` pseudo-filesystem.
 pub const DEVPTS_MAGIC: u64 = 0x1CD1;
 /// Maximum simultaneously allocated pseudo-terminal slots in `devpts`.
@@ -1154,6 +1201,60 @@ mod tests {
             Ok(MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID)
         );
     }
+
+    #[test]
+    fn umount_flags_decode_detach_force_nofollow_and_reject_invalid() {
+        assert_eq!(
+            decode_umount_flags(0),
+            Ok(UmountPlan {
+                skip_sync: false,
+                nofollow: false,
+                detach: false,
+                force: false,
+                expire: false,
+            })
+        );
+        assert_eq!(
+            decode_umount_flags((MNT_DETACH | UMOUNT_NOFOLLOW) as i32),
+            Ok(UmountPlan {
+                skip_sync: true,
+                nofollow: true,
+                detach: true,
+                force: false,
+                expire: false,
+            })
+        );
+        assert_eq!(
+            decode_umount_flags(MNT_FORCE as i32),
+            Ok(UmountPlan {
+                skip_sync: true,
+                nofollow: false,
+                detach: false,
+                force: true,
+                expire: false,
+            })
+        );
+        assert_eq!(
+            decode_umount_flags(MNT_EXPIRE as i32),
+            Ok(UmountPlan {
+                skip_sync: false,
+                nofollow: false,
+                detach: false,
+                force: false,
+                expire: true,
+            })
+        );
+        assert_eq!(
+            decode_umount_flags((MNT_EXPIRE | MNT_DETACH) as i32),
+            Err(MountError::InvalidValue)
+        );
+        assert_eq!(
+            decode_umount_flags((MNT_EXPIRE | MNT_FORCE) as i32),
+            Err(MountError::InvalidValue)
+        );
+        assert_eq!(decode_umount_flags(-1), Err(MountError::InvalidValue));
+        assert_eq!(decode_umount_flags(0x10), Err(MountError::InvalidValue));
+    }
 }
 
 #[cfg(kani)]
@@ -1289,6 +1390,26 @@ mod kani_proofs {
         }
         if !in_user_ns {
             assert_eq!(locked, 0);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_decode_umount_flags_fail_closed() {
+        let raw: i32 = kani::any();
+        let bits = raw as u32;
+        match decode_umount_flags(raw) {
+            Ok(plan) => {
+                assert_eq!(bits & !UMOUNT_VALID_FLAGS, 0);
+                assert!(!(plan.expire && (plan.force || plan.detach)));
+                assert_eq!(plan.skip_sync, plan.detach || plan.force);
+                assert_eq!(plan.nofollow, (bits & UMOUNT_NOFOLLOW) != 0);
+            }
+            Err(MountError::InvalidValue) => {
+                let bad_bits = (bits & !UMOUNT_VALID_FLAGS) != 0;
+                let bad_expire = (bits & MNT_EXPIRE) != 0 && (bits & (MNT_FORCE | MNT_DETACH)) != 0;
+                assert!(bad_bits || bad_expire);
+            }
+            Err(_) => unreachable!(),
         }
     }
 }

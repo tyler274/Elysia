@@ -232,32 +232,46 @@ impl ThreadGroup {
             }
             _ => {
                 self.queue_signal(signal);
+                let sig_bit: SigSet = signal.into();
 
-                // See whether there is a task that can action the signal.
-                for task in self.tasks.lock_save_irq().values() {
-                    if let Some(task) = task.upgrade()
-                        && matches!(
-                            task.state.load(Ordering::Acquire),
-                            TaskState::Runnable
-                                | TaskState::Running
-                                | TaskState::Woken
-                                | TaskState::PendingSleep
-                                | TaskState::PendingStop
-                        )
-                    {
-                        // Signal delivered. This task will eventually be
-                        // dispatched again by the uspc_ret code and the
-                        // signal picked up.
-                        return;
+                // Only skip waking if an unmasked task can action the signal right now;
+                // otherwise wake an unmasked task (falling back to any task for signalfd).
+                let to_wake = {
+                    let tasks = self.tasks.lock_save_irq();
+                    let mut unmasked_candidate = None;
+                    let mut fallback_candidate = None;
+                    let mut already_actionable = false;
+                    for task in tasks.values().filter_map(|w| w.upgrade()) {
+                        let masked = task.sig_mask.load().contains(sig_bit);
+                        if !masked
+                            && matches!(
+                                task.state.load(Ordering::Acquire),
+                                TaskState::Runnable
+                                    | TaskState::Running
+                                    | TaskState::Woken
+                                    | TaskState::PendingSleep
+                                    | TaskState::PendingStop
+                            )
+                        {
+                            already_actionable = true;
+                            break;
+                        }
+                        if !masked && unmasked_candidate.is_none() {
+                            unmasked_candidate = Some(task.clone());
+                        }
+                        if fallback_candidate.is_none() {
+                            fallback_candidate = Some(task);
+                        }
                     }
-                }
+                    if already_actionable {
+                        None
+                    } else {
+                        unmasked_candidate.or(fallback_candidate)
+                    }
+                };
 
-                // No task will pick up the signal. Wake one up.
-                for task in self.tasks.lock_save_irq().values() {
-                    if let Some(task) = task.upgrade() {
-                        create_waker(task).wake();
-                        return;
-                    }
+                if let Some(task) = to_wake {
+                    create_waker(task).wake();
                 }
             }
         }

@@ -677,9 +677,17 @@ impl VFS {
         Ok(())
     }
 
-    /// Unmounts a filesystem or bind mount matching `target_inode`.
-    pub async fn unmount(&self, target_inode: Arc<dyn Inode>, task: &Arc<Task>) -> Result<()> {
-        let _ = self.sync(target_inode.clone()).await;
+    /// Unmounts a filesystem or bind mount, skipping blocking `sync()` when
+    /// `skip_sync` is set (`MNT_DETACH` or `MNT_FORCE`).
+    pub async fn unmount_with_opts(
+        &self,
+        target_inode: Arc<dyn Inode>,
+        skip_sync: bool,
+        task: &Arc<Task>,
+    ) -> Result<()> {
+        if !skip_sync {
+            let _ = self.sync(target_inode.clone()).await;
+        }
         if let Some(ns) = task.mount_ns.lock_save_irq().as_ref().cloned() {
             let removed = ns
                 .lock_save_irq()
