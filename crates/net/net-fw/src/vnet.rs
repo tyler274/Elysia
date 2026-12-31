@@ -268,6 +268,19 @@ impl<const MAX_IFS: usize, const MAX_PORTS: usize, const MAX_FDB: usize>
         self.len() == 0
     }
 
+    /// Copies up to `out.len()` active interfaces into `out` and returns the count written.
+    pub fn snapshot(&self, out: &mut [Option<VnetIf>]) -> usize {
+        let mut n = 0usize;
+        for entry in self.ifs.iter().flatten() {
+            if n >= out.len() {
+                break;
+            }
+            out[n] = Some(*entry);
+            n += 1;
+        }
+        n
+    }
+
     /// Opens or creates a `TUN`/`TAP` device (`TUNSETIFF`), enforcing `CAP_NET_ADMIN`
     /// (or matching owner UID/GID for attaching to an existing persistent device).
     pub fn open_tun_tap(

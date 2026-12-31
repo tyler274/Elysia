@@ -14,7 +14,7 @@ use core::{future::Future, pin::Pin};
 use elysia_lib::error::{FsError, KernelError, Result};
 use elysia_lib::memory::address::UA;
 use net_fw::packet::IfName;
-use net_fw::vnet::{VnetError, VnetIf, VnetTable};
+use net_fw::vnet::{CarrierState, VnetError, VnetIf, VnetKind, VnetTable};
 pub use net_msg::netlink::{
     DEFAULT_NL_RX_CAP, NetlinkErrKind, NetlinkRxQueue, NlAddr, netlink_errno,
 };
@@ -120,9 +120,13 @@ pub fn delete_if(ifindex: u32, cap: bool) -> Result<()> {
 }
 
 use net_msg::rtnetlink::{
-    DelLinkTarget, Ipv4RouteSpec, NLM_F_ACK, NLM_F_DUMP, NLMSG_HDR_LEN, NewLinkOp, RTM_DELLINK,
-    RTM_GETADDR, RTM_GETLINK, RTM_GETROUTE, RTM_NEWLINK, decode_nlmsg_hdr, encode_nlmsg_done,
-    encode_nlmsg_error_for_req, encode_rtm_newroute_v4, parse_rtm_dellink, parse_rtm_newlink,
+    ARPHRD_ETHER, ARPHRD_LOOPBACK, ARPHRD_NONE, DelLinkTarget, IF_OPER_DOWN,
+    IF_OPER_LOWERLAYERDOWN, IF_OPER_UNKNOWN, IF_OPER_UP, IFA_F_PERMANENT, IFF_BROADCAST,
+    IFF_LOOPBACK, IFF_LOWER_UP, IFF_MULTICAST, IFF_RUNNING, IFF_UP, Ipv4AddrSpec, Ipv4RouteSpec,
+    LinkSpec, NLM_F_ACK, NLM_F_DUMP, NLMSG_HDR_LEN, NewLinkOp, RT_SCOPE_HOST, RT_SCOPE_UNIVERSE,
+    RTM_DELLINK, RTM_GETADDR, RTM_GETLINK, RTM_GETROUTE, RTM_NEWLINK, decode_nlmsg_hdr,
+    encode_nlmsg_done, encode_nlmsg_error_for_req, encode_rtm_newaddr_v4, encode_rtm_newlink,
+    encode_rtm_newroute_v4, ipv4_broadcast, parse_rtm_dellink, parse_rtm_newlink,
 };
 
 fn kernel_err_to_nlerrno(err: KernelError) -> i32 {
@@ -229,6 +233,156 @@ impl RtNetlinkSocket {
         }
     }
 
+    fn dump_links(&self, seq: u32, reply_pid: u32) {
+        let lo = encode_rtm_newlink(
+            seq,
+            reply_pid,
+            LinkSpec {
+                ifindex: 1,
+                ifi_type: ARPHRD_LOOPBACK,
+                flags: IFF_UP | IFF_LOOPBACK | IFF_RUNNING,
+                name: "lo",
+                mtu: 65536,
+                operstate: IF_OPER_UNKNOWN,
+                address: Some([0; 6]),
+                broadcast: Some([0; 6]),
+            },
+        );
+        self.enqueue_rx(lo);
+
+        if let Some((_, _, mac)) = crate::net::primary_ipv4_config() {
+            let eth = encode_rtm_newlink(
+                seq,
+                reply_pid,
+                LinkSpec {
+                    ifindex: 2,
+                    ifi_type: ARPHRD_ETHER,
+                    flags: IFF_UP | IFF_BROADCAST | IFF_RUNNING | IFF_MULTICAST | IFF_LOWER_UP,
+                    name: "eth0",
+                    mtu: 1500,
+                    operstate: IF_OPER_UP,
+                    address: Some(mac),
+                    broadcast: Some([0xff; 6]),
+                },
+            );
+            self.enqueue_rx(eth);
+        }
+
+        let mut vifs = [None; MAX_VNET_IFS];
+        let n = VNET_TABLE.lock_save_irq().snapshot(&mut vifs);
+        for iface in vifs.into_iter().take(n).flatten() {
+            if iface.ifindex <= 2 {
+                continue;
+            }
+            let Ok(name) = core::str::from_utf8(iface.name.as_bytes()) else {
+                continue;
+            };
+            if name == "lo" || name == "eth0" {
+                continue;
+            }
+            let ifi_type = match iface.kind {
+                VnetKind::Tun => ARPHRD_NONE,
+                VnetKind::Tap | VnetKind::Veth | VnetKind::Bridge => ARPHRD_ETHER,
+            };
+            let operstate = match iface.carrier {
+                CarrierState::Up => IF_OPER_UP,
+                CarrierState::LowerLayerDown => IF_OPER_LOWERLAYERDOWN,
+                CarrierState::AdminDown => IF_OPER_DOWN,
+            };
+            let msg = encode_rtm_newlink(
+                seq,
+                reply_pid,
+                LinkSpec {
+                    ifindex: iface.ifindex,
+                    ifi_type,
+                    flags: iface.flags,
+                    name,
+                    mtu: iface.mtu,
+                    operstate,
+                    address: None,
+                    broadcast: None,
+                },
+            );
+            self.enqueue_rx(msg);
+        }
+    }
+
+    fn dump_addrs(&self, seq: u32, reply_pid: u32) {
+        let lo = encode_rtm_newaddr_v4(
+            seq,
+            reply_pid,
+            Ipv4AddrSpec {
+                ifindex: 1,
+                addr: [127, 0, 0, 1],
+                prefix_len: 8,
+                scope: RT_SCOPE_HOST,
+                flags: IFA_F_PERMANENT,
+                label: "lo",
+                broadcast: None,
+            },
+        );
+        self.enqueue_rx(lo);
+
+        if let Some((addr, prefix_len, _)) = crate::net::primary_ipv4_config()
+            && addr != [0, 0, 0, 0]
+            && !(addr[0] == 169 && addr[1] == 254)
+        {
+            let eth = encode_rtm_newaddr_v4(
+                seq,
+                reply_pid,
+                Ipv4AddrSpec {
+                    ifindex: 2,
+                    addr,
+                    prefix_len,
+                    scope: RT_SCOPE_UNIVERSE,
+                    flags: IFA_F_PERMANENT,
+                    label: "eth0",
+                    broadcast: ipv4_broadcast(addr, prefix_len),
+                },
+            );
+            self.enqueue_rx(eth);
+        }
+    }
+
+    fn dump_routes(&self, seq: u32, reply_pid: u32) {
+        let mut routes = [None; 16];
+        let n = crate::net::firewall::snapshot_routes(&mut routes);
+        let default_gw = crate::net::default_ipv4_gateway();
+        for entry in routes.into_iter().take(n).flatten() {
+            let net_fw::packet::IpAddr::V4(dst) = entry.prefix.addr else {
+                continue;
+            };
+            let Ok(ifname) = core::str::from_utf8(entry.out_if.as_bytes()) else {
+                continue;
+            };
+            let oif = match ifname {
+                "lo" => 1,
+                "eth0" => 2,
+                other => get_by_name(other).map_or(0, |iface| iface.ifindex),
+            };
+            if oif == 0 {
+                continue;
+            }
+            let gateway = if entry.prefix.prefix_len == 0 && ifname == "eth0" {
+                default_gw
+            } else {
+                None
+            };
+            let msg = encode_rtm_newroute_v4(
+                seq,
+                reply_pid,
+                Ipv4RouteSpec {
+                    dst,
+                    prefix_len: entry.prefix.prefix_len,
+                    gateway,
+                    oif,
+                    priority: entry.metric,
+                },
+            );
+            self.enqueue_rx(msg);
+        }
+    }
+
     async fn process_send(&self, buf: UA, count: usize) -> Result<usize> {
         if !(NLMSG_HDR_LEN..=4096).contains(&count) {
             return Err(KernelError::InvalidValue);
@@ -245,43 +399,11 @@ impl RtNetlinkSocket {
         if matches!(hdr.msg_type, RTM_GETLINK | RTM_GETADDR | RTM_GETROUTE)
             && (hdr.flags & NLM_F_DUMP) == NLM_F_DUMP
         {
-            if hdr.msg_type == RTM_GETROUTE {
-                let mut routes = [None; 16];
-                let n = crate::net::firewall::snapshot_routes(&mut routes);
-                let default_gw = crate::net::default_ipv4_gateway();
-                for entry in routes.into_iter().take(n).flatten() {
-                    let net_fw::packet::IpAddr::V4(dst) = entry.prefix.addr else {
-                        continue;
-                    };
-                    let Ok(ifname) = core::str::from_utf8(entry.out_if.as_bytes()) else {
-                        continue;
-                    };
-                    let oif = match ifname {
-                        "lo" => 1,
-                        "eth0" => 2,
-                        other => get_by_name(other).map_or(0, |iface| iface.ifindex),
-                    };
-                    if oif == 0 {
-                        continue;
-                    }
-                    let gateway = if entry.prefix.prefix_len == 0 && ifname == "eth0" {
-                        default_gw
-                    } else {
-                        None
-                    };
-                    let msg = encode_rtm_newroute_v4(
-                        hdr.seq,
-                        reply_pid,
-                        Ipv4RouteSpec {
-                            dst,
-                            prefix_len: entry.prefix.prefix_len,
-                            gateway,
-                            oif,
-                            priority: entry.metric,
-                        },
-                    );
-                    self.enqueue_rx(msg);
-                }
+            match hdr.msg_type {
+                RTM_GETLINK => self.dump_links(hdr.seq, reply_pid),
+                RTM_GETADDR => self.dump_addrs(hdr.seq, reply_pid),
+                RTM_GETROUTE => self.dump_routes(hdr.seq, reply_pid),
+                _ => {}
             }
             self.enqueue_rx(encode_nlmsg_done(hdr.seq, reply_pid));
             return Ok(count);
