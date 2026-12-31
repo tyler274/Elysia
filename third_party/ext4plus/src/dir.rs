@@ -741,22 +741,42 @@ impl Dir {
         target_inode.set_links_count(new);
         target_inode.write(&self.fs).await?;
 
-        if target_inode.file_type() == FileType::Directory {
+        let parent_old = if target_inode.file_type() == FileType::Directory {
             let parent_old = self.inode.links_count();
-            let parent_new =
-                parent_old.checked_add(1).ok_or(Ext4Error::Readonly)?;
+            let Some(parent_new) = parent_old.checked_add(1) else {
+                target_inode.set_links_count(old);
+                let _ = target_inode.write(&self.fs).await;
+                return Err(Ext4Error::Readonly);
+            };
             self.inode.set_links_count(parent_new);
-            self.inode.write(&self.fs).await?;
-        }
+            if let Err(err) = self.inode.write(&self.fs).await {
+                self.inode.set_links_count(parent_old);
+                target_inode.set_links_count(old);
+                let _ = target_inode.write(&self.fs).await;
+                return Err(err);
+            }
+            Some(parent_old)
+        } else {
+            None
+        };
 
-        add_dir_entry(
+        if let Err(err) = add_dir_entry(
             &self.fs,
             &mut self.inode,
             name,
             target_inode.index,
             target_inode.file_type(),
         )
-        .await?;
+        .await
+        {
+            target_inode.set_links_count(old);
+            let _ = target_inode.write(&self.fs).await;
+            if let Some(parent_old) = parent_old {
+                self.inode.set_links_count(parent_old);
+                let _ = self.inode.write(&self.fs).await;
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -787,14 +807,16 @@ impl Dir {
             "unlink called with inode that does not match directory entry"
         );
 
+        // Remove the directory entry before decrementing/persisting the inode
+        // link count so a failed removal cannot leave a 0-link orphan entry.
+        remove_dir_entry(&self.fs, &mut self.inode, name).await?;
         let old = inode.links_count();
         inode.set_links_count(old.saturating_sub(1));
-        inode.write(&self.fs).await?;
-        remove_dir_entry(&self.fs, &mut self.inode, name).await?;
         if inode.links_count() == 0 {
             self.fs.delete_file(inode).await?;
             Ok(None)
         } else {
+            inode.write(&self.fs).await?;
             Ok(Some(inode))
         }
     }
@@ -927,8 +949,9 @@ fn choose_htree_split(
 
     let mut separator_hash = entries[split_index].hash;
     if entries[split_index.checked_sub(1).unwrap()].hash == separator_hash {
-        separator_hash =
-            separator_hash.checked_add(1).ok_or(Ext4Error::NoSpace)?;
+        // Set bit 0 (htree collision continuation flag) without clearing it
+        // if the colliding hash is odd or overflowing at u32::MAX.
+        separator_hash |= 1;
     }
 
     Ok(Some(HtreeLeafSplit {
@@ -1326,6 +1349,66 @@ mod tests {
             .unwrap();
         assert_eq!(split.split_index, 1);
         assert_eq!(split.separator_hash, 0x1234_5679);
+    }
+
+    #[test]
+    fn test_choose_htree_split_with_odd_hash_collision() {
+        let inode = InodeIndex::new(1).unwrap();
+        let entry = |hash, byte| HtreeLeafEntryData {
+            hash,
+            inode,
+            name: vec![byte; 200],
+            file_type: FileType::Regular,
+        };
+
+        let entries = vec![
+            entry(0x1234_5679, b'a'),
+            entry(0x1234_5679, b'b'),
+            entry(0x2234_5678, b'c'),
+            entry(0x3234_5678, b'd'),
+        ];
+        let usable = dir_entry_min_size(200, inode).unwrap() * 3;
+
+        let split = choose_htree_split(&entries, inode, usable)
+            .unwrap()
+            .unwrap();
+        assert_eq!(split.split_index, 1);
+        assert_eq!(split.separator_hash, 0x1234_5679);
+    }
+
+    #[maybe_async::test(
+        feature = "sync",
+        async(not(feature = "sync"), tokio::test)
+    )]
+    async fn test_link_already_exists_rolls_back_links_count() {
+        let fs = load_test_disk1_rw().await;
+        let root_inode = fs.read_root_inode().await.unwrap();
+        let mut dir = Dir::open_inode(&fs.0, root_inode).unwrap();
+        let mut file_inode = fs
+            .create_inode(InodeCreationOptions {
+                file_type: FileType::Regular,
+                mode: InodeMode::S_IRUSR
+                    | InodeMode::S_IWUSR
+                    | InodeMode::S_IFREG,
+                uid: 0,
+                gid: 0,
+                time: Default::default(),
+                flags: InodeFlags::empty(),
+            })
+            .await
+            .unwrap();
+        let name = DirEntryName::try_from("dup_link_target").unwrap();
+        dir.link(name, &mut file_inode).await.unwrap();
+        let parent_links_before = dir.inode().links_count();
+
+        let err = dir.link(name, &mut file_inode).await.unwrap_err();
+        assert!(matches!(err, Ext4Error::AlreadyExists));
+        assert_eq!(file_inode.links_count(), 1);
+        assert_eq!(dir.inode().links_count(), parent_links_before);
+        let disk_inode = Inode::read(&fs, file_inode.index).await.unwrap();
+        assert_eq!(disk_inode.links_count(), 1);
+
+        dir.unlink(name, file_inode).await.unwrap();
     }
 
     #[maybe_async::test(
