@@ -43,12 +43,22 @@ async fn read_opt(p: TUA<c_char>, b: &mut [u8]) -> Result<Option<&str>> {
 
 async fn res_path(p: TUA<c_char>, t: &Arc<Task>, nofollow: bool) -> Result<Arc<dyn Inode>> {
     let mut b = [0u8; 1024];
-    let root = t.root.lock_save_irq().0.clone();
     let path = Path::new(read_str(p, &mut b).await?);
-    if nofollow {
-        VFS.resolve_path_nofollow(path, root, t).await
+    let (base, start_mnt) = if path.is_absolute() {
+        (t.root.lock_save_irq().0.clone(), ROOT_MOUNT_ID)
     } else {
-        VFS.resolve_path(path, root, t).await
+        let (cwd_node, cwd_path) = {
+            let cwd = t.cwd.lock_save_irq();
+            (cwd.0.clone(), String::from(cwd.1.as_str()))
+        };
+        let mid = VFS.resolve_start_mnt(Some(&cwd_path), t).await;
+        (cwd_node, mid)
+    };
+    if nofollow {
+        VFS.resolve_path_nofollow_from_mnt(path, base, start_mnt, t)
+            .await
+    } else {
+        VFS.resolve_path_from_mnt(path, base, start_mnt, t).await
     }
 }
 
@@ -384,9 +394,12 @@ pub async fn sys_umount2(ctx: &ProcessCtx, target: TUA<c_char>, flags: i32) -> R
     let plan = decode_umount_flags(flags).map_err(map_err)?;
     let n = res_path(target, ctx.shared(), plan.nofollow).await?;
     let k = key_of(&n);
-    VFS.unmount_with_opts(n, plan.skip_sync, ctx.shared())
-        .await?;
-    VFS.remove_mount_security(k, ctx.shared());
+    if VFS
+        .unmount_with_opts(n, plan.skip_sync, ctx.shared())
+        .await?
+    {
+        VFS.remove_mount_security(k, ctx.shared());
+    }
     Ok(0)
 }
 

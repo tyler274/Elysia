@@ -748,31 +748,40 @@ impl VFS {
 
     /// Unmounts a filesystem or bind mount, skipping blocking `sync()` when
     /// `skip_sync` is set (`MNT_DETACH` or `MNT_FORCE`).
+    ///
+    /// Returns `Ok(true)` when a mount entry was removed and `Ok(false)` when
+    /// only a stacked self-pivot old-root overlay was popped from `ROOT_MOUNT_ID`.
     pub async fn unmount_with_opts(
         &self,
         target_inode: Arc<dyn Inode>,
         skip_sync: bool,
         task: &Arc<Task>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if !skip_sync {
             let _ = self.sync(target_inode.clone()).await;
         }
+        let key = mp_key(target_inode.id());
         if let Some(ns) = task.mount_ns.lock_save_irq().as_ref().cloned() {
-            let removed = ns
-                .lock_save_irq()
-                .remove_by_mp_or_root(mp_key(target_inode.id()));
+            let mut guard = ns.lock_save_irq();
+            if guard.pop_self_pivot_old_root(key) {
+                drop(guard);
+                crate::drivers::fs::proc::notify_mountinfo_changed();
+                return Ok(false);
+            }
+            let removed = guard.remove_by_mp_or_root(key);
+            drop(guard);
             if removed.is_empty() {
-                return Err(FsError::NotFound.into());
+                return Err(KernelError::InvalidValue);
             }
             crate::drivers::fs::proc::notify_mountinfo_changed();
-            return Ok(());
+            return Ok(true);
         }
         self.state
             .lock_save_irq()
             .remove_mount_by_target(target_inode.id())
-            .ok_or(FsError::NotFound)?;
+            .ok_or(KernelError::InvalidValue)?;
         crate::drivers::fs::proc::notify_mountinfo_changed();
-        Ok(())
+        Ok(true)
     }
 
     pub async fn get_fs(&self, inode: Arc<dyn Inode>) -> Result<Arc<dyn Filesystem>> {
