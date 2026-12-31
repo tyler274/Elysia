@@ -74,12 +74,18 @@ pub async fn sys_openat(
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
     let base_abs = open_base_abs(&task, dirfd, path);
     let start_node = resolve_at_start_node(ctx, dirfd, path, AtFlags::empty()).await?;
+    let start_mnt = if path.is_absolute() {
+        mount::ROOT_MOUNT_ID
+    } else {
+        VFS.resolve_start_mnt(base_abs.as_deref(), &task).await
+    };
     let umask = *task.process.umask.lock_save_irq() as u16;
     let mut file = VFS
-        .open(
+        .open_from_mnt(
             path,
             flags,
             start_node,
+            start_mnt,
             FilePermissions::from_bits_retain(mode & !umask),
             &task,
         )
@@ -166,7 +172,13 @@ pub async fn sys_openat2(
     let norm_path = normalized_open_path(&task, base_abs.as_deref(), path, in_root);
     let mut file = if !openat2_requires_restricted_walk(how_resolve) {
         let start = resolve_at_start_node(ctx, dirfd, path, AtFlags::empty()).await?;
-        VFS.open(path, flags, start, mode, &task).await?
+        let start_mnt = if path.is_absolute() {
+            mount::ROOT_MOUNT_ID
+        } else {
+            VFS.resolve_start_mnt(base_abs.as_deref(), &task).await
+        };
+        VFS.open_from_mnt(path, flags, start, start_mnt, mode, &task)
+            .await?
     } else {
         let seed = if (how_resolve & RESOLVE_IN_ROOT) != 0 {
             Path::new(".")
@@ -192,7 +204,7 @@ pub async fn sys_openat2(
         {
             mid
         } else {
-            mount::ROOT_MOUNT_ID
+            VFS.resolve_start_mnt(base_abs.as_deref(), &task).await
         };
         let nf = if cfg!(target_arch = "aarch64") {
             0o100_000

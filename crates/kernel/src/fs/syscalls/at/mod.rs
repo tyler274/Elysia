@@ -111,9 +111,27 @@ pub(super) async fn resolve_path_flags(
         });
     };
 
+    let start_mnt = if path.is_absolute() {
+        mount::ROOT_MOUNT_ID
+    } else {
+        let base_abs = if dirfd.is_atcwd() {
+            Some(alloc::string::String::from(
+                task.cwd.lock_save_irq().1.as_str(),
+            ))
+        } else {
+            task.fd_table
+                .lock_save_irq()
+                .get(dirfd)
+                .and_then(|f| f.path().map(|p| alloc::string::String::from(p.as_str())))
+        };
+        VFS.resolve_start_mnt(base_abs.as_deref(), task).await
+    };
+
     if flags.contains(AtFlags::AT_SYMLINK_NOFOLLOW) {
-        return VFS.resolve_path_nofollow(path, root, task).await;
+        return VFS
+            .resolve_path_nofollow_from_mnt(path, root, start_mnt, task)
+            .await;
     }
 
-    VFS.resolve_path(path, root, task).await
+    VFS.resolve_path_from_mnt(path, root, start_mnt, task).await
 }

@@ -290,7 +290,16 @@ pub async fn sys_mount(
         let inherit_nosuid =
             VFS.is_mount_nosuid(src_mnt, ctx.shared()) || eff.contains(MountFlags::MS_NOSUID);
         let child_mnt = VFS
-            .bind_mount(mp_mnt, mp, src_mnt, src, rec, Some(&disp_dir), ctx.shared())
+            .bind_mount(
+                mp_mnt,
+                mp,
+                src_mnt,
+                src,
+                rec,
+                Some(&disp_src),
+                Some(&disp_dir),
+                ctx.shared(),
+            )
             .await?;
         VFS.set_mount_nosuid(child_mnt, inherit_nosuid, ctx.shared());
         return Ok(0);
@@ -586,6 +595,7 @@ pub async fn sys_move_mount(
                 from_mnt,
                 from_node,
                 false,
+                None,
                 Some(&disp_to),
                 &t,
             )

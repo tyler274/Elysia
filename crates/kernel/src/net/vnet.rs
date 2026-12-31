@@ -175,6 +175,7 @@ pub(crate) const fn nl_addr(pid: u32) -> SockAddr {
 pub struct RtNetlinkSocket {
     bound_pid: SpinLock<u32>,
     rx_queue: KernelNlRxQueue,
+    filter: SpinLock<Option<net_sockopt::cbpf::ValidatedCbpf>>,
 }
 
 impl RtNetlinkSocket {
@@ -183,6 +184,18 @@ impl RtNetlinkSocket {
         Self {
             bound_pid: SpinLock::new(0),
             rx_queue: KernelNlRxQueue::new(),
+            filter: SpinLock::new(None),
+        }
+    }
+
+    fn enqueue_rx(&self, mut msg: alloc::vec::Vec<u8>) {
+        let keep = match self.filter.lock_save_irq().as_ref() {
+            Some(prog) => prog.filter_packet(&msg),
+            None => Some(msg.len()),
+        };
+        if let Some(len) = keep {
+            msg.truncate(len);
+            let _ = self.rx_queue.try_push(msg, DEFAULT_NL_RX_CAP);
         }
     }
 
@@ -267,12 +280,10 @@ impl RtNetlinkSocket {
                             priority: entry.metric,
                         },
                     );
-                    let _ = self.rx_queue.try_push(msg, DEFAULT_NL_RX_CAP);
+                    self.enqueue_rx(msg);
                 }
             }
-            let _ = self
-                .rx_queue
-                .try_push(encode_nlmsg_done(hdr.seq, reply_pid), DEFAULT_NL_RX_CAP);
+            self.enqueue_rx(encode_nlmsg_done(hdr.seq, reply_pid));
             return Ok(count);
         }
         let res = match hdr.msg_type {
@@ -283,22 +294,16 @@ impl RtNetlinkSocket {
         let req_hdr: [u8; NLMSG_HDR_LEN] = raw[..NLMSG_HDR_LEN].try_into().unwrap();
         match res {
             Ok(()) if (hdr.flags & NLM_F_ACK) != 0 => {
-                let _ = self.rx_queue.try_push(
-                    encode_nlmsg_error_for_req(&req_hdr, hdr.seq, reply_pid, 0),
-                    DEFAULT_NL_RX_CAP,
-                );
+                self.enqueue_rx(encode_nlmsg_error_for_req(&req_hdr, hdr.seq, reply_pid, 0));
             }
             Ok(()) => {}
             Err(err) => {
-                let _ = self.rx_queue.try_push(
-                    encode_nlmsg_error_for_req(
-                        &req_hdr,
-                        hdr.seq,
-                        reply_pid,
-                        kernel_err_to_nlerrno(err),
-                    ),
-                    DEFAULT_NL_RX_CAP,
-                );
+                self.enqueue_rx(encode_nlmsg_error_for_req(
+                    &req_hdr,
+                    hdr.seq,
+                    reply_pid,
+                    kernel_err_to_nlerrno(err),
+                ));
             }
         }
         Ok(count)
@@ -381,6 +386,16 @@ impl SocketOps for RtNetlinkSocket {
 
     fn local_addr(&self) -> Option<SockAddr> {
         Some(nl_addr(*self.bound_pid.lock_save_irq()))
+    }
+
+    fn attach_filter(&mut self, filter: net_sockopt::cbpf::ValidatedCbpf) -> Result<()> {
+        *self.filter.lock_save_irq() = Some(filter);
+        Ok(())
+    }
+
+    fn detach_filter(&mut self) -> Result<()> {
+        *self.filter.lock_save_irq() = None;
+        Ok(())
     }
 
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {

@@ -2,11 +2,12 @@
 //! `getsockname(2)` sockaddr wire encodings.
 
 use crate::{
-    IPPROTO_TCP, SO_ACCEPTCONN, SO_ATTACH_FILTER, SO_DOMAIN, SO_ERROR, SO_KEEPALIVE, SO_PASSCRED,
-    SO_PASSRIGHTS, SO_PASSSEC, SO_PEERCRED, SO_PEERGROUPS, SO_PEERPIDFD, SO_PEERSEC, SO_PROTOCOL,
-    SO_RCVBUF, SO_RCVBUFFORCE, SO_RCVTIMEO_OLD, SO_REUSEADDR, SO_SNDBUF, SO_SNDBUFFORCE,
-    SO_SNDTIMEO_OLD, SO_TIMESTAMP, SO_TIMESTAMPNS, SO_TYPE, SOL_SOCKET, SockOptError, SockTimeval,
-    TCP_NODELAY, TIMEVAL_SIZE, UCRED_SIZE, encode_sock_timeval, encode_ucred_bytes,
+    IPPROTO_TCP, SO_ACCEPTCONN, SO_ATTACH_FILTER, SO_DETACH_FILTER, SO_DOMAIN, SO_ERROR,
+    SO_KEEPALIVE, SO_PASSCRED, SO_PASSRIGHTS, SO_PASSSEC, SO_PEERCRED, SO_PEERGROUPS, SO_PEERPIDFD,
+    SO_PEERSEC, SO_PROTOCOL, SO_RCVBUF, SO_RCVBUFFORCE, SO_RCVTIMEO_OLD, SO_REUSEADDR, SO_SNDBUF,
+    SO_SNDBUFFORCE, SO_SNDTIMEO_OLD, SO_TIMESTAMP, SO_TIMESTAMPNS, SO_TYPE, SOL_SOCKET,
+    SockOptError, SockTimeval, TCP_NODELAY, TIMEVAL_SIZE, UCRED_SIZE, encode_sock_timeval,
+    encode_ucred_bytes,
 };
 
 /// Linux `AF_UNIX` address family constant.
@@ -33,6 +34,10 @@ pub enum SetSockOptAction {
     RcvBuf,
     /// Validate a `struct timeval` buffer (`SO_RCVTIMEO_OLD` / `SO_SNDTIMEO_OLD`).
     ValidateTimeval,
+    /// Validate and attach a classic BPF socket filter (`SO_ATTACH_FILTER`).
+    AttachFilter,
+    /// Detach any attached classic BPF socket filter (`SO_DETACH_FILTER`).
+    DetachFilter,
     /// Accepted no-op option.
     Ignore,
     /// Explicitly rejected with `EOPNOTSUPP` (fail-closed for security-sensitive options).
@@ -61,7 +66,8 @@ pub const fn classify_setsockopt(level: i32, optname: i32) -> SetSockOptAction {
         SO_SNDBUF | SO_SNDBUFFORCE => SetSockOptAction::SndBuf,
         SO_RCVBUF | SO_RCVBUFFORCE => SetSockOptAction::RcvBuf,
         SO_RCVTIMEO_OLD | SO_SNDTIMEO_OLD => SetSockOptAction::ValidateTimeval,
-        SO_ATTACH_FILTER => SetSockOptAction::NotSupported,
+        SO_ATTACH_FILTER => SetSockOptAction::AttachFilter,
+        SO_DETACH_FILTER => SetSockOptAction::DetachFilter,
         SO_PASSSEC | SO_TIMESTAMP | SO_TIMESTAMPNS | SO_PASSRIGHTS | 76 => SetSockOptAction::Ignore,
         _ => SetSockOptAction::Unsupported,
     }
@@ -262,7 +268,11 @@ mod tests {
         );
         assert_eq!(
             classify_setsockopt(SOL_SOCKET, SO_ATTACH_FILTER),
-            SetSockOptAction::NotSupported
+            SetSockOptAction::AttachFilter
+        );
+        assert_eq!(
+            classify_setsockopt(SOL_SOCKET, SO_DETACH_FILTER),
+            SetSockOptAction::DetachFilter
         );
         assert_eq!(
             classify_setsockopt(SOL_SOCKET, 9999),

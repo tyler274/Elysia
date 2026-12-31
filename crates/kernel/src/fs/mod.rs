@@ -500,6 +500,7 @@ impl VFS {
         src_mnt: u64,
         target_inode: Arc<dyn Inode>,
         recursive: bool,
+        src_path: Option<&str>,
         mount_path: Option<&str>,
         task: &Arc<Task>,
     ) -> Result<u64> {
@@ -508,7 +509,7 @@ impl VFS {
         if let Some(ns) = Self::task_mount_ns(task) {
             let (id, _) = ns
                 .lock_save_irq()
-                .bind_from_with_path(
+                .bind_from_with_paths(
                     src_mnt,
                     parent_mnt,
                     mp_k,
@@ -516,6 +517,7 @@ impl VFS {
                     target_inode,
                     recursive,
                     dm,
+                    src_path,
                     mount_path,
                     Arc::clone,
                 )
@@ -533,7 +535,7 @@ impl VFS {
             .state
             .lock_save_irq()
             .mounts
-            .bind_from_with_path(
+            .bind_from_with_paths(
                 src_mnt,
                 parent_mnt,
                 mp_k,
@@ -541,6 +543,7 @@ impl VFS {
                 m,
                 recursive,
                 dm,
+                src_path,
                 mount_path,
                 |x| Mount {
                     fs: x.fs.clone(),
@@ -666,6 +669,51 @@ impl VFS {
             .ok_or(KernelError::from(FsError::NoDevice))
     }
 
+    /// Resolves `path` from `root` starting at `start_mnt` (or task root when absolute).
+    pub async fn resolve_path_from_mnt(
+        &self,
+        path: &Path,
+        root: Arc<dyn Inode>,
+        start_mnt: u64,
+        task: &Arc<Task>,
+    ) -> Result<Arc<dyn Inode>> {
+        let (r, mnt) = if path.is_absolute() {
+            (Self::path_base(path, task), mount::ROOT_MOUNT_ID)
+        } else {
+            (root, start_mnt)
+        };
+        self.resolve_path_internal(path, r, true, mnt, Some(task))
+            .await
+    }
+
+    pub async fn resolve_path_nofollow_from_mnt(
+        &self,
+        path: &Path,
+        root: Arc<dyn Inode>,
+        start_mnt: u64,
+        task: &Arc<Task>,
+    ) -> Result<Arc<dyn Inode>> {
+        let (r, mnt) = if path.is_absolute() {
+            (Self::path_base(path, task), mount::ROOT_MOUNT_ID)
+        } else {
+            (root, start_mnt)
+        };
+        self.resolve_path_internal(path, r, false, mnt, Some(task))
+            .await
+    }
+
+    /// Resolves the mount ID corresponding to an absolute directory path `base_abs`.
+    pub(crate) async fn resolve_start_mnt(&self, base_abs: Option<&str>, task: &Arc<Task>) -> u64 {
+        if let Some(abs) = base_abs
+            && abs.starts_with('/')
+            && let Ok((_, mid)) = self.resolve_with_mnt(Path::new(abs), task, true).await
+        {
+            mid
+        } else {
+            mount::ROOT_MOUNT_ID
+        }
+    }
+
     /// Resolves `path` from `root` (or task root when absolute).
     pub async fn resolve_path(
         &self,
@@ -673,12 +721,8 @@ impl VFS {
         root: Arc<dyn Inode>,
         task: &Arc<Task>,
     ) -> Result<Arc<dyn Inode>> {
-        let r = if path.is_absolute() {
-            Self::path_base(path, task)
-        } else {
-            root
-        };
-        self.resolve_path_internal(path, r, true, Some(task)).await
+        self.resolve_path_from_mnt(path, root, mount::ROOT_MOUNT_ID, task)
+            .await
     }
 
     pub async fn resolve_path_nofollow(
@@ -687,12 +731,8 @@ impl VFS {
         root: Arc<dyn Inode>,
         task: &Arc<Task>,
     ) -> Result<Arc<dyn Inode>> {
-        let r = if path.is_absolute() {
-            Self::path_base(path, task)
-        } else {
-            root
-        };
-        self.resolve_path_internal(path, r, false, Some(task)).await
+        self.resolve_path_nofollow_from_mnt(path, root, mount::ROOT_MOUNT_ID, task)
+            .await
     }
 
     pub async fn resolve_path_absolute(
@@ -709,7 +749,8 @@ impl VFS {
         } else {
             root
         };
-        self.resolve_path_internal(path, r, true, None).await
+        self.resolve_path_internal(path, r, true, mount::ROOT_MOUNT_ID, None)
+            .await
     }
 
     async fn resolve_path_internal(
@@ -717,9 +758,12 @@ impl VFS {
         path: &Path,
         root: Arc<dyn Inode>,
         follow_last_sym: bool,
+        start_mnt: u64,
         task: Option<&Arc<Task>>,
     ) -> Result<Arc<dyn Inode>> {
-        let (mut chain, _) = self.walk(path, root, follow_last_sym, task).await?;
+        let (mut chain, _) = self
+            .walk(path, root, follow_last_sym, start_mnt, task)
+            .await?;
         Ok(chain.pop().unwrap())
     }
 
@@ -731,7 +775,7 @@ impl VFS {
     ) -> Result<(Arc<dyn Inode>, u64)> {
         let r = task.root.lock_save_irq().0.clone();
         let (mut chain, _, mnt_id) = self
-            .walk_raw(path, r, true, enter_final, Some(task))
+            .walk_raw(path, r, true, enter_final, mount::ROOT_MOUNT_ID, Some(task))
             .await?;
         Ok((chain.pop().unwrap(), mnt_id))
     }
@@ -803,10 +847,11 @@ impl VFS {
         path: &Path,
         root: Arc<dyn Inode>,
         follow_last_sym: bool,
+        start_mnt: u64,
         task: Option<&Arc<Task>>,
     ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>)> {
         let (chain, magic, _) = self
-            .walk_raw(path, root, follow_last_sym, true, task)
+            .walk_raw(path, root, follow_last_sym, true, start_mnt, task)
             .await?;
         Ok((chain, magic))
     }
@@ -817,11 +862,12 @@ impl VFS {
         root: Arc<dyn Inode>,
         follow_last_sym: bool,
         enter_final: bool,
+        start_mnt: u64,
         task: Option<&Arc<Task>>,
     ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>, u64)> {
         let mut chain = Vec::new();
         let mut current_inode = root;
-        let mut cur_mnt = mount::ROOT_MOUNT_ID;
+        let mut cur_mnt = start_mnt;
         let mut symlink_count = 0;
         let mut components = Vec::new();
         Self::push_split_rev(&mut components, path.as_str());
@@ -875,7 +921,9 @@ impl VFS {
                 if target.is_absolute() {
                     chain.clear();
                     cur_mnt = mount::ROOT_MOUNT_ID;
-                    current_inode = self.root_inode();
+                    current_inode = task
+                        .map(|t| t.root.lock_save_irq().0.clone())
+                        .unwrap_or_else(|| self.root_inode());
                 }
                 continue;
             }
@@ -940,11 +988,25 @@ impl VFS {
         task: &Arc<Task>,
     ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>)> {
         let (mut chain, magic) = self
-            .walk(path, root.clone(), follow_last_sym, Some(task))
+            .walk(
+                path,
+                root.clone(),
+                follow_last_sym,
+                mount::ROOT_MOUNT_ID,
+                Some(task),
+            )
             .await?;
         let start = chain[0].clone();
         if let Some(at) = cwd
-            && let Ok((mut prefix, _)) = self.walk(at, task_root.clone(), true, Some(task)).await
+            && let Ok((mut prefix, _)) = self
+                .walk(
+                    at,
+                    task_root.clone(),
+                    true,
+                    mount::ROOT_MOUNT_ID,
+                    Some(task),
+                )
+                .await
             && prefix.last().is_some_and(|dir| Arc::ptr_eq(dir, &start))
         {
             prefix.pop();
@@ -1087,6 +1149,19 @@ impl VFS {
         mode: FilePermissions,
         task: &Arc<Task>,
     ) -> Result<Arc<OpenFile>> {
+        self.open_from_mnt(path, flags, root, mount::ROOT_MOUNT_ID, mode, task)
+            .await
+    }
+
+    pub async fn open_from_mnt(
+        &self,
+        path: &Path,
+        flags: OpenFlags,
+        root: Arc<dyn Inode>,
+        start_mnt: u64,
+        mode: FilePermissions,
+        task: &Arc<Task>,
+    ) -> Result<Arc<OpenFile>> {
         if flags.contains(OpenFlags::O_TMPFILE) {
             return Err(KernelError::OpNotSupported);
         }
@@ -1101,12 +1176,12 @@ impl VFS {
         let resolve_result = match &landlock {
             Some(_) => self.walk_stable(path, root.clone(), follow, task).await,
             None => {
-                let start = if path.is_absolute() {
-                    Self::path_base(path, task)
+                let (start, mnt) = if path.is_absolute() {
+                    (Self::path_base(path, task), mount::ROOT_MOUNT_ID)
                 } else {
-                    root.clone()
+                    (root.clone(), start_mnt)
                 };
-                self.walk(path, start, follow, Some(task)).await
+                self.walk(path, start, follow, mnt, Some(task)).await
             }
         };
 
