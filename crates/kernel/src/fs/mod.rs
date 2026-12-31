@@ -162,13 +162,21 @@ impl VfsState {
     fn set_root_mount(&mut self, root_id: InodeId, mount: Mount) {
         let (fs_id, magic) = (mount.fs.id(), mount.fs.magic());
         self.filesystems.insert(fs_id, mount.fs.clone());
+        self.record_mount(root_id, fs_id, magic, None, Some("/"));
+        let fstype = self
+            .mount_table
+            .snapshot(|_, _| true)
+            .into_iter()
+            .find(|r| r.mount_point_key == mp_key(root_id))
+            .map(|r| r.fstype)
+            .filter(|s| !s.is_empty() && s != "none" && s != "unknown")
+            .unwrap_or_else(|| alloc::string::String::from("root"));
         if let Ok(id) = self.mounts.set_root(mp_key(root_id), mount) {
             self.mounts.set_meta(
                 id,
-                mount::MountMetaEntry::new_fs("/", "root", "root", fs_id, false, false),
+                mount::MountMetaEntry::new_fs("/", &fstype, &fstype, fs_id, false, false),
             );
         }
-        self.record_mount(root_id, fs_id, magic, None, Some("/"));
     }
 
     fn add_mount(
@@ -504,6 +512,67 @@ impl VFS {
         match Self::task_mount_ns(task) {
             Some(ns) => ns.lock_save_irq().is_nosuid(mnt_id),
             None => self.state.lock_save_irq().mounts.is_nosuid(mnt_id),
+        }
+    }
+
+    /// Records `(MountFlags, locked_mask)` security state inside `task`'s mount namespace.
+    pub(crate) fn record_mount_security(
+        &self,
+        key: (u64, u64),
+        flags: mount::MountFlags,
+        in_user_ns: bool,
+        task: &Task,
+    ) -> core::result::Result<(), mount::MountError> {
+        match Self::task_mount_ns(task) {
+            Some(ns) => ns.lock_save_irq().record_security(key, flags, in_user_ns),
+            None => self
+                .state
+                .lock_save_irq()
+                .mounts
+                .record_security(key, flags, in_user_ns),
+        }
+    }
+
+    /// Validates and updates remount security state strictly inside `task`'s mount namespace.
+    pub(crate) fn remount_security(
+        &self,
+        key: (u64, u64),
+        requested: mount::MountFlags,
+        has_cap_sys_admin: bool,
+        in_user_ns: bool,
+        task: &Task,
+    ) -> core::result::Result<mount::MountFlags, mount::MountError> {
+        match Self::task_mount_ns(task) {
+            Some(ns) => {
+                ns.lock_save_irq()
+                    .remount_security(key, requested, has_cap_sys_admin, in_user_ns)
+            }
+            None => self.state.lock_save_irq().mounts.remount_security(
+                key,
+                requested,
+                has_cap_sys_admin,
+                in_user_ns,
+            ),
+        }
+    }
+
+    /// Returns stored `(MountFlags, locked_mask)` inside `task`'s mount namespace.
+    pub(crate) fn get_mount_security(
+        &self,
+        key: (u64, u64),
+        task: &Task,
+    ) -> Option<(mount::MountFlags, u64)> {
+        match Self::task_mount_ns(task) {
+            Some(ns) => ns.lock_save_irq().get_security(key),
+            None => self.state.lock_save_irq().mounts.get_security(key),
+        }
+    }
+
+    /// Removes stored mount security state inside `task`'s mount namespace.
+    pub(crate) fn remove_mount_security(&self, key: (u64, u64), task: &Task) {
+        match Self::task_mount_ns(task) {
+            Some(ns) => ns.lock_save_irq().remove_security(key),
+            None => self.state.lock_save_irq().mounts.remove_security(key),
         }
     }
 
