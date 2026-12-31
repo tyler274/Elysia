@@ -738,44 +738,33 @@ impl Dir {
     ) -> Result<(), Ext4Error> {
         let old = target_inode.links_count();
         let new = old.checked_add(1).ok_or(Ext4Error::Readonly)?;
-        target_inode.set_links_count(new);
-        target_inode.write(&self.fs).await?;
-
-        let parent_old = if target_inode.file_type() == FileType::Directory {
+        let parent_update = if target_inode.file_type() == FileType::Directory {
             let parent_old = self.inode.links_count();
-            let Some(parent_new) = parent_old.checked_add(1) else {
-                target_inode.set_links_count(old);
-                let _ = target_inode.write(&self.fs).await;
-                return Err(Ext4Error::Readonly);
-            };
-            self.inode.set_links_count(parent_new);
-            if let Err(err) = self.inode.write(&self.fs).await {
-                self.inode.set_links_count(parent_old);
-                target_inode.set_links_count(old);
-                let _ = target_inode.write(&self.fs).await;
-                return Err(err);
-            }
-            Some(parent_old)
+            let parent_new =
+                parent_old.checked_add(1).ok_or(Ext4Error::Readonly)?;
+            Some(parent_new)
         } else {
             None
         };
 
-        if let Err(err) = add_dir_entry(
+        // Insert the directory entry before incrementing and persisting link
+        // counts so a crash or failed insert cannot leave an unattached inode
+        // with an elevated nlink (such as nlink = 2 for new dirs or renames).
+        add_dir_entry(
             &self.fs,
             &mut self.inode,
             name,
             target_inode.index,
             target_inode.file_type(),
         )
-        .await
-        {
-            target_inode.set_links_count(old);
-            let _ = target_inode.write(&self.fs).await;
-            if let Some(parent_old) = parent_old {
-                self.inode.set_links_count(parent_old);
-                let _ = self.inode.write(&self.fs).await;
-            }
-            return Err(err);
+        .await?;
+
+        target_inode.set_links_count(new);
+        target_inode.write(&self.fs).await?;
+
+        if let Some(parent_new) = parent_update {
+            self.inode.set_links_count(parent_new);
+            self.inode.write(&self.fs).await?;
         }
         Ok(())
     }

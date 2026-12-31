@@ -430,12 +430,44 @@ impl Superblock {
         self.free_blocks_count.store(count, Ordering::Relaxed);
     }
 
-    pub(crate) fn inc_free_blocks_count(&self, amount: u64) {
-        self.free_blocks_count.fetch_add(amount, Ordering::Relaxed);
+    pub(crate) fn checked_inc_free_blocks_count(
+        &self,
+        amount: u64,
+    ) -> Option<u64> {
+        let mut cur = self.free_blocks_count.load(Ordering::Relaxed);
+        loop {
+            let next = cur
+                .checked_add(amount)
+                .filter(|&n| n <= self.blocks_count)?;
+            match self.free_blocks_count.compare_exchange(
+                cur,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(next),
+                Err(actual) => cur = actual,
+            }
+        }
     }
 
-    pub(crate) fn dec_free_blocks_count(&self, amount: u64) {
-        self.free_blocks_count.fetch_sub(amount, Ordering::Relaxed);
+    pub(crate) fn checked_dec_free_blocks_count(
+        &self,
+        amount: u64,
+    ) -> Option<u64> {
+        let mut cur = self.free_blocks_count.load(Ordering::Relaxed);
+        loop {
+            let next = cur.checked_sub(amount)?;
+            match self.free_blocks_count.compare_exchange(
+                cur,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(next),
+                Err(actual) => cur = actual,
+            }
+        }
     }
 
     /// Mount times in seconds from epoch

@@ -54,16 +54,7 @@ pub(super) async fn free_freed_ranges(
         }
 
         if let Some(nz) = NonZeroU32::new(len) {
-            if ext4.free_blocks(start, nz).await.is_err() {
-                for i in 0..len {
-                    ext4.free_block(
-                        start
-                            .checked_add(u64::from(i))
-                            .ok_or(CorruptKind::ExtentBlock(inode))?,
-                    )
-                    .await?;
-                }
-            }
+            ext4.free_blocks(start, nz).await?;
 
             freed_data_blocks = freed_data_blocks
                 .checked_add(u64::from(len))
