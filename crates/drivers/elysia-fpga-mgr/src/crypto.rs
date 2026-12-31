@@ -932,6 +932,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pure-Rust 512-bit Ed25519 scalar mul times out under Miri; runs on host CI"
+    )]
     fn ed25519_matches_rfc_8032_test_vectors_and_rejects_tamper() {
         // RFC 8032 Section 7.1 TEST 1 (empty message)
         let pk1 =

@@ -181,6 +181,7 @@ fn any(owner: u32, objs: &[ObjId], alert: Option<ObjId>) -> WaiterSpec {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "exhaustive interleaving model; runs on host CI")]
 fn wait_any_vs_concurrent_sem_release_never_loses_a_wakeup() {
     let mut dev = NtsyncDevice::new();
     dev.insert(1, sem(0, 2)).unwrap();
@@ -196,6 +197,7 @@ fn wait_any_vs_concurrent_sem_release_never_loses_a_wakeup() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "exhaustive interleaving model; runs on host CI")]
 fn wait_any_over_mixed_objects_and_alert_never_loses_a_wakeup() {
     let mut dev = NtsyncDevice::new();
     dev.insert(1, sem(0, 1)).unwrap();
@@ -227,6 +229,7 @@ fn wait_any_over_mixed_objects_and_alert_never_loses_a_wakeup() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "exhaustive interleaving model; runs on host CI")]
 fn wait_all_vs_concurrent_releases_never_loses_a_wakeup() {
     let mut dev = NtsyncDevice::new();
     dev.insert(1, sem(0, 2)).unwrap();

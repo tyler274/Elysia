@@ -70,6 +70,7 @@ class CiAffectedCratesTest(unittest.TestCase):
         outputs = _MOD.build_outputs(True, set(), set())
         self.assertEqual(outputs["full"], "true")
         self.assertIn("elysia-core", outputs["kani_core_mem_arch"])
+        self.assertIn("elysia-bpf", outputs["loom_packages"])
         self.assertEqual(outputs["kani_all_core_mem_arch"], "elysia-memory")
         self.assertEqual(outputs["run_cve_loom"], "true")
         self.assertEqual(outputs["standalone_dmabuf_nvme"], "true")
