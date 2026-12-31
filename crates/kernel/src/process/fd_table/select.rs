@@ -7,6 +7,8 @@ use elysia_lib::{
 };
 
 use super::Fd;
+#[cfg(target_arch = "x86_64")]
+use crate::clock::syscalls::itimer::TimeVal;
 use crate::{
     clock::timespec::TimeSpec,
     drivers::timer::sleep,
@@ -55,6 +57,37 @@ pub(crate) struct PSelect6SigMask {
 
 unsafe impl UserCopyable for PSelect6SigMask {}
 
+/// Linux `select(2)` (`x86_64` nr=23): timeout uses POSIX `struct timeval` (microseconds).
+#[cfg(target_arch = "x86_64")]
+pub async fn sys_select(
+    ctx: &ProcessCtx,
+    max: i32,
+    readfds: TUA<FdSet>,
+    writefds: TUA<FdSet>,
+    exceptfds: TUA<FdSet>,
+    timeout: TUA<TimeVal>,
+) -> Result<usize> {
+    if max < 0 || max as usize > SET_SIZE {
+        return Err(KernelError::InvalidValue);
+    }
+    let timeout_dur = if timeout.is_null() {
+        None
+    } else {
+        let tv: TimeVal = copy_from_user(timeout).await?;
+        Some(tv.to_duration()?)
+    };
+    pselect_with_timeout(
+        ctx,
+        max,
+        readfds,
+        writefds,
+        exceptfds,
+        timeout_dur,
+        TUA::from_value(0),
+    )
+    .await
+}
+
 // TODO: handle exceptfds readiness semantics.
 pub async fn sys_pselect6(
     ctx: &ProcessCtx,
@@ -68,7 +101,23 @@ pub async fn sys_pselect6(
     if max < 0 || max as usize > SET_SIZE {
         return Err(KernelError::InvalidValue);
     }
+    let timeout_dur = if timeout.is_null() {
+        None
+    } else {
+        Some(TimeSpec::copy_from_user(timeout).await?.into())
+    };
+    pselect_with_timeout(ctx, max, readfds, writefds, exceptfds, timeout_dur, mask).await
+}
 
+async fn pselect_with_timeout(
+    ctx: &ProcessCtx,
+    max: i32,
+    readfds: TUA<FdSet>,
+    writefds: TUA<FdSet>,
+    exceptfds: TUA<FdSet>,
+    timeout_dur: Option<core::time::Duration>,
+    mask: TUA<PSelect6SigMask>,
+) -> Result<usize> {
     let max = max as usize;
     let task = ctx.shared();
     let mut read_fd_set = if readfds.is_null() {
@@ -88,10 +137,10 @@ pub async fn sys_pselect6(
     } else {
         Some(copy_from_user(exceptfds).await?)
     };
-    let mut timeout_fut = if timeout.is_null() {
-        None
+    let mut timeout_fut = if let Some(dur) = timeout_dur {
+        Some(pin!(sleep(dur)))
     } else {
-        Some(pin!(sleep(copy_from_user(timeout).await?.into())))
+        None
     };
     if let Some(ref read_fd_set) = read_fd_set {
         for fd in read_fd_set.iter_fds(max) {

@@ -842,7 +842,9 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         0xa7 => sys_prctl(&mut ctx, arg1 as _, arg2, arg3, arg4, arg5).await,
         0xa8 => sys_getcpu(TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
         0xa9 => sys_gettimeofday(TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
-        0xaa => sys_settimeofday(TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
+        0xaa => {
+            sys_settimeofday(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await
+        }
         0xac => sys_getpid(&ctx).map_err(|e| match e {}),
         0xad => sys_getppid(&ctx).map_err(|e| match e {}),
         0xae => sys_getuid(&ctx).map_err(|e| match e {}),

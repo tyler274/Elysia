@@ -129,7 +129,7 @@ use crate::{
             Fd,
             dup::{sys_dup, sys_dup3},
             fcntl::sys_fcntl,
-            select::{sys_poll, sys_ppoll, sys_pselect6},
+            select::{sys_poll, sys_ppoll, sys_pselect6, sys_select},
         },
         inotify::{sys_inotify_add_watch, sys_inotify_init1, sys_inotify_rm_watch},
         ns::sys_unshare,
@@ -478,14 +478,13 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         }
         22 => sys_pipe2(&ctx, TUA::from_value(arg1 as _), 0).await,
         23 => {
-            sys_pselect6(
+            sys_select(
                 &ctx,
                 arg1 as _,
                 TUA::from_value(arg2 as _),
                 TUA::from_value(arg3 as _),
                 TUA::from_value(arg4 as _),
                 TUA::from_value(arg5 as _),
-                TUA::from_value(0),
             )
             .await
         }
@@ -902,7 +901,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         158 => sys_arch_prctl(&mut ctx, arg1, arg2).await,
         161 => sys_chroot(&ctx, TUA::from_value(arg1 as _)).await,
         162 => sys_sync(&ctx).await,
-        164 => sys_settimeofday(TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
+        164 => sys_settimeofday(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
         165 => {
             sys_mount(
                 &ctx,

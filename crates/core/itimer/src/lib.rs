@@ -198,6 +198,17 @@ mod tests {
         let d = timeval_to_duration(5, 123_456).unwrap();
         assert_eq!(d, Duration::new(5, 123_456_000));
         assert_eq!(duration_to_timeval(d), (5, 123_456));
+        // Maximum sub-second nanoseconds must yield tv_usec < 1_000_000 so
+        // callers computing tv_usec * 1000 (e.g. OpenZFS cv_timedwait_hires)
+        // never pass tv_nsec >= 1_000_000_000 to pthread_cond_timedwait.
+        let (sec, usec) = duration_to_timeval(Duration::new(1_700_000_000, 999_999_999));
+        assert_eq!((sec, usec), (1_700_000_000, 999_999));
+        assert!(usec < USECS_PER_SEC);
+        assert!(usec * 1000 < 1_000_000_000);
+        assert_eq!(
+            timeval_to_duration(1_700_000_000, 999_999_999),
+            Err(ITimerError::InvalidValue)
+        );
         assert!(is_disabled(0, 0));
         assert!(!is_disabled(0, 1));
         assert!(is_oneshot(0, 0));
@@ -277,6 +288,24 @@ mod kani_proofs {
             assert!(tv_usec >= 0 && tv_usec < USECS_PER_SEC);
             if secs > i64::MAX as u64 {
                 assert!(tv_sec == i64::MAX);
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_timeval_to_duration_rejects_out_of_range() {
+        let tv_sec: i64 = kani::any();
+        let tv_usec: i64 = kani::any();
+        match timeval_to_duration(tv_sec, tv_usec) {
+            Ok(d) => {
+                assert!(tv_sec >= 0);
+                assert!(tv_usec >= 0 && tv_usec < USECS_PER_SEC);
+                assert_eq!(d.as_secs(), tv_sec as u64);
+                assert_eq!(d.subsec_nanos(), (tv_usec as u32) * 1000);
+                assert!(d.subsec_nanos() < 1_000_000_000);
+            }
+            Err(ITimerError::InvalidValue) => {
+                assert!(tv_sec < 0 || tv_usec < 0 || tv_usec >= USECS_PER_SEC);
             }
         }
     }

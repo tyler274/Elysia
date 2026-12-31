@@ -21,10 +21,16 @@ impl TimeVal {
         let (tv_sec, tv_usec) = duration_to_timeval(d);
         Self { tv_sec, tv_usec }
     }
-    fn to_duration(self) -> Result<Duration> {
+    pub fn to_duration(self) -> Result<Duration> {
         timeval_to_duration(self.tv_sec, self.tv_usec).map_err(|_| KernelError::InvalidValue)
     }
 }
+impl From<Duration> for TimeVal {
+    fn from(d: Duration) -> Self {
+        Self::from_duration(d)
+    }
+}
+crate::impl_user_copyable_pod!(TimeVal);
 
 #[derive(Copy, Clone, Default, elysia_lib::pod::Pod)]
 #[pod(crate = elysia_lib)]
