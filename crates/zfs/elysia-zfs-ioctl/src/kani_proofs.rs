@@ -357,3 +357,17 @@ fn kani_validate_zfs_name_concrete_reserved_cases() {
     assert!(crate::validate_zfs_name("a@.zfs").is_err());
     assert!(crate::pool_vdev::validate_vdev_path("a/../b").is_err());
 }
+
+#[kani::proof]
+fn kani_channel_program_cmd_and_status_discriminants() {
+    // OpenZFS include/sys/fs/zfs.h numeric constant ('Z' << 8 = 0x5A00).
+    assert_eq!(ZfsIoctlCmd::ChannelProgram.to_raw(), 0x5A48);
+    assert_eq!(
+        ZfsIoctlCmd::from_raw(0x5A48),
+        Ok(ZfsIoctlCmd::ChannelProgram)
+    );
+    assert_eq!(ReplyStatus::NotPermitted as u32, 1);
+    assert_eq!(ReplyStatus::from_raw(1), Ok(ReplyStatus::NotPermitted));
+    assert_eq!(ReplyStatus::TooBig as u32, 7);
+    assert_eq!(ReplyStatus::from_raw(7), Ok(ReplyStatus::TooBig));
+}

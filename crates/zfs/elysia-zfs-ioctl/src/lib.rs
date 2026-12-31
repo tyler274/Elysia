@@ -117,6 +117,8 @@ pub const ZFS_IOC_RELEASE: u32 = ZFS_IOC_BASE + 0x31;
 pub const ZFS_IOC_GET_HOLDS: u32 = ZFS_IOC_BASE + 0x32;
 /// OpenZFS `ZFS_IOC_CLONE`.
 pub const ZFS_IOC_CLONE: u32 = ZFS_IOC_BASE + 0x42;
+/// OpenZFS `ZFS_IOC_CHANNEL_PROGRAM` (`include/sys/fs/zfs.h`, `0x5A48`).
+pub const ZFS_IOC_CHANNEL_PROGRAM: u32 = ZFS_IOC_BASE + 0x48;
 /// OpenZFS `ZFS_IOC_LOAD_KEY`.
 pub const ZFS_IOC_LOAD_KEY: u32 = ZFS_IOC_BASE + 0x49;
 /// OpenZFS `ZFS_IOC_UNLOAD_KEY`.
@@ -222,6 +224,8 @@ pub enum ZfsIoctlCmd {
     PoolCheckpoint = ZFS_IOC_POOL_CHECKPOINT,
     /// `ZFS_IOC_POOL_DISCARD_CHECKPOINT` (`0x5A4E`)
     PoolDiscardCheckpoint = ZFS_IOC_POOL_DISCARD_CHECKPOINT,
+    /// `ZFS_IOC_CHANNEL_PROGRAM` (`0x5A48`)
+    ChannelProgram = ZFS_IOC_CHANNEL_PROGRAM,
 }
 
 impl ZfsIoctlCmd {
@@ -272,6 +276,7 @@ impl ZfsIoctlCmd {
             ZFS_IOC_POOL_REGUID => Ok(Self::PoolReguid),
             ZFS_IOC_POOL_CHECKPOINT => Ok(Self::PoolCheckpoint),
             ZFS_IOC_POOL_DISCARD_CHECKPOINT => Ok(Self::PoolDiscardCheckpoint),
+            ZFS_IOC_CHANNEL_PROGRAM => Ok(Self::ChannelProgram),
             _ => Err(IoctlError::UnknownCommand(raw)),
         }
     }
@@ -887,6 +892,23 @@ pub struct PoolTrimReq {
     pub secure: bool,
 }
 
+/// Request payload for `ZFS_IOC_CHANNEL_PROGRAM`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelProgramReq {
+    /// Target pool name (must not contain `/` or `@`).
+    pub pool_name: String,
+    /// Bounded Lua-subset channel program source.
+    pub program: String,
+    /// Instruction ceiling (`1..=zcp::ZCP_MAX_INSTRLIMIT`).
+    pub instr_limit: u64,
+    /// Tracked memory ceiling in bytes (`1..=zcp::ZCP_MAX_MEMLIMIT`).
+    pub mem_limit: u64,
+    /// Maximum call-frame recursion depth (`1..=zcp::ZCP_MAX_CALL_DEPTH`).
+    pub max_call_depth: u32,
+    /// When `false` (dry-run / `-n`), `zfs.sync.*` fails closed and all state rolls back.
+    pub sync: bool,
+}
+
 /// Typed `/dev/zfs` ioctl request envelope.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ZfsIoctlRequest {
@@ -978,6 +1000,8 @@ pub enum ZfsIoctlRequest {
     PoolCheckpoint(PoolCheckpointReq),
     /// `ZFS_IOC_POOL_DISCARD_CHECKPOINT`
     PoolDiscardCheckpoint(PoolDiscardCheckpointReq),
+    /// `ZFS_IOC_CHANNEL_PROGRAM`
+    ChannelProgram(ChannelProgramReq),
 }
 
 impl ZfsIoctlRequest {
@@ -1028,6 +1052,7 @@ impl ZfsIoctlRequest {
             Self::PoolReguid(_) => ZfsIoctlCmd::PoolReguid,
             Self::PoolCheckpoint(_) => ZfsIoctlCmd::PoolCheckpoint,
             Self::PoolDiscardCheckpoint(_) => ZfsIoctlCmd::PoolDiscardCheckpoint,
+            Self::ChannelProgram(_) => ZfsIoctlCmd::ChannelProgram,
         }
     }
 
@@ -1268,6 +1293,21 @@ impl ZfsIoctlRequest {
             Self::PoolDiscardCheckpoint(r) => {
                 r.validate()?;
                 push_str(&mut payload, &r.pool_name)?;
+            }
+            Self::ChannelProgram(r) => {
+                validate_zfs_name(&r.pool_name)?;
+                if r.pool_name.contains(['/', '@']) {
+                    return Err(IoctlError::InvalidName);
+                }
+                if r.program.len() > u16::MAX as usize {
+                    return Err(IoctlError::PayloadLengthMismatch);
+                }
+                push_str(&mut payload, &r.pool_name)?;
+                push_str(&mut payload, &r.program)?;
+                payload.extend_from_slice(&r.instr_limit.to_le_bytes());
+                payload.extend_from_slice(&r.mem_limit.to_le_bytes());
+                payload.extend_from_slice(&r.max_call_depth.to_le_bytes());
+                payload.push(u8::from(r.sync));
             }
         }
         if payload.len() > ZFS_IOCTL_MAX_PAYLOAD {
@@ -1683,6 +1723,26 @@ impl ZfsIoctlRequest {
                 validate_zfs_name(&pool_name)?;
                 Self::PoolDiscardCheckpoint(PoolDiscardCheckpointReq { pool_name })
             }
+            ZfsIoctlCmd::ChannelProgram => {
+                let pool_name = take_str(&mut cursor)?;
+                validate_zfs_name(&pool_name)?;
+                if pool_name.contains(['/', '@']) {
+                    return Err(IoctlError::InvalidName);
+                }
+                let program = take_str(&mut cursor)?;
+                let instr_limit = take_u64(&mut cursor)?;
+                let mem_limit = take_u64(&mut cursor)?;
+                let max_call_depth = take_u32(&mut cursor)?;
+                let sync = take_bool(&mut cursor)?;
+                Self::ChannelProgram(ChannelProgramReq {
+                    pool_name,
+                    program,
+                    instr_limit,
+                    mem_limit,
+                    max_call_depth,
+                    sync,
+                })
+            }
         };
         if !cursor.is_empty() {
             return Err(IoctlError::TrailingBytes);
@@ -1697,8 +1757,12 @@ impl ZfsIoctlRequest {
 pub enum ReplyStatus {
     /// Operation succeeded (`0`).
     Ok = 0,
+    /// Operation not permitted (`EPERM`).
+    NotPermitted = 1,
     /// Target pool or dataset was not found (`ENOENT`).
     NotFound = 2,
+    /// Request or sandbox limit exceeded (`E2BIG`).
+    TooBig = 7,
     /// Target is read-only (`EROFS`).
     ReadOnly = 30,
     /// Invalid argument (`EINVAL`).
@@ -1716,8 +1780,10 @@ impl ReplyStatus {
     pub const fn from_raw(raw: u32) -> Result<Self, IoctlError> {
         match raw {
             0 => Ok(Self::Ok),
+            1 => Ok(Self::NotPermitted),
             2 => Ok(Self::NotFound),
             5 => Ok(Self::IoChecksum),
+            7 => Ok(Self::TooBig),
             16 => Ok(Self::Busy),
             22 => Ok(Self::InvalidArg),
             30 => Ok(Self::ReadOnly),

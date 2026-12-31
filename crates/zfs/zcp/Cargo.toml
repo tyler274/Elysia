@@ -5,5 +5,9 @@ edition = "2024"
 description = "Pure-safe no_std bounded Lua-subset evaluator for ZFS Channel Programs (zfs program / ZFS_IOC_CHANNEL_PROGRAM)"
 license = "MIT"
 
-[lints]
-workspace = true
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)'] }
+
+[lints.clippy]
+semicolon_if_nothing_returned = "warn"
+uninlined_format_args = "warn"

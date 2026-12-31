@@ -81,7 +81,9 @@ fn check_zfs_cmd_privilege(cmd: ZfsIoctlCmd) -> Result<()> {
 fn reply_status_to_result(status: ReplyStatus) -> Result<usize> {
     match status {
         ReplyStatus::Ok => Ok(0),
+        ReplyStatus::NotPermitted => Err(KernelError::NotPermitted),
         ReplyStatus::NotFound => Err(FsError::NotFound.into()),
+        ReplyStatus::TooBig => Err(KernelError::TooLarge),
         ReplyStatus::InvalidArg => Err(KernelError::InvalidValue),
         ReplyStatus::ReadOnly => Err(FsError::ReadOnlyFilesystem.into()),
         ReplyStatus::IoChecksum => Err(FsError::Io.into()),
@@ -256,7 +258,9 @@ mod tests {
     use super::{is_read_only_zfs_cmd, reply_status_to_result};
     use elysia_lib::error::{
         FsError, KernelError,
-        syscall_error::{EBUSY, EINVAL, EIO, ENOENT, EOPNOTSUPP, EROFS, kern_err_to_syscall},
+        syscall_error::{
+            E2BIG, EBUSY, EINVAL, EIO, ENOENT, EOPNOTSUPP, EPERM, EROFS, kern_err_to_syscall,
+        },
     };
     use elysia_macros::ktest;
     use elysia_zfs_ioctl::{ReplyStatus, ZfsIoctlCmd};
@@ -282,6 +286,7 @@ mod tests {
             ZfsIoctlCmd::InheritProp,
             ZfsIoctlCmd::LoadKey,
             ZfsIoctlCmd::UnloadKey,
+            ZfsIoctlCmd::ChannelProgram,
         ] {
             assert!(!is_read_only_zfs_cmd(rw));
         }
@@ -292,6 +297,8 @@ mod tests {
         assert_eq!(reply_status_to_result(ReplyStatus::Ok), Ok(0));
 
         let cases = [
+            (ReplyStatus::NotPermitted, KernelError::NotPermitted, EPERM),
+            (ReplyStatus::TooBig, KernelError::TooLarge, E2BIG),
             (ReplyStatus::IoChecksum, KernelError::Fs(FsError::Io), EIO),
             // Wrong-key ZFS_IOC_LOAD_KEY returns ReplyStatus::InvalidArg on MAC failure.
             (ReplyStatus::InvalidArg, KernelError::InvalidValue, EINVAL),
