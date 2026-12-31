@@ -578,3 +578,83 @@ fn kani_ipv6_frag_latch_and_ah_bounds() {
         }
     }
 }
+
+#[kani::proof]
+#[kani::solver(cadical)]
+fn kani_fragment_conntrack_and_nat_fail_closed() {
+    use crate::conntrack::CtError;
+    use crate::nat::NatError;
+    use crate::packet::PacketError;
+
+    let proto = match kani::any::<u8>() & 0x03 {
+        0 => L4Proto::Tcp,
+        1 => L4Proto::Udp,
+        2 => L4Proto::Icmp,
+        _ => L4Proto::Other(kani::any()),
+    };
+    let pkt = ParsedPacket {
+        src_ip: IpAddr::v4(10, 0, 0, 1),
+        dst_ip: IpAddr::v4(10, 0, 0, 2),
+        proto,
+        src_port: kani::any(),
+        dst_port: kani::any(),
+        icmp_type: 0,
+        icmp_code: 0,
+        tcp_flags: TcpFlags(kani::any()),
+        ttl_or_hlim: 64,
+        l4_offset: 20,
+        total_len: 40,
+        is_fragment: true,
+    };
+    let mut ct: ConntrackTable<2> = ConntrackTable::new(CtQuota::default());
+    assert_eq!(ct.classify(&pkt, 10).state, CtState::Invalid);
+    assert_eq!(
+        ct.track_accepted(&pkt, 10, None, None),
+        Err(CtError::InvalidPacket)
+    );
+    assert_eq!(ct.len(), 0);
+
+    let mut raw = [0u8; 40];
+    let binding = NatBinding {
+        kind: NatKind::Snat,
+        orig_ip: IpAddr::v4(10, 0, 0, 1),
+        orig_port: 1000,
+        trans_ip: IpAddr::v4(203, 0, 113, 1),
+        trans_port: 40000,
+    };
+    assert_eq!(
+        apply_nat_to_packet(&mut raw, &pkt, &binding, CtDir::Original),
+        Err(NatError::Packet(PacketError::UnsupportedProtocol))
+    );
+}
+
+#[kani::proof]
+#[kani::solver(cadical)]
+fn kani_ipv6_ah_min_and_frag_offset_overflow() {
+    use crate::packet::PacketError;
+
+    // AH(51) with ext_len_field == 0 (< 12 bytes) must be rejected.
+    let mut ah = [0u8; 40 + 12];
+    ah[0] = 0x60;
+    ah[4..6].copy_from_slice(&12u16.to_be_bytes());
+    ah[6] = 51;
+    ah[40] = 59; // No Next Header
+    ah[41] = kani::any::<u8>();
+    if ah[41] == 0 {
+        assert_eq!(parse_ip_packet(&ah), Err(PacketError::LengthMismatch));
+    }
+
+    // Fragment(44) reassembled end must never exceed u16::MAX.
+    let mut frag = [0u8; 40 + 8 + 16];
+    frag[0] = 0x60;
+    frag[4..6].copy_from_slice(&24u16.to_be_bytes());
+    frag[6] = 44;
+    frag[40] = 17; // UDP
+    let off_units = kani::any::<u16>() & 0x1FFF;
+    let off_flags = off_units << 3;
+    frag[42..44].copy_from_slice(&off_flags.to_be_bytes());
+    let res = parse_ip_packet(&frag);
+    if off_units != 0 && (off_units as usize) * 8 + 16 > u16::MAX as usize {
+        assert_eq!(res, Err(PacketError::LengthMismatch));
+    }
+}
