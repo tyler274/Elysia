@@ -677,11 +677,6 @@ impl VFS {
         Ok(())
     }
 
-    /// Unmounts a filesystem or bind mount matching `target_inode`.
-    pub async fn unmount(&self, target_inode: Arc<dyn Inode>, task: &Arc<Task>) -> Result<()> {
-        self.unmount_with_opts(target_inode, false, task).await
-    }
-
     /// Unmounts a filesystem or bind mount, skipping blocking `sync()` when
     /// `skip_sync` is set (`MNT_DETACH` or `MNT_FORCE`).
     pub async fn unmount_with_opts(
