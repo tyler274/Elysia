@@ -2,32 +2,83 @@
 
 use core::mem;
 
-use crate::BlockDevice;
+use crate::{
+    BlockDevice,
+    blk::cache::{
+        BlockCache, DEFAULT_BUFFER_CACHE_BYTES, DEFAULT_READAHEAD_BYTES, compute_readahead_blocks,
+        next_miss_run,
+    },
+};
 use elysia_core::{
+    CpuOps,
     error::{IoError, Result},
     pod::{self, Pod},
 };
+use sync::mutex::Mutex;
 
 use alloc::{boxed::Box, vec, vec::Vec};
 
-/// A buffer that provides byte-level access to an underlying BlockDevice.
+/// Non-IRQ-masking `CpuOps` marker for [`BlockBuffer`]'s async cache mutex.
 ///
-/// This layer handles the logic of translating byte offsets and lengths into
-/// block-based operations, including handling requests that span multiple
-/// blocks or are not aligned to block boundaries.
+/// The mutex guard is only held across short, pure in-memory cache operations
+/// (never across `.await` points and never from interrupt context).
+struct CacheLockCpu;
+
+impl CpuOps for CacheLockCpu {
+    type InterruptFlags = ();
+
+    fn id() -> usize {
+        0
+    }
+
+    fn halt() -> ! {
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+
+    fn disable_interrupts() -> Self::InterruptFlags {}
+
+    fn restore_interrupt_state(_flags: Self::InterruptFlags) {}
+
+    fn enable_interrupts() {}
+}
+
+/// A cached buffer providing byte-level access to an underlying [`BlockDevice`].
 ///
-/// TODO: Cache blocks.
+/// Translates byte offsets and lengths into block-based operations backed by a
+/// bounded write-through [`BlockCache`] (default `64 MiB` / `16,384` `4 KiB`
+/// blocks, allocated lazily) with contiguous read-ahead up to `64 KiB` (`16`
+/// blocks) on sized devices.
 pub struct BlockBuffer {
     dev: Box<dyn BlockDevice>,
     block_size: usize,
+    cache: Mutex<BlockCache, CacheLockCpu>,
 }
 
 impl BlockBuffer {
-    /// Creates a new `BlockBuffer` that wraps the given block device.
+    /// Creates a new `BlockBuffer` with the default `64 MiB` (`16,384`-slot)
+    /// write-through block cache.
     pub fn new(dev: Box<dyn BlockDevice>) -> Self {
-        let block_size = dev.block_size();
+        Self::with_cache_bytes(dev, DEFAULT_BUFFER_CACHE_BYTES)
+    }
 
-        Self { dev, block_size }
+    /// Creates a new `BlockBuffer` with a custom cache byte budget (`0` disables
+    /// caching).
+    pub fn with_cache_bytes(dev: Box<dyn BlockDevice>, max_cache_bytes: usize) -> Self {
+        let block_size = dev.block_size();
+        let cache = Mutex::new(BlockCache::new(block_size, max_cache_bytes));
+        Self {
+            dev,
+            block_size,
+            cache,
+        }
+    }
+
+    /// Returns `(hits, misses, cached_blocks)` for observability and tests.
+    pub async fn cache_stats(&self) -> (u64, u64, usize) {
+        let cache = self.cache.lock().await;
+        (cache.hits(), cache.misses(), cache.len())
     }
 
     async fn read_blocks(&self, offset: u64, len: usize) -> Result<(Vec<u8>, usize)> {
@@ -40,15 +91,99 @@ impl BlockBuffer {
         let start_block = offset / block_size;
         let end_block = (end_offset - 1) / block_size;
         let num_blocks = end_block - start_block + 1;
-        let temp_len = usize::try_from(num_blocks)
-            .ok()
-            .and_then(|n| n.checked_mul(self.block_size))
+        let block_count = usize::try_from(num_blocks).map_err(|_| IoError::OutOfBounds)?;
+        let temp_len = block_count
+            .checked_mul(self.block_size)
             .ok_or(IoError::OutOfBounds)?;
 
         let mut temp_buf = vec![0u8; temp_len];
-        self.dev.read(start_block, &mut temp_buf).await?;
-
+        let mut hit_mask = vec![false; block_count];
+        let (hits, gen_before, capacity) = {
+            let mut cache = self.cache.lock().await;
+            let hits = cache.fill_hits(start_block, &mut temp_buf, &mut hit_mask);
+            (hits, cache.generation(), cache.capacity())
+        };
         let start = (offset % block_size) as usize;
+        if hits == hit_mask.len() {
+            return Ok((temp_buf, start));
+        }
+
+        let ra_target =
+            compute_readahead_blocks(self.block_size, DEFAULT_READAHEAD_BYTES).min(capacity as u64);
+
+        while let Some((run_start, run_len)) = next_miss_run(&hit_mask) {
+            let run_block = start_block
+                .checked_add(run_start as u64)
+                .ok_or(IoError::OutOfBounds)?;
+            let byte_start = run_start * self.block_size;
+            let byte_end = (run_start + run_len) * self.block_size;
+
+            let fetch_blocks = if capacity > 0 && (run_len as u64) < ra_target {
+                match self.dev.size_bytes() {
+                    Some(dev_bytes) => {
+                        let dev_blocks = dev_bytes / block_size;
+                        if run_block < dev_blocks {
+                            ra_target.min(dev_blocks - run_block).max(run_len as u64)
+                        } else {
+                            run_len as u64
+                        }
+                    }
+                    // Never speculatively over-read devices without a known size.
+                    None => run_len as u64,
+                }
+            } else {
+                run_len as u64
+            };
+
+            let mut filled_from_ra = false;
+            if fetch_blocks > run_len as u64
+                && let Some(ra_len) = usize::try_from(fetch_blocks)
+                    .ok()
+                    .and_then(|n| n.checked_mul(self.block_size))
+                && run_block.checked_add(fetch_blocks).is_some()
+            {
+                let mut ra_buf = vec![0u8; ra_len];
+                if self.dev.read(run_block, &mut ra_buf).await.is_ok() {
+                    let req_bytes = byte_end - byte_start;
+                    temp_buf[byte_start..byte_end].copy_from_slice(&ra_buf[..req_bytes]);
+                    hit_mask[run_start..run_start + run_len].fill(true);
+
+                    let cover_end = hit_mask
+                        .len()
+                        .min(run_start.saturating_add(fetch_blocks as usize));
+                    for rel in run_len..(cover_end - run_start) {
+                        let slot = run_start + rel;
+                        if !hit_mask[slot] {
+                            let src_start = rel * self.block_size;
+                            let dst_start = slot * self.block_size;
+                            temp_buf[dst_start..dst_start + self.block_size]
+                                .copy_from_slice(&ra_buf[src_start..src_start + self.block_size]);
+                            hit_mask[slot] = true;
+                        }
+                    }
+
+                    let mut cache = self.cache.lock().await;
+                    if cache.generation() == gen_before {
+                        cache.insert_range(run_block, &ra_buf);
+                    }
+                    filled_from_ra = true;
+                }
+            }
+
+            if !filled_from_ra {
+                self.dev
+                    .read(run_block, &mut temp_buf[byte_start..byte_end])
+                    .await?;
+                if capacity > 0 {
+                    let mut cache = self.cache.lock().await;
+                    if cache.generation() == gen_before {
+                        cache.insert_range(run_block, &temp_buf[byte_start..byte_end]);
+                    }
+                }
+                hit_mask[run_start..run_start + run_len].fill(true);
+            }
+        }
+
         Ok((temp_buf, start))
     }
 
@@ -97,7 +232,23 @@ impl BlockBuffer {
         let end_offset = offset.checked_add(len as u64).ok_or(IoError::OutOfBounds)?;
         let start_block = offset / block_size;
         if offset.is_multiple_of(block_size) && (len as u64).is_multiple_of(block_size) {
-            return self.dev.write(start_block, buf).await;
+            let num_blocks = (len as u64) / block_size;
+            return match self.dev.write(start_block, buf).await {
+                Ok(()) => {
+                    self.cache
+                        .lock()
+                        .await
+                        .write_through_range(start_block, buf);
+                    Ok(())
+                }
+                Err(err) => {
+                    self.cache
+                        .lock()
+                        .await
+                        .invalidate_range(start_block, num_blocks);
+                    Err(err)
+                }
+            };
         }
         let end_block = (end_offset - 1) / block_size;
         let num_blocks_to_rw = end_block - start_block + 1;
@@ -106,11 +257,8 @@ impl BlockBuffer {
             .and_then(|n| n.checked_mul(self.block_size))
             .ok_or(IoError::OutOfBounds)?;
 
-        let mut temp_buf = vec![0u8; temp_len];
-
-        // Read all affected blocks from the device into our temporary buffer.
-        // This preserves the data in the blocks that we are not modifying.
-        self.dev.read(start_block, &mut temp_buf).await?;
+        // Read affected blocks through the cache so RMW on hot metadata skips disk I/O.
+        let (mut temp_buf, _) = self.read_blocks(start_block * block_size, temp_len).await?;
 
         // Copy the user's data into the correct position in our temporary
         // buffer.
@@ -120,9 +268,22 @@ impl BlockBuffer {
         temp_buf[start_in_temp_buf..end_in_temp_buf].copy_from_slice(buf);
 
         // Write the entire modified buffer back to the device.
-        self.dev.write(start_block, &temp_buf).await?;
-
-        Ok(())
+        match self.dev.write(start_block, &temp_buf).await {
+            Ok(()) => {
+                self.cache
+                    .lock()
+                    .await
+                    .write_through_range(start_block, &temp_buf);
+                Ok(())
+            }
+            Err(err) => {
+                self.cache
+                    .lock()
+                    .await
+                    .invalidate_range(start_block, num_blocks_to_rw);
+                Err(err)
+            }
+        }
     }
 
     /// Forwards a sync call to the underlying device.
@@ -171,6 +332,10 @@ mod tests {
 
         fn block_size(&self) -> usize {
             self.block_size
+        }
+
+        fn size_bytes(&self) -> Option<u64> {
+            Some(self.data.lock().unwrap().len() as u64)
         }
 
         async fn sync(&self) -> Result<()> {
@@ -257,6 +422,199 @@ mod tests {
         let mut out = vec![0u8; 1024];
         bb.read_at(512, &mut out).await.unwrap();
         assert_eq!(out, payload);
+        // Write-through populated blocks 1..=2 so reading them back hits cache.
+        assert_eq!(*reads.lock().unwrap(), 0);
+        let (hits, misses, cached) = bb.cache_stats().await;
+        assert_eq!((hits, misses, cached), (2, 0, 2));
+    }
+
+    #[tokio::test]
+    async fn sequential_reads_coalesce_with_readahead() {
+        struct CountingDev {
+            inner: MemBlkDev,
+            reads: Arc<Mutex<usize>>,
+        }
+        #[async_trait]
+        impl BlockDevice for CountingDev {
+            async fn read(&self, block_id: u64, buf: &mut [u8]) -> Result<()> {
+                *self.reads.lock().unwrap() += 1;
+                self.inner.read(block_id, buf).await
+            }
+            async fn write(&self, block_id: u64, buf: &[u8]) -> Result<()> {
+                self.inner.write(block_id, buf).await
+            }
+            fn block_size(&self) -> usize {
+                self.inner.block_size()
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                self.inner.size_bytes()
+            }
+            async fn sync(&self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let block_size = 4096usize;
+        let num_blocks = 64usize;
+        let mut data = vec![0u8; block_size * num_blocks];
+        for b in 0..num_blocks {
+            data[b * block_size..b * block_size + 4].copy_from_slice(&(b as u32).to_le_bytes());
+        }
+        let reads = Arc::new(Mutex::new(0usize));
+        let bb = BlockBuffer::new(Box::new(CountingDev {
+            inner: MemBlkDev {
+                data: Arc::new(Mutex::new(data)),
+                block_size,
+            },
+            reads: reads.clone(),
+        }));
+        let mut out = vec![0u8; block_size];
+        for b in 0..num_blocks {
+            bb.read_at((b * block_size) as u64, &mut out).await.unwrap();
+            assert_eq!(&out[..4], &(b as u32).to_le_bytes());
+        }
+        // 64 sequential 4 KiB reads coalesce into 4 x 64 KiB read-ahead calls.
+        assert_eq!(*reads.lock().unwrap(), 4);
+        let (hits, misses, cached) = bb.cache_stats().await;
+        assert_eq!((hits, misses, cached), (60, 4, 64));
+
+        // Second pass is 100% served from cache.
+        for b in 0..num_blocks {
+            bb.read_at((b * block_size) as u64, &mut out).await.unwrap();
+        }
+        assert_eq!(*reads.lock().unwrap(), 4);
+    }
+
+    #[tokio::test]
+    async fn readahead_clamps_to_eof_and_skips_unsized_devices() {
+        struct UnsizedExactDev {
+            inner: MemBlkDev,
+            reads: Arc<Mutex<usize>>,
+        }
+        #[async_trait]
+        impl BlockDevice for UnsizedExactDev {
+            async fn read(&self, block_id: u64, buf: &mut [u8]) -> Result<()> {
+                assert_eq!(buf.len(), self.inner.block_size());
+                *self.reads.lock().unwrap() += 1;
+                self.inner.read(block_id, buf).await
+            }
+            async fn write(&self, block_id: u64, buf: &[u8]) -> Result<()> {
+                self.inner.write(block_id, buf).await
+            }
+            fn block_size(&self) -> usize {
+                self.inner.block_size()
+            }
+            async fn sync(&self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let reads = Arc::new(Mutex::new(0usize));
+        let unsized_bb = BlockBuffer::new(Box::new(UnsizedExactDev {
+            inner: MemBlkDev {
+                data: Arc::new(Mutex::new(vec![0x77u8; 4096])),
+                block_size: 512,
+            },
+            reads: reads.clone(),
+        }));
+        let mut buf = [0u8; 512];
+        unsized_bb.read_at(3584, &mut buf).await.unwrap();
+        assert_eq!(buf, [0x77u8; 512]);
         assert_eq!(*reads.lock().unwrap(), 1);
+        unsized_bb.read_at(3584, &mut buf).await.unwrap();
+        assert_eq!(*reads.lock().unwrap(), 1);
+
+        // Sized read near EOF clamps cleanly to remaining 3 blocks.
+        let sized_bb = BlockBuffer::new(Box::new(MemBlkDev {
+            data: Arc::new(Mutex::new(vec![0x33u8; 3 * 512])),
+            block_size: 512,
+        }));
+        sized_bb.read_at(512, &mut buf).await.unwrap();
+        assert_eq!(buf, [0x33u8; 512]);
+        let (_, _, cached) = sized_bb.cache_stats().await;
+        assert_eq!(cached, 2);
+    }
+
+    #[tokio::test]
+    async fn eviction_rmw_coherence_and_error_non_poisoning() {
+        struct FaultyDev {
+            inner: MemBlkDev,
+            fail_read_gt_block: Arc<Mutex<bool>>,
+            fail_all_reads: Arc<Mutex<bool>>,
+            fail_all_writes: Arc<Mutex<bool>>,
+        }
+        #[async_trait]
+        impl BlockDevice for FaultyDev {
+            async fn read(&self, block_id: u64, buf: &mut [u8]) -> Result<()> {
+                if *self.fail_all_reads.lock().unwrap() {
+                    return Err(IoError::OutOfBounds.into());
+                }
+                if *self.fail_read_gt_block.lock().unwrap() && buf.len() > self.inner.block_size() {
+                    return Err(IoError::OutOfBounds.into());
+                }
+                self.inner.read(block_id, buf).await
+            }
+            async fn write(&self, block_id: u64, buf: &[u8]) -> Result<()> {
+                if *self.fail_all_writes.lock().unwrap() {
+                    return Err(IoError::OutOfBounds.into());
+                }
+                self.inner.write(block_id, buf).await
+            }
+            fn block_size(&self) -> usize {
+                self.inner.block_size()
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                self.inner.size_bytes()
+            }
+            async fn sync(&self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let data = Arc::new(Mutex::new(vec![0x11u8; 16 * 64]));
+        let fail_ra = Arc::new(Mutex::new(false));
+        let fail_r = Arc::new(Mutex::new(false));
+        let fail_w = Arc::new(Mutex::new(false));
+        let bb = BlockBuffer::with_cache_bytes(
+            Box::new(FaultyDev {
+                inner: MemBlkDev {
+                    data: data.clone(),
+                    block_size: 64,
+                },
+                fail_read_gt_block: fail_ra.clone(),
+                fail_all_reads: fail_r.clone(),
+                fail_all_writes: fail_w.clone(),
+            }),
+            4 * 64,
+        );
+        // Eviction caps cached entries at 4 blocks.
+        let mut blk = [0u8; 64];
+        for b in 0..8 {
+            bb.read_at((b * 64) as u64, &mut blk).await.unwrap();
+        }
+        let (_, _, cached) = bb.cache_stats().await;
+        assert!(cached <= 4);
+
+        // Failed read caches nothing and subsequent healthy read succeeds.
+        *fail_r.lock().unwrap() = true;
+        assert!(bb.read_at(10 * 64, &mut blk).await.is_err());
+        *fail_r.lock().unwrap() = false;
+
+        // Read-ahead failure falls back cleanly to exact single-block read.
+        *fail_ra.lock().unwrap() = true;
+        bb.read_at(10 * 64, &mut blk).await.unwrap();
+        assert_eq!(blk, [0x11u8; 64]);
+        *fail_ra.lock().unwrap() = false;
+
+        // Unaligned RMW updates cache coherently.
+        bb.write_at(10 * 64 + 4, &[0xDE, 0xAD]).await.unwrap();
+        let mut two = [0u8; 2];
+        bb.read_at(10 * 64 + 4, &mut two).await.unwrap();
+        assert_eq!(two, [0xDE, 0xAD]);
+
+        // Failed write invalidates cached entry so next read reflects backing store.
+        *fail_w.lock().unwrap() = true;
+        assert!(bb.write_at(10 * 64, &[0xFF; 64]).await.is_err());
+        *fail_w.lock().unwrap() = false;
+        data.lock().unwrap()[10 * 64] = 0x42;
+        bb.read_at(10 * 64, &mut blk).await.unwrap();
+        assert_eq!(blk[0], 0x42);
     }
 }

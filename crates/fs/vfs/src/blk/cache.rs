@@ -10,8 +10,35 @@ use alloc::{collections::BTreeMap, vec::Vec};
 
 /// Default per-device block cache budget (`8 MiB`).
 pub const DEFAULT_BLOCK_CACHE_BYTES: usize = 8 * 1024 * 1024;
+/// Default `BlockBuffer` cache budget (`64 MiB`, `16,384` blocks at `4 KiB`).
+pub const DEFAULT_BUFFER_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// Default contiguous read-ahead window in bytes (`64 KiB`, matching
+/// `virtio-blk`'s `MAX_CHUNK_BYTES`).
+pub const DEFAULT_READAHEAD_BYTES: usize = 64 * 1024;
+/// Hard upper bound on blocks fetched in one contiguous read-ahead window.
+pub const MAX_READAHEAD_BLOCKS: u64 = 16;
 /// Hard upper bound on cached block slots regardless of sector size.
 pub const MAX_BLOCK_CACHE_SLOTS: usize = 16_384;
+
+/// Computes the target read-ahead window in blocks for `max_bytes`.
+///
+/// Returns `0` when `block_size == 0`, otherwise clamps to
+/// `1..=MAX_READAHEAD_BLOCKS` and never exceeds `max_bytes / block_size` when
+/// `max_bytes >= block_size`.
+#[must_use]
+pub const fn compute_readahead_blocks(block_size: usize, max_bytes: usize) -> u64 {
+    if block_size == 0 {
+        return 0;
+    }
+    let blocks = (max_bytes / block_size) as u64;
+    if blocks == 0 {
+        1
+    } else if blocks > MAX_READAHEAD_BLOCKS {
+        MAX_READAHEAD_BLOCKS
+    } else {
+        blocks
+    }
+}
 
 /// Computes the bounded slot capacity for a block cache of `max_bytes`.
 ///
@@ -305,7 +332,21 @@ mod tests {
             compute_cache_capacity(4096, DEFAULT_BLOCK_CACHE_BYTES),
             2048
         );
+        assert_eq!(
+            compute_cache_capacity(4096, DEFAULT_BUFFER_CACHE_BYTES),
+            MAX_BLOCK_CACHE_SLOTS
+        );
         assert_eq!(compute_cache_capacity(1, usize::MAX), MAX_BLOCK_CACHE_SLOTS);
+        assert_eq!(compute_readahead_blocks(0, DEFAULT_READAHEAD_BYTES), 0);
+        assert_eq!(
+            compute_readahead_blocks(4096, DEFAULT_READAHEAD_BYTES),
+            MAX_READAHEAD_BLOCKS
+        );
+        assert_eq!(
+            compute_readahead_blocks(512, DEFAULT_READAHEAD_BYTES),
+            MAX_READAHEAD_BLOCKS
+        );
+        assert_eq!(compute_readahead_blocks(8192, 4096), 1);
 
         assert_eq!(next_miss_run(&[true, true]), None);
         assert_eq!(next_miss_run(&[false, false, true, false]), Some((0, 2)));
@@ -390,6 +431,27 @@ mod kani_proofs {
             assert_eq!(cap, 0);
         } else {
             assert!(cap <= max_bytes >> shift);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_compute_readahead_blocks_bounded() {
+        let shift: u8 = kani::any::<u8>() & 0x0F;
+        let block_size: usize = if kani::any::<bool>() {
+            0
+        } else {
+            1usize << shift
+        };
+        let max_bytes: usize = kani::any();
+        let ra = compute_readahead_blocks(block_size, max_bytes);
+        if block_size == 0 {
+            assert_eq!(ra, 0);
+        } else {
+            assert!(ra >= 1 && ra <= MAX_READAHEAD_BLOCKS);
+            let cap = (max_bytes >> shift) as u64;
+            if cap > 0 {
+                assert!(ra <= cap);
+            }
         }
     }
 
