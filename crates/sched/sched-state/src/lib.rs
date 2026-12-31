@@ -175,36 +175,70 @@ impl TaskStateMachine {
 
     /// Attempts to initiate sleep (`Running`/`Runnable` -> `PendingSleep`).
     ///
-    /// Returns `true` if sleep was initiated (or the task is finished), or
-    /// `false` if a concurrent wake cleared `Woken` back to `Running`.
+    /// Returns `true` if sleep was initiated or deactivation is already pending
+    /// or complete (`PendingStop`, `PendingSleep`, `Stopped`, `Sleeping`,
+    /// `Finished`), preserving any concurrent stop/finish state without
+    /// panicking. Returns `false` if a concurrent wake cleared `Woken` back to
+    /// `Running`.
     #[must_use]
     pub fn try_pending_sleep(&self) -> bool {
-        let state = self.0.load(Ordering::Acquire);
-        match state {
-            TaskState::Running | TaskState::Runnable => {
-                match self.0.compare_exchange(
-                    state,
-                    TaskState::PendingSleep,
-                    Ordering::Release,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => true,
-                    Err(TaskState::Woken) => {
-                        self.0.store(TaskState::Running, Ordering::Release);
-                        false
-                    }
-                    Err(TaskState::Finished) => true,
-                    Err(s) => {
-                        unreachable!("Unexpected task state {s:?} during pending_sleep transition")
+        loop {
+            let state = self.0.load(Ordering::Acquire);
+            match state {
+                TaskState::Running | TaskState::Runnable => {
+                    match self.0.compare_exchange(
+                        state,
+                        TaskState::PendingSleep,
+                        Ordering::Release,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => return true,
+                        Err(TaskState::Woken) => {
+                            if self
+                                .0
+                                .compare_exchange(
+                                    TaskState::Woken,
+                                    TaskState::Running,
+                                    Ordering::AcqRel,
+                                    Ordering::Acquire,
+                                )
+                                .is_ok()
+                            {
+                                return false;
+                            }
+                            continue;
+                        }
+                        Err(TaskState::Running | TaskState::Runnable) => continue,
+                        Err(
+                            TaskState::PendingStop
+                            | TaskState::PendingSleep
+                            | TaskState::Stopped
+                            | TaskState::Sleeping
+                            | TaskState::Finished,
+                        ) => return true,
                     }
                 }
+                TaskState::Woken => {
+                    if self
+                        .0
+                        .compare_exchange(
+                            TaskState::Woken,
+                            TaskState::Running,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                TaskState::PendingStop
+                | TaskState::PendingSleep
+                | TaskState::Stopped
+                | TaskState::Sleeping
+                | TaskState::Finished => return true,
             }
-            TaskState::Woken => {
-                self.0.store(TaskState::Running, Ordering::Release);
-                false
-            }
-            TaskState::Finished => true,
-            s => unreachable!("Unexpected task state {s:?} during pending_sleep transition"),
         }
     }
 
@@ -214,22 +248,57 @@ impl TaskStateMachine {
     /// or `false` if a concurrent wake cleared `Woken` back to `Running`.
     #[must_use]
     pub fn try_pending_stop(&self) -> bool {
-        let state = self.0.load(Ordering::Acquire);
-        match state {
-            TaskState::Running | TaskState::Runnable => self
-                .0
-                .compare_exchange(
-                    state,
-                    TaskState::PendingStop,
-                    Ordering::Release,
-                    Ordering::Acquire,
-                )
-                .is_ok(),
-            TaskState::Woken => {
-                self.0.store(TaskState::Running, Ordering::Release);
-                false
+        loop {
+            let state = self.0.load(Ordering::Acquire);
+            match state {
+                TaskState::Running | TaskState::Runnable => {
+                    match self.0.compare_exchange(
+                        state,
+                        TaskState::PendingStop,
+                        Ordering::Release,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => return true,
+                        Err(TaskState::Running | TaskState::Runnable) => continue,
+                        Err(TaskState::Woken) => {
+                            if self
+                                .0
+                                .compare_exchange(
+                                    TaskState::Woken,
+                                    TaskState::Running,
+                                    Ordering::AcqRel,
+                                    Ordering::Acquire,
+                                )
+                                .is_ok()
+                            {
+                                return false;
+                            }
+                            continue;
+                        }
+                        Err(_) => return true,
+                    }
+                }
+                TaskState::Woken => {
+                    if self
+                        .0
+                        .compare_exchange(
+                            TaskState::Woken,
+                            TaskState::Running,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                TaskState::PendingStop
+                | TaskState::PendingSleep
+                | TaskState::Stopped
+                | TaskState::Sleeping
+                | TaskState::Finished => return true,
             }
-            _ => true,
         }
     }
 
@@ -512,6 +581,45 @@ mod tests {
     }
 
     #[test]
+    fn pending_sleep_preserves_pending_stop_and_deactivates_stopped() {
+        let sm = TaskStateMachine::new();
+        sm.activate();
+        assert!(sm.try_pending_stop());
+        assert_eq!(sm.load(Ordering::Acquire), TaskState::PendingStop);
+
+        // Concurrent sleep attempt must preserve PendingStop and yield cleanly.
+        assert!(sm.try_pending_sleep());
+        assert_eq!(sm.load(Ordering::Acquire), TaskState::PendingStop);
+
+        assert!(sm.finalize_deactivation());
+        assert_eq!(sm.load(Ordering::Acquire), TaskState::Stopped);
+        assert!(sm.try_pending_sleep());
+        assert_eq!(sm.load(Ordering::Acquire), TaskState::Stopped);
+
+        assert_eq!(sm.wake(), WakerAction::Enqueue);
+        assert_eq!(sm.load(Ordering::Acquire), TaskState::Runnable);
+    }
+
+    #[test]
+    fn pending_sleep_is_idempotent_on_deactivated_states() {
+        let sm = TaskStateMachine::new();
+        sm.activate();
+        assert!(sm.try_pending_sleep());
+        assert_eq!(sm.load(Ordering::Acquire), TaskState::PendingSleep);
+        assert!(sm.try_pending_sleep());
+        assert_eq!(sm.load(Ordering::Acquire), TaskState::PendingSleep);
+
+        assert!(sm.finalize_deactivation());
+        assert_eq!(sm.load(Ordering::Acquire), TaskState::Sleeping);
+        assert!(sm.try_pending_sleep());
+        assert_eq!(sm.load(Ordering::Acquire), TaskState::Sleeping);
+
+        sm.finish();
+        assert!(sm.try_pending_sleep());
+        assert_eq!(sm.load(Ordering::Acquire), TaskState::Finished);
+    }
+
+    #[test]
     fn idle_step_halts_only_when_idle_and_empty() {
         assert_eq!(decide_idle_step(true, false), IdleAction::SleepUntilIrq);
         assert_eq!(decide_idle_step(true, true), IdleAction::Reschedule);
@@ -532,5 +640,37 @@ mod kani_proofs {
         assert_eq!(act == IdleAction::SleepUntilIrq, is_idle && !has_work);
         assert_eq!(act == IdleAction::Reschedule, is_idle && has_work);
         assert_eq!(act == IdleAction::ReturnToUser, !is_idle);
+    }
+
+    #[kani::proof]
+    fn kani_pending_sleep_preserves_stop_and_sleep_states() {
+        let idx: u8 = kani::any();
+        let initial = match idx & 7 {
+            0 => TaskState::Running,
+            1 => TaskState::Runnable,
+            2 => TaskState::Woken,
+            3 => TaskState::Stopped,
+            4 => TaskState::Sleeping,
+            5 => TaskState::Finished,
+            6 => TaskState::PendingSleep,
+            _ => TaskState::PendingStop,
+        };
+        let sm = TaskStateMachine(AtomicTaskState::new(initial));
+        let slept = sm.try_pending_sleep();
+        let after = sm.load(Ordering::Acquire);
+        match initial {
+            TaskState::Running | TaskState::Runnable => {
+                assert!(slept);
+                assert_eq!(after, TaskState::PendingSleep);
+            }
+            TaskState::Woken => {
+                assert!(!slept);
+                assert_eq!(after, TaskState::Running);
+            }
+            other => {
+                assert!(slept);
+                assert_eq!(after, other);
+            }
+        }
     }
 }

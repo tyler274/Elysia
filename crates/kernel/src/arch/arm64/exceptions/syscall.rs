@@ -65,8 +65,8 @@ use crate::{
         memfd_secret::sys_memfd_secret,
         mincore::sys_mincore,
         mmap::{
-            sys_madvise, sys_mmap, sys_mprotect, sys_mremap, sys_mseal, sys_msync, sys_munmap,
-            sys_pkey_alloc, sys_pkey_free, sys_pkey_mprotect,
+            sys_madvise, sys_mlockall, sys_mmap, sys_mprotect, sys_mremap, sys_mseal, sys_msync,
+            sys_munlockall, sys_munmap, sys_pkey_alloc, sys_pkey_free, sys_pkey_mprotect,
         },
         process_vm::{sys_process_vm_readv, sys_process_vm_writev},
         swap::{sys_swapoff, sys_swapon},
@@ -980,6 +980,8 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         0xe1 => sys_swapoff(&ctx, TUA::from_value(arg1 as _)).await,
         0xe2 => sys_mprotect(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3 as _),
         0xe3 => sys_msync(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3).await,
+        0xe6 => sys_mlockall(&ctx, arg1 as _),
+        0xe7 => sys_munlockall(&ctx),
         0xe8 => sys_mincore(&ctx, arg1, arg2 as _, TUA::from_value(arg3 as _)).await,
         0xe9 => sys_madvise(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3 as _).await,
         0xf1 => {

@@ -748,3 +748,24 @@ pub async fn sys_madvise(ctx: &ProcessCtx, addr: VA, len: usize, advice: i32) ->
         _ => Err(KernelError::InvalidValue),
     }
 }
+
+/// Validates and records `mlockall(2)` flags on the calling process VM.
+pub fn sys_mlockall(ctx: &ProcessCtx, flags: i32) -> Result<usize> {
+    elysia_lib::memory::proc_vm::validate_mlockall_flags(flags)?;
+    ctx.shared()
+        .vm
+        .shared_vm()
+        .lock_save_irq()
+        .set_mlockall_flags(flags);
+    Ok(0)
+}
+
+/// Clears any active `mlockall(2)` flags on the calling process VM.
+pub fn sys_munlockall(ctx: &ProcessCtx) -> Result<usize> {
+    ctx.shared()
+        .vm
+        .shared_vm()
+        .lock_save_irq()
+        .set_mlockall_flags(0);
+    Ok(0)
+}

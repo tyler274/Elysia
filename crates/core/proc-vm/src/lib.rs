@@ -30,10 +30,34 @@ pub mod write_watch;
 
 const BRK_PERMISSIONS: VMAPermissions = VMAPermissions::rw();
 
+/// Linux `mlockall(2)` flag: lock all pages currently mapped into the address space.
+pub const MCL_CURRENT: i32 = 1;
+/// Linux `mlockall(2)` flag: lock all pages that become mapped in the future.
+pub const MCL_FUTURE: i32 = 2;
+/// Linux `mlockall(2)` flag: lock pages on fault rather than eagerly.
+pub const MCL_ONFAULT: i32 = 4;
+/// Bitmask of all recognized `mlockall(2)` flags.
+pub const MCL_VALID_MASK: i32 = MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT;
+
+/// Validates `mlockall(2)` flags against Linux ABI rules.
+///
+/// Rejects zero flags, unrecognized bits (including negative values), and
+/// `MCL_ONFAULT` without either `MCL_CURRENT` or `MCL_FUTURE`.
+pub const fn validate_mlockall_flags(flags: i32) -> Result<()> {
+    if flags == 0 || (flags & !MCL_VALID_MASK) != 0 {
+        return Err(KernelError::InvalidValue);
+    }
+    if flags == MCL_ONFAULT {
+        return Err(KernelError::InvalidValue);
+    }
+    Ok(())
+}
+
 /// The virtual memory state of a user-space process.
 pub struct ProcessVM<AS: UserAddressSpace> {
     mm: MemoryMap<AS>,
     brk: VirtMemoryRegion,
+    mlockall_flags: i32,
 }
 
 impl<AS: UserAddressSpace> ProcessVM<AS> {
@@ -46,7 +70,11 @@ impl<AS: UserAddressSpace> ProcessVM<AS> {
 
         let brk = VirtMemoryRegion::new(vma.region.end_address().align_up(PAGE_SIZE), 0);
 
-        Self { mm, brk }
+        Self {
+            mm,
+            brk,
+            mlockall_flags: 0,
+        }
     }
 
     /// Constructs a new Process VM structure from the given VMA. The heap is
@@ -58,7 +86,11 @@ impl<AS: UserAddressSpace> ProcessVM<AS> {
 
         let brk = VirtMemoryRegion::new(vma.region.end_address().align_up(PAGE_SIZE), 0);
 
-        Ok(Self { mm, brk })
+        Ok(Self {
+            mm,
+            brk,
+            mlockall_flags: 0,
+        })
     }
 
     /// Constructs a `ProcessVM` from an existing memory map.
@@ -77,6 +109,7 @@ impl<AS: UserAddressSpace> ProcessVM<AS> {
         Self {
             mm: map,
             brk: VirtMemoryRegion::new(brk, 0),
+            mlockall_flags: 0,
         }
     }
 
@@ -85,6 +118,7 @@ impl<AS: UserAddressSpace> ProcessVM<AS> {
         Ok(Self {
             mm: MemoryMap::new()?,
             brk: VirtMemoryRegion::empty(),
+            mlockall_flags: 0,
         })
     }
 
@@ -185,11 +219,24 @@ impl<AS: UserAddressSpace> ProcessVM<AS> {
     }
 
     /// Clones this process VM, marking all writable pages as copy-on-write.
+    ///
+    /// Per Linux `mlockall(2)`, memory locks are not inherited across `fork`.
     pub fn clone_as_cow(&mut self) -> Result<Self> {
         Ok(Self {
             mm: self.mm.clone_as_cow()?,
             brk: self.brk,
+            mlockall_flags: 0,
         })
+    }
+
+    /// Returns the active `mlockall(2)` flag mask for this process VM.
+    pub fn mlockall_flags(&self) -> i32 {
+        self.mlockall_flags
+    }
+
+    /// Updates the active `mlockall(2)` flag mask for this process VM.
+    pub fn set_mlockall_flags(&mut self, flags: i32) {
+        self.mlockall_flags = flags;
     }
 }
 
@@ -377,5 +424,40 @@ mod tests {
         // And the break should not have grown at all
         assert_eq!(vm.brk.size(), 0);
         assert_eq!(vm.current_brk(), initial_brk_start);
+    }
+
+    #[test]
+    fn test_mlockall_flag_validation_and_fork_reset() {
+        assert!(matches!(
+            validate_mlockall_flags(0),
+            Err(KernelError::InvalidValue)
+        ));
+        assert!(matches!(
+            validate_mlockall_flags(MCL_ONFAULT),
+            Err(KernelError::InvalidValue)
+        ));
+        assert!(matches!(
+            validate_mlockall_flags(1 << 3),
+            Err(KernelError::InvalidValue)
+        ));
+        assert!(matches!(
+            validate_mlockall_flags(-1),
+            Err(KernelError::InvalidValue)
+        ));
+        assert!(validate_mlockall_flags(MCL_CURRENT).is_ok());
+        assert!(validate_mlockall_flags(MCL_FUTURE).is_ok());
+        assert!(validate_mlockall_flags(MCL_CURRENT | MCL_FUTURE).is_ok());
+        assert!(validate_mlockall_flags(MCL_CURRENT | MCL_ONFAULT).is_ok());
+        assert!(validate_mlockall_flags(MCL_FUTURE | MCL_ONFAULT).is_ok());
+        assert!(validate_mlockall_flags(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT).is_ok());
+
+        let mut vm = setup_vm();
+        assert_eq!(vm.mlockall_flags(), 0);
+        vm.set_mlockall_flags(MCL_CURRENT | MCL_FUTURE);
+        assert_eq!(vm.mlockall_flags(), MCL_CURRENT | MCL_FUTURE);
+        let child = vm.clone_as_cow().unwrap();
+        assert_eq!(child.mlockall_flags(), 0);
+        vm.set_mlockall_flags(0);
+        assert_eq!(vm.mlockall_flags(), 0);
     }
 }
