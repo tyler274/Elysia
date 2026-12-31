@@ -14,7 +14,7 @@
 #![forbid(unsafe_code)]
 
 use async_trait::async_trait;
-use elysia_core::error::Result;
+use elysia_core::{error::Result, test::MockCpuOps};
 use vfs::{BlockDevice, FileType, Inode, blk::buffer::BlockBuffer};
 use std::{cell::RefCell, future::Future, sync::Arc};
 
@@ -71,7 +71,7 @@ impl BlockDevice for MemDev {
     }
 }
 
-fn device(data: &[u8]) -> BlockBuffer {
+fn device(data: &[u8]) -> BlockBuffer<MockCpuOps> {
     let len = data.len().min(MAX_IMAGE_BYTES);
     BlockBuffer::new(Box::new(MemDev(data[..len].to_vec())))
 }
@@ -134,7 +134,7 @@ pub fn squashfs_mount(data: &[u8]) {
     use fs_squashfs::SquashFs;
     use vfs::Filesystem;
     block_on(async {
-        if let Ok(fs) = SquashFs::new(device(data), 1).await {
+        if let Ok(fs) = SquashFs::<MockCpuOps>::new(device(data), 1).await {
             let _ = fs.statfs().await;
             mount_and_walk(fs.root_inode().await).await;
         }
@@ -146,7 +146,7 @@ pub fn fat32_mount(data: &[u8]) {
     use fs_fat32::Fat32Filesystem;
     use vfs::Filesystem;
     block_on(async {
-        if let Ok(fs) = Fat32Filesystem::new(device(data), 1).await {
+        if let Ok(fs) = Fat32Filesystem::<MockCpuOps>::new(device(data), 1).await {
             let _ = fs.statfs().await;
             mount_and_walk(fs.root_inode().await).await;
         }
@@ -155,7 +155,6 @@ pub fn fat32_mount(data: &[u8]) {
 
 /// Mounts `data` as ext4 (read-only use) and walks the tree.
 pub fn ext4_mount(data: &[u8]) {
-    use elysia_core::test::MockCpuOps;
     use fs_ext4::Ext4Filesystem;
     use vfs::Filesystem;
     block_on(async {

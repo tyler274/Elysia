@@ -18,45 +18,22 @@ use sync::mutex::Mutex;
 
 use alloc::{boxed::Box, vec, vec::Vec};
 
-/// Non-IRQ-masking `CpuOps` marker for [`BlockBuffer`]'s async cache mutex.
-///
-/// The mutex guard is only held across short, pure in-memory cache operations
-/// (never across `.await` points and never from interrupt context).
-struct CacheLockCpu;
-
-impl CpuOps for CacheLockCpu {
-    type InterruptFlags = ();
-
-    fn id() -> usize {
-        0
-    }
-
-    fn halt() -> ! {
-        loop {
-            core::hint::spin_loop();
-        }
-    }
-
-    fn disable_interrupts() -> Self::InterruptFlags {}
-
-    fn restore_interrupt_state(_flags: Self::InterruptFlags) {}
-
-    fn enable_interrupts() {}
-}
-
 /// A cached buffer providing byte-level access to an underlying [`BlockDevice`].
 ///
 /// Translates byte offsets and lengths into block-based operations backed by a
 /// bounded write-through [`BlockCache`] (default `64 MiB` / `16,384` `4 KiB`
 /// blocks, allocated lazily) with contiguous read-ahead up to `64 KiB` (`16`
 /// blocks) on sized devices.
-pub struct BlockBuffer {
+///
+/// Parameterized by `CPU: CpuOps` so the internal cache mutex uses real
+/// IRQ-save/restore (`SpinLockIrq`) on preemptive SMP kernels.
+pub struct BlockBuffer<CPU: CpuOps> {
     dev: Box<dyn BlockDevice>,
     block_size: usize,
-    cache: Mutex<BlockCache, CacheLockCpu>,
+    cache: Mutex<BlockCache, CPU>,
 }
 
-impl BlockBuffer {
+impl<CPU: CpuOps> BlockBuffer<CPU> {
     /// Creates a new `BlockBuffer` with the default `64 MiB` (`16,384`-slot)
     /// write-through block cache.
     pub fn new(dev: Box<dyn BlockDevice>) -> Self {
@@ -305,6 +282,8 @@ mod tests {
     use super::*;
     use alloc::sync::Arc;
     use async_trait::async_trait;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use elysia_core::test::MockCpuOps;
     use std::sync::Mutex;
 
     struct MemBlkDev {
@@ -367,7 +346,7 @@ mod tests {
             data: backing.clone(),
             block_size: 8,
         };
-        let bb = BlockBuffer::new(Box::new(dev));
+        let bb = BlockBuffer::<MockCpuOps>::new(Box::new(dev));
 
         let hdr = TestHeader {
             magic: 0xDEAD_BEEF,
@@ -417,7 +396,7 @@ mod tests {
             }
         }
         let reads = Arc::new(Mutex::new(0usize));
-        let bb = BlockBuffer::new(Box::new(CountingDev {
+        let bb = BlockBuffer::<MockCpuOps>::new(Box::new(CountingDev {
             inner: MemBlkDev {
                 data: Arc::new(Mutex::new(vec![0xAAu8; 4096])),
                 block_size: 512,
@@ -468,7 +447,7 @@ mod tests {
             data[b * block_size..b * block_size + 4].copy_from_slice(&(b as u32).to_le_bytes());
         }
         let reads = Arc::new(Mutex::new(0usize));
-        let bb = BlockBuffer::new(Box::new(CountingDev {
+        let bb = BlockBuffer::<MockCpuOps>::new(Box::new(CountingDev {
             inner: MemBlkDev {
                 data: Arc::new(Mutex::new(data)),
                 block_size,
@@ -516,7 +495,7 @@ mod tests {
             }
         }
         let reads = Arc::new(Mutex::new(0usize));
-        let unsized_bb = BlockBuffer::new(Box::new(UnsizedExactDev {
+        let unsized_bb = BlockBuffer::<MockCpuOps>::new(Box::new(UnsizedExactDev {
             inner: MemBlkDev {
                 data: Arc::new(Mutex::new(vec![0x77u8; 4096])),
                 block_size: 512,
@@ -531,7 +510,7 @@ mod tests {
         assert_eq!(*reads.lock().unwrap(), 1);
 
         // Sized read near EOF clamps cleanly to remaining 3 blocks.
-        let sized_bb = BlockBuffer::new(Box::new(MemBlkDev {
+        let sized_bb = BlockBuffer::<MockCpuOps>::new(Box::new(MemBlkDev {
             data: Arc::new(Mutex::new(vec![0x33u8; 3 * 512])),
             block_size: 512,
         }));
@@ -580,7 +559,7 @@ mod tests {
         let fail_ra = Arc::new(Mutex::new(false));
         let fail_r = Arc::new(Mutex::new(false));
         let fail_w = Arc::new(Mutex::new(false));
-        let bb = BlockBuffer::with_cache_bytes(
+        let bb = BlockBuffer::<MockCpuOps>::with_cache_bytes(
             Box::new(FaultyDev {
                 inner: MemBlkDev {
                     data: data.clone(),
@@ -659,7 +638,7 @@ mod tests {
         }
         let data = Arc::new(Mutex::new(backing));
         let reads = Arc::new(Mutex::new(0usize));
-        let bb = BlockBuffer::new(Box::new(CountingDev {
+        let bb = BlockBuffer::<MockCpuOps>::new(Box::new(CountingDev {
             inner: MemBlkDev {
                 data: data.clone(),
                 block_size,
@@ -713,5 +692,75 @@ mod tests {
         assert_eq!(hits_after - hits_before, 2);
         assert_eq!(misses_after - misses_before, 1);
         assert_eq!(*reads.lock().unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn real_cpuops_masks_and_restores_irqs_on_every_mutex_op() {
+        static DISABLE_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static RESTORE_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static NEXT_TOKEN: AtomicUsize = AtomicUsize::new(1);
+        static LAST_TOKEN: AtomicUsize = AtomicUsize::new(0);
+
+        struct CountingCpu;
+
+        impl CpuOps for CountingCpu {
+            type InterruptFlags = usize;
+
+            fn id() -> usize {
+                0
+            }
+
+            fn halt() -> ! {
+                loop {
+                    core::hint::spin_loop();
+                }
+            }
+
+            fn disable_interrupts() -> Self::InterruptFlags {
+                DISABLE_CALLS.fetch_add(1, Ordering::Relaxed);
+                NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)
+            }
+
+            fn restore_interrupt_state(flags: Self::InterruptFlags) {
+                assert!(
+                    flags != 0,
+                    "restore_interrupt_state must receive saved token"
+                );
+                LAST_TOKEN.store(flags, Ordering::Relaxed);
+                RESTORE_CALLS.fetch_add(1, Ordering::Relaxed);
+            }
+
+            fn enable_interrupts() {}
+        }
+
+        let backing = Arc::new(Mutex::new(vec![0x33u8; 4 * 512]));
+        let bb = BlockBuffer::<CountingCpu>::new(Box::new(MemBlkDev {
+            data: backing,
+            block_size: 512,
+        }));
+
+        // Cache miss read (fill_hits + insert_range), cache hit read (try_read_range),
+        // and write-through write must all mask and restore IRQs symmetrically.
+        let mut buf = [0u8; 512];
+        let d0 = DISABLE_CALLS.load(Ordering::Relaxed);
+        let r0 = RESTORE_CALLS.load(Ordering::Relaxed);
+        bb.read_at(0, &mut buf).await.unwrap();
+        let d1 = DISABLE_CALLS.load(Ordering::Relaxed);
+        let r1 = RESTORE_CALLS.load(Ordering::Relaxed);
+        assert!(d1 - d0 >= 2);
+        assert_eq!(d1 - d0, r1 - r0);
+
+        bb.read_at(0, &mut buf).await.unwrap();
+        let d2 = DISABLE_CALLS.load(Ordering::Relaxed);
+        let r2 = RESTORE_CALLS.load(Ordering::Relaxed);
+        assert!(d2 - d1 >= 2);
+        assert_eq!(d2 - d1, r2 - r1);
+
+        bb.write_at(0, &[0x77u8; 512]).await.unwrap();
+        let d3 = DISABLE_CALLS.load(Ordering::Relaxed);
+        let r3 = RESTORE_CALLS.load(Ordering::Relaxed);
+        assert!(d3 - d2 >= 2);
+        assert_eq!(d3 - d2, r3 - r2);
+        assert!(LAST_TOKEN.load(Ordering::Relaxed) != 0);
     }
 }

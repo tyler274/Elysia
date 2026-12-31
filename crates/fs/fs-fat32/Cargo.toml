@@ -21,6 +21,7 @@ log = { workspace = true }
 sync = { workspace = true }
 
 [dev-dependencies]
+elysia-core = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true }
 
 [lints]

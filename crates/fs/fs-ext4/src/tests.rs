@@ -28,7 +28,7 @@ async fn extent_guard_precedes_block_io() {
         }
     }
     let dev = Ext4Device::<MockCpuOps> {
-        buffer: BlockBuffer::new(Box::new(LastSector)),
+        buffer: BlockBuffer::<MockCpuOps>::new(Box::new(LastSector)),
         fs_bytes: 4096,
         writes: Mutex::new(()),
     };
@@ -74,7 +74,7 @@ async fn transient_timeout_retries_and_ext4_err_preserves_kernel_error() {
     }
 
     let ok_dev = Ext4Device::<MockCpuOps> {
-        buffer: BlockBuffer::new(Box::new(FlakyDev {
+        buffer: BlockBuffer::<MockCpuOps>::new(Box::new(FlakyDev {
             reads: AtomicU32::new(0),
             writes: AtomicU32::new(0),
             fail_until: 2,
@@ -88,7 +88,7 @@ async fn transient_timeout_retries_and_ext4_err_preserves_kernel_error() {
     ok_dev.write_at(0, &[1, 2, 3, 4]).await.unwrap();
 
     let dead_dev = Ext4Device::<MockCpuOps> {
-        buffer: BlockBuffer::new(Box::new(FlakyDev {
+        buffer: BlockBuffer::<MockCpuOps>::new(Box::new(FlakyDev {
             reads: AtomicU32::new(0),
             writes: AtomicU32::new(0),
             fail_until: 99,
@@ -143,9 +143,12 @@ async fn mount(path: &std::path::Path) -> Arc<Ext4Filesystem<MockCpuOps>> {
         .write(true)
         .open(path)
         .unwrap();
-    Ext4Filesystem::new(BlockBuffer::new(Box::new(ImageDevice(file))), 1)
-        .await
-        .unwrap()
+    Ext4Filesystem::new(
+        BlockBuffer::<MockCpuOps>::new(Box::new(ImageDevice(file))),
+        1,
+    )
+    .await
+    .unwrap()
 }
 
 fn run(command: &mut Command, allowed: &[i32]) {

@@ -7,7 +7,7 @@ use sync::mutex::Mutex;
 use vfs::{Inode, InodeId, attr::FileAttr};
 
 use super::{
-    Cluster, Fat32Operations, FatTaskCpu,
+    Cluster, Fat32Operations,
     dir::{entry_inode_id, update_dir_entry_file_meta},
     reader::Fat32Reader,
 };
@@ -21,7 +21,7 @@ pub struct Fat32FileNode<T: Fat32Operations> {
     fs: Arc<T>,
     parent_dir: Cluster,
     dir_entry_offset: u64,
-    state: Mutex<FileMutState, FatTaskCpu>,
+    state: Mutex<FileMutState, T::Cpu>,
     id: InodeId,
 }
 
@@ -321,6 +321,8 @@ pub mod test {
     }
 
     impl Fat32Operations for MockFs {
+        type Cpu = elysia_core::test::MockCpuOps;
+
         async fn read_sector(
             &self,
             sector: Sector,

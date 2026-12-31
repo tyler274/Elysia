@@ -1588,10 +1588,12 @@ mod test {
         }
 
         let backing = Arc::new(Mutex::new(img));
-        let fs =
-            crate::Fat32Filesystem::new(BlockBuffer::new(Box::new(RwMemDev(backing.clone()))), 1)
-                .await
-                .expect("mount initial FAT32");
+        let fs = crate::Fat32Filesystem::<elysia_core::test::MockCpuOps>::new(
+            BlockBuffer::new(Box::new(RwMemDev(backing.clone()))),
+            1,
+        )
+        .await
+        .expect("mount initial FAT32");
         let root = fs.root_inode().await.expect("root");
 
         // Create temp file with LFN, write across >1 cluster, rename atomically.
@@ -1646,9 +1648,12 @@ mod test {
         drop(fs);
 
         // Remount verifies FAT0 == FAT1 byte-for-byte!
-        let fs2 = crate::Fat32Filesystem::new(BlockBuffer::new(Box::new(RwMemDev(backing))), 2)
-            .await
-            .expect("remount verifies FAT mirror consistency");
+        let fs2 = crate::Fat32Filesystem::<elysia_core::test::MockCpuOps>::new(
+            BlockBuffer::new(Box::new(RwMemDev(backing))),
+            2,
+        )
+        .await
+        .expect("remount verifies FAT mirror consistency");
         let root2 = fs2.root_inode().await.expect("root2");
         let file2 = root2
             .lookup("elysia-kernel.efi")
@@ -1777,5 +1782,123 @@ mod test {
         )
         .unwrap();
         assert_ne!((n, e), (n2, e2));
+    }
+
+    #[tokio::test]
+    async fn fat32_real_cpuops_masks_and_restores_irqs() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use elysia_core::CpuOps;
+        use std::sync::Mutex;
+        use vfs::{BlockDevice, Filesystem, blk::buffer::BlockBuffer};
+
+        static DISABLE_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static RESTORE_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static NEXT_TOKEN: AtomicUsize = AtomicUsize::new(1);
+
+        struct CountingCpu;
+
+        impl CpuOps for CountingCpu {
+            type InterruptFlags = usize;
+
+            fn id() -> usize {
+                0
+            }
+
+            fn halt() -> ! {
+                loop {
+                    core::hint::spin_loop();
+                }
+            }
+
+            fn disable_interrupts() -> Self::InterruptFlags {
+                DISABLE_CALLS.fetch_add(1, Ordering::Relaxed);
+                NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)
+            }
+
+            fn restore_interrupt_state(flags: Self::InterruptFlags) {
+                assert!(
+                    flags != 0,
+                    "restore_interrupt_state must receive saved token"
+                );
+                RESTORE_CALLS.fetch_add(1, Ordering::Relaxed);
+            }
+
+            fn enable_interrupts() {}
+        }
+
+        struct RwMemDev(Arc<Mutex<Vec<u8>>>);
+        #[async_trait]
+        impl BlockDevice for RwMemDev {
+            async fn read(&self, block_id: u64, buf: &mut [u8]) -> Result<()> {
+                let g = self.0.lock().unwrap();
+                let start = (block_id as usize) * 512;
+                buf.copy_from_slice(&g[start..start + buf.len()]);
+                Ok(())
+            }
+            async fn write(&self, block_id: u64, buf: &[u8]) -> Result<()> {
+                let mut g = self.0.lock().unwrap();
+                let start = (block_id as usize) * 512;
+                g[start..start + buf.len()].copy_from_slice(buf);
+                Ok(())
+            }
+            async fn sync(&self) -> Result<()> {
+                Ok(())
+            }
+            fn block_size(&self) -> usize {
+                512
+            }
+        }
+
+        let total_sectors = 32 + 2 + 16;
+        let mut img = vec![0u8; total_sectors * 512];
+        img[11..13].copy_from_slice(&512u16.to_le_bytes());
+        img[13] = 1;
+        img[14..16].copy_from_slice(&32u16.to_le_bytes());
+        img[16] = 2;
+        img[32..36].copy_from_slice(&(total_sectors as u32).to_le_bytes());
+        img[36..40].copy_from_slice(&1u32.to_le_bytes());
+        img[44..48].copy_from_slice(&2u32.to_le_bytes());
+        img[48..50].copy_from_slice(&1u16.to_le_bytes());
+        for fat_idx in 0..2 {
+            let base = (32 + fat_idx) * 512;
+            img[base..base + 4].copy_from_slice(&0x0FFF_FFF8u32.to_le_bytes());
+            img[base + 4..base + 8].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+            img[base + 8..base + 12].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+        }
+
+        let backing = Arc::new(Mutex::new(img));
+        let d0 = DISABLE_CALLS.load(Ordering::Relaxed);
+        let r0 = RESTORE_CALLS.load(Ordering::Relaxed);
+
+        let fs = crate::Fat32Filesystem::<CountingCpu>::new(
+            BlockBuffer::new(Box::new(RwMemDev(backing))),
+            1,
+        )
+        .await
+        .expect("mount FAT32 with CountingCpu");
+        let _ = fs.statfs().await.expect("statfs");
+        let root = fs.root_inode().await.expect("root");
+        let f = root
+            .create(
+                "boot.cfg",
+                FileType::File,
+                FilePermissions::from_bits_retain(0o644),
+                None,
+            )
+            .await
+            .expect("create");
+        assert_eq!(f.write_at(0, b"ok").await.expect("write"), 2);
+        let mut out = [0u8; 2];
+        assert_eq!(f.read_at(0, &mut out).await.expect("read"), 2);
+        assert_eq!(&out, b"ok");
+        f.sync().await.expect("sync");
+
+        let d1 = DISABLE_CALLS.load(Ordering::Relaxed);
+        let r1 = RESTORE_CALLS.load(Ordering::Relaxed);
+        assert!(
+            d1 - d0 >= 6,
+            "expected FAT32/File/BlockBuffer mutex IRQ masking"
+        );
+        assert_eq!(d1 - d0, r1 - r0, "IRQ disable/restore must stay balanced");
     }
 }

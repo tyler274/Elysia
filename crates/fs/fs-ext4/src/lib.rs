@@ -63,7 +63,7 @@ const EXT4_IO_TIMEOUT_RETRIES: u32 = 3;
 // BlockBuffer performs sector read/modify/write. Serialize those writes even
 // for distinct inodes, which may occupy the same device sector.
 struct Ext4Device<CPU: CpuOps> {
-    buffer: BlockBuffer,
+    buffer: BlockBuffer<CPU>,
     fs_bytes: u64,
     writes: Mutex<(), CPU>,
 }
@@ -1240,7 +1240,7 @@ where
     }
 
     /// Construct a new EXT4 filesystem instance.
-    pub async fn new(dev: BlockBuffer, id: u64) -> Result<Arc<Self>> {
+    pub async fn new(dev: BlockBuffer<CPU>, id: u64) -> Result<Arc<Self>> {
         // Bound all extent-derived I/O, including ext4plus's mount-time reads.
         let disk = DiskLayout::load(&dev).await?;
         let dev_arc = Arc::new(Ext4Device {
