@@ -31,6 +31,21 @@ pub(crate) fn mnt_ns_ino(task: &crate::process::Task) -> u64 {
     }
 }
 
+pub(crate) fn ns_ino(task: &crate::process::Task, ft: TaskFileType) -> u64 {
+    match ft {
+        TaskFileType::NsMnt => mnt_ns_ino(task),
+        TaskFileType::NsUser => {
+            if !task.in_user_ns.load(Ordering::Acquire) {
+                proc_fmt::INIT_USER_NS_INO
+            } else {
+                let ptr = Arc::as_ptr(&*task.user_ns.lock_save_irq()) as usize as u64;
+                proc_fmt::derived_ns_ino(proc_fmt::INIT_USER_NS_INO, ptr)
+            }
+        }
+        _ => ft.init_ns_ino().unwrap_or(proc_fmt::INIT_MNT_NS_INO),
+    }
+}
+
 pub struct ProcTaskFileInode {
     id: InodeId,
     file_type: TaskFileType,
@@ -177,7 +192,16 @@ impl ProcTaskFileInode {
             TaskFileType::Mountinfo => {
                 return Ok(crate::drivers::fs::proc::render_mountinfo(Some(&task)));
             }
-            TaskFileType::NsMnt => proc_fmt::format_ns_link("mnt", mnt_ns_ino(&task)),
+            TaskFileType::NsMnt
+            | TaskFileType::NsUser
+            | TaskFileType::NsUts
+            | TaskFileType::NsIpc
+            | TaskFileType::NsPid
+            | TaskFileType::NsNet
+            | TaskFileType::NsCgroup => {
+                let kind = self.file_type.ns_kind_name().unwrap_or("mnt");
+                proc_fmt::format_ns_link(kind, ns_ino(&task, self.file_type))
+            }
         };
         Ok(text.into_bytes())
     }
@@ -313,13 +337,16 @@ impl Inode for ProcTaskFileInode {
                 .as_ref()
                 .map(|e| e.as_str().to_string().into())
                 .ok_or_else(|| FsError::NotFound.into()),
-            TaskFileType::NsMnt => Ok(proc_fmt::format_ns_link("mnt", mnt_ns_ino(&task)).into()),
+            ft if ft.is_ns_link() => {
+                let kind = ft.ns_kind_name().unwrap_or("mnt");
+                Ok(proc_fmt::format_ns_link(kind, ns_ino(&task, ft)).into())
+            }
             _ => Err(KernelError::NotSupported),
         }
     }
 
     async fn follow_link(&self) -> elysia_lib::error::Result<Option<Arc<dyn Inode>>> {
-        Ok(matches!(self.file_type, TaskFileType::NsMnt).then(|| {
+        Ok(self.file_type.is_ns_link().then(|| {
             crate::drivers::fs::proc::ProcTextFile::new(self.id, 0o444, Vec::new) as Arc<dyn Inode>
         }))
     }

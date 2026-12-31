@@ -14,7 +14,7 @@ use elysia_lib::{
     error::{FsError, Result},
     fs::{DirStream, Dirent, FileType, Inode, InodeId, PROCFS_ID, SimpleDirStream, attr::FileAttr},
 };
-use task_file::{ProcTaskFileInode, TaskFileType, mnt_ns_ino};
+use task_file::{ProcTaskFileInode, TaskFileType, ns_ino};
 
 pub struct ProcTaskInode {
     id: InodeId,
@@ -43,8 +43,10 @@ impl Inode for ProcTaskInode {
         let id = proc_id(&[&tid_s, name]);
         if self.kind == 2 {
             let ft = proc_fmt::parse_ns_entry(name).ok_or(FsError::NotFound)?;
-            let ino =
-                find_task_by_tid(self.tid).map_or(proc_fmt::INIT_MNT_NS_INO, |t| mnt_ns_ino(&t));
+            let ino = find_task_by_tid(self.tid).map_or_else(
+                || ft.init_ns_ino().unwrap_or(proc_fmt::INIT_MNT_NS_INO),
+                |t| ns_ino(&t, ft),
+            );
             let ns_id = InodeId::from_fsid_and_inodeid(PROCFS_ID, ino);
             return Ok(Arc::new(ProcTaskFileInode::new(self.tid, ft, false, ns_id)));
         }
