@@ -288,9 +288,9 @@ pub struct Task {
     /// Shared user-namespace ID-mapping & `setgroups` state (`CLONE_NEWUSER`).
     pub user_ns: SpinLock<Arc<SpinLock<UserNsState>>>,
     /// PID namespace this task belongs to (`None` = initial root PID namespace).
-    pub pid_ns: SpinLock<Option<Arc<SpinLock<clone::pid_ns::PidNamespace>>>>,
+    pub pid_ns: SpinLock<Option<Arc<SpinLock<::clone::pid_ns::PidNamespace>>>>,
     /// PID namespace assigned to children spawned by non-thread `clone`/`fork`.
-    pub pid_ns_for_children: SpinLock<Option<Arc<SpinLock<clone::pid_ns::PidNamespace>>>>,
+    pub pid_ns_for_children: SpinLock<Option<Arc<SpinLock<::clone::pid_ns::PidNamespace>>>>,
     /// Private IPC namespace identity token (`None` = initial root IPC namespace).
     pub ipc_ns: SpinLock<Option<Arc<u8>>>,
     /// Private network namespace identity token (`None` = initial root network namespace).
