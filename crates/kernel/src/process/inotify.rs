@@ -34,17 +34,17 @@ use crate::{
     memory::uaccess::{copy_to_user, copy_to_user_slice, cstr::UserCStr},
     process::fd_table::{Fd, FdFlags},
     sched::syscall_ctx::ProcessCtx,
-    sync::{Mutex, OnceLock},
+    sync::{OnceLock, SpinLock},
 };
 
 const INOTIFY_READ_FLAGS: u32 = OpenFlags::O_NONBLOCK.bits() | OpenFlags::O_CLOEXEC.bits();
 
 static NEXT_INOTIFY_INSTANCE_ID: AtomicUsize = AtomicUsize::new(1);
 static NEXT_INOTIFY_COOKIE: AtomicU32 = AtomicU32::new(1);
-static INOTIFY_REGISTRY: OnceLock<Mutex<InotifyRegistry<Weak<InotifyInner>>>> = OnceLock::new();
+static INOTIFY_REGISTRY: OnceLock<SpinLock<InotifyRegistry<Weak<InotifyInner>>>> = OnceLock::new();
 
-fn registry() -> &'static Mutex<InotifyRegistry<Weak<InotifyInner>>> {
-    INOTIFY_REGISTRY.get_or_init(|| Mutex::new(InotifyRegistry::new()))
+fn registry() -> &'static SpinLock<InotifyRegistry<Weak<InotifyInner>>> {
+    INOTIFY_REGISTRY.get_or_init(|| SpinLock::new(InotifyRegistry::new()))
 }
 
 fn inode_key(id: InodeId) -> u128 {
@@ -79,7 +79,7 @@ impl Inotify {
         Self {
             inner: Arc::new(InotifyInner {
                 id: NEXT_INOTIFY_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
-                state: Mutex::new(InotifyState::new()),
+                state: SpinLock::new(InotifyState::new()),
             }),
         }
     }
@@ -96,8 +96,7 @@ impl Inotify {
             let outcome = self
                 .inner
                 .state
-                .lock()
-                .await
+                .lock_save_irq()
                 .pop_fitting(count - bytes_read);
 
             let event = match outcome {
@@ -154,7 +153,7 @@ impl FileOps for Inotify {
         let inner = self.inner.clone();
         Box::pin(async move {
             loop {
-                if !inner.state.lock().await.is_empty() {
+                if !inner.state.lock_save_irq().is_empty() {
                     return Ok(());
                 }
                 sleep(core::time::Duration::from_millis(10)).await;
@@ -174,7 +173,7 @@ impl FileOps for Inotify {
 
 struct InotifyInner {
     id: usize,
-    state: Mutex<InotifyState>,
+    state: SpinLock<InotifyState>,
 }
 
 impl InotifyInner {
@@ -182,50 +181,53 @@ impl InotifyInner {
         let key = inode_key(inode.id());
         let outcome = self
             .state
-            .lock()
-            .await
+            .lock_save_irq()
             .add_or_update_watch(key, mask)
             .map_err(map_err)?;
         if outcome.newly_added {
             registry()
-                .lock()
-                .await
+                .lock_save_irq()
                 .add_watch(key, self.id, outcome.wd, Arc::downgrade(self));
         }
         Ok(outcome.wd)
     }
 
     async fn rm_watch(&self, wd: i32) -> Result<()> {
-        let key = self.state.lock().await.remove_watch(wd).map_err(map_err)?;
-        registry().lock().await.remove_watch(key, self.id, wd);
+        let key = self
+            .state
+            .lock_save_irq()
+            .remove_watch(wd)
+            .map_err(map_err)?;
+        registry().lock_save_irq().remove_watch(key, self.id, wd);
         self.state
-            .lock()
-            .await
+            .lock_save_irq()
             .enqueue_unconditional(wd, IN_IGNORED, 0, None);
         Ok(())
     }
 
     async fn release_all_watches(&self) {
-        let removed = self.state.lock().await.release_all();
-        let mut reg = registry().lock().await;
+        let removed = self.state.lock_save_irq().release_all();
+        let mut reg = registry().lock_save_irq();
         for (key, wd) in removed {
             reg.remove_watch(key, self.id, wd);
         }
     }
 }
 
-async fn dispatch_event(id: InodeId, mask: u32, cookie: u32, name: Option<&str>) {
+fn dispatch_event_sync(id: InodeId, mask: u32, cookie: u32, name: Option<&str>) {
     let deliveries = registry()
-        .lock()
-        .await
+        .lock_save_irq()
         .collect_live(inode_key(id), Weak::upgrade);
     for (wd, inner) in deliveries {
         let _ = inner
             .state
-            .lock()
-            .await
+            .lock_save_irq()
             .enqueue_filtered(wd, mask, cookie, name);
     }
+}
+
+async fn dispatch_event(id: InodeId, mask: u32, cookie: u32, name: Option<&str>) {
+    dispatch_event_sync(id, mask, cookie, name);
 }
 
 #[expect(unused)]
@@ -233,8 +235,13 @@ pub async fn notify_access(id: InodeId) {
     dispatch_event(id, IN_ACCESS, 0, None).await;
 }
 
+/// Synchronously delivers `IN_MODIFY` to all live watches on `id`.
+pub fn notify_modify_sync(id: InodeId) {
+    dispatch_event_sync(id, IN_MODIFY, 0, None);
+}
+
 pub async fn notify_modify(id: InodeId) {
-    dispatch_event(id, IN_MODIFY, 0, None).await;
+    notify_modify_sync(id);
 }
 
 pub async fn notify_attrib(id: InodeId) {

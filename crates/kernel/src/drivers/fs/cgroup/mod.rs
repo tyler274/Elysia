@@ -62,6 +62,12 @@ impl CgroupHost for KernelCgroupHost {
             tg.deliver_signal(SigId::SIGKILL);
         }
     }
+
+    fn notify_events_modified(&self, events_inode_ids: &[elysia_lib::fs::InodeId]) {
+        for id in events_inode_ids {
+            crate::process::inotify::notify_modify_sync(*id);
+        }
+    }
 }
 
 /// Mounted cgroup v2 filesystem bound to kernel CPU ops and process hooks.
