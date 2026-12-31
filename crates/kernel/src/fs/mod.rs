@@ -988,6 +988,7 @@ impl VFS {
         task: Option<&Arc<Task>>,
     ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>, u64)> {
         let mut chain = Vec::new();
+        let mut mount_stack: Vec<(u64, Arc<dyn Inode>)> = Vec::new();
         let mut current_inode = root;
         let mut cur_mnt = start_mnt;
         let mut symlink_count = 0;
@@ -995,12 +996,33 @@ impl VFS {
         Self::push_split_rev(&mut components, path.as_str());
 
         while let Some(component) = components.pop() {
+            let prev_mnt = cur_mnt;
+            let prev_inode = current_inode.clone();
             current_inode = self.enter_mount(current_inode, &mut cur_mnt, &mut chain, task);
+            if cur_mnt != prev_mnt {
+                mount_stack.push((prev_mnt, prev_inode));
+            }
             if current_inode.getattr().await?.file_type != FileType::Directory {
                 return Err(FsError::NotADirectory.into());
             }
             if component == "." {
                 continue;
+            }
+            if component == ".." {
+                while let Some(&(pm, _)) = mount_stack.last() {
+                    if !self.is_mount_root_in(current_inode.id(), cur_mnt, task) {
+                        break;
+                    }
+                    if cur_mnt == mount::ROOT_MOUNT_ID
+                        && task
+                            .is_some_and(|t| Arc::ptr_eq(&current_inode, &t.root.lock_save_irq().0))
+                    {
+                        break;
+                    }
+                    let (_, mp_inode) = mount_stack.pop().unwrap();
+                    cur_mnt = pm;
+                    current_inode = mp_inode;
+                }
             }
             let next_inode = current_inode.lookup(&component).await?;
             let attr = next_inode.getattr().await?;
@@ -1032,6 +1054,7 @@ impl VFS {
                 }
                 if let Some(target) = next_inode.follow_link().await? {
                     chain.clear();
+                    mount_stack.clear();
                     current_inode = target;
                     continue;
                 }
@@ -1042,6 +1065,7 @@ impl VFS {
                 Self::push_split_rev(&mut components, target.as_str());
                 if target.is_absolute() {
                     chain.clear();
+                    mount_stack.clear();
                     cur_mnt = mount::ROOT_MOUNT_ID;
                     current_inode = task
                         .map(|t| t.root.lock_save_irq().0.clone())
@@ -1072,23 +1096,32 @@ impl VFS {
         &self,
         path: &Path,
         root: Arc<dyn Inode>,
+        start_mnt: u64,
         follow_last_sym: bool,
         task: &Arc<Task>,
     ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>)> {
         let task_root = task.root.lock_save_irq().0.clone();
-        let (root, cwd) = if path.is_absolute() {
-            (task_root.clone(), None)
+        let (root, cwd, start_mnt) = if path.is_absolute() {
+            (task_root.clone(), None, mount::ROOT_MOUNT_ID)
         } else {
             let (inode, at) = task.cwd.lock_save_irq().clone();
             let cwd = Arc::ptr_eq(&inode, &root).then_some(at);
-            (root, cwd)
+            (root, cwd, start_mnt)
         };
         let cwd = cwd.as_deref();
         for _ in 0..4 {
             let seq = self.move_seq.load(Ordering::SeqCst);
             if seq % 2 == 0 {
                 let res = self
-                    .walk_from(path, &root, cwd, &task_root, follow_last_sym, task)
+                    .walk_from(
+                        path,
+                        &root,
+                        start_mnt,
+                        cwd,
+                        &task_root,
+                        follow_last_sym,
+                        task,
+                    )
                     .await;
                 if self.move_seq.load(Ordering::SeqCst) == seq {
                     return res;
@@ -1096,27 +1129,31 @@ impl VFS {
             }
         }
         let _moves = self.moves.lock().await;
-        self.walk_from(path, &root, cwd, &task_root, follow_last_sym, task)
-            .await
+        self.walk_from(
+            path,
+            &root,
+            start_mnt,
+            cwd,
+            &task_root,
+            follow_last_sym,
+            task,
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn walk_from(
         &self,
         path: &Path,
         root: &Arc<dyn Inode>,
+        start_mnt: u64,
         cwd: Option<&Path>,
         task_root: &Arc<dyn Inode>,
         follow_last_sym: bool,
         task: &Arc<Task>,
     ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>)> {
         let (mut chain, magic) = self
-            .walk(
-                path,
-                root.clone(),
-                follow_last_sym,
-                mount::ROOT_MOUNT_ID,
-                Some(task),
-            )
+            .walk(path, root.clone(), follow_last_sym, start_mnt, Some(task))
             .await?;
         let start = chain[0].clone();
         if let Some(at) = cwd
@@ -1146,7 +1183,9 @@ impl VFS {
     ) -> Result<Arc<dyn Inode>> {
         let inode = match landlock::active(task) {
             Some(domain) => {
-                let (chain, _) = self.walk_stable(path, root, true, task).await?;
+                let (chain, _) = self
+                    .walk_stable(path, root, mount::ROOT_MOUNT_ID, true, task)
+                    .await?;
                 landlock::check(&domain, &chain, EXECUTE | READ_FILE).await?;
                 chain.last().unwrap().clone()
             }
@@ -1166,7 +1205,9 @@ impl VFS {
         task: &Arc<Task>,
     ) -> Result<Vec<Arc<dyn Inode>>> {
         let dir = path.parent().unwrap_or(Path::new("."));
-        let (chain, _) = self.walk_stable(dir, root, true, task).await?;
+        let (chain, _) = self
+            .walk_stable(dir, root, mount::ROOT_MOUNT_ID, true, task)
+            .await?;
         if !Arc::ptr_eq(chain.last().unwrap(), parent) {
             return Err(FsError::PermissionDenied.into());
         }
@@ -1296,7 +1337,10 @@ impl VFS {
         let landlock = landlock::active(task);
         let follow = !flags.contains(OpenFlags::O_NOFOLLOW);
         let resolve_result = match &landlock {
-            Some(_) => self.walk_stable(path, root.clone(), follow, task).await,
+            Some(_) => {
+                self.walk_stable(path, root.clone(), start_mnt, follow, task)
+                    .await
+            }
             None => {
                 let (start, mnt) = if path.is_absolute() {
                     (Self::path_base(path, task), mount::ROOT_MOUNT_ID)
