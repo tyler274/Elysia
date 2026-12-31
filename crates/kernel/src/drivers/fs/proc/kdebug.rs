@@ -46,5 +46,6 @@ pub(super) fn read_kdebug() -> Result<Vec<u8>> {
     let _ = crate::kernel::memguard::format_status(&mut out);
     let _ = crate::kernel::security_wire::format_security_wire_report(&mut out);
     let _ = crate::memory::swap::format_swap_bypass_status(&mut out);
+    let _ = crate::kernel::resilience_wire::format_resilience_status(&mut out);
     Ok(out.into_bytes())
 }

@@ -102,6 +102,14 @@ elysia-macros = { version = "0.1.1", path = "../macros" }
 elysia-zfs = { version = "0.1.2", path = "../zfs/elysia-zfs" }
 elysia-zfs-ioctl = { version = "0.1.1", path = "../zfs/elysia-zfs-ioctl" }
 elysia-zfs-simd = { version = "0.1.0", path = "../zfs/elysia-zfs-simd", default-features = false }
+elysia-recover = { version = "0.1.0", path = "../core/elysia-recover" }
+atg = { version = "0.1.0", path = "../sched/atg" }
+ftmr = { package = "elysia-ftmr", version = "0.2.3", path = "../core/ftmr" }
+tt-sync = { version = "0.1.0", path = "../net/tt-sync" }
+elysia-tmr-oracle = { version = "0.1.0", path = "../core/elysia-tmr-oracle" }
+elysia-fpga-mgr = { version = "0.1.0", path = "../drivers/elysia-fpga-mgr" }
+elysia-ultra96v2 = { version = "0.1.0", path = "../drivers/elysia-ultra96v2" }
+elysia-mlx5 = { version = "0.1.0", path = "../drivers/elysia-mlx5" }
 elymalloc-core = { package = "elymalloc", version = "3.8.5", default-features = false, features = ["kernel"] }
 
 async-trait = { workspace = true }
