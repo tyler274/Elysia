@@ -42,6 +42,32 @@ pub(crate) fn ns_ino(task: &crate::process::Task, ft: TaskFileType) -> u64 {
                 proc_fmt::derived_ns_ino(proc_fmt::INIT_USER_NS_INO, ptr)
             }
         }
+        TaskFileType::NsUts => {
+            if !task.uts_is_private.load(Ordering::Acquire) {
+                proc_fmt::INIT_UTS_NS_INO
+            } else {
+                let ptr = Arc::as_ptr(&*task.uts_hostname.lock_save_irq()) as usize as u64;
+                proc_fmt::derived_ns_ino(proc_fmt::INIT_UTS_NS_INO, ptr)
+            }
+        }
+        TaskFileType::NsPid => match task.pid_ns.lock_save_irq().as_ref() {
+            None => proc_fmt::INIT_PID_NS_INO,
+            Some(ns) => {
+                proc_fmt::derived_ns_ino(proc_fmt::INIT_PID_NS_INO, Arc::as_ptr(ns) as usize as u64)
+            }
+        },
+        TaskFileType::NsIpc => match task.ipc_ns.lock_save_irq().as_ref() {
+            None => proc_fmt::INIT_IPC_NS_INO,
+            Some(ns) => {
+                proc_fmt::derived_ns_ino(proc_fmt::INIT_IPC_NS_INO, Arc::as_ptr(ns) as usize as u64)
+            }
+        },
+        TaskFileType::NsNet => match task.net_ns.lock_save_irq().as_ref() {
+            None => proc_fmt::INIT_NET_NS_INO,
+            Some(ns) => {
+                proc_fmt::derived_ns_ino(proc_fmt::INIT_NET_NS_INO, Arc::as_ptr(ns) as usize as u64)
+            }
+        },
         _ => ft.init_ns_ino().unwrap_or(proc_fmt::INIT_MNT_NS_INO),
     }
 }

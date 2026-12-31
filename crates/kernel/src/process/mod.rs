@@ -287,6 +287,14 @@ pub struct Task {
     pub mount_ns: SpinLock<Option<Arc<SpinLock<crate::fs::MountNamespace>>>>,
     /// Shared user-namespace ID-mapping & `setgroups` state (`CLONE_NEWUSER`).
     pub user_ns: SpinLock<Arc<SpinLock<UserNsState>>>,
+    /// PID namespace this task belongs to (`None` = initial root PID namespace).
+    pub pid_ns: SpinLock<Option<Arc<SpinLock<::clone::pid_ns::PidNamespace>>>>,
+    /// PID namespace assigned to children spawned by non-thread `clone`/`fork`.
+    pub pid_ns_for_children: SpinLock<Option<Arc<SpinLock<::clone::pid_ns::PidNamespace>>>>,
+    /// Private IPC namespace identity token (`None` = initial root IPC namespace).
+    pub ipc_ns: SpinLock<Option<Arc<u8>>>,
+    /// Private network namespace identity token (`None` = initial root network namespace).
+    pub net_ns: SpinLock<Option<Arc<u8>>>,
     /// Linux `PR_GET_DUMPABLE` / `PR_SET_DUMPABLE` state (`0` = disabled, `1` = user, `2` = suidsafe).
     pub dumpable: AtomicU8,
     /// Shared INTEGRITY-style isolation partition record (`PartitionId(0)` = root).

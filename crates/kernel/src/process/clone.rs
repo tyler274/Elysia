@@ -87,6 +87,19 @@ pub async fn sys_clone(
             user_ctx.set_stack_pointer(newsp.value());
         }
 
+        let target_pid_ns = if flags.contains(CloneFlags::CLONE_NEWPID) {
+            Some(Arc::new(SpinLock::new(clone::pid_ns::PidNamespace::new())))
+        } else if flags.contains(CloneFlags::CLONE_THREAD) {
+            current_task.pid_ns.lock_save_irq().clone()
+        } else {
+            current_task.pid_ns_for_children.lock_save_irq().clone()
+        };
+        if let Some(ref ns) = target_pid_ns
+            && !ns.lock_save_irq().has_free_slot()
+        {
+            return Err(KernelError::TryAgain);
+        }
+
         let tg = if flags.contains(CloneFlags::CLONE_THREAD) {
             if !flags.contains(CloneFlags::CLONE_SIGHAND | CloneFlags::CLONE_VM) {
                 // CLONE_THREAD requires both CLONE_SIGHAND and CLONE_VM to be
@@ -205,6 +218,27 @@ pub async fn sys_clone(
             )
         };
 
+        let (pid_ns, pid_ns_for_children) = if let Some(ns) = target_pid_ns {
+            ns.lock_save_irq()
+                .register_task(tg.tgid.value(), tid.value())
+                .map_err(|_| KernelError::TryAgain)?;
+            (Some(ns.clone()), Some(ns))
+        } else {
+            (None, None)
+        };
+
+        let ipc_ns = if flags.contains(CloneFlags::CLONE_NEWIPC) {
+            Some(Arc::new(0u8))
+        } else {
+            current_task.ipc_ns.lock_save_irq().clone()
+        };
+
+        let net_ns = if flags.contains(CloneFlags::CLONE_NEWNET) {
+            Some(Arc::new(0u8))
+        } else {
+            current_task.net_ns.lock_save_irq().clone()
+        };
+
         let mount_ns = if flags.contains(CloneFlags::CLONE_NEWNS) {
             let existing = current_task.mount_ns.lock_save_irq().as_ref().cloned();
             let forked = match existing {
@@ -296,6 +330,10 @@ pub async fn sys_clone(
                 fault_recovery: SpinLock::new(super::partition::TaskFaultRecovery::default()),
                 mount_ns: SpinLock::new(mount_ns),
                 user_ns: SpinLock::new(user_ns),
+                pid_ns: SpinLock::new(pid_ns),
+                pid_ns_for_children: SpinLock::new(pid_ns_for_children),
+                ipc_ns: SpinLock::new(ipc_ns),
+                net_ns: SpinLock::new(net_ns),
                 dumpable: core::sync::atomic::AtomicU8::new(
                     current_task
                         .dumpable

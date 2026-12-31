@@ -10,19 +10,34 @@ use crate::process::{Tid, find_task_by_tid};
 pub type PidT = i32;
 
 pub fn sys_getpid(ctx: &ProcessCtx) -> core::result::Result<usize, Infallible> {
-    Ok(ctx.shared().process.tgid.value() as _)
+    let task = ctx.shared();
+    let g = task.process.tgid.value();
+    let pid = match task.pid_ns.lock_save_irq().as_ref() {
+        Some(ns) => ns.lock_save_irq().lookup_pid(g).unwrap_or(g),
+        None => g,
+    };
+    Ok(pid as _)
 }
 
 pub fn sys_getppid(ctx: &ProcessCtx) -> core::result::Result<usize, Infallible> {
-    Ok(ctx
-        .shared()
+    let task = ctx.shared();
+    let parent_tgid = task
         .process
         .parent
         .lock_save_irq()
         .as_ref()
         .and_then(|x| x.upgrade())
         .map(|x| x.tgid.value())
-        .unwrap_or(0) as _)
+        .unwrap_or(0);
+    let ppid = if parent_tgid == 0 {
+        0
+    } else {
+        match task.pid_ns.lock_save_irq().as_ref() {
+            Some(ns) => ns.lock_save_irq().lookup_ppid(parent_tgid),
+            None => parent_tgid,
+        }
+    };
+    Ok(ppid as _)
 }
 
 pub fn sys_getpgid(ctx: &ProcessCtx, pid: PidT) -> Result<usize> {
