@@ -144,7 +144,6 @@ static KERNEL_BPF_TOKEN_GATE: BpfAuthTokenGate<MAX_KERNEL_BPF_TOKEN_SLOTS> =
     BpfAuthTokenGate::new();
 
 /// Permanently revoke a kernel `BPF_TOKEN` gate slot (`TOKEN_ACTIVE -> TOKEN_REVOKED`).
-#[allow(dead_code)]
 #[must_use]
 pub fn revoke_bpf_token_slot(slot: usize) -> bool {
     KERNEL_BPF_TOKEN_GATE.revoke(slot)
@@ -242,7 +241,10 @@ impl FileOps for BpfFileOps {
 impl Drop for BpfFileOps {
     fn drop(&mut self) {
         let file_id = self.open_file_id.load(Ordering::Acquire);
-        BPF_STATE.lock_save_irq().remove_object(self.obj, file_id);
+        let revoked_slot = BPF_STATE.lock_save_irq().remove_object(self.obj, file_id);
+        if let Some(slot) = revoked_slot {
+            let _ = revoke_bpf_token_slot(slot);
+        }
     }
 }
 
@@ -1029,12 +1031,15 @@ fn handle_token_create(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
     let policy = {
         let state = BPF_STATE.lock_save_irq();
         match state.refs.lookup_fd(fid) {
-            Some(BpfObjectRef::Token(parent_id)) => state
-                .tokens
-                .get(&parent_id)
-                .ok_or(KernelError::BadFd)?
-                .policy
-                .delegate_child(&root_policy),
+            Some(BpfObjectRef::Token(parent_id)) => {
+                let parent = state.tokens.get(&parent_id).ok_or(KernelError::BadFd)?;
+                if let Some(slot) = parent.gate_slot
+                    && !KERNEL_BPF_TOKEN_GATE.is_active(slot)
+                {
+                    return Err(KernelError::NotPermitted);
+                }
+                parent.policy.delegate_child(&root_policy)
+            }
             None => root_policy,
             Some(_) => return Err(KernelError::InvalidValue),
         }

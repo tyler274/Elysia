@@ -136,29 +136,36 @@ impl<Q: QuotaAccount, B, P> BpfObjectRegistry<Q, B, P> {
 
     /// Drops one FD reference to `obj` and removes the underlying object once
     /// its reference count reaches zero.
-    pub fn remove_object(&mut self, obj: BpfObjectRef, open_file_id: u64) {
+    /// Removes `obj` when its last FD and pin references are dropped.
+    ///
+    /// Returns the dropped `BPF_TOKEN` gate slot (if any) so callers can
+    /// permanently revoke the corresponding [`crate::token_cap::BpfAuthTokenGate`]
+    /// slot (`TOKEN_ACTIVE -> TOKEN_REVOKED`) after releasing the registry lock.
+    pub fn remove_object(&mut self, obj: BpfObjectRef, open_file_id: u64) -> Option<usize> {
         if !self.refs.release_fd(obj, open_file_id) {
-            return;
+            return None;
         }
         match obj {
             BpfObjectRef::Map(id) => {
                 self.maps.remove(&id);
+                None
             }
             BpfObjectRef::Arena(id) => {
                 self.arenas.remove(&id);
                 self.arena_flags.remove(&id);
                 self.arena_backings.remove(&id);
+                None
             }
             BpfObjectRef::Prog(id) => {
                 self.progs.remove(&id);
                 self.streams.remove(&id);
                 self.cgroup_attaches.remove_by_prog(id);
+                None
             }
-            BpfObjectRef::Token(id) => {
-                self.tokens.remove(&id);
-            }
+            BpfObjectRef::Token(id) => self.tokens.remove(&id).and_then(|e| e.gate_slot),
             BpfObjectRef::Link(id) => {
                 self.links.remove(&id);
+                None
             }
         }
     }
@@ -294,8 +301,46 @@ mod tests {
         let obj = BpfObjectRef::Token(7);
         reg.refs.bind_fd(1, obj);
         assert!(reg.object_exists(obj));
-        reg.remove_object(obj, 1);
+        assert_eq!(reg.remove_object(obj, 1), None);
         assert!(!reg.object_exists(obj));
+    }
+
+    #[test]
+    fn registry_remove_object_returns_token_gate_slot_only_on_last_ref() {
+        use crate::token_cap::{BpfAuthTokenGate, TOKEN_REVOKED};
+
+        let gate: BpfAuthTokenGate<8> = BpfAuthTokenGate::new();
+        assert!(gate.activate(5));
+        assert!(gate.is_active(5));
+
+        let mut reg: BpfObjectRegistry<DummyQuota, (), u64> = BpfObjectRegistry::new();
+        reg.tokens.insert(
+            9,
+            BpfTokenEntry {
+                policy: 77,
+                gate_slot: Some(5),
+            },
+        );
+        let obj = BpfObjectRef::Token(9);
+        reg.refs.bind_fd(1, obj);
+        reg.refs.bind_fd(2, obj);
+
+        // First FD drop keeps the token live and must not revoke the gate slot.
+        assert_eq!(reg.remove_object(obj, 1), None);
+        assert!(reg.object_exists(obj));
+        assert!(gate.is_active(5));
+
+        // Final FD drop returns the gate slot so callers can permanently revoke it.
+        let slot = reg.remove_object(obj, 2);
+        assert_eq!(slot, Some(5));
+        assert!(!reg.object_exists(obj));
+        assert!(gate.revoke(slot.unwrap()));
+        assert_eq!(gate.state(5), Some(TOKEN_REVOKED));
+        assert!(!gate.is_active(5));
+        assert!(!gate.revoke(5));
+
+        // Repeated teardown returns None.
+        assert_eq!(reg.remove_object(obj, 2), None);
     }
 
     #[test]
