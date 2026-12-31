@@ -58,7 +58,10 @@ pub const fn plan_file_fault_cluster(
     file_len: u64,
     fault_page_va: usize,
 ) -> Option<FaultClusterPlan> {
-    if vma_start_va & PAGE_MASK != 0 || fault_page_va & PAGE_MASK != 0 {
+    if vma_start_va & PAGE_MASK != 0
+        || fault_page_va & PAGE_MASK != 0
+        || file_off & (PAGE_MASK as u64) != 0
+    {
         return None;
     }
     if fault_page_va < vma_start_va || fault_page_va >= vma_end_va {

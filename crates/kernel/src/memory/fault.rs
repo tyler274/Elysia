@@ -213,9 +213,8 @@ pub fn handle_demand_fault_with_mode(
                 let max_bytes = plan.read_len.saturating_sub(start_off).min(span_bytes);
                 let eof_avail = file_size.saturating_sub(cluster_file_off);
                 let read_len = eof_avail.min(max_bytes as u64) as usize;
-                let mut buf = Vec::new();
-                if read_len > 0 && buf.try_reserve_exact(read_len).is_ok() {
-                    buf.resize(read_len, 0);
+                if read_len > 0 {
+                    let mut buf = alloc::vec![0u8; read_len];
                     let mut done = 0usize;
                     while done < read_len {
                         let n = vma_read
