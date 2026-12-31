@@ -79,6 +79,30 @@ fn evict_unauthenticated_key(root: &str, tried: &LoadedKey) {
         .evict_unauthenticated(root, tried);
 }
 
+/// Probes runtime CPU SIMD capabilities for ZFS checksum and crypto acceleration.
+///
+/// Uses integer `CPUID` + `XGETBV` only (safe on soft-float `x86_64-unknown-none`)
+/// and returns [`elysia_zfs_simd::CpuSimdCaps::scalar()`] on non-`x86_64` targets.
+/// Invoking SIMD paths inside the kernel still requires an active preempt-disabled
+/// `KernelFpuGuard`; callers without one must pass `None` to [`with_zfs_accel`].
+pub fn probe_zfs_accel_caps() -> elysia_zfs_simd::CpuSimdCaps {
+    elysia_zfs_simd::CpuSimdCaps::detect()
+}
+
+/// Runs `f` with a lifetime-guarded ZFS accelerator backend bound to `guard`.
+///
+/// Fails closed to portable scalar execution whenever `guard` is `None`.
+pub fn with_zfs_accel<R>(
+    guard: Option<&elysia_zfs_simd::FpuGuardToken<'_>>,
+    f: impl FnOnce(&elysia_zfs_simd::GuardedSimdAccel<'_>) -> R,
+) -> R {
+    let accel = elysia_zfs_simd::GuardedSimdAccel::from_optional_guard(
+        elysia_zfs_simd::CpuSimdCaps::detect(),
+        guard,
+    );
+    f(&accel)
+}
+
 /// Flushes any dirty Copy-on-Write TXGs across all live mounted ZFS instances.
 pub fn sync_all_mounted_zfs() {
     let states: Vec<Arc<ZfsMountState>> = {
@@ -682,6 +706,17 @@ impl ElysiaZfsFilesystem {
                 v.degraded_mask()
             );
         }
+        let simd_caps = probe_zfs_accel_caps();
+        with_zfs_accel(None, |accel| {
+            info!(
+                "zfs: simd_caps avx2={} avx512={} sha_ni={} vaes={} (unguarded_scalar={})",
+                simd_caps.avx2,
+                simd_caps.avx512_full,
+                simd_caps.sha_ni,
+                simd_caps.vaes_avx512,
+                !accel.is_simd_enabled()
+            );
+        });
         // Leaf and RAIDZ share the writer. A failed open stays read-only; a
         // later failed publication retires the writer until remount.
         let writer = if read_only {
@@ -1293,5 +1328,17 @@ mod tests {
         for (err, expected_errno) in unchanged_cases {
             assert_eq!(kern_err_to_syscall(zfs_err_to_kernel(err)), expected_errno);
         }
+    }
+
+    #[ktest]
+    fn zfs_simd_accel_fails_closed_without_fpu_guard() {
+        let caps = super::probe_zfs_accel_caps();
+        #[cfg(not(target_arch = "x86_64"))]
+        assert_eq!(caps, elysia_zfs_simd::CpuSimdCaps::scalar());
+        let _ = caps;
+        super::with_zfs_accel(None, |accel| {
+            assert!(!accel.is_simd_enabled());
+            assert_eq!(accel.caps(), elysia_zfs_simd::CpuSimdCaps::scalar());
+        });
     }
 }

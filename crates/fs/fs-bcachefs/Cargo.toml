@@ -12,6 +12,9 @@ readme = "README.md"
 name = "fs_bcachefs"
 path = "src/lib.rs"
 
+[dependencies]
+fs-flash-tier = { version = "0.1.0", path = "../fs-flash-tier" }
+
 [features]
 default = ["std"]
 std = []
