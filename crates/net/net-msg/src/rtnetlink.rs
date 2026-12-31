@@ -1,5 +1,5 @@
-//! Pure-safe Linux `NETLINK_ROUTE` (`RTM_NEWLINK` / `RTM_DELLINK`) framing
-//! and TLV attribute parsing helpers.
+//! Pure-safe Linux `NETLINK_ROUTE` (`RTM_NEWLINK` / `RTM_DELLINK` /
+//! `RTM_NEWADDR` / `RTM_NEWROUTE`) framing and TLV attribute parsing helpers.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -11,6 +11,8 @@ pub const NETLINK_ROUTE: i32 = 0;
 pub const NLMSG_HDR_LEN: usize = 16;
 /// `struct ifinfomsg` length.
 pub const IFINFO_MSG_LEN: usize = 16;
+/// `struct ifaddrmsg` length.
+pub const IFADDR_MSG_LEN: usize = 8;
 /// Netlink `NLMSG_ERROR` response type.
 pub const NLMSG_ERROR: u16 = 2;
 /// Netlink `NLMSG_DONE` multipart dump terminator.
@@ -29,10 +31,18 @@ pub const RTM_GETADDR: u16 = 22;
 pub const RTM_NEWROUTE: u16 = 24;
 /// Netlink `RTM_GETROUTE` message type.
 pub const RTM_GETROUTE: u16 = 26;
+/// Netlink `IFLA_ADDRESS` attribute type (link-layer address).
+pub const IFLA_ADDRESS: u16 = 1;
+/// Netlink `IFLA_BROADCAST` attribute type (link-layer broadcast address).
+pub const IFLA_BROADCAST: u16 = 2;
 /// Netlink `IFLA_IFNAME` attribute type.
 pub const IFLA_IFNAME: u16 = 3;
+/// Netlink `IFLA_MTU` attribute type.
+pub const IFLA_MTU: u16 = 4;
 /// Netlink `IFLA_MASTER` attribute type.
 pub const IFLA_MASTER: u16 = 10;
+/// Netlink `IFLA_OPERSTATE` attribute type.
+pub const IFLA_OPERSTATE: u16 = 16;
 /// Netlink `IFLA_LINKINFO` attribute type.
 pub const IFLA_LINKINFO: u16 = 18;
 /// Netlink `IFLA_INFO_KIND` nested attribute type.
@@ -55,10 +65,48 @@ pub const AF_INET_NL: u8 = 2;
 pub const RT_TABLE_MAIN: u8 = 254;
 /// Route installed by the kernel (`RTPROT_KERNEL`).
 pub const RTPROT_KERNEL: u8 = 2;
+/// ARP hardware type for Ethernet (`ARPHRD_ETHER`).
+pub const ARPHRD_ETHER: u16 = 1;
+/// ARP hardware type for loopback (`ARPHRD_LOOPBACK`).
+pub const ARPHRD_LOOPBACK: u16 = 772;
+/// ARP hardware type for Layer-3 devices with no L2 header (`ARPHRD_NONE`).
+pub const ARPHRD_NONE: u16 = 65534;
+/// Interface flag `IFF_UP`.
+pub const IFF_UP: u32 = 1 << 0;
+/// Interface flag `IFF_BROADCAST`.
+pub const IFF_BROADCAST: u32 = 1 << 1;
+/// Interface flag `IFF_LOOPBACK`.
+pub const IFF_LOOPBACK: u32 = 1 << 3;
+/// Interface flag `IFF_RUNNING`.
+pub const IFF_RUNNING: u32 = 1 << 6;
+/// Interface flag `IFF_MULTICAST`.
+pub const IFF_MULTICAST: u32 = 1 << 12;
+/// Interface flag `IFF_LOWER_UP`.
+pub const IFF_LOWER_UP: u32 = 1 << 16;
+/// RFC 2863 operational state `IF_OPER_UNKNOWN`.
+pub const IF_OPER_UNKNOWN: u8 = 0;
+/// RFC 2863 operational state `IF_OPER_DOWN`.
+pub const IF_OPER_DOWN: u8 = 2;
+/// RFC 2863 operational state `IF_OPER_LOWERLAYERDOWN`.
+pub const IF_OPER_LOWERLAYERDOWN: u8 = 5;
+/// RFC 2863 operational state `IF_OPER_UP`.
+pub const IF_OPER_UP: u8 = 6;
+/// Address attribute `IFA_ADDRESS`.
+pub const IFA_ADDRESS: u16 = 1;
+/// Address attribute `IFA_LOCAL`.
+pub const IFA_LOCAL: u16 = 2;
+/// Address attribute `IFA_LABEL`.
+pub const IFA_LABEL: u16 = 3;
+/// Address attribute `IFA_BROADCAST`.
+pub const IFA_BROADCAST: u16 = 4;
+/// Permanent address flag `IFA_F_PERMANENT`.
+pub const IFA_F_PERMANENT: u8 = 0x80;
 /// Global route scope (`RT_SCOPE_UNIVERSE`).
 pub const RT_SCOPE_UNIVERSE: u8 = 0;
 /// Directly connected link scope (`RT_SCOPE_LINK`).
 pub const RT_SCOPE_LINK: u8 = 253;
+/// Host-local scope (`RT_SCOPE_HOST`).
+pub const RT_SCOPE_HOST: u8 = 254;
 /// Unicast route type (`RTN_UNICAST`).
 pub const RTN_UNICAST: u8 = 1;
 /// Routing netlink destination attribute (`RTA_DST`).
@@ -71,6 +119,46 @@ pub const RTA_GATEWAY: u16 = 5;
 pub const RTA_PRIORITY: u16 = 6;
 /// Routing netlink table ID attribute (`RTA_TABLE`).
 pub const RTA_TABLE: u16 = 15;
+
+/// Interface link descriptor encoded into an `RTM_NEWLINK` netlink dump frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkSpec<'a> {
+    /// Non-zero interface index (`ifinfomsg.ifi_index`).
+    pub ifindex: u32,
+    /// ARP hardware type (`ARPHRD_ETHER`, `ARPHRD_LOOPBACK`, or `ARPHRD_NONE`).
+    pub ifi_type: u16,
+    /// Interface `IFF_*` flags (`ifinfomsg.ifi_flags`).
+    pub flags: u32,
+    /// Interface name encoded as NUL-terminated `IFLA_IFNAME`.
+    pub name: &'a str,
+    /// Interface MTU (`IFLA_MTU`).
+    pub mtu: u32,
+    /// RFC 2863 operational state (`IFLA_OPERSTATE`).
+    pub operstate: u8,
+    /// Optional 6-byte MAC address (`IFLA_ADDRESS`).
+    pub address: Option<[u8; 6]>,
+    /// Optional 6-byte broadcast MAC address (`IFLA_BROADCAST`).
+    pub broadcast: Option<[u8; 6]>,
+}
+
+/// IPv4 interface address descriptor encoded into an `RTM_NEWADDR` dump frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ipv4AddrSpec<'a> {
+    /// Interface index owning the address (`ifaddrmsg.ifa_index`).
+    pub ifindex: u32,
+    /// IPv4 address in network byte order (`IFA_ADDRESS` and `IFA_LOCAL`).
+    pub addr: [u8; 4],
+    /// Prefix length in bits (`0..=32`).
+    pub prefix_len: u8,
+    /// Address scope (`RT_SCOPE_UNIVERSE`, `RT_SCOPE_HOST`, etc.).
+    pub scope: u8,
+    /// Address flags (`IFA_F_PERMANENT`, etc.).
+    pub flags: u8,
+    /// Interface label encoded as NUL-terminated `IFA_LABEL`.
+    pub label: &'a str,
+    /// Optional IPv4 broadcast address (`IFA_BROADCAST`).
+    pub broadcast: Option<[u8; 4]>,
+}
 
 /// IPv4 route descriptor encoded into an `RTM_NEWROUTE` netlink dump frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,6 +332,85 @@ fn push_nlattr(out: &mut Vec<u8>, ty: u16, data: &[u8]) {
     out.resize(out.len() + pad, 0);
 }
 
+/// Computes the IPv4 directed broadcast address for `(addr, prefix_len)` when `prefix_len < 31`.
+#[must_use]
+pub const fn ipv4_broadcast(addr: [u8; 4], prefix_len: u8) -> Option<[u8; 4]> {
+    if prefix_len >= 31 {
+        return None;
+    }
+    let ip = u32::from_be_bytes(addr);
+    let mask = if prefix_len == 0 {
+        0u32
+    } else {
+        !0u32 << (32 - prefix_len)
+    };
+    Some((ip | !mask).to_be_bytes())
+}
+
+fn push_nlattr_cstr(out: &mut Vec<u8>, ty: u16, s: &str) {
+    let bytes = s.as_bytes();
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let len = 4 + end + 1;
+    out.extend_from_slice(&(len as u16).to_ne_bytes());
+    out.extend_from_slice(&ty.to_ne_bytes());
+    out.extend_from_slice(&bytes[..end]);
+    out.push(0);
+    let pad = nl_align(len) - len;
+    out.resize(out.len() + pad, 0);
+}
+
+/// Encodes an `RTM_NEWLINK` (`NLM_F_MULTI`) frame for one network interface.
+#[must_use]
+pub fn encode_rtm_newlink(seq: u32, pid: u32, link: LinkSpec<'_>) -> Vec<u8> {
+    let mut msg = vec![0u8; NLMSG_HDR_LEN + IFINFO_MSG_LEN];
+    msg[4..6].copy_from_slice(&RTM_NEWLINK.to_ne_bytes());
+    msg[6..8].copy_from_slice(&NLM_F_MULTI.to_ne_bytes());
+    msg[8..12].copy_from_slice(&seq.to_ne_bytes());
+    msg[12..16].copy_from_slice(&pid.to_ne_bytes());
+    // struct ifinfomsg: family=AF_UNSPEC(0), pad=0, type, index, flags, change=0.
+    msg[18..20].copy_from_slice(&link.ifi_type.to_ne_bytes());
+    msg[20..24].copy_from_slice(&link.ifindex.to_ne_bytes());
+    msg[24..28].copy_from_slice(&link.flags.to_ne_bytes());
+    push_nlattr_cstr(&mut msg, IFLA_IFNAME, link.name);
+    push_nlattr(&mut msg, IFLA_MTU, &link.mtu.to_ne_bytes());
+    push_nlattr(&mut msg, IFLA_OPERSTATE, &[link.operstate]);
+    if let Some(mac) = link.address {
+        push_nlattr(&mut msg, IFLA_ADDRESS, &mac);
+    }
+    if let Some(brd) = link.broadcast {
+        push_nlattr(&mut msg, IFLA_BROADCAST, &brd);
+    }
+    let total = msg.len() as u32;
+    msg[0..4].copy_from_slice(&total.to_ne_bytes());
+    msg
+}
+
+/// Encodes an `RTM_NEWADDR` (`NLM_F_MULTI`) frame for one IPv4 interface address.
+#[must_use]
+pub fn encode_rtm_newaddr_v4(seq: u32, pid: u32, entry: Ipv4AddrSpec<'_>) -> Vec<u8> {
+    let prefix_len = entry.prefix_len.min(32);
+    let mut msg = vec![0u8; NLMSG_HDR_LEN + IFADDR_MSG_LEN];
+    msg[4..6].copy_from_slice(&RTM_NEWADDR.to_ne_bytes());
+    msg[6..8].copy_from_slice(&NLM_F_MULTI.to_ne_bytes());
+    msg[8..12].copy_from_slice(&seq.to_ne_bytes());
+    msg[12..16].copy_from_slice(&pid.to_ne_bytes());
+    // struct ifaddrmsg: family, prefixlen, flags, scope, index.
+    msg[16] = AF_INET_NL;
+    msg[17] = prefix_len;
+    msg[18] = entry.flags;
+    msg[19] = entry.scope;
+    msg[20..24].copy_from_slice(&entry.ifindex.to_ne_bytes());
+    push_nlattr(&mut msg, IFA_ADDRESS, &entry.addr);
+    push_nlattr(&mut msg, IFA_LOCAL, &entry.addr);
+    if let Some(brd) = entry.broadcast {
+        push_nlattr(&mut msg, IFA_BROADCAST, &brd);
+    }
+    push_nlattr_cstr(&mut msg, IFA_LABEL, entry.label);
+    let total = msg.len() as u32;
+    msg[0..4].copy_from_slice(&total.to_ne_bytes());
+    msg
+}
+
 /// Encodes an `RTM_NEWROUTE` (`NLM_F_MULTI`) frame for one IPv4 route entry.
 #[must_use]
 pub fn encode_rtm_newroute_v4(seq: u32, pid: u32, route: Ipv4RouteSpec) -> Vec<u8> {
@@ -342,6 +509,132 @@ pub fn parse_rtm_dellink(payload: &[u8]) -> Option<DelLinkTarget<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encodes_rtm_newlink_lo_and_eth0() {
+        let lo = encode_rtm_newlink(
+            1,
+            100,
+            LinkSpec {
+                ifindex: 1,
+                ifi_type: ARPHRD_LOOPBACK,
+                flags: IFF_UP | IFF_LOOPBACK | IFF_RUNNING,
+                name: "lo",
+                mtu: 65536,
+                operstate: IF_OPER_UNKNOWN,
+                address: Some([0; 6]),
+                broadcast: Some([0; 6]),
+            },
+        );
+        let hdr = decode_nlmsg_hdr(&lo).unwrap();
+        assert_eq!(hdr.len, lo.len());
+        assert_eq!(hdr.msg_type, RTM_NEWLINK);
+        assert_eq!(hdr.flags, NLM_F_MULTI);
+        assert_eq!(hdr.seq, 1);
+        assert_eq!(hdr.pid, 100);
+        assert_eq!(&lo[18..20], &ARPHRD_LOOPBACK.to_ne_bytes());
+        assert_eq!(&lo[20..24], &1u32.to_ne_bytes());
+        let lo_attrs = &lo[NLMSG_HDR_LEN + IFINFO_MSG_LEN..];
+        assert_eq!(find_nlattr(lo_attrs, IFLA_IFNAME), Some(&b"lo\0"[..]));
+        assert_eq!(
+            find_nlattr(lo_attrs, IFLA_MTU),
+            Some(&65536u32.to_ne_bytes()[..])
+        );
+        assert_eq!(
+            find_nlattr(lo_attrs, IFLA_OPERSTATE),
+            Some(&[IF_OPER_UNKNOWN][..])
+        );
+        assert_eq!(find_nlattr(lo_attrs, IFLA_ADDRESS), Some(&[0u8; 6][..]));
+
+        let mac = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
+        let eth = encode_rtm_newlink(
+            2,
+            100,
+            LinkSpec {
+                ifindex: 2,
+                ifi_type: ARPHRD_ETHER,
+                flags: IFF_UP | IFF_BROADCAST | IFF_RUNNING | IFF_MULTICAST | IFF_LOWER_UP,
+                name: "eth0",
+                mtu: 1500,
+                operstate: IF_OPER_UP,
+                address: Some(mac),
+                broadcast: Some([0xff; 6]),
+            },
+        );
+        let ehdr = decode_nlmsg_hdr(&eth).unwrap();
+        assert_eq!(ehdr.len, eth.len());
+        assert_eq!(&eth[18..20], &ARPHRD_ETHER.to_ne_bytes());
+        assert_eq!(&eth[20..24], &2u32.to_ne_bytes());
+        let eattrs = &eth[NLMSG_HDR_LEN + IFINFO_MSG_LEN..];
+        assert_eq!(find_nlattr(eattrs, IFLA_IFNAME), Some(&b"eth0\0"[..]));
+        assert_eq!(
+            find_nlattr(eattrs, IFLA_MTU),
+            Some(&1500u32.to_ne_bytes()[..])
+        );
+        assert_eq!(find_nlattr(eattrs, IFLA_OPERSTATE), Some(&[IF_OPER_UP][..]));
+        assert_eq!(find_nlattr(eattrs, IFLA_ADDRESS), Some(&mac[..]));
+        assert_eq!(find_nlattr(eattrs, IFLA_BROADCAST), Some(&[0xffu8; 6][..]));
+    }
+
+    #[test]
+    fn encodes_rtm_newaddr_v4_lo_and_eth0_with_clamping() {
+        let lo = encode_rtm_newaddr_v4(
+            3,
+            200,
+            Ipv4AddrSpec {
+                ifindex: 1,
+                addr: [127, 0, 0, 1],
+                prefix_len: 8,
+                scope: RT_SCOPE_HOST,
+                flags: IFA_F_PERMANENT,
+                label: "lo",
+                broadcast: None,
+            },
+        );
+        let hdr = decode_nlmsg_hdr(&lo).unwrap();
+        assert_eq!(hdr.len, lo.len());
+        assert_eq!(hdr.msg_type, RTM_NEWADDR);
+        assert_eq!(hdr.flags, NLM_F_MULTI);
+        assert_eq!(lo[16], AF_INET_NL);
+        assert_eq!(lo[17], 8);
+        assert_eq!(lo[18], IFA_F_PERMANENT);
+        assert_eq!(lo[19], RT_SCOPE_HOST);
+        assert_eq!(&lo[20..24], &1u32.to_ne_bytes());
+        let la = &lo[NLMSG_HDR_LEN + IFADDR_MSG_LEN..];
+        assert_eq!(find_nlattr(la, IFA_ADDRESS), Some(&[127, 0, 0, 1][..]));
+        assert_eq!(find_nlattr(la, IFA_LOCAL), Some(&[127, 0, 0, 1][..]));
+        assert_eq!(find_nlattr(la, IFA_BROADCAST), None);
+        assert_eq!(find_nlattr(la, IFA_LABEL), Some(&b"lo\0"[..]));
+
+        let brd = ipv4_broadcast([10, 0, 2, 15], 24);
+        assert_eq!(brd, Some([10, 0, 2, 255]));
+        assert_eq!(ipv4_broadcast([10, 0, 2, 15], 31), None);
+        assert_eq!(ipv4_broadcast([10, 0, 2, 15], 32), None);
+        assert_eq!(
+            ipv4_broadcast([10, 0, 2, 15], 0),
+            Some([255, 255, 255, 255])
+        );
+
+        let eth = encode_rtm_newaddr_v4(
+            4,
+            200,
+            Ipv4AddrSpec {
+                ifindex: 2,
+                addr: [10, 0, 2, 15],
+                prefix_len: 99,
+                scope: RT_SCOPE_UNIVERSE,
+                flags: IFA_F_PERMANENT,
+                label: "eth0",
+                broadcast: brd,
+            },
+        );
+        assert_eq!(eth[17], 32);
+        let ea = &eth[NLMSG_HDR_LEN + IFADDR_MSG_LEN..];
+        assert_eq!(find_nlattr(ea, IFA_ADDRESS), Some(&[10, 0, 2, 15][..]));
+        assert_eq!(find_nlattr(ea, IFA_LOCAL), Some(&[10, 0, 2, 15][..]));
+        assert_eq!(find_nlattr(ea, IFA_BROADCAST), Some(&[10, 0, 2, 255][..]));
+        assert_eq!(find_nlattr(ea, IFA_LABEL), Some(&b"eth0\0"[..]));
+    }
 
     #[test]
     fn encodes_rtm_newroute_v4_default_and_subnet() {

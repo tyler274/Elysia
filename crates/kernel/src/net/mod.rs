@@ -131,6 +131,37 @@ pub(crate) fn default_ipv4_gateway() -> Option<[u8; 4]> {
     }
 }
 
+/// Returns the primary `eth0` IPv4 `(addr, prefix_len, mac)` once `virtio-net` is online.
+pub(crate) fn primary_ipv4_config() -> Option<([u8; 4], u8, [u8; 6])> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mac = virtio_net_slot().lock_save_irq().as_ref()?.mac_address();
+        let cidr = net_iface()
+            .lock_save_irq()
+            .as_ref()
+            .and_then(|iface| {
+                iface.ip_addrs().iter().find_map(|c| match c.address() {
+                    IpAddress::Ipv4(v4) => Some((v4.octets(), c.prefix_len())),
+                    _ => None,
+                })
+            })
+            .unwrap_or((
+                [
+                    DEFAULT_IPV4_ADDR.0,
+                    DEFAULT_IPV4_ADDR.1,
+                    DEFAULT_IPV4_ADDR.2,
+                    DEFAULT_IPV4_ADDR.3,
+                ],
+                DEFAULT_IPV4_PREFIX,
+            ));
+        Some((cidr.0, cidr.1, mac))
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        None
+    }
+}
+
 /// Checks an Ethernet frame against the L3 firewall hooks.
 /// Non-IP L2 frames (for example ARP) pass directly to `smoltcp`.
 #[cfg(target_arch = "x86_64")]
