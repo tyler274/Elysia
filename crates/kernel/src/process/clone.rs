@@ -178,6 +178,44 @@ pub async fn sys_clone(
             current_task.alt_stack.lock_save_irq().clone()
         };
 
+        let (uts_hostname, uts_is_private) = if flags.contains(CloneFlags::CLONE_NEWUTS) {
+            let uts_arc = current_task.uts_hostname.lock_save_irq().clone();
+            let current_name = uts_arc.lock_save_irq().clone();
+            (Arc::new(SpinLock::new(current_name)), true)
+        } else {
+            (
+                current_task.uts_hostname.lock_save_irq().clone(),
+                current_task
+                    .uts_is_private
+                    .load(core::sync::atomic::Ordering::Acquire),
+            )
+        };
+
+        let (in_user_ns, user_ns) = if flags.contains(CloneFlags::CLONE_NEWUSER) {
+            (
+                true,
+                Arc::new(SpinLock::new(crate::process::UserNsState::default())),
+            )
+        } else {
+            (
+                current_task
+                    .in_user_ns
+                    .load(core::sync::atomic::Ordering::Acquire),
+                current_task.user_ns.lock_save_irq().clone(),
+            )
+        };
+
+        let mount_ns = if flags.contains(CloneFlags::CLONE_NEWNS) {
+            let existing = current_task.mount_ns.lock_save_irq().as_ref().cloned();
+            let forked = match existing {
+                Some(ns) => ns.lock_save_irq().clone(),
+                None => crate::fs::VFS.snapshot_mounts(),
+            };
+            Some(Arc::new(SpinLock::new(forked)))
+        } else {
+            current_task.mount_ns.lock_save_irq().clone()
+        };
+
         OwnedTask {
             ctx: Context::from_user_ctx(user_ctx),
             priority: current_task.priority,
@@ -244,17 +282,9 @@ pub async fn sys_clone(
                 seccomp_filters: SpinLock::new(
                     current_task.seccomp_filters.lock_save_irq().clone(),
                 ),
-                uts_hostname: SpinLock::new(current_task.uts_hostname.lock_save_irq().clone()),
-                uts_is_private: core::sync::atomic::AtomicBool::new(
-                    current_task
-                        .uts_is_private
-                        .load(core::sync::atomic::Ordering::Acquire),
-                ),
-                in_user_ns: core::sync::atomic::AtomicBool::new(
-                    current_task
-                        .in_user_ns
-                        .load(core::sync::atomic::Ordering::Acquire),
-                ),
+                uts_hostname: SpinLock::new(uts_hostname),
+                uts_is_private: core::sync::atomic::AtomicBool::new(uts_is_private),
+                in_user_ns: core::sync::atomic::AtomicBool::new(in_user_ns),
                 partition_handle: SpinLock::new(
                     current_task.partition_handle.lock_save_irq().clone(),
                 ),
@@ -264,8 +294,8 @@ pub async fn sys_clone(
                         .load(core::sync::atomic::Ordering::Acquire),
                 ),
                 fault_recovery: SpinLock::new(super::partition::TaskFaultRecovery::default()),
-                mount_ns: SpinLock::new(current_task.mount_ns.lock_save_irq().clone()),
-                user_ns: SpinLock::new(current_task.user_ns.lock_save_irq().clone()),
+                mount_ns: SpinLock::new(mount_ns),
+                user_ns: SpinLock::new(user_ns),
                 dumpable: core::sync::atomic::AtomicU8::new(
                     current_task
                         .dumpable

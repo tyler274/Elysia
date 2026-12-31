@@ -27,7 +27,6 @@ use mount::*;
 type DetachedFs = (Arc<dyn Filesystem>, MountFlags, String);
 type FsCtxArc = Arc<SpinLock<FsCtx>>;
 
-static MOUNT_SEC: SpinLock<MountSecurityTable> = SpinLock::new(MountSecurityTable::new());
 static MOUNT_ATTRS: SpinLock<MountAttrTable> = SpinLock::new(MountAttrTable::new());
 
 async fn read_str(p: TUA<c_char>, b: &mut [u8]) -> Result<&str> {
@@ -221,18 +220,12 @@ fn display_mount_path(t: &Arc<Task>, raw: &str) -> String {
     prctl::statmount_openat2::normalize_abs_path(Some(&cwd), raw)
 }
 
-fn rec_mnt(k: (u64, u64), f: MountFlags, u: bool) -> Result<()> {
-    MOUNT_SEC
-        .lock_save_irq()
-        .record_mount(k, f, u)
-        .map_err(map_err)
+fn rec_mnt(k: (u64, u64), f: MountFlags, u: bool, task: &Task) -> Result<()> {
+    VFS.record_mount_security(k, f, u, task).map_err(map_err)
 }
 
-fn rem_mnt(k: (u64, u64), f: MountFlags, c: bool, u: bool) -> Result<MountFlags> {
-    MOUNT_SEC
-        .lock_save_irq()
-        .remount(k, f, c, u)
-        .map_err(map_err)
+fn rem_mnt(k: (u64, u64), f: MountFlags, c: bool, u: bool, task: &Task) -> Result<MountFlags> {
+    VFS.remount_security(k, f, c, u, task).map_err(map_err)
 }
 
 fn key_of(n: &Arc<dyn Inode>) -> (u64, u64) {
@@ -266,7 +259,7 @@ pub async fn sys_mount(
         let (rem_node, mid) = VFS
             .resolve_with_mnt(Path::new(&disp_dir), ctx.shared(), true)
             .await?;
-        let eff = rem_mnt(key_of(&rem_node), flags, cap, userns)?;
+        let eff = rem_mnt(key_of(&rem_node), flags, cap, userns, ctx.shared())?;
         VFS.set_mount_read_only(mid, eff.contains(MountFlags::MS_RDONLY), ctx.shared());
         VFS.set_mount_nosuid(mid, eff.contains(MountFlags::MS_NOSUID), ctx.shared());
         return Ok(0);
@@ -345,7 +338,7 @@ pub async fn sys_mount(
         )
         .await?;
     VFS.set_mount_nosuid(child_mnt, eff.contains(MountFlags::MS_NOSUID), ctx.shared());
-    rec_mnt(root_key, eff, userns)?;
+    rec_mnt(root_key, eff, userns, ctx.shared())?;
     Ok(0)
 }
 
@@ -393,7 +386,7 @@ pub async fn sys_umount2(ctx: &ProcessCtx, target: TUA<c_char>, flags: i32) -> R
     let k = key_of(&n);
     VFS.unmount_with_opts(n, plan.skip_sync, ctx.shared())
         .await?;
-    MOUNT_SEC.lock_save_irq().remove(k);
+    VFS.remove_mount_security(k, ctx.shared());
     Ok(0)
 }
 
@@ -430,9 +423,8 @@ pub async fn sys_fspick(ctx: &ProcessCtx, dfd: usize, path: usize, flags: usize)
     validate_fspick_flags(f).map_err(map_err)?;
     let (t, node, raw) = resolve_tgt(ctx, dfd, path, fspick_to_at_flags(f)).await?;
     let k = key_of(&node);
-    let cur = MOUNT_SEC
-        .lock_save_irq()
-        .get(k)
+    let cur = VFS
+        .get_mount_security(k, &t)
         .map(|(fl, _)| fl)
         .unwrap_or(MountFlags::empty());
     let fc = FsCtx {
@@ -502,7 +494,7 @@ pub async fn sys_fsconfig(
                     g.state.ensure_reconfigurable().map_err(map_err)?,
                 )
             };
-            rem_mnt(pk, req, cap, userns)?;
+            rem_mnt(pk, req, cap, userns, &t)?;
         }
         FsConfigCmd::SetFlag if vp.is_null() && aux == 0 => {
             let k = read_str(kp, &mut kb).await?;
@@ -629,7 +621,7 @@ pub async fn sys_move_mount(
             )
             .await?;
         VFS.set_mount_nosuid(child_mnt, eff.contains(MountFlags::MS_NOSUID), &t);
-        rec_mnt(root_key, eff, userns)?;
+        rec_mnt(root_key, eff, userns, ctx.shared())?;
     } else {
         let inherit_nosuid = userns || VFS.is_mount_nosuid(from_mnt, &t);
         let child_mnt = VFS

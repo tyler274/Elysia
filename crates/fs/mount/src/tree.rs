@@ -10,7 +10,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::{MAX_MOUNTS, MountError, validate_mount_table_insert};
+use crate::{MAX_MOUNTS, MountError, MountFlags, MountSecurityTable, validate_mount_table_insert};
 
 /// Sentinel `mnt_id` requesting all mounts in the caller's namespace (`LSMT_ROOT`).
 pub const LSMT_ROOT: u64 = u64::MAX;
@@ -732,6 +732,7 @@ pub struct MountMap<V> {
     values: BTreeMap<u64, V>,
     meta: BTreeMap<u64, MountMetaEntry>,
     nosuid_ids: BTreeSet<u64>,
+    security: MountSecurityTable,
 }
 
 impl<V> Default for MountMap<V> {
@@ -749,6 +750,7 @@ impl<V> MountMap<V> {
             values: BTreeMap::new(),
             meta: BTreeMap::new(),
             nosuid_ids: BTreeSet::new(),
+            security: MountSecurityTable::new(),
         }
     }
 
@@ -795,6 +797,39 @@ impl<V> MountMap<V> {
     #[must_use]
     pub fn is_nosuid(&self, id: u64) -> bool {
         self.nosuid_ids.contains(&id)
+    }
+
+    /// Records `(MountFlags, locked_mask)` security state inside this namespace.
+    pub fn record_security(
+        &mut self,
+        key: (u64, u64),
+        flags: MountFlags,
+        in_user_ns: bool,
+    ) -> Result<(), MountError> {
+        self.security.record_mount(key, flags, in_user_ns)
+    }
+
+    /// Validates and updates remount security state strictly inside this namespace.
+    pub fn remount_security(
+        &mut self,
+        key: (u64, u64),
+        requested: MountFlags,
+        has_cap_sys_admin: bool,
+        in_user_ns: bool,
+    ) -> Result<MountFlags, MountError> {
+        self.security
+            .remount(key, requested, has_cap_sys_admin, in_user_ns)
+    }
+
+    /// Returns stored `(MountFlags, locked_mask)` security state inside this namespace.
+    #[must_use]
+    pub fn get_security(&self, key: (u64, u64)) -> Option<(MountFlags, u64)> {
+        self.security.get(key)
+    }
+
+    /// Removes stored mount security state inside this namespace.
+    pub fn remove_security(&mut self, key: (u64, u64)) {
+        self.security.remove(key);
     }
 
     /// Updates `read_only` flag on mount node `id`, returning whether it existed.
@@ -975,6 +1010,11 @@ impl<V> MountMap<V> {
         } else {
             src_path.map(String::from)
         };
+        let src_fs_label = self
+            .meta
+            .get(&src_mnt)
+            .filter(|m| !m.fstype.is_empty() && m.fstype != "bind")
+            .map(|m| (m.fstype.clone(), m.source.clone()));
         let (new_root, mut mappings, removed) =
             self.tree
                 .bind_subtree(src_mnt, parent_id, mp_key, dst_root_key, recursive)?;
@@ -1062,7 +1102,13 @@ impl<V> MountMap<V> {
             }
         }
         self.values.insert(new_root, value);
-        if let Some(info) = dst_meta {
+        if let Some(mut info) = dst_meta {
+            if info.fstype == "bind"
+                && let Some((ft, src)) = src_fs_label
+            {
+                info.fstype = ft;
+                info.source = src;
+            }
             self.meta.insert(new_root, info);
         }
         if self.nosuid_ids.contains(&src_mnt) {
@@ -1277,6 +1323,7 @@ impl<V> MountMap<V> {
             values: self.values.iter().map(|(&k, v)| (k, f(v))).collect(),
             meta: self.meta.clone(),
             nosuid_ids: self.nosuid_ids.clone(),
+            security: self.security.clone(),
         }
     }
 }
@@ -2012,6 +2059,100 @@ mod tests {
         ns2.pivot_root_with_old(m2, None).unwrap();
         assert_eq!(ns2.len(), 1);
         assert_eq!(ns2.tree.node(ROOT_MOUNT_ID).unwrap().root_key, (20, 1));
+    }
+
+    #[test]
+    fn cloned_mount_ns_isolates_security_ro_and_preserves_bind_fstype() {
+        let mut parent = MountMap::new();
+        let root_key = (10, 2);
+        let store_key = (10, 50);
+        let root = parent.set_root(root_key, "root").unwrap();
+        parent.set_meta(
+            root,
+            MountMetaEntry::new_fs("/", "ext4", "/dev/vda1", 10, false, false),
+        );
+        parent
+            .record_security(root_key, MountFlags::empty(), false)
+            .unwrap();
+
+        // Bind-mount /nix/store inheriting backing fstype/source instead of "bind".
+        let (store_id, _) = parent
+            .bind_from_with_paths(
+                root,
+                root,
+                store_key,
+                store_key,
+                "store",
+                false,
+                Some(MountMetaEntry::new_bind("/nix/store", 10)),
+                Some("/nix/store"),
+                Some("/nix/store"),
+                |v| *v,
+            )
+            .unwrap();
+        let store_meta = parent.meta(store_id).unwrap();
+        assert_eq!(store_meta.fstype, "ext4");
+        assert_eq!(store_meta.source, "/dev/vda1");
+
+        // Fork child mount namespace (CLONE_NEWNS).
+        let mut child = parent.clone();
+        assert_eq!(child.get_security(root_key), Some((MountFlags::empty(), 0)));
+
+        // Remounting root and /nix/store MS_RDONLY in child must not leak to parent.
+        let ro_req = MountFlags::MS_REMOUNT | MountFlags::MS_RDONLY;
+        child
+            .remount_security(root_key, ro_req, true, false)
+            .unwrap();
+        child.set_read_only(root, true);
+        child
+            .remount_security(store_key, ro_req | MountFlags::MS_BIND, true, false)
+            .unwrap();
+        child.set_read_only(store_id, true);
+
+        assert!(child.meta(root).unwrap().read_only);
+        assert!(child.meta(store_id).unwrap().read_only);
+        assert!(
+            child
+                .get_security(root_key)
+                .unwrap()
+                .0
+                .contains(MountFlags::MS_RDONLY)
+        );
+
+        assert!(!parent.meta(root).unwrap().read_only);
+        assert!(!parent.meta(store_id).unwrap().read_only);
+        assert_eq!(
+            parent.get_security(root_key),
+            Some((MountFlags::empty(), 0))
+        );
+        assert_eq!(parent.get_security(store_key), None);
+
+        // Initial CLONE_NEWNS via VFS::snapshot_mounts() uses map_values: verify security
+        // (including locked_mask) is copied and mutations remain isolated.
+        let mut locked_parent = parent.clone();
+        locked_parent
+            .record_security(root_key, MountFlags::MS_NOSUID, true)
+            .unwrap();
+        let locked_before = locked_parent.get_security(root_key).unwrap();
+        assert_ne!(locked_before.1, 0);
+        let mut mapped = locked_parent.map_values(|v| alloc::string::String::from(*v));
+        assert_eq!(mapped.get_security(root_key), Some(locked_before));
+        mapped
+            .remount_security(
+                root_key,
+                MountFlags::MS_REMOUNT | MountFlags::MS_NOSUID | MountFlags::MS_RDONLY,
+                true,
+                true,
+            )
+            .unwrap();
+        assert!(
+            mapped
+                .get_security(root_key)
+                .unwrap()
+                .0
+                .contains(MountFlags::MS_RDONLY)
+        );
+        assert_eq!(locked_parent.get_security(root_key), Some(locked_before));
     }
 }
 
