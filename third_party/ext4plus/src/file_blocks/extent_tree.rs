@@ -383,6 +383,43 @@ impl ExtentNode {
     }
 }
 
+fn apply_fs_blocks_delta(
+    inode: &mut Inode,
+    ext4: &Ext4,
+    delta: i64,
+) -> Result<(), Ext4Error> {
+    let current = inode.fs_blocks(ext4)?;
+    let new_fs_blocks = if delta >= 0 {
+        let add = u64::try_from(delta)
+            .map_err(|_| CorruptKind::InodeBlockCount(inode.index))?;
+        current
+            .checked_add(add)
+            .ok_or(CorruptKind::InodeBlockCount(inode.index))?
+    } else {
+        current
+            .checked_sub(delta.unsigned_abs())
+            .ok_or(CorruptKind::InodeBlockCount(inode.index))?
+    };
+    inode.set_fs_blocks(new_fs_blocks, ext4)?;
+    Ok(())
+}
+
+fn count_freed_ranges(
+    inode: InodeIndex,
+    freed: &[(FsBlockIndex, u32)],
+) -> Result<u64, Ext4Error> {
+    let mut total = 0u64;
+    for &(start, len) in freed {
+        if start == 0 || len == 0 {
+            continue;
+        }
+        total = total
+            .checked_add(u64::from(len))
+            .ok_or(CorruptKind::InodeBlockCount(inode))?;
+    }
+    Ok(total)
+}
+
 /// Iterator of an inode's extent tree.
 pub(crate) struct ExtentTree {
     ext4: Ext4,
@@ -753,43 +790,101 @@ impl ExtentTree {
     }
 
     #[maybe_async::maybe_async]
-    async fn rebuild_from_extents(
+    async fn best_effort_free_blocks(&self, blocks: &[FsBlockIndex]) {
+        for &block in blocks {
+            let _ = self.ext4.free_block(block).await;
+        }
+    }
+
+    #[maybe_async::maybe_async]
+    async fn write_tree_inode(
+        &self,
+        inode: &mut Inode,
+        metadata_delta: i64,
+        data_delta: i64,
+        min_size: Option<u64>,
+    ) -> Result<(), Ext4Error> {
+        let old_fs_blocks = inode.fs_blocks(&self.ext4)?;
+        let old_inline = inode.inline_data();
+        let old_size = inode.size_in_bytes();
+        let total_delta = data_delta
+            .checked_add(metadata_delta)
+            .ok_or(CorruptKind::InodeBlockCount(inode.index))?;
+        apply_fs_blocks_delta(inode, &self.ext4, total_delta)?;
+        if let Some(min_size) = min_size {
+            inode.set_size_in_bytes(max(old_size, min_size));
+        }
+        inode.set_inline_data(self.to_bytes()?);
+        if let Err(err) = inode.write(&self.ext4).await {
+            let _ = inode.set_fs_blocks(old_fs_blocks, &self.ext4);
+            inode.set_size_in_bytes(old_size);
+            inode.set_inline_data(old_inline);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    #[maybe_async::maybe_async]
+    async fn rebuild_from_extents_deferred(
         &mut self,
         mut extents: Vec<Extent>,
-    ) -> Result<(), Ext4Error> {
+    ) -> Result<Vec<FsBlockIndex>, Ext4Error> {
         self.normalize_extents(&mut extents)?;
 
         let old_metadata_blocks = self.collect_metadata_blocks().await?;
         let required_metadata_blocks =
             self.required_metadata_blocks(extents.len())?;
 
-        let mut metadata_blocks = old_metadata_blocks.clone();
-        while metadata_blocks.len() < required_metadata_blocks {
-            metadata_blocks.push(self.ext4.alloc_block(self.inode).await?);
+        // Allocate fresh metadata blocks so live on-disk nodes stay intact
+        // until callers persist the new root in the inode.
+        let mut new_metadata_blocks =
+            Vec::with_capacity(required_metadata_blocks);
+        while new_metadata_blocks.len() < required_metadata_blocks {
+            match self.ext4.alloc_block(self.inode).await {
+                Ok(block) => new_metadata_blocks.push(block),
+                Err(err) => {
+                    self.best_effort_free_blocks(&new_metadata_blocks).await;
+                    return Err(err);
+                }
+            }
         }
 
-        let (root, written_nodes) = self.build_tree_from_extents(
-            extents,
-            &metadata_blocks[..required_metadata_blocks],
-        )?;
+        let (root, written_nodes) =
+            match self.build_tree_from_extents(extents, &new_metadata_blocks) {
+                Ok(built) => built,
+                Err(err) => {
+                    self.best_effort_free_blocks(&new_metadata_blocks).await;
+                    return Err(err);
+                }
+            };
 
         let checksum_base = self
             .ext4
             .has_metadata_checksums()
             .then(|| self.checksum_base.clone());
         for node in &written_nodes {
-            node.write(&self.ext4, checksum_base.as_ref()).await?;
-        }
-
-        for block in old_metadata_blocks
-            .iter()
-            .skip(required_metadata_blocks)
-            .copied()
-        {
-            self.ext4.free_block(block).await?;
+            if let Err(err) =
+                node.write(&self.ext4, checksum_base.as_ref()).await
+            {
+                self.best_effort_free_blocks(&new_metadata_blocks).await;
+                return Err(err);
+            }
         }
 
         self.node = root;
+        Ok(old_metadata_blocks)
+    }
+
+    #[maybe_async::maybe_async]
+    async fn rebuild_from_extents(
+        &mut self,
+        extents: Vec<Extent>,
+    ) -> Result<(), Ext4Error> {
+        let obsolete_blocks =
+            self.rebuild_from_extents_deferred(extents).await?;
+        for block in obsolete_blocks {
+            self.ext4.free_block(block).await?;
+        }
         Ok(())
     }
 
@@ -1138,6 +1233,16 @@ impl ExtentTree {
 
     /// Insert a new extent. The new extent must not overlap existing extents.
     #[maybe_async::maybe_async]
+    pub(crate) async fn insert_extent_deferred(
+        &mut self,
+        new_extent: Extent,
+    ) -> Result<Vec<FsBlockIndex>, Ext4Error> {
+        let mut extents = self.collect_extents().await?;
+        extents.push(new_extent);
+        self.rebuild_from_extents_deferred(extents).await
+    }
+
+    #[maybe_async::maybe_async]
     pub(crate) async fn insert_extent(
         &mut self,
         new_extent: Extent,
@@ -1149,17 +1254,18 @@ impl ExtentTree {
 
     /// Claim blocks in holes within `[start, start + num_blocks)` as uninitialized extents.
     ///
-    /// Returns the number of newly allocated data blocks.
+    /// Returns the number of newly allocated data blocks and obsolete metadata
+    /// blocks to free after the caller writes the updated inode root.
     #[maybe_async::maybe_async]
-    pub(crate) async fn claim_uninitialized_range(
+    pub(crate) async fn claim_uninitialized_range_deferred(
         &mut self,
         start: FileBlockIndex,
         num_blocks: u32,
-    ) -> Result<u32, Ext4Error> {
+    ) -> Result<(u32, Vec<FsBlockIndex>), Ext4Error> {
         const MAX_UNINITIALIZED_EXTENT_BLOCKS: u16 = 32_767;
 
         if num_blocks == 0 {
-            return Ok(0);
+            return Ok((0, Vec::new()));
         }
 
         let end = start.checked_add(num_blocks).ok_or(Ext4Error::NoSpace)?;
@@ -1227,32 +1333,36 @@ impl ExtentTree {
         }
 
         if new_extents.is_empty() {
-            return Ok(0);
+            return Ok((0, Vec::new()));
         }
 
         extents.extend(new_extents);
-        if let Err(err) = self.rebuild_from_extents(extents).await {
-            for (block, len) in allocated_ranges {
-                if let Some(nz) = NonZeroU32::new(len) {
-                    let _ = self.ext4.free_blocks(block, nz).await;
+        let obsolete = match self.rebuild_from_extents_deferred(extents).await {
+            Ok(obsolete) => obsolete,
+            Err(err) => {
+                for (block, len) in allocated_ranges {
+                    if let Some(nz) = NonZeroU32::new(len) {
+                        let _ = self.ext4.free_blocks(block, nz).await;
+                    }
                 }
+                return Err(err);
             }
-            return Err(err);
-        }
+        };
 
-        Ok(claimed)
+        Ok((claimed, obsolete))
     }
 
     /// Remove all extents that overlap file-block range [start, start+num_blocks)
-    /// and return any freed [`FsBlockIndex`] ranges.
+    /// and return freed data ranges plus obsolete metadata blocks to free after
+    /// the caller writes the updated inode root.
     #[maybe_async::maybe_async]
-    pub(crate) async fn remove_extent_range(
+    pub(crate) async fn remove_extent_range_deferred(
         &mut self,
         start: FileBlockIndex,
         num_blocks: u32,
-    ) -> Result<Vec<(FsBlockIndex, u32)>, Ext4Error> {
+    ) -> Result<(Vec<(FsBlockIndex, u32)>, Vec<FsBlockIndex>), Ext4Error> {
         if num_blocks == 0 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
 
         let end = start.checked_add(num_blocks).ok_or(Ext4Error::NoSpace)?;
@@ -1320,23 +1430,42 @@ impl ExtentTree {
             }
         }
 
-        if changed {
-            self.rebuild_from_extents(remaining).await?;
-        }
+        let obsolete = if changed {
+            self.rebuild_from_extents_deferred(remaining).await?
+        } else {
+            Vec::new()
+        };
 
-        Ok(freed)
+        Ok((freed, obsolete))
     }
 
-    /// Free all uninitialized extents that overlap file-block range `[start, start + num_blocks)`
+    /// Remove all extents that overlap file-block range [start, start+num_blocks)
     /// and return any freed [`FsBlockIndex`] ranges.
     #[maybe_async::maybe_async]
-    pub(crate) async fn free_uninitialized_range(
+    pub(crate) async fn remove_extent_range(
         &mut self,
         start: FileBlockIndex,
         num_blocks: u32,
     ) -> Result<Vec<(FsBlockIndex, u32)>, Ext4Error> {
+        let (freed, obsolete) =
+            self.remove_extent_range_deferred(start, num_blocks).await?;
+        for block in obsolete {
+            self.ext4.free_block(block).await?;
+        }
+        Ok(freed)
+    }
+
+    /// Free all uninitialized extents that overlap file-block range `[start, start + num_blocks)`
+    /// and return freed data ranges plus obsolete metadata blocks to free after
+    /// the caller writes the updated inode root.
+    #[maybe_async::maybe_async]
+    pub(crate) async fn free_uninitialized_range_deferred(
+        &mut self,
+        start: FileBlockIndex,
+        num_blocks: u32,
+    ) -> Result<(Vec<(FsBlockIndex, u32)>, Vec<FsBlockIndex>), Ext4Error> {
         if num_blocks == 0 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
 
         let end = start.checked_add(num_blocks).ok_or(Ext4Error::NoSpace)?;
@@ -1407,11 +1536,13 @@ impl ExtentTree {
             }
         }
 
-        if changed {
-            self.rebuild_from_extents(remaining).await?;
-        }
+        let obsolete = if changed {
+            self.rebuild_from_extents_deferred(remaining).await?
+        } else {
+            Vec::new()
+        };
 
-        Ok(freed)
+        Ok((freed, obsolete))
     }
 
     /// Split an existing extent so that there is a boundary at `split_block_within_file`.
@@ -1477,14 +1608,17 @@ impl ExtentTree {
     }
 
     /// Mark a (contiguous) file-block range as initialized.
+    ///
+    /// Returns `Some(obsolete_metadata_blocks)` when the tree was rebuilt and
+    /// the caller must persist the new inode root before freeing them.
     #[maybe_async::maybe_async]
-    pub(crate) async fn mark_initialized(
+    pub(crate) async fn mark_initialized_deferred(
         &mut self,
         start: FileBlockIndex,
         num_blocks: u32,
-    ) -> Result<(), Ext4Error> {
+    ) -> Result<Option<Vec<FsBlockIndex>>, Ext4Error> {
         if num_blocks == 0 {
-            return Ok(());
+            return Ok(None);
         }
 
         let end = start.checked_add(num_blocks).ok_or(Ext4Error::NoSpace)?;
@@ -1563,20 +1697,41 @@ impl ExtentTree {
         }
 
         if changed {
-            self.rebuild_from_extents(rebuilt).await?;
+            Ok(Some(self.rebuild_from_extents_deferred(rebuilt).await?))
+        } else {
+            Ok(None)
         }
-        Ok(())
+    }
+
+    /// Try to merge adjacency-eligible extents and rebuild the tree if needed.
+    ///
+    /// Returns `Some(obsolete_metadata_blocks)` when the tree was rebuilt and
+    /// the caller must persist the new inode root before freeing them.
+    #[maybe_async::maybe_async]
+    pub(crate) async fn try_merge_adjacent_deferred(
+        &mut self,
+        _hint_block: FileBlockIndex,
+    ) -> Result<Option<Vec<FsBlockIndex>>, Ext4Error> {
+        let mut extents = self.collect_extents().await?;
+        if self.normalize_extents(&mut extents)? {
+            Ok(Some(self.rebuild_from_extents_deferred(extents).await?))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Try to merge adjacency-eligible extents and rebuild the tree if needed.
     #[maybe_async::maybe_async]
     pub(crate) async fn try_merge_adjacent(
         &mut self,
-        _hint_block: FileBlockIndex,
+        hint_block: FileBlockIndex,
     ) -> Result<(), Ext4Error> {
-        let mut extents = self.collect_extents().await?;
-        if self.normalize_extents(&mut extents)? {
-            self.rebuild_from_extents(extents).await?;
+        if let Some(obsolete) =
+            self.try_merge_adjacent_deferred(hint_block).await?
+        {
+            for block in obsolete {
+                self.ext4.free_block(block).await?;
+            }
         }
         Ok(())
     }
@@ -1776,9 +1931,9 @@ impl ExtentTree {
             buf: &[u8],
             offset_in_block: usize,
             block_size: usize,
-        ) -> Result<usize, Ext4Error> {
+        ) -> Result<(usize, Option<Vec<FsBlockIndex>>), Ext4Error> {
             if buf.is_empty() || run_blocks == 0 {
-                return Ok(0);
+                return Ok((0, None));
             }
             if offset_in_block >= block_size {
                 return Err(CorruptKind::InvalidBlockSize.into());
@@ -1790,7 +1945,7 @@ impl ExtentTree {
                 extent_blocks.saturating_sub(offset_in_extent),
             );
             if blocks_to_write == 0 {
-                return Ok(0);
+                return Ok((0, None));
             }
 
             let mut written = 0usize;
@@ -1844,7 +1999,7 @@ impl ExtentTree {
                     i.checked_add(1).ok_or(Ext4Error::FileTooLarge)?;
             }
 
-            if blocks_written > 0 {
+            let obsolete = if blocks_written > 0 {
                 let start_block = extent
                     .block_within_file
                     .checked_add(
@@ -1853,15 +2008,17 @@ impl ExtentTree {
                     )
                     .ok_or(CorruptKind::ExtentBlock(inode.index))?;
                 extent_tree
-                    .mark_initialized(
+                    .mark_initialized_deferred(
                         start_block,
                         u32::try_from(blocks_written)
                             .map_err(|_| Ext4Error::FileTooLarge)?,
                     )
-                    .await?;
-            }
+                    .await?
+            } else {
+                None
+            };
 
-            Ok(written)
+            Ok((written, obsolete))
         }
 
         #[maybe_async::maybe_async]
@@ -2022,38 +2179,45 @@ impl ExtentTree {
                     } else {
                         let metadata_before =
                             self.metadata_block_count().await?;
-                        let written = write_into_uninitialized_extent(
-                            self,
-                            &ext4,
-                            inode,
-                            &extent,
-                            usize_from_u32(offset_in_extent),
-                            run_blocks,
-                            write_buf,
-                            start_offset_in_block,
-                            block_size_usize,
-                        )
-                        .await?;
-                        let metadata_after =
-                            self.metadata_block_count().await?;
-                        let metadata_delta = i64::from(metadata_after)
-                            .checked_sub(i64::from(metadata_before))
-                            .ok_or(Ext4Error::FileTooLarge)?;
-                        let new_fs_blocks = if metadata_delta >= 0 {
-                            inode
-                                .fs_blocks(&ext4)?
-                                .checked_add(
-                                    u64::try_from(metadata_delta)
-                                        .map_err(|_| Ext4Error::FileTooLarge)?,
+                        let old_node = self.node.clone();
+                        let (written, obsolete) =
+                            write_into_uninitialized_extent(
+                                self,
+                                &ext4,
+                                inode,
+                                &extent,
+                                usize_from_u32(offset_in_extent),
+                                run_blocks,
+                                write_buf,
+                                start_offset_in_block,
+                                block_size_usize,
+                            )
+                            .await?;
+                        if let Some(obsolete) = obsolete {
+                            let metadata_after =
+                                self.metadata_block_count().await?;
+                            let metadata_delta = i64::from(metadata_after)
+                                .checked_sub(i64::from(metadata_before))
+                                .ok_or(Ext4Error::FileTooLarge)?;
+                            let pending_total = total_written
+                                .checked_add(written)
+                                .ok_or(Ext4Error::FileTooLarge)?;
+                            let new_size =
+                                add_to_file_offset(offset, pending_total)?;
+                            if let Err(err) = self
+                                .write_tree_inode(
+                                    inode,
+                                    metadata_delta,
+                                    0,
+                                    Some(new_size),
                                 )
-                                .ok_or(Ext4Error::FileTooLarge)?
-                        } else {
-                            inode
-                                .fs_blocks(&ext4)?
-                                .checked_sub(metadata_delta.unsigned_abs())
-                                .ok_or(Ext4Error::FileTooLarge)?
-                        };
-                        inode.set_fs_blocks(new_fs_blocks, &ext4)?;
+                                .await
+                            {
+                                self.node = old_node;
+                                return Err(err);
+                            }
+                            self.best_effort_free_blocks(&obsolete).await;
+                        }
                         written
                     };
                     total_written = total_written
@@ -2084,30 +2248,40 @@ impl ExtentTree {
                     .await?;
                     let tried_blocks = new_extent.num_blocks;
                     let metadata_before = self.metadata_block_count().await?;
-                    self.insert_extent(new_extent).await?;
+                    let old_node = self.node.clone();
+                    let obsolete =
+                        match self.insert_extent_deferred(new_extent).await {
+                            Ok(obsolete) => obsolete,
+                            Err(err) => {
+                                if let Some(nz) =
+                                    NonZeroU32::new(u32::from(tried_blocks))
+                                {
+                                    let _ = self
+                                        .ext4
+                                        .free_blocks(new_extent.start_block, nz)
+                                        .await;
+                                }
+                                return Err(err);
+                            }
+                        };
                     let metadata_after = self.metadata_block_count().await?;
                     let metadata_delta = i64::from(metadata_after)
                         .checked_sub(i64::from(metadata_before))
                         .ok_or(Ext4Error::FileTooLarge)?;
                     let data_delta = i64::from(tried_blocks);
-                    let total_delta = data_delta
-                        .checked_add(metadata_delta)
-                        .ok_or(Ext4Error::FileTooLarge)?;
-                    let new_fs_blocks = if total_delta >= 0 {
-                        inode
-                            .fs_blocks(&ext4)?
-                            .checked_add(
-                                u64::try_from(total_delta)
-                                    .map_err(|_| Ext4Error::FileTooLarge)?,
-                            )
-                            .ok_or(Ext4Error::FileTooLarge)?
-                    } else {
-                        inode
-                            .fs_blocks(&ext4)?
-                            .checked_sub(total_delta.unsigned_abs())
-                            .ok_or(Ext4Error::FileTooLarge)?
-                    };
-                    inode.set_fs_blocks(new_fs_blocks, &ext4)?;
+                    if let Err(err) = self
+                        .write_tree_inode(
+                            inode,
+                            metadata_delta,
+                            data_delta,
+                            None,
+                        )
+                        .await
+                    {
+                        self.node = old_node;
+                        return Err(err);
+                    }
+                    self.best_effort_free_blocks(&obsolete).await;
                     let want_bytes = bytes_for_blocks(
                         usize::from(tried_blocks),
                         start_offset_in_block,
@@ -2146,7 +2320,25 @@ impl ExtentTree {
             start_offset_in_block =
                 offset_in_block_usize(current_offset, block_size_u64)?;
 
-            self.try_merge_adjacent(current_block).await?;
+            let metadata_before = self.metadata_block_count().await?;
+            let old_node = self.node.clone();
+            if let Some(obsolete) =
+                self.try_merge_adjacent_deferred(current_block).await?
+            {
+                let metadata_after = self.metadata_block_count().await?;
+                let metadata_delta = i64::from(metadata_after)
+                    .checked_sub(i64::from(metadata_before))
+                    .ok_or(CorruptKind::InodeBlockCount(inode.index))?;
+                let new_size = add_to_file_offset(offset, total_written)?;
+                if let Err(err) = self
+                    .write_tree_inode(inode, metadata_delta, 0, Some(new_size))
+                    .await
+                {
+                    self.node = old_node;
+                    return Err(err);
+                }
+                self.best_effort_free_blocks(&obsolete).await;
+            }
         }
 
         let new_size = add_to_file_offset(offset, total_written)?;
@@ -2169,8 +2361,9 @@ impl ExtentTree {
         }
 
         let metadata_before = self.metadata_block_count().await?;
-        let claimed = self
-            .claim_uninitialized_range(start_block, num_blocks)
+        let old_node = self.node.clone();
+        let (claimed, obsolete) = self
+            .claim_uninitialized_range_deferred(start_block, num_blocks)
             .await?;
         if claimed == 0 {
             return Ok(());
@@ -2179,26 +2372,17 @@ impl ExtentTree {
         let metadata_delta = i64::from(metadata_after)
             .checked_sub(i64::from(metadata_before))
             .ok_or(CorruptKind::InodeBlockCount(inode.index))?;
-        let total_delta = i64::from(claimed)
-            .checked_add(metadata_delta)
-            .ok_or(CorruptKind::InodeBlockCount(inode.index))?;
-        let fs_blocks =
-            if total_delta >= 0 {
-                inode
-                    .fs_blocks(&self.ext4)?
-                    .checked_add(u64::try_from(total_delta).map_err(|_| {
-                        CorruptKind::InodeBlockCount(inode.index)
-                    })?)
-                    .ok_or(CorruptKind::InodeBlockCount(inode.index))?
-            } else {
-                inode
-                    .fs_blocks(&self.ext4)?
-                    .checked_sub(total_delta.unsigned_abs())
-                    .ok_or(CorruptKind::InodeBlockCount(inode.index))?
-            };
-        inode.set_fs_blocks(fs_blocks, &self.ext4)?;
-        inode.set_inline_data(self.to_bytes()?);
-        inode.write(&self.ext4).await?;
+        let data_delta = i64::from(claimed);
+        if let Err(err) = self
+            .write_tree_inode(inode, metadata_delta, data_delta, None)
+            .await
+        {
+            self.node = old_node;
+            return Err(err);
+        }
+        for block in obsolete {
+            self.ext4.free_block(block).await?;
+        }
         Ok(())
     }
 
@@ -2214,29 +2398,33 @@ impl ExtentTree {
         }
 
         let metadata_before = self.metadata_block_count().await?;
-        let freed = self
-            .free_uninitialized_range(start_block, num_blocks)
+        let old_node = self.node.clone();
+        let (freed, obsolete) = self
+            .free_uninitialized_range_deferred(start_block, num_blocks)
             .await?;
         if freed.is_empty() {
             return Ok(());
         }
         let metadata_after = self.metadata_block_count().await?;
-
-        inode.set_inline_data(self.to_bytes()?);
-
-        let freed_data_blocks =
-            free_freed_ranges(&self.ext4, inode.index, freed).await?;
-        let metadata_freed = u64::from(metadata_before)
-            .checked_sub(u64::from(metadata_after))
+        let freed_data_blocks = count_freed_ranges(inode.index, &freed)?;
+        let metadata_delta = i64::from(metadata_after)
+            .checked_sub(i64::from(metadata_before))
             .ok_or(CorruptKind::InodeBlockCount(inode.index))?;
-        let fs_blocks = inode
-            .fs_blocks(&self.ext4)?
-            .checked_sub(freed_data_blocks)
-            .ok_or(CorruptKind::InodeBlockCount(inode.index))?
-            .checked_sub(metadata_freed)
+        let data_delta = i64::try_from(freed_data_blocks)
+            .ok()
+            .and_then(i64::checked_neg)
             .ok_or(CorruptKind::InodeBlockCount(inode.index))?;
-        inode.set_fs_blocks(fs_blocks, &self.ext4)?;
-        inode.write(&self.ext4).await?;
+        if let Err(err) = self
+            .write_tree_inode(inode, metadata_delta, data_delta, None)
+            .await
+        {
+            self.node = old_node;
+            return Err(err);
+        }
+        for block in obsolete {
+            self.ext4.free_block(block).await?;
+        }
+        free_freed_ranges(&self.ext4, inode.index, freed).await?;
         Ok(())
     }
 
@@ -2272,23 +2460,34 @@ impl ExtentTree {
             .map_err(|_| Ext4Error::FileTooLarge)?;
 
             let metadata_before = self.metadata_block_count().await?;
-            let freed = self.remove_extent_range(drop_from, drop_count).await?;
+            let old_node = self.node.clone();
+            let (freed, obsolete) = self
+                .remove_extent_range_deferred(drop_from, drop_count)
+                .await?;
             let metadata_after = self.metadata_block_count().await?;
-
-            inode.set_inline_data(self.to_bytes()?);
-
-            let freed_data_blocks =
-                free_freed_ranges(&self.ext4, inode.index, freed).await?;
-            let metadata_freed = u64::from(metadata_before)
-                .checked_sub(u64::from(metadata_after))
+            let freed_data_blocks = count_freed_ranges(inode.index, &freed)?;
+            let metadata_delta = i64::from(metadata_after)
+                .checked_sub(i64::from(metadata_before))
                 .ok_or(CorruptKind::InodeBlockCount(inode.index))?;
-            let fs_blocks = inode
-                .fs_blocks(&self.ext4)?
-                .checked_sub(freed_data_blocks)
-                .ok_or(CorruptKind::InodeBlockCount(inode.index))?
-                .checked_sub(metadata_freed)
+            let data_delta = i64::try_from(freed_data_blocks)
+                .ok()
+                .and_then(i64::checked_neg)
                 .ok_or(CorruptKind::InodeBlockCount(inode.index))?;
-            inode.set_fs_blocks(fs_blocks, &self.ext4)?;
+            let old_size = inode.size_in_bytes();
+            inode.set_size_in_bytes(new_size);
+            if let Err(err) = self
+                .write_tree_inode(inode, metadata_delta, data_delta, None)
+                .await
+            {
+                inode.set_size_in_bytes(old_size);
+                self.node = old_node;
+                return Err(err);
+            }
+            for block in obsolete {
+                self.ext4.free_block(block).await?;
+            }
+            free_freed_ranges(&self.ext4, inode.index, freed).await?;
+            return Ok(());
         }
 
         inode.set_size_in_bytes(new_size);
@@ -2853,5 +3052,137 @@ mod tests {
         tree.free_all().await.unwrap();
 
         assert_eq!(fs.0.superblock.free_blocks_count(), free_blocks_before);
+    }
+
+    #[maybe_async::test(
+        feature = "sync",
+        async(not(feature = "sync"), tokio::test)
+    )]
+    async fn test_write_at_merge_shrink_updates_fs_blocks_and_root() {
+        use crate::extent::Extent;
+
+        let fs = load_test_disk1_rw().await;
+        let mut inode = fs
+            .create_inode(InodeCreationOptions {
+                file_type: FileType::Regular,
+                mode: InodeMode::S_IFREG
+                    | InodeMode::S_IRUSR
+                    | InodeMode::S_IWUSR,
+                uid: 0,
+                gid: 0,
+                time: Default::default(),
+                flags: InodeFlags::empty(),
+            })
+            .await
+            .unwrap();
+        let mut tree = ExtentTree::from_inode(&inode, fs.0.clone()).unwrap();
+        let block_size = fs.0.superblock.block_size();
+        let block_size_usize = block_size.to_usize();
+        let block_size_u64 = block_size.to_u64();
+        let free_blocks_before = fs.0.superblock.free_blocks_count();
+
+        // Build a depth-1 tree of five contiguous uninitialized extents without
+        // pre-merging so write_at must shrink the tree back to depth 0.
+        let start = fs
+            .0
+            .alloc_contiguous_blocks(inode.index, NonZeroU32::new(5).unwrap())
+            .await
+            .unwrap();
+        let meta = fs.0.alloc_block(inode.index).await.unwrap();
+        let extents: Vec<Extent> = (0..5u32)
+            .map(|i| Extent {
+                block_within_file: i,
+                start_block: start + u64::from(i),
+                num_blocks: 1,
+                is_initialized: false,
+            })
+            .collect();
+        let (root, nodes) =
+            tree.build_tree_from_extents(extents, &[meta]).unwrap();
+        let checksum_base =
+            fs.0.has_metadata_checksums()
+                .then(|| tree.checksum_base.clone());
+        for node in &nodes {
+            node.write(&fs.0, checksum_base.as_ref()).await.unwrap();
+        }
+        tree.node = root;
+        inode.set_fs_blocks(6, &fs.0).unwrap();
+        inode.set_inline_data(tree.to_bytes().unwrap());
+        inode.write(&fs.0).await.unwrap();
+        assert_eq!(tree.node.header.depth, 1);
+        assert_eq!(tree.metadata_block_count().await.unwrap(), 1);
+
+        let mut full = Vec::with_capacity(block_size_usize * 5);
+        for i in 0u8..5 {
+            full.extend(core::iter::repeat_n(i, block_size_usize));
+        }
+        tree.write_at(&mut inode, &full, 0).await.unwrap();
+
+        let disk_inode = Inode::read(&fs, inode.index).await.unwrap();
+        let reloaded =
+            ExtentTree::from_inode(&disk_inode, fs.0.clone()).unwrap();
+        assert_eq!(reloaded.node.header.depth, 0);
+        assert_eq!(reloaded.metadata_block_count().await.unwrap(), 0);
+        assert_eq!(disk_inode.fs_blocks(&fs).unwrap(), 5);
+        assert_eq!(
+            disk_inode.size_in_bytes(),
+            5u64.checked_mul(block_size_u64).unwrap()
+        );
+        let free_blocks_after = fs.0.superblock.free_blocks_count();
+        assert_eq!(free_blocks_before - free_blocks_after, 5);
+
+        let data = fs.read_inode_file(&disk_inode).await.unwrap();
+        assert_eq!(data, full);
+
+        fs.delete_file(disk_inode).await.unwrap();
+    }
+
+    #[maybe_async::test(
+        feature = "sync",
+        async(not(feature = "sync"), tokio::test)
+    )]
+    async fn test_rebuild_from_extents_deferred_preserves_old_metadata() {
+        use crate::extent::Extent;
+
+        let fs = load_test_disk1_rw().await;
+        let ext4 = fs.0.clone();
+        let inode = root_inode_as_extent_tree(&fs).await;
+        let mut tree = ExtentTree::initialize(&inode, ext4.clone()).unwrap();
+
+        let mut extents = Vec::new();
+        for i in 0..5u32 {
+            let ext = Extent {
+                block_within_file: i * 10,
+                start_block: 100 + u64::from(i) * 10,
+                num_blocks: 1,
+                is_initialized: true,
+            };
+            extents.push(ext);
+            tree.insert_extent(ext).await.unwrap();
+        }
+        let old_meta = tree.collect_metadata_blocks().await.unwrap();
+        assert_eq!(old_meta.len(), 1);
+
+        // Rebuild to 6 extents; old metadata block stays valid until freed.
+        extents.push(Extent {
+            block_within_file: 50,
+            start_block: 150,
+            num_blocks: 1,
+            is_initialized: true,
+        });
+        let obsolete =
+            tree.rebuild_from_extents_deferred(extents).await.unwrap();
+        assert_eq!(obsolete, old_meta);
+        let new_meta = tree.collect_metadata_blocks().await.unwrap();
+        assert_eq!(new_meta.len(), 1);
+        assert_ne!(new_meta[0], old_meta[0]);
+
+        let old_bytes = ext4.read_block(old_meta[0]).await.unwrap();
+        assert_eq!(u16::from_le_bytes([old_bytes[0], old_bytes[1]]), 0xf30a);
+
+        for block in obsolete {
+            ext4.free_block(block).await.unwrap();
+        }
+        tree.free_metadata_blocks().await.unwrap();
     }
 }
