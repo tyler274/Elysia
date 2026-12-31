@@ -55,12 +55,24 @@ pub fn gc_conntrack(now_ms: u64) -> usize {
     lock_fw().ctrl.engine.conntrack.gc(now_ms)
 }
 
+pub fn smoltcp_rx_decision(in_if: &str, pkt: &[u8], now_ms: u64) -> FirewallDecision {
+    lock_fw().filter_ingress(in_if, pkt, now_ms)
+}
+
+pub fn smoltcp_tx_decision(out_if: &str, pkt: &[u8], now_ms: u64) -> FirewallDecision {
+    lock_fw().filter_egress(out_if, pkt, now_ms)
+}
+
 pub fn smoltcp_rx_hook<'a>(in_if: &str, pkt: &'a [u8], now_ms: u64) -> Option<&'a [u8]> {
-    (lock_fw().filter_ingress(in_if, pkt, now_ms).verdict == EvalVerdict::Accept).then_some(pkt)
+    (smoltcp_rx_decision(in_if, pkt, now_ms).verdict == EvalVerdict::Accept).then_some(pkt)
 }
 
 pub fn smoltcp_tx_hook<'a>(out_if: &str, pkt: &'a [u8], now_ms: u64) -> Option<&'a [u8]> {
-    (lock_fw().filter_egress(out_if, pkt, now_ms).verdict == EvalVerdict::Accept).then_some(pkt)
+    (smoltcp_tx_decision(out_if, pkt, now_ms).verdict == EvalVerdict::Accept).then_some(pkt)
+}
+
+pub fn snapshot_routes(out: &mut [Option<RouteEntry>]) -> usize {
+    lock_fw().snapshot_routes(out)
 }
 
 /// Live `AF_NETLINK` (`NETLINK_NETFILTER`) socket wired to [`NftControlPlane`].

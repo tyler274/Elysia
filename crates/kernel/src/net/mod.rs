@@ -116,6 +116,21 @@ fn smoltcp_now() -> SmolInstant {
     SmolInstant::from_micros(us.min(i64::MAX as u128) as i64)
 }
 
+/// Returns the configured IPv4 default gateway once `virtio-net` is online.
+pub(crate) fn default_ipv4_gateway() -> Option<[u8; 4]> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        virtio_net_slot()
+            .lock_save_irq()
+            .as_ref()
+            .map(|_| DEFAULT_IPV4_GATEWAY.octets())
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        None
+    }
+}
+
 /// Checks an Ethernet frame against the L3 firewall hooks.
 /// Non-IP L2 frames (for example ARP) pass directly to `smoltcp`.
 #[cfg(target_arch = "x86_64")]
@@ -126,17 +141,37 @@ fn allow_eth_frame(frame: &[u8], is_rx: bool) -> bool {
     let ethertype = u16::from_be_bytes([frame[12], frame[13]]);
     if ethertype == ETH_TYPE_IPV4 || ethertype == ETH_TYPE_IPV6 {
         let payload = &frame[ETH_HDR_LEN..];
-        let allowed = if is_rx {
-            filter_rx_packet("eth0", payload).is_some()
+        let uptime_ms = crate::drivers::timer::uptime().as_millis() as u64;
+        let dec = if is_rx {
+            firewall::smoltcp_rx_decision("eth0", payload, uptime_ms)
         } else {
-            filter_tx_packet("eth0", payload).is_some()
+            firewall::smoltcp_tx_decision("eth0", payload, uptime_ms)
         };
+        let allowed = dec.verdict == firewall::EvalVerdict::Accept;
         if !allowed {
+            let (proto, tcp_flags) = if ethertype == ETH_TYPE_IPV4 && payload.len() >= 20 {
+                let ihl_bytes = ((payload[0] & 0x0F) as usize) * 4;
+                let proto = payload[9];
+                let flags = if proto == 6 && ihl_bytes >= 20 && payload.len() > ihl_bytes + 13 {
+                    payload[ihl_bytes + 13]
+                } else {
+                    0
+                };
+                (proto, flags)
+            } else {
+                (0, 0)
+            };
             log::debug!(
-                "net: firewall dropped {} frame (ethertype=0x{:04x}, len={})",
+                "net: firewall dropped {} frame (ethertype=0x{:04x}, len={}, proto={}, flags=0x{:02x}, ct={:?}, parse_err={:?}, ct_err={:?}, rpf={:?})",
                 if is_rx { "rx" } else { "tx" },
                 ethertype,
-                frame.len()
+                frame.len(),
+                proto,
+                tcp_flags,
+                dec.ct_state,
+                dec.parse_error,
+                dec.ct_error,
+                dec.rpfilter
             );
         }
         allowed

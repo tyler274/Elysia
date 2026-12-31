@@ -65,6 +65,21 @@ impl<const CAP: usize> RouteTable<CAP> {
         self.count
     }
 
+    /// Copies up to `out.len()` installed route entries into `out` and returns the count written.
+    pub fn copy_routes(&self, out: &mut [Option<RouteEntry>]) -> usize {
+        let n = if self.count < out.len() {
+            self.count
+        } else {
+            out.len()
+        };
+        let mut i = 0;
+        while i < n {
+            out[i] = self.entries[i];
+            i += 1;
+        }
+        n
+    }
+
     /// Returns `true` if no routes are installed.
     #[inline]
     pub const fn is_empty(&self) -> bool {

@@ -120,9 +120,9 @@ pub fn delete_if(ifindex: u32, cap: bool) -> Result<()> {
 }
 
 use net_msg::rtnetlink::{
-    DelLinkTarget, NLM_F_ACK, NLM_F_DUMP, NLMSG_HDR_LEN, NewLinkOp, RTM_DELLINK, RTM_GETADDR,
-    RTM_GETLINK, RTM_GETROUTE, RTM_NEWLINK, decode_nlmsg_hdr, encode_nlmsg_done,
-    encode_nlmsg_error_for_req, parse_rtm_dellink, parse_rtm_newlink,
+    DelLinkTarget, Ipv4RouteSpec, NLM_F_ACK, NLM_F_DUMP, NLMSG_HDR_LEN, NewLinkOp, RTM_DELLINK,
+    RTM_GETADDR, RTM_GETLINK, RTM_GETROUTE, RTM_NEWLINK, decode_nlmsg_hdr, encode_nlmsg_done,
+    encode_nlmsg_error_for_req, encode_rtm_newroute_v4, parse_rtm_dellink, parse_rtm_newlink,
 };
 
 fn kernel_err_to_nlerrno(err: KernelError) -> i32 {
@@ -232,6 +232,44 @@ impl RtNetlinkSocket {
         if matches!(hdr.msg_type, RTM_GETLINK | RTM_GETADDR | RTM_GETROUTE)
             && (hdr.flags & NLM_F_DUMP) == NLM_F_DUMP
         {
+            if hdr.msg_type == RTM_GETROUTE {
+                let mut routes = [None; 16];
+                let n = crate::net::firewall::snapshot_routes(&mut routes);
+                let default_gw = crate::net::default_ipv4_gateway();
+                for entry in routes.into_iter().take(n).flatten() {
+                    let net_fw::packet::IpAddr::V4(dst) = entry.prefix.addr else {
+                        continue;
+                    };
+                    let Ok(ifname) = core::str::from_utf8(entry.out_if.as_bytes()) else {
+                        continue;
+                    };
+                    let oif = match ifname {
+                        "lo" => 1,
+                        "eth0" => 2,
+                        other => get_by_name(other).map_or(0, |iface| iface.ifindex),
+                    };
+                    if oif == 0 {
+                        continue;
+                    }
+                    let gateway = if entry.prefix.prefix_len == 0 && ifname == "eth0" {
+                        default_gw
+                    } else {
+                        None
+                    };
+                    let msg = encode_rtm_newroute_v4(
+                        hdr.seq,
+                        reply_pid,
+                        Ipv4RouteSpec {
+                            dst,
+                            prefix_len: entry.prefix.prefix_len,
+                            gateway,
+                            oif,
+                            priority: entry.metric,
+                        },
+                    );
+                    let _ = self.rx_queue.try_push(msg, DEFAULT_NL_RX_CAP);
+                }
+            }
             let _ = self
                 .rx_queue
                 .try_push(encode_nlmsg_done(hdr.seq, reply_pid), DEFAULT_NL_RX_CAP);
