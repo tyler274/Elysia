@@ -2,10 +2,11 @@
   "$comment": "TCB ratchet: the #![forbid(unsafe_code)] share by crate and by lines, as scripts/tcb-coverage-report.sh counts them. Checked by scripts/proof-ratchet.sh; raise with scripts/proof-ratchet.sh --update. Shares only go up and no crate leaves forbid_crates.",
   "target_pct": 88,
   "crate_share": {
-    "pct": 94,
+    "pct": 94.5,
     "forbid_crates": [
       "crates/core/clone",
       "crates/core/cpu",
+      "crates/core/elysia-cpu-hotplug",
       "crates/core/elysia-fw-tables",
       "crates/core/elysia-lib",
       "crates/core/elysia-partition",
@@ -41,9 +42,15 @@
       "crates/drivers/drm-amd",
       "crates/drivers/drm-intel",
       "crates/drivers/drm-msm",
+      "crates/drivers/elysia-fpga-accel",
+      "crates/drivers/elysia-fpga-mgr",
+      "crates/drivers/elysia-fpga-transport",
+      "crates/drivers/elysia-hotplug-bus",
+      "crates/drivers/elysia-hotswap-ctrl",
       "crates/drivers/elysia-mlx5",
       "crates/drivers/elysia-nv-shim",
       "crates/drivers/elysia-nv-uabi",
+      "crates/drivers/elysia-ultra96v2",
       "crates/drivers/input",
       "crates/drivers/iommu",
       "crates/drivers/linuxkpi",
@@ -52,8 +59,13 @@
       "crates/drivers/nvme-core",
       "crates/drivers/pci",
       "crates/drivers/platform",
+      "crates/drivers/rtc-cmos",
       "crates/drivers/tty",
       "crates/drivers/usb",
+      "crates/drivers/vfio-mdev",
+      "crates/drivers/vgsp",
+      "crates/drivers/virtio-fs",
+      "crates/drivers/virtio-vsock",
       "crates/fs/copy-range",
       "crates/fs/dm-crypt",
       "crates/fs/flock",
@@ -117,6 +129,7 @@
       "crates/security/oci-sandbox",
       "crates/security/security",
       "crates/security/security-wire",
+      "crates/tools/elysia-xtask",
       "crates/verification/model-refinement",
       "crates/virt/elysia-bhyve",
       "crates/virt/elysia-riscv64-virt",
@@ -133,6 +146,6 @@
     ]
   },
   "loc_share": {
-    "pct": 76.4
+    "pct": 78
   }
 }
