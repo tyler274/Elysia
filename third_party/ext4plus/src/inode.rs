@@ -796,6 +796,12 @@ impl Inode {
             .copy_from_slice(&flags.bits().to_le_bytes());
     }
 
+    /// Get the inode's generation number (`i_generation`).
+    #[must_use]
+    pub fn generation(&self) -> u32 {
+        read_u32le(&self.inode_data, 0x64)
+    }
+
     pub(crate) fn file_acl(&self) -> u64 {
         let i_file_acl_lo = read_u32le(&self.inode_data, 0x68);
         let i_file_acl_high = read_u16le(&self.inode_data, 0x76);
