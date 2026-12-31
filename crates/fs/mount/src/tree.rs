@@ -1323,6 +1323,7 @@ impl<V> MountMap<V> {
             values: self.values.iter().map(|(&k, v)| (k, f(v))).collect(),
             meta: self.meta.clone(),
             nosuid_ids: self.nosuid_ids.clone(),
+            security: self.security.clone(),
         }
     }
 }
@@ -2125,6 +2126,33 @@ mod tests {
             Some((MountFlags::empty(), 0))
         );
         assert_eq!(parent.get_security(store_key), None);
+
+        // Initial CLONE_NEWNS via VFS::snapshot_mounts() uses map_values: verify security
+        // (including locked_mask) is copied and mutations remain isolated.
+        let mut locked_parent = parent.clone();
+        locked_parent
+            .record_security(root_key, MountFlags::MS_NOSUID, true)
+            .unwrap();
+        let locked_before = locked_parent.get_security(root_key).unwrap();
+        assert_ne!(locked_before.1, 0);
+        let mut mapped = locked_parent.map_values(|v| alloc::string::String::from(*v));
+        assert_eq!(mapped.get_security(root_key), Some(locked_before));
+        mapped
+            .remount_security(
+                root_key,
+                MountFlags::MS_REMOUNT | MountFlags::MS_NOSUID | MountFlags::MS_RDONLY,
+                true,
+                true,
+            )
+            .unwrap();
+        assert!(
+            mapped
+                .get_security(root_key)
+                .unwrap()
+                .0
+                .contains(MountFlags::MS_RDONLY)
+        );
+        assert_eq!(locked_parent.get_security(root_key), Some(locked_before));
     }
 }
 
