@@ -89,7 +89,7 @@ pub async fn sys_setsockopt(
             )
             .await?;
             let mut insns = alloc::vec::Vec::with_capacity(fprog.len as usize);
-            for chunk in raw_insns.chunks_exact(SOCK_FILTER_SIZE) {
+            for chunk in raw_insns.as_chunks::<SOCK_FILTER_SIZE>().0 {
                 insns.push(decode_sock_filter(chunk).map_err(|_| KernelError::InvalidValue)?);
             }
             let prog = ValidatedCbpf::compile(insns).map_err(|_| KernelError::InvalidValue)?;
