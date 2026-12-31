@@ -130,6 +130,16 @@ pub const fn is_loopback_cid(cid: u32) -> bool {
     cid == VMADDR_CID_LOCAL as u32
 }
 
+/// Validates a `virtio-vsock` config-space `guest_cid` (VirtIO 1.2 §5.10.4).
+///
+/// Rejects reserved CIDs (`0`, `1`, `2`) and values `>= VMADDR_CID_ANY`.
+pub const fn validate_guest_cid(raw: u64) -> Result<u32, VsockAddrError> {
+    if raw < 3 || raw >= VMADDR_CID_ANY {
+        return Err(VsockAddrError::InvalidCid);
+    }
+    Ok(raw as u32)
+}
+
 /// Lifecycle state of an `AF_VSOCK` connection table entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VsockConnState {
@@ -471,6 +481,23 @@ mod tests {
     }
 
     #[test]
+    fn validate_guest_cid_rejects_reserved_and_high_bits() {
+        assert_eq!(validate_guest_cid(0), Err(VsockAddrError::InvalidCid));
+        assert_eq!(validate_guest_cid(1), Err(VsockAddrError::InvalidCid));
+        assert_eq!(validate_guest_cid(2), Err(VsockAddrError::InvalidCid));
+        assert_eq!(validate_guest_cid(3), Ok(3));
+        assert_eq!(validate_guest_cid(VMADDR_CID_ANY - 1), Ok(u32::MAX - 1));
+        assert_eq!(
+            validate_guest_cid(VMADDR_CID_ANY),
+            Err(VsockAddrError::InvalidCid)
+        );
+        assert_eq!(
+            validate_guest_cid(1u64 << 32 | 3),
+            Err(VsockAddrError::InvalidCid)
+        );
+    }
+
+    #[test]
     fn connect_loopback_with_single_free_slot_does_not_leak() {
         let mut tbl: VsockConnTable<2> = VsockConnTable::new(VMADDR_CID_LOCAL as u32);
         let (lid, _, _) = tbl.bind(VMADDR_CID_LOCAL as u32, 8080).unwrap();
@@ -487,6 +514,23 @@ mod tests {
 #[cfg(kani)]
 mod kani_proofs {
     use super::*;
+
+    #[kani::proof]
+    #[kani::solver(cadical)]
+    fn kani_validate_guest_cid_bounds() {
+        let raw: u64 = kani::any();
+        match validate_guest_cid(raw) {
+            Ok(cid) => {
+                assert!(cid >= 3);
+                assert!(u64::from(cid) == raw);
+                assert!(u64::from(cid) < VMADDR_CID_ANY);
+            }
+            Err(VsockAddrError::InvalidCid) => {
+                assert!(raw < 3 || raw >= VMADDR_CID_ANY);
+            }
+            Err(_) => unreachable!(),
+        }
+    }
 
     #[kani::proof]
     #[kani::solver(cadical)]

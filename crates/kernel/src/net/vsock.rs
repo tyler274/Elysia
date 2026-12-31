@@ -7,7 +7,11 @@ use crate::net::{AF_VSOCK, ShutdownHow, SockAddr, SockAddrVm, socket_wait_queue,
 use crate::sync::{OnceLock, SpinLock};
 use alloc::{boxed::Box, vec};
 use async_trait::async_trait;
-use core::{future::poll_fn, pin::Pin, task::Poll};
+use core::{
+    future::poll_fn,
+    pin::Pin,
+    task::{Poll, Waker},
+};
 use elysia_lib::{error::*, fs::OpenFlags, memory::address::UA};
 use virtio_vsock::*;
 
@@ -35,6 +39,45 @@ fn vm(a: VsockAddr) -> SockAddr {
 }
 fn wake() {
     socket_wait_queue().lock_save_irq().wake_all();
+}
+struct WaitTokenGuard(Option<u64>);
+impl WaitTokenGuard {
+    fn replace(&mut self, waker: &Waker) {
+        let mut wq = socket_wait_queue().lock_save_irq();
+        if let Some(old) = self.0.take() {
+            wq.remove(old);
+        }
+        self.0 = Some(wq.register(waker));
+    }
+    fn clear(&mut self) {
+        if let Some(old) = self.0.take() {
+            socket_wait_queue().lock_save_irq().remove(old);
+        }
+    }
+}
+impl Drop for WaitTokenGuard {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+async fn wait_vsock<T, F: FnMut() -> Option<T>>(nonblock: bool, mut try_op: F) -> Result<T> {
+    let mut guard = WaitTokenGuard(None);
+    poll_fn(|cx| {
+        if let Some(val) = try_op() {
+            guard.clear();
+            return Poll::Ready(Ok(val));
+        }
+        if nonblock {
+            return Poll::Ready(Err(KernelError::TryAgain));
+        }
+        guard.replace(cx.waker());
+        if let Some(val) = try_op() {
+            guard.clear();
+            return Poll::Ready(Ok(val));
+        }
+        Poll::Pending
+    })
+    .await
 }
 fn info(id: Option<u64>) -> Option<(VsockAddr, Option<VsockAddr>, bool)> {
     broker().lock_save_irq().endpoint_info(id?)
@@ -106,20 +149,7 @@ impl SocketOps for VsockSocket {
         if !info(Some(lid)).is_some_and(|i| i.2) {
             return Err(KernelError::InvalidValue);
         }
-        let acc = poll_fn(|cx| {
-            let tok = (!nonblock).then(|| socket_wait_queue().lock_save_irq().register(cx.waker()));
-            if let Some(a) = broker().lock_save_irq().pop_accept(lid) {
-                if let Some(t) = tok {
-                    socket_wait_queue().lock_save_irq().remove(t);
-                }
-                return Poll::Ready(Ok(a));
-            }
-            if nonblock {
-                return Poll::Ready(Err(KernelError::TryAgain));
-            }
-            Poll::Pending
-        })
-        .await?;
+        let acc = wait_vsock(nonblock, || broker().lock_save_irq().pop_accept(lid)).await?;
         let sock = Box::new(Self(self.0, SpinLock::new(Some(acc.server_id))));
         Ok((sock, vm(acc.client_addr)))
     }
@@ -133,20 +163,7 @@ impl SocketOps for VsockSocket {
         let nb = c.flags.contains(OpenFlags::O_NONBLOCK);
         let id = self.1.lock_save_irq().ok_or(KernelError::BrokenPipe)?;
         let peer = info(Some(id)).and_then(|i| i.1).map(vm);
-        let data = poll_fn(|cx| {
-            let tok = (!nb).then(|| socket_wait_queue().lock_save_irq().register(cx.waker()));
-            if let Some(d) = broker().lock_save_irq().try_recv(id, n) {
-                if let Some(t) = tok {
-                    socket_wait_queue().lock_save_irq().remove(t);
-                }
-                return Poll::Ready(Ok(d));
-            }
-            if nb {
-                return Poll::Ready(Err(KernelError::TryAgain));
-            }
-            Poll::Pending
-        })
-        .await?;
+        let data = wait_vsock(nb, || broker().lock_save_irq().try_recv(id, n)).await?;
         if !data.is_empty() {
             copy_to_user_slice(&data, b).await?;
         }
@@ -227,14 +244,16 @@ impl SocketOps for VsockSocket {
     fn poll_read_ready(
         &self,
     ) -> Pin<Box<dyn core::future::Future<Output = Result<()>> + 'static + Send>> {
-        let ok =
-            (*self.1.lock_save_irq()).is_some_and(|id| broker().lock_save_irq().is_read_ready(id));
+        let id = *self.1.lock_save_irq();
         Box::pin(async move {
-            if ok {
-                Ok(())
-            } else {
-                Err(KernelError::TryAgain)
-            }
+            let Some(id) = id else {
+                return Ok(());
+            };
+            wait_vsock(false, || {
+                let b = broker().lock_save_irq();
+                (b.endpoint_info(id).is_none() || b.is_read_ready(id)).then_some(())
+            })
+            .await
         })
     }
     fn poll_write_ready(

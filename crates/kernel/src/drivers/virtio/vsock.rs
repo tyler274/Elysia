@@ -23,16 +23,32 @@ pub fn is_device_present() -> bool {
 pub fn attach(mut transport: StrictTransport, label: &str) -> elysia_lib::error::Result<()> {
     let max_q = transport.max_queue_size(0).min(u16::MAX as u32) as u16;
     let ring = VsockRing::new(max_q).map_err(|_| elysia_lib::error::KernelError::Other("vsock"))?;
+    // VirtIO 1.2 §5.10.4: `guest_cid` is a little-endian u64 at config offset 0.
+    let cid_lo = transport
+        .read_config_space::<u32>(0)
+        .map_err(|_| elysia_lib::error::KernelError::Other("vsock"))?;
+    let cid_hi = transport
+        .read_config_space::<u32>(4)
+        .map_err(|_| elysia_lib::error::KernelError::Other("vsock"))?;
+    let raw_cid = u64::from(cid_lo) | (u64::from(cid_hi) << 32);
+    let cid = match virtio_vsock::validate_guest_cid(raw_cid) {
+        Ok(cid) => cid,
+        Err(_) => {
+            log::warn!(
+                "virtio-vsock ({label}): invalid guest_cid={raw_cid}, keeping loopback cid={VMADDR_CID_LOCAL}"
+            );
+            VMADDR_CID_LOCAL as u32
+        }
+    };
     VSOCK_LATCH
         .activate()
         .map_err(|_| elysia_lib::error::KernelError::InUse)?;
-    let mut info = VSOCK_INFO.lock_save_irq();
-    (info.1, info.2) = (true, ring.size());
-    crate::net::vsock::set_local_cid(info.0);
-    log::info!(
-        "virtio-vsock online ({label}, cid={}, qdepth={})",
-        info.0,
-        info.2
-    );
+    let qdepth = ring.size();
+    {
+        let mut info = VSOCK_INFO.lock_save_irq();
+        *info = (cid, true, qdepth);
+    }
+    crate::net::vsock::set_local_cid(cid);
+    log::info!("virtio-vsock online ({label}, cid={cid}, qdepth={qdepth})");
     Ok(())
 }
