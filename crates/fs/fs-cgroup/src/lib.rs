@@ -182,6 +182,10 @@ pub trait CgroupHost: Send + Sync + 'static {
     fn tids_for_tgid(&self, tgid: u32) -> Vec<u32>;
     /// Delivers `SIGKILL` to thread group `tgid`, if still alive.
     fn kill_tgid(&self, tgid: u32);
+    /// Delivers `IN_MODIFY` notifications for changed `cgroup.events` inode IDs.
+    ///
+    /// Invoked after all `cgroupfs` locks have been dropped.
+    fn notify_events_modified(&self, _events_inode_ids: &[InodeId]) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -461,6 +465,10 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupDirInode<C, H> {
 
     fn file_inode_id(&self, kind: CgroupFileKind) -> InodeId {
         InodeId::from_fsid_and_inodeid(CGROUPFS_ID, (self.id.inode_id() << 8) | (kind as u64 + 1))
+    }
+
+    fn events_inode_id(&self) -> InodeId {
+        self.file_inode_id(CgroupFileKind::Events)
     }
 
     fn dir_attr(&self) -> FileAttr {
@@ -843,11 +851,28 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> Inode for CgroupControlIn
                 if self.node.is_root() {
                     return Err(FsError::NotFound.into());
                 }
-                self.node.state.lock_save_irq().frozen = match value {
+                let next_frozen = match value {
                     "0" => false,
                     "1" => true,
                     _ => return Err(KernelError::InvalidValue),
                 };
+                let affected = fs.subtree_non_root(&self.node);
+                let before: Vec<bool> = affected
+                    .iter()
+                    .map(|node| fs.is_effectively_frozen(node))
+                    .collect();
+                self.node.state.lock_save_irq().frozen = next_frozen;
+                let changed: Vec<InodeId> = affected
+                    .iter()
+                    .zip(before.iter())
+                    .filter_map(|(node, &was_frozen)| {
+                        (fs.is_effectively_frozen(node) != was_frozen)
+                            .then_some(node.events_inode_id())
+                    })
+                    .collect();
+                if !changed.is_empty() {
+                    fs.host.notify_events_modified(&changed);
+                }
             }
             CgroupFileKind::Kill => {
                 if self.node.is_root() || value != "1" {
@@ -1140,18 +1165,41 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
     /// Registers thread group `tgid`, inheriting its parent's cgroup (or root).
     pub fn register_tgid(&self, tgid: u32, parent_tgid: Option<u32>) {
         let node = self.inherited_node(parent_tgid);
+        let chain = self.non_root_chain(&node);
+        let candidates: Vec<InodeId> = chain
+            .iter()
+            .filter(|n| !self.has_live_processes_recursive_excluding(n, tgid))
+            .map(|n| n.events_inode_id())
+            .collect();
         self.memberships
             .lock_save_irq()
             .insert(tgid, Arc::downgrade(&node));
+        if !candidates.is_empty() && self.host.tgid_exists(tgid) {
+            self.host.notify_events_modified(&candidates);
+        }
     }
 
     /// Removes thread group `tgid` from membership tracking.
     pub fn unregister_tgid(&self, tgid: u32) {
-        let mut memberships = self.memberships.lock_save_irq();
-        memberships.remove(&tgid);
-        self.pending_pids
-            .lock_save_irq()
-            .retain(|_, owner| *owner != tgid);
+        let old_node = {
+            let mut memberships = self.memberships.lock_save_irq();
+            let removed = memberships.remove(&tgid).and_then(|w| w.upgrade());
+            self.pending_pids
+                .lock_save_irq()
+                .retain(|_, owner| *owner != tgid);
+            removed
+        };
+        if let Some(node) = old_node {
+            let chain = self.non_root_chain(&node);
+            let changed: Vec<InodeId> = chain
+                .iter()
+                .filter(|n| !self.has_live_processes_recursive(n))
+                .map(|n| n.events_inode_id())
+                .collect();
+            if !changed.is_empty() {
+                self.host.notify_events_modified(&changed);
+            }
+        }
     }
 
     fn move_thread_group(&self, tgid: u32, destination: Arc<CgroupDirInode<C, H>>) -> Result<()> {
@@ -1159,10 +1207,100 @@ impl<C: CpuOps + Send + Sync + 'static, H: CgroupHost> CgroupFs<C, H> {
             return Err(FsError::NotFound.into());
         }
 
+        let old_node = self
+            .memberships
+            .lock_save_irq()
+            .get(&tgid)
+            .and_then(Weak::upgrade);
+        if old_node
+            .as_ref()
+            .is_some_and(|old| old.id == destination.id)
+        {
+            return Ok(());
+        }
+
+        let mut affected = self.non_root_chain(&destination);
+        if let Some(old) = old_node {
+            for node in self.non_root_chain(&old) {
+                if !affected.iter().any(|existing| existing.id == node.id) {
+                    affected.push(node);
+                }
+            }
+        }
+        let before = self.snapshot_populated(&affected);
         self.memberships
             .lock_save_irq()
             .insert(tgid, Arc::downgrade(&destination));
+        self.notify_populated_diff(&affected, &before);
         Ok(())
+    }
+
+    fn non_root_chain(&self, start: &Arc<CgroupDirInode<C, H>>) -> Vec<Arc<CgroupDirInode<C, H>>> {
+        let mut chain = Vec::new();
+        let mut current = Some(start.clone());
+        while let Some(node) = current {
+            let parent = node.parent.lock_save_irq().as_ref().and_then(Weak::upgrade);
+            if parent.is_some() {
+                chain.push(node);
+            }
+            current = parent;
+        }
+        chain
+    }
+
+    fn subtree_non_root(&self, root: &Arc<CgroupDirInode<C, H>>) -> Vec<Arc<CgroupDirInode<C, H>>> {
+        let mut out = Vec::new();
+        let mut stack = alloc::vec![root.clone()];
+        while let Some(node) = stack.pop() {
+            if !node.is_root() {
+                out.push(node.clone());
+            }
+            let children = node.children.lock_save_irq();
+            for child in children.values() {
+                stack.push(child.clone());
+            }
+        }
+        out
+    }
+
+    fn snapshot_populated(&self, chain: &[Arc<CgroupDirInode<C, H>>]) -> Vec<bool> {
+        chain
+            .iter()
+            .map(|node| self.has_live_processes_recursive(node))
+            .collect()
+    }
+
+    fn notify_populated_diff(&self, chain: &[Arc<CgroupDirInode<C, H>>], before: &[bool]) {
+        let changed: Vec<InodeId> = chain
+            .iter()
+            .zip(before.iter())
+            .filter_map(|(node, &was_populated)| {
+                (self.has_live_processes_recursive(node) != was_populated)
+                    .then_some(node.events_inode_id())
+            })
+            .collect();
+        if !changed.is_empty() {
+            self.host.notify_events_modified(&changed);
+        }
+    }
+
+    fn has_live_processes_recursive_excluding(
+        &self,
+        node: &Arc<CgroupDirInode<C, H>>,
+        excluded_tgid: u32,
+    ) -> bool {
+        self.memberships
+            .lock_save_irq()
+            .iter()
+            .any(|(tgid, membership)| {
+                if *tgid == excluded_tgid {
+                    return false;
+                }
+                let Some(member) = membership.upgrade() else {
+                    return false;
+                };
+                member.is_same_or_descendant_of(node) && self.host.tgid_exists(*tgid)
+            })
     }
 
     fn direct_tgids(&self, node: &Arc<CgroupDirInode<C, H>>) -> Vec<u32> {
@@ -1319,6 +1457,7 @@ mod tests {
         cur_tid: u32,
         procs: BTreeMap<u32, Vec<u32>>,
         killed: Vec<u32>,
+        notified: Vec<InodeId>,
     }
 
     impl MockHost {
@@ -1332,8 +1471,13 @@ mod tests {
                     cur_tid: 11,
                     procs,
                     killed: Vec::new(),
+                    notified: Vec::new(),
                 }),
             }
+        }
+
+        fn take_notified(&self) -> Vec<InodeId> {
+            core::mem::take(&mut self.state.lock_save_irq().notified)
         }
     }
 
@@ -1369,6 +1513,13 @@ mod tests {
 
         fn kill_tgid(&self, tgid: u32) {
             self.state.lock_save_irq().killed.push(tgid);
+        }
+
+        fn notify_events_modified(&self, events_inode_ids: &[InodeId]) {
+            self.state
+                .lock_save_irq()
+                .notified
+                .extend_from_slice(events_inode_ids);
         }
     }
 
@@ -2048,5 +2199,174 @@ mod tests {
             fs.try_reserve_tgid(21, Some(10)),
             Err(KernelError::TryAgain)
         ));
+    }
+
+    #[tokio::test]
+    async fn cgroup_events_notify_on_populated_and_frozen_transitions() {
+        let host = Arc::new(MockHost::new());
+        let fs = CgroupFs::<MockCpuOps, _>::new(Arc::clone(&host));
+        let root = fs.root_inode().await.expect("root");
+        let parent = root
+            .create(
+                "parent",
+                FileType::Directory,
+                FilePermissions::empty(),
+                None,
+            )
+            .await
+            .expect("parent");
+        let child = parent
+            .create("child", FileType::Directory, FilePermissions::empty(), None)
+            .await
+            .expect("child");
+        let other = parent
+            .create("other", FileType::Directory, FilePermissions::empty(), None)
+            .await
+            .expect("other");
+
+        let parent_ev = parent
+            .lookup("cgroup.events")
+            .await
+            .expect("parent events")
+            .id();
+        let child_ev = child
+            .lookup("cgroup.events")
+            .await
+            .expect("child events")
+            .id();
+        let other_ev = other
+            .lookup("cgroup.events")
+            .await
+            .expect("other events")
+            .id();
+
+        // Registering at root does not emit any cgroup.events notifications.
+        fs.register_tgid(10, None);
+        assert!(host.take_notified().is_empty());
+
+        // Moving first process into child transitions populated 0 -> 1 on child and parent.
+        child
+            .lookup("cgroup.procs")
+            .await
+            .expect("child procs")
+            .write_at(0, b"10")
+            .await
+            .expect("move 10");
+        let evs = host.take_notified();
+        assert_eq!(evs.len(), 2);
+        assert!(evs.contains(&child_ev));
+        assert!(evs.contains(&parent_ev));
+
+        // Second process inheriting populated child emits no notification.
+        fs.register_tgid(20, Some(10));
+        assert!(host.take_notified().is_empty());
+
+        // Exiting one of two processes emits no notification.
+        fs.unregister_tgid(10);
+        assert!(host.take_notified().is_empty());
+
+        // Exiting last process transitions populated 1 -> 0 on child and parent.
+        fs.unregister_tgid(20);
+        let evs = host.take_notified();
+        assert_eq!(evs.len(), 2);
+        assert!(evs.contains(&child_ev));
+        assert!(evs.contains(&parent_ev));
+
+        // Moving a process into other transitions populated 0 -> 1 on other and parent.
+        host.state.lock_save_irq().procs.insert(30, alloc::vec![30]);
+        let guard = fs.try_reserve_tgid(30, None).expect("reserve 30");
+        guard.commit();
+        host.state.lock_save_irq().procs.insert(31, alloc::vec![31]);
+        other
+            .lookup("cgroup.procs")
+            .await
+            .expect("other procs")
+            .write_at(0, b"31")
+            .await
+            .expect("move 31 to other");
+        let evs = host.take_notified();
+        assert_eq!(evs.len(), 2);
+        assert!(evs.contains(&other_ev));
+        assert!(evs.contains(&parent_ev));
+
+        // Moving 31 from other -> child notifies only other (1->0) and child (0->1), not parent.
+        child
+            .lookup("cgroup.procs")
+            .await
+            .expect("child procs")
+            .write_at(0, b"31")
+            .await
+            .expect("move 31 to child");
+        let evs = host.take_notified();
+        assert_eq!(evs.len(), 2);
+        assert!(evs.contains(&other_ev));
+        assert!(evs.contains(&child_ev));
+
+        // Freeze/unfreeze propagates to affected non-root descendants only on effective change.
+        let parent_freeze = parent.lookup("cgroup.freeze").await.expect("parent freeze");
+        let child_freeze = child.lookup("cgroup.freeze").await.expect("child freeze");
+        parent_freeze
+            .write_at(0, b"1")
+            .await
+            .expect("freeze parent");
+        let evs = host.take_notified();
+        assert_eq!(evs.len(), 3);
+        assert!(evs.contains(&parent_ev));
+        assert!(evs.contains(&child_ev));
+        assert!(evs.contains(&other_ev));
+
+        parent_freeze
+            .write_at(0, b"1")
+            .await
+            .expect("freeze parent noop");
+        assert!(host.take_notified().is_empty());
+
+        child_freeze
+            .write_at(0, b"1")
+            .await
+            .expect("freeze child while parent frozen");
+        assert!(host.take_notified().is_empty());
+
+        parent_freeze
+            .write_at(0, b"0")
+            .await
+            .expect("unfreeze parent");
+        let evs = host.take_notified();
+        assert_eq!(evs.len(), 2);
+        assert!(evs.contains(&parent_ev));
+        assert!(evs.contains(&other_ev));
+
+        child_freeze
+            .write_at(0, b"0")
+            .await
+            .expect("unfreeze child");
+        assert_eq!(host.take_notified(), alloc::vec![child_ev]);
+
+        // Pre-reserved tgid registered via register_tgid still fires 0 -> 1 on empty cgroup.
+        let fresh = root
+            .create("fresh", FileType::Directory, FilePermissions::empty(), None)
+            .await
+            .expect("fresh");
+        let fresh_ev = fresh
+            .lookup("cgroup.events")
+            .await
+            .expect("fresh events")
+            .id();
+        fresh
+            .lookup("cgroup.procs")
+            .await
+            .expect("fresh procs")
+            .write_at(0, b"30")
+            .await
+            .expect("place 30 in fresh");
+        let _ = host.take_notified();
+        host.state.lock_save_irq().procs.insert(40, alloc::vec![40]);
+        let g40 = fs.try_reserve_tgid(40, Some(30)).expect("reserve 40");
+        g40.commit();
+        fs.unregister_tgid(30);
+        let _ = host.take_notified();
+        // Now 40 is already mapped to fresh, and fresh has no other live process.
+        fs.register_tgid(40, Some(40));
+        assert_eq!(host.take_notified(), alloc::vec![fresh_ev]);
     }
 }
