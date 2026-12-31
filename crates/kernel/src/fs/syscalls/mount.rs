@@ -344,6 +344,43 @@ pub async fn sys_mount(
     Ok(0)
 }
 
+pub async fn sys_pivot_root(
+    ctx: &ProcessCtx,
+    new_root: TUA<c_char>,
+    put_old: TUA<c_char>,
+) -> Result<usize> {
+    cap_ok(ctx)?;
+    let (mut nb, mut ob) = ([0u8; 1024], [0u8; 1024]);
+    let new_raw = read_str(new_root, &mut nb).await?;
+    let old_raw = read_str(put_old, &mut ob).await?;
+    let task = ctx.shared();
+    let disp_new = display_mount_path(task, new_raw);
+    let disp_old = display_mount_path(task, old_raw);
+    let rel_old = validate_pivot_root_paths(&disp_new, &disp_old).map_err(map_err)?;
+    let (new_node, new_mnt) = VFS
+        .resolve_with_mnt(Path::new(&disp_new), task, true)
+        .await?;
+    if new_node.getattr().await?.file_type != elysia_lib::fs::FileType::Directory {
+        return Err(FsError::NotADirectory.into());
+    }
+    if new_mnt == ROOT_MOUNT_ID || !VFS.is_mount_root_in(new_node.id(), new_mnt, Some(task)) {
+        return Err(FsError::Busy.into());
+    }
+    let (old_node, old_mnt) = VFS
+        .resolve_with_mnt(Path::new(&disp_old), task, false)
+        .await?;
+    if old_node.getattr().await?.file_type != elysia_lib::fs::FileType::Directory {
+        return Err(FsError::NotADirectory.into());
+    }
+    let put_old_arg = rel_old
+        .as_deref()
+        .map(|rel| (old_mnt, key_of(&old_node), rel));
+    VFS.pivot_root_ns(new_mnt, put_old_arg, task)?;
+    *task.root.lock_save_irq() = (new_node.clone(), PathBuf::from("/"));
+    *task.cwd.lock_save_irq() = (new_node, PathBuf::from("/"));
+    Ok(0)
+}
+
 pub async fn sys_umount2(ctx: &ProcessCtx, target: TUA<c_char>, _flags: i32) -> Result<usize> {
     cap_ok(ctx)?;
     let n = res_path(target, ctx.shared()).await?;

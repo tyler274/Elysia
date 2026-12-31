@@ -392,6 +392,16 @@ impl MountTree {
             .map(|n| n.id)
     }
 
+    /// Returns the highest (most recently attached) mount ID whose root filesystem ID matches `fs_id`.
+    #[must_use]
+    pub fn mount_id_for_fs(&self, fs_id: u64) -> Option<u64> {
+        self.nodes
+            .values()
+            .rev()
+            .find(|n| n.root_key.0 == fs_id)
+            .map(|n| n.id)
+    }
+
     /// Iterates over all mountpoint inode keys present in this tree.
     pub fn mp_keys(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
         self.nodes.values().map(|n| n.mp_key)
@@ -677,6 +687,41 @@ impl MountTree {
             },
         );
         Ok(evicted)
+    }
+}
+
+/// Validates absolute normalized paths for `pivot_root(new_root, put_old)`.
+///
+/// Rejects empty, relative, root (`"/"`), and `put_old` outside `new_root`
+/// (component-boundary safe). Returns `Ok(None)` for the `put_old == new_root`
+/// self-pivot idiom (`pivot_root(".", ".")`), or `Ok(Some(rel_path))` where
+/// `rel_path` starts with `'/'` relative to `new_root`.
+pub fn validate_pivot_root_paths(
+    new_root: &str,
+    put_old: &str,
+) -> Result<Option<String>, MountError> {
+    if !new_root.starts_with('/') || !put_old.starts_with('/') {
+        return Err(MountError::InvalidValue);
+    }
+    let nr = if new_root.len() > 1 {
+        new_root.trim_end_matches('/')
+    } else {
+        new_root
+    };
+    let po = if put_old.len() > 1 {
+        put_old.trim_end_matches('/')
+    } else {
+        put_old
+    };
+    if nr == "/" {
+        return Err(MountError::InvalidValue);
+    }
+    if po == nr {
+        return Ok(None);
+    }
+    match po.strip_prefix(nr) {
+        Some(rel) if rel.starts_with('/') => Ok(Some(String::from(rel))),
+        _ => Err(MountError::InvalidValue),
     }
 }
 
@@ -1108,6 +1153,62 @@ impl<V> MountMap<V> {
             }
         }
         Ok(evicted)
+    }
+
+    /// Promotes `new_root_id` to [`ROOT_MOUNT_ID`] and optionally re-attaches the
+    /// previous root mount at `put_old = (old_parent_mnt, mp_key, rel_path)`
+    /// inside the new root tree (`pivot_root(2)` semantics).
+    ///
+    /// Passing `put_old = None` handles `pivot_root(".", ".")` without creating
+    /// a self-mount cycle.
+    pub fn pivot_root_with_old(
+        &mut self,
+        new_root_id: u64,
+        put_old: Option<(u64, (u64, u64), &str)>,
+    ) -> Result<Vec<V>, MountError> {
+        if new_root_id == ROOT_MOUNT_ID || self.tree.node(new_root_id).is_none() {
+            return Err(MountError::InvalidValue);
+        }
+        let old_root_key = self.tree.node(ROOT_MOUNT_ID).map(|n| n.root_key);
+        let old_root_val = self.values.remove(&ROOT_MOUNT_ID);
+        let old_root_meta = self.meta.remove(&ROOT_MOUNT_ID);
+        let old_root_nosuid = self.nosuid_ids.remove(&ROOT_MOUNT_ID);
+
+        let evicted = self.pivot_to_root(new_root_id)?;
+
+        if let (Some((old_parent, old_mp_key, rel_path)), Some(old_key), Some(old_val)) =
+            (put_old, old_root_key, old_root_val)
+        {
+            let target_parent = if old_parent == new_root_id {
+                ROOT_MOUNT_ID
+            } else {
+                old_parent
+            };
+            if self.tree.node(target_parent).is_some() {
+                let mut meta = old_root_meta.unwrap_or_else(|| {
+                    MountMetaEntry::new_fs(rel_path, "oldroot", "oldroot", old_key.0, false, false)
+                });
+                meta.mount_point = String::from(rel_path);
+                let (old_id, _) = self.attach_with_meta(
+                    target_parent,
+                    old_mp_key,
+                    old_key,
+                    old_val,
+                    false,
+                    Some(meta),
+                )?;
+                if old_root_nosuid {
+                    self.nosuid_ids.insert(old_id);
+                }
+            }
+        }
+        Ok(evicted)
+    }
+
+    /// Returns the highest (most recently attached) mount ID whose root filesystem ID matches `fs_id`.
+    #[must_use]
+    pub fn mount_id_for_fs(&self, fs_id: u64) -> Option<u64> {
+        self.tree.mount_id_for_fs(fs_id)
     }
 
     /// Looks up the child mount at `(parent_id, mp_key)`.
@@ -1771,6 +1872,146 @@ mod tests {
         assert_eq!(ns.meta(new_run).unwrap().mount_point, "/run");
         assert_eq!(ns.meta(new_rc).unwrap().mount_point, "/run/resolvconf");
         assert_eq!(ns.meta(new_sub).unwrap().mount_point, "/run/resolvconf/sub");
+    }
+
+    #[test]
+    fn nested_submount_parent_ids_and_mount_id_for_fs() {
+        let mut global = MountMap::new();
+        let root = global.set_root((10, 2), "root").unwrap();
+        global.set_meta(
+            root,
+            MountMetaEntry::new_fs("/", "root", "root", 10, false, false),
+        );
+        let run = global
+            .attach_with_meta(
+                root,
+                (10, 6),
+                (17, 1),
+                "run",
+                false,
+                MountMetaEntry::from_fs_driver(Some("/run"), Some("tmpfs"), 17, false),
+            )
+            .unwrap()
+            .0;
+        let run_parent = global.mount_id_for_fs(17).expect("/run mount id");
+        assert_eq!(run_parent, run);
+        let keys = global
+            .attach_with_meta(
+                run_parent,
+                (17, 11),
+                (21, 1),
+                "keys",
+                false,
+                MountMetaEntry::from_fs_driver(Some("/run/keys"), Some("ramfs"), 21, false),
+            )
+            .unwrap()
+            .0;
+        let rc = global
+            .attach_with_meta(
+                run_parent,
+                (17, 40),
+                (22, 1),
+                "resolvconf",
+                false,
+                MountMetaEntry::from_fs_driver(Some("/run/resolvconf"), Some("tmpfs"), 22, false),
+            )
+            .unwrap()
+            .0;
+
+        let records =
+            global.project_records(|n, m| (n.id, n.parent_id, m.mount_point.clone()), |_| None);
+        assert!(records.contains(&(root, 0, String::from("/"))));
+        assert!(records.contains(&(run, root, String::from("/run"))));
+        assert!(records.contains(&(keys, run, String::from("/run/keys"))));
+        assert!(records.contains(&(rc, run, String::from("/run/resolvconf"))));
+        assert_ne!(global.tree.node(keys).unwrap().parent_id, ROOT_MOUNT_ID);
+        assert_ne!(global.tree.node(rc).unwrap().parent_id, ROOT_MOUNT_ID);
+    }
+
+    #[test]
+    fn pivot_root_with_old_and_self_pivot_semantics() {
+        assert_eq!(
+            validate_pivot_root_paths("/", "/old"),
+            Err(MountError::InvalidValue)
+        );
+        assert_eq!(
+            validate_pivot_root_paths("rel", "rel/old"),
+            Err(MountError::InvalidValue)
+        );
+        assert_eq!(
+            validate_pivot_root_paths("/mnt", "/mnt2/old"),
+            Err(MountError::InvalidValue)
+        );
+        assert_eq!(
+            validate_pivot_root_paths("/run/systemd/mount-rootfs", "/run/systemd/mount-rootfs"),
+            Ok(None)
+        );
+        assert_eq!(
+            validate_pivot_root_paths(
+                "/run/systemd/mount-rootfs/",
+                "/run/systemd/mount-rootfs/oldroot/"
+            ),
+            Ok(Some(String::from("/oldroot")))
+        );
+
+        let mut ns = MountMap::new();
+        let root = ns.set_root((10, 2), "old_root").unwrap();
+        ns.set_meta(
+            root,
+            MountMetaEntry::new_fs("/", "ext4", "/dev/vda", 10, false, false),
+        );
+        let run = ns
+            .attach_with_meta(
+                root,
+                (10, 6),
+                (17, 1),
+                "run",
+                false,
+                MountMetaEntry::from_fs_driver(Some("/run"), Some("tmpfs"), 17, false),
+            )
+            .unwrap()
+            .0;
+        let (mr, _) = ns
+            .bind_from_with_paths(
+                root,
+                run,
+                (17, 99),
+                (10, 2),
+                "new_root",
+                true,
+                Some(MountMetaEntry::new_bind("/run/systemd/mount-rootfs", 10)),
+                Some("/"),
+                Some("/run/systemd/mount-rootfs"),
+                |v| *v,
+            )
+            .unwrap();
+        let (mr_run, _) = ns.child(mr, (10, 6)).expect("mr/run");
+
+        // Pivot with put_old directly under new_root.
+        let _ = ns
+            .pivot_root_with_old(mr, Some((mr, (10, 500), "/oldroot")))
+            .unwrap();
+        assert_eq!(ns.meta(ROOT_MOUNT_ID).unwrap().mount_point, "/");
+        assert_eq!(
+            ns.child(ROOT_MOUNT_ID, (10, 6)).map(|(id, _)| id),
+            Some(mr_run)
+        );
+        let (old_id, old_val) = ns
+            .child(ROOT_MOUNT_ID, (10, 500))
+            .expect("old_root attached");
+        assert_eq!(*old_val, "old_root");
+        assert_eq!(ns.meta(old_id).unwrap().mount_point, "/oldroot");
+        // Unmounting /oldroot succeeds cleanly.
+        let removed = ns.remove_by_mp_or_root((10, 500));
+        assert_eq!(removed, alloc::vec!["old_root"]);
+
+        // Self-pivot (pivot_root(".", ".")) leaves new root without cycle.
+        let mut ns2 = MountMap::new();
+        let r2 = ns2.set_root((10, 2), "r2").unwrap();
+        let m2 = ns2.attach(r2, (10, 7), (20, 1), "m2", false).unwrap().0;
+        ns2.pivot_root_with_old(m2, None).unwrap();
+        assert_eq!(ns2.len(), 1);
+        assert_eq!(ns2.tree.node(ROOT_MOUNT_ID).unwrap().root_key, (20, 1));
     }
 }
 

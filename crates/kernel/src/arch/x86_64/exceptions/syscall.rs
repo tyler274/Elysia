@@ -72,7 +72,7 @@ use crate::{
             listxattr::{sys_flistxattr, sys_listxattr, sys_llistxattr},
             mount::{
                 sys_fsconfig, sys_fsmount, sys_fsopen, sys_fspick, sys_listmount, sys_mount,
-                sys_mount_setattr, sys_move_mount, sys_open_tree, sys_umount2,
+                sys_mount_setattr, sys_move_mount, sys_open_tree, sys_pivot_root, sys_umount2,
             },
             removexattr::{sys_fremovexattr, sys_lremovexattr, sys_removexattr},
             rw::{sys_pread64, sys_pwrite64, sys_read, sys_write},
@@ -896,6 +896,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         147 => sys_sched_get_priority_min(arg1 as _),
         151 => sys_mlockall(&ctx, arg1 as _),
         152 => sys_munlockall(&ctx),
+        155 => sys_pivot_root(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
         157 => sys_prctl(&mut ctx, arg1 as _, arg2, arg3, arg4, arg5).await,
         158 => sys_arch_prctl(&mut ctx, arg1, arg2).await,
         161 => sys_chroot(&ctx, TUA::from_value(arg1 as _)).await,
