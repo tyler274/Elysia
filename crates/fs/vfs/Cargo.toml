@@ -14,7 +14,7 @@ path = "src/lib.rs"
 
 [features]
 default = []
-ramdisk = ["dep:memory", "dep:sync"]
+ramdisk = ["dep:memory"]
 
 [dependencies]
 async-trait = { workspace = true }
@@ -22,7 +22,7 @@ bitflags = { workspace = true }
 elysia-core = { workspace = true, features = ["alloc"] }
 memory = { workspace = true, features = ["address_space"], optional = true }
 proc = { workspace = true }
-sync = { workspace = true, optional = true }
+sync = { workspace = true }
 
 [dev-dependencies]
 elysia-core = { workspace = true, features = ["alloc", "test-utils"] }
