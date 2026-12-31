@@ -652,7 +652,8 @@ mod tests {
             }
         }
         let block_size = 4096usize;
-        let mut backing = vec![0u8; 4 * block_size];
+        // 18 blocks exceeds the 64 KiB (16-block) read-ahead window so blocks 16..18 stay uncached.
+        let mut backing = vec![0u8; 18 * block_size];
         for slot in 0..(backing.len() / 256) {
             backing[slot * 256..(slot + 1) * 256].fill((slot & 0xFF) as u8);
         }
@@ -693,18 +694,24 @@ mod tests {
         assert_eq!(slot, patch_cross);
         assert_eq!(*reads.lock().unwrap(), 1);
 
-        // Backing store matches byte-for-byte.
-        let raw = data.lock().unwrap();
-        assert_eq!(&raw[256..512], &patch_a);
-        assert_eq!(&raw[3840..3968], &[0x5Au8; 128]);
-        assert_eq!(&raw[3968..4224], &patch_cross);
+        // Backing store matches byte-for-byte; drop lock before awaiting below.
+        {
+            let raw = data.lock().unwrap();
+            assert_eq!(&raw[256..512], &patch_a);
+            assert_eq!(&raw[3840..3968], &[0x5Au8; 128]);
+            assert_eq!(&raw[3968..4224], &patch_cross);
+        }
 
-        // Partial hit (blocks 0..=1 cached, block 2 uncached) counts accurately without double-count.
+        // Partial hit (blocks 0..16 prefetched by 64 KiB read-ahead, so 14..=15 hit and 16 misses)
+        // counts accurately without double-count.
         let (hits_before, misses_before, _) = bb.cache_stats().await;
         let mut three = vec![0u8; 3 * block_size];
-        bb.read_at(0, &mut three).await.unwrap();
+        bb.read_at(14 * block_size as u64, &mut three)
+            .await
+            .unwrap();
         let (hits_after, misses_after, _) = bb.cache_stats().await;
         assert_eq!(hits_after - hits_before, 2);
         assert_eq!(misses_after - misses_before, 1);
+        assert_eq!(*reads.lock().unwrap(), 2);
     }
 }
