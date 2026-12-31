@@ -172,12 +172,14 @@ pub async fn sys_flock(ctx: &ProcessCtx, fd: Fd, operation: i32) -> Result<usize
         if decoded.nonblock {
             return Err(KernelError::TryAgain);
         }
-        cv.wait_until(|tbl| {
+        let fut = cv.wait_until(|tbl| {
             tbl.try_acquire(inode_id, file_id, want_ex)
                 .acquired
                 .then_some(())
-        })
-        .await;
+        });
+        if matches!(fut.interruptable().await, InterruptResult::Interrupted) {
+            return Err(KernelError::Interrupted);
+        }
     }
     file.mark_flock_held();
     Ok(0)
