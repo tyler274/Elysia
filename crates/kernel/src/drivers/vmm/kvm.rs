@@ -367,6 +367,7 @@ fn kvm_seg_to_vmcb(s: KvmSegment) -> VmcbSeg {
 /// A KVM Virtual Machine owning a 4-level AMD NPT page table and optional
 /// strict-isolation `AMD-Vi` IOMMU domain.
 pub struct KvmVm {
+    vm_id: u32,
     npt: SpinLock<NptPageTable>,
     next_vcpu_id: SpinLock<u32>,
     vcpus: SpinLock<Vec<Weak<KvmVcpu>>>,
@@ -378,6 +379,12 @@ pub struct KvmVm {
     irqfds: SpinLock<Vec<IrqFdEntry>>,
 }
 
+impl Drop for KvmVm {
+    fn drop(&mut self) {
+        super::vfio_mdev::detach_vm_devices(self.vm_id);
+    }
+}
+
 impl KvmVm {
     fn new() -> Result<Self> {
         let iommu_domain = if acpi::ivrs_bytes().is_some() {
@@ -386,6 +393,7 @@ impl KvmVm {
             None
         };
         Ok(Self {
+            vm_id: super::vfio_mdev::alloc_vm_id(),
             npt: SpinLock::new(NptPageTable::new(iommu_domain)?),
             next_vcpu_id: SpinLock::new(0),
             vcpus: SpinLock::new(Vec::new()),

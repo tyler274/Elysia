@@ -533,6 +533,8 @@ dependencies = [
  "elysia-usb",
  "elysia-userfaultfd",
  "elysia-uts",
+ "elysia-vfio-mdev",
+ "elysia-vgsp",
  "elysia-virtio-fs",
  "elysia-virtio-vsock",
  "elysia-vmm",

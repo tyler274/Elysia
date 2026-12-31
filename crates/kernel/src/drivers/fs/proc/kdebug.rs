@@ -41,6 +41,7 @@ pub(super) fn read_kdebug() -> Result<Vec<u8>> {
     #[cfg(target_arch = "x86_64")]
     {
         let _ = crate::arch::x86_64::debug::format_debug_status(&mut out);
+        let _ = crate::drivers::vmm::vfio_mdev::format_status(&mut out);
     }
     let _ = crate::process::partition::format_partition_health_report(&mut out);
     let _ = crate::kernel::memguard::format_status(&mut out);

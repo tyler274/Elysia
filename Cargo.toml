@@ -237,6 +237,8 @@ fs-squashfs = { package = "elysia-fs-squashfs", version = "0.2.3", path = "crate
 fs-sys = { package = "elysia-fs-sys", version = "0.1.1", path = "crates/fs/fs-sys" }
 virtio-fs = { package = "elysia-virtio-fs", version = "0.1.0", path = "crates/drivers/virtio-fs" }
 virtio-vsock = { package = "elysia-virtio-vsock", version = "0.1.0", path = "crates/drivers/virtio-vsock" }
+vfio-mdev = { package = "elysia-vfio-mdev", version = "0.1.0", path = "crates/drivers/vfio-mdev" }
+vgsp = { package = "elysia-vgsp", version = "0.1.0", path = "crates/drivers/vgsp" }
 rtc-cmos = { package = "elysia-rtc-cmos", version = "0.1.0", path = "crates/drivers/rtc-cmos" }
 fs-tmpfs = { package = "elysia-fs-tmpfs", version = "0.2.3", path = "crates/fs/fs-tmpfs" }
 fs-xfs = { package = "elysia-fs-xfs", version = "0.1.1", path = "crates/fs/fs-xfs", default-features = false }
