@@ -239,6 +239,10 @@ fn offset_in_block_u32(offset: u64, block_size: u64) -> Result<u32, Ext4Error> {
         .map_err(|_| CorruptKind::InvalidBlockSize.into())
 }
 
+/// Maximum number of contiguous physical blocks coalesced into a single
+/// `Ext4Read::read` call (`16` blocks = `64 KiB` at `4 KiB`/block).
+const MAX_COALESCED_READ_BLOCKS: u32 = 16;
+
 /// Read from `inode` into `buf` starting at `offset`, returning how many bytes were read.
 /// The number may be smaller than the length of the input buffer if the read is only partially successful (e.g., due to reaching EOF).
 #[maybe_async::maybe_async]
@@ -270,27 +274,160 @@ pub(crate) async fn read_at_inner(
 
     let block_size = ext4.0.superblock.block_size();
     let block_size_u64 = block_size.to_u64();
+    let block_size_u32 = block_size.to_u32();
+    let block_size_usize = block_size.to_usize();
     let offset_within_block = offset_in_block_u32(offset, block_size_u64)?;
-    let bytes_remaining_in_block = block_size
-        .to_u32()
-        .checked_sub(offset_within_block)
-        .ok_or(CorruptKind::InvalidBlockSize)?;
+    let bytes_in_first = usize_from_u32(
+        block_size_u32
+            .checked_sub(offset_within_block)
+            .ok_or(CorruptKind::InvalidBlockSize)?,
+    );
+    let start_file_block = file_block_from_offset(offset, block_size_u64)?;
 
-    if buf.len() > usize_from_u32(bytes_remaining_in_block) {
-        buf = &mut buf[..usize_from_u32(bytes_remaining_in_block)];
-    }
-
-    let block_index = file_blocks
-        .get_block(file_block_from_offset(offset, block_size_u64)?)
-        .await?;
-    if block_index == 0 {
-        buf.fill(0);
+    let max_blocks = if buf.len() <= bytes_in_first {
+        1u32
     } else {
-        ext4.read_from_block(block_index, offset_within_block, buf)
+        let extra = (buf.len() - bytes_in_first).div_ceil(block_size_usize);
+        1usize
+            .saturating_add(extra)
+            .min(usize_from_u32(MAX_COALESCED_READ_BLOCKS)) as u32
+    };
+
+    let (start_phys, mapped_first, run_blocks) = match file_blocks {
+        FileBlocks::ExtentTree(extent_tree) => {
+            let Some(extent) =
+                extent_tree.find_extent(start_file_block).await?
+            else {
+                let fill_len = buf.len().min(bytes_in_first);
+                buf[..fill_len].fill(0);
+                return Ok(fill_len);
+            };
+            let rel = start_file_block
+                .checked_sub(extent.block_within_file)
+                .ok_or(CorruptKind::ExtentBlock(inode.index))?;
+            let avail_in_extent = u32::from(extent.num_blocks)
+                .checked_sub(rel)
+                .ok_or(CorruptKind::ExtentBlock(inode.index))?;
+            if avail_in_extent == 0 {
+                return Err(CorruptKind::ExtentBlock(inode.index).into());
+            }
+            let limit = max_blocks.min(avail_in_extent);
+            if !extent.is_initialized {
+                let span = bytes_in_first.saturating_add(
+                    usize_from_u32(limit - 1).saturating_mul(block_size_usize),
+                );
+                let fill_len = buf.len().min(span);
+                buf[..fill_len].fill(0);
+                return Ok(fill_len);
+            }
+            let start_phys = extent
+                .start_block
+                .checked_add(u64::from(rel))
+                .ok_or(CorruptKind::ExtentBlock(inode.index))?;
+            let mapped_first = ext4.0.journal.map_block_index(start_phys);
+            let mut run = 1u32;
+            while run < limit {
+                let Some(next_phys) = start_phys.checked_add(u64::from(run))
+                else {
+                    break;
+                };
+                let Some(expected_mapped) =
+                    mapped_first.checked_add(u64::from(run))
+                else {
+                    break;
+                };
+                if ext4.0.journal.map_block_index(next_phys) != expected_mapped
+                {
+                    break;
+                }
+                run += 1;
+            }
+            (start_phys, mapped_first, run)
+        }
+        FileBlocks::BlockMap(block_map) => {
+            let start_phys = block_map.get_block(start_file_block).await?;
+            if start_phys == 0 {
+                let fill_len = buf.len().min(bytes_in_first);
+                buf[..fill_len].fill(0);
+                return Ok(fill_len);
+            }
+            let mapped_first = ext4.0.journal.map_block_index(start_phys);
+            let mut run = 1u32;
+            while run < max_blocks {
+                let Some(next_fblk) = start_file_block.checked_add(run) else {
+                    break;
+                };
+                let Some(expected_phys) =
+                    start_phys.checked_add(u64::from(run))
+                else {
+                    break;
+                };
+                let Some(expected_mapped) =
+                    mapped_first.checked_add(u64::from(run))
+                else {
+                    break;
+                };
+                if block_map.get_block(next_fblk).await? != expected_phys {
+                    break;
+                }
+                if ext4.0.journal.map_block_index(expected_phys)
+                    != expected_mapped
+                {
+                    break;
+                }
+                run += 1;
+            }
+            (start_phys, mapped_first, run)
+        }
+    };
+
+    let span_bytes = if run_blocks == 1 {
+        bytes_in_first
+    } else {
+        bytes_in_first.saturating_add(
+            usize_from_u32(run_blocks - 1).saturating_mul(block_size_usize),
+        )
+    };
+    let read_len = buf.len().min(span_bytes);
+    let dst = &mut buf[..read_len];
+
+    if run_blocks == 1 {
+        ext4.read_from_block(start_phys, offset_within_block, dst)
             .await?;
+    } else {
+        let err = || {
+            Ext4Error::from(CorruptKind::BlockRead {
+                block_index: mapped_first,
+                original_block_index: start_phys,
+                offset_within_block,
+                read_len: dst.len(),
+            })
+        };
+        if mapped_first == 0 && offset_within_block < 1024 {
+            return Err(err());
+        }
+        let mapped_end = mapped_first
+            .checked_add(u64::from(run_blocks))
+            .ok_or_else(err)?;
+        if mapped_end > ext4.0.superblock.blocks_count() {
+            return Err(err());
+        }
+        if offset_within_block >= block_size_u32 {
+            return Err(err());
+        }
+        let byte_offset = mapped_first
+            .checked_mul(block_size_u64)
+            .ok_or(CorruptKind::InvalidBlockSize)?
+            .checked_add(u64::from(offset_within_block))
+            .ok_or(CorruptKind::InvalidBlockSize)?;
+        ext4.0
+            .reader
+            .read(byte_offset, dst)
+            .await
+            .map_err(Ext4Error::Io)?;
     }
 
-    Ok(buf.len())
+    Ok(read_len)
 }
 
 /// Read from `inode` into `buf` starting at `offset`, returning how many bytes were read.
@@ -367,4 +504,97 @@ pub async fn truncate(
 ) -> Result<(), Ext4Error> {
     let mut file_blocks = FileBlocks::from_inode(inode, ext4.clone())?;
     file_blocks.truncate(inode, new_size).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::load_test_disk1_rw;
+    use crate::{FileType, InodeCreationOptions, InodeFlags, InodeMode};
+    use alloc::vec;
+
+    #[maybe_async::test(
+        feature = "sync",
+        async(not(feature = "sync"), tokio::test)
+    )]
+    async fn test_read_at_coalesces_contiguous_blocks_and_handles_holes() {
+        let fs = load_test_disk1_rw().await;
+        let ext4 = fs.0.clone();
+        let bs = ext4.0.superblock.block_size().to_usize();
+        let mut inode = fs
+            .create_inode(InodeCreationOptions {
+                file_type: FileType::Regular,
+                mode: InodeMode::S_IFREG
+                    | InodeMode::S_IRUSR
+                    | InodeMode::S_IWUSR,
+                uid: 0,
+                gid: 0,
+                time: Default::default(),
+                flags: InodeFlags::empty(),
+            })
+            .await
+            .unwrap();
+
+        let mut head = vec![0u8; 8 * bs];
+        for b in 0..8 {
+            head[b * bs..(b + 1) * bs].fill((0x10 + b) as u8);
+        }
+        let mut tail = vec![0u8; 4 * bs];
+        for b in 0..4 {
+            tail[b * bs..(b + 1) * bs].fill((0x80 + b) as u8);
+        }
+        let mut off = 0u64;
+        while (off as usize) < head.len() {
+            let n = write_at(&ext4, &mut inode, &head[off as usize..], off)
+                .await
+                .unwrap();
+            off += n as u64;
+        }
+        let mut tail_off = (10 * bs) as u64;
+        let mut tail_pos = 0usize;
+        while tail_pos < tail.len() {
+            let n = write_at(&ext4, &mut inode, &tail[tail_pos..], tail_off)
+                .await
+                .unwrap();
+            tail_off += n as u64;
+            tail_pos += n;
+        }
+
+        // First read_at coalesces multiple contiguous blocks into one call.
+        let mut full = vec![0xEEu8; 14 * bs];
+        let first_n = read_at(&ext4, &inode, &mut full, 0).await.unwrap();
+        assert!(
+            first_n >= 2 * bs,
+            "expected multi-block coalesced read, got {first_n} (bs={bs})"
+        );
+        let mut pos = first_n;
+        while pos < full.len() {
+            let n = read_at(&ext4, &inode, &mut full[pos..], pos as u64)
+                .await
+                .unwrap();
+            assert!(n > 0);
+            pos += n;
+        }
+        assert_eq!(&full[..8 * bs], &head[..]);
+        assert!(full[8 * bs..10 * bs].iter().all(|&b| b == 0));
+        assert_eq!(&full[10 * bs..14 * bs], &tail[..]);
+
+        // Unaligned cross-block read matches exact bytes.
+        let half = bs / 2;
+        let mut unaligned = vec![0u8; 3 * bs];
+        let mut u_pos = 0usize;
+        while u_pos < unaligned.len() {
+            let n = read_at(
+                &ext4,
+                &inode,
+                &mut unaligned[u_pos..],
+                (half + u_pos) as u64,
+            )
+            .await
+            .unwrap();
+            assert!(n > 0);
+            u_pos += n;
+        }
+        assert_eq!(&unaligned[..], &full[half..half + 3 * bs]);
+    }
 }

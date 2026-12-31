@@ -200,6 +200,59 @@ impl BlockCache {
         hit_count
     }
 
+    /// Zero-allocation fast path: if every block covering `[offset, offset + dst.len())`
+    /// is cached, copies directly into `dst`, marks slots referenced, advances
+    /// [`Self::hits`], and returns `true`.
+    ///
+    /// If any block is missing, leaves [`Self::hits`] and [`Self::misses`]
+    /// untouched and returns `false` so the caller can fall back to
+    /// [`Self::fill_hits`].
+    pub fn try_read_range(&mut self, offset: u64, dst: &mut [u8]) -> bool {
+        if dst.is_empty() {
+            return true;
+        }
+        if self.block_size == 0 || self.capacity == 0 {
+            return false;
+        }
+        let bs = self.block_size as u64;
+        let Some(end_offset) = offset.checked_add(dst.len() as u64) else {
+            return false;
+        };
+        let start_block = offset / bs;
+        let end_block = (end_offset - 1) / bs;
+        let block_count = end_block - start_block + 1;
+        let mut cur = start_block;
+        loop {
+            if !self.index.contains_key(&cur) {
+                return false;
+            }
+            if cur == end_block {
+                break;
+            }
+            cur += 1;
+        }
+        let mut dst_pos = 0usize;
+        let mut blk_off = (offset % bs) as usize;
+        cur = start_block;
+        loop {
+            let Some(&slot_idx) = self.index.get(&cur) else {
+                return false;
+            };
+            let slot = &mut self.slots[slot_idx];
+            slot.referenced = true;
+            let take = (self.block_size - blk_off).min(dst.len() - dst_pos);
+            dst[dst_pos..dst_pos + take].copy_from_slice(&slot.data[blk_off..blk_off + take]);
+            dst_pos += take;
+            blk_off = 0;
+            if cur == end_block {
+                break;
+            }
+            cur += 1;
+        }
+        self.hits = self.hits.saturating_add(block_count);
+        true
+    }
+
     /// Inserts or replaces a single cached block, evicting with second-chance
     /// clock order when at capacity.
     pub fn insert_block(&mut self, block_id: u64, data: &[u8]) {
@@ -407,6 +460,34 @@ mod tests {
         assert_eq!(mask, [false, true, false]);
         assert_eq!(&batch[4..8], &[5, 5, 5, 5]);
         assert_eq!(next_miss_run(&mask), Some((0, 1)));
+    }
+
+    #[test]
+    fn try_read_range_zero_alloc_hits_and_atomic_miss_stats() {
+        let mut cache = BlockCache::new(8, 32);
+        cache.insert_block(0, &[10, 11, 12, 13, 14, 15, 16, 17]);
+        cache.insert_block(1, &[20, 21, 22, 23, 24, 25, 26, 27]);
+
+        // Unaligned cross-block full hit succeeds directly.
+        let mut out = [0u8; 8];
+        assert!(cache.try_read_range(5, &mut out));
+        assert_eq!(out, [15, 16, 17, 20, 21, 22, 23, 24]);
+        assert_eq!((cache.hits(), cache.misses()), (2, 0));
+
+        // Partial hit returns false without disturbing hit/miss counters.
+        let mut cross = [0u8; 16];
+        assert!(!cache.try_read_range(4, &mut cross));
+        assert_eq!((cache.hits(), cache.misses()), (2, 0));
+
+        // Empty read succeeds; overflow returns false.
+        assert!(cache.try_read_range(u64::MAX, &mut []));
+        assert!(!cache.try_read_range(u64::MAX - 2, &mut out));
+        assert_eq!((cache.hits(), cache.misses()), (2, 0));
+
+        // Disabled cache always returns false without mutating counters.
+        let mut disabled = BlockCache::new(8, 0);
+        assert!(!disabled.try_read_range(0, &mut out));
+        assert_eq!((disabled.hits(), disabled.misses()), (0, 0));
     }
 }
 

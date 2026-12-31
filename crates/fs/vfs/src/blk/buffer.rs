@@ -193,6 +193,14 @@ impl BlockBuffer {
         if len == 0 {
             return Ok(());
         }
+        if self.block_size == 0 || offset.checked_add(len as u64).is_none() {
+            return Err(IoError::OutOfBounds.into());
+        }
+
+        // Fast path: full cache hit copies straight into `buf` with zero heap allocation.
+        if self.cache.lock().await.try_read_range(offset, buf) {
+            return Ok(());
+        }
 
         let (temp_buf, start) = self.read_blocks(offset, len).await?;
         let end = start + len;
@@ -616,5 +624,87 @@ mod tests {
         data.lock().unwrap()[10 * 64] = 0x42;
         bb.read_at(10 * 64, &mut blk).await.unwrap();
         assert_eq!(blk[0], 0x42);
+    }
+
+    #[tokio::test]
+    async fn sub_block_256b_rmw_and_hit_fast_path_coherence() {
+        struct CountingDev {
+            inner: MemBlkDev,
+            reads: Arc<Mutex<usize>>,
+        }
+        #[async_trait]
+        impl BlockDevice for CountingDev {
+            async fn read(&self, block_id: u64, buf: &mut [u8]) -> Result<()> {
+                *self.reads.lock().unwrap() += 1;
+                self.inner.read(block_id, buf).await
+            }
+            async fn write(&self, block_id: u64, buf: &[u8]) -> Result<()> {
+                self.inner.write(block_id, buf).await
+            }
+            fn block_size(&self) -> usize {
+                self.inner.block_size()
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                self.inner.size_bytes()
+            }
+            async fn sync(&self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let block_size = 4096usize;
+        let mut backing = vec![0u8; 4 * block_size];
+        for slot in 0..(backing.len() / 256) {
+            backing[slot * 256..(slot + 1) * 256].fill((slot & 0xFF) as u8);
+        }
+        let data = Arc::new(Mutex::new(backing));
+        let reads = Arc::new(Mutex::new(0usize));
+        let bb = BlockBuffer::new(Box::new(CountingDev {
+            inner: MemBlkDev {
+                data: data.clone(),
+                block_size,
+            },
+            reads: reads.clone(),
+        }));
+
+        // Warm block 0 via a 256B inode read.
+        let mut slot = [0u8; 256];
+        bb.read_at(256, &mut slot).await.unwrap();
+        assert_eq!(slot, [1u8; 256]);
+        assert_eq!(*reads.lock().unwrap(), 1);
+
+        // Sub-block 256B RMW writes inside cached block 0 + cross-block write across 0..=1.
+        let patch_a = [0xA5u8; 256];
+        let patch_b = [0x5Au8; 256];
+        let patch_cross = [0xCCu8; 256];
+        bb.write_at(256, &patch_a).await.unwrap();
+        bb.write_at(3840, &patch_b).await.unwrap();
+        bb.write_at(4096 - 128, &patch_cross).await.unwrap();
+        assert_eq!(*reads.lock().unwrap(), 1);
+
+        // Verify cache-hit fast path serves exact updated bytes and untouched neighbors.
+        bb.read_at(0, &mut slot).await.unwrap();
+        assert_eq!(slot, [0u8; 256]);
+        bb.read_at(256, &mut slot).await.unwrap();
+        assert_eq!(slot, patch_a);
+        let mut tail = [0u8; 128];
+        bb.read_at(3840, &mut tail).await.unwrap();
+        assert_eq!(tail, [0x5Au8; 128]);
+        bb.read_at(4096 - 128, &mut slot).await.unwrap();
+        assert_eq!(slot, patch_cross);
+        assert_eq!(*reads.lock().unwrap(), 1);
+
+        // Backing store matches byte-for-byte.
+        let raw = data.lock().unwrap();
+        assert_eq!(&raw[256..512], &patch_a);
+        assert_eq!(&raw[3840..3968], &[0x5Au8; 128]);
+        assert_eq!(&raw[3968..4224], &patch_cross);
+
+        // Partial hit (blocks 0..=1 cached, block 2 uncached) counts accurately without double-count.
+        let (hits_before, misses_before, _) = bb.cache_stats().await;
+        let mut three = vec![0u8; 3 * block_size];
+        bb.read_at(0, &mut three).await.unwrap();
+        let (hits_after, misses_after, _) = bb.cache_stats().await;
+        assert_eq!(hits_after - hits_before, 2);
+        assert_eq!(misses_after - misses_before, 1);
     }
 }
