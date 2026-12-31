@@ -46,7 +46,7 @@ use elysia_zfs::{
 };
 use log::{info, warn};
 
-use crate::{drivers::Driver, fs::FilesystemDriver, sync::SpinLock};
+use crate::{arch::ArchImpl, drivers::Driver, fs::FilesystemDriver, sync::SpinLock};
 
 /// Linux `ZFS_SUPER_MAGIC` (`statfs(2)`).
 pub const ZFS_SUPER_MAGIC: u64 = 0x2FC1_2FC1;
@@ -268,7 +268,7 @@ fn zfs_err_to_kernel(err: ZfsError) -> KernelError {
 }
 
 struct ElysiaZfsBlockAdapter {
-    buf: BlockBuffer,
+    buf: BlockBuffer<ArchImpl>,
     size_bytes: u64,
     cache: SpinLock<BlockArcCache>,
 }

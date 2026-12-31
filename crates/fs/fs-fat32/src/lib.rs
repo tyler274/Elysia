@@ -94,33 +94,6 @@ impl Display for Cluster {
     }
 }
 
-/// Task-context-only `CpuOps` token for `Fat32Filesystem`'s async metadata mutex.
-///
-/// VFS `Filesystem`/`Inode` methods are strictly async task-context operations
-/// and are never invoked from interrupt handlers; cross-CPU mutual exclusion is
-/// provided by `sync::spinlock::SpinLockIrq`'s atomic CAS.
-struct FatTaskCpu;
-
-impl CpuOps for FatTaskCpu {
-    type InterruptFlags = ();
-
-    fn id() -> usize {
-        0
-    }
-
-    fn halt() -> ! {
-        loop {
-            core::hint::spin_loop();
-        }
-    }
-
-    fn disable_interrupts() -> Self::InterruptFlags {}
-
-    fn restore_interrupt_state(_flags: Self::InterruptFlags) {}
-
-    fn enable_interrupts() {}
-}
-
 struct FatState {
     fat: Fat,
     next_free_hint: u32,
@@ -128,17 +101,20 @@ struct FatState {
 }
 
 /// A mounted FAT32 filesystem instance.
-pub struct Fat32Filesystem {
-    dev: BlockBuffer,
+///
+/// Parameterized by `CPU: CpuOps` so internal metadata and block-cache mutexes
+/// use real IRQ-save/restore (`SpinLockIrq`) on preemptive SMP kernels.
+pub struct Fat32Filesystem<CPU: CpuOps> {
+    dev: BlockBuffer<CPU>,
     bpb: BiosParameterBlock,
-    state: Mutex<FatState, FatTaskCpu>,
+    state: Mutex<FatState, CPU>,
     id: u64,
     this: Weak<Self>,
 }
 
-impl Fat32Filesystem {
+impl<CPU: CpuOps> Fat32Filesystem<CPU> {
     /// Creates a new FAT32 filesystem from the given block device buffer.
-    pub async fn new(dev: BlockBuffer, id: u64) -> Result<Arc<Self>> {
+    pub async fn new(dev: BlockBuffer<CPU>, id: u64) -> Result<Arc<Self>> {
         let bpb = BiosParameterBlock::new(&dev).await?;
         let fat = Fat::read_fat(&dev, &bpb, 0).await?;
 
@@ -166,6 +142,8 @@ impl Fat32Filesystem {
 }
 
 trait Fat32Operations: Send + Sync + 'static {
+    type Cpu: CpuOps;
+
     fn read_sector(
         &self,
         sector: Sector,
@@ -308,7 +286,9 @@ trait Fat32Operations: Send + Sync + 'static {
     }
 }
 
-impl Fat32Operations for Fat32Filesystem {
+impl<CPU: CpuOps> Fat32Operations for Fat32Filesystem<CPU> {
+    type Cpu = CPU;
+
     async fn read_sector(&self, sector: Sector, offset: usize, buf: &mut [u8]) -> Result<usize> {
         let sec_sz = self.bpb.sector_size();
         if offset >= sec_sz {
@@ -483,7 +463,7 @@ impl Fat32Operations for Fat32Filesystem {
 }
 
 #[async_trait]
-impl Filesystem for Fat32Filesystem {
+impl<CPU: CpuOps> Filesystem for Fat32Filesystem<CPU> {
     fn id(&self) -> u64 {
         self.id
     }

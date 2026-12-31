@@ -121,7 +121,7 @@ pub(crate) fn crc32c(mut crc: u32, bytes: &[u8]) -> u32 {
 }
 
 impl DiskLayout {
-    pub async fn load(dev: &BlockBuffer) -> Result<Self> {
+    pub async fn load<CPU: CpuOps>(dev: &BlockBuffer<CPU>) -> Result<Self> {
         let mut sb = [0; 1024];
         dev.read_at(1024, &mut sb).await?;
         let log_block_size = u32_at(&sb, 0x18);
@@ -184,7 +184,10 @@ impl DiskLayout {
         })
     }
 
-    pub async fn read_statfs(&self, dev: &BlockBuffer) -> Result<vfs::stats::FilesystemStats> {
+    pub async fn read_statfs<CPU: CpuOps>(
+        &self,
+        dev: &BlockBuffer<CPU>,
+    ) -> Result<vfs::stats::FilesystemStats> {
         let mut sb = [0u8; 1024];
         dev.read_at(1024, &mut sb).await?;
         parse_statfs_sb(&sb, self.block_size)

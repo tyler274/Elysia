@@ -26,6 +26,7 @@ use core::{any::Any, time::Duration};
 use log::warn;
 
 use elysia_core::{
+    CpuOps,
     driver::CharDevDescriptor,
     error::{FsError, KernelError, Result},
 };
@@ -177,8 +178,8 @@ fn parse_superblock(buf: &[u8; SUPERBLOCK_SIZE]) -> Result<Superblock> {
 }
 
 /// Cursor over a sequence of uncompressed SquashFS metadata blocks.
-struct MetaCursor<'a> {
-    dev: &'a BlockBuffer,
+struct MetaCursor<'a, CPU: CpuOps> {
+    dev: &'a BlockBuffer<CPU>,
     table_base: u64,
     block_rel: u64,
     in_block: usize,
@@ -186,9 +187,9 @@ struct MetaCursor<'a> {
     cur_block_disk_len: u64,
 }
 
-impl<'a> MetaCursor<'a> {
+impl<'a, CPU: CpuOps> MetaCursor<'a, CPU> {
     async fn new(
-        dev: &'a BlockBuffer,
+        dev: &'a BlockBuffer<CPU>,
         table_base: u64,
         block_rel: u64,
         offset: usize,
@@ -332,18 +333,21 @@ fn dir_entry_file_type(sqsh_type: u16) -> FileType {
 }
 
 /// Mounted read-only SquashFS 4.0 filesystem instance.
-pub struct SquashFs {
-    dev: BlockBuffer,
+///
+/// Parameterized by `CPU: CpuOps` so the underlying block cache mutex uses real
+/// IRQ-save/restore (`SpinLockIrq`) on preemptive SMP kernels.
+pub struct SquashFs<CPU: CpuOps> {
+    dev: BlockBuffer<CPU>,
     id: u64,
     sb: Superblock,
     ids: Vec<u32>,
     fragments: Vec<FragmentEntry>,
-    this: Weak<SquashFs>,
+    this: Weak<SquashFs<CPU>>,
 }
 
-impl SquashFs {
+impl<CPU: CpuOps> SquashFs<CPU> {
     /// Mounts a SquashFS 4.0 filesystem from `dev`.
-    pub async fn new(dev: BlockBuffer, fs_id: u64) -> Result<Arc<Self>> {
+    pub async fn new(dev: BlockBuffer<CPU>, fs_id: u64) -> Result<Arc<Self>> {
         let mut sb_buf = [0u8; SUPERBLOCK_SIZE];
         dev.read_at(0, &mut sb_buf).await?;
         let sb = parse_superblock(&sb_buf)?;
@@ -361,7 +365,7 @@ impl SquashFs {
         }))
     }
 
-    async fn load_id_table(dev: &BlockBuffer, sb: &Superblock) -> Result<Vec<u32>> {
+    async fn load_id_table(dev: &BlockBuffer<CPU>, sb: &Superblock) -> Result<Vec<u32>> {
         let count = sb.no_ids as usize;
         if count == 0 || sb.id_table_start == INVALID_TABLE_OFFSET {
             return Ok(Vec::new());
@@ -384,7 +388,10 @@ impl SquashFs {
         Ok(ids)
     }
 
-    async fn load_fragment_table(dev: &BlockBuffer, sb: &Superblock) -> Result<Vec<FragmentEntry>> {
+    async fn load_fragment_table(
+        dev: &BlockBuffer<CPU>,
+        sb: &Superblock,
+    ) -> Result<Vec<FragmentEntry>> {
         let count = sb.fragments as usize;
         if count == 0 || sb.fragment_table_start == INVALID_TABLE_OFFSET {
             return Ok(Vec::new());
@@ -559,7 +566,7 @@ impl SquashFs {
 
     async fn read_block_sizes(
         &self,
-        cursor: &mut MetaCursor<'_>,
+        cursor: &mut MetaCursor<'_, CPU>,
         file_size: u64,
         fragment_index: u32,
     ) -> Result<Vec<u32>> {
@@ -733,7 +740,7 @@ struct RawDirEntry {
 }
 
 #[async_trait]
-impl Filesystem for SquashFs {
+impl<CPU: CpuOps> Filesystem for SquashFs<CPU> {
     async fn root_inode(&self) -> Result<Arc<dyn Inode>> {
         let block_rel = (self.sb.root_inode_ref >> 16) & 0xFFFF_FFFF_FFFF;
         let offset = (self.sb.root_inode_ref & 0xFFFF) as usize;
@@ -785,13 +792,13 @@ impl DirStream for SquashFsDirStream {
 }
 
 /// An immutable inode inside a mounted [`SquashFs`] instance.
-pub struct SquashFsInode {
-    fs: Weak<SquashFs>,
+pub struct SquashFsInode<CPU: CpuOps> {
+    fs: Weak<SquashFs<CPU>>,
     inode: ParsedInode,
 }
 
 #[async_trait]
-impl Inode for SquashFsInode {
+impl<CPU: CpuOps> Inode for SquashFsInode<CPU> {
     fn id(&self) -> InodeId {
         let fs_id = self.fs.upgrade().map_or(0, |fs| fs.id);
         InodeId::from_fsid_and_inodeid(fs_id, self.inode.ino as u64)
@@ -1172,7 +1179,8 @@ mod tests {
     #[tokio::test]
     async fn synthetic_squashfs_mount_lookup_readdir_read_at_and_symlink() {
         let img = build_synthetic_squashfs();
-        let dev = BlockBuffer::new(Box::new(MemBlkDev { data: img }));
+        let dev =
+            BlockBuffer::<elysia_core::test::MockCpuOps>::new(Box::new(MemBlkDev { data: img }));
         let fs = SquashFs::new(dev, 42).await.expect("mount squashfs");
         assert_eq!(fs.magic(), SQUASHFS_MAGIC as u64);
 
@@ -1350,7 +1358,8 @@ mod tests {
         extern crate std;
         let num_blocks = 256usize;
         let img = build_bench_squashfs(num_blocks, 128);
-        let dev = BlockBuffer::new(Box::new(MemBlkDev { data: img }));
+        let dev =
+            BlockBuffer::<elysia_core::test::MockCpuOps>::new(Box::new(MemBlkDev { data: img }));
         let fs = SquashFs::new(dev, 7).await.unwrap();
         let root = fs.root_inode().await.unwrap();
         let file = root.lookup("entry-0000.bin").await.unwrap();

@@ -1,4 +1,7 @@
-use elysia_core::error::{FsError, IoError, Result};
+use elysia_core::{
+    CpuOps,
+    error::{FsError, IoError, Result},
+};
 use vfs::blk::buffer::BlockBuffer;
 
 use alloc::vec;
@@ -156,8 +159,8 @@ impl<'a> Iterator for ClusterChainIterator<'a> {
 }
 
 impl Fat {
-    pub async fn read_fat(
-        dev: &BlockBuffer,
+    pub async fn read_fat<CPU: CpuOps>(
+        dev: &BlockBuffer<CPU>,
         bpb: &BiosParameterBlock,
         fat_number: usize,
     ) -> Result<Self> {
@@ -326,7 +329,11 @@ impl Fat {
             .count() as u32
     }
 
-    pub async fn flush_all(&self, dev: &BlockBuffer, bpb: &BiosParameterBlock) -> Result<()> {
+    pub async fn flush_all<CPU: CpuOps>(
+        &self,
+        dev: &BlockBuffer<CPU>,
+        bpb: &BiosParameterBlock,
+    ) -> Result<()> {
         let sec_sz = bpb.sector_size();
         let mut sector_buf = vec![0u8; sec_sz];
         for fat_num in 0..bpb.num_fats as usize {
@@ -370,8 +377,8 @@ impl Fat {
         Ok(())
     }
 
-    pub async fn update_fsinfo(
-        dev: &BlockBuffer,
+    pub async fn update_fsinfo<CPU: CpuOps>(
+        dev: &BlockBuffer<CPU>,
         bpb: &BiosParameterBlock,
         free_count: u32,
         next_free: u32,
@@ -441,7 +448,7 @@ mod test {
         }
     }
 
-    fn setup_fat_test(fat_data: &[u32]) -> BlockBuffer {
+    fn setup_fat_test(fat_data: &[u32]) -> BlockBuffer<elysia_core::test::MockCpuOps> {
         let mut data = Vec::new();
         data.extend(fat_data.iter().flat_map(|x| x.to_le_bytes()));
 
@@ -565,7 +572,8 @@ mod test {
         for e in entries {
             data.extend(e.to_le_bytes());
         }
-        let device = BlockBuffer::new(Box::new(MemBlkDevice { data }));
+        let device =
+            BlockBuffer::<elysia_core::test::MockCpuOps>::new(Box::new(MemBlkDevice { data }));
         let mut bpb = create_test_bpb();
         bpb.kind = crate::bpb::FatKind::Fat16;
         bpb.bytes_per_sector = 12;
@@ -663,8 +671,13 @@ mod test {
         img[32..36].copy_from_slice(&4u32.to_le_bytes()); // total_sectors_32
         img[36..40].copy_from_slice(&0xFF00_0001u32.to_le_bytes()); // corrupted huge fat_size_32
         img[44..48].copy_from_slice(&2u32.to_le_bytes()); // root_cluster
-        let dev = BlockBuffer::new(Box::new(MemBlkDevice { data: img }));
-        assert!(crate::Fat32Filesystem::new(dev, 1).await.is_err());
+        let dev =
+            BlockBuffer::<elysia_core::test::MockCpuOps>::new(Box::new(MemBlkDevice { data: img }));
+        assert!(
+            crate::Fat32Filesystem::<elysia_core::test::MockCpuOps>::new(dev, 1)
+                .await
+                .is_err()
+        );
     }
 
     #[test]

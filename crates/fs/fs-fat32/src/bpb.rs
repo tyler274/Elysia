@@ -1,4 +1,7 @@
-use elysia_core::error::{FsError, Result};
+use elysia_core::{
+    CpuOps,
+    error::{FsError, Result},
+};
 use log::warn;
 use vfs::blk::buffer::BlockBuffer;
 
@@ -53,7 +56,7 @@ pub struct BiosParameterBlock {
 }
 
 impl BiosParameterBlock {
-    pub async fn new(dev: &BlockBuffer) -> Result<Self> {
+    pub async fn new<CPU: CpuOps>(dev: &BlockBuffer<CPU>) -> Result<Self> {
         let mut raw = [0u8; 50];
         dev.read_at(0, &mut raw).await?;
         Self::from_bytes(&raw)
