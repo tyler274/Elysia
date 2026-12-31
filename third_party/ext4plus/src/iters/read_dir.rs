@@ -40,6 +40,15 @@ pub struct ReadDir {
     /// to be fetched.
     block_index: Option<FsBlockIndex>,
 
+    /// Current logical block index within the directory file.
+    logical_block_index: u64,
+
+    /// Logical byte offset of the first entry to yield.
+    start_byte_offset: u64,
+
+    /// Stable logical byte offset immediately after the most recently yielded entry.
+    next_byte_offset: u64,
+
     /// Whether this is the first block in the file.
     is_first_block: bool,
 
@@ -73,6 +82,18 @@ impl ReadDir {
         inode: &Inode,
         path: PathBuf,
     ) -> Result<Self, Ext4Error> {
+        Self::new_at_offset(fs, inode, path, 0)
+    }
+
+    /// Create a new `ReadDir` iterator for the given directory `inode` at `path`,
+    /// skipping entries whose logical byte offset is strictly less than
+    /// `start_offset`.
+    pub fn new_at_offset(
+        fs: Ext4,
+        inode: &Inode,
+        path: PathBuf,
+        start_offset: u64,
+    ) -> Result<Self, Ext4Error> {
         let has_htree = inode.flags().contains(InodeFlags::DIRECTORY_HTREE);
 
         if inode.flags().contains(InodeFlags::DIRECTORY_ENCRYPTED) {
@@ -84,6 +105,9 @@ impl ReadDir {
             path: PtrPrimitive::new(path),
             file_blocks: FileBlocks::new(fs.clone(), inode)?,
             block_index: None,
+            logical_block_index: 0,
+            start_byte_offset: start_offset,
+            next_byte_offset: start_offset,
             is_first_block: true,
             block: vec![0; fs.0.superblock.block_size().to_usize()],
             offset_within_block: 0,
@@ -94,12 +118,40 @@ impl ReadDir {
         })
     }
 
+    /// Return the stable logical byte offset immediately after the most
+    /// recently yielded entry.
+    #[must_use]
+    pub const fn next_byte_offset(&self) -> u64 {
+        self.next_byte_offset
+    }
+
     #[maybe_async::maybe_async]
     async fn next_impl(&mut self) -> Result<Option<DirEntry>, Ext4Error> {
+        let block_size = self.fs.0.superblock.block_size();
         // Get the block index, or get the next one if not set.
         let block_index = if let Some(block_index) = self.block_index {
             block_index
         } else {
+            let target_block = self
+                .start_byte_offset
+                .checked_div(block_size.to_u64())
+                .ok_or(CorruptKind::DirEntry(self.inode))?;
+            while self.logical_block_index < target_block {
+                match self.file_blocks.next().await {
+                    Some(Ok(_)) => {
+                        self.logical_block_index = self
+                            .logical_block_index
+                            .checked_add(1)
+                            .ok_or(CorruptKind::DirEntry(self.inode))?;
+                        self.is_first_block = false;
+                    }
+                    Some(Err(err)) => return Err(err),
+                    None => {
+                        self.is_done = true;
+                        return Ok(None);
+                    }
+                }
+            }
             match self.file_blocks.next().await {
                 Some(Ok(block_index)) => {
                     self.block_index = Some(block_index);
@@ -117,10 +169,13 @@ impl ReadDir {
 
         // If a block has been fully processed, move to the next block
         // on the next iteration.
-        let block_size = self.fs.0.superblock.block_size();
         if self.offset_within_block >= block_size {
             self.is_first_block = false;
             self.block_index = None;
+            self.logical_block_index = self
+                .logical_block_index
+                .checked_add(1)
+                .ok_or(CorruptKind::DirEntry(self.inode))?;
             return Ok(None);
         }
 
@@ -138,6 +193,14 @@ impl ReadDir {
             .await?;
         }
 
+        let entry_offset_in_block = u64::try_from(self.offset_within_block)
+            .map_err(|_| CorruptKind::DirEntry(self.inode))?;
+        let entry_byte_offset = self
+            .logical_block_index
+            .checked_mul(block_size.to_u64())
+            .and_then(|base| base.checked_add(entry_offset_in_block))
+            .ok_or(CorruptKind::DirEntry(self.inode))?;
+
         let (entry, entry_size) = DirEntry::from_bytes(
             self.fs.clone(),
             &self.block[self.offset_within_block..],
@@ -149,6 +212,18 @@ impl ReadDir {
             .offset_within_block
             .checked_add(entry_size.get())
             .ok_or(CorruptKind::DirEntry(self.inode))?;
+
+        if entry_byte_offset < self.start_byte_offset {
+            return Ok(None);
+        }
+
+        if entry.is_some() {
+            let entry_len = u64::try_from(entry_size.get())
+                .map_err(|_| CorruptKind::DirEntry(self.inode))?;
+            self.next_byte_offset = entry_byte_offset
+                .checked_add(entry_len)
+                .ok_or(CorruptKind::DirEntry(self.inode))?;
+        }
 
         Ok(entry)
     }
@@ -203,5 +278,51 @@ mod tests {
 
         // Check for something that does not exist.
         assert!(!entries.iter().any(|e| e.file_name() == "does_not_exist"));
+    }
+
+    #[maybe_async::test(
+        feature = "sync",
+        async(not(feature = "sync"), tokio::test)
+    )]
+    async fn test_read_dir_at_offset_resumes_exact_entries() {
+        let fs = load_test_disk1().await;
+        let root_inode = fs.read_root_inode().await.unwrap();
+
+        let mut iter =
+            ReadDir::new(fs.clone(), &root_inode, crate::PathBuf::new("/"))
+                .unwrap();
+        let mut expected = Vec::new();
+        while let Some(entry) = iter.next().await {
+            let name = entry.unwrap().file_name().as_ref().to_vec();
+            expected.push((name, iter.next_byte_offset()));
+        }
+        assert!(expected.len() >= 3);
+
+        for idx in 0..expected.len() {
+            let resume = if idx == 0 { 0 } else { expected[idx - 1].1 };
+            let mut resumed = ReadDir::new_at_offset(
+                fs.clone(),
+                &root_inode,
+                crate::PathBuf::new("/"),
+                resume,
+            )
+            .unwrap();
+            let mut got = Vec::new();
+            while let Some(entry) = resumed.next().await {
+                got.push(entry.unwrap().file_name().as_ref().to_vec());
+            }
+            let want: Vec<_> =
+                expected[idx..].iter().map(|(n, _)| n.clone()).collect();
+            assert_eq!(got, want);
+        }
+
+        let mut past_eof = ReadDir::new_at_offset(
+            fs,
+            &root_inode,
+            crate::PathBuf::new("/"),
+            u64::MAX,
+        )
+        .unwrap();
+        assert!(past_eof.next().await.is_none());
     }
 }
