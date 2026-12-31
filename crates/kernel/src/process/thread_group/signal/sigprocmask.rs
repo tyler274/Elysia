@@ -53,3 +53,25 @@ pub async fn sys_rt_sigprocmask(
 
     Ok(0)
 }
+
+pub async fn sys_rt_sigpending(
+    ctx: &ProcessCtx,
+    set: TUA<SigSet>,
+    sigset_size: usize,
+) -> Result<usize> {
+    if sigset_size != size_of::<SigSet>() {
+        return Err(KernelError::InvalidValue);
+    }
+
+    let pending_blocked = {
+        let task = ctx.shared();
+        let pending = task.pending_signals.load().bits()
+            | task.process.pending_signals.lock_save_irq().bits();
+        let blocked = task.sig_mask.load().bits();
+        SigSet::from_bits_retain(pending & blocked)
+    };
+
+    copy_to_user(set, pending_blocked).await?;
+
+    Ok(0)
+}

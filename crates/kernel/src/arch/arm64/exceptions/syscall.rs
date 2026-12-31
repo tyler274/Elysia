@@ -116,7 +116,7 @@ use crate::{
                 sigaction::sys_rt_sigaction,
                 sigaltstack::sys_sigaltstack,
                 signalfd::{sys_rt_sigtimedwait, sys_signalfd4},
-                sigprocmask::sys_rt_sigprocmask,
+                sigprocmask::{sys_rt_sigpending, sys_rt_sigprocmask},
             },
             umask::sys_umask,
             wait::{sys_wait4, sys_waitid},
@@ -779,6 +779,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        0x88 => sys_rt_sigpending(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
         0x89 => {
             sys_rt_sigtimedwait(
                 &ctx,
