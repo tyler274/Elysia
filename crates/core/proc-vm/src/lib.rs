@@ -451,7 +451,7 @@ mod tests {
         assert!(validate_mlockall_flags(MCL_FUTURE | MCL_ONFAULT).is_ok());
         assert!(validate_mlockall_flags(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT).is_ok());
 
-        let mut vm = setup_vm();
+        let mut vm = ProcessVM::<MockAddressSpace>::empty().unwrap();
         assert_eq!(vm.mlockall_flags(), 0);
         vm.set_mlockall_flags(MCL_CURRENT | MCL_FUTURE);
         assert_eq!(vm.mlockall_flags(), MCL_CURRENT | MCL_FUTURE);
