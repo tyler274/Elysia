@@ -102,6 +102,32 @@ fn mp_key(id: InodeId) -> (u64, u64) {
     (id.fs_id(), id.inode_id())
 }
 
+fn project_mount_map<V>(map: &mount::MountMap<V>, base: &[MountRecord]) -> Vec<MountRecord> {
+    let by_mp: BTreeMap<(u64, u64), &MountRecord> =
+        base.iter().map(|r| (r.mount_point_key, r)).collect();
+    map.project_records(
+        |n, m| MountRecord {
+            mount_id: n.id,
+            parent_id: n.parent_id,
+            fs_id: m.fs_id,
+            mount_point_key: n.mp_key,
+            mount_point: m.mount_point.clone(),
+            source: m.source.clone(),
+            fstype: m.fstype.clone(),
+            read_only: m.read_only,
+            noexec: m.noexec,
+        },
+        |n| {
+            by_mp.get(&n.mp_key).map(|r| {
+                let mut c = (*r).clone();
+                c.mount_id = n.id;
+                c.parent_id = n.parent_id;
+                c
+            })
+        },
+    )
+}
+
 impl VfsState {
     /// Creates a new, empty VfsState.
     const fn new() -> Self {
@@ -322,35 +348,25 @@ impl VFS {
         crate::drivers::fs::proc::notify_mountinfo_changed();
     }
 
-    /// Snapshots mount records visible to `task` (respecting private `CLONE_NEWNS`).
+    /// Snapshots mount records visible to `task` (respecting private `CLONE_NEWNS`
+    /// and projecting real `parent_id` values from `MountMap` for global mounts).
     pub fn snapshot_mount_records(&self, task: Option<&Task>) -> Vec<MountRecord> {
-        let base = self.state.lock_save_irq().mount_table.snapshot(|_, _| true);
-        let Some(ns) = task.and_then(|t| t.mount_ns.lock_save_irq().as_ref().cloned()) else {
-            return base;
+        let ns_opt = task.and_then(|t| t.mount_ns.lock_save_irq().as_ref().cloned());
+        let (base, global_proj) = {
+            let st = self.state.lock_save_irq();
+            let base = st.mount_table.snapshot(|_, _| true);
+            let global_proj = if ns_opt.is_none() {
+                Some(project_mount_map(&st.mounts, &base))
+            } else {
+                None
+            };
+            (base, global_proj)
         };
-        let by_mp: BTreeMap<(u64, u64), &MountRecord> =
-            base.iter().map(|r| (r.mount_point_key, r)).collect();
-        let out = ns.lock_save_irq().project_records(
-            |n, m| MountRecord {
-                mount_id: n.id,
-                parent_id: n.parent_id,
-                fs_id: m.fs_id,
-                mount_point_key: n.mp_key,
-                mount_point: m.mount_point.clone(),
-                source: m.source.clone(),
-                fstype: m.fstype.clone(),
-                read_only: m.read_only,
-                noexec: m.noexec,
-            },
-            |n| {
-                by_mp.get(&n.mp_key).map(|r| {
-                    let mut c = (*r).clone();
-                    c.mount_id = n.id;
-                    c.parent_id = n.parent_id;
-                    c
-                })
-            },
-        );
+        let out = match (ns_opt, global_proj) {
+            (Some(ns), _) => project_mount_map(&ns.lock_save_irq(), &base),
+            (None, Some(proj)) => proj,
+            (None, None) => Vec::new(),
+        };
         if out.is_empty() { base } else { out }
     }
 
@@ -388,8 +404,12 @@ impl VFS {
         let (fs_id, magic, mp_id) = (fs.id(), fs.magic(), mount_point.id());
         let root_inode = fs.root_inode().await?;
         let mut st = self.state.lock_save_irq();
+        let parent_mnt = st
+            .mounts
+            .mount_id_for_fs(mp_id.fs_id())
+            .unwrap_or(mount::ROOT_MOUNT_ID);
         st.add_mount(
-            mount::ROOT_MOUNT_ID,
+            parent_mnt,
             mp_id,
             Mount {
                 fs,
@@ -636,6 +656,22 @@ impl VFS {
         let ns = Self::task_mount_ns(task).ok_or(KernelError::InvalidValue)?;
         ns.lock_save_irq()
             .pivot_to_root(src_mnt)
+            .map_err(|_| KernelError::InvalidValue)?;
+        crate::drivers::fs::proc::notify_mountinfo_changed();
+        Ok(())
+    }
+
+    /// Executes `pivot_root(2)` inside a task's private mount namespace,
+    /// optionally re-attaching the previous root at `put_old`.
+    pub(crate) fn pivot_root_ns(
+        &self,
+        new_root_mnt: u64,
+        put_old: Option<(u64, (u64, u64), &str)>,
+        task: &Arc<Task>,
+    ) -> Result<()> {
+        let ns = Self::task_mount_ns(task).ok_or(KernelError::InvalidValue)?;
+        ns.lock_save_irq()
+            .pivot_root_with_old(new_root_mnt, put_old)
             .map_err(|_| KernelError::InvalidValue)?;
         crate::drivers::fs::proc::notify_mountinfo_changed();
         Ok(())

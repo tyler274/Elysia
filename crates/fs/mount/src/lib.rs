@@ -14,7 +14,7 @@ pub use tree::{
     LISTMOUNT_REVERSE, LSMT_ROOT, MAX_LISTMOUNT_NR, MNT_ID_REQ_SIZE_VER0, MNT_ID_REQ_SIZE_VER1,
     MknodKind, MntIdReq, MountMap, MountMetaEntry, MountNode, MountTree, ROOT_MOUNT_ID,
     classify_mknod_mode, encode_mnt_ids_le, fallback_mount_point, mnt_id_req_declared_len,
-    rebase_mount_path, resolve_open_tree_abs_path,
+    rebase_mount_path, resolve_open_tree_abs_path, validate_pivot_root_paths,
 };
 
 use alloc::collections::BTreeMap;
