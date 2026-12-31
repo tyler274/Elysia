@@ -218,6 +218,9 @@ pub fn apply_nat_to_packet(
     binding: &NatBinding,
     dir: CtDir,
 ) -> Result<(), NatError> {
+    if parsed.is_fragment {
+        return Err(NatError::Packet(PacketError::UnsupportedProtocol));
+    }
     if parsed.total_len > pkt.len() || parsed.l4_offset > parsed.total_len {
         return Err(NatError::Packet(PacketError::Truncated));
     }

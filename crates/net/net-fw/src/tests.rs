@@ -1794,13 +1794,101 @@ fn ipv6_ah_51_extension_header_unwrapped_for_l4_filtering() {
     trunc[40..48].copy_from_slice(&[6, 2, 0, 0, 0, 0, 0, 0]); // claims 16 bytes, only 8 present
     assert_eq!(parse_ip_packet(&trunc), Err(PacketError::Truncated));
 
-    // > MAX_IPV6_EXT_HDRS AH headers fail closed.
-    let mut many = [0u8; 40 + (MAX_IPV6_EXT_HDRS + 1) * 8];
-    write_ipv6_header(&mut many, 51, ((MAX_IPV6_EXT_HDRS + 1) * 8) as u16);
+    // > MAX_IPV6_EXT_HDRS AH headers fail closed (valid 12-byte RFC 4302 AH headers).
+    let mut many = [0u8; 40 + (MAX_IPV6_EXT_HDRS + 1) * 12];
+    write_ipv6_header(&mut many, 51, ((MAX_IPV6_EXT_HDRS + 1) * 12) as u16);
     for i in 0..=MAX_IPV6_EXT_HDRS {
         let nxt = if i == MAX_IPV6_EXT_HDRS { 6 } else { 51 };
-        let off = 40 + i * 8;
-        many[off..off + 8].copy_from_slice(&[nxt, 0, 0, 0, 0, 0, 0, 0]); // 8-byte AH
+        let off = 40 + i * 12;
+        many[off] = nxt;
+        many[off + 1] = 1; // (1 + 2) * 4 = 12 bytes
     }
     assert_eq!(parse_ip_packet(&many), Err(PacketError::TooManyExtHeaders));
+}
+
+#[test]
+fn ipv6_ah_zero_length_and_frag_ah_duplicate_frag_rejected() {
+    // RFC 4302 AH with payload_len=0 (< 12 bytes) must fail closed.
+    let mut ah0 = [0u8; 40 + 12];
+    write_ipv6_header(&mut ah0, 51, 12);
+    ah0[40] = 6; // TCP
+    ah0[41] = 0; // Invalid: only 8 bytes, truncates Seq field
+    assert_eq!(parse_ip_packet(&ah0), Err(PacketError::LengthMismatch));
+
+    // Initial fragment (MF=1) -> AH(51, 16B) -> duplicate Fragment(44) must fail closed.
+    let mut chained = [0u8; 40 + 8 + 16 + 8];
+    write_ipv6_header(&mut chained, 44, 8 + 16 + 8);
+    chained[40..48].copy_from_slice(&[51, 0, 0x00, 0x01, 0, 0, 0, 9]);
+    chained[48] = 44; // second Fragment header after AH
+    chained[49] = 2; // 16-byte AH
+    chained[64..72].copy_from_slice(&[6, 0, 0x00, 0x00, 0, 0, 0, 10]);
+    assert_eq!(
+        parse_ip_packet(&chained),
+        Err(PacketError::DuplicateFragHeader)
+    );
+}
+
+#[test]
+fn ipv4_and_ipv6_fragment_offset_overflow_rejected() {
+    // IPv6: frag_offset = 8191 (65528 bytes) + 16 bytes payload = 65544 > u16::MAX.
+    let mut v6 = [0u8; 40 + 8 + 16];
+    write_ipv6_header(&mut v6, 44, 24);
+    let off_flags = 8191u16 << 3;
+    v6[40] = 17; // UDP
+    v6[42..44].copy_from_slice(&off_flags.to_be_bytes());
+    assert_eq!(parse_ip_packet(&v6), Err(PacketError::LengthMismatch));
+
+    // IPv4: frag_offset = 8191 (65528 bytes) + 20B hdr + 12B payload > u16::MAX.
+    let mut v4 = [0u8; 32];
+    v4[0] = 0x45;
+    v4[2..4].copy_from_slice(&32u16.to_be_bytes());
+    v4[6..8].copy_from_slice(&8191u16.to_be_bytes());
+    v4[8] = 64;
+    v4[9] = 17;
+    assert_eq!(parse_ip_packet(&v4), Err(PacketError::LengthMismatch));
+}
+
+#[test]
+fn fragmented_udp_icmp_other_rejected_by_conntrack_and_nat() {
+    use crate::nat::{NatBinding, NatError};
+
+    let mut table: Table<1, 2, 1, 0, 0> = Table::new();
+    let mut input = Chain::new_base("in", Hook::Input, 0, Policy::Drop);
+    input.add_rule(
+        Rule::new(Verdict::Accept)
+            .with_matches(&[Match::CtState(crate::conntrack::CtStateMask::ESTABLISHED)]),
+    );
+    input.add_rule(Rule::new(Verdict::Accept));
+    table.add_chain(input);
+    let mut fw: FirewallEngine<1, 2, 1, 0, 0, 4, 2, 1> =
+        FirewallEngine::new(table, CtQuota::default(), RpFilterMode::Disabled);
+
+    for next_hdr in [17u8, 58u8, 47u8] {
+        let mut pkt = [0u8; 40 + 8 + 16];
+        write_ipv6_header(&mut pkt, 44, 24);
+        // Non-initial fragment (frag_offset = 1, MF = 0).
+        pkt[40..48].copy_from_slice(&[next_hdr, 0, 0x00, 0x08, 0, 0, 0, 1]);
+        let parsed = parse_ip_packet(&pkt).unwrap();
+        assert!(parsed.is_fragment);
+        assert_eq!(parsed.src_port, 0);
+        assert_eq!(parsed.dst_port, 0);
+
+        let dec = fw.process_packet_bytes(Hook::Input, IfName::EMPTY, IfName::EMPTY, &pkt, 10);
+        assert_eq!(dec.verdict, EvalVerdict::Drop);
+        assert_eq!(dec.ct_state, CtState::Invalid);
+        assert_eq!(dec.ct_error, Some(CtError::InvalidPacket));
+        assert_eq!(fw.conntrack.len(), 0);
+
+        let binding = NatBinding {
+            kind: NatKind::Snat,
+            orig_ip: parsed.src_ip,
+            orig_port: 0,
+            trans_ip: parsed.dst_ip,
+            trans_port: 1234,
+        };
+        assert_eq!(
+            apply_nat_to_packet(&mut pkt, &parsed, &binding, CtDir::Original),
+            Err(NatError::Packet(PacketError::UnsupportedProtocol))
+        );
+    }
 }

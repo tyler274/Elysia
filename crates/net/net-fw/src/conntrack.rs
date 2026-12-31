@@ -604,7 +604,9 @@ impl<const CAP: usize> ConntrackTable<CAP> {
 
     /// Classifies `pkt` against existing entries without inserting a new entry.
     pub fn classify(&mut self, pkt: &ParsedPacket, now_ms: u64) -> CtLookup {
-        if pkt.proto == L4Proto::Tcp && pkt.tcp_flags.is_invalid_combo() {
+        // Without reassembly, fragmented packets (any L4 proto) fail closed as Invalid
+        // so non-initial fragments cannot poison conntrack with (0, 0) ports or bypass rules.
+        if pkt.is_fragment || (pkt.proto == L4Proto::Tcp && pkt.tcp_flags.is_invalid_combo()) {
             self.stats.invalid_packets += 1;
             return CtLookup {
                 index: None,
@@ -686,7 +688,7 @@ impl<const CAP: usize> ConntrackTable<CAP> {
         nat: Option<NatBinding>,
         custom_reply_tuple: Option<FiveTuple>,
     ) -> Result<CtLookup, CtError> {
-        if pkt.proto == L4Proto::Tcp && pkt.tcp_flags.is_invalid_combo() {
+        if pkt.is_fragment || (pkt.proto == L4Proto::Tcp && pkt.tcp_flags.is_invalid_combo()) {
             self.stats.invalid_packets += 1;
             return Err(CtError::InvalidPacket);
         }

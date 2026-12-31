@@ -518,6 +518,15 @@ fn parse_ipv4(buf: &[u8]) -> Result<ParsedPacket, PacketError> {
     let dst_ip = IpAddr::V4([buf[16], buf[17], buf[18], buf[19]]);
 
     if frag_offset != 0 {
+        let frag_byte_offset = (frag_offset as usize) * 8;
+        let payload_len = total_len - ihl_bytes;
+        if frag_byte_offset
+            .checked_add(payload_len)
+            .and_then(|v| v.checked_add(ihl_bytes))
+            .is_none_or(|end| end > u16::MAX as usize)
+        {
+            return Err(PacketError::LengthMismatch);
+        }
         // Non-initial fragments do not carry an L4 header.
         return Ok(ParsedPacket {
             src_ip,
@@ -606,7 +615,12 @@ fn parse_ipv6(buf: &[u8]) -> Result<ParsedPacket, PacketError> {
                     return Err(PacketError::Truncated);
                 }
                 let ext_next = buf[offset];
-                let hdr_len = (buf[offset + 1] as usize)
+                let ext_len_field = buf[offset + 1] as usize;
+                // RFC 4302 section 2.2: AH is at least 12 bytes (NextHdr + Len + Reserved + SPI + Seq).
+                if ext_len_field == 0 {
+                    return Err(PacketError::LengthMismatch);
+                }
+                let hdr_len = ext_len_field
                     .checked_add(2)
                     .and_then(|v| v.checked_mul(4))
                     .ok_or(PacketError::LengthMismatch)?;
@@ -642,6 +656,14 @@ fn parse_ipv6(buf: &[u8]) -> Result<ParsedPacket, PacketError> {
                 if frag_offset != 0 {
                     if next_hdr == 44 {
                         return Err(PacketError::DuplicateFragHeader);
+                    }
+                    let frag_payload_len = total_len - offset;
+                    let frag_byte_offset = (frag_offset as usize) * 8;
+                    if frag_byte_offset
+                        .checked_add(frag_payload_len)
+                        .is_none_or(|end| end > u16::MAX as usize)
+                    {
+                        return Err(PacketError::LengthMismatch);
                     }
                     return Ok(ParsedPacket {
                         src_ip,
