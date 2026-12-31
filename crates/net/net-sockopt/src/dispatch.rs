@@ -88,6 +88,10 @@ pub struct SockOptSnapshot {
     pub nodelay: bool,
     /// Whether the socket is currently listening.
     pub listening: bool,
+    /// Configured receive timeout (`SO_RCVTIMEO_OLD`).
+    pub rcvtimeo: SockTimeval,
+    /// Configured send timeout (`SO_SNDTIMEO_OLD`).
+    pub sndtimeo: SockTimeval,
 }
 
 /// Encoded value returned by [`resolve_getsockopt_bytes`].
@@ -133,9 +137,8 @@ pub fn resolve_getsockopt_bytes(
         SO_PEERCRED => Ok(GetSockOptBytes::Cred(encode_ucred_bytes(
             cred.0, cred.1, cred.2,
         ))),
-        SO_RCVTIMEO_OLD | SO_SNDTIMEO_OLD => Ok(GetSockOptBytes::Timeval(encode_sock_timeval(
-            SockTimeval::ZERO,
-        ))),
+        SO_RCVTIMEO_OLD => Ok(GetSockOptBytes::Timeval(encode_sock_timeval(snap.rcvtimeo))),
+        SO_SNDTIMEO_OLD => Ok(GetSockOptBytes::Timeval(encode_sock_timeval(snap.sndtimeo))),
         SO_REUSEADDR => Ok(GetSockOptBytes::Int(
             i32::from(snap.reuseaddr).to_ne_bytes(),
         )),
@@ -266,6 +269,14 @@ mod tests {
             SetSockOptAction::Unsupported
         );
 
+        let rcvtimeo = SockTimeval {
+            sec: 2,
+            usec: 500_000,
+        };
+        let sndtimeo = SockTimeval {
+            sec: 0,
+            usec: 125_000,
+        };
         let snap = SockOptSnapshot {
             domain: AF_UNIX_FAMILY,
             sock_type: 1,
@@ -276,7 +287,17 @@ mod tests {
             passcred: true,
             nodelay: true,
             listening: false,
+            rcvtimeo,
+            sndtimeo,
         };
+        assert_eq!(
+            resolve_getsockopt_bytes(SOL_SOCKET, SO_RCVTIMEO_OLD, snap, (1, 2, 3)),
+            Ok(GetSockOptBytes::Timeval(encode_sock_timeval(rcvtimeo)))
+        );
+        assert_eq!(
+            resolve_getsockopt_bytes(SOL_SOCKET, SO_SNDTIMEO_OLD, snap, (1, 2, 3)),
+            Ok(GetSockOptBytes::Timeval(encode_sock_timeval(sndtimeo)))
+        );
         assert_eq!(
             resolve_getsockopt_bytes(IPPROTO_TCP, TCP_NODELAY, snap, (1, 2, 3)),
             Ok(GetSockOptBytes::Int(1i32.to_ne_bytes()))

@@ -34,7 +34,7 @@ pub async fn sys_setsockopt(
     optlen: SocketLen,
 ) -> Result<usize> {
     let file = sock_file(ctx, fd)?;
-    let (ops, _ctx) = &mut *file.lock().await;
+    let (ops, fctx) = &mut *file.lock().await;
     let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
     match classify_setsockopt(level, optname) {
         SetSockOptAction::TcpNoDelay => sock.set_nodelay(read_i32_opt(optval, optlen).await? != 0),
@@ -61,7 +61,12 @@ pub async fn sys_setsockopt(
             }
             let mut raw = [0u8; TIMEVAL_SIZE];
             crate::memory::uaccess::copy_from_user_slice(optval, &mut raw).await?;
-            let _ = decode_sock_timeval(&raw).map_err(|_| KernelError::InvalidValue)?;
+            let tv = decode_sock_timeval(&raw).map_err(|_| KernelError::InvalidValue)?;
+            if optname == net_sockopt::SO_RCVTIMEO_OLD {
+                fctx.rcvtimeo = tv;
+            } else {
+                fctx.sndtimeo = tv;
+            }
         }
         SetSockOptAction::Ignore => {}
         SetSockOptAction::NotSupported => return Err(KernelError::OpNotSupported),
@@ -85,7 +90,7 @@ pub async fn sys_getsockopt(
     }
     let file = sock_file(ctx, fd)?;
     let req_len = read_socklen(optlen_ptr).await?;
-    let (ops, _ctx) = &mut *file.lock().await;
+    let (ops, fctx) = &mut *file.lock().await;
     let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
     if level == SOL_NETLINK {
         if sock.socket_domain() != crate::net::AF_NETLINK || optname != NETLINK_LIST_MEMBERSHIPS {
@@ -109,6 +114,8 @@ pub async fn sys_getsockopt(
         passcred: sock.passcred(),
         nodelay: sock.nodelay(),
         listening: sock.is_listening(),
+        rcvtimeo: fctx.rcvtimeo,
+        sndtimeo: fctx.sndtimeo,
     };
     let cred = sock.peer_cred().map_or_else(
         || {

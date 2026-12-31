@@ -13,6 +13,7 @@ use core::{
 use elysia_lib::{
     error::Result,
     fs::{FileType, Inode, OpenFlags, path::Path, pathbuf::PathBuf},
+    sync::waker_set::WakerSet,
 };
 use epoll::EpollTable;
 
@@ -21,11 +22,18 @@ static NEXT_OPEN_FILE_ID: AtomicU64 = AtomicU64::new(1);
 pub struct FileCtx {
     pub flags: OpenFlags,
     pub pos: u64,
+    pub rcvtimeo: net_sockopt::SockTimeval,
+    pub sndtimeo: net_sockopt::SockTimeval,
 }
 
 impl FileCtx {
     pub fn new(flags: OpenFlags) -> Self {
-        Self { flags, pos: 0 }
+        Self {
+            flags,
+            pos: 0,
+            rcvtimeo: net_sockopt::SockTimeval::ZERO,
+            sndtimeo: net_sockopt::SockTimeval::ZERO,
+        }
     }
 }
 
@@ -34,6 +42,7 @@ pub struct OpenFile {
     has_flock: AtomicBool,
     has_ofd_lock: AtomicBool,
     epoll_watches: Option<Arc<SpinLock<EpollTable<Arc<OpenFile>>>>>,
+    epoll_change_wakers: Option<Arc<SpinLock<WakerSet>>>,
     file_type: FileType,
     inode: Option<Arc<dyn Inode>>,
     path: Option<PathBuf>,
@@ -50,11 +59,13 @@ impl OpenFile {
             FileType::File
         };
         let epoll_watches = ops.as_epoll_watches();
+        let epoll_change_wakers = ops.as_epoll_change_wakers();
         Self {
             id: NEXT_OPEN_FILE_ID.fetch_add(1, Ordering::Relaxed),
             has_flock: AtomicBool::new(false),
             has_ofd_lock: AtomicBool::new(false),
             epoll_watches,
+            epoll_change_wakers,
             file_type,
             state: Mutex::new((ops, FileCtx::new(flags))),
             inode: None,
@@ -68,6 +79,10 @@ impl OpenFile {
 
     pub fn epoll_watches(&self) -> Option<&Arc<SpinLock<EpollTable<Arc<OpenFile>>>>> {
         self.epoll_watches.as_ref()
+    }
+
+    pub fn epoll_change_wakers(&self) -> Option<&Arc<SpinLock<WakerSet>>> {
+        self.epoll_change_wakers.as_ref()
     }
 
     pub fn mark_flock_held(&self) {

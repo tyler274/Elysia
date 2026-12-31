@@ -121,13 +121,16 @@ async fn sendmsg_inner(
     let mut total = 0usize;
     let mut sent_any = false;
     let mut send_res = Ok(());
+    let sndtimeo = file_ctx.sndtimeo;
     if crate::net::sops::has_multi_dgram_iov(sock, &iovs) {
         let coalesced = crate::net::sops::coalesce_dgram_iovs(&iovs).await?;
         sock.set_pending_sender_cred(Some(verified_cred));
         sent_any = true;
-        match sock
-            .send_bytes_to(file_ctx, coalesced, send_flags, dest.clone())
-            .await
+        match super::run_with_timeout(
+            sndtimeo,
+            sock.send_bytes_to(file_ctx, coalesced, send_flags, dest.clone()),
+        )
+        .await
         {
             Ok(n) => total = n,
             Err(e) => send_res = Err(e),
@@ -140,18 +143,24 @@ async fn sendmsg_inner(
             sock.set_pending_sender_cred(Some(verified_cred));
             let res = match dest.as_ref() {
                 Some(addr) => {
-                    sock.sendto(
-                        file_ctx,
-                        iov.iov_base,
-                        iov.iov_len,
-                        send_flags,
-                        addr.clone(),
+                    super::run_with_timeout(
+                        sndtimeo,
+                        sock.sendto(
+                            file_ctx,
+                            iov.iov_base,
+                            iov.iov_len,
+                            send_flags,
+                            addr.clone(),
+                        ),
                     )
                     .await
                 }
                 None => {
-                    sock.send(file_ctx, iov.iov_base, iov.iov_len, send_flags)
-                        .await
+                    super::run_with_timeout(
+                        sndtimeo,
+                        sock.send(file_ctx, iov.iov_base, iov.iov_len, send_flags),
+                    )
+                    .await
                 }
             };
             sent_any = true;
@@ -176,10 +185,12 @@ async fn sendmsg_inner(
         && let Some(ref addr) = dest
     {
         sock.set_pending_sender_cred(Some(verified_cred));
-        send_res = sock
-            .sendto(file_ctx, UA::from_value(0), 0, send_flags, addr.clone())
-            .await
-            .map(|_| ());
+        send_res = super::run_with_timeout(
+            sndtimeo,
+            sock.sendto(file_ctx, UA::from_value(0), 0, send_flags, addr.clone()),
+        )
+        .await
+        .map(|_| ());
     }
     // Always clear pending sender credentials, including on early I/O errors.
     sock.set_pending_sender_cred(None);
@@ -225,8 +236,10 @@ pub async fn sys_recvmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) 
         let (ops, file_ctx) = &mut *file.lock().await;
         let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
         let (mut total, mut peer_addr, mut provided_len) = (0usize, None, 0usize);
+        let rcvtimeo = file_ctx.rcvtimeo;
         if crate::net::sops::has_multi_dgram_iov(sock, &iovs) {
-            let (data, peer) = sock.recv_bytes(file_ctx, recv_flags).await?;
+            let (data, peer) =
+                super::run_with_timeout(rcvtimeo, sock.recv_bytes(file_ctx, recv_flags)).await?;
             let (off, cap) = crate::net::sops::scatter_dgram_iovs(&data, &iovs).await?;
             provided_len = cap;
             total = if recv_flags.contains(RecvFlags::MSG_TRUNC) {
@@ -242,12 +255,22 @@ pub async fn sys_recvmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) 
                     continue;
                 }
                 provided_len = provided_len.saturating_add(iov.iov_len);
-                let rf = if first {
-                    recv_flags
+                let res = if first {
+                    super::run_with_timeout(
+                        rcvtimeo,
+                        sock.recv(file_ctx, iov.iov_base, iov.iov_len, recv_flags),
+                    )
+                    .await
                 } else {
-                    recv_flags | RecvFlags::MSG_DONTWAIT
+                    sock.recv(
+                        file_ctx,
+                        iov.iov_base,
+                        iov.iov_len,
+                        recv_flags | RecvFlags::MSG_DONTWAIT,
+                    )
+                    .await
                 };
-                match sock.recv(file_ctx, iov.iov_base, iov.iov_len, rf).await {
+                match res {
                     Ok((n, peer)) => {
                         if first {
                             peer_addr = peer;
@@ -264,9 +287,11 @@ pub async fn sys_recvmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) 
                 }
             }
         } else if recv_flags.intersects(RecvFlags::MSG_PEEK | RecvFlags::MSG_TRUNC) {
-            let (n, peer) = sock
-                .recv(file_ctx, UA::from_value(0), 0, recv_flags)
-                .await?;
+            let (n, peer) = super::run_with_timeout(
+                rcvtimeo,
+                sock.recv(file_ctx, UA::from_value(0), 0, recv_flags),
+            )
+            .await?;
             total = n;
             peer_addr = peer;
         }

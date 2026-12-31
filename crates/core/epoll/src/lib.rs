@@ -244,6 +244,7 @@ pub struct EpollTable<T> {
     overflow: BTreeMap<i32, (EpollEventDesc, T, WatchState)>,
     count: usize,
     next_gen: u64,
+    change_gen: u64,
 }
 
 impl<T> Default for EpollTable<T> {
@@ -262,7 +263,19 @@ impl<T> EpollTable<T> {
             overflow: BTreeMap::new(),
             count: 0,
             next_gen: 1,
+            change_gen: 0,
         }
+    }
+
+    #[inline]
+    fn bump_change_gen(&mut self) {
+        self.change_gen = self.change_gen.wrapping_add(1).max(1);
+    }
+
+    /// Returns a monotonic counter incremented on every table mutation.
+    #[must_use]
+    pub fn change_gen(&self) -> u64 {
+        self.change_gen
     }
 
     fn alloc_state(&mut self) -> WatchState {
@@ -359,6 +372,7 @@ impl<T> EpollTable<T> {
                 EpollAddAction::ReplaceStale => {
                     let st = self.alloc_state();
                     let old = self.dense[idx].replace((event, handle, st));
+                    self.bump_change_gen();
                     Ok(old.map(|(_, h, _)| h))
                 }
                 EpollAddAction::Insert => {
@@ -367,6 +381,7 @@ impl<T> EpollTable<T> {
                     self.dense[idx] = Some((event, handle, st));
                     self.set_used(idx);
                     self.count += 1;
+                    self.bump_change_gen();
                     Ok(None)
                 }
             }
@@ -382,12 +397,14 @@ impl<T> EpollTable<T> {
                 EpollAddAction::ReplaceStale => {
                     let st = self.alloc_state();
                     let old = self.overflow.insert(fd, (event, handle, st));
+                    self.bump_change_gen();
                     Ok(old.map(|(_, h, _)| h))
                 }
                 EpollAddAction::Insert => {
                     let st = self.alloc_state();
                     self.overflow.insert(fd, (event, handle, st));
                     self.count += 1;
+                    self.bump_change_gen();
                     Ok(None)
                 }
             }
@@ -412,6 +429,7 @@ impl<T> EpollTable<T> {
             let (ev, h, _st) = self.dense[idx].take()?;
             self.clear_used(idx);
             self.count -= 1;
+            self.bump_change_gen();
             Some((ev, h))
         } else {
             let matches = self.overflow.get(&fd).is_some_and(|(_, h, _)| pred(h));
@@ -420,6 +438,7 @@ impl<T> EpollTable<T> {
             }
             let (ev, h, _st) = self.overflow.remove(&fd)?;
             self.count -= 1;
+            self.bump_change_gen();
             Some((ev, h))
         }
     }
@@ -436,10 +455,12 @@ impl<T> EpollTable<T> {
             let (ev, h, _st) = slot.take().ok_or(EpollError::NotFound)?;
             self.clear_used(idx);
             self.count -= 1;
+            self.bump_change_gen();
             Ok((ev, h))
         } else {
             let (ev, h, _st) = self.overflow.remove(&fd).ok_or(EpollError::NotFound)?;
             self.count -= 1;
+            self.bump_change_gen();
             Ok((ev, h))
         }
     }
@@ -457,17 +478,20 @@ impl<T> EpollTable<T> {
             }
             let st = self.alloc_state();
             let old = self.dense[idx].replace((event, handle, st));
+            self.bump_change_gen();
             Ok(old.expect("checked occupied").1)
         } else {
             if !self.overflow.contains_key(&fd) {
                 return Err(EpollError::NotFound);
             }
             let st = self.alloc_state();
-            Ok(self
+            let old = self
                 .overflow
                 .insert(fd, (event, handle, st))
                 .expect("checked occupied")
-                .1)
+                .1;
+            self.bump_change_gen();
+            Ok(old)
         }
     }
 
@@ -569,6 +593,7 @@ impl<T> EpollTable<T> {
                     self.dense[idx] = Some((ev, h, st));
                     self.set_used(idx);
                     self.count += 1;
+                    self.bump_change_gen();
                     Ok(())
                 } else {
                     if self.overflow.contains_key(&fd) {
@@ -578,6 +603,7 @@ impl<T> EpollTable<T> {
                     let st = self.alloc_state();
                     self.overflow.insert(fd, (ev, h, st));
                     self.count += 1;
+                    self.bump_change_gen();
                     Ok(())
                 }
             }
@@ -590,6 +616,7 @@ impl<T> EpollTable<T> {
                     let (ev, h) = make_entry()?;
                     let st = self.alloc_state();
                     self.dense[idx] = Some((ev, h, st));
+                    self.bump_change_gen();
                     Ok(())
                 } else {
                     if !self.overflow.contains_key(&fd) {
@@ -598,6 +625,7 @@ impl<T> EpollTable<T> {
                     let (ev, h) = make_entry()?;
                     let st = self.alloc_state();
                     self.overflow.insert(fd, (ev, h, st));
+                    self.bump_change_gen();
                     Ok(())
                 }
             }
@@ -897,6 +925,61 @@ mod tests {
         tbl.modify_replace(14, ev_os, 4u32).unwrap();
         let go2 = tbl.active_watches().find(|(fd, ..)| *fd == 14).unwrap().2;
         assert_eq!(tbl.record_poll_outcome(14, go2, 0x1), 0x1);
+    }
+
+    #[test]
+    fn change_gen_tracks_mutations_only() {
+        let mut tbl = EpollTable::new();
+        assert_eq!(tbl.change_gen(), 0);
+        let ev = EpollEventDesc {
+            events: EPOLLIN,
+            data: 1,
+        };
+        assert_eq!(tbl.remove(5), Err(EpollError::NotFound));
+        assert_eq!(tbl.modify(5, ev, 10u32), Err(EpollError::NotFound));
+        assert_eq!(tbl.change_gen(), 0);
+
+        tbl.add(5, ev, 10u32).unwrap();
+        let g1 = tbl.change_gen();
+        assert!(g1 > 0);
+        assert_eq!(tbl.add(5, ev, 11u32), Err(EpollError::AlreadyExists));
+        assert_eq!(tbl.change_gen(), g1);
+
+        tbl.modify(
+            5,
+            EpollEventDesc {
+                events: EPOLLOUT,
+                data: 2,
+            },
+            12u32,
+        )
+        .unwrap();
+        let g2 = tbl.change_gen();
+        assert!(g2 > g1);
+
+        assert_eq!(tbl.remove_if(5, |h| *h == 99), None);
+        assert_eq!(tbl.change_gen(), g2);
+        assert!(tbl.remove_if(5, |h| *h == 12).is_some());
+        let g3 = tbl.change_gen();
+        assert!(g3 > g2);
+
+        assert_eq!(
+            tbl.add_or_replace_if(DENSE_FD_LIMIT, ev, 1u32, |a, b| a == b),
+            Ok(None)
+        );
+        let g4 = tbl.change_gen();
+        assert!(g4 > g3);
+        assert_eq!(
+            tbl.add_or_replace_if(DENSE_FD_LIMIT, ev, 2u32, |a, b| a == b),
+            Ok(Some(1u32))
+        );
+        let g5 = tbl.change_gen();
+        assert!(g5 > g4);
+        assert_eq!(tbl.modify_replace(DENSE_FD_LIMIT, ev, 3u32), Ok(2u32));
+        let g6 = tbl.change_gen();
+        assert!(g6 > g5);
+        tbl.remove(DENSE_FD_LIMIT).unwrap();
+        assert!(tbl.change_gen() > g6);
     }
 }
 

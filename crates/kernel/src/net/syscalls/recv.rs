@@ -32,7 +32,9 @@ pub async fn sys_recvfrom(
         return Err(KernelError::InvalidValue);
     }
     // `addr` is an output buffer in recvfrom(2); userspace may leave it uninitialized.
-    let (message_len, recv_addr) = socket.recvfrom(ctx, buf, len, flags, None).await?;
+    let rcvtimeo = ctx.rcvtimeo;
+    let (message_len, recv_addr) =
+        super::run_with_timeout(rcvtimeo, socket.recvfrom(ctx, buf, len, flags, None)).await?;
     if let Some(recv_addr) = recv_addr
         && !addr.is_null()
     {
