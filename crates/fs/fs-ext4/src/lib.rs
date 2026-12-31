@@ -381,6 +381,10 @@ where
     }
 
     async fn setattr(&self, attr: FileAttr) -> Result<()> {
+        let fs = self.fs_ref.upgrade().ok_or(FsError::InvalidFs)?;
+        // Serialize inode-table RMW against create/mkdir/unlink on sibling inodes
+        // sharing the same 4 KiB inode-table block (`namespace -> inode`).
+        let _namespace = fs.namespace.lock().await;
         let mut inner = self.inner.lock().await;
         // chmod changes permission bits, never the existing inode's file type.
         let permission_mask = FilePermissions::all().bits();
@@ -395,7 +399,6 @@ where
         inner.set_gid(attr.gid.into());
         inner.set_uid(attr.uid.into());
         inner.set_links_count(attr.nlinks as u16);
-        let fs = self.fs_ref.upgrade().ok_or(FsError::InvalidFs)?;
         inner.write(&fs.inner).await.map_err(ext4_err)?;
         Ok(())
     }
@@ -734,8 +737,9 @@ where
     }
 
     async fn sync(&self) -> Result<()> {
-        let mut inner = self.inner.lock().await;
         let fs = self.fs_ref.upgrade().ok_or(FsError::InvalidFs)?;
+        let _namespace = fs.namespace.lock().await;
+        let mut inner = self.inner.lock().await;
         inner.write(&fs.inner).await.map_err(ext4_err)?;
         Ok(())
     }
@@ -799,8 +803,9 @@ where
     }
 
     async fn setxattr(&self, name: &str, buf: &[u8], create: bool, replace: bool) -> Result<()> {
-        let mut inner = self.inner.lock().await;
         let fs = self.fs_ref.upgrade().ok_or(FsError::InvalidFs)?;
+        let _namespace = fs.namespace.lock().await;
+        let mut inner = self.inner.lock().await;
         if inner
             .get_xattr(&fs.inner, name)
             .await
@@ -823,8 +828,9 @@ where
     }
 
     async fn removexattr(&self, name: &str) -> Result<()> {
-        let mut inner = self.inner.lock().await;
         let fs = self.fs_ref.upgrade().ok_or(FsError::InvalidFs)?;
+        let _namespace = fs.namespace.lock().await;
+        let mut inner = self.inner.lock().await;
         inner
             .remove_xattr(&fs.inner, name)
             .await
@@ -1305,5 +1311,166 @@ where
 
     async fn statfs(&self) -> Result<vfs::stats::FilesystemStats> {
         self.disk.read_statfs(&self.dev.buffer).await
+    }
+}
+
+#[cfg(test)]
+mod concurrency_tests {
+    use super::*;
+    use elysia_core::test::MockCpuOps;
+    use std::{fs, os::unix::fs::FileExt, process::Command};
+    use vfs::BlockDevice;
+
+    struct ImgDev(fs::File);
+
+    #[async_trait]
+    impl BlockDevice for ImgDev {
+        async fn read(&self, block: u64, bytes: &mut [u8]) -> Result<()> {
+            self.0
+                .read_exact_at(bytes, block * 512)
+                .map_err(|_| KernelError::Other("image read"))
+        }
+
+        async fn write(&self, block: u64, bytes: &[u8]) -> Result<()> {
+            self.0
+                .write_all_at(bytes, block * 512)
+                .map_err(|_| KernelError::Other("image write"))
+        }
+
+        fn block_size(&self) -> usize {
+            512
+        }
+
+        async fn sync(&self) -> Result<()> {
+            self.0
+                .sync_all()
+                .map_err(|_| KernelError::Other("image sync"))
+        }
+    }
+
+    fn run_cmd(command: &mut Command, allowed: &[i32]) {
+        let output = command
+            .output()
+            .expect("install e2fsprogs to run this ignored test");
+        assert!(
+            allowed.contains(&output.status.code().unwrap_or(-1)),
+            "{command:?}: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires mkfs.ext4 and e2fsck; creates isolated images under build/ext4-tests"]
+    async fn concurrent_create_dir_and_setattr_preserve_inode_table_block() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../build/ext4-tests")
+            .join(format!("concurrent-setattr-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let image = base.join("ext4-race.img");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&image)
+            .unwrap();
+        file.set_len(8 * 1024 * 1024).unwrap();
+        drop(file);
+        run_cmd(
+            Command::new("mkfs.ext4")
+                .args([
+                    "-q",
+                    "-F",
+                    "-t",
+                    "ext4",
+                    "-b",
+                    "4096",
+                    "-I",
+                    "256",
+                    "-O",
+                    "metadata_csum,metadata_csum_seed",
+                ])
+                .arg(&image),
+            &[0],
+        );
+
+        let opened = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&image)
+            .unwrap();
+        let ext4_fs =
+            Ext4Filesystem::new(BlockBuffer::<MockCpuOps>::new(Box::new(ImgDev(opened))), 1)
+                .await
+                .unwrap();
+        let root = ext4_fs.root_inode().await.unwrap();
+        let dir_mode = FilePermissions::from_bits_truncate(0o755);
+        let file_mode = FilePermissions::from_bits_truncate(0o644);
+
+        let sibling_a = root
+            .create("sib-a", FileType::File, file_mode, None)
+            .await
+            .unwrap();
+        let sibling_b = root
+            .create("sib-b", FileType::File, file_mode, None)
+            .await
+            .unwrap();
+
+        let create_dirs = async {
+            let mut dirs = Vec::new();
+            for i in 0..8usize {
+                let d = root
+                    .create(&format!("dir-{i}"), FileType::Directory, dir_mode, None)
+                    .await
+                    .unwrap();
+                dirs.push(d);
+            }
+            dirs
+        };
+        let churn_a = async {
+            for step in 0..8u32 {
+                let mut attr = sibling_a.getattr().await.unwrap();
+                let mode = if step.is_multiple_of(2) { 0o640 } else { 0o600 };
+                attr.permissions = FilePermissions::from_bits_truncate(mode);
+                sibling_a.setattr(attr).await.unwrap();
+                sibling_a.sync().await.unwrap();
+            }
+        };
+        let churn_b = async {
+            for step in 0..8u32 {
+                let mut attr = sibling_b.getattr().await.unwrap();
+                let mode = if step.is_multiple_of(2) { 0o644 } else { 0o660 };
+                attr.permissions = FilePermissions::from_bits_truncate(mode);
+                sibling_b.setattr(attr).await.unwrap();
+                sibling_b.sync().await.unwrap();
+            }
+        };
+
+        let (dirs, (), ()) = tokio::join!(create_dirs, churn_a, churn_b);
+        for (i, d) in dirs.iter().enumerate() {
+            let attr = d.getattr().await.unwrap();
+            assert_eq!(attr.file_type, FileType::Directory, "dir-{i}");
+            assert_eq!(attr.permissions.bits(), 0o755, "dir-{i}");
+            let looked = root.lookup(&format!("dir-{i}")).await.unwrap();
+            let mut stream = looked.readdir(0).await.unwrap();
+            assert!(stream.next_entry().await.unwrap().is_some(), "dir-{i}");
+        }
+        assert_eq!(sibling_a.getattr().await.unwrap().file_type, FileType::File);
+        assert_eq!(sibling_a.getattr().await.unwrap().permissions.bits(), 0o600);
+        assert_eq!(sibling_b.getattr().await.unwrap().file_type, FileType::File);
+        assert_eq!(sibling_b.getattr().await.unwrap().permissions.bits(), 0o660);
+
+        drop(dirs);
+        drop(sibling_a);
+        drop(sibling_b);
+        drop(root);
+        ext4_fs.sync().await.unwrap();
+        drop(ext4_fs);
+
+        run_cmd(Command::new("e2fsck").args(["-fn"]).arg(&image), &[0]);
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -18,6 +18,10 @@ use sync::mutex::Mutex;
 
 use alloc::{boxed::Box, vec, vec::Vec};
 
+/// Maximum optimistic read retries on concurrent cache-generation bumps before
+/// serializing one linearizable read under `write_lock`.
+const MAX_READ_BLOCK_RETRIES: usize = 8;
+
 /// A cached buffer providing byte-level access to an underlying [`BlockDevice`].
 ///
 /// Translates byte offsets and lengths into block-based operations backed by a
@@ -25,11 +29,14 @@ use alloc::{boxed::Box, vec, vec::Vec};
 /// blocks, allocated lazily) with contiguous read-ahead up to `64 KiB` (`16`
 /// blocks) on sized devices.
 ///
-/// Parameterized by `CPU: CpuOps` so the internal cache mutex uses real
+/// Parameterized by `CPU: CpuOps` so the internal mutexes use real
 /// IRQ-save/restore (`SpinLockIrq`) on preemptive SMP kernels.
+///
+/// Lock order: `write_lock -> cache`.
 pub struct BlockBuffer<CPU: CpuOps> {
     dev: Box<dyn BlockDevice>,
     block_size: usize,
+    write_lock: Mutex<(), CPU>,
     cache: Mutex<BlockCache, CPU>,
 }
 
@@ -48,6 +55,7 @@ impl<CPU: CpuOps> BlockBuffer<CPU> {
         Self {
             dev,
             block_size,
+            write_lock: Mutex::new(()),
             cache,
         }
     }
@@ -58,7 +66,12 @@ impl<CPU: CpuOps> BlockBuffer<CPU> {
         (cache.hits(), cache.misses(), cache.len())
     }
 
-    async fn read_blocks(&self, offset: u64, len: usize) -> Result<(Vec<u8>, usize)> {
+    async fn read_blocks_once(
+        &self,
+        offset: u64,
+        len: usize,
+        force_insert: bool,
+    ) -> Result<Option<(Vec<u8>, usize)>> {
         let block_size = self.block_size as u64;
         if block_size == 0 {
             return Err(IoError::OutOfBounds.into());
@@ -82,7 +95,7 @@ impl<CPU: CpuOps> BlockBuffer<CPU> {
         };
         let start = (offset % block_size) as usize;
         if hits == hit_mask.len() {
-            return Ok((temp_buf, start));
+            return Ok(Some((temp_buf, start)));
         }
 
         let ra_target =
@@ -140,9 +153,10 @@ impl<CPU: CpuOps> BlockBuffer<CPU> {
                     }
 
                     let mut cache = self.cache.lock().await;
-                    if cache.generation() == gen_before {
-                        cache.insert_range(run_block, &ra_buf);
+                    if !force_insert && cache.generation() != gen_before {
+                        return Ok(None);
                     }
+                    cache.insert_range(run_block, &ra_buf);
                     filled_from_ra = true;
                 }
             }
@@ -153,15 +167,29 @@ impl<CPU: CpuOps> BlockBuffer<CPU> {
                     .await?;
                 if capacity > 0 {
                     let mut cache = self.cache.lock().await;
-                    if cache.generation() == gen_before {
-                        cache.insert_range(run_block, &temp_buf[byte_start..byte_end]);
+                    if !force_insert && cache.generation() != gen_before {
+                        return Ok(None);
                     }
+                    cache.insert_range(run_block, &temp_buf[byte_start..byte_end]);
                 }
                 hit_mask[run_start..run_start + run_len].fill(true);
             }
         }
 
-        Ok((temp_buf, start))
+        Ok(Some((temp_buf, start)))
+    }
+
+    async fn read_blocks(&self, offset: u64, len: usize) -> Result<(Vec<u8>, usize)> {
+        for _ in 0..MAX_READ_BLOCK_RETRIES {
+            if let Some(res) = self.read_blocks_once(offset, len, false).await? {
+                return Ok(res);
+            }
+        }
+        let _write_guard = self.write_lock.lock().await;
+        // Caller holds `write_lock`, so no concurrent writer can advance `generation`.
+        self.read_blocks_once(offset, len, true)
+            .await?
+            .ok_or_else(|| IoError::OutOfBounds.into())
     }
 
     /// Reads a sequence of bytes starting at a specific offset.
@@ -216,6 +244,7 @@ impl<CPU: CpuOps> BlockBuffer<CPU> {
 
         let end_offset = offset.checked_add(len as u64).ok_or(IoError::OutOfBounds)?;
         let start_block = offset / block_size;
+        let _write_guard = self.write_lock.lock().await;
         if offset.is_multiple_of(block_size) && (len as u64).is_multiple_of(block_size) {
             let num_blocks = (len as u64) / block_size;
             return match self.dev.write(start_block, buf).await {
@@ -243,7 +272,11 @@ impl<CPU: CpuOps> BlockBuffer<CPU> {
             .ok_or(IoError::OutOfBounds)?;
 
         // Read affected blocks through the cache so RMW on hot metadata skips disk I/O.
-        let (mut temp_buf, _) = self.read_blocks(start_block * block_size, temp_len).await?;
+        // Caller already holds `write_lock`, so pass `force_insert = true` to avoid re-locking.
+        let (mut temp_buf, _) = self
+            .read_blocks_once(start_block * block_size, temp_len, true)
+            .await?
+            .ok_or(IoError::OutOfBounds)?;
 
         // Copy the user's data into the correct position in our temporary
         // buffer.
@@ -762,5 +795,148 @@ mod tests {
         assert!(d3 - d2 >= 2);
         assert_eq!(d3 - d2, r3 - r2);
         assert!(LAST_TOKEN.load(Ordering::Relaxed) != 0);
+    }
+
+    #[tokio::test]
+    async fn concurrent_sub_block_rmw_preserves_all_patches() {
+        struct YieldingDev {
+            inner: MemBlkDev,
+        }
+
+        #[async_trait]
+        impl BlockDevice for YieldingDev {
+            async fn read(&self, block_id: u64, buf: &mut [u8]) -> Result<()> {
+                self.inner.read(block_id, buf).await?;
+                tokio::task::yield_now().await;
+                Ok(())
+            }
+
+            async fn write(&self, block_id: u64, buf: &[u8]) -> Result<()> {
+                tokio::task::yield_now().await;
+                self.inner.write(block_id, buf).await
+            }
+
+            fn block_size(&self) -> usize {
+                self.inner.block_size()
+            }
+
+            fn size_bytes(&self) -> Option<u64> {
+                self.inner.size_bytes()
+            }
+
+            async fn sync(&self) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let backing = Arc::new(Mutex::new(vec![0u8; 4096]));
+        let bb = BlockBuffer::<MockCpuOps>::with_cache_bytes(
+            Box::new(YieldingDev {
+                inner: MemBlkDev {
+                    data: backing.clone(),
+                    block_size: 4096,
+                },
+            }),
+            4 * 4096,
+        );
+
+        let (r0, r1, r2, r3) = tokio::join!(
+            bb.write_at(0, &[0xA1u8; 256]),
+            bb.write_at(256, &[0xB2u8; 256]),
+            bb.write_at(512, &[0xC3u8; 256]),
+            bb.write_at(3840, &[0xD4u8; 256]),
+        );
+        r0.unwrap();
+        r1.unwrap();
+        r2.unwrap();
+        r3.unwrap();
+
+        let mut got = vec![0u8; 4096];
+        bb.read_at(0, &mut got).await.unwrap();
+        let disk = backing.lock().unwrap().clone();
+        for buf in [&got, &disk] {
+            assert_eq!(&buf[0..256], &[0xA1u8; 256]);
+            assert_eq!(&buf[256..512], &[0xB2u8; 256]);
+            assert_eq!(&buf[512..768], &[0xC3u8; 256]);
+            assert!(buf[768..3840].iter().all(|&b| b == 0));
+            assert_eq!(&buf[3840..4096], &[0xD4u8; 256]);
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_generation_read_retries_instead_of_returning_stale_data() {
+        use core::sync::atomic::AtomicBool;
+        use tokio::sync::Notify;
+
+        struct StaleOnceDev {
+            inner: MemBlkDev,
+            size_opt: Option<u64>,
+            intercept_first_read: AtomicBool,
+            entered: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl BlockDevice for StaleOnceDev {
+            async fn read(&self, block_id: u64, buf: &mut [u8]) -> Result<()> {
+                let mut snapshot = vec![0u8; buf.len()];
+                self.inner.read(block_id, &mut snapshot).await?;
+                if self.intercept_first_read.swap(false, Ordering::SeqCst) {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                }
+                buf.copy_from_slice(&snapshot);
+                Ok(())
+            }
+
+            async fn write(&self, block_id: u64, buf: &[u8]) -> Result<()> {
+                self.inner.write(block_id, buf).await
+            }
+
+            fn block_size(&self) -> usize {
+                self.inner.block_size()
+            }
+
+            fn size_bytes(&self) -> Option<u64> {
+                self.size_opt
+            }
+
+            async fn sync(&self) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        for size_opt in [None, Some(8 * 4096)] {
+            let backing = Arc::new(Mutex::new(vec![0xAAu8; 8 * 4096]));
+            let entered = Arc::new(Notify::new());
+            let release = Arc::new(Notify::new());
+            let bb = BlockBuffer::<MockCpuOps>::with_cache_bytes(
+                Box::new(StaleOnceDev {
+                    inner: MemBlkDev {
+                        data: backing,
+                        block_size: 4096,
+                    },
+                    size_opt,
+                    intercept_first_read: AtomicBool::new(true),
+                    entered: entered.clone(),
+                    release: release.clone(),
+                }),
+                16 * 4096,
+            );
+
+            let reader = async {
+                let mut out = [0u8; 4096];
+                bb.read_at(0, &mut out).await.unwrap();
+                out
+            };
+            let writer = async {
+                entered.notified().await;
+                bb.write_at(0, &[0xBBu8; 4096]).await.unwrap();
+                release.notify_one();
+            };
+
+            let (got, ()) = tokio::join!(reader, writer);
+            assert_eq!(got, [0xBBu8; 4096]);
+        }
     }
 }
