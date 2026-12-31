@@ -82,6 +82,19 @@ fn wake_epoll_change_wakers(cw: &EpollWakersArc) {
     }
 }
 
+fn register_outside_lock(cw: &EpollWakersArc, old: Option<u64>, waker: &core::task::Waker) -> u64 {
+    let maybe_tok = match old {
+        Some(tok) => cw.lock_save_irq().refresh_or_register(tok, waker),
+        None => cw.lock_save_irq().register_bounded(waker),
+    };
+    if let Some(tok) = maybe_tok {
+        tok
+    } else {
+        waker.wake_by_ref();
+        OVERFLOW_TOKEN
+    }
+}
+
 struct EpollWakerGuards {
     tokens: Vec<(EpollWakersArc, u64)>,
 }
@@ -96,20 +109,14 @@ impl EpollWakerGuards {
             self.clear();
             self.tokens.reserve(tables.len());
             for (_, cw, _) in tables {
-                let tok = cw.lock_save_irq().register(waker);
+                let tok = register_outside_lock(cw, None, waker);
                 self.tokens.push((cw.clone(), tok));
             }
             return;
         }
         for ((_, cw, _), (_, tok)) in tables.iter().zip(self.tokens.iter_mut()) {
             let old = *tok;
-            let new_tok = cw
-                .lock_save_irq()
-                .refresh_or_register(old, waker)
-                .unwrap_or_else(|| {
-                    waker.wake_by_ref();
-                    OVERFLOW_TOKEN
-                });
+            let new_tok = register_outside_lock(cw, Some(old), waker);
             if new_tok != old {
                 let removed = cw.lock_save_irq().take_token(old);
                 drop(removed);
