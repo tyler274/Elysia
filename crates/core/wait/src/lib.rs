@@ -220,6 +220,35 @@ pub const fn siginfo_signal_exit(signal_num: i32, core: bool) -> (i32, i32) {
     (if core { CLD_DUMPED } else { CLD_KILLED }, signal_num)
 }
 
+/// Accumulated user and system CPU ticks for POSIX `rusage` accounting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CpuTicks {
+    /// User-space CPU ticks.
+    pub utime: u64,
+    /// Kernel-space CPU ticks.
+    pub stime: u64,
+}
+
+impl CpuTicks {
+    /// Zero CPU ticks.
+    pub const ZERO: Self = Self { utime: 0, stime: 0 };
+
+    /// Creates a CPU tick pair from user and system tick counts.
+    #[must_use]
+    pub const fn new(utime: u64, stime: u64) -> Self {
+        Self { utime, stime }
+    }
+
+    /// Returns the saturating component-wise sum of two CPU tick pairs.
+    #[must_use]
+    pub const fn saturating_add(self, other: Self) -> Self {
+        Self {
+            utime: self.utime.saturating_add(other.utime),
+            stime: self.stime.saturating_add(other.stime),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,11 +323,35 @@ mod tests {
             Err(WaitError::InvalidValue)
         );
     }
+
+    #[test]
+    fn cpu_ticks_saturating_add_and_zero() {
+        assert_eq!(CpuTicks::ZERO, CpuTicks::default());
+        let a = CpuTicks::new(12, 34);
+        let b = CpuTicks::new(8, 6);
+        assert_eq!(a.saturating_add(b), CpuTicks::new(20, 40));
+        assert_eq!(a.saturating_add(CpuTicks::ZERO), a);
+        let max = CpuTicks::new(u64::MAX, u64::MAX - 3);
+        assert_eq!(
+            max.saturating_add(CpuTicks::new(5, 10)),
+            CpuTicks::new(u64::MAX, u64::MAX)
+        );
+    }
 }
 
 #[cfg(kani)]
 mod kani_proofs {
     use super::*;
+
+    #[kani::proof]
+    fn kani_cpu_ticks_saturating_add_monotonic() {
+        let a = CpuTicks::new(kani::any(), kani::any());
+        let b = CpuTicks::new(kani::any(), kani::any());
+        let sum = a.saturating_add(b);
+        assert!(sum.utime >= a.utime && sum.utime >= b.utime);
+        assert!(sum.stime >= a.stime && sum.stime >= b.stime);
+        assert_eq!(a.saturating_add(CpuTicks::ZERO), a);
+    }
 
     #[kani::proof]
     fn kani_checked_wait_status_and_selector_fail_closed() {

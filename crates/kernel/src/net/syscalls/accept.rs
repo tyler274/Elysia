@@ -26,12 +26,15 @@ pub async fn sys_accept4(
 
     let (ops, file_ctx) = &mut *file.lock().await;
     let nonblock = file_ctx.flags.contains(OpenFlags::O_NONBLOCK);
+    let rcvtimeo = file_ctx.rcvtimeo;
 
-    let (new_socket, socket_addr) = ops
-        .as_socket()
-        .ok_or(KernelError::NotASocket)?
-        .accept_with_flags(nonblock)
-        .await?;
+    let (new_socket, socket_addr) = super::run_with_timeout(
+        rcvtimeo,
+        ops.as_socket()
+            .ok_or(KernelError::NotASocket)?
+            .accept_with_flags(nonblock),
+    )
+    .await?;
     let new_socket = new_socket.as_file();
 
     let req_addrlen = if !addr.is_null() {
