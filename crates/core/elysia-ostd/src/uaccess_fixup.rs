@@ -72,6 +72,11 @@ pub unsafe fn reclaim_deferred_fault_ptrs(
 /// Reconstructs a boxed deferred page-fault future returned by an assembly
 /// fault fixup in integer GPRs `(work_ptr, work_vtable)`.
 ///
+/// This exposed-provenance bridge exists strictly for the hardware
+/// `.exception_fixups` ABI (`arch/{arm64,x86_64}/memory/uaccess.rs`), where
+/// pointers arrive as integer GPRs. Host tests and `-Zmiri-strict-provenance`
+/// callers must use [`reclaim_deferred_fault_ptrs`].
+///
 /// # Safety
 ///
 /// `(work_ptr, work_vtable)` must encode a live, uniquely owned, previously

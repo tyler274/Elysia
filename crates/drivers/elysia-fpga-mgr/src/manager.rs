@@ -757,6 +757,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "pure-Rust 512-bit Ed25519 scalar mul times out under Miri; runs on host CI"
+    )]
     fn end_to_end_signed_partial_reconfig_happy_path_and_replay_reject() {
         // Non-secret deterministic RFC 8032 test vector derived from seed 0..32.
         const PUBKEY: [u8; 32] = [

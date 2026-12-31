@@ -33,30 +33,24 @@ fn loom_bpf_ringbuf_spsc_no_torn_reads() {
 #[test]
 fn loom_bpf_stream_spsc_ordered_bytes() {
     loom::model(|| {
-        let s = Arc::new(BpfStream::with_capacity(BpfStreamId::Stdout, 8).unwrap());
+        // Keep payload and ring small so Loom explores all SPSC interleavings
+        // within the default branch/preemption budget.
+        let s = Arc::new(BpfStream::with_capacity(BpfStreamId::Stdout, 4).unwrap());
         let prod = Arc::clone(&s);
         let t = thread::spawn(move || {
-            assert_eq!(prod.write(b"elysia").unwrap(), 6);
+            assert_eq!(prod.write(b"el").unwrap(), 2);
         });
-        let mut out = [0u8; 6];
-        let mut got = 0;
-        for _ in 0..8 {
-            let r = s.read(&mut out[got..]).unwrap();
-            got += r.bytes_read;
-            if got == 6 {
-                break;
-            }
-            thread::yield_now();
-        }
+        let mut out = [0u8; 2];
+        let mut got = s.read(&mut out).unwrap().bytes_read;
         t.join().unwrap();
-        while got < 6 {
+        while got < 2 {
             let r = s.read(&mut out[got..]).unwrap();
             got += r.bytes_read;
             if r.bytes_read == 0 {
                 break;
             }
         }
-        assert_eq!(&out[..got], b"elysia");
+        assert_eq!(&out[..got], b"el");
     });
 }
 
