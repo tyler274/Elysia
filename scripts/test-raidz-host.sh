@@ -17,7 +17,8 @@ done
 (cd "$fixtures" && sha256sum -c --quiet "$root/usertest/fixtures/m5b-raidz1/SHA256SUMS")
 
 # Build elysia-zfs-ioctl (which depends on elysia-zfs and zcp) so all crates
-# share one exact dependency hash, then pass their .rlib artifacts and search dirs.
+# share one exact dependency hash, then pass both .rlib and .rmeta artifacts
+# (required when Cargo emits metadata stubs alongside .rmeta) and search dirs.
 json_log=$work/build.json
 (cd "$root/crates/zfs/elysia-zfs-ioctl" &&
     CARGO_TARGET_DIR=$target_dir cargo build --release \
@@ -40,13 +41,14 @@ with open(sys.argv[1], "r", encoding="utf-8") as fh:
         name = target.get("name", "")
         if name not in wanted or "lib" not in target.get("crate_types", []):
             continue
-        rlibs = [p for p in msg.get("filenames", []) if p.endswith(".rlib")]
-        if not rlibs:
+        artifacts = [p for p in msg.get("filenames", []) if p.endswith((".rlib", ".rmeta"))]
+        if not any(p.endswith(".rlib") for p in artifacts):
             continue
-        found[name] = rlibs[0]
-        d = os.path.dirname(rlibs[0])
-        if d not in dep_dirs:
-            dep_dirs.append(d)
+        found[name] = artifacts
+        for p in artifacts:
+            d = os.path.dirname(p)
+            if d not in dep_dirs:
+                dep_dirs.append(d)
 
 missing = [name for name in wanted if name not in found]
 if missing:
@@ -56,8 +58,9 @@ for d in dep_dirs:
     print("-L")
     print(f"dependency={d}")
 for name in wanted:
-    print("--extern")
-    print(f"{name}={found[name]}")
+    for p in found[name]:
+        print("--extern")
+        print(f"{name}={p}")
 PY
 )
 mapfile -t externs <<< "$raw_externs"
