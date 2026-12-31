@@ -63,6 +63,86 @@ pub fn next_bg_id(start_bg: u32, step: u32, bg_count: u32) -> u32 {
     }
 }
 
+/// Counts zero (free) bits in `buf` over `0..valid_bits`.
+pub fn count_free_bitmap_bits(buf: &[u8], valid_bits: u32) -> u32 {
+    let full_bytes = usize_from_u32(valid_bits / 8).min(buf.len());
+    let mut free = 0u32;
+    for &byte in &buf[..full_bytes] {
+        free = free.saturating_add(byte.count_zeros());
+    }
+    let rem_bits = valid_bits % 8;
+    if rem_bits > 0 && full_bytes < buf.len() {
+        let mask = (1u8 << rem_bits).wrapping_sub(1);
+        let used = (buf[full_bytes] & mask).count_ones();
+        free = free.saturating_add(rem_bits.saturating_sub(used));
+    }
+    free
+}
+
+/// Decrements a block group's `free_blocks_count` only when both the current
+/// value and result lie within `0..=blocks_in_group`.
+pub fn checked_bg_free_blocks_sub(
+    free_blocks: u32,
+    blocks_in_group: u32,
+    delta: u32,
+) -> Option<u32> {
+    if free_blocks > blocks_in_group {
+        return None;
+    }
+    free_blocks.checked_sub(delta)
+}
+
+/// Increments a block group's `free_blocks_count` only when both the current
+/// value and result lie within `0..=blocks_in_group`.
+pub fn checked_bg_free_blocks_add(
+    free_blocks: u32,
+    blocks_in_group: u32,
+    delta: u32,
+) -> Option<u32> {
+    if free_blocks > blocks_in_group {
+        return None;
+    }
+    let next = free_blocks.checked_add(delta)?;
+    (next <= blocks_in_group).then_some(next)
+}
+
+/// Finds the first run of `n` consecutive zero (free) bits in `buf[..limit]`.
+pub(crate) fn find_first_n_free_in_buf(
+    buf: &[u8],
+    n: u32,
+    limit: u32,
+) -> Option<u32> {
+    if n == 0 || n > limit {
+        return None;
+    }
+    let mut run = 0u32;
+    for (byte_index, &byte) in buf.iter().enumerate() {
+        let base = u32::try_from(byte_index).ok()?.checked_mul(8)?;
+        if base >= limit {
+            break;
+        }
+        if byte == 0xFF {
+            run = 0;
+            continue;
+        }
+        for bit_index in 0..8u32 {
+            let idx = base.checked_add(bit_index)?;
+            if idx >= limit {
+                return None;
+            }
+            if (byte & (1u8 << bit_index)) == 0 {
+                run = run.checked_add(1)?;
+                if run == n {
+                    return idx.checked_add(1)?.checked_sub(n);
+                }
+            } else {
+                run = 0;
+            }
+        }
+    }
+    None
+}
+
 pub(crate) enum BlockGroupDescriptorBytes {
     OnDisk32([u8; BlockGroupDescriptor::SIZE_IN_BYTES_ON_DISK_32]),
     OnDisk64([u8; BlockGroupDescriptor::SIZE_IN_BYTES_ON_DISK_64]),
@@ -535,5 +615,77 @@ impl BlockGroupDescriptor {
         }
 
         Ok(block_group_descriptors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_count_free_bitmap_bits_and_partial_tail() {
+        // 10 valid bits: byte 0 has 3 zeros, low 2 bits of byte 1 are 0b10 (1 zero).
+        let buf = [0b1110_1010, 0b1111_1110, 0x00];
+        assert_eq!(count_free_bitmap_bits(&buf, 10), 4);
+        assert_eq!(count_free_bitmap_bits(&buf, 8), 3);
+        assert_eq!(count_free_bitmap_bits(&buf, 0), 0);
+        assert_eq!(count_free_bitmap_bits(&[0x00, 0x00], 16), 16);
+    }
+
+    #[test]
+    fn test_checked_bg_free_blocks_rejects_underflow_and_corrupt_counts() {
+        // 4294967293 (u32::MAX - 2) must fail closed on both add and sub.
+        let corrupt = u32::MAX - 2;
+        assert_eq!(checked_bg_free_blocks_sub(corrupt, 32_768, 1), None);
+        assert_eq!(checked_bg_free_blocks_add(corrupt, 32_768, 1), None);
+        assert_eq!(checked_bg_free_blocks_sub(0, 32_768, 1), None);
+        assert_eq!(checked_bg_free_blocks_sub(10, 32_768, 11), None);
+        assert_eq!(checked_bg_free_blocks_sub(10, 32_768, 4), Some(6));
+        assert_eq!(checked_bg_free_blocks_add(32_768, 32_768, 1), None);
+        assert_eq!(checked_bg_free_blocks_add(612, 32_768, 4), Some(616));
+    }
+
+    #[test]
+    fn test_find_first_n_free_in_buf() {
+        let buf = [0b1111_0111, 0b1100_0011];
+        assert_eq!(find_first_n_free_in_buf(&buf, 1, 16), Some(3));
+        assert_eq!(find_first_n_free_in_buf(&buf, 4, 16), Some(10));
+        assert_eq!(find_first_n_free_in_buf(&buf, 4, 13), None);
+        assert_eq!(find_first_n_free_in_buf(&buf, 0, 16), None);
+    }
+
+    #[test]
+    fn test_bg_descriptor_64_round_trip() {
+        let sb_data = include_bytes!("../test_data/raw_superblock.bin");
+        let sb = Superblock::from_bytes(sb_data).unwrap();
+        let mut raw = [0u8; BlockGroupDescriptor::SIZE_IN_BYTES_ON_DISK_64];
+        write_u16le(&mut raw, 0xC, 0x0002);
+        write_u16le(&mut raw, 0x2C, 0x0001);
+        write_u16le(&mut raw, 0xE, 0x0004);
+        write_u16le(&mut raw, 0x2E, 0x0002);
+        write_u16le(&mut raw, 0x10, 0x0005);
+        write_u16le(&mut raw, 0x30, 0x0003);
+        write_u16le(&mut raw, 0x1C, 0x0006);
+        write_u16le(&mut raw, 0x3C, 0x0004);
+
+        let desc = BlockGroupDescriptor::from_bytes(&sb, 118, &raw);
+        assert_eq!(desc.free_blocks_count(), 0x0001_0002);
+        assert_eq!(desc.free_inodes_count(), 0x0002_0004);
+        assert_eq!(desc.used_dirs_count(), 0x0003_0005);
+        assert_eq!(desc.unused_inodes_count(), 0x0004_0006);
+
+        let encoded = desc.to_bytes();
+        assert_eq!(
+            encoded.len(),
+            BlockGroupDescriptor::SIZE_IN_BYTES_ON_DISK_64
+        );
+        assert_eq!(read_u16le(&encoded, 0xC), 0x0002);
+        assert_eq!(read_u16le(&encoded, 0x2C), 0x0001);
+        assert_eq!(read_u16le(&encoded, 0xE), 0x0004);
+        assert_eq!(read_u16le(&encoded, 0x2E), 0x0002);
+        assert_eq!(read_u16le(&encoded, 0x10), 0x0005);
+        assert_eq!(read_u16le(&encoded, 0x30), 0x0003);
+        assert_eq!(read_u16le(&encoded, 0x1C), 0x0006);
+        assert_eq!(read_u16le(&encoded, 0x3C), 0x0004);
     }
 }
