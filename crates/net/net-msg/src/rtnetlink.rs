@@ -47,6 +47,45 @@ pub const NLM_F_MULTI: u16 = 0x0002;
 pub const NLM_F_ACK: u16 = 0x0004;
 /// Netlink `NLM_F_DUMP` flag combination (`NLM_F_ROOT | NLM_F_MATCH`).
 pub const NLM_F_DUMP: u16 = 0x0300;
+/// `struct rtmsg` byte length.
+pub const RTMSG_LEN: usize = 12;
+/// Linux `AF_INET` address family byte for `rtmsg.rtm_family`.
+pub const AF_INET_NL: u8 = 2;
+/// Main routing table identifier (`RT_TABLE_MAIN`).
+pub const RT_TABLE_MAIN: u8 = 254;
+/// Route installed by the kernel (`RTPROT_KERNEL`).
+pub const RTPROT_KERNEL: u8 = 2;
+/// Global route scope (`RT_SCOPE_UNIVERSE`).
+pub const RT_SCOPE_UNIVERSE: u8 = 0;
+/// Directly connected link scope (`RT_SCOPE_LINK`).
+pub const RT_SCOPE_LINK: u8 = 253;
+/// Unicast route type (`RTN_UNICAST`).
+pub const RTN_UNICAST: u8 = 1;
+/// Routing netlink destination attribute (`RTA_DST`).
+pub const RTA_DST: u16 = 1;
+/// Routing netlink output interface index attribute (`RTA_OIF`).
+pub const RTA_OIF: u16 = 4;
+/// Routing netlink gateway address attribute (`RTA_GATEWAY`).
+pub const RTA_GATEWAY: u16 = 5;
+/// Routing netlink metric/priority attribute (`RTA_PRIORITY`).
+pub const RTA_PRIORITY: u16 = 6;
+/// Routing netlink table ID attribute (`RTA_TABLE`).
+pub const RTA_TABLE: u16 = 15;
+
+/// IPv4 route descriptor encoded into an `RTM_NEWROUTE` netlink dump frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ipv4RouteSpec {
+    /// Destination prefix address in network byte order (`[0; 4]` for default route).
+    pub dst: [u8; 4],
+    /// Destination prefix length in bits (`0..=32`).
+    pub prefix_len: u8,
+    /// Optional next-hop IPv4 gateway (`Some` for default/routed entries).
+    pub gateway: Option<[u8; 4]>,
+    /// Output interface index (`RTA_OIF`).
+    pub oif: u32,
+    /// Route metric / priority (`RTA_PRIORITY`).
+    pub priority: u32,
+}
 
 /// Decoded `struct nlmsghdr` header fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,6 +235,49 @@ pub fn encode_nlmsg_done(seq: u32, pid: u32) -> Vec<u8> {
     msg
 }
 
+fn push_nlattr(out: &mut Vec<u8>, ty: u16, data: &[u8]) {
+    let len = 4 + data.len();
+    out.extend_from_slice(&(len as u16).to_ne_bytes());
+    out.extend_from_slice(&ty.to_ne_bytes());
+    out.extend_from_slice(data);
+    let pad = nl_align(len) - len;
+    out.resize(out.len() + pad, 0);
+}
+
+/// Encodes an `RTM_NEWROUTE` (`NLM_F_MULTI`) frame for one IPv4 route entry.
+#[must_use]
+pub fn encode_rtm_newroute_v4(seq: u32, pid: u32, route: Ipv4RouteSpec) -> Vec<u8> {
+    let prefix_len = route.prefix_len.min(32);
+    let scope = if route.gateway.is_some() {
+        RT_SCOPE_UNIVERSE
+    } else {
+        RT_SCOPE_LINK
+    };
+    let mut msg = vec![0u8; NLMSG_HDR_LEN + RTMSG_LEN];
+    msg[4..6].copy_from_slice(&RTM_NEWROUTE.to_ne_bytes());
+    msg[6..8].copy_from_slice(&NLM_F_MULTI.to_ne_bytes());
+    msg[8..12].copy_from_slice(&seq.to_ne_bytes());
+    msg[12..16].copy_from_slice(&pid.to_ne_bytes());
+    msg[16] = AF_INET_NL;
+    msg[17] = prefix_len;
+    msg[20] = RT_TABLE_MAIN;
+    msg[21] = RTPROT_KERNEL;
+    msg[22] = scope;
+    msg[23] = RTN_UNICAST;
+    push_nlattr(&mut msg, RTA_TABLE, &(RT_TABLE_MAIN as u32).to_ne_bytes());
+    if prefix_len > 0 {
+        push_nlattr(&mut msg, RTA_DST, &route.dst);
+    }
+    if let Some(gw) = route.gateway {
+        push_nlattr(&mut msg, RTA_GATEWAY, &gw);
+    }
+    push_nlattr(&mut msg, RTA_OIF, &route.oif.to_ne_bytes());
+    push_nlattr(&mut msg, RTA_PRIORITY, &route.priority.to_ne_bytes());
+    let total = msg.len() as u32;
+    msg[0..4].copy_from_slice(&total.to_ne_bytes());
+    msg
+}
+
 /// Parses an `RTM_NEWLINK` payload into a [`NewLinkOp`].
 #[must_use]
 pub fn parse_rtm_newlink(payload: &[u8]) -> Option<NewLinkOp<'_>> {
@@ -261,13 +343,54 @@ pub fn parse_rtm_dellink(payload: &[u8]) -> Option<DelLinkTarget<'_>> {
 mod tests {
     use super::*;
 
-    fn push_nlattr(out: &mut Vec<u8>, ty: u16, data: &[u8]) {
-        let len = 4 + data.len();
-        out.extend_from_slice(&(len as u16).to_ne_bytes());
-        out.extend_from_slice(&ty.to_ne_bytes());
-        out.extend_from_slice(data);
-        let pad = nl_align(len) - len;
-        out.resize(out.len() + pad, 0);
+    #[test]
+    fn encodes_rtm_newroute_v4_default_and_subnet() {
+        let def = encode_rtm_newroute_v4(
+            9,
+            42,
+            Ipv4RouteSpec {
+                dst: [0, 0, 0, 0],
+                prefix_len: 0,
+                gateway: Some([10, 0, 2, 2]),
+                oif: 2,
+                priority: 100,
+            },
+        );
+        let hdr = decode_nlmsg_hdr(&def).unwrap();
+        assert_eq!(hdr.len, def.len());
+        assert_eq!(hdr.msg_type, RTM_NEWROUTE);
+        assert_eq!(hdr.flags, NLM_F_MULTI);
+        assert_eq!(hdr.seq, 9);
+        assert_eq!(hdr.pid, 42);
+        assert_eq!(def[16], AF_INET_NL);
+        assert_eq!(def[17], 0);
+        assert_eq!(def[20], RT_TABLE_MAIN);
+        assert_eq!(def[22], RT_SCOPE_UNIVERSE);
+        let attrs = &def[NLMSG_HDR_LEN + RTMSG_LEN..];
+        assert_eq!(find_nlattr(attrs, RTA_DST), None);
+        assert_eq!(find_nlattr(attrs, RTA_GATEWAY), Some(&[10, 0, 2, 2][..]));
+        assert_eq!(find_nlattr(attrs, RTA_OIF), Some(&2u32.to_ne_bytes()[..]));
+        assert_eq!(
+            find_nlattr(attrs, RTA_PRIORITY),
+            Some(&100u32.to_ne_bytes()[..])
+        );
+
+        let sub = encode_rtm_newroute_v4(
+            10,
+            42,
+            Ipv4RouteSpec {
+                dst: [10, 0, 2, 0],
+                prefix_len: 24,
+                gateway: None,
+                oif: 2,
+                priority: 10,
+            },
+        );
+        let sattrs = &sub[NLMSG_HDR_LEN + RTMSG_LEN..];
+        assert_eq!(sub[17], 24);
+        assert_eq!(sub[22], RT_SCOPE_LINK);
+        assert_eq!(find_nlattr(sattrs, RTA_DST), Some(&[10, 0, 2, 0][..]));
+        assert_eq!(find_nlattr(sattrs, RTA_GATEWAY), None);
     }
 
     #[test]

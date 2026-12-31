@@ -1681,6 +1681,86 @@ fn ipv6_non_initial_fragment_zeroes_ports_and_marks_invalid_tcp_ct() {
 }
 
 #[test]
+fn live_firewall_egress_55_byte_ipv4_tcp_idle_and_routes() {
+    use crate::control::LiveFirewall;
+
+    let mut fw = LiveFirewall::new_const();
+    fw.ensure_init();
+    assert!(fw.ctrl.engine.routes.add_route(RouteEntry {
+        prefix: IpPrefix::v4(10, 0, 2, 0, 24).unwrap(),
+        out_if: IfName::from_name("eth0").unwrap(),
+        metric: 10,
+    }));
+    assert!(fw.ctrl.engine.routes.add_route(RouteEntry {
+        prefix: IpPrefix::v4(0, 0, 0, 0, 0).unwrap(),
+        out_if: IfName::from_name("eth0").unwrap(),
+        metric: 100,
+    }));
+
+    let mut routes = [None; 4];
+    assert_eq!(fw.snapshot_routes(&mut routes), 2);
+    assert_eq!(routes[0].unwrap().prefix.prefix_len, 24);
+    assert_eq!(routes[1].unwrap().prefix.prefix_len, 0);
+
+    let syn = build_ipv4_tcp_packet([10, 0, 2, 15], [1, 1, 1, 1], 50123, 443, TcpFlags::SYN.0);
+    let syn_ack = build_ipv4_tcp_packet(
+        [1, 1, 1, 1],
+        [10, 0, 2, 15],
+        443,
+        50123,
+        TcpFlags::SYN.0 | TcpFlags::ACK.0,
+    );
+    let ack = build_ipv4_tcp_packet([10, 0, 2, 15], [1, 1, 1, 1], 50123, 443, TcpFlags::ACK.0);
+
+    assert_eq!(
+        fw.filter_egress("eth0", &syn, 10_000).verdict,
+        EvalVerdict::Accept
+    );
+    assert_eq!(
+        fw.filter_ingress("eth0", &syn_ack, 10_020).verdict,
+        EvalVerdict::Accept
+    );
+    assert_eq!(
+        fw.filter_egress("eth0", &ack, 10_040).verdict,
+        EvalVerdict::Accept
+    );
+
+    // 41-byte IPv4 packet (55-byte Ethernet frame: 14 Eth + 20 IPv4 + 20 TCP + 1B payload)
+    // after 15 minutes idle (900_000 ms) must stay Established and accepted.
+    let mut keepalive_55 = [0u8; 41];
+    keepalive_55[..40].copy_from_slice(&build_ipv4_tcp_packet(
+        [10, 0, 2, 15],
+        [1, 1, 1, 1],
+        50123,
+        443,
+        TcpFlags::ACK.0 | TcpFlags::PSH.0,
+    ));
+    keepalive_55[2..4].copy_from_slice(&41u16.to_be_bytes());
+    keepalive_55[40] = 0x00;
+    let dec = fw.filter_egress("eth0", &keepalive_55, 910_040);
+    assert_eq!(dec.verdict, EvalVerdict::Accept);
+    assert_eq!(dec.ct_state, CtState::Established);
+
+    // Orphan 55-byte TCP ACK with no conntrack entry still fails closed on ingress and egress.
+    let mut orphan_55 = keepalive_55;
+    orphan_55[20..22].copy_from_slice(&50999u16.to_be_bytes());
+    let orphan_in = fw.filter_ingress("eth0", &orphan_55, 910_050);
+    assert_eq!(orphan_in.verdict, EvalVerdict::Drop);
+    assert_eq!(orphan_in.ct_state, CtState::Invalid);
+    let orphan_out = fw.filter_egress("eth0", &orphan_55, 910_060);
+    assert_eq!(orphan_out.verdict, EvalVerdict::Drop);
+    assert_eq!(orphan_out.ct_state, CtState::Invalid);
+
+    // Malformed 55-byte IPv4 TCP frame with data_off=24 > 21 fails closed as malformed.
+    let mut bad_55 = keepalive_55;
+    bad_55[32] = 6 << 4;
+    let bad_dec = fw.filter_egress("eth0", &bad_55, 910_070);
+    assert_eq!(bad_dec.verdict, EvalVerdict::Drop);
+    assert!(bad_dec.malformed);
+    assert_eq!(bad_dec.parse_error, Some(PacketError::InvalidTcpDataOffset));
+}
+
+#[test]
 fn ipv6_ah_51_extension_header_unwrapped_for_l4_filtering() {
     // RFC 4302 AH: hdr_len = (payload_len_field + 2) * 4.
     // Field = 2 -> (2 + 2) * 4 = 16 bytes.

@@ -54,7 +54,7 @@ pub const MAX_COMPAT_CHAINS: usize = 24;
 pub const MAX_COMPAT_RULES: usize = 64;
 
 /// Concrete Cyrene firewall engine sizing used by the control plane.
-pub type CyreneEngine = FirewallEngine<8, 16, 4, 4, 8, 64, 16, 8>;
+pub type CyreneEngine = FirewallEngine<8, 16, 4, 4, 8, 256, 16, 8>;
 /// Concrete Cyrene `nftables` rule table sizing.
 pub type CyreneTable = Table<8, 16, 4, 4, 8>;
 
@@ -329,13 +329,13 @@ impl NftControlPlane {
             engine: FirewallEngine::new(
                 Table::new(),
                 CtQuota {
-                    max_entries: 64,
-                    max_per_src_ip: 32,
-                    max_tcp_syn: 16,
+                    max_entries: 256,
+                    max_per_src_ip: 128,
+                    max_tcp_syn: 64,
                     evict_unassured_first: true,
                     tcp_syn_timeout_ms: 30_000,
-                    tcp_established_timeout_ms: 300_000,
-                    tcp_closing_timeout_ms: 60_000,
+                    tcp_established_timeout_ms: 1_800_000,
+                    tcp_closing_timeout_ms: 120_000,
                     udp_new_timeout_ms: 30_000,
                     udp_assured_timeout_ms: 120_000,
                     icmp_timeout_ms: 30_000,
@@ -1767,6 +1767,11 @@ impl LiveFirewall {
                 crate::rules::Match::DstPort(crate::rules::PortRange::exact(dst_port)),
             ]))
             .is_some()
+    }
+
+    /// Copies up to `out.len()` active route entries for `RTM_GETROUTE` dumps.
+    pub fn snapshot_routes(&self, out: &mut [Option<crate::rpfilter::RouteEntry>]) -> usize {
+        self.ctrl.engine.routes.copy_routes(out)
     }
 
     /// Returns a consistent snapshot of packet, control, and conntrack statistics.
