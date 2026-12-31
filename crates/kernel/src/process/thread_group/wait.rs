@@ -403,14 +403,20 @@ pub async fn sys_waitid(
         }
     } else {
         // Wait until a child matches; first find key, then remove conditionally
-        task.process
+        match task
+            .process
             .child_notifiers
             .inner
             .wait_until(|s| {
                 // Don't consume on WNOWAIT.
                 find_event(s, sel_pid, flags, !flags.contains(WaitFlags::WNOWAIT))
             })
+            .interruptable()
             .await
+        {
+            InterruptResult::Interrupted => return Err(KernelError::Interrupted),
+            InterruptResult::Uninterrupted(r) => r,
+        }
     };
 
     // Populate siginfo
