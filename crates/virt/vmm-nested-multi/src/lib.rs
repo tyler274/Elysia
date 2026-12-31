@@ -11,6 +11,7 @@
 #![warn(missing_docs)]
 
 pub mod arm64_nv2;
+pub mod dispatch;
 pub mod hyperv;
 pub mod riscv_h;
 pub mod vmcs12;
@@ -23,6 +24,7 @@ pub use arm64_nv2::{
     HCR_EL2_VM, Nv2AccessAction, Nv2Sysreg, VNCR_ALIGN_MASK, VNCR_PAGE_SIZE,
     classify_vncr_redirect, enter_l2_nv2, exit_l2_nv2, validate_nv2_state,
 };
+pub use dispatch::{MAX_DISPATCH_DEPTH, NestedArch, NestedDispatchError, NestedVcpuCtx};
 pub use hyperv::{
     CHANNELMSG_CLOSECHANNEL, CHANNELMSG_INITIATE_CONTACT, CHANNELMSG_OFFERCHANNEL,
     CHANNELMSG_OPENCHANNEL, CHANNELMSG_OPENCHANNEL_RESULT, CHANNELMSG_VERSION_RESPONSE,
@@ -217,5 +219,86 @@ mod tests {
             validate_hvsock_cid_isolation(2, 2, 2, true),
             Err(HypervError::VsockIsolationViolation)
         );
+    }
+
+    #[test]
+    fn nested_vcpu_ctx_enforces_depth_cap_and_arch_isolation() {
+        assert_eq!(
+            NestedVcpuCtx::new(NestedArch::Vmx12, MAX_NESTED_DEPTH + 1),
+            Err(NestedDispatchError::DepthExceeded)
+        );
+
+        let mut vmx = NestedVcpuCtx::new(NestedArch::Vmx12, 1).unwrap();
+        let mut arm = Arm64Nv2State {
+            hcr_el2: HCR_EL2_RW | HCR_EL2_NV | HCR_EL2_NV2 | HCR_EL2_VM,
+            vncr_el2: 0x8000_1000,
+            vttbr_el2: 0x8000_2000,
+            elr_el2: 0,
+            spsr_el2: 0,
+            guest_el: 2,
+        };
+        assert_eq!(
+            vmx.enter_l2_arm64(&mut arm),
+            Err(NestedDispatchError::ArchMismatch)
+        );
+
+        let mut vmcs = Vmcs12State {
+            revision_id: EVMCS_VERSION_1,
+            enlightened: true,
+            mode: VmxMode::VmxRoot,
+            clean_fields: EVMCS_CLEAN_ALL,
+            guest_cr0: CR0_PE | CR0_PG,
+            guest_cr4: CR4_VMXE,
+            guest_rip: 0x2000,
+            guest_rsp: 0x5000,
+            ept_pointer: 0x0040_0000 | (3 << 3) | 6,
+            ept_enabled: true,
+            exit_reason: None,
+            exit_qualification: 0,
+        };
+        assert_eq!(
+            vmx.exit_l2_vmx(&mut vmcs, VmxExitReason::Cpuid, 0, 0x2002),
+            Err(NestedDispatchError::NotInL2)
+        );
+        vmx.enter_l2_vmx(&mut vmcs, CR0_PE, u64::MAX, CR4_VMXE, u64::MAX)
+            .unwrap();
+        assert_eq!(vmx.depth(), 2);
+        assert!(vmx.is_in_l2());
+        assert_eq!(
+            vmx.enter_l2_vmx(&mut vmcs, CR0_PE, u64::MAX, CR4_VMXE, u64::MAX),
+            Err(NestedDispatchError::AlreadyInL2)
+        );
+        vmx.exit_l2_vmx(&mut vmcs, VmxExitReason::EptViolation, 0x3, 0x2004)
+            .unwrap();
+        assert_eq!(vmx.depth(), 1);
+        assert!(!vmx.is_in_l2());
+        assert_eq!(vmx.exit_count(), 1);
+
+        let mut deep = NestedVcpuCtx::new(NestedArch::RiscvH, MAX_NESTED_DEPTH).unwrap();
+        let rv = RiscvHState {
+            hstatus: HSTATUS_SPV,
+            hgatp: (9u64 << HGATP64_MODE_SHIFT) | 0x1000,
+            vsstatus: 0,
+            vsatp: 0,
+            last_cause: None,
+            last_fault_gpa: None,
+            last_htinst: 0,
+        };
+        assert_eq!(
+            deep.enter_l2_riscv(&rv),
+            Err(NestedDispatchError::DepthExceeded)
+        );
+
+        let mut arm_ctx = NestedVcpuCtx::new(NestedArch::Arm64Nv2, 1).unwrap();
+        arm_ctx.enter_l2_arm64(&mut arm).unwrap();
+        arm_ctx.exit_l2_arm64(&mut arm, 0x1234, 0x5).unwrap();
+        assert_eq!(arm_ctx.exit_count(), 1);
+        assert_eq!(arm_ctx.check_hvsock_route(10, 10, 2, true), Ok(()));
+        assert!(matches!(
+            arm_ctx.check_hvsock_route(10, 10, 11, true),
+            Err(NestedDispatchError::Hyperv(
+                HypervError::VsockIsolationViolation
+            ))
+        ));
     }
 }

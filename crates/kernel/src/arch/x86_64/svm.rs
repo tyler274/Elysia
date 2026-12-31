@@ -86,6 +86,150 @@ pub fn probe_svm() -> Option<SvmCapabilities> {
     })
 }
 
+/// Pure-safe AMD SVM implementation of [`vbs::VsmBackend`].
+///
+/// Enforces fail-closed semantics until an L0 `VTL1` world-switch and mapped
+/// frame-wipe primitive are activated: `enter_vtl(Vtl1)` and `zero_frame`
+/// reject with [`vbs::VbsError::UnsupportedArch`] rather than faking isolation
+/// or wiping.
+pub struct SvmVsmBackend {
+    caps: Option<SvmCapabilities>,
+    current_vtl: vbs::VtlId,
+    pinned: vbs::PinnedRegGuard,
+    tlb_flush_requests: u64,
+    pending_tlb_flush_vtl: Option<vbs::VtlId>,
+    trap_count: u64,
+    last_trap: Option<vbs::TrapReason>,
+}
+
+impl SvmVsmBackend {
+    /// Probes AMD SVM hardware capabilities and constructs a `VTL0` backend.
+    pub fn probe() -> Self {
+        Self {
+            caps: probe_svm(),
+            current_vtl: vbs::VtlId::Vtl0,
+            pinned: vbs::PinnedRegGuard::new(),
+            tlb_flush_requests: 0,
+            pending_tlb_flush_vtl: None,
+            trap_count: 0,
+            last_trap: None,
+        }
+    }
+
+    /// Returns the probed AMD SVM hardware capabilities, if usable.
+    pub const fn capabilities(&self) -> Option<SvmCapabilities> {
+        self.caps
+    }
+
+    /// Returns the maximum supported nested virtualization depth (`MAX_DISPATCH_DEPTH`)
+    /// when AMD SVM hardware is usable, or `0` otherwise.
+    pub const fn nested_depth_supported(&self) -> u8 {
+        if self.caps.is_some() {
+            crate::drivers::vmm::nested_multi::MAX_DISPATCH_DEPTH
+        } else {
+            0
+        }
+    }
+
+    /// Locks the pinned `CR0`/`CR4`/`EFER`/`LSTAR`/`CSTAR` baseline from L0.
+    #[allow(dead_code)]
+    pub fn lock_pinned_regs(
+        &mut self,
+        cr0: u64,
+        cr4: u64,
+        efer: u64,
+        lstar: u64,
+        cstar: u64,
+    ) -> core::result::Result<(), vbs::VbsError> {
+        self.pinned.lock_from_l0(cr0, cr4, efer, lstar, cstar)
+    }
+
+    /// Returns the number of queued NPT TLB invalidation requests.
+    #[allow(dead_code)]
+    pub const fn tlb_flush_requests(&self) -> u64 {
+        self.tlb_flush_requests
+    }
+
+    /// Returns the last VTL targeted by a queued NPT TLB invalidation request.
+    #[allow(dead_code)]
+    pub const fn pending_tlb_flush_vtl(&self) -> Option<vbs::VtlId> {
+        self.pending_tlb_flush_vtl
+    }
+
+    /// Returns the total number of synchronous isolation traps recorded.
+    #[allow(dead_code)]
+    pub const fn trap_count(&self) -> u64 {
+        self.trap_count
+    }
+
+    /// Returns the most recently recorded synchronous isolation trap, if any.
+    #[allow(dead_code)]
+    pub const fn last_trap(&self) -> Option<vbs::TrapReason> {
+        self.last_trap
+    }
+}
+
+/// Probes AMD SVM hardware and returns a fail-closed [`SvmVsmBackend`].
+pub fn probe_vsm_backend() -> SvmVsmBackend {
+    SvmVsmBackend::probe()
+}
+
+impl vbs::VsmBackend for SvmVsmBackend {
+    fn arch(&self) -> vbs::VsmArch {
+        vbs::VsmArch::AmdSvm
+    }
+
+    fn current_vtl(&self) -> vbs::VtlId {
+        self.current_vtl
+    }
+
+    fn enter_vtl(&mut self, target: vbs::VtlId) -> core::result::Result<(), vbs::VbsError> {
+        if self.caps.is_none() {
+            return Err(vbs::VbsError::UnsupportedArch);
+        }
+        if target == self.current_vtl {
+            return Ok(());
+        }
+        // Fail closed until an active L0 VTL1 VMRUN world switch is wired.
+        Err(vbs::VbsError::UnsupportedArch)
+    }
+
+    fn invalidate_tlb(&mut self, vtl: vbs::VtlId) -> core::result::Result<(), vbs::VbsError> {
+        if self.caps.is_none() {
+            return Err(vbs::VbsError::UnsupportedArch);
+        }
+        self.pending_tlb_flush_vtl = Some(vtl);
+        self.tlb_flush_requests = self.tlb_flush_requests.saturating_add(1);
+        Ok(())
+    }
+
+    fn zero_frame(&mut self, pfn: u64) -> core::result::Result<(), vbs::VbsError> {
+        if pfn == 0 {
+            return Err(vbs::VbsError::UnalignedOrEmpty);
+        }
+        if pfn.checked_shl(12).is_none() {
+            return Err(vbs::VbsError::AddressOverflow);
+        }
+        // Fail closed until an explicit mapped L0 frame-wipe primitive exists
+        // so reclaim_and_free can never mark an unwiped frame as Free.
+        Err(vbs::VbsError::UnsupportedArch)
+    }
+
+    fn read_pinned_cr(&self, reg: vbs::PinnedCr) -> u64 {
+        self.pinned.read_cr(reg)
+    }
+
+    fn read_pinned_msr(&self, msr: vbs::PinnedMsr) -> u64 {
+        self.pinned.read_msr(msr)
+    }
+
+    fn raise_trap(&mut self, reason: vbs::TrapReason) {
+        self.last_trap = Some(reason);
+        self.trap_count = self.trap_count.saturating_add(1);
+        log::warn!("svm-vsm trap: {reason}");
+    }
+}
+
 /// Ensures the current CPU has `EFER.SVME` enabled, a 4 KiB `HSAVE` buffer in
 /// `MSR_VM_HSAVE_PA`, and a 4 KiB host `VMCB` for `VMSAVE`/`VMLOAD`, then
 /// executes one guest entry via `VMLOAD` -> `VMRUN` -> `VMSAVE`.

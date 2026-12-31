@@ -1,0 +1,18 @@
+# Colocated proof manifest for crates/virt/vmm-nested-multi (relative paths resolve from proofs/).
+
+[[entry]]
+proof = "verus/dab_3477_nested_multi_invariants.rs"
+targets = ["../src/dispatch.rs", "../src/hyperv.rs"]
+symbols = [
+  "NestedArch",
+  "NestedDispatchError",
+  "NestedVcpuCtx",
+  "validate_nested_depth",
+  "validate_hvsock_cid_isolation",
+]
+binding = "model-bound"
+
+[entry.constants]
+MAX_NESTED_DEPTH = 2
+VMADDR_CID_HOST = 2
+MIN_GUEST_VSOCK_CID = 3
