@@ -154,6 +154,12 @@ pub trait SocketOps: Send + Sync {
     fn take_last_recv_cred(&mut self) -> Option<net_msg::UserCred> {
         None
     }
+    fn attach_filter(&mut self, _filter: net_sockopt::cbpf::ValidatedCbpf) -> Result<()> {
+        Err(KernelError::OpNotSupported)
+    }
+    fn detach_filter(&mut self) -> Result<()> {
+        Ok(())
+    }
     async fn ioctl(&mut self, _ctx: &mut FileCtx, _request: usize, _argp: usize) -> Result<usize> {
         Err(KernelError::NotATty)
     }

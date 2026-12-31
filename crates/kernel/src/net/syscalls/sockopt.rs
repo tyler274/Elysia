@@ -68,6 +68,36 @@ pub async fn sys_setsockopt(
                 fctx.sndtimeo = tv;
             }
         }
+        SetSockOptAction::AttachFilter => {
+            use net_sockopt::cbpf::{
+                SOCK_FILTER_SIZE, SOCK_FPROG_SIZE, ValidatedCbpf, decode_sock_filter,
+                decode_sock_fprog,
+            };
+            if optval.is_null() || (optlen as usize) < SOCK_FPROG_SIZE {
+                return Err(KernelError::InvalidValue);
+            }
+            let mut raw = [0u8; SOCK_FPROG_SIZE];
+            crate::memory::uaccess::copy_from_user_slice(optval, &mut raw).await?;
+            let fprog = decode_sock_fprog(&raw).map_err(|_| KernelError::InvalidValue)?;
+            let byte_len = (fprog.len as usize)
+                .checked_mul(SOCK_FILTER_SIZE)
+                .ok_or(KernelError::InvalidValue)?;
+            let mut raw_insns = alloc::vec![0u8; byte_len];
+            crate::memory::uaccess::copy_from_user_slice(
+                UA::from_value(fprog.filter_ptr as usize),
+                &mut raw_insns,
+            )
+            .await?;
+            let mut insns = alloc::vec::Vec::with_capacity(fprog.len as usize);
+            for chunk in raw_insns.chunks_exact(SOCK_FILTER_SIZE) {
+                insns.push(decode_sock_filter(chunk).map_err(|_| KernelError::InvalidValue)?);
+            }
+            let prog = ValidatedCbpf::compile(insns).map_err(|_| KernelError::InvalidValue)?;
+            sock.attach_filter(prog)?;
+        }
+        SetSockOptAction::DetachFilter => {
+            sock.detach_filter()?;
+        }
         SetSockOptAction::Ignore => {}
         SetSockOptAction::NotSupported => return Err(KernelError::OpNotSupported),
         SetSockOptAction::Unsupported => {

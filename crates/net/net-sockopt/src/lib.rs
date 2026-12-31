@@ -5,6 +5,9 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+extern crate alloc;
+
+pub mod cbpf;
 pub mod dispatch;
 pub mod frame_pool;
 pub mod net74_oracle;
@@ -37,6 +40,8 @@ pub const SO_RCVTIMEO_OLD: i32 = 20;
 pub const SO_SNDTIMEO_OLD: i32 = 21;
 /// Attach a classic BPF socket filter (`SO_ATTACH_FILTER`).
 pub const SO_ATTACH_FILTER: i32 = 26;
+/// Detach a classic BPF socket filter (`SO_DETACH_FILTER`).
+pub const SO_DETACH_FILTER: i32 = 27;
 /// Timestamp incoming packets (`SO_TIMESTAMP`).
 pub const SO_TIMESTAMP: i32 = 29;
 /// Query listening state (`SO_ACCEPTCONN`).

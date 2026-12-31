@@ -888,6 +888,37 @@ impl<V> MountMap<V> {
         recursive: bool,
         dst_meta: Option<MountMetaEntry>,
         dst_path: Option<&str>,
+        clone_bind: impl FnMut(&V) -> V,
+    ) -> Result<(u64, Vec<V>), MountError> {
+        self.bind_from_with_paths(
+            src_mnt,
+            parent_id,
+            mp_key,
+            dst_root_key,
+            value,
+            recursive,
+            dst_meta,
+            dst_path,
+            dst_path,
+            clone_bind,
+        )
+    }
+
+    /// Bind-mounts from `src_mnt` onto `(parent_id, mp_key)`, matching nested
+    /// subdirectory submounts against `src_path` and rebasing metadata paths
+    /// from `src_path` to `dst_path`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bind_from_with_paths(
+        &mut self,
+        src_mnt: u64,
+        parent_id: u64,
+        mp_key: (u64, u64),
+        dst_root_key: (u64, u64),
+        value: V,
+        recursive: bool,
+        dst_meta: Option<MountMetaEntry>,
+        src_path: Option<&str>,
+        dst_path: Option<&str>,
         mut clone_bind: impl FnMut(&V) -> V,
     ) -> Result<(u64, Vec<V>), MountError> {
         let src_is_root = self
@@ -897,20 +928,21 @@ impl<V> MountMap<V> {
         let src_prefix = if src_is_root {
             self.meta.get(&src_mnt).map(|m| m.mount_point.clone())
         } else {
-            None
+            src_path.map(String::from)
         };
         let (new_root, mut mappings, removed) =
             self.tree
                 .bind_subtree(src_mnt, parent_id, mp_key, dst_root_key, recursive)?;
-        // Self-bind of a subdirectory (e.g. `mount(p, p, MS_BIND | MS_REC)` for
-        // `ProtectSystem=full` on `/etc`) must carry child mounts under `p`
-        // (such as `/etc/machine-id`) onto the new mount node so path walks
-        // crossing `new_root` do not fall back to the underlying file.
+        // Recursive bind of a subdirectory (e.g. `mount(p, p, MS_BIND | MS_REC)`
+        // for `ProtectSystem=full` or `mount(src, dst, MS_BIND | MS_REC)` for
+        // `ReadWritePaths=/run/resolvconf`) must carry child mounts under `src`
+        // onto the new mount node so path walks crossing `new_root` do not fall
+        // back to the underlying file or miss nested submounts.
         if recursive
             && !src_is_root
-            && let Some(dp) = dst_path
+            && let Some(sp) = src_path
         {
-            let trimmed = dp.trim_end_matches('/');
+            let trimmed = sp.trim_end_matches('/');
             struct ChildMount {
                 old_id: u64,
                 mp_key: (u64, u64),
@@ -924,9 +956,13 @@ impl<V> MountMap<V> {
                 .filter(|n| n.parent_id == src_mnt && n.id != new_root && n.id != ROOT_MOUNT_ID)
                 .filter(|n| {
                     self.meta.get(&n.id).is_some_and(|m| {
-                        m.mount_point
-                            .strip_prefix(trimmed)
-                            .is_some_and(|r| r.starts_with('/'))
+                        if trimmed.is_empty() {
+                            m.mount_point.starts_with('/')
+                        } else {
+                            m.mount_point
+                                .strip_prefix(trimmed)
+                                .is_some_and(|r| r.starts_with('/'))
+                        }
                     })
                 })
                 .map(|n| ChildMount {
@@ -1620,6 +1656,121 @@ mod tests {
         // clone via map_values preserves nosuid.
         let cloned = map.map_values(|x| *x);
         assert!(cloned.is_nosuid(ROOT_MOUNT_ID));
+    }
+
+    #[test]
+    fn clone_newns_cross_bind_preserves_nested_run_resolvconf_submounts() {
+        let mut global = MountMap::new();
+        let root = global.set_root((10, 2), "root").unwrap();
+        global.set_meta(
+            root,
+            MountMetaEntry::new_fs("/", "root", "root", 10, false, false),
+        );
+        let run = global
+            .attach_with_meta(
+                root,
+                (10, 6),
+                (17, 1),
+                "run",
+                false,
+                MountMetaEntry::from_fs_driver(Some("/run"), Some("tmpfs"), 17, false),
+            )
+            .unwrap()
+            .0;
+        let sub = global
+            .attach_with_meta(
+                run,
+                (17, 42),
+                (29, 1),
+                "resolvconf_sub",
+                false,
+                MountMetaEntry::from_fs_driver(
+                    Some("/run/resolvconf/sub"),
+                    Some("tmpfs"),
+                    29,
+                    false,
+                ),
+            )
+            .unwrap()
+            .0;
+        let other = global
+            .attach_with_meta(
+                run,
+                (17, 77),
+                (31, 1),
+                "run_other",
+                false,
+                MountMetaEntry::from_fs_driver(Some("/run/other"), Some("tmpfs"), 31, false),
+            )
+            .unwrap()
+            .0;
+
+        // Simulate unshare(CLONE_NEWNS).
+        let mut ns = global.map_values(|v| *v);
+        // Simulate mount("/", "/run/systemd/mount-rootfs", MS_BIND | MS_REC).
+        let (mr, _) = ns
+            .bind_from_with_paths(
+                root,
+                run,
+                (17, 99),
+                (10, 2),
+                "mr",
+                true,
+                Some(MountMetaEntry::new_bind("/run/systemd/mount-rootfs", 10)),
+                Some("/"),
+                Some("/run/systemd/mount-rootfs"),
+                |v| *v,
+            )
+            .unwrap();
+        let (mr_run, _) = ns.child(mr, (10, 6)).expect("mr/run cloned");
+        assert_eq!(
+            ns.meta(mr_run).unwrap().mount_point,
+            "/run/systemd/mount-rootfs/run"
+        );
+        assert!(ns.child(mr_run, (17, 42)).is_some());
+
+        // Simulate cross-path subdir recursive bind for ReadWritePaths=/run/resolvconf.
+        let (rc_bind, _) = ns
+            .bind_from_with_paths(
+                run,
+                mr_run,
+                (17, 40),
+                (17, 40),
+                "resolvconf_bind",
+                true,
+                Some(MountMetaEntry::new_bind(
+                    "/run/systemd/mount-rootfs/run/resolvconf",
+                    17,
+                )),
+                Some("/run/resolvconf"),
+                Some("/run/systemd/mount-rootfs/run/resolvconf"),
+                |v| *v,
+            )
+            .unwrap();
+        let (cloned_sub, _) = ns
+            .child(rc_bind, (17, 42))
+            .expect("nested /run/resolvconf/sub must clone on cross-path MS_BIND|MS_REC");
+        assert_ne!(cloned_sub, sub);
+        assert_eq!(
+            ns.meta(cloned_sub).unwrap().mount_point,
+            "/run/systemd/mount-rootfs/run/resolvconf/sub"
+        );
+        // Sibling /run/other must NOT be cloned under /run/resolvconf.
+        assert!(ns.child(rc_bind, (17, 77)).is_none());
+        assert_eq!(ns.child(run, (17, 77)).map(|(id, _)| id), Some(other));
+
+        // Simulate pivot_to_root(mr): /run and /run/resolvconf/sub stay reachable.
+        ns.pivot_to_root(mr).unwrap();
+        let (new_run, _) = ns.child(ROOT_MOUNT_ID, (10, 6)).expect("/run after pivot");
+        let (new_rc, _) = ns
+            .child(new_run, (17, 40))
+            .expect("/run/resolvconf bind after pivot");
+        let (new_sub, _) = ns
+            .child(new_rc, (17, 42))
+            .expect("/run/resolvconf/sub after pivot");
+        assert_eq!(ns.meta(new_run).unwrap().mount_point, "/run");
+        assert_eq!(ns.meta(new_rc).unwrap().mount_point, "/run/resolvconf");
+        assert_eq!(ns.meta(new_sub).unwrap().mount_point, "/run/resolvconf/sub");
     }
 }
 
