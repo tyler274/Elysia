@@ -320,10 +320,46 @@ where
 }
 
 struct TmpFsDirEnt {
+    cookie: u64,
     name: String,
     id: InodeId,
     kind: FileType,
     inode: Arc<dyn Inode>,
+}
+
+struct TmpFsDirEntries {
+    items: Vec<TmpFsDirEnt>,
+    next_cookie: u64,
+}
+
+impl TmpFsDirEntries {
+    fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            next_cookie: 1,
+        }
+    }
+
+    fn has_cookie_room(&self) -> bool {
+        self.next_cookie < u64::MAX
+    }
+
+    fn alloc_cookie(&mut self) -> u64 {
+        let cookie = self.next_cookie;
+        self.next_cookie = cookie.checked_add(1).expect("dir cookie checked above");
+        cookie
+    }
+
+    fn push_entry(&mut self, name: String, id: InodeId, kind: FileType, inode: Arc<dyn Inode>) {
+        let cookie = self.alloc_cookie();
+        self.items.push(TmpFsDirEnt {
+            cookie,
+            name,
+            id,
+            kind,
+            inode,
+        });
+    }
 }
 
 fn find_dir_entry_idx(
@@ -348,7 +384,7 @@ where
     G: PageAllocGetter<C>,
     T: AddressTranslator<()>,
 {
-    entries: SpinLockIrq<Vec<TmpFsDirEnt>, C>,
+    entries: SpinLockIrq<TmpFsDirEntries, C>,
     attrs: SpinLockIrq<FileAttr, C>,
     case_sensitivity: SpinLockIrq<CaseSensitivity, C>,
     id: u64,
@@ -365,7 +401,7 @@ where
     T: AddressTranslator<()>,
 {
     inode: Arc<TmpFsDirInode<C, G, T>>,
-    offset: usize,
+    cursor: u64,
 }
 
 #[async_trait]
@@ -377,17 +413,19 @@ where
 {
     async fn next_entry(&mut self) -> Result<Option<Dirent>> {
         let guard = self.inode.entries.lock_save_irq();
-        if let Some(entry) = guard.get(self.offset) {
-            self.offset += 1;
-
-            let dent = Some(Dirent {
+        if let Some(entry) = guard
+            .items
+            .iter()
+            .filter(|e| e.cookie > self.cursor)
+            .min_by_key(|e| e.cookie)
+        {
+            self.cursor = entry.cookie;
+            Ok(Some(Dirent {
                 id: entry.id,
                 name: entry.name.clone(),
                 file_type: entry.kind,
-                offset: self.offset as _,
-            });
-
-            Ok(dent)
+                offset: entry.cookie,
+            }))
         } else {
             Ok(None)
         }
@@ -424,8 +462,8 @@ where
         }
         let mode = *self.case_sensitivity.lock_save_irq();
         let entries = self.entries.lock_save_irq();
-        match find_dir_entry_idx(mode, &entries, name)? {
-            Some(idx) => Ok(entries[idx].inode.clone()),
+        match find_dir_entry_idx(mode, &entries.items, name)? {
+            Some(idx) => Ok(entries.items[idx].inode.clone()),
             None => Err(FsError::NotFound.into()),
         }
     }
@@ -444,7 +482,7 @@ where
     async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
         Ok(Box::new(TmpFsDirReader {
             inode: self.this.upgrade().unwrap(),
-            offset: start_offset as _,
+            cursor: start_offset,
         }))
     }
 
@@ -458,8 +496,11 @@ where
         let case_mode = *self.case_sensitivity.lock_save_irq();
         let mut entries = self.entries.lock_save_irq();
 
-        if find_dir_entry_idx(case_mode, &entries, name)?.is_some() {
+        if find_dir_entry_idx(case_mode, &entries.items, name)?.is_some() {
             return Err(FsError::AlreadyExists.into());
+        }
+        if !entries.has_cookie_room() {
+            return Err(FsError::OutOfBounds.into());
         }
 
         let fs = self.fs.upgrade().ok_or(FsError::InvalidFs)?;
@@ -494,12 +535,7 @@ where
             }
         };
 
-        entries.push(TmpFsDirEnt {
-            name: name.to_string(),
-            id: inode_id,
-            kind: file_type,
-            inode: inode.clone(),
-        });
+        entries.push_entry(name.to_string(), inode_id, file_type, inode.clone());
 
         Ok(inode)
     }
@@ -508,10 +544,10 @@ where
         let case_mode = *self.case_sensitivity.lock_save_irq();
         let removed_inode = {
             let mut entries = self.entries.lock_save_irq();
-            let index = find_dir_entry_idx(case_mode, &entries, name)?;
+            let index = find_dir_entry_idx(case_mode, &entries.items, name)?;
 
             if let Some(idx) = index {
-                entries.remove(idx).inode
+                entries.items.remove(idx).inode
             } else {
                 return Err(FsError::NotFound.into());
             }
@@ -537,8 +573,11 @@ where
         let case_mode = *self.case_sensitivity.lock_save_irq();
         {
             let entries = self.entries.lock_save_irq();
-            if find_dir_entry_idx(case_mode, &entries, name)?.is_some() {
+            if find_dir_entry_idx(case_mode, &entries.items, name)?.is_some() {
                 return Err(FsError::AlreadyExists.into());
+            }
+            if !entries.has_cookie_room() {
+                return Err(FsError::OutOfBounds.into());
             }
         }
 
@@ -554,22 +593,19 @@ where
 
         let inserted = {
             let mut entries = self.entries.lock_save_irq();
-            if find_dir_entry_idx(case_mode, &entries, name)?.is_some() {
-                false
+            if find_dir_entry_idx(case_mode, &entries.items, name)?.is_some() {
+                Err(FsError::AlreadyExists.into())
+            } else if !entries.has_cookie_room() {
+                Err(FsError::OutOfBounds.into())
             } else {
-                entries.push(TmpFsDirEnt {
-                    name: name.to_string(),
-                    id: inode.id(),
-                    kind,
-                    inode: Arc::clone(&inode),
-                });
-                true
+                entries.push_entry(name.to_string(), inode.id(), kind, Arc::clone(&inode));
+                Ok(())
             }
         };
 
-        if !inserted {
+        if let Err(err) = inserted {
             let _ = inode.setattr(orig_attr).await;
-            return Err(FsError::AlreadyExists.into());
+            return Err(err);
         }
 
         Ok(())
@@ -579,8 +615,11 @@ where
         let case_mode = *self.case_sensitivity.lock_save_irq();
         let mut entries = self.entries.lock_save_irq();
 
-        if find_dir_entry_idx(case_mode, &entries, name)?.is_some() {
+        if find_dir_entry_idx(case_mode, &entries.items, name)?.is_some() {
             return Err(FsError::AlreadyExists.into());
+        }
+        if !entries.has_cookie_room() {
+            return Err(FsError::OutOfBounds.into());
         }
 
         let fs = self.fs.upgrade().ok_or(FsError::InvalidFs)?;
@@ -592,12 +631,7 @@ where
 
         let inode = Arc::new(TmpFsSymlinkInode::<C>::new(inode_id, target.to_owned())?);
 
-        entries.push(TmpFsDirEnt {
-            name: name.to_string(),
-            id: inode.id(),
-            kind: FileType::Symlink,
-            inode,
-        });
+        entries.push_entry(name.to_string(), inode.id(), FileType::Symlink, inode);
 
         Ok(())
     }
@@ -623,22 +657,25 @@ where
         if old_parent.id() == self.id() {
             let case_mode = *self.case_sensitivity.lock_save_irq();
             let mut entries = self.entries.lock_save_irq();
-            let target_idx = find_dir_entry_idx(case_mode, &entries, &new_name)?;
+            let target_idx = find_dir_entry_idx(case_mode, &entries.items, &new_name)?;
             if no_replace && target_idx.is_some() {
                 return Err(FsError::AlreadyExists.into());
             }
 
-            let source_idx =
-                find_dir_entry_idx(case_mode, &entries, old_name)?.ok_or(FsError::NotFound)?;
+            let source_idx = find_dir_entry_idx(case_mode, &entries.items, old_name)?
+                .ok_or(FsError::NotFound)?;
 
             if let Some(target_idx) = target_idx
                 && target_idx != source_idx
             {
-                validate_rename_replace(entries[source_idx].kind, &entries[target_idx])?;
-                entries[source_idx].name = new_name;
-                entries.remove(target_idx);
+                validate_rename_replace(
+                    entries.items[source_idx].kind,
+                    &entries.items[target_idx],
+                )?;
+                entries.items[source_idx].name = new_name;
+                entries.items.remove(target_idx);
             } else {
-                entries[source_idx].name = new_name;
+                entries.items[source_idx].name = new_name;
             }
 
             return Ok(());
@@ -668,25 +705,32 @@ where
             (&mut lock2, &mut lock1)
         };
 
-        let target_idx = find_dir_entry_idx(new_case_mode, new_parent, &new_name)?;
+        let target_idx = find_dir_entry_idx(new_case_mode, &new_parent.items, &new_name)?;
         if no_replace && target_idx.is_some() {
             return Err(FsError::AlreadyExists.into());
         }
-        let source_idx =
-            find_dir_entry_idx(old_case_mode, old_parent, old_name)?.ok_or(FsError::NotFound)?;
+        let source_idx = find_dir_entry_idx(old_case_mode, &old_parent.items, old_name)?
+            .ok_or(FsError::NotFound)?;
+        if !new_parent.has_cookie_room() {
+            return Err(FsError::OutOfBounds.into());
+        }
         if let Some(target_idx) = target_idx {
-            validate_rename_replace(old_parent[source_idx].kind, &new_parent[target_idx])?;
-            new_parent.remove(target_idx);
+            validate_rename_replace(
+                old_parent.items[source_idx].kind,
+                &new_parent.items[target_idx],
+            )?;
+            new_parent.items.remove(target_idx);
         }
 
-        let mut entry = old_parent.remove(source_idx);
+        let mut entry = old_parent.items.remove(source_idx);
         entry.name = new_name;
+        entry.cookie = new_parent.alloc_cookie();
         let moved_dir = if entry.kind == FileType::Directory {
             Arc::downcast::<TmpFsDirInode<C, G, T>>(entry.inode.clone()).ok()
         } else {
             None
         };
-        new_parent.push(entry);
+        new_parent.items.push(entry);
         drop(lock1);
         drop(lock2);
         if let Some(dir) = moved_dir {
@@ -712,14 +756,14 @@ where
         if self.id().inode_id() == second_parent.id().inode_id() {
             let case_mode = *self.case_sensitivity.lock_save_irq();
             let mut entries = self.entries.lock_save_irq();
-            let first = find_dir_entry_idx(case_mode, &entries, first_name)?;
-            let second = find_dir_entry_idx(case_mode, &entries, second_name)?;
+            let first = find_dir_entry_idx(case_mode, &entries.items, first_name)?;
+            let second = find_dir_entry_idx(case_mode, &entries.items, second_name)?;
             if let Some(first) = first
                 && let Some(second) = second
             {
                 if first != second {
-                    entries[first].name = second_name.to_owned();
-                    entries[second].name = first_name.to_owned();
+                    entries.items[first].name = second_name.to_owned();
+                    entries.items[second].name = first_name.to_owned();
                 }
                 return Ok(());
             } else {
@@ -752,13 +796,16 @@ where
             (&mut lock2, &mut lock1)
         };
 
-        let first = find_dir_entry_idx(first_case_mode, first_parent, first_name)?;
-        let second = find_dir_entry_idx(second_case_mode, second_parent, second_name)?;
+        let first = find_dir_entry_idx(first_case_mode, &first_parent.items, first_name)?;
+        let second = find_dir_entry_idx(second_case_mode, &second_parent.items, second_name)?;
         if let Some(first) = first
             && let Some(second) = second
         {
-            let first = first_parent.remove(first);
-            let second = second_parent.remove(second);
+            if !first_parent.has_cookie_room() || !second_parent.has_cookie_room() {
+                return Err(FsError::OutOfBounds.into());
+            }
+            let mut first = first_parent.items.remove(first);
+            let mut second = second_parent.items.remove(second);
             let first_dir = (first.kind == FileType::Directory)
                 .then(|| first.inode.clone())
                 .and_then(|n| Arc::downcast::<TmpFsDirInode<C, G, T>>(n).ok());
@@ -766,8 +813,10 @@ where
                 .then(|| second.inode.clone())
                 .and_then(|n| Arc::downcast::<TmpFsDirInode<C, G, T>>(n).ok());
             let (first_new_parent, second_new_parent) = (second_parent_weak, self.this.clone());
-            first_parent.push(second);
-            second_parent.push(first);
+            second.cookie = first_parent.alloc_cookie();
+            first.cookie = second_parent.alloc_cookie();
+            first_parent.items.push(second);
+            second_parent.items.push(first);
             drop(lock1);
             drop(lock2);
             if let Some(dir) = first_dir {
@@ -792,7 +841,7 @@ where
             return Ok(());
         }
         // Match Linux ext4/f2fs: toggling casefold requires an empty directory.
-        if !self.entries.lock_save_irq().is_empty() {
+        if !self.entries.lock_save_irq().items.is_empty() {
             return Err(FsError::DirectoryNotEmpty.into());
         }
         *case_mode = mode;
@@ -800,7 +849,7 @@ where
     }
 
     fn dir_is_empty(&self) -> Result<bool> {
-        Ok(self.entries.lock_save_irq().is_empty())
+        Ok(self.entries.lock_save_irq().items.is_empty())
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -833,7 +882,7 @@ where
     ) -> Arc<Self> {
         let inode_id = InodeId::from_fsid_and_inodeid(fs_id, id);
         Arc::new_cyclic(|weak_this| Self {
-            entries: SpinLockIrq::new(Vec::new()),
+            entries: SpinLockIrq::new(TmpFsDirEntries::new()),
             attrs: SpinLockIrq::new(FileAttr {
                 id: inode_id,
                 size: 0,
@@ -2140,5 +2189,92 @@ mod tests {
         let st = fs.statfs().await.expect("opts statfs");
         assert_eq!(st.blocks, (64 * 1024 * 1024) / (PAGE_SIZE as u64));
         assert!(st.files > 0 && st.files < u64::MAX);
+    }
+
+    #[tokio::test]
+    async fn readdir_batch_read_while_unlinking_leaves_zero_entries() {
+        init_allocator();
+        let fs = TestTmpFs::new(93);
+        let root = fs.root_inode().await.expect("root");
+        let dir = root
+            .create(
+                "batch_dir",
+                FileType::Directory,
+                FilePermissions::from_bits_retain(0o755),
+                None,
+            )
+            .await
+            .expect("create dir");
+        let file_mode = FilePermissions::from_bits_retain(0o644);
+        for i in 0..24 {
+            let name = alloc::format!("file_{i:02}");
+            dir.create(&name, FileType::File, file_mode, None)
+                .await
+                .expect("create file");
+        }
+
+        // Verify past-EOF cursor returns None immediately.
+        let mut eof_stream = dir.readdir(u64::MAX).await.expect("eof readdir");
+        assert!(eof_stream.next_entry().await.expect("eof next").is_none());
+
+        // Read in batches of 5, unlinking every returned entry before resuming
+        // from the last Dirent::offset cookie.
+        let mut cursor = 0u64;
+        let mut unlinked = Vec::new();
+        loop {
+            let mut stream = dir.readdir(cursor).await.expect("batch readdir");
+            let mut batch = Vec::new();
+            while batch.len() < 5 {
+                let Some(dent) = stream.next_entry().await.expect("next entry") else {
+                    break;
+                };
+                assert!(dent.offset > cursor);
+                cursor = dent.offset;
+                batch.push(dent.name);
+            }
+            if batch.is_empty() {
+                break;
+            }
+            for name in batch {
+                dir.unlink(&name).await.expect("unlink entry");
+                unlinked.push(name);
+            }
+        }
+
+        assert_eq!(unlinked.len(), 24);
+        assert!(dir.dir_is_empty().expect("dir_is_empty"));
+        root.unlink("batch_dir").await.expect("unlink empty dir");
+
+        // Verify cookie monotonicity across unlink + re-create so an in-flight
+        // cursor never replays or skips a newly created file.
+        let dir2 = root
+            .create(
+                "cookie_dir",
+                FileType::Directory,
+                FilePermissions::from_bits_retain(0o755),
+                None,
+            )
+            .await
+            .expect("create dir2");
+        dir2.create("a", FileType::File, file_mode, None)
+            .await
+            .expect("create a");
+        dir2.create("b", FileType::File, file_mode, None)
+            .await
+            .expect("create b");
+        let mut s = dir2.readdir(0).await.expect("readdir dir2");
+        let first = s.next_entry().await.expect("first").expect("some first");
+        assert_eq!(first.name, "a");
+        dir2.unlink("a").await.expect("unlink a");
+        dir2.unlink("b").await.expect("unlink b");
+        dir2.create("c", FileType::File, file_mode, None)
+            .await
+            .expect("create c");
+        let second = s.next_entry().await.expect("second").expect("some second");
+        assert_eq!(second.name, "c");
+        assert!(second.offset > first.offset);
+        assert!(s.next_entry().await.expect("done").is_none());
+        dir2.unlink("c").await.expect("unlink c");
+        root.unlink("cookie_dir").await.expect("unlink dir2");
     }
 }
