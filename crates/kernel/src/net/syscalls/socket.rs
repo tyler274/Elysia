@@ -76,10 +76,7 @@ pub async fn sys_socket(
     let (open_flags, fd_flags) = sock_flags(cloexec, nonblock);
     let fd = ctx
         .shared()
-        .fd_table
-        .shared()
-        .lock_save_irq()
-        .insert_with_flags(Arc::new(OpenFile::new(new_socket, open_flags)), fd_flags)?;
+        .alloc_fd(Arc::new(OpenFile::new(new_socket, open_flags)), fd_flags)?;
     Ok(fd.as_raw() as usize)
 }
 
@@ -110,8 +107,10 @@ pub async fn sys_socketpair(
     let (open_flags, fd_flags) = sock_flags(plan.cloexec, plan.nonblock);
 
     let (fd0, fd1) = {
+        let nofile = ctx.shared().nofile_limit();
         let _table_arc = ctx.shared().fd_table.shared();
         let mut table = _table_arc.lock_save_irq();
+        table.set_nofile_limit(nofile);
         let fd0 = table.insert_with_flags(Arc::new(OpenFile::new(sock_a, open_flags)), fd_flags)?;
         match table.insert_with_flags(Arc::new(OpenFile::new(sock_b, open_flags)), fd_flags) {
             Ok(fd1) => (fd0, fd1),

@@ -116,8 +116,15 @@ impl FdTableOwner {
     }
 
     /// Records a new handle sharing the table (saturating at `usize::MAX`).
-    pub fn acquire(&mut self) {
+    ///
+    /// Once drained (`count() == 0`), ownership is terminal and cannot be
+    /// resurrected; this returns `false` without incrementing.
+    pub fn acquire(&mut self) -> bool {
+        if self.owners == 0 {
+            return false;
+        }
         self.owners = self.owners.saturating_add(1);
+        true
     }
 
     /// Detaches one owner when `count() > 1`, returning `true` when the caller
@@ -974,17 +981,21 @@ mod tests {
         assert_eq!(o.count(), 1);
         assert!(!o.split_for_unshare());
         assert_eq!(o.count(), 1);
-        o.acquire();
+        assert!(o.acquire());
         assert_eq!(o.count(), 2);
         assert!(o.split_for_unshare());
         assert_eq!(o.count(), 1);
-        o.acquire();
+        assert!(o.acquire());
         assert_eq!(o.count(), 2);
         assert!(!o.release());
         assert_eq!(o.count(), 1);
         assert!(o.release());
         assert_eq!(o.count(), 0);
         assert!(!o.release());
+        assert_eq!(o.count(), 0);
+        assert!(!o.acquire());
+        assert_eq!(o.count(), 0);
+        assert!(!o.split_for_unshare());
         assert_eq!(o.count(), 0);
     }
 }

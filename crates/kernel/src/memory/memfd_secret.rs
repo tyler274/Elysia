@@ -280,9 +280,6 @@ pub fn sys_memfd_secret(ctx: &ProcessCtx, flags: u32) -> Result<usize> {
     };
     Ok(ctx
         .shared()
-        .fd_table
-        .shared()
-        .lock_save_irq()
-        .insert_with_flags(Arc::new(open_file), fd_flags)?
+        .alloc_fd(Arc::new(open_file), fd_flags)?
         .as_raw() as usize)
 }

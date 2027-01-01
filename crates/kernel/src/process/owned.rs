@@ -1,5 +1,5 @@
 use super::{
-    Comm, FsEntryHandle, ITimers, Task, Tid, VmHandle,
+    Comm, FsContextHandle, ITimers, Task, Tid, VmHandle,
     creds::Credentials,
     ctx::{Context, UserCtx},
     fd_table::{FdTableHandle, FileDescriptorTable},
@@ -67,8 +67,11 @@ impl OwnedTask {
             tid: Tid::idle_for_cpu(),
             comm: Arc::new(SpinLock::new(Comm::new("idle"))),
             process: thread_group_builder.build(),
-            cwd: FsEntryHandle::new((Arc::new(DummyInode {}), PathBuf::new())),
-            root: FsEntryHandle::new((Arc::new(DummyInode {}), PathBuf::new())),
+            fs: FsContextHandle::new(
+                (Arc::new(DummyInode {}), PathBuf::new()),
+                (Arc::new(DummyInode {}), PathBuf::new()),
+                0,
+            ),
             creds: SpinLock::new(Credentials::new_root()),
             vm: Arc::new(VmHandle::new(vm)),
             fd_table: FdTableHandle::new(FileDescriptorTable::new()),
@@ -136,8 +139,11 @@ impl OwnedTask {
             tid: Tid(1),
             comm: Arc::new(SpinLock::new(Comm::new("init"))),
             process: ThreadGroupBuilder::new(Tgid::init()).build(),
-            cwd: FsEntryHandle::new((Arc::new(DummyInode {}), PathBuf::new())),
-            root: FsEntryHandle::new((Arc::new(DummyInode {}), PathBuf::new())),
+            fs: FsContextHandle::new(
+                (Arc::new(DummyInode {}), PathBuf::new()),
+                (Arc::new(DummyInode {}), PathBuf::new()),
+                0,
+            ),
             creds: SpinLock::new(Credentials::new_root()),
             vm: Arc::new(VmHandle::new(
                 ProcessVM::empty().expect("Could not create init process's VM"),

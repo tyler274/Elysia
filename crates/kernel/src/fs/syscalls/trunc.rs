@@ -19,7 +19,7 @@ pub async fn sys_truncate(ctx: &ProcessCtx, path: TUA<c_char>, new_size: usize) 
     let task = ctx.shared().clone();
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
 
-    let root = task.root.get().0;
+    let root = task.fs.root_inode();
     let file = VFS
         .open(
             path,

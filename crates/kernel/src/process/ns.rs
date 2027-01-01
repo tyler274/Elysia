@@ -34,12 +34,11 @@ pub async fn sys_unshare(ctx: &ProcessCtx, unshare_flags: u32) -> Result<usize> 
     }
 
     if flags.contains(CloneFlags::CLONE_FILES) {
-        let _ = task.fd_table.unshare();
+        let _ = task.fd_table.unshare_with_limit(task.nofile_limit());
     }
 
     if flags.contains(CloneFlags::CLONE_FS) {
-        task.cwd.unshare();
-        task.root.unshare();
+        task.fs.unshare();
     }
 
     if flags.contains(CloneFlags::CLONE_NEWUSER) {

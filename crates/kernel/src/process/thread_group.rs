@@ -103,7 +103,6 @@ pub struct ThreadGroup {
     pub pgid: SpinLock<Pgid>,
     pub sid: SpinLock<Sid>,
     pub state: SpinLock<ProcessState>,
-    pub umask: SpinLock<u32>,
     pub parent: SpinLock<Option<Weak<ThreadGroup>>>,
     pub children: SpinLock<BTreeMap<Tgid, Arc<ThreadGroup>>>,
     pub tasks: SpinLock<BTreeMap<Tid, Weak<Work>>>,
@@ -133,10 +132,7 @@ unsafe impl Send for ThreadGroup {}
 
 impl ThreadGroup {
     pub fn new_child(self: Arc<Self>, share_state: bool, tid: Tid) -> Arc<ThreadGroup> {
-        let parent_umask = *self.umask.lock_save_irq();
-        let mut builder = ThreadGroupBuilder::new(Tgid::from_tid(tid))
-            .with_parent(self.clone())
-            .with_umask(parent_umask);
+        let mut builder = ThreadGroupBuilder::new(Tgid::from_tid(tid)).with_parent(self.clone());
 
         if share_state {
             builder = builder

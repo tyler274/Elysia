@@ -36,7 +36,7 @@ pub async fn sys_statfs(ctx: &ProcessCtx, path: TUA<c_char>, stat: TUA<StatFs>) 
         return Err(FsError::NotFound.into());
     }
     let task = ctx.shared().clone();
-    let cwd = task.cwd.get().0;
+    let cwd = task.fs.cwd_inode();
     let inode = VFS.resolve_path(path, cwd, &task).await?;
     let bytes = statfs_bytes(inode).await?;
     copy_to_user_slice(&bytes, UA::from_value(stat.value())).await?;

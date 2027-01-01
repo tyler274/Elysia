@@ -296,11 +296,7 @@ pub async fn sys_epoll_create1(ctx: &ProcessCtx, flags: u32) -> Result<usize> {
     } else {
         FdFlags::empty()
     };
-    let fd = task
-        .fd_table
-        .shared()
-        .lock_save_irq()
-        .insert_with_flags(file, fd_flags)?;
+    let fd = task.alloc_fd(file, fd_flags)?;
     Ok(fd.as_raw() as usize)
 }
 fn epoll_watches(epoll_file: &OpenFile) -> Result<Arc<SpinLock<EpollTable<Arc<OpenFile>>>>> {

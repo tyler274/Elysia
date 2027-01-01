@@ -113,8 +113,10 @@ pub async fn launch_ring3_smoke_init(mut ctx: ProcessCtx) {
     let task = ctx.shared().clone();
     assert!(task.process.tgid.is_init());
 
-    task.cwd.set((VFS.root_inode(), PathBuf::from("/")));
-    task.root.set((VFS.root_inode(), PathBuf::from("/")));
+    task.fs.set_root_and_cwd(
+        (VFS.root_inode(), PathBuf::from("/")),
+        (VFS.root_inode(), PathBuf::from("/")),
+    );
 
     VFS.mkdir(
         Path::new("/dev"),

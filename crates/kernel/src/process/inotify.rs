@@ -305,12 +305,7 @@ pub async fn sys_inotify_init1(ctx: &ProcessCtx, flags: u32) -> Result<usize> {
         FdFlags::empty()
     };
     let file = Arc::new(OpenFile::new(Box::new(Inotify::new()), file_flags));
-    let fd = ctx
-        .shared()
-        .fd_table
-        .shared()
-        .lock_save_irq()
-        .insert_with_flags(file, fd_flags)?;
+    let fd = ctx.shared().alloc_fd(file, fd_flags)?;
     Ok(fd.as_raw() as usize)
 }
 
@@ -332,7 +327,7 @@ pub async fn sys_inotify_add_watch(
             .copy_from_user(&mut buf)
             .await?,
     );
-    let cwd = task.cwd.get().0;
+    let cwd = task.fs.cwd_inode();
 
     let inode = if mask & IN_DONT_FOLLOW != 0 {
         VFS.resolve_path_nofollow(path, cwd, &task).await?

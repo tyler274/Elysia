@@ -194,8 +194,10 @@ async fn launch_init(mut ctx: ProcessCtx, mut opts: KOptions) {
 
     // Now that the root fs has been mounted, set the real root inode as the
     // cwd and root.
-    task.cwd.set((VFS.root_inode(), PathBuf::from("/")));
-    task.root.set((VFS.root_inode(), PathBuf::from("/")));
+    task.fs.set_root_and_cwd(
+        (VFS.root_inode(), PathBuf::from("/")),
+        (VFS.root_inode(), PathBuf::from("/")),
+    );
 
     let console = VFS
         .open(
@@ -751,8 +753,10 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
     let task = ctx.shared().clone();
     assert!(task.process.tgid.is_init());
 
-    task.cwd.set((VFS.root_inode(), PathBuf::from("/")));
-    task.root.set((VFS.root_inode(), PathBuf::from("/")));
+    task.fs.set_root_and_cwd(
+        (VFS.root_inode(), PathBuf::from("/")),
+        (VFS.root_inode(), PathBuf::from("/")),
+    );
 
     let console = VFS
         .open(

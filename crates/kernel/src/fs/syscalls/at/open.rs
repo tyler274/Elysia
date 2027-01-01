@@ -26,7 +26,7 @@ fn open_base_abs(task: &crate::process::Task, dirfd: Fd, path: &Path) -> Option<
     if path.is_absolute() || crate::process::capsicum::mode(&task.process).is_on() {
         None
     } else if dirfd.is_atcwd() {
-        Some(String::from(task.cwd.get().1.as_str()))
+        Some(String::from(task.fs.cwd_path().as_str()))
     } else {
         task.fd_table
             .shared()
@@ -76,7 +76,7 @@ pub async fn sys_openat(
     let base_abs = open_base_abs(&task, dirfd, path);
     let start_node = resolve_at_start_node(ctx, dirfd, path, AtFlags::empty()).await?;
     let start_mnt = super::resolve_start_mnt(dirfd, path, &task).await;
-    let umask = *task.process.umask.lock_save_irq() as u16;
+    let umask = task.fs.umask() as u16;
     let mut file = VFS
         .open_from_mnt(
             path,
@@ -93,12 +93,7 @@ pub async fn sys_openat(
     {
         of.set_path(norm);
     }
-    Ok(task
-        .fd_table
-        .shared()
-        .lock_save_irq()
-        .insert_with_flags(file, fd_flags_for(flags))?
-        .as_raw() as usize)
+    Ok(task.alloc_fd(file, fd_flags_for(flags))?.as_raw() as usize)
 }
 
 const fn map_open_how_err(err: MountOpenError) -> KernelError {
@@ -152,7 +147,7 @@ pub async fn sys_openat2(
     } else {
         flags
     };
-    let umask = *task.process.umask.lock_save_irq() as u16;
+    let umask = task.fs.umask() as u16;
     let mode = FilePermissions::from_bits_retain((how_mode as u16) & !umask);
     let in_root = (how_resolve & RESOLVE_IN_ROOT) != 0;
     let base_abs = if in_root && !dirfd.is_atcwd() {
@@ -308,7 +303,7 @@ pub async fn sys_openat2(
                         anchor.clone()
                     } else {
                         cur_mnt = mount::ROOT_MOUNT_ID;
-                        task.root.get().0
+                        task.fs.root_inode()
                     };
                     cur = r.clone();
                     chain = alloc::vec![r];
@@ -386,10 +381,5 @@ pub async fn sys_openat2(
     {
         of.set_path(norm);
     }
-    Ok(task
-        .fd_table
-        .shared()
-        .lock_save_irq()
-        .insert_with_flags(file, fd_flags_for(flags))?
-        .as_raw() as usize)
+    Ok(task.alloc_fd(file, fd_flags_for(flags))?.as_raw() as usize)
 }

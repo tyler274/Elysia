@@ -449,11 +449,7 @@ pub async fn sys_perf_event_open(
     } else {
         FdFlags::empty()
     };
-    let fd = current_work()
-        .fd_table
-        .shared()
-        .lock_save_irq()
-        .insert_with_flags(file, fd_flags)?;
+    let fd = current_work().alloc_fd(file, fd_flags)?;
     let _ = Duration::from_nanos(0);
     Ok(fd.as_raw() as usize)
 }

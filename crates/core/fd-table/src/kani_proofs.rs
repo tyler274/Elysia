@@ -157,8 +157,13 @@ fn kani_fd_table_owner_lifecycle_invariants() {
         let op: u8 = kani::any();
         match op & 3 {
             0 => {
-                owner.acquire();
-                assert!(owner.count() >= prev);
+                let ok = owner.acquire();
+                assert_eq!(ok, prev > 0);
+                if ok {
+                    assert!(owner.count() >= prev);
+                } else {
+                    assert_eq!(owner.count(), 0);
+                }
             }
             1 => {
                 let split = owner.split_for_unshare();

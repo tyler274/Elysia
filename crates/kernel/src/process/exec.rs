@@ -660,7 +660,7 @@ pub async fn sys_execve(
     }
 
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
-    let cwd = task.cwd.get().0;
+    let cwd = task.fs.cwd_inode();
     let inode = VFS.resolve_exec(path, cwd, &task).await?;
 
     kernel_exec(ctx, path, inode, argv, envp).await?;

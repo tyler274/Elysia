@@ -133,11 +133,7 @@ impl NtsyncInstance {
         self.with(|dev| dev.insert(id, state)).map_err(ntsync_err)?;
         // From here on dropping `file` closes the object.
         file_id.store(id, Ordering::Release);
-        current_work()
-            .fd_table
-            .shared()
-            .lock_save_irq()
-            .insert_with_flags(file, FdFlags::CLOEXEC)
+        current_work().alloc_fd(file, FdFlags::CLOEXEC)
     }
 
     /// Maps user file descriptors to object ids. Linux reports a bad or

@@ -95,12 +95,7 @@ pub async fn create(ctx: &ProcessCtx, attr: UA, size: usize, flags: u32) -> Resu
     };
     let rules = Ruleset::create_v74(handled_fs, handled_permissions, flags).map_err(errno)?;
     let file = Arc::new(OpenFile::new(Box::new(RulesFile(rules)), OpenFlags::O_RDWR));
-    let fd = ctx
-        .shared()
-        .fd_table
-        .shared()
-        .lock_save_irq()
-        .insert_with_flags(file, FdFlags::CLOEXEC)?;
+    let fd = ctx.shared().alloc_fd(file, FdFlags::CLOEXEC)?;
     Ok(fd.as_raw() as usize)
 }
 

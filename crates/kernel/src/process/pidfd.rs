@@ -173,12 +173,7 @@ pub async fn sys_pidfd_open(ctx: &ProcessCtx, pid: PidT, flags: u32) -> Result<u
 
     let file = PidFile::new_open_file(pid, flags);
 
-    let fd = ctx
-        .task()
-        .fd_table
-        .shared()
-        .lock_save_irq()
-        .insert_with_flags(file, FdFlags::CLOEXEC)?;
+    let fd = ctx.task().alloc_fd(file, FdFlags::CLOEXEC)?;
 
     Ok(fd.as_raw() as _)
 }

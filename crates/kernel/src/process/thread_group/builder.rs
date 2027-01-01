@@ -18,7 +18,6 @@ use super::{
 pub struct ThreadGroupBuilder {
     tgid: Tgid,
     parent: Option<Arc<ThreadGroup>>,
-    umask: Option<u32>,
     pri: Option<i8>,
     sigstate: Option<Arc<SpinLock<SignalActionState>>>,
     rsrc_lim: Option<Arc<SpinLock<ResourceLimits>>>,
@@ -30,7 +29,6 @@ impl ThreadGroupBuilder {
         ThreadGroupBuilder {
             tgid,
             parent: None,
-            umask: None,
             sigstate: None,
             rsrc_lim: None,
             pri: None,
@@ -40,12 +38,6 @@ impl ThreadGroupBuilder {
     /// Sets the parent of the thread group.
     pub fn with_parent(mut self, parent: Arc<ThreadGroup>) -> Self {
         self.parent = Some(parent);
-        self
-    }
-
-    /// Sets the initial file creation mask (`umask`).
-    pub fn with_umask(mut self, umask: u32) -> Self {
-        self.umask = Some(umask & 0o777);
         self
     }
 
@@ -79,7 +71,6 @@ impl ThreadGroupBuilder {
             ),
             sid: SpinLock::new(Sid(self.tgid.value())),
             parent: SpinLock::new(self.parent.as_ref().map(Arc::downgrade)),
-            umask: SpinLock::new(self.umask.unwrap_or(0)),
             children: SpinLock::new(BTreeMap::new()),
             signals: self
                 .sigstate
