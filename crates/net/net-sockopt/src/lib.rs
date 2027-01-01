@@ -12,6 +12,7 @@ pub mod dispatch;
 pub mod frame_pool;
 pub mod net74_oracle;
 pub mod tcp_liveness;
+pub mod xtables;
 
 use bitflags::bitflags;
 use core::mem::size_of;
@@ -210,6 +211,8 @@ pub enum SockOptError {
     OpNotSupported,
     /// Protocol option not available (`ENOPROTOOPT`).
     NoProtoOpt,
+    /// Named table or extension was not found (`ENOENT`).
+    NoEntry,
 }
 
 /// Clamps a requested positive `SO_SNDBUF`/`SO_RCVBUF` value into

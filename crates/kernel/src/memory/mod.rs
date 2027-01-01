@@ -18,6 +18,7 @@ pub mod kva;
 pub mod memfd_secret;
 #[cfg(test)]
 mod memfd_secret_tests;
+pub mod mempolicy;
 pub mod mincore;
 pub mod mmap;
 pub mod page;

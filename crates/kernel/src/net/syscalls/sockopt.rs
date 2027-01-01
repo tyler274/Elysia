@@ -2,11 +2,14 @@
 
 use core::mem::size_of;
 
-use elysia_lib::error::{KernelError, Result};
+use elysia_lib::error::{FsError, KernelError, Result};
 use elysia_lib::memory::address::{TUA, UA};
+use elysia_lib::proc::caps::CapabilitiesFlags;
 
 use super::{read_socklen, reply_opt, sock_file};
-use crate::memory::uaccess::{copy_from_user, copy_to_user};
+use crate::memory::uaccess::{
+    copy_from_user, copy_from_user_slice, copy_to_user, copy_to_user_slice,
+};
 use crate::net::SocketLen;
 use crate::process::fd_table::Fd;
 use crate::sched::syscall_ctx::ProcessCtx;
@@ -15,10 +18,31 @@ use net_sockopt::dispatch::{
     SetSockOptAction, SockOptSnapshot, UnboundSockAddr, classify_setsockopt,
     resolve_getsockopt_bytes,
 };
+use net_sockopt::xtables::{
+    MAX_XT_GET_ENTRIES_SIZE, XT_GET_ENTRIES_HDR_SIZE, XT_GET_REVISION_SIZE, XT_GETINFO_SIZE,
+    XtablesGetOp, classify_xtables_getsockopt, classify_xtables_setsockopt, encode_get_entries,
+    encode_getinfo, validate_get_revision, validate_xtables_set_request,
+};
 use net_sockopt::{
     NETLINK_LIST_MEMBERSHIPS, SOL_NETLINK, TIMEVAL_SIZE, clamp_sockbuf, decode_sock_timeval,
     opt_copy_len, validate_i32_opt, validate_netlink_memberships_probe,
 };
+
+fn has_net_admin(ctx: &ProcessCtx) -> bool {
+    let caller = ctx.shared();
+    let creds = caller.creds.lock_save_irq();
+    net_fw::authorize_netfilter_op(creds.caps().is_capable(CapabilitiesFlags::CAP_NET_ADMIN))
+}
+
+fn map_xt_err(err: net_sockopt::SockOptError) -> KernelError {
+    match err {
+        net_sockopt::SockOptError::NoEntry => KernelError::Fs(FsError::NotFound),
+        net_sockopt::SockOptError::NotPermitted => KernelError::NotPermitted,
+        net_sockopt::SockOptError::NoProtoOpt => KernelError::NoProtoOpt,
+        net_sockopt::SockOptError::OpNotSupported => KernelError::OpNotSupported,
+        net_sockopt::SockOptError::InvalidValue => KernelError::InvalidValue,
+    }
+}
 
 async fn read_i32_opt(optval: UA, optlen: SocketLen) -> Result<i32> {
     validate_i32_opt(optlen as usize, optval.is_null()).map_err(|_| KernelError::InvalidValue)?;
@@ -36,6 +60,14 @@ pub async fn sys_setsockopt(
     let file = sock_file(ctx, fd)?;
     let (ops, fctx) = &mut *file.lock().await;
     let sock = ops.as_socket().ok_or(KernelError::NotASocket)?;
+    if let Some((_family, op)) = classify_xtables_setsockopt(level, optname) {
+        if !has_net_admin(ctx) {
+            return Err(KernelError::NotPermitted);
+        }
+        validate_xtables_set_request(op, optval.is_null(), optlen as usize)
+            .map_err(|_| KernelError::InvalidValue)?;
+        return Err(KernelError::OpNotSupported);
+    }
     match classify_setsockopt(level, optname) {
         SetSockOptAction::TcpNoDelay => sock.set_nodelay(read_i32_opt(optval, optlen).await? != 0),
         SetSockOptAction::ReuseAddrOptional => {
@@ -133,6 +165,51 @@ pub async fn sys_getsockopt(
     }
     if optval.is_null() {
         return Err(KernelError::Fault);
+    }
+    if let Some((family, op)) = classify_xtables_getsockopt(level, optname) {
+        if !has_net_admin(ctx) {
+            return Err(KernelError::NotPermitted);
+        }
+        match op {
+            XtablesGetOp::GetInfo => {
+                if req_len < XT_GETINFO_SIZE {
+                    return Err(KernelError::InvalidValue);
+                }
+                let mut req = [0u8; XT_GETINFO_SIZE];
+                copy_from_user_slice(optval, &mut req).await?;
+                let resp = encode_getinfo(family, &req).map_err(map_xt_err)?;
+                copy_to_user_slice(&resp, optval).await?;
+                copy_to_user(optlen_ptr, resp.len() as SocketLen).await?;
+                return Ok(0);
+            }
+            XtablesGetOp::GetEntries => {
+                if req_len < XT_GET_ENTRIES_HDR_SIZE {
+                    return Err(KernelError::InvalidValue);
+                }
+                let mut req = [0u8; XT_GET_ENTRIES_HDR_SIZE];
+                copy_from_user_slice(optval, &mut req).await?;
+                let mut resp = alloc::vec![0u8; MAX_XT_GET_ENTRIES_SIZE];
+                let buf: &mut [u8; MAX_XT_GET_ENTRIES_SIZE] = resp
+                    .as_mut_slice()
+                    .try_into()
+                    .map_err(|_| KernelError::InvalidValue)?;
+                let total = encode_get_entries(family, &req, req_len, buf).map_err(map_xt_err)?;
+                copy_to_user_slice(&resp[..total], optval).await?;
+                copy_to_user(optlen_ptr, total as SocketLen).await?;
+                return Ok(0);
+            }
+            XtablesGetOp::GetRevisionMatch | XtablesGetOp::GetRevisionTarget => {
+                if req_len < XT_GET_REVISION_SIZE {
+                    return Err(KernelError::InvalidValue);
+                }
+                let mut req = [0u8; XT_GET_REVISION_SIZE];
+                copy_from_user_slice(optval, &mut req).await?;
+                validate_get_revision(op, &req).map_err(map_xt_err)?;
+                copy_to_user_slice(&req, optval).await?;
+                copy_to_user(optlen_ptr, req.len() as SocketLen).await?;
+                return Ok(0);
+            }
+        }
     }
     let snap = SockOptSnapshot {
         domain: sock.socket_domain(),

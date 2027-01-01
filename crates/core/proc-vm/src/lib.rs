@@ -25,6 +25,7 @@ mod kani_proofs;
 
 pub mod exec_plan;
 pub mod memory_map;
+pub mod mempolicy;
 pub mod vmarea;
 pub mod write_watch;
 
