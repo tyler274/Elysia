@@ -105,7 +105,7 @@ use crate::{
             select::{sys_ppoll, sys_pselect6},
         },
         inotify::{sys_inotify_add_watch, sys_inotify_init1, sys_inotify_rm_watch},
-        ns::sys_unshare,
+        ns::{sys_setns, sys_unshare},
         pidfd::{sys_pidfd_open, sys_pidfd_send_signal},
         prctl::sys_prctl,
         ptrace::{TracePoint, ptrace_stop, sys_ptrace},
@@ -1040,6 +1040,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         0x108 => sys_name_to_handle_at(),
         0x109 => Err(KernelError::NotSupported),
         0x10b => sys_syncfs(&ctx, arg1.into()).await,
+        0x10c => sys_setns(&ctx, arg1.into(), arg2 as _).await,
         0x10d => {
             sys_sendmmsg(
                 &ctx,

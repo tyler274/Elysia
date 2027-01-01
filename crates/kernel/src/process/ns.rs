@@ -1,13 +1,28 @@
-//! Linux `unshare(2)` namespace isolation (`CLONE_NEWUSER`, `CLONE_NEWUTS`,
-//! `CLONE_NEWNS`, and sibling namespace flags).
+//! Linux `unshare(2)` and `setns(2)` namespace isolation (`CLONE_NEWUSER`,
+//! `CLONE_NEWUTS`, `CLONE_NEWNS`, and sibling namespace flags).
 
 use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
-use elysia_lib::error::{KernelError, Result};
+use elysia_lib::{
+    error::{KernelError, Result},
+    proc::caps::CapabilitiesFlags,
+};
 
+use crate::drivers::fs::proc::task::task_file::ProcNsFileInode;
+use crate::process::fd_table::Fd;
 use crate::sched::syscall_ctx::ProcessCtx;
 use crate::sync::SpinLock;
-use clone::{CloneFlags, validate_unshare_flags};
+use clone::{
+    CloneFlags, SetnsError, check_setns_privilege, validate_setns_flags, validate_setns_nsfd,
+    validate_unshare_flags,
+};
+
+fn map_setns_err(err: SetnsError) -> KernelError {
+    match err {
+        SetnsError::InvalidValue => KernelError::InvalidValue,
+        SetnsError::NotPermitted => KernelError::NotPermitted,
+    }
+}
 
 pub async fn sys_unshare(ctx: &ProcessCtx, unshare_flags: u32) -> Result<usize> {
     crate::process::capsicum::check_global(&ctx.shared().process)?;
@@ -61,5 +76,49 @@ pub async fn sys_unshare(ctx: &ProcessCtx, unshare_flags: u32) -> Result<usize> 
         *task.net_ns.lock_save_irq() = Some(Arc::new(crate::net::NetNsState::new()));
     }
 
+    Ok(0)
+}
+
+/// Linux `setns(2)` (`x86_64 nr=308`, `arm64 nr=268`).
+pub async fn sys_setns(ctx: &ProcessCtx, fd: Fd, nstype: u32) -> Result<usize> {
+    crate::process::capsicum::check_global(&ctx.shared().process)?;
+    let task = ctx.shared();
+    let file = task
+        .fd_table
+        .lock_save_irq()
+        .get(fd)
+        .ok_or(KernelError::BadFd)?;
+    validate_setns_flags(nstype).map_err(map_setns_err)?;
+    let inode = file.inode().ok_or(KernelError::InvalidValue)?;
+    let ns_file = inode
+        .as_any()
+        .downcast_ref::<ProcNsFileInode>()
+        .ok_or(KernelError::InvalidValue)?;
+    let target = validate_setns_nsfd(nstype, ns_file.kind()).map_err(map_setns_err)?;
+    crate::process::landlock::check_namespace(task, target.clone_flag().bits() as u64)?;
+    let has_cap_sys_admin = task
+        .creds
+        .lock_save_irq()
+        .caps()
+        .is_capable(CapabilitiesFlags::CAP_SYS_ADMIN);
+    let caller_in_user_ns = task.in_user_ns.load(Ordering::Acquire);
+    let caller_user_ns = task.user_ns.lock_save_irq().clone();
+    let target_in_user_ns = ns_file.owner_in_user_ns();
+    let same_user_ns = (!caller_in_user_ns && !target_in_user_ns)
+        || (caller_in_user_ns
+            && target_in_user_ns
+            && Arc::ptr_eq(&caller_user_ns, ns_file.owner_user_ns()));
+    let is_single_threaded = task.process.tasks.lock_save_irq().len() == 1;
+    check_setns_privilege(
+        target,
+        has_cap_sys_admin,
+        caller_in_user_ns,
+        target_in_user_ns,
+        same_user_ns,
+        ns_file.is_private(),
+        is_single_threaded,
+    )
+    .map_err(map_setns_err)?;
+    ns_file.install(task);
     Ok(0)
 }

@@ -136,7 +136,7 @@ use crate::{
             select::{sys_poll, sys_ppoll, sys_pselect6, sys_select},
         },
         inotify::{sys_inotify_add_watch, sys_inotify_init1, sys_inotify_rm_watch},
-        ns::sys_unshare,
+        ns::{sys_setns, sys_unshare},
         pidfd::{sys_pidfd_open, sys_pidfd_send_signal},
         prctl::sys_prctl,
         ptrace::{TracePoint, ptrace_stop, sys_ptrace},
@@ -1389,6 +1389,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        308 => sys_setns(&ctx, arg1.into(), arg2 as _).await,
         309 => sys_getcpu(TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
         310 => {
             sys_process_vm_readv(

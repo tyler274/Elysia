@@ -268,6 +268,116 @@ pub fn validate_unshare_flags(raw_flags: u32) -> Result<CloneFlags, CloneError> 
     Ok(CloneFlags::from_bits_truncate(raw_flags))
 }
 
+/// Bitmask of namespace flags supported by `setns(2)`.
+pub const SUPPORTED_SETNS_FLAGS: u32 = CloneFlags::CLONE_NEWNS.bits()
+    | CloneFlags::CLONE_NEWUTS.bits()
+    | CloneFlags::CLONE_NEWIPC.bits()
+    | CloneFlags::CLONE_NEWUSER.bits()
+    | CloneFlags::CLONE_NEWPID.bits()
+    | CloneFlags::CLONE_NEWNET.bits();
+
+/// Validation or authorization error returned by `setns(2)` helpers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetnsError {
+    /// Unknown `nstype` bits, mismatched fd namespace type, or unsupported target (`EINVAL`).
+    InvalidValue,
+    /// Missing required privilege (`EPERM`).
+    NotPermitted,
+}
+
+/// Namespace kind represented by a `/proc/<pid>/ns/*` descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NsKind {
+    /// Mount namespace (`CLONE_NEWNS`).
+    Mnt,
+    /// UTS namespace (`CLONE_NEWUTS`).
+    Uts,
+    /// IPC namespace (`CLONE_NEWIPC`).
+    Ipc,
+    /// User namespace (`CLONE_NEWUSER`).
+    User,
+    /// PID namespace (`CLONE_NEWPID`).
+    Pid,
+    /// Network namespace (`CLONE_NEWNET`).
+    Net,
+}
+
+impl NsKind {
+    /// Returns the `CLONE_NEW*` flag bit corresponding to this namespace kind.
+    #[must_use]
+    pub const fn clone_flag(self) -> CloneFlags {
+        match self {
+            Self::Mnt => CloneFlags::CLONE_NEWNS,
+            Self::Uts => CloneFlags::CLONE_NEWUTS,
+            Self::Ipc => CloneFlags::CLONE_NEWIPC,
+            Self::User => CloneFlags::CLONE_NEWUSER,
+            Self::Pid => CloneFlags::CLONE_NEWPID,
+            Self::Net => CloneFlags::CLONE_NEWNET,
+        }
+    }
+}
+
+/// Validates a `setns(2)` `nstype` bitmask (`0` or valid single/combined
+/// supported `CLONE_NEW*` flags), rejecting unknown bits with `InvalidValue`.
+pub const fn validate_setns_flags(nstype: u32) -> Result<CloneFlags, SetnsError> {
+    if (nstype & !SUPPORTED_SETNS_FLAGS) != 0 {
+        return Err(SetnsError::InvalidValue);
+    }
+    Ok(CloneFlags::from_bits_truncate(nstype))
+}
+
+/// Validates that a `/proc/<pid>/ns/*` descriptor of kind `fd_ns` matches `nstype`.
+///
+/// Accepts `nstype == 0` (join whatever supported namespace `fd` refers to) or
+/// the single matching `CLONE_NEW*` flag bit; rejects unknown bits, multi-flag
+/// masks, and mismatched kinds with `InvalidValue`.
+pub const fn validate_setns_nsfd(nstype: u32, fd_ns: NsKind) -> Result<NsKind, SetnsError> {
+    if let Err(err) = validate_setns_flags(nstype) {
+        return Err(err);
+    }
+    if nstype != 0 && nstype != fd_ns.clone_flag().bits() {
+        return Err(SetnsError::InvalidValue);
+    }
+    Ok(fd_ns)
+}
+
+/// Authorizes joining `target` namespace from a `/proc/<pid>/ns/*` descriptor.
+///
+/// Enforces fail-closed rules:
+/// - `Mnt` and `User` require a single-threaded caller (`InvalidValue`).
+/// - Joining the caller's own `User` namespace is rejected (`InvalidValue`).
+/// - Without global `CAP_SYS_ADMIN`, a caller inside a user namespace may only
+///   enter a private (non-init) non-`User` namespace belonging to the exact same
+///   user namespace; all other cases fail closed with `NotPermitted`.
+pub const fn check_setns_privilege(
+    target: NsKind,
+    has_cap_sys_admin: bool,
+    caller_in_user_ns: bool,
+    target_in_user_ns: bool,
+    same_user_ns: bool,
+    target_is_private: bool,
+    is_single_threaded: bool,
+) -> Result<(), SetnsError> {
+    if matches!(target, NsKind::Mnt | NsKind::User) && !is_single_threaded {
+        return Err(SetnsError::InvalidValue);
+    }
+    if matches!(target, NsKind::User) && same_user_ns && caller_in_user_ns == target_in_user_ns {
+        return Err(SetnsError::InvalidValue);
+    }
+    if has_cap_sys_admin {
+        return Ok(());
+    }
+    if !matches!(target, NsKind::User)
+        && caller_in_user_ns
+        && target_in_user_ns
+        && same_user_ns
+        && target_is_private
+    {
+        return Ok(());
+    }
+    Err(SetnsError::NotPermitted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,6 +519,95 @@ mod tests {
             Err(CloneError::InvalidValue)
         );
     }
+
+    #[test]
+    fn setns_validation_and_privilege_rules() {
+        assert_eq!(validate_setns_flags(0), Ok(CloneFlags::empty()));
+        assert_eq!(
+            validate_setns_flags(CloneFlags::CLONE_NEWNET.bits()),
+            Ok(CloneFlags::CLONE_NEWNET)
+        );
+        let combined = (CloneFlags::CLONE_NEWUTS | CloneFlags::CLONE_NEWPID).bits();
+        assert_eq!(
+            validate_setns_flags(combined),
+            Ok(CloneFlags::CLONE_NEWUTS | CloneFlags::CLONE_NEWPID)
+        );
+        assert_eq!(
+            validate_setns_flags(CloneFlags::CLONE_VM.bits()),
+            Err(SetnsError::InvalidValue)
+        );
+        assert_eq!(
+            validate_setns_flags(CloneFlags::CLONE_NEWCGROUP.bits()),
+            Err(SetnsError::InvalidValue)
+        );
+        assert_eq!(
+            validate_setns_flags(0x0000_0001),
+            Err(SetnsError::InvalidValue)
+        );
+
+        assert_eq!(validate_setns_nsfd(0, NsKind::Mnt), Ok(NsKind::Mnt));
+        assert_eq!(
+            validate_setns_nsfd(CloneFlags::CLONE_NEWUTS.bits(), NsKind::Uts),
+            Ok(NsKind::Uts)
+        );
+        assert_eq!(
+            validate_setns_nsfd(CloneFlags::CLONE_NEWNET.bits(), NsKind::Uts),
+            Err(SetnsError::InvalidValue)
+        );
+        assert_eq!(
+            validate_setns_nsfd(combined, NsKind::Uts),
+            Err(SetnsError::InvalidValue)
+        );
+
+        assert_eq!(
+            check_setns_privilege(NsKind::Net, true, false, false, true, false, false),
+            Ok(())
+        );
+        assert_eq!(
+            check_setns_privilege(NsKind::Mnt, true, false, false, true, true, false),
+            Err(SetnsError::InvalidValue)
+        );
+        assert_eq!(
+            check_setns_privilege(NsKind::User, true, false, false, true, true, true),
+            Err(SetnsError::InvalidValue)
+        );
+        assert_eq!(
+            check_setns_privilege(NsKind::User, true, false, true, false, true, true),
+            Ok(())
+        );
+        assert_eq!(
+            check_setns_privilege(NsKind::Net, false, false, false, true, true, true),
+            Err(SetnsError::NotPermitted)
+        );
+        assert_eq!(
+            check_setns_privilege(NsKind::Net, false, true, false, false, true, true),
+            Err(SetnsError::NotPermitted)
+        );
+        assert_eq!(
+            check_setns_privilege(NsKind::Net, false, true, true, false, true, true),
+            Err(SetnsError::NotPermitted)
+        );
+        assert_eq!(
+            check_setns_privilege(NsKind::Net, false, true, true, true, false, true),
+            Err(SetnsError::NotPermitted)
+        );
+        assert_eq!(
+            check_setns_privilege(NsKind::User, false, true, true, false, true, true),
+            Err(SetnsError::NotPermitted)
+        );
+        assert_eq!(
+            check_setns_privilege(NsKind::Uts, false, true, true, true, true, false),
+            Ok(())
+        );
+        assert_eq!(
+            check_setns_privilege(NsKind::Mnt, false, true, true, true, true, true),
+            Ok(())
+        );
+        assert_eq!(
+            check_setns_privilege(NsKind::Mnt, false, true, true, true, true, false),
+            Err(SetnsError::InvalidValue)
+        );
+    }
 }
 
 #[cfg(kani)]
@@ -437,6 +636,58 @@ mod kani_proofs {
                 assert!(args.stack.checked_add(args.stack_size).is_some());
             } else {
                 assert_eq!(args.stack_size, 0);
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_setns_validation_and_privilege_fail_closed() {
+        let nstype: u32 = kani::any();
+        let kind_idx: u8 = kani::any();
+        let target = match kind_idx & 7 {
+            0 => NsKind::Mnt,
+            1 => NsKind::Uts,
+            2 => NsKind::Ipc,
+            3 => NsKind::User,
+            4 => NsKind::Pid,
+            _ => NsKind::Net,
+        };
+        if validate_setns_flags(nstype).is_ok() {
+            assert_eq!(nstype & !SUPPORTED_SETNS_FLAGS, 0);
+        }
+        if validate_setns_nsfd(nstype, target).is_ok() {
+            assert!(nstype == 0 || nstype == target.clone_flag().bits());
+        }
+        let has_cap_sys_admin: bool = kani::any();
+        let caller_in_user_ns: bool = kani::any();
+        let target_in_user_ns: bool = kani::any();
+        let same_user_ns: bool = kani::any();
+        let target_is_private: bool = kani::any();
+        let is_single_threaded: bool = kani::any();
+        if check_setns_privilege(
+            target,
+            has_cap_sys_admin,
+            caller_in_user_ns,
+            target_in_user_ns,
+            same_user_ns,
+            target_is_private,
+            is_single_threaded,
+        )
+        .is_ok()
+        {
+            if matches!(target, NsKind::Mnt | NsKind::User) {
+                assert!(is_single_threaded);
+            }
+            if matches!(target, NsKind::User) {
+                assert!(has_cap_sys_admin);
+                assert!(!(same_user_ns && caller_in_user_ns == target_in_user_ns));
+            }
+            if !has_cap_sys_admin {
+                assert!(caller_in_user_ns);
+                assert!(target_in_user_ns);
+                assert!(same_user_ns);
+                assert!(target_is_private);
+                assert!(!matches!(target, NsKind::User));
             }
         }
     }
