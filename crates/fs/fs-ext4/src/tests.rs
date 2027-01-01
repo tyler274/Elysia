@@ -1203,3 +1203,81 @@ async fn unlinked_open_file_reused_as_directory_returns_directory() {
     run(Command::new("e2fsck").args(["-fn"]).arg(&image), &[0]);
     let _ = fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+#[ignore = "requires mkfs.ext4 and e2fsck; creates isolated images under build/ext4-tests"]
+async fn external_xattr_block_hashes_and_iblocks_pass_e2fsck() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/ext4-tests")
+        .join(format!("xattr-hash-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let image = base.join("ext4-xattr-hash.img");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&image)
+        .unwrap();
+    file.set_len(16 * 1024 * 1024).unwrap();
+    drop(file);
+    run(
+        Command::new("mkfs.ext4")
+            .args([
+                "-q",
+                "-F",
+                "-t",
+                "ext4",
+                "-b",
+                "4096",
+                "-I",
+                "256",
+                "-O",
+                "metadata_csum,metadata_csum_seed",
+                "-E",
+                "lazy_itable_init=0",
+            ])
+            .arg(&image),
+        &[0],
+    );
+
+    let fs = mount(&image).await;
+    let root = fs.root_inode().await.unwrap();
+    let mode = FilePermissions::from_bits_truncate(0o644);
+
+    let f1 = root
+        .create("with-xattr", FileType::File, mode, None)
+        .await
+        .unwrap();
+    assert_eq!(f1.write_at(0, &[0x42u8; 4096]).await.unwrap(), 4096);
+    let big = vec![0x5au8; 256];
+    f1.setxattr("user.big", &big, false, false).await.unwrap();
+    f1.setxattr("user.note", b"hello", false, false)
+        .await
+        .unwrap();
+    assert_eq!(f1.getxattr("user.big").await.unwrap(), big);
+    assert_eq!(f1.getxattr("user.note").await.unwrap(), b"hello");
+
+    let f2 = root
+        .create("xattr-shrink", FileType::File, mode, None)
+        .await
+        .unwrap();
+    assert_eq!(f2.write_at(0, &[0x11u8; 4096]).await.unwrap(), 4096);
+    f2.setxattr("user.big", &big, false, false).await.unwrap();
+    f2.setxattr("user.small", b"ok", false, false)
+        .await
+        .unwrap();
+    f2.removexattr("user.big").await.unwrap();
+    assert_eq!(f2.getxattr("user.small").await.unwrap(), b"ok");
+
+    fs.sync().await.unwrap();
+    drop(f2);
+    drop(f1);
+    drop(root);
+    drop(fs);
+
+    run(Command::new("e2fsck").args(["-fn"]).arg(&image), &[0]);
+    let _ = fs::remove_dir_all(&base);
+}

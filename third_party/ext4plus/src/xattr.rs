@@ -26,6 +26,44 @@ const EXT4_XATTR_POSIX_ACL_DEFAULT: u8 = 3;
 const EXT4_XATTR_TRUSTED: u8 = 4;
 const EXT4_XATTR_SECURITY: u8 = 6;
 const EXT4_XATTR_SYSTEM: u8 = 7;
+const NAME_HASH_SHIFT: u32 = 5;
+const VALUE_HASH_SHIFT: u32 = 16;
+const BLOCK_HASH_SHIFT: u32 = 16;
+
+/// Computes the standard ext4 per-entry extended attribute hash (`e_hash`).
+///
+/// Matches the ext4 on-disk specification: rotate left by 5 and XOR each name
+/// byte, then rotate left by 16 and XOR each little-endian 32-bit word of the
+/// value (zero-padding the final partial word when length is not a multiple of 4).
+#[must_use]
+pub fn calc_xattr_entry_hash(name: &[u8], value: &[u8]) -> u32 {
+    let mut hash = 0u32;
+    for &b in name {
+        hash = hash.rotate_left(NAME_HASH_SHIFT) ^ u32::from(b);
+    }
+    for chunk in value.chunks(4) {
+        let mut word = [0u8; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        hash = hash.rotate_left(VALUE_HASH_SHIFT) ^ u32::from_le_bytes(word);
+    }
+    hash
+}
+
+/// Computes the standard ext4 external xattr block hash (`h_hash`).
+///
+/// Matches the ext4 on-disk specification: rotate left by 16 and XOR each
+/// entry's `e_hash`, returning `0` if any entry carries hash `0`.
+#[must_use]
+pub fn calc_xattr_block_hash(entry_hashes: &[u32]) -> u32 {
+    let mut hash = 0u32;
+    for &e_hash in entry_hashes {
+        if e_hash == 0 {
+            return 0;
+        }
+        hash = hash.rotate_left(BLOCK_HASH_SHIFT) ^ e_hash;
+    }
+    hash
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct XattrEntry {
@@ -215,9 +253,12 @@ fn serialize_xattrs_into(
     entries_start: usize,
     value_base: usize,
     entries: &[XattrEntry],
-) -> Result<(), Ext4Error> {
+    compute_hashes: bool,
+) -> Result<u32, Ext4Error> {
     let mut entry_offset = entries_start;
     let mut value_cursor = storage.len();
+    let mut block_hash = 0u32;
+    let mut saw_zero_hash = false;
 
     for entry in entries {
         if entry.name.len() > usize::from(u8::MAX) {
@@ -266,7 +307,18 @@ fn serialize_xattrs_into(
             entry_offset.checked_add(8).unwrap(),
             u32::try_from(value_len).map_err(|_| Ext4Error::NoSpace)?,
         );
-        write_u32le(storage, entry_offset.checked_add(12).unwrap(), 0);
+        let e_hash = if compute_hashes {
+            let h = calc_xattr_entry_hash(&entry.name, &entry.value);
+            if h == 0 {
+                saw_zero_hash = true;
+            } else if !saw_zero_hash {
+                block_hash = block_hash.rotate_left(BLOCK_HASH_SHIFT) ^ h;
+            }
+            h
+        } else {
+            0
+        };
+        write_u32le(storage, entry_offset.checked_add(12).unwrap(), e_hash);
         let name_offset = entry_offset
             .checked_add(EXT4_XATTR_ENTRY_BASE_SIZE)
             .unwrap();
@@ -282,7 +334,11 @@ fn serialize_xattrs_into(
         entry_offset = entry_offset.checked_add(record_len).unwrap();
     }
 
-    Ok(())
+    Ok(if compute_hashes && !saw_zero_hash {
+        block_hash
+    } else {
+        0
+    })
 }
 
 fn serialize_xattrs_to_ibody(
@@ -299,11 +355,12 @@ fn serialize_xattrs_to_ibody(
     }
 
     write_u32le(&mut storage, 0, EXT4_XATTR_MAGIC);
-    serialize_xattrs_into(
+    let _ = serialize_xattrs_into(
         &mut storage,
         EXT4_XATTR_IBODY_HEADER_SIZE,
         EXT4_XATTR_IBODY_HEADER_SIZE,
         entries,
+        false,
     )?;
 
     Ok(storage)
@@ -319,15 +376,17 @@ fn serialize_xattrs_to_block(
 
     let mut storage = vec![0; block_size];
     write_u32le(&mut storage, 0, EXT4_XATTR_MAGIC);
-    // h_refcount = 1, h_blocks = 1, h_hash = 0, h_checksum = 0.
+    // h_refcount = 1, h_blocks = 1, h_hash filled below, h_checksum set by caller.
     write_u32le(&mut storage, 4, 1);
     write_u32le(&mut storage, 8, 1);
-    serialize_xattrs_into(
+    let block_hash = serialize_xattrs_into(
         &mut storage,
         EXT4_XATTR_BLOCK_HEADER_SIZE,
         0,
         entries,
+        true,
     )?;
+    write_u32le(&mut storage, 12, block_hash);
 
     Ok(storage)
 }
@@ -717,6 +776,16 @@ mod tests {
         assert_eq!(read_u32le(&block, 0), EXT4_XATTR_MAGIC);
         assert_eq!(read_u32le(&block, 4), 1);
         assert_eq!(read_u32le(&block, 8), 1);
+        let expected_hash = calc_xattr_entry_hash(b"", &acl);
+        assert_eq!(expected_hash, 0xffda_fffb);
+        assert_eq!(
+            read_u32le(&block, 12),
+            calc_xattr_block_hash(&[expected_hash])
+        );
+        assert_eq!(
+            read_u32le(&block, EXT4_XATTR_BLOCK_HEADER_SIZE + 12),
+            expected_hash
+        );
         let csum = calc_xattr_block_checksum(&block, 42, 0x1234_5678);
         write_u32le(&mut block, 0x10, csum);
         assert_eq!(read_u32le(&block, 0x10), csum);
@@ -788,6 +857,8 @@ mod tests {
         assert_eq!(read_u32le(&raw_block, 0), EXT4_XATTR_MAGIC);
         assert_eq!(read_u32le(&raw_block, 4), 1);
         assert_eq!(read_u32le(&raw_block, 8), 1);
+        assert_ne!(read_u32le(&raw_block, 12), 0);
+        assert_ne!(read_u32le(&raw_block, EXT4_XATTR_BLOCK_HEADER_SIZE + 12), 0);
         if fs.has_metadata_checksums() {
             let expected = calc_xattr_block_checksum(
                 &raw_block,

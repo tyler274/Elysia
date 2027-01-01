@@ -193,6 +193,7 @@ pub use iters::read_dir::ReadDir;
 pub use label::Label;
 pub use mem_io_error::MemIoError;
 pub use metadata::Metadata;
+pub use xattr::{calc_xattr_block_hash, calc_xattr_entry_hash};
 pub use reader::Ext4Read;
 pub use resolve::FollowSymlinks;
 pub use uuid::Uuid;
@@ -881,9 +882,6 @@ impl Ext4 {
         if (bg.flags() & EXT4_BG_BLOCK_UNINIT) != 0 {
             self.init_uninit_block_bitmap(block_group_index, bg).await?;
         }
-        let new_free_blocks =
-            checked_bg_free_blocks_sub(bg.free_blocks_count(), limit, 1)
-                .ok_or(CorruptKind::BlockGroupDescriptor(block_group_index))?;
         if self.0.superblock.free_blocks_count() < 1 {
             return Err(
                 CorruptKind::BlockGroupDescriptor(block_group_index).into()
@@ -894,18 +892,34 @@ impl Ext4 {
         if block_bitmap_handle.query(block_offset, self).await? {
             return Err(Ext4Error::AlreadyExists);
         }
-        block_bitmap_handle.set(block_offset, true, self).await?;
-        self.update_block_bitmap_checksum(
-            block_group_index,
-            block_bitmap_handle,
-        )
-        .await?;
-        bg.set_free_blocks_count(new_free_blocks);
-        bg.write(self).await?;
-        self.0
-            .superblock
-            .checked_dec_free_blocks_count(1)
+        let _ = bg
+            .checked_sub_free_blocks_count(limit, 1)
             .ok_or(CorruptKind::BlockGroupDescriptor(block_group_index))?;
+        if let Err(err) = block_bitmap_handle.set(block_offset, true, self).await
+        {
+            let _ = bg.checked_add_free_blocks_count(limit, 1);
+            return Err(err);
+        }
+        if let Err(err) = self
+            .update_block_bitmap_checksum(
+                block_group_index,
+                block_bitmap_handle,
+            )
+            .await
+        {
+            let _ = bg.checked_add_free_blocks_count(limit, 1);
+            return Err(err);
+        }
+        if let Err(err) = bg.write(self).await {
+            let _ = bg.checked_add_free_blocks_count(limit, 1);
+            return Err(err);
+        }
+        if self.0.superblock.checked_dec_free_blocks_count(1).is_none() {
+            let _ = bg.checked_add_free_blocks_count(limit, 1);
+            return Err(
+                CorruptKind::BlockGroupDescriptor(block_group_index).into()
+            );
+        }
         self.0.superblock.write(self).await?;
         Ok(())
     }
@@ -931,7 +945,7 @@ impl Ext4 {
                 return Err(CorruptKind::BlockGroupDescriptor(bg_id).into());
             }
 
-            if let Some(free_blocks) = NonZeroU32::new(free_blocks) {
+            if NonZeroU32::new(free_blocks).is_some() {
                 let block_bitmap_handle = self.get_block_bitmap_handle(bg_id);
                 if (bg.flags() & EXT4_BG_BLOCK_UNINIT) != 0 {
                     self.init_uninit_block_bitmap(bg_id, bg).await?;
@@ -942,21 +956,39 @@ impl Ext4 {
                 else {
                     continue;
                 };
-                let new_free_blocks =
-                    checked_bg_free_blocks_sub(free_blocks.get(), limit, 1)
-                        .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
                 if self.0.superblock.free_blocks_count() < 1 {
                     return Err(CorruptKind::BlockGroupDescriptor(bg_id).into());
                 }
-                block_bitmap_handle.set(block_num, true, self).await?;
-                self.update_block_bitmap_checksum(bg_id, block_bitmap_handle)
-                    .await?;
-                bg.set_free_blocks_count(new_free_blocks);
-                bg.write(self).await?;
-                self.0
-                    .superblock
-                    .checked_dec_free_blocks_count(1)
-                    .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
+                if bg.checked_sub_free_blocks_count(limit, 1).is_none() {
+                    if bg.free_blocks_count() > limit {
+                        return Err(
+                            CorruptKind::BlockGroupDescriptor(bg_id).into()
+                        );
+                    }
+                    continue;
+                }
+                if let Err(err) =
+                    block_bitmap_handle.set(block_num, true, self).await
+                {
+                    let _ = bg.checked_add_free_blocks_count(limit, 1);
+                    return Err(err);
+                }
+                if let Err(err) = self
+                    .update_block_bitmap_checksum(bg_id, block_bitmap_handle)
+                    .await
+                {
+                    let _ = bg.checked_add_free_blocks_count(limit, 1);
+                    return Err(err);
+                }
+                if let Err(err) = bg.write(self).await {
+                    let _ = bg.checked_add_free_blocks_count(limit, 1);
+                    return Err(err);
+                }
+                if self.0.superblock.checked_dec_free_blocks_count(1).is_none()
+                {
+                    let _ = bg.checked_add_free_blocks_count(limit, 1);
+                    return Err(CorruptKind::BlockGroupDescriptor(bg_id).into());
+                }
                 self.0.superblock.write(self).await?;
 
                 let block_index = u64::from(bg_id)
@@ -1015,33 +1047,59 @@ impl Ext4 {
                 else {
                     continue;
                 };
-                let new_free_blocks = checked_bg_free_blocks_sub(
-                    free_blocks,
-                    limit,
-                    num_blocks.get(),
-                )
-                .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
                 if self.0.superblock.free_blocks_count()
                     < u64::from(num_blocks.get())
                 {
                     return Err(CorruptKind::BlockGroupDescriptor(bg_id).into());
                 }
+                if bg
+                    .checked_sub_free_blocks_count(limit, num_blocks.get())
+                    .is_none()
+                {
+                    if bg.free_blocks_count() > limit {
+                        return Err(
+                            CorruptKind::BlockGroupDescriptor(bg_id).into()
+                        );
+                    }
+                    continue;
+                }
                 for i in 0..num_blocks.get() {
-                    let bit = block_num
-                        .checked_add(i)
-                        .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
+                    let Some(bit) = block_num.checked_add(i) else {
+                        let _ = bg.checked_add_free_blocks_count(
+                            limit,
+                            num_blocks.get(),
+                        );
+                        return Err(
+                            CorruptKind::BlockGroupDescriptor(bg_id).into()
+                        );
+                    };
                     mark_bitmap_bit(&mut buf, bit);
                 }
-                block_bitmap_handle.write_full_block(&buf, self).await?;
+                if let Err(err) =
+                    block_bitmap_handle.write_full_block(&buf, self).await
+                {
+                    let _ =
+                        bg.checked_add_free_blocks_count(limit, num_blocks.get());
+                    return Err(err);
+                }
                 let checksum =
                     block_bitmap_handle.calc_checksum_from_bytes(&buf, self);
                 bg.set_block_bitmap_checksum(checksum);
-                bg.set_free_blocks_count(new_free_blocks);
-                bg.write(self).await?;
-                self.0
+                if let Err(err) = bg.write(self).await {
+                    let _ =
+                        bg.checked_add_free_blocks_count(limit, num_blocks.get());
+                    return Err(err);
+                }
+                if self
+                    .0
                     .superblock
                     .checked_dec_free_blocks_count(u64::from(num_blocks.get()))
-                    .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
+                    .is_none()
+                {
+                    let _ =
+                        bg.checked_add_free_blocks_count(limit, num_blocks.get());
+                    return Err(CorruptKind::BlockGroupDescriptor(bg_id).into());
+                }
                 self.0.superblock.write(self).await?;
                 let block_index = (u64::from(bg_id)
                     .checked_mul(
@@ -1151,12 +1209,11 @@ impl Ext4 {
             if (bg.flags() & EXT4_BG_BLOCK_UNINIT) != 0 {
                 return Err(CorruptKind::BlockGroupDescriptor(bg_id).into());
             }
-            let new_free_blocks = checked_bg_free_blocks_add(
-                bg.free_blocks_count(),
-                limit,
-                chunk,
-            )
-            .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
+            if checked_bg_free_blocks_add(bg.free_blocks_count(), limit, chunk)
+                .is_none()
+            {
+                return Err(CorruptKind::BlockGroupDescriptor(bg_id).into());
+            }
             if self
                 .0
                 .superblock
@@ -1187,16 +1244,31 @@ impl Ext4 {
             }
 
             let block_bitmap_handle = self.get_block_bitmap_handle(bg_id);
-            block_bitmap_handle.write_full_block(&buf, self).await?;
+            let _ = bg
+                .checked_add_free_blocks_count(limit, chunk)
+                .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
+            if let Err(err) =
+                block_bitmap_handle.write_full_block(&buf, self).await
+            {
+                let _ = bg.checked_sub_free_blocks_count(limit, chunk);
+                return Err(err);
+            }
             let checksum =
                 block_bitmap_handle.calc_checksum_from_bytes(&buf, self);
             bg.set_block_bitmap_checksum(checksum);
-            bg.set_free_blocks_count(new_free_blocks);
-            bg.write(self).await?;
-            self.0
+            if let Err(err) = bg.write(self).await {
+                let _ = bg.checked_sub_free_blocks_count(limit, chunk);
+                return Err(err);
+            }
+            if self
+                .0
                 .superblock
                 .checked_inc_free_blocks_count(u64::from(chunk))
-                .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
+                .is_none()
+            {
+                let _ = bg.checked_sub_free_blocks_count(limit, chunk);
+                return Err(CorruptKind::BlockGroupDescriptor(bg_id).into());
+            }
             self.0.superblock.write(self).await?;
 
             cur_block = cur_block

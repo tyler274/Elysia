@@ -586,15 +586,19 @@ impl Inode {
     #[must_use]
     pub fn blocks(&self) -> u64 {
         let i_blocks_lo = read_u32le(&self.inode_data, 0x1c);
-        let i_blocks_high = read_u32le(&self.inode_data, 0x74);
-        u64_from_hilo(i_blocks_high, i_blocks_lo)
+        // `l_i_blocks_high` at 0x74 is 16 bits; 0x76..0x78 is `l_i_file_acl_high`.
+        let i_blocks_high = read_u16le(&self.inode_data, 0x74);
+        u64_from_hilo(u32::from(i_blocks_high), i_blocks_lo)
     }
 
     /// Set the number of blocks allocated to the inode.
-    pub(crate) fn set_blocks(&mut self, blocks: u64) {
+    pub(crate) fn set_blocks(&mut self, blocks: u64) -> Result<(), Ext4Error> {
         let (i_blocks_high, i_blocks_lo) = u64_to_hilo(blocks);
+        let i_blocks_high = u16::try_from(i_blocks_high)
+            .map_err(|_| CorruptKind::TooManyBlocksInFile)?;
         write_u32le(&mut self.inode_data, 0x1c, i_blocks_lo);
-        write_u32le(&mut self.inode_data, 0x74, i_blocks_high);
+        write_u16le(&mut self.inode_data, 0x74, i_blocks_high);
+        Ok(())
     }
 
     /// Get the number of filesystem blocks allocated to the inode.
@@ -626,7 +630,7 @@ impl Inode {
                 .checked_mul(ext4.0.superblock.block_size().to_u64() / 512)
                 .ok_or(CorruptKind::TooManyBlocksInFile)?
         };
-        self.set_blocks(real_blocks);
+        self.set_blocks(real_blocks)?;
         Ok(real_blocks)
     }
 
