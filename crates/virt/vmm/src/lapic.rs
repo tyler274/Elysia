@@ -478,6 +478,32 @@ pub fn route_ipi(
     count
 }
 
+/// Returns `true` when `IA32_APIC_BASE` has both APIC enable (bit 11) and x2APIC
+/// mode (bit 10) set.
+#[must_use]
+pub const fn is_x2apic_enabled(apic_base: u64) -> bool {
+    const APIC_BASE_MASK: u64 = (1 << 11) | (1 << 10);
+    (apic_base & APIC_BASE_MASK) == APIC_BASE_MASK
+}
+
+/// Returns the register offset inside the 4 KiB xAPIC MMIO page when `gpa` falls
+/// within `[XAPIC_BASE_ADDR, XAPIC_BASE_ADDR + XAPIC_MMIO_SIZE)`.
+#[must_use]
+pub const fn xapic_mmio_offset(gpa: u64) -> Option<usize> {
+    if gpa >= XAPIC_BASE_ADDR && gpa < XAPIC_BASE_ADDR + XAPIC_MMIO_SIZE {
+        Some((gpa - XAPIC_BASE_ADDR) as usize)
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when `msr` lies in the architectural x2APIC MSR range
+/// `0x800..=0x83F`.
+#[must_use]
+pub const fn is_x2apic_msr(msr: u32) -> bool {
+    msr >= X2APIC_MSR_BASE && msr <= X2APIC_MSR_END
+}
+
 /// Software-emulated Local APIC backed directly by a 1024-byte `kvm_lapic_state` image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalApic {
@@ -567,6 +593,16 @@ impl LocalApic {
         Self {
             regs: *bytes,
             x2apic_id: id,
+        }
+    }
+
+    /// Restores a [`LocalApic`] losslessly from a 1024-byte `struct kvm_lapic_state`
+    /// using an explicit full 32-bit x2APIC ID (preserving IDs `> 255` across restore).
+    #[must_use]
+    pub fn from_kvm_lapic_bytes_with_id(bytes: &[u8; LAPIC_STATE_SIZE], apic_id: u32) -> Self {
+        Self {
+            regs: *bytes,
+            x2apic_id: apic_id,
         }
     }
 
@@ -941,6 +977,22 @@ mod tests {
         }];
         assert_eq!(route_ipi(0, req_x2_cluster, &x2_entries, &mut out), 1);
         assert_eq!(out[0], 5);
+    }
+
+    #[test]
+    fn xapic_helpers_and_restore_with_full_id() {
+        let mut apic = LocalApic::new(0x0105);
+        apic.accept_vector(0x42);
+        let raw = apic.to_kvm_lapic_bytes();
+        let restored = LocalApic::from_kvm_lapic_bytes_with_id(&raw, 0x0105);
+        assert_eq!(restored.apic_id(), 0x0105);
+        assert_eq!(restored.highest_irr(), Some(0x42));
+        assert_eq!(xapic_mmio_offset(XAPIC_BASE_ADDR + 0x300), Some(0x300));
+        assert_eq!(xapic_mmio_offset(XAPIC_BASE_ADDR + XAPIC_MMIO_SIZE), None);
+        assert!(is_x2apic_msr(X2APIC_MSR_ICR));
+        assert!(!is_x2apic_msr(0x7FF));
+        assert!(is_x2apic_enabled(0xFEE0_0C00));
+        assert!(!is_x2apic_enabled(0xFEE0_0900));
     }
 }
 

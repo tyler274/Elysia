@@ -16,6 +16,8 @@ pub const CR0_PG: u64 = 1 << 31;
 /// `NP_ENABLE` bit 0 (Nested Paging enabled).
 pub const NP_ENABLE_BIT: u64 = 1 << 0;
 
+/// `intercept_misc1` bit 4 (`VINTR`).
+pub const INTERCEPT_VINTR: u32 = 1 << 4;
 /// `intercept_misc1` bit 24 (`HLT`).
 pub const INTERCEPT_HLT: u32 = 1 << 24;
 /// `intercept_misc1` bit 27 (`IOIO_PROT`).
@@ -65,8 +67,10 @@ pub const V_INTR_MASKING_MASK: u64 = 1 << 24;
 pub const V_GIF_ENABLE_SHIFT: u32 = 25;
 /// `v_tpr_int_ctl` (`0x060`) bit 25 mask (`V_GIF_ENABLE`).
 pub const V_GIF_ENABLE_MASK: u64 = 1 << V_GIF_ENABLE_SHIFT;
+/// `v_tpr_int_ctl` (`0x060`) bits `[39:32]` shift (`V_INTR_VECTOR`).
+pub const V_INTR_VECTOR_SHIFT: u32 = 32;
 /// `v_tpr_int_ctl` (`0x060`) bits `[39:32]`: virtual interrupt vector (`V_INTR_VECTOR`).
-pub const V_INTR_VECTOR_MASK: u64 = 0xFF << 32;
+pub const V_INTR_VECTOR_MASK: u64 = 0xFF << V_INTR_VECTOR_SHIFT;
 
 /// `lbr_virt_enable` / `virt_ext` (`0x0B8`) bit 0: LBR virtualization enable.
 pub const LBR_CTL_ENABLE_MASK: u64 = 1 << 0;

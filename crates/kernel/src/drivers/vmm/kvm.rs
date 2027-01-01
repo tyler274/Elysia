@@ -27,12 +27,18 @@ use elysia_lib::{
         allocators::phys::PageAllocation,
     },
     pci::PciBdf,
+    sync::condvar::WakeupType,
 };
 use log::info;
 use vmm::{
     eventfd::{
-        GsiPendingBitmap, can_inject_extint, decode_x86_mov_write_operand, encode_extint_event_inj,
-        ioeventfd_width_mask, matches_ioeventfd, matches_mmio_ioeventfd,
+        EVENT_INJ_VALID, GsiPendingBitmap, RFLAGS_IF, can_inject_extint, decode_x86_mov_read_dest,
+        decode_x86_mov_write_operand, encode_extint_event_inj, ioeventfd_width_mask,
+        matches_ioeventfd, matches_mmio_ioeventfd,
+    },
+    ioapic::{
+        IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_REGSEL, IOAPIC_MMIO_WINDOW, IoApicDeliveryMode,
+        IoApicRedirTable, KVM_IRQCHIP_IOAPIC,
     },
     kvm_abi::{
         KVM_API_VERSION, KVM_CREATE_VCPU, KVM_CREATE_VM, KVM_GET_API_VERSION, KVM_GET_REGS,
@@ -42,27 +48,36 @@ use vmm::{
     kvm_state::{
         GuestMsrState, KVM_CHECK_EXTENSION, KVM_CPUID_ENTRY2_SIZE, KVM_CPUID_HEADER_SIZE,
         KVM_CREATE_IRQCHIP, KVM_CREATE_PIT2, KVM_GET_CPUID2, KVM_GET_IRQCHIP, KVM_GET_LAPIC,
-        KVM_GET_MSR_INDEX_LIST, KVM_GET_MSRS, KVM_GET_NESTED_STATE, KVM_GET_PIT2,
+        KVM_GET_MP_STATE, KVM_GET_MSR_INDEX_LIST, KVM_GET_MSRS, KVM_GET_NESTED_STATE, KVM_GET_PIT2,
         KVM_GET_SUPPORTED_CPUID, KVM_GET_VCPU_MMAP_SIZE, KVM_IO_DATA_OFFSET, KVM_IOEVENTFD,
         KVM_IOEVENTFD_FLAG_DEASSIGN, KVM_IOEVENTFD_FLAG_PIO, KVM_IOEVENTFD_SIZE, KVM_IRQ_LINE,
         KVM_IRQCHIP_SIZE, KVM_IRQFD, KVM_IRQFD_FLAG_DEASSIGN, KVM_IRQFD_FLAG_RESAMPLE,
-        KVM_IRQFD_SIZE, KVM_LAPIC_SIZE, KVM_MEM_READONLY, KVM_MISC_MINOR, KVM_MSR_ENTRY_SIZE,
-        KVM_MSRS_HEADER_SIZE, KVM_PIT_CONFIG_SIZE, KVM_PIT2_SIZE, KVM_SET_CPUID2, KVM_SET_IRQCHIP,
-        KVM_SET_LAPIC, KVM_SET_MSRS, KVM_SET_NESTED_STATE, KVM_SET_PIT2,
-        KVM_STATE_NESTED_FORMAT_SVM, KVM_STATE_NESTED_GIF_SET, KVM_STATE_NESTED_GUEST_MODE,
-        KVM_STATE_NESTED_HEADER_SIZE, KVM_STATE_NESTED_RUN_PENDING, KVM_STATE_NESTED_SVM_MAX_SIZE,
-        KvmCpuidEntry2, MAX_CPUID_ENTRIES, MAX_IOEVENTFDS, MAX_IRQCHIP_GSI, MAX_IRQFDS,
-        MAX_KERNEL_EXITS_PER_RUN, MAX_MSR_ENTRIES, SUPPORTED_CPUID_LEAVES, SUPPORTED_MSRS,
-        advance_hlt_rip, advance_ioio_rip, apply_pending_io_in, build_nested_state_flags,
-        check_kvm_extension, decode_cpuid2_entries, encode_cpuid2_entries, encode_io_exit_payload,
-        encode_kvm_run, encode_mmio_exit_payload, encode_msr_index_list, fields_to_vmcb_seg,
+        KVM_IRQFD_SIZE, KVM_LAPIC_SIZE, KVM_MAX_VCPUS_SUPPORTED, KVM_MEM_READONLY, KVM_MISC_MINOR,
+        KVM_MSR_ENTRY_SIZE, KVM_MSRS_HEADER_SIZE, KVM_NMI, KVM_PIT_CONFIG_SIZE, KVM_PIT2_SIZE,
+        KVM_SET_CPUID2, KVM_SET_IRQCHIP, KVM_SET_LAPIC, KVM_SET_MP_STATE, KVM_SET_MSRS,
+        KVM_SET_NESTED_STATE, KVM_SET_PIT2, KVM_STATE_NESTED_FORMAT_SVM, KVM_STATE_NESTED_GIF_SET,
+        KVM_STATE_NESTED_GUEST_MODE, KVM_STATE_NESTED_HEADER_SIZE, KVM_STATE_NESTED_RUN_PENDING,
+        KVM_STATE_NESTED_SVM_MAX_SIZE, KvmCpuidEntry2, MAX_CPUID_ENTRIES, MAX_IOEVENTFDS,
+        MAX_IRQCHIP_GSI, MAX_IRQFDS, MAX_KERNEL_EXITS_PER_RUN, MAX_MSR_ENTRIES,
+        SUPPORTED_CPUID_LEAVES, SUPPORTED_MSRS, advance_hlt_rip, advance_ioio_rip,
+        apply_pending_io_in, arm_vintr_ctl, build_nested_state_flags, check_kvm_extension,
+        decode_cpuid2_entries, encode_cpuid2_entries, encode_io_exit_payload, encode_kvm_run,
+        encode_mmio_exit_payload, encode_msr_index_list, encode_nmi_event_inj, fields_to_vmcb_seg,
         get_msrs_batch, init_real_mode_vmcb, is_valid_mem_region_bounds,
         is_valid_nested_set_header, pack_kvm_regs, parse_ioeventfd_req, parse_irq_line_req,
         parse_irqchip_id, parse_irqfd_req, parse_pit2_flags, set_msrs_batch, vmcb_seg_to_fields,
     },
+    lapic::{
+        IpiDeliveryMode, IpiRequest, KvmMpState, LAPIC_STATE_SIZE, LapicRouteEntry,
+        LapicWriteAction, LocalApic, MAX_ROUTE_TARGETS, apply_init_reset, apply_sipi_startup,
+        can_deliver_vector, is_x2apic_enabled, is_x2apic_msr, route_ipi, xapic_mmio_offset,
+    },
     nested::{CPUID_AMD_SVM, NestedSvmState, SvmFeatures, Vmcb12},
-    vcpu_sync::{VcpuRunCoordinator, VcpuState},
-    vmcb::{EFER_SVME, TLB_CONTROL_FLUSH_ALL_ASID, Vmcb, VmcbSeg},
+    vcpu_sync::{VcpuIrqMailbox, VcpuRunCoordinator, VcpuState},
+    vmcb::{
+        EFER_SVME, INTERCEPT_VINTR, TLB_CONTROL_FLUSH_ALL_ASID, V_INTR_VECTOR_MASK, V_IRQ_MASK,
+        Vmcb, VmcbSeg,
+    },
     vmexit::VmExitReason,
 };
 
@@ -83,14 +98,18 @@ use crate::{
         fops::FileOps,
         open_file::{FileCtx, OpenFile},
     },
+    kernel::cpu_id::CpuId,
     kernel_driver,
     memory::{
         shared_anon::SharedAnon,
         uaccess::{copy_from_user, copy_from_user_slice, copy_to_user, copy_to_user_slice},
     },
-    process::fd_table::{Fd, FdFlags},
+    process::{
+        fd_table::{Fd, FdFlags},
+        thread_group::signal::{InterruptResult, Interruptable},
+    },
     sched::current_work,
-    sync::SpinLock,
+    sync::{CondVar, SpinLock},
 };
 use elysia_lib::pod::{Pod, as_bytes, from_bytes};
 use security::{
@@ -220,6 +239,7 @@ const _: () = {
     assert!(size_of::<KvmDtable>() == 16);
     assert!(size_of::<KvmSregs>() == 312);
     assert!(size_of::<KvmRun>() <= KVM_IO_DATA_OFFSET);
+    assert!(LAPIC_STATE_SIZE == KVM_LAPIC_SIZE);
 };
 
 #[repr(C)]
@@ -372,6 +392,7 @@ pub struct KvmVm {
     next_vcpu_id: SpinLock<u32>,
     vcpus: SpinLock<Vec<Weak<KvmVcpu>>>,
     irqchip: SpinLock<Option<Vec<u8>>>,
+    ioapic: SpinLock<IoApicRedirTable>,
     pit2: SpinLock<Option<Vec<u8>>>,
     gsi_levels: Arc<SpinLock<[u8; MAX_IRQCHIP_GSI]>>,
     gsi_pending: Arc<GsiPendingBitmap>,
@@ -383,6 +404,17 @@ impl Drop for KvmVm {
     fn drop(&mut self) {
         super::vfio_mdev::detach_vm_devices(self.vm_id);
     }
+}
+
+fn raise_host_kick_ipi(cpu: u32) {
+    #[cfg(feature = "smp")]
+    if (cpu as usize) != CpuId::this().value()
+        && let Some(mgr) = crate::interrupts::get_interrupt_root()
+    {
+        mgr.raise_ipi(cpu as usize);
+    }
+    #[cfg(not(feature = "smp"))]
+    let _ = cpu;
 }
 
 impl KvmVm {
@@ -398,12 +430,135 @@ impl KvmVm {
             next_vcpu_id: SpinLock::new(0),
             vcpus: SpinLock::new(Vec::new()),
             irqchip: SpinLock::new(None),
+            ioapic: SpinLock::new(IoApicRedirTable::new()),
             pit2: SpinLock::new(None),
             gsi_levels: Arc::new(SpinLock::new([0; MAX_IRQCHIP_GSI])),
             gsi_pending: Arc::new(GsiPendingBitmap::new()),
             ioeventfds: SpinLock::new(Vec::new()),
             irqfds: SpinLock::new(Vec::new()),
         })
+    }
+
+    fn irqchip_enabled(&self) -> bool {
+        self.irqchip.lock_save_irq().is_some()
+    }
+
+    fn snapshot_vcpus(&self) -> Vec<Arc<KvmVcpu>> {
+        let mut vcpus = self.vcpus.lock_save_irq();
+        let mut out = Vec::with_capacity(vcpus.len());
+        vcpus.retain(|w| {
+            if let Some(v) = w.upgrade() {
+                out.push(v);
+                true
+            } else {
+                false
+            }
+        });
+        out
+    }
+
+    fn route_gsi(&self, gsi: u32) {
+        if (gsi as usize) < MAX_IRQCHIP_GSI {
+            self.gsi_levels.lock_save_irq()[gsi as usize] = 1;
+        }
+        let vcpus = self.snapshot_vcpus();
+        let mut apic_ids = Vec::with_capacity(vcpus.len());
+        let mut ldrs = Vec::with_capacity(vcpus.len());
+        for v in &vcpus {
+            let entry = *v.route.lock_save_irq();
+            apic_ids.push(entry.apic_id as u8);
+            ldrs.push((entry.ldr >> 24) as u8);
+        }
+        let route = {
+            let mut ioapic = self.ioapic.lock_save_irq();
+            ioapic.assert_gsi_irr(gsi as usize);
+            ioapic.route_gsi(gsi as usize, &apic_ids, &ldrs)
+        };
+        if let Some(r) = route
+            && r.target_vcpu_mask != 0
+        {
+            match r.delivery_mode {
+                IoApicDeliveryMode::Fixed | IoApicDeliveryMode::LowestPriority => {
+                    let single = matches!(r.delivery_mode, IoApicDeliveryMode::LowestPriority);
+                    for (idx, target) in vcpus.iter().take(64).enumerate() {
+                        if (r.target_vcpu_mask & (1u64 << idx)) != 0 {
+                            target.mailbox.post_vector(r.vector);
+                            target.wake();
+                            if single {
+                                break;
+                            }
+                        }
+                    }
+                    return;
+                }
+                IoApicDeliveryMode::Nmi => {
+                    for (idx, target) in vcpus.iter().take(64).enumerate() {
+                        if (r.target_vcpu_mask & (1u64 << idx)) != 0 {
+                            target.mailbox.post_nmi();
+                            target.wake();
+                        }
+                    }
+                    return;
+                }
+                IoApicDeliveryMode::Init => {
+                    for (idx, target) in vcpus.iter().take(64).enumerate() {
+                        if (r.target_vcpu_mask & (1u64 << idx)) != 0 {
+                            target.mailbox.post_init();
+                            target.wake();
+                        }
+                    }
+                    return;
+                }
+                IoApicDeliveryMode::ExtInt => {}
+                IoApicDeliveryMode::Smi
+                | IoApicDeliveryMode::Reserved3
+                | IoApicDeliveryMode::Reserved6 => return,
+            }
+        }
+        self.gsi_pending.assert_gsi(gsi);
+        if let Some(bsp) = vcpus
+            .iter()
+            .find(|v| v.vcpu_id == 0)
+            .or_else(|| vcpus.first())
+        {
+            bsp.wake();
+        }
+    }
+
+    fn deassert_gsi(&self, gsi: u32) {
+        if (gsi as usize) < MAX_IRQCHIP_GSI {
+            self.gsi_levels.lock_save_irq()[gsi as usize] = 0;
+        }
+        self.ioapic.lock_save_irq().clear_gsi_irr(gsi as usize);
+        self.gsi_pending.deassert_gsi(gsi);
+    }
+
+    fn eoi_ioapic(&self, vector: u8) {
+        self.ioapic.lock_save_irq().eoi(vector);
+    }
+
+    fn deliver_ipi(&self, src_vcpu_id: u32, req: IpiRequest) {
+        let vcpus = self.snapshot_vcpus();
+        let mut entries = Vec::with_capacity(vcpus.len());
+        for v in &vcpus {
+            entries.push(*v.route.lock_save_irq());
+        }
+        let mut targets = [0u32; MAX_ROUTE_TARGETS];
+        let count = route_ipi(src_vcpu_id, req, &entries, &mut targets);
+        for &target_id in &targets[..count] {
+            let Some(target) = vcpus.iter().find(|v| v.vcpu_id == target_id) else {
+                continue;
+            };
+            match req.delivery_mode {
+                IpiDeliveryMode::Fixed | IpiDeliveryMode::LowestPriority => {
+                    target.mailbox.post_vector(req.vector);
+                }
+                IpiDeliveryMode::Nmi => target.mailbox.post_nmi(),
+                IpiDeliveryMode::Init => target.mailbox.post_init(),
+                IpiDeliveryMode::StartUp => target.mailbox.post_sipi(req.vector),
+            }
+            target.wake();
+        }
     }
 
     fn dispatch_ioeventfd(&self, addr: u64, len: u32, val: u64, is_pio: bool) -> bool {
@@ -446,22 +601,32 @@ impl KvmVm {
         true
     }
 
-    fn register_vcpu(&self, vcpu: &Arc<KvmVcpu>) {
+    fn register_vcpu(&self, vcpu: &Arc<KvmVcpu>) -> Result<()> {
         let mut vcpus = self.vcpus.lock_save_irq();
-        vcpus.retain(|w| w.strong_count() > 0);
-        vcpus.push(Arc::downgrade(vcpu));
-    }
-
-    fn notify_npt_update(&self) {
-        let mut vcpus = self.vcpus.lock_save_irq();
+        let mut dup = false;
         vcpus.retain(|w| {
-            if let Some(v) = w.upgrade() {
-                v.coord.bump_npt_and_kick();
+            if let Some(existing) = w.upgrade() {
+                if existing.vcpu_id == vcpu.vcpu_id {
+                    dup = true;
+                }
                 true
             } else {
                 false
             }
         });
+        if dup {
+            return Err(FsError::AlreadyExists.into());
+        }
+        vcpus.push(Arc::downgrade(vcpu));
+        Ok(())
+    }
+
+    fn notify_npt_update(&self) {
+        let vcpus = self.snapshot_vcpus();
+        for v in vcpus {
+            v.coord.bump_npt_and_kick();
+            v.wake();
+        }
     }
 
     /// Attaches a PCIe endpoint to this VM's strict-isolation `AMD-Vi` domain
@@ -567,12 +732,14 @@ struct KvmVcpuInner {
     shadow_npt_hw: NptPageTable,
     cached_vmcb12: Option<Vmcb>,
     cpuid_entries: Vec<KvmCpuidEntry2>,
-    lapic: Vec<u8>,
+    lapic: LocalApic,
+    mp_state: KvmMpState,
+    pending_nmi: bool,
     msrs: GuestMsrState,
 }
 
 impl KvmVcpuInner {
-    fn new(ncr3: u64) -> Result<Self> {
+    fn new(ncr3: u64, vcpu_id: u32, initial_mp_state: KvmMpState) -> Result<Self> {
         const {
             assert!(size_of::<Vmcb>() == PAGE_SIZE);
             assert!(align_of::<Vmcb>() == PAGE_SIZE);
@@ -613,7 +780,9 @@ impl KvmVcpuInner {
             shadow_npt_hw,
             cached_vmcb12: None,
             cpuid_entries: Vec::new(),
-            lapic: vec![0u8; KVM_LAPIC_SIZE],
+            lapic: LocalApic::new(vcpu_id),
+            mp_state: initial_mp_state,
+            pending_nmi: false,
             msrs: GuestMsrState::default(),
         })
     }
@@ -721,29 +890,122 @@ impl KvmVcpuInner {
 
 struct KvmVcpu {
     vm: Arc<KvmVm>,
-    #[allow(dead_code)]
     vcpu_id: u32,
     coord: VcpuRunCoordinator,
+    mailbox: VcpuIrqMailbox,
+    route: SpinLock<LapicRouteEntry>,
+    wake_cv: CondVar<u64>,
     state: SpinLock<KvmVcpuInner>,
     run_page: Arc<SharedAnon>,
 }
 
 impl KvmVcpu {
-    fn new(vm: Arc<KvmVm>, vcpu_id: u32) -> Result<Self> {
+    fn new(vm: Arc<KvmVm>, vcpu_id: u32, initial_mp_state: KvmMpState) -> Result<Self> {
         let ncr3 = vm.npt.lock_save_irq().root_pa();
         let run_page = Arc::new(SharedAnon::new());
         run_page.truncate(PAGE_SIZE);
         let init_run = KvmRun::default();
         let run_bytes = encode_kvm_run(&init_run, &[]);
         run_page.write_at(0, &run_bytes)?;
+        let inner = KvmVcpuInner::new(ncr3, vcpu_id, initial_mp_state)?;
+        let initial_route = inner.lapic.route_entry(vcpu_id);
 
         Ok(Self {
             vm,
             vcpu_id,
             coord: VcpuRunCoordinator::new(),
-            state: SpinLock::new(KvmVcpuInner::new(ncr3)?),
+            mailbox: VcpuIrqMailbox::new(),
+            route: SpinLock::new(initial_route),
+            wake_cv: CondVar::new(0),
+            state: SpinLock::new(inner),
             run_page,
         })
+    }
+
+    fn wake(&self) {
+        self.wake_cv.update(|seq| {
+            *seq = seq.wrapping_add(1);
+            WakeupType::All
+        });
+        if let Some(cpu) = self.coord.kick_for_irq() {
+            raise_host_kick_ipi(cpu);
+        }
+    }
+
+    fn sync_route(&self, st: &KvmVcpuInner) {
+        *self.route.lock_save_irq() = st.lapic.route_entry(self.vcpu_id);
+    }
+
+    fn drain_mailbox_into(&self, st: &mut KvmVcpuInner) {
+        let ctrl = self.mailbox.drain_ctrl();
+        if ctrl.init {
+            apply_init_reset(&mut st.vmcb_mut().save);
+            st.mp_state = KvmMpState::InitReceived;
+            self.mailbox.clear_irr();
+            st.lapic = LocalApic::new(self.vcpu_id);
+            self.sync_route(st);
+        }
+        if let Some(vec) = ctrl.sipi_vector {
+            let _ = apply_sipi_startup(&mut st.mp_state, &mut st.vmcb_mut().save, vec);
+        }
+        if ctrl.nmi {
+            st.pending_nmi = true;
+        }
+        while let Some(vec) = self.mailbox.take_highest_vector() {
+            st.lapic.accept_vector(vec);
+        }
+    }
+
+    fn dispatch_lapic_action(&self, action: LapicWriteAction) {
+        match action {
+            LapicWriteAction::None => {}
+            LapicWriteAction::SendIpi(req) => self.vm.deliver_ipi(self.vcpu_id, req),
+            LapicWriteAction::Eoi { vector } => self.vm.eoi_ioapic(vector),
+            LapicWriteAction::SelfIpi { vector } => {
+                self.mailbox.post_vector(vector);
+                self.wake();
+            }
+        }
+    }
+
+    fn read_guest_gprs(st: &KvmVcpuInner) -> [u64; 16] {
+        let s = &st.active_vmcb().save;
+        let g = &st.gprs;
+        [
+            s.rax, g.rcx, g.rdx, g.rbx, s.rsp, g.rbp, g.rsi, g.rdi, g.r8, g.r9, g.r10, g.r11,
+            g.r12, g.r13, g.r14, g.r15,
+        ]
+    }
+
+    fn write_guest_gpr(st: &mut KvmVcpuInner, idx: usize, width: u32, val: u64) {
+        let mask = ioeventfd_width_mask(width);
+        let masked = val & mask;
+        let slot = match idx {
+            0 => {
+                st.active_vmcb_mut().save.rax = masked;
+                return;
+            }
+            1 => &mut st.gprs.rcx,
+            2 => &mut st.gprs.rdx,
+            3 => &mut st.gprs.rbx,
+            4 => {
+                st.active_vmcb_mut().save.rsp = masked;
+                return;
+            }
+            5 => &mut st.gprs.rbp,
+            6 => &mut st.gprs.rsi,
+            7 => &mut st.gprs.rdi,
+            8 => &mut st.gprs.r8,
+            9 => &mut st.gprs.r9,
+            10 => &mut st.gprs.r10,
+            11 => &mut st.gprs.r11,
+            12 => &mut st.gprs.r12,
+            13 => &mut st.gprs.r13,
+            14 => &mut st.gprs.r14,
+            15 => &mut st.gprs.r15,
+            _ => return,
+        };
+        *slot = masked;
     }
 
     fn write_kvm_run(&self, run: &KvmRun, payload: &[u8]) -> Result<()> {
@@ -865,7 +1127,7 @@ impl KvmVcpu {
         Ok(())
     }
 
-    fn run_loop(&self) -> Result<usize> {
+    async fn run_loop(&self) -> Result<usize> {
         struct GuestRunGuard<'a> {
             coord: &'a VcpuRunCoordinator,
             observed_gen: u64,
@@ -878,164 +1140,286 @@ impl KvmVcpu {
             }
         }
 
-        let Some(observed_gen) = self.coord.try_enter_guest() else {
-            return Err(KernelError::InUse);
-        };
-        let _run_guard = GuestRunGuard {
-            coord: &self.coord,
-            observed_gen,
-        };
-
-        let mut st = self.state.lock_save_irq();
-        let _ = st.keep_backing_pages_alive();
-        if st.nested.in_guest_mode {
-            // Userspace may have edited L1 page tables while L2 was stopped.
-            st.shadow_npt_hw.clear_shadow();
-        }
-
-        // Complete any pending userspace `IN` port read from the prior `KVM_EXIT_IO`.
-        if let Some((size, data_off)) = st.pending_io_in.take() {
-            let mut buf = [0u8; 4];
-            let sz = (size as usize).min(4);
-            self.run_page.read_at(data_off, &mut buf[..sz]);
-            apply_pending_io_in(st.active_vmcb_mut(), size, buf);
-        }
-
+        let mut remaining_exits = MAX_KERNEL_EXITS_PER_RUN;
         let mut out_run = KvmRun::default();
         let mut out_payload = [0u8; 256];
 
-        for _ in 0..MAX_KERNEL_EXITS_PER_RUN {
-            {
-                let npt = self.vm.npt.lock_save_irq();
-                let ncr3 = npt.root_pa();
-                let npt_gen = npt.generation();
-                if st.last_npt_gen != npt_gen || st.vmcb().control.ncr3 != ncr3 {
-                    st.vmcb_mut().control.ncr3 = ncr3;
-                    st.shadow_npt_hw.clear_shadow();
-                    st.last_npt_gen = npt_gen;
+        'outer: loop {
+            loop {
+                let mut seen_seq = 0u64;
+                self.wake_cv.update(|seq| {
+                    seen_seq = *seq;
+                    WakeupType::None
+                });
+                {
+                    let mut st = self.state.lock_save_irq();
+                    if self.mailbox.has_pending() {
+                        self.drain_mailbox_into(&mut st);
+                    }
+                    let wake_halted = st.mp_state == KvmMpState::Halted
+                        && (!self.vm.irqchip_enabled()
+                            || st.pending_nmi
+                            || st.lapic.highest_irr().is_some()
+                            || self.vm.gsi_pending.peek_mask() != 0);
+                    if wake_halted {
+                        st.mp_state = KvmMpState::Runnable;
+                    }
+                    if !matches!(
+                        st.mp_state,
+                        KvmMpState::Uninitialized | KvmMpState::InitReceived | KvmMpState::Halted
+                    ) {
+                        break;
+                    }
+                }
+                if matches!(
+                    self.wake_cv
+                        .wait_until(|seq| (*seq != seen_seq).then_some(()))
+                        .interruptable()
+                        .await,
+                    InterruptResult::Interrupted
+                ) {
+                    return Err(KernelError::Interrupted);
                 }
             }
 
-            if st.active_vmcb().validate().is_err() {
-                out_run.exit_reason = exit_reason::FAIL_ENTRY;
-                break;
-            }
-
-            // Inject one pending external interrupt (from KVM_IRQFD or KVM_IRQ_LINE)
-            // when the guest has an IRQ chip, RFLAGS.IF is set, and no event is pending.
-            if self.vm.irqchip.lock_save_irq().is_some()
-                && can_inject_extint(
-                    st.active_vmcb().save.rflags,
-                    st.active_vmcb().control.event_inj,
-                )
-                && let Some(gsi) = self.vm.gsi_pending.take_next_gsi()
-                && let Some(inj) = encode_extint_event_inj(gsi)
-            {
-                st.active_vmcb_mut().control.event_inj = inj;
-            }
-
-            // ASIDs are not allocated uniquely per physical CPU. Flush on
-            // every hardware entry, also covering migration and root changes.
-            st.active_vmcb_mut().control.tlb_control = TLB_CONTROL_FLUSH_ALL_ASID;
-            let vmcb_pa = st.active_vmcb_pa();
-            let gprs_ptr: *mut SvmGuestGprs = &raw mut st.gprs;
-            // SAFETY: `st` holds unique access to active VMCB and `gprs` while running.
-            if unsafe { svm::run_vcpu(vmcb_pa, &mut *gprs_ptr) }.is_err() {
-                out_run.exit_reason = exit_reason::FAIL_ENTRY;
-                break;
-            }
-            st.nested_run_pending = false;
-
-            let reason = {
-                let ctrl = &st.active_vmcb().control;
-                VmExitReason::decode(
-                    ctrl.exit_code,
-                    ctrl.exit_info1,
-                    ctrl.exit_info2,
-                    ctrl.next_rip,
-                )
+            let host_cpu = CpuId::this().value() as u32;
+            let Some(observed_gen) = self.coord.try_enter_guest_on_cpu(host_cpu) else {
+                return Err(KernelError::InUse);
+            };
+            let mut run_guard = GuestRunGuard {
+                coord: &self.coord,
+                observed_gen,
             };
 
+            let mut st = self.state.lock_save_irq();
+            let _ = st.keep_backing_pages_alive();
             if st.nested.in_guest_mode {
-                let vmcb12 = st.cached_vmcb12.as_ref().ok_or(KernelError::Fault)?;
-                if let VmExitReason::NestedPageFault {
-                    gpa, error_code, ..
-                } = reason
-                {
-                    let npt = self.vm.npt.lock_save_irq();
-                    match nested::walk(
-                        vmcb12,
-                        gpa,
-                        error_code,
-                        |addr| npt.read_guest_entry(addr),
-                        |addr, old, new| npt.mark_guest_entry(addr, old, new),
-                    ) {
-                        Ok(l1_gpa) => {
-                            // A missing L0 slot is not an L1 permission fault.
-                            // Don't fabricate an MMIO width or completion for L2.
-                            let (hpa, readonly) =
-                                npt.translate_gpa(l1_gpa).ok_or(KernelError::Fault)?;
-                            let (page, perm) = nested::shadow_leaf(gpa, readonly, error_code)
-                                .ok_or(KernelError::NotPermitted)?;
-                            st.shadow_npt_hw.map_4k(page, hpa, perm)?;
-                        }
-                        Err(nested::WalkError::Reflect(code)) => {
-                            st.vmcb02_mut().control.exit_info1 = code;
-                            st.reflect_nested(&npt)?;
-                        }
-                        Err(nested::WalkError::Backing) => return Err(KernelError::Fault),
-                    }
-                    continue;
-                }
-                if nested::intercepted(
-                    vmcb12,
-                    reason,
-                    st.vmcb02().control.exit_code,
-                    st.gprs.rcx as u32,
-                    |addr| self.vm.npt.lock_save_irq().read_guest_entry(addr),
-                )
-                .ok_or(KernelError::Fault)?
-                {
-                    st.reflect_nested(&self.vm.npt.lock_save_irq())?;
-                    continue;
-                }
+                // Userspace may have edited L1 page tables while L2 was stopped.
+                st.shadow_npt_hw.clear_shadow();
             }
 
-            match reason {
-                VmExitReason::Intr | VmExitReason::Nmi => {
-                    // Drop the IRQ-saving spinlock briefly so pending host interrupts
-                    // can run in the host IDT before re-entering VMRUN.
-                    drop(st);
-                    core::hint::spin_loop();
-                    st = self.state.lock_save_irq();
-                    continue;
+            // Complete any pending userspace `IN` port read from the prior `KVM_EXIT_IO`.
+            if let Some((size, data_off)) = st.pending_io_in.take() {
+                let mut buf = [0u8; 4];
+                let sz = (size as usize).min(4);
+                self.run_page.read_at(data_off, &mut buf[..sz]);
+                apply_pending_io_in(st.active_vmcb_mut(), size, buf);
+            }
+
+            // Re-check mailbox and NPT generation after `running_cpu` is published
+            // and before entering `svm::run_vcpu` so no concurrent kick is missed.
+            while remaining_exits > 0 {
+                remaining_exits -= 1;
+
+                if self.mailbox.has_pending() {
+                    self.drain_mailbox_into(&mut st);
                 }
-                VmExitReason::NestedPageFault {
-                    gpa,
-                    is_write,
-                    is_exec,
-                    ..
-                } => {
-                    let resolved = self
-                        .vm
-                        .npt
-                        .lock_save_irq()
-                        .handle_npf(gpa, is_write, is_exec);
-                    match resolved {
-                        Ok(true) => {
-                            st.vmcb_mut().control.tlb_control = 1;
+                if matches!(
+                    st.mp_state,
+                    KvmMpState::Uninitialized | KvmMpState::InitReceived
+                ) {
+                    drop(st);
+                    drop(run_guard);
+                    continue 'outer;
+                }
+
+                {
+                    let coord_gen = self.coord.npt_generation();
+                    let npt = self.vm.npt.lock_save_irq();
+                    let ncr3 = npt.root_pa();
+                    let npt_gen = npt.generation();
+                    if coord_gen != run_guard.observed_gen
+                        || st.last_npt_gen != npt_gen
+                        || st.vmcb().control.ncr3 != ncr3
+                    {
+                        st.vmcb_mut().control.ncr3 = ncr3;
+                        st.shadow_npt_hw.clear_shadow();
+                        st.last_npt_gen = npt_gen;
+                        run_guard.observed_gen = coord_gen;
+                    }
+                }
+
+                if st.active_vmcb().validate().is_err() {
+                    out_run.exit_reason = exit_reason::FAIL_ENTRY;
+                    break 'outer;
+                }
+
+                if st.pending_nmi && (st.active_vmcb().control.event_inj & EVENT_INJ_VALID) == 0 {
+                    st.pending_nmi = false;
+                    st.active_vmcb_mut().control.event_inj = encode_nmi_event_inj();
+                } else if self.vm.irqchip_enabled() {
+                    if can_inject_extint(
+                        st.active_vmcb().save.rflags,
+                        st.active_vmcb().control.event_inj,
+                    ) {
+                        if let Some(vec) = st.lapic.pop_deliverable_vector() {
+                            let active = st.active_vmcb_mut();
+                            active.control.intercept_misc1 &= !INTERCEPT_VINTR;
+                            active.control.v_tpr_int_ctl &= !(V_IRQ_MASK | V_INTR_VECTOR_MASK);
+                            active.control.event_inj = EVENT_INJ_VALID | (vec as u64);
+                        } else if let Some(gsi) = self.vm.gsi_pending.take_next_gsi()
+                            && let Some(inj) = encode_extint_event_inj(gsi)
+                        {
+                            st.active_vmcb_mut().control.event_inj = inj;
+                        }
+                    } else if (st.active_vmcb().save.rflags & RFLAGS_IF) == 0
+                        && let Some(vec) = st.lapic.highest_irr()
+                        && can_deliver_vector(vec, st.lapic.ppr())
+                    {
+                        let ctrl = &mut st.active_vmcb_mut().control;
+                        ctrl.intercept_misc1 |= INTERCEPT_VINTR;
+                        ctrl.v_tpr_int_ctl = arm_vintr_ctl(ctrl.v_tpr_int_ctl, vec);
+                    }
+                }
+
+                // ASIDs are not allocated uniquely per physical CPU. Flush on
+                // every hardware entry, also covering migration and root changes.
+                st.active_vmcb_mut().control.tlb_control = TLB_CONTROL_FLUSH_ALL_ASID;
+                let vmcb_pa = st.active_vmcb_pa();
+                let gprs_ptr: *mut SvmGuestGprs = &raw mut st.gprs;
+                // SAFETY: `st` holds unique access to active VMCB and `gprs` while running.
+                if unsafe { svm::run_vcpu(vmcb_pa, &mut *gprs_ptr) }.is_err() {
+                    out_run.exit_reason = exit_reason::FAIL_ENTRY;
+                    break 'outer;
+                }
+                st.nested_run_pending = false;
+
+                let reason = {
+                    let ctrl = &st.active_vmcb().control;
+                    VmExitReason::decode(
+                        ctrl.exit_code,
+                        ctrl.exit_info1,
+                        ctrl.exit_info2,
+                        ctrl.next_rip,
+                    )
+                };
+
+                if st.nested.in_guest_mode {
+                    let vmcb12 = st.cached_vmcb12.as_ref().ok_or(KernelError::Fault)?;
+                    if let VmExitReason::NestedPageFault {
+                        gpa, error_code, ..
+                    } = reason
+                    {
+                        let npt = self.vm.npt.lock_save_irq();
+                        match nested::walk(
+                            vmcb12,
+                            gpa,
+                            error_code,
+                            |addr| npt.read_guest_entry(addr),
+                            |addr, old, new| npt.mark_guest_entry(addr, old, new),
+                        ) {
+                            Ok(l1_gpa) => {
+                                // A missing L0 slot is not an L1 permission fault.
+                                // Don't fabricate an MMIO width or completion for L2.
+                                let (hpa, readonly) =
+                                    npt.translate_gpa(l1_gpa).ok_or(KernelError::Fault)?;
+                                let (page, perm) = nested::shadow_leaf(gpa, readonly, error_code)
+                                    .ok_or(KernelError::NotPermitted)?;
+                                st.shadow_npt_hw.map_4k(page, hpa, perm)?;
+                            }
+                            Err(nested::WalkError::Reflect(code)) => {
+                                st.vmcb02_mut().control.exit_info1 = code;
+                                st.reflect_nested(&npt)?;
+                            }
+                            Err(nested::WalkError::Backing) => return Err(KernelError::Fault),
+                        }
+                        continue;
+                    }
+                    if nested::intercepted(
+                        vmcb12,
+                        reason,
+                        st.vmcb02().control.exit_code,
+                        st.gprs.rcx as u32,
+                        |addr| self.vm.npt.lock_save_irq().read_guest_entry(addr),
+                    )
+                    .ok_or(KernelError::Fault)?
+                    {
+                        st.reflect_nested(&self.vm.npt.lock_save_irq())?;
+                        continue;
+                    }
+                }
+
+                match reason {
+                    VmExitReason::Intr | VmExitReason::Nmi => {
+                        // Drop the IRQ-saving spinlock briefly so pending host interrupts
+                        // can run in the host IDT before re-entering VMRUN.
+                        drop(st);
+                        core::hint::spin_loop();
+                        st = self.state.lock_save_irq();
+                        continue;
+                    }
+                    VmExitReason::Vintr => {
+                        let ctrl = &mut st.active_vmcb_mut().control;
+                        ctrl.intercept_misc1 &= !INTERCEPT_VINTR;
+                        ctrl.v_tpr_int_ctl &= !(V_IRQ_MASK | V_INTR_VECTOR_MASK);
+                        continue;
+                    }
+                    VmExitReason::Msr { is_write }
+                        if self.vm.irqchip_enabled()
+                            && is_x2apic_enabled(st.apic_base)
+                            && is_x2apic_msr(st.gprs.rcx as u32) =>
+                    {
+                        let msr = st.gprs.rcx as u32;
+                        let next = st.active_vmcb().control.next_rip;
+                        let rip = st.active_vmcb().save.rip;
+                        let new_rip = if next > rip {
+                            next
+                        } else {
+                            rip.wrapping_add(2)
+                        };
+                        if is_write {
+                            let val =
+                                (st.gprs.rdx << 32) | (st.active_vmcb().save.rax & 0xFFFF_FFFF);
+                            if let Some(action) = st.lapic.write_x2apic_msr(msr, val) {
+                                st.active_vmcb_mut().save.rip = new_rip;
+                                self.sync_route(&st);
+                                if !matches!(action, LapicWriteAction::None) {
+                                    drop(st);
+                                    self.dispatch_lapic_action(action);
+                                    st = self.state.lock_save_irq();
+                                }
+                                continue;
+                            }
+                        } else if let Some(val) = st.lapic.read_x2apic_msr(msr) {
+                            st.active_vmcb_mut().save.rax = val & 0xFFFF_FFFF;
+                            st.gprs.rdx = val >> 32;
+                            st.active_vmcb_mut().save.rip = new_rip;
                             continue;
                         }
-                        Ok(false) => {
-                            if is_write {
-                                let next = st.active_vmcb().control.next_rip;
-                                let rip = st.active_vmcb().save.rip;
-                                // Gate on `next > rip` BEFORE signaling so an unadvanced
-                                // instruction never double-signals on fallback to KVM_EXIT_MMIO.
-                                if next > rip {
+                        out_run.exit_reason = exit_reason::FAIL_ENTRY;
+                        break 'outer;
+                    }
+                    VmExitReason::NestedPageFault {
+                        gpa,
+                        is_write,
+                        is_exec,
+                        ..
+                    } => {
+                        let resolved = self
+                            .vm
+                            .npt
+                            .lock_save_irq()
+                            .handle_npf(gpa, is_write, is_exec);
+                        match resolved {
+                            Ok(true) => {
+                                st.vmcb_mut().control.tlb_control = 1;
+                                continue;
+                            }
+                            Ok(false) => {
+                                let xapic_off = (self.vm.irqchip_enabled()
+                                    && !is_x2apic_enabled(st.apic_base))
+                                .then(|| xapic_mmio_offset(gpa))
+                                .flatten();
+                                let ioapic_off = (self.vm.irqchip_enabled()
+                                    && gpa >= IOAPIC_DEFAULT_BASE
+                                    && gpa < IOAPIC_DEFAULT_BASE + 0x1000)
+                                    .then(|| (gpa - IOAPIC_DEFAULT_BASE) as u32);
+                                if xapic_off.is_some() || ioapic_off.is_some() {
+                                    let next = st.active_vmcb().control.next_rip;
+                                    let rip = st.active_vmcb().save.rip;
                                     let page_off = (rip as usize) & (PAGE_SIZE - 1);
                                     let mut page_buf = [0u8; PAGE_SIZE];
-                                    let decoded = if self
+                                    if self
                                         .vm
                                         .npt
                                         .lock_save_irq()
@@ -1046,158 +1430,232 @@ impl KvmVcpu {
                                         .is_ok()
                                     {
                                         let end = (page_off + 15).min(PAGE_SIZE);
-                                        let gprs = [
-                                            st.active_vmcb().save.rax,
-                                            st.gprs.rcx,
-                                            st.gprs.rdx,
-                                            st.gprs.rbx,
-                                            st.active_vmcb().save.rsp,
-                                            st.gprs.rbp,
-                                            st.gprs.rsi,
-                                            st.gprs.rdi,
-                                            st.gprs.r8,
-                                            st.gprs.r9,
-                                            st.gprs.r10,
-                                            st.gprs.r11,
-                                            st.gprs.r12,
-                                            st.gprs.r13,
-                                            st.gprs.r14,
-                                            st.gprs.r15,
-                                        ];
-                                        decode_x86_mov_write_operand(
-                                            &page_buf[page_off..end],
-                                            &gprs,
-                                        )
-                                        .map(|(w, v, _)| (w, v))
-                                    } else {
-                                        None
-                                    };
-                                    if self.vm.dispatch_mmio_ioeventfd(gpa, decoded) {
-                                        st.active_vmcb_mut().save.rip = next;
-                                        continue;
+                                        if is_write {
+                                            let gprs = Self::read_guest_gprs(&st);
+                                            if let Some((_, val, insn_len)) =
+                                                decode_x86_mov_write_operand(
+                                                    &page_buf[page_off..end],
+                                                    &gprs,
+                                                )
+                                            {
+                                                let new_rip = if next > rip {
+                                                    next
+                                                } else {
+                                                    rip.wrapping_add(insn_len as u64)
+                                                };
+                                                st.active_vmcb_mut().save.rip = new_rip;
+                                                if let Some(off) = xapic_off {
+                                                    let action =
+                                                        st.lapic.write_mmio(off, val as u32);
+                                                    self.sync_route(&st);
+                                                    if !matches!(action, LapicWriteAction::None) {
+                                                        drop(st);
+                                                        self.dispatch_lapic_action(action);
+                                                        st = self.state.lock_save_irq();
+                                                    }
+                                                } else if let Some(off) = ioapic_off
+                                                    && matches!(
+                                                        off,
+                                                        IOAPIC_MMIO_REGSEL | IOAPIC_MMIO_WINDOW
+                                                    )
+                                                {
+                                                    self.vm
+                                                        .ioapic
+                                                        .lock_save_irq()
+                                                        .write_mmio(off, val as u32);
+                                                }
+                                                continue;
+                                            }
+                                        } else if let Some((width, dst_idx, insn_len)) =
+                                            decode_x86_mov_read_dest(&page_buf[page_off..end])
+                                        {
+                                            let new_rip = if next > rip {
+                                                next
+                                            } else {
+                                                rip.wrapping_add(insn_len as u64)
+                                            };
+                                            let val = if let Some(off) = xapic_off {
+                                                u64::from(st.lapic.read_mmio(off))
+                                            } else if let Some(off) = ioapic_off {
+                                                u64::from(
+                                                    self.vm.ioapic.lock_save_irq().read_mmio(off),
+                                                )
+                                            } else {
+                                                0
+                                            };
+                                            Self::write_guest_gpr(&mut st, dst_idx, width, val);
+                                            st.active_vmcb_mut().save.rip = new_rip;
+                                            continue;
+                                        }
                                     }
                                 }
+                                if is_write {
+                                    let next = st.active_vmcb().control.next_rip;
+                                    let rip = st.active_vmcb().save.rip;
+                                    // Gate on `next > rip` BEFORE signaling so an unadvanced
+                                    // instruction never double-signals on fallback to KVM_EXIT_MMIO.
+                                    if next > rip {
+                                        let page_off = (rip as usize) & (PAGE_SIZE - 1);
+                                        let mut page_buf = [0u8; PAGE_SIZE];
+                                        let decoded = if self
+                                            .vm
+                                            .npt
+                                            .lock_save_irq()
+                                            .read_guest_page(
+                                                rip & !(PAGE_SIZE as u64 - 1),
+                                                &mut page_buf,
+                                            )
+                                            .is_ok()
+                                        {
+                                            let end = (page_off + 15).min(PAGE_SIZE);
+                                            let gprs = Self::read_guest_gprs(&st);
+                                            decode_x86_mov_write_operand(
+                                                &page_buf[page_off..end],
+                                                &gprs,
+                                            )
+                                            .map(|(w, v, _)| (w, v))
+                                        } else {
+                                            None
+                                        };
+                                        if self.vm.dispatch_mmio_ioeventfd(gpa, decoded) {
+                                            st.active_vmcb_mut().save.rip = next;
+                                            continue;
+                                        }
+                                    }
+                                }
+                                out_run.exit_reason = exit_reason::MMIO;
+                                out_payload = encode_mmio_exit_payload(gpa, is_write);
+                                break 'outer;
                             }
-                            out_run.exit_reason = exit_reason::MMIO;
-                            out_payload = encode_mmio_exit_payload(gpa, is_write);
-                            break;
-                        }
-                        Err(_) => {
-                            out_run.exit_reason = exit_reason::SHUTDOWN;
-                            break;
+                            Err(_) => {
+                                out_run.exit_reason = exit_reason::SHUTDOWN;
+                                break 'outer;
+                            }
                         }
                     }
-                }
-                VmExitReason::Cpuid => {
-                    let leaf = st.active_vmcb().save.rax as u32;
-                    let subleaf = st.gprs.rcx as u32;
-                    let (mut eax, mut ebx, mut ecx, mut edx) = if !st.cpuid_entries.is_empty() {
-                        if let Some(e) = st.cpuid_entries.iter().find(|e| {
-                            e.function == leaf && ((e.flags & 1) == 0 || e.index == subleaf)
-                        }) {
-                            (e.eax, e.ebx, e.ecx, e.edx)
+                    VmExitReason::Cpuid => {
+                        let leaf = st.active_vmcb().save.rax as u32;
+                        let subleaf = st.gprs.rcx as u32;
+                        let (mut eax, mut ebx, mut ecx, mut edx) = if !st.cpuid_entries.is_empty() {
+                            if let Some(e) = st.cpuid_entries.iter().find(|e| {
+                                e.function == leaf && ((e.flags & 1) == 0 || e.index == subleaf)
+                            }) {
+                                (e.eax, e.ebx, e.ecx, e.edx)
+                            } else {
+                                (0, 0, 0, 0)
+                            }
                         } else {
-                            (0, 0, 0, 0)
+                            let r = cpu_ops::cpuid(leaf, subleaf);
+                            (r.eax, r.ebx, r.ecx, r.edx)
+                        };
+                        if leaf == 0x8000_0001 && (!st.nested_enabled || st.nested.in_guest_mode) {
+                            // Hide CPUID SVM capability bit (ECX[2]) unless nested SVM is enabled.
+                            ecx &= !(1 << 2);
                         }
-                    } else {
-                        let r = cpu_ops::cpuid(leaf, subleaf);
-                        (r.eax, r.ebx, r.ecx, r.edx)
-                    };
-                    if leaf == 0x8000_0001 && (!st.nested_enabled || st.nested.in_guest_mode) {
-                        // Hide CPUID SVM capability bit (ECX[2]) unless nested SVM is enabled.
-                        ecx &= !(1 << 2);
+                        let _ = (&mut eax, &mut ebx, &mut edx);
+                        st.active_vmcb_mut().save.rax = eax as u64;
+                        st.gprs.rbx = ebx as u64;
+                        st.gprs.rcx = ecx as u64;
+                        st.gprs.rdx = edx as u64;
+                        let next = st.active_vmcb().control.next_rip;
+                        let rip = st.active_vmcb().save.rip;
+                        st.active_vmcb_mut().save.rip = if next > rip { next } else { rip + 2 };
+                        continue;
                     }
-                    let _ = (&mut eax, &mut ebx, &mut edx);
-                    st.active_vmcb_mut().save.rax = eax as u64;
-                    st.gprs.rbx = ebx as u64;
-                    st.gprs.rcx = ecx as u64;
-                    st.gprs.rdx = edx as u64;
-                    let next = st.active_vmcb().control.next_rip;
-                    let rip = st.active_vmcb().save.rip;
-                    st.active_vmcb_mut().save.rip = if next > rip { next } else { rip + 2 };
-                    continue;
-                }
-                VmExitReason::Vmrun => {
-                    if !st.nested_enabled
-                        || st.nested.in_guest_mode
-                        || st.guest_efer & EFER_SVME == 0
-                        || st.vmcb().save.cr0 & 1 == 0
-                        || st.vmcb().save.cpl != 0
-                    {
-                        out_run.exit_reason = exit_reason::FAIL_ENTRY;
-                        break;
-                    }
-                    let vmcb12_gpa = st.vmcb().save.rax;
-                    let mut raw_buf = [0u8; PAGE_SIZE];
-                    if self
-                        .vm
-                        .npt
-                        .lock_save_irq()
-                        .read_guest_page(vmcb12_gpa, &mut raw_buf)
-                        .is_err()
-                    {
-                        out_run.exit_reason = exit_reason::FAIL_ENTRY;
-                        break;
-                    }
-                    let raw_vmcb12 = bytes_to_vmcb(&raw_buf);
-                    let Ok(vmcb12) = Vmcb12::new(vmcb12_gpa, raw_vmcb12, st.nested.features) else {
-                        out_run.exit_reason = exit_reason::FAIL_ENTRY;
-                        break;
-                    };
-                    if st.enter_nested(vmcb12, true).is_err() {
-                        out_run.exit_reason = exit_reason::FAIL_ENTRY;
-                        break;
-                    }
-                    continue;
-                }
-                VmExitReason::Ioio { str_op: true, .. } if st.nested.in_guest_mode => {
-                    return Err(KernelError::NotSupported);
-                }
-                VmExitReason::Ioio {
-                    port,
-                    is_out,
-                    size,
-                    next_rip,
-                    ..
-                } => {
-                    let active = st.active_vmcb_mut();
-                    advance_ioio_rip(active, next_rip);
-                    let sz = (size as usize).clamp(1, 4);
-                    if is_out {
-                        let mask = ioeventfd_width_mask(sz as u32);
-                        let val = active.save.rax & mask;
+                    VmExitReason::Vmrun => {
+                        if !st.nested_enabled
+                            || st.nested.in_guest_mode
+                            || st.guest_efer & EFER_SVME == 0
+                            || st.vmcb().save.cr0 & 1 == 0
+                            || st.vmcb().save.cpl != 0
+                        {
+                            out_run.exit_reason = exit_reason::FAIL_ENTRY;
+                            break 'outer;
+                        }
+                        let vmcb12_gpa = st.vmcb().save.rax;
+                        let mut raw_buf = [0u8; PAGE_SIZE];
                         if self
                             .vm
-                            .dispatch_ioeventfd(port as u64, sz as u32, val, true)
+                            .npt
+                            .lock_save_irq()
+                            .read_guest_page(vmcb12_gpa, &mut raw_buf)
+                            .is_err()
+                        {
+                            out_run.exit_reason = exit_reason::FAIL_ENTRY;
+                            break 'outer;
+                        }
+                        let raw_vmcb12 = bytes_to_vmcb(&raw_buf);
+                        let Ok(vmcb12) = Vmcb12::new(vmcb12_gpa, raw_vmcb12, st.nested.features)
+                        else {
+                            out_run.exit_reason = exit_reason::FAIL_ENTRY;
+                            break 'outer;
+                        };
+                        if st.enter_nested(vmcb12, true).is_err() {
+                            out_run.exit_reason = exit_reason::FAIL_ENTRY;
+                            break 'outer;
+                        }
+                        continue;
+                    }
+                    VmExitReason::Ioio { str_op: true, .. } if st.nested.in_guest_mode => {
+                        return Err(KernelError::NotSupported);
+                    }
+                    VmExitReason::Ioio {
+                        port,
+                        is_out,
+                        size,
+                        next_rip,
+                        ..
+                    } => {
+                        let active = st.active_vmcb_mut();
+                        advance_ioio_rip(active, next_rip);
+                        let sz = (size as usize).clamp(1, 4);
+                        if is_out {
+                            let mask = ioeventfd_width_mask(sz as u32);
+                            let val = active.save.rax & mask;
+                            if self
+                                .vm
+                                .dispatch_ioeventfd(port as u64, sz as u32, val, true)
+                            {
+                                continue;
+                            }
+                            let bytes = (active.save.rax as u32).to_le_bytes();
+                            self.run_page.write_at(KVM_IO_DATA_OFFSET, &bytes[..sz])?;
+                        } else {
+                            st.pending_io_in = Some((size, KVM_IO_DATA_OFFSET));
+                        }
+                        out_run.exit_reason = exit_reason::IO;
+                        out_payload = encode_io_exit_payload(is_out, size, port);
+                        break 'outer;
+                    }
+                    VmExitReason::Hlt => {
+                        advance_hlt_rip(st.active_vmcb_mut());
+                        if self.mailbox.has_pending() {
+                            self.drain_mailbox_into(&mut st);
+                        }
+                        if self.mailbox.has_pending()
+                            || st.pending_nmi
+                            || st.lapic.highest_irr().is_some()
+                            || (self.vm.irqchip_enabled() && self.vm.gsi_pending.peek_mask() != 0)
                         {
                             continue;
                         }
-                        let bytes = (active.save.rax as u32).to_le_bytes();
-                        self.run_page.write_at(KVM_IO_DATA_OFFSET, &bytes[..sz])?;
-                    } else {
-                        st.pending_io_in = Some((size, KVM_IO_DATA_OFFSET));
+                        st.mp_state = KvmMpState::Halted;
+                        out_run.exit_reason = exit_reason::HLT;
+                        break 'outer;
                     }
-                    out_run.exit_reason = exit_reason::IO;
-                    out_payload = encode_io_exit_payload(is_out, size, port);
-                    break;
-                }
-                VmExitReason::Hlt => {
-                    advance_hlt_rip(st.active_vmcb_mut());
-                    out_run.exit_reason = exit_reason::HLT;
-                    break;
-                }
-                VmExitReason::Shutdown => {
-                    out_run.exit_reason = exit_reason::SHUTDOWN;
-                    break;
-                }
-                _ => {
-                    out_run.exit_reason = exit_reason::FAIL_ENTRY;
-                    break;
+                    VmExitReason::Shutdown => {
+                        out_run.exit_reason = exit_reason::SHUTDOWN;
+                        break 'outer;
+                    }
+                    _ => {
+                        out_run.exit_reason = exit_reason::FAIL_ENTRY;
+                        break 'outer;
+                    }
                 }
             }
+            break 'outer;
         }
 
-        drop(st);
         self.write_kvm_run(&out_run, &out_payload)?;
         Ok(0)
     }
@@ -1423,7 +1881,13 @@ impl FileOps for KvmVmFileOps {
                 copy_from_user_slice(UA::from_value(argp), &mut buf[..4]).await?;
                 let chip_id = parse_irqchip_id(buf[..4].try_into().unwrap())
                     .map_err(|_| KernelError::InvalidValue)?;
-                {
+                if !self.vm.irqchip_enabled() {
+                    return Err(FsError::NoDevice.into());
+                }
+                if chip_id == KVM_IRQCHIP_IOAPIC {
+                    let ioapic_bytes = self.vm.ioapic.lock_save_irq().to_kvm_irqchip_bytes();
+                    buf.copy_from_slice(&ioapic_bytes);
+                } else {
                     let chip = self.vm.irqchip.lock_save_irq();
                     let Some(state) = chip.as_ref() else {
                         return Err(FsError::NoDevice.into());
@@ -1437,8 +1901,20 @@ impl FileOps for KvmVmFileOps {
             KVM_SET_IRQCHIP => {
                 let mut buf = vec![0u8; KVM_IRQCHIP_SIZE];
                 copy_from_user_slice(UA::from_value(argp), &mut buf).await?;
-                let _ = parse_irqchip_id(buf[..4].try_into().unwrap())
+                let chip_id = parse_irqchip_id(buf[..4].try_into().unwrap())
                     .map_err(|_| KernelError::InvalidValue)?;
+                if !self.vm.irqchip_enabled() {
+                    return Err(FsError::NoDevice.into());
+                }
+                if chip_id == KVM_IRQCHIP_IOAPIC {
+                    let arr: &[u8; KVM_IRQCHIP_SIZE] = buf
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| KernelError::InvalidValue)?;
+                    let table = IoApicRedirTable::from_kvm_irqchip_bytes(arr)
+                        .ok_or(KernelError::InvalidValue)?;
+                    *self.vm.ioapic.lock_save_irq() = table;
+                }
                 let mut chip = self.vm.irqchip.lock_save_irq();
                 let Some(state) = chip.as_mut() else {
                     return Err(FsError::NoDevice.into());
@@ -1451,14 +1927,13 @@ impl FileOps for KvmVmFileOps {
                 copy_from_user_slice(UA::from_value(argp), &mut buf).await?;
                 let (irq, asserted) =
                     parse_irq_line_req(&buf).map_err(|_| KernelError::InvalidValue)?;
-                if self.vm.irqchip.lock_save_irq().is_none() {
+                if !self.vm.irqchip_enabled() {
                     return Err(FsError::NoDevice.into());
                 }
-                self.vm.gsi_levels.lock_save_irq()[irq] = u8::from(asserted);
                 if asserted {
-                    self.vm.gsi_pending.assert_gsi(irq as u32);
+                    self.vm.route_gsi(irq as u32);
                 } else {
-                    self.vm.gsi_pending.deassert_gsi(irq as u32);
+                    self.vm.deassert_gsi(irq as u32);
                 }
                 Ok(0)
             }
@@ -1600,11 +2075,11 @@ impl FileOps for KvmVmFileOps {
                     .0
                     .as_eventfd_handle()
                     .ok_or(KernelError::InvalidValue)?;
-                let levels = self.vm.gsi_levels.clone();
-                let pending = self.vm.gsi_pending.clone();
+                let weak_vm = Arc::downgrade(&self.vm);
                 let hook_id = handle.add_hook(Arc::new(move || {
-                    levels.lock_save_irq()[gsi as usize] = 1;
-                    pending.assert_gsi(gsi);
+                    if let Some(vm) = weak_vm.upgrade() {
+                        vm.route_gsi(gsi);
+                    }
                 }));
                 let mut table = self.vm.irqfds.lock_save_irq();
                 if table.len() >= MAX_IRQFDS {
@@ -1627,10 +2102,21 @@ impl FileOps for KvmVmFileOps {
                     *next = next.saturating_add(1);
                     id
                 } else {
+                    if argp >= KVM_MAX_VCPUS_SUPPORTED {
+                        return Err(KernelError::InvalidValue);
+                    }
                     argp as u32
                 };
-                let vcpu = Arc::new(KvmVcpu::new(self.vm.clone(), vcpu_id)?);
-                self.vm.register_vcpu(&vcpu);
+                if vcpu_id >= KVM_MAX_VCPUS_SUPPORTED as u32 {
+                    return Err(KernelError::InvalidValue);
+                }
+                let initial_mp_state = if vcpu_id == 0 || !self.vm.irqchip_enabled() {
+                    KvmMpState::Runnable
+                } else {
+                    KvmMpState::Uninitialized
+                };
+                let vcpu = Arc::new(KvmVcpu::new(self.vm.clone(), vcpu_id, initial_mp_state)?);
+                self.vm.register_vcpu(&vcpu)?;
                 let file = Arc::new(OpenFile::new(
                     Box::new(KvmVcpuFileOps { vcpu }),
                     OpenFlags::O_RDWR | OpenFlags::O_CLOEXEC,
@@ -1808,17 +2294,48 @@ impl FileOps for KvmVcpuFileOps {
                 Ok(handled)
             }
             KVM_GET_LAPIC => {
-                let copy = self.vcpu.state.lock_save_irq().lapic.clone();
-                copy_to_user_slice(&copy, UA::from_value(argp)).await?;
+                let bytes = {
+                    let mut st = self.vcpu.state.lock_save_irq();
+                    if self.vcpu.mailbox.has_pending() {
+                        self.vcpu.drain_mailbox_into(&mut st);
+                    }
+                    st.lapic.to_kvm_lapic_bytes()
+                };
+                copy_to_user_slice(&bytes, UA::from_value(argp)).await?;
                 Ok(0)
             }
             KVM_SET_LAPIC => {
-                let mut raw = vec![0u8; KVM_LAPIC_SIZE];
+                let mut raw = [0u8; LAPIC_STATE_SIZE];
                 copy_from_user_slice(UA::from_value(argp), &mut raw).await?;
-                self.vcpu.state.lock_save_irq().lapic.copy_from_slice(&raw);
+                {
+                    let mut st = self.vcpu.state.lock_save_irq();
+                    let apic_id = st.lapic.apic_id();
+                    st.lapic = LocalApic::from_kvm_lapic_bytes_with_id(&raw, apic_id);
+                    self.vcpu.sync_route(&st);
+                }
+                self.vcpu.wake();
                 Ok(0)
             }
-            x if x == KVM_RUN as usize => self.vcpu.run_loop(),
+            KVM_GET_MP_STATE => {
+                let raw = (self.vcpu.state.lock_save_irq().mp_state as u32).to_le_bytes();
+                copy_to_user_slice(&raw, UA::from_value(argp)).await?;
+                Ok(0)
+            }
+            KVM_SET_MP_STATE => {
+                let mut raw = [0u8; 4];
+                copy_from_user_slice(UA::from_value(argp), &mut raw).await?;
+                let next = KvmMpState::from_u32(u32::from_le_bytes(raw))
+                    .ok_or(KernelError::InvalidValue)?;
+                self.vcpu.state.lock_save_irq().mp_state = next;
+                self.vcpu.wake();
+                Ok(0)
+            }
+            KVM_NMI => {
+                self.vcpu.mailbox.post_nmi();
+                self.vcpu.wake();
+                Ok(0)
+            }
+            x if x == KVM_RUN as usize => self.vcpu.run_loop().await,
             KVM_GET_NESTED_STATE => {
                 let hdr_in = SingleFetchGuard::from_single_copy(
                     copy_from_user(TUA::<UserKvmNestedStateHeader>::from_value(argp)).await?,

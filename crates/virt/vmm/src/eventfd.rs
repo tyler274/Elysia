@@ -100,6 +100,88 @@ pub const fn matches_mmio_ioeventfd(
     }
 }
 
+/// Decodes a clean-room subset of x86-64 `MOV reg, [mem]` instructions used for
+/// xAPIC MMIO register reads.
+///
+/// Returns `Some((width_bytes, dst_gpr_idx, insn_len))` where `dst_gpr_idx`
+/// uses architectural encoding order (`0 = rax, 1 = rcx, ..., 15 = r15`).
+#[must_use]
+pub fn decode_x86_mov_read_dest(insn: &[u8]) -> Option<(u32, usize, usize)> {
+    let mut i = 0usize;
+    let mut op_size_16 = false;
+    let mut rex = 0u8;
+
+    while i < insn.len() {
+        let b = insn[i];
+        match b {
+            0x66 => {
+                op_size_16 = true;
+                i += 1;
+            }
+            0x40..=0x4F => {
+                rex = b;
+                i += 1;
+            }
+            _ => break,
+        }
+    }
+    if i >= insn.len() {
+        return None;
+    }
+    let opcode = insn[i];
+    i += 1;
+    if opcode != 0x8B && opcode != 0x8A {
+        return None;
+    }
+    if i >= insn.len() {
+        return None;
+    }
+    let modrm = insn[i];
+    i += 1;
+    let mode = (modrm >> 6) & 0x3;
+    let reg_field = ((modrm >> 3) & 0x7) as usize;
+    let rm = modrm & 0x7;
+    if mode == 0b11 {
+        return None;
+    }
+    if rm == 0b100 {
+        if i >= insn.len() {
+            return None;
+        }
+        let sib = insn[i];
+        i += 1;
+        if mode == 0 && (sib & 0x7) == 0b101 {
+            i = i.checked_add(4)?;
+        }
+    } else if mode == 0 && rm == 0b101 {
+        i = i.checked_add(4)?;
+    }
+    match mode {
+        1 => i = i.checked_add(1)?,
+        2 => i = i.checked_add(4)?,
+        _ => {}
+    }
+    if i > insn.len() {
+        return None;
+    }
+    let rex_w = (rex & 0x08) != 0;
+    let rex_r = ((rex & 0x04) != 0) as usize;
+    let dst_idx = (rex_r << 3) | reg_field;
+    if dst_idx >= 16 {
+        return None;
+    }
+    let width = if opcode == 0x8A {
+        1
+    } else if rex_w {
+        8
+    } else if op_size_16 {
+        2
+    } else {
+        4
+    };
+    Some((width, dst_idx, i))
+}
+
 /// Decodes a clean-room subset of x86-64 `MOV [mem], reg/imm` instructions used
 /// for MMIO doorbell writes under `KVM_IOEVENTFD_FLAG_DATAMATCH`.
 ///
@@ -485,5 +567,11 @@ mod tests {
             0xD000_0050,
             None
         ));
+        assert_eq!(decode_x86_mov_read_dest(&[0x8B, 0x03]), Some((4, 0, 2)));
+        assert_eq!(
+            decode_x86_mov_read_dest(&[0x44, 0x8B, 0x00]),
+            Some((4, 8, 3))
+        );
+        assert_eq!(decode_x86_mov_read_dest(&[0x89, 0x03]), None);
     }
 }

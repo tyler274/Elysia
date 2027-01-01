@@ -392,16 +392,30 @@ pub fn set_msrs_batch(
     Ok(handled)
 }
 
+/// Encodes an AMD SVM `EVENTINJ` word for Non-Maskable Interrupt (`NMI`) delivery
+/// (`valid = 1`, `type = 2`, `vector = 0`).
+#[must_use]
+pub const fn encode_nmi_event_inj() -> u64 {
+    (1u64 << 31) | (2u64 << 8)
+}
+
+/// Returns the updated `v_tpr_int_ctl` word with virtual interrupt window armed
+/// (`V_IRQ = 1`, `V_INTR_VECTOR = vector`).
+#[must_use]
+pub const fn arm_vintr_ctl(v_tpr_int_ctl: u64, vector: u8) -> u64 {
+    const V_IRQ: u64 = 1u64 << 8;
+    const V_VEC_MASK: u64 = 0xFFu64 << 32;
+    (v_tpr_int_ctl & !V_VEC_MASK) | V_IRQ | ((vector as u64) << 32)
+}
+
 /// Evaluates `KVM_CHECK_EXTENSION` capability queries.
-///
-/// `KVM_CAP_NR_VCPUS` and `KVM_CAP_MAX_VCPUS` intentionally remain `1` until
-/// per-vCPU LAPIC interrupt routing, INIT-SIPI-SIPI AP bring-up, and inter-vCPU
-/// IPI delivery are implemented in `drivers::vmm::kvm`.
 #[must_use]
 pub const fn check_kvm_extension(cap: usize) -> usize {
     match cap {
-        KVM_CAP_IRQCHIP | 3 | KVM_CAP_EXT_CPUID | KVM_CAP_NR_VCPUS | KVM_CAP_IRQFD
-        | KVM_CAP_PIT2 | KVM_CAP_IOEVENTFD | KVM_CAP_MAX_VCPUS => 1,
+        KVM_CAP_IRQCHIP | 3 | KVM_CAP_EXT_CPUID | KVM_CAP_MP_STATE | KVM_CAP_IRQFD
+        | KVM_CAP_PIT2 | KVM_CAP_IOEVENTFD => 1,
+        KVM_CAP_NR_VCPUS => KVM_DEFAULT_NR_VCPUS,
+        KVM_CAP_MAX_VCPUS => KVM_MAX_VCPUS_SUPPORTED,
         KVM_CAP_NESTED_STATE => KVM_STATE_NESTED_SVM_MAX_SIZE,
         _ => 0,
     }
@@ -923,8 +937,14 @@ mod tests {
         let fields = vmcb_seg_to_fields(seg);
         assert_eq!(fields_to_vmcb_seg(fields), seg);
         assert_eq!(check_kvm_extension(KVM_CAP_IRQCHIP), 1);
-        assert_eq!(check_kvm_extension(KVM_CAP_NR_VCPUS), 1);
-        assert_eq!(check_kvm_extension(KVM_CAP_MAX_VCPUS), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_MP_STATE), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_NR_VCPUS), KVM_DEFAULT_NR_VCPUS);
+        assert_eq!(
+            check_kvm_extension(KVM_CAP_MAX_VCPUS),
+            KVM_MAX_VCPUS_SUPPORTED
+        );
+        assert_eq!(encode_nmi_event_inj(), (1u64 << 31) | (2u64 << 8));
+        assert_eq!(arm_vintr_ctl(0x0000_0005, 0x42), 0x0000_0042_0000_0105);
         assert_eq!(KVM_CAP_MP_STATE, 14);
         assert_eq!(KVM_GET_MP_STATE, 0x8004_AE98);
         assert_eq!(KVM_SET_MP_STATE, 0x4004_AE99);
