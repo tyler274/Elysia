@@ -231,11 +231,13 @@ pub struct ITimers {
     pub posix: itimer::PosixTimerTable,
 }
 
+type FsEntry = (Arc<dyn Inode>, PathBuf);
+
 /// Per-task handle to a potentially shared `(Inode, PathBuf)` entry (`cwd` or `root`).
 ///
 /// Lock order is strictly acyclic: outer slot lock -> inner entry lock.
 pub struct FsEntryHandle {
-    slot: SpinLock<Arc<SpinLock<(Arc<dyn Inode>, PathBuf)>>>,
+    slot: SpinLock<Arc<SpinLock<FsEntry>>>,
 }
 
 impl FsEntryHandle {
@@ -257,8 +259,7 @@ impl FsEntryHandle {
 
     pub fn get(&self) -> (Arc<dyn Inode>, PathBuf) {
         let inner = self.slot.lock_save_irq().clone();
-        let entry = inner.lock_save_irq().clone();
-        entry
+        inner.lock_save_irq().clone()
     }
 
     pub fn set(&self, entry: (Arc<dyn Inode>, PathBuf)) {
