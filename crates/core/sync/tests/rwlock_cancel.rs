@@ -158,7 +158,7 @@ fn reentrant_waker_drop_and_wake_run_outside_spinlock() {
 
     // 1. Displaced waker on repoll drops outside spinlock.
     let (w_disp, woke_disp, dropped_disp) = make_reentrant_waker(&rw);
-    let mut fut_disp = pin!(rw.write());
+    let mut fut_disp = Box::pin(rw.write());
     assert!(
         fut_disp
             .as_mut()
