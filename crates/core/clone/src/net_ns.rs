@@ -26,6 +26,9 @@ pub const LO_IPV4_PREFIX_LEN: u8 = 8;
 /// Loopback interface MTU.
 pub const LO_MTU: u32 = 65_536;
 
+/// Default loopback IPv4 netmask (`255.0.0.0`).
+pub const LO_IPV4_NETMASK: [u8; 4] = [255, 0, 0, 0];
+
 /// Transport protocol tracked in a network namespace port table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetProto {
@@ -89,7 +92,10 @@ pub const fn allows_loopback_only_ipv4(addr: [u8; 4]) -> bool {
 /// Fixed-capacity network namespace state for non-initial `CLONE_NEWNET` tasks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetNamespace {
-    lo_up: bool,
+    lo_flags: u16,
+    lo_ipv4: [u8; 4],
+    lo_netmask: [u8; 4],
+    lo_mtu: u32,
     ephemeral_cursor: u16,
     bindings: [PortBinding; MAX_NET_NS_BINDINGS],
     len: usize,
@@ -102,11 +108,30 @@ impl Default for NetNamespace {
 }
 
 impl NetNamespace {
-    /// Creates an isolated network namespace containing only loopback (`lo`).
+    /// Creates an isolated network namespace containing only loopback (`lo`)
+    /// initially down (`IFF_LOOPBACK` only), matching Linux `network_namespaces(7)`.
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            lo_up: true,
+            lo_flags: crate::ifreq::LO_ISOLATED_FLAGS,
+            lo_ipv4: LO_IPV4_ADDR,
+            lo_netmask: LO_IPV4_NETMASK,
+            lo_mtu: LO_MTU,
+            ephemeral_cursor: 0,
+            bindings: [EMPTY_BINDING; MAX_NET_NS_BINDINGS],
+            len: 0,
+        }
+    }
+
+    /// Creates the initial root network namespace with loopback (`lo`) up
+    /// (`IFF_UP | IFF_LOOPBACK | IFF_RUNNING`).
+    #[must_use]
+    pub const fn new_root() -> Self {
+        Self {
+            lo_flags: crate::ifreq::LO_ROOT_FLAGS,
+            lo_ipv4: LO_IPV4_ADDR,
+            lo_netmask: LO_IPV4_NETMASK,
+            lo_mtu: LO_MTU,
             ephemeral_cursor: 0,
             bindings: [EMPTY_BINDING; MAX_NET_NS_BINDINGS],
             len: 0,
@@ -116,12 +141,67 @@ impl NetNamespace {
     /// Returns whether the namespace's loopback interface (`lo`) is up.
     #[must_use]
     pub const fn is_lo_up(&self) -> bool {
-        self.lo_up
+        (self.lo_flags & crate::ifreq::IFF_UP) != 0
+    }
+
+    /// Returns the current Linux `IFF_*` flag bitmask of loopback (`lo`).
+    #[must_use]
+    pub const fn lo_flags(&self) -> u16 {
+        self.lo_flags
+    }
+
+    /// Applies requested `SIOCSIFFLAGS` bits to loopback (`lo`), always
+    /// preserving `IFF_LOOPBACK` and keeping `IFF_RUNNING` synced with `IFF_UP`.
+    pub fn apply_lo_flags(&mut self, requested: u16) {
+        self.set_lo_up((requested & crate::ifreq::IFF_UP) != 0);
     }
 
     /// Updates the administrative state of the namespace's loopback interface.
     pub fn set_lo_up(&mut self, up: bool) {
-        self.lo_up = up;
+        self.lo_flags = if up {
+            crate::ifreq::LO_ROOT_FLAGS
+        } else {
+            crate::ifreq::LO_ISOLATED_FLAGS
+        };
+    }
+
+    /// Returns the configured IPv4 address of loopback (`lo`).
+    #[must_use]
+    pub const fn lo_ipv4(&self) -> [u8; 4] {
+        self.lo_ipv4
+    }
+
+    /// Sets the IPv4 address of loopback (`lo`).
+    pub fn set_lo_ipv4(&mut self, addr: [u8; 4]) {
+        self.lo_ipv4 = addr;
+    }
+
+    /// Returns the configured IPv4 netmask of loopback (`lo`).
+    #[must_use]
+    pub const fn lo_netmask(&self) -> [u8; 4] {
+        self.lo_netmask
+    }
+
+    /// Sets the IPv4 netmask of loopback (`lo`).
+    pub fn set_lo_netmask(&mut self, mask: [u8; 4]) {
+        self.lo_netmask = mask;
+    }
+
+    /// Returns the CIDR prefix length corresponding to [`Self::lo_netmask`].
+    #[must_use]
+    pub const fn lo_prefix_len(&self) -> u8 {
+        u32::from_be_bytes(self.lo_netmask).leading_ones() as u8
+    }
+
+    /// Returns the configured MTU of loopback (`lo`).
+    #[must_use]
+    pub const fn lo_mtu(&self) -> u32 {
+        self.lo_mtu
+    }
+
+    /// Sets the MTU of loopback (`lo`).
+    pub fn set_lo_mtu(&mut self, mtu: u32) {
+        self.lo_mtu = mtu;
     }
 
     /// Returns the number of active port bindings in this namespace.
@@ -140,7 +220,7 @@ impl NetNamespace {
     /// topology.
     #[must_use]
     pub const fn allows_ipv4_dest(&self, addr: [u8; 4]) -> bool {
-        self.lo_up && allows_loopback_only_ipv4(addr)
+        self.is_lo_up() && allows_loopback_only_ipv4(addr)
     }
 
     /// Allocates the next ephemeral port cursor inside this namespace.
@@ -312,6 +392,8 @@ mod tests {
             Err(NetNsError::NetworkUnreachable)
         );
         assert!(!ns_a.allows_ipv4_dest([10, 0, 2, 2]));
+        assert!(!ns_a.allows_ipv4_dest([127, 0, 0, 1]));
+        ns_a.set_lo_up(true);
         assert!(ns_a.allows_ipv4_dest([127, 0, 0, 1]));
 
         // Unbinding releases slot.

@@ -257,7 +257,12 @@ impl<T: SocketOps> FileOps for T {
         Err(KernelError::NotSupported)
     }
     async fn ioctl(&mut self, ctx: &mut FileCtx, request: usize, argp: usize) -> Result<usize> {
-        SocketOps::ioctl(self, ctx, request, argp).await
+        match SocketOps::ioctl(self, ctx, request, argp).await {
+            Err(KernelError::NotATty) if clone::ifreq::is_netdev_ifreq_ioctl(request) => {
+                crate::net::handle_ifreq_ioctl(request, argp).await
+            }
+            other => other,
+        }
     }
     fn as_socket(&mut self) -> Option<&mut dyn SocketOps> {
         Some(self)

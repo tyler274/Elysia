@@ -7,6 +7,7 @@
 
 use bitflags::bitflags;
 
+pub mod ifreq;
 pub mod ipc_ns;
 pub mod net_ns;
 pub mod pid_ns;

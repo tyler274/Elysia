@@ -123,11 +123,11 @@ pub fn delete_if(ifindex: u32, cap: bool) -> Result<()> {
 use net_msg::rtnetlink::{
     ARPHRD_ETHER, ARPHRD_LOOPBACK, ARPHRD_NONE, DelLinkTarget, IF_OPER_DOWN,
     IF_OPER_LOWERLAYERDOWN, IF_OPER_UNKNOWN, IF_OPER_UP, IFA_F_PERMANENT, IFF_BROADCAST,
-    IFF_LOOPBACK, IFF_LOWER_UP, IFF_MULTICAST, IFF_RUNNING, IFF_UP, Ipv4AddrSpec, Ipv4RouteSpec,
-    LinkSpec, NLM_F_ACK, NLM_F_DUMP, NLMSG_HDR_LEN, NewLinkOp, RT_SCOPE_HOST, RT_SCOPE_UNIVERSE,
-    RTM_DELLINK, RTM_GETADDR, RTM_GETLINK, RTM_GETROUTE, RTM_NEWLINK, decode_nlmsg_hdr,
-    encode_nlmsg_done, encode_nlmsg_error_for_req, encode_rtm_newaddr_v4, encode_rtm_newlink,
-    encode_rtm_newroute_v4, ipv4_broadcast, parse_rtm_dellink, parse_rtm_newlink,
+    IFF_LOWER_UP, IFF_MULTICAST, IFF_RUNNING, IFF_UP, Ipv4AddrSpec, Ipv4RouteSpec, LinkSpec,
+    NLM_F_ACK, NLM_F_DUMP, NLMSG_HDR_LEN, NewLinkOp, RT_SCOPE_HOST, RT_SCOPE_UNIVERSE, RTM_DELLINK,
+    RTM_GETADDR, RTM_GETLINK, RTM_GETROUTE, RTM_NEWLINK, decode_nlmsg_hdr, encode_nlmsg_done,
+    encode_nlmsg_error_for_req, encode_rtm_newaddr_v4, encode_rtm_newlink, encode_rtm_newroute_v4,
+    ipv4_broadcast, parse_rtm_dellink, parse_rtm_newlink,
 };
 
 fn kernel_err_to_nlerrno(err: KernelError) -> i32 {
@@ -243,9 +243,15 @@ impl RtNetlinkSocket {
     }
 
     fn dump_links(&self, seq: u32, reply_pid: u32) {
-        let lo_flags = match self.net_ns.as_ref() {
-            Some(ns) if !ns.state.lock_save_irq().is_lo_up() => IFF_LOOPBACK,
-            _ => IFF_UP | IFF_LOOPBACK | IFF_RUNNING,
+        let (lo_flags, lo_mtu) = match self.net_ns.as_ref() {
+            Some(ns) => {
+                let st = ns.state.lock_save_irq();
+                (st.lo_flags() as u32, st.lo_mtu())
+            }
+            None => {
+                let st = crate::net::root_net_ns().lock_save_irq();
+                (st.lo_flags() as u32, st.lo_mtu())
+            }
         };
         let lo = encode_rtm_newlink(
             seq,
@@ -255,7 +261,7 @@ impl RtNetlinkSocket {
                 ifi_type: ARPHRD_LOOPBACK,
                 flags: lo_flags,
                 name: "lo",
-                mtu: clone::net_ns::LO_MTU,
+                mtu: lo_mtu,
                 operstate: IF_OPER_UNKNOWN,
                 address: Some([0; 6]),
                 broadcast: Some([0; 6]),
@@ -325,13 +331,23 @@ impl RtNetlinkSocket {
     }
 
     fn dump_addrs(&self, seq: u32, reply_pid: u32) {
+        let (lo_addr, lo_prefix) = match self.net_ns.as_ref() {
+            Some(ns) => {
+                let st = ns.state.lock_save_irq();
+                (st.lo_ipv4(), st.lo_prefix_len())
+            }
+            None => {
+                let st = crate::net::root_net_ns().lock_save_irq();
+                (st.lo_ipv4(), st.lo_prefix_len())
+            }
+        };
         let lo = encode_rtm_newaddr_v4(
             seq,
             reply_pid,
             Ipv4AddrSpec {
                 ifindex: clone::net_ns::LO_IFINDEX,
-                addr: clone::net_ns::LO_IPV4_ADDR,
-                prefix_len: clone::net_ns::LO_IPV4_PREFIX_LEN,
+                addr: lo_addr,
+                prefix_len: lo_prefix,
                 scope: RT_SCOPE_HOST,
                 flags: IFA_F_PERMANENT,
                 label: "lo",
