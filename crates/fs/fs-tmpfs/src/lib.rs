@@ -1329,13 +1329,12 @@ where
         let (next, free) = unlink_nlinks_transition(attr.nlinks);
         attr.nlinks = next;
         free
-    } else if let Some(sock) = any.downcast_ref::<TmpFsSocketInode<C>>() {
+    } else {
+        let sock = any.downcast_ref::<TmpFsSocketInode<C>>()?;
         let mut attr = sock.attr.lock_save_irq();
         let (next, free) = unlink_nlinks_transition(attr.nlinks);
         attr.nlinks = next;
         free
-    } else {
-        return None;
     };
     Some(should_free)
 }
@@ -2441,7 +2440,7 @@ mod tests {
             .create("ci", FileType::Directory, dir_mode, None)
             .await
             .expect("ci");
-        ci.set_case_sensitivity(CaseSensitivity::CaseInsensitive)
+        ci.set_case_sensitivity(CaseSensitivity::Insensitive)
             .expect("casefold");
         let f = ci
             .create("foo", FileType::File, file_mode, None)
