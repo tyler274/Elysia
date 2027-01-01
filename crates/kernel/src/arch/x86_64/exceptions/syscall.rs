@@ -1094,6 +1094,17 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             .await
         }
         234 => sys_tgkill(&ctx, arg1 as _, arg2 as _, arg3.into()),
+        239 => {
+            crate::memory::mempolicy::sys_get_mempolicy(
+                &ctx,
+                TUA::from_value(arg1 as _),
+                UA::from_value(arg2 as _),
+                arg3 as _,
+                UA::from_value(arg4 as _),
+                arg5,
+            )
+            .await
+        }
         247 => {
             sys_waitid(
                 &ctx,
