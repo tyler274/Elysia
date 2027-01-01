@@ -646,30 +646,31 @@ where
 
         let new_name = new_name.to_owned();
         if old_parent.id() == self.id() {
-            let case_mode = *self.case_sensitivity.lock_save_irq();
-            let mut entries = self.entries.lock_save_irq();
-            let target_idx = find_dir_entry_idx(case_mode, &entries.items, &new_name)?;
-            if no_replace && target_idx.is_some() {
-                return Err(FsError::AlreadyExists.into());
-            }
+            let replaced = {
+                let case_mode = *self.case_sensitivity.lock_save_irq();
+                let mut entries = self.entries.lock_save_irq();
+                let target_idx = find_dir_entry_idx(case_mode, &entries.items, &new_name)?;
+                if no_replace && target_idx.is_some() {
+                    return Err(FsError::AlreadyExists.into());
+                }
 
-            let source_idx = find_dir_entry_idx(case_mode, &entries.items, old_name)?
-                .ok_or(FsError::NotFound)?;
+                let source_idx = find_dir_entry_idx(case_mode, &entries.items, old_name)?
+                    .ok_or(FsError::NotFound)?;
 
-            let replaced = if let Some(target_idx) = target_idx
-                && target_idx != source_idx
-            {
-                validate_rename_replace(
-                    entries.items[source_idx].kind,
-                    &entries.items[target_idx],
-                )?;
-                entries.items[source_idx].name = new_name;
-                Some(entries.items.remove(target_idx).inode)
-            } else {
-                entries.items[source_idx].name = new_name;
-                None
+                if let Some(target_idx) = target_idx
+                    && target_idx != source_idx
+                {
+                    validate_rename_replace(
+                        entries.items[source_idx].kind,
+                        &entries.items[target_idx],
+                    )?;
+                    entries.items[source_idx].name = new_name;
+                    Some(entries.items.remove(target_idx).inode)
+                } else {
+                    entries.items[source_idx].name = new_name;
+                    None
+                }
             };
-            drop(entries);
             if let Some(removed_inode) = replaced {
                 release_removed_inode(&self.fs, &removed_inode).await;
             }
@@ -682,55 +683,56 @@ where
         let old_case_mode = *old_parent.case_sensitivity.lock_save_irq();
         let new_case_mode = *self.case_sensitivity.lock_save_irq();
 
-        // prevent deadlocks
-        let (mut lock1, mut lock2) = if old_parent.id().inode_id() > self.id().inode_id() {
-            (
-                old_parent.entries.lock_save_irq(),
-                self.entries.lock_save_irq(),
-            )
-        } else {
-            (
-                self.entries.lock_save_irq(),
-                old_parent.entries.lock_save_irq(),
-            )
-        };
+        let (moved_dir, replaced) = {
+            // prevent deadlocks
+            let (mut lock1, mut lock2) = if old_parent.id().inode_id() > self.id().inode_id() {
+                (
+                    old_parent.entries.lock_save_irq(),
+                    self.entries.lock_save_irq(),
+                )
+            } else {
+                (
+                    self.entries.lock_save_irq(),
+                    old_parent.entries.lock_save_irq(),
+                )
+            };
 
-        let (old_parent, new_parent) = if old_parent.id().inode_id() > self.id().inode_id() {
-            (&mut lock1, &mut lock2)
-        } else {
-            (&mut lock2, &mut lock1)
-        };
+            let (old_parent, new_parent) = if old_parent.id().inode_id() > self.id().inode_id() {
+                (&mut lock1, &mut lock2)
+            } else {
+                (&mut lock2, &mut lock1)
+            };
 
-        let target_idx = find_dir_entry_idx(new_case_mode, &new_parent.items, &new_name)?;
-        if no_replace && target_idx.is_some() {
-            return Err(FsError::AlreadyExists.into());
-        }
-        let source_idx = find_dir_entry_idx(old_case_mode, &old_parent.items, old_name)?
-            .ok_or(FsError::NotFound)?;
-        if !new_parent.has_cookie_room() {
-            return Err(FsError::OutOfBounds.into());
-        }
-        let replaced = if let Some(target_idx) = target_idx {
-            validate_rename_replace(
-                old_parent.items[source_idx].kind,
-                &new_parent.items[target_idx],
-            )?;
-            Some(new_parent.items.remove(target_idx).inode)
-        } else {
-            None
-        };
+            let target_idx = find_dir_entry_idx(new_case_mode, &new_parent.items, &new_name)?;
+            if no_replace && target_idx.is_some() {
+                return Err(FsError::AlreadyExists.into());
+            }
+            let source_idx = find_dir_entry_idx(old_case_mode, &old_parent.items, old_name)?
+                .ok_or(FsError::NotFound)?;
+            if !new_parent.has_cookie_room() {
+                return Err(FsError::OutOfBounds.into());
+            }
+            let replaced = if let Some(target_idx) = target_idx {
+                validate_rename_replace(
+                    old_parent.items[source_idx].kind,
+                    &new_parent.items[target_idx],
+                )?;
+                Some(new_parent.items.remove(target_idx).inode)
+            } else {
+                None
+            };
 
-        let mut entry = old_parent.items.remove(source_idx);
-        entry.name = new_name;
-        entry.cookie = new_parent.alloc_cookie();
-        let moved_dir = if entry.kind == FileType::Directory {
-            Arc::downcast::<TmpFsDirInode<C, G, T>>(entry.inode.clone()).ok()
-        } else {
-            None
+            let mut entry = old_parent.items.remove(source_idx);
+            entry.name = new_name;
+            entry.cookie = new_parent.alloc_cookie();
+            let moved_dir = if entry.kind == FileType::Directory {
+                Arc::downcast::<TmpFsDirInode<C, G, T>>(entry.inode.clone()).ok()
+            } else {
+                None
+            };
+            new_parent.items.push(entry);
+            (moved_dir, replaced)
         };
-        new_parent.items.push(entry);
-        drop(lock1);
-        drop(lock2);
         if let Some(dir) = moved_dir {
             *dir.parent.lock_save_irq() = self.this.clone();
         }
