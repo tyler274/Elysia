@@ -2,8 +2,8 @@
 //!
 //! Exposes a bounded PTY slot allocator, fixed `/ptmx` character device
 //! (`5:2`), and dynamically allocated `/dev/pts/<N>` slave nodes (`136:N`).
-//! Mutating directory operations (`mkdir`, `chmod`) fail closed with
-//! [`KernelError::NotPermitted`] (`EPERM`) instead of `ENOSYS`.
+//! Mutating directory operations (`mkdir`, `unlink`, directory `setattr`)
+//! fail closed with [`KernelError::NotPermitted`] (`EPERM`) instead of `ENOSYS`.
 
 use alloc::{
     boxed::Box,
@@ -93,7 +93,7 @@ impl DevPtsSlots {
 /// Bounded in-memory `devpts` pseudo-filesystem mounted at `/dev/pts`.
 pub struct DevPtsFs<C: CpuOps> {
     root: Arc<DevPtsRoot<C>>,
-    ptmx: Arc<DevPtsPtmx>,
+    ptmx: Arc<DevPtsPtmx<C>>,
     allocated: SpinLock<DevPtsSlots, C>,
 }
 
@@ -101,8 +101,15 @@ impl<C: CpuOps + Send + Sync + 'static> DevPtsFs<C> {
     /// Creates a new [`DevPtsFs`] instance containing `/ptmx`.
     #[must_use]
     pub fn new() -> Arc<Self> {
+        let ptmx_id = InodeId::from_fsid_and_inodeid(DEVPTS_FS_ID, 1);
         let ptmx = Arc::new(DevPtsPtmx {
-            id: InodeId::from_fsid_and_inodeid(DEVPTS_FS_ID, 1),
+            id: ptmx_id,
+            attr: SpinLock::new(FileAttr {
+                id: ptmx_id,
+                file_type: FileType::CharDevice(PTMX_DEV),
+                permissions: FilePermissions::from_bits_retain(0o666),
+                ..FileAttr::default()
+            }),
         });
         Arc::new_cyclic(|this| {
             let root = Arc::new(DevPtsRoot {
@@ -219,12 +226,13 @@ impl<C: CpuOps + Send + Sync + 'static> Filesystem for DevPtsFs<C> {
 
 struct DevPtsRoot<C: CpuOps> {
     id: InodeId,
-    ptmx: Arc<DevPtsPtmx>,
+    ptmx: Arc<DevPtsPtmx<C>>,
     fs: Weak<DevPtsFs<C>>,
 }
 
-struct DevPtsPtmx {
+struct DevPtsPtmx<C: CpuOps> {
     id: InodeId,
+    attr: SpinLock<FileAttr, C>,
 }
 
 struct DevPtsSlave<C: CpuOps> {
@@ -387,7 +395,7 @@ impl<C: CpuOps + Send + Sync + 'static> Inode for DevPtsSlave<C> {
 }
 
 #[async_trait]
-impl Inode for DevPtsPtmx {
+impl<C: CpuOps + Send + Sync + 'static> Inode for DevPtsPtmx<C> {
     fn id(&self) -> InodeId {
         self.id
     }
@@ -397,16 +405,18 @@ impl Inode for DevPtsPtmx {
     }
 
     async fn getattr(&self) -> Result<FileAttr> {
-        Ok(FileAttr {
-            id: self.id,
-            file_type: FileType::CharDevice(PTMX_DEV),
-            permissions: FilePermissions::from_bits_retain(0o666),
-            ..FileAttr::default()
-        })
+        Ok(self.attr.lock_save_irq().clone())
     }
 
-    async fn setattr(&self, _attr: FileAttr) -> Result<()> {
-        Err(KernelError::NotPermitted)
+    async fn setattr(&self, attr: FileAttr) -> Result<()> {
+        let mut cur = self.attr.lock_save_irq();
+        cur.permissions = attr.permissions;
+        cur.uid = attr.uid;
+        cur.gid = attr.gid;
+        cur.atime = attr.atime;
+        cur.mtime = attr.mtime;
+        cur.ctime = attr.ctime;
+        Ok(())
     }
 
     async fn create(
@@ -468,10 +478,26 @@ mod tests {
             root.setattr(root.getattr().await.expect("attr")).await,
             Err(KernelError::NotPermitted)
         );
-        assert_eq!(
-            ptmx.setattr(ptmx.getattr().await.expect("attr")).await,
-            Err(KernelError::NotPermitted)
-        );
+        let ptmx_orig = ptmx.getattr().await.expect("ptmx attr");
+        let mut ptmx_new = ptmx_orig.clone();
+        ptmx_new.id = InodeId::from_fsid_and_inodeid(DEVPTS_FS_ID, 999);
+        ptmx_new.file_type = FileType::File;
+        ptmx_new.permissions = FilePermissions::from_bits_retain(0o600);
+        ptmx_new.uid = Uid::new(30001);
+        ptmx_new.gid = Gid::new(30002);
+        ptmx_new.atime = Duration::from_secs(10);
+        ptmx_new.mtime = Duration::from_secs(20);
+        ptmx_new.ctime = Duration::from_secs(30);
+        ptmx.setattr(ptmx_new).await.expect("ptmx setattr");
+        let ptmx_updated = ptmx.getattr().await.expect("ptmx updated attr");
+        assert_eq!(ptmx_updated.id, ptmx_orig.id);
+        assert_eq!(ptmx_updated.file_type, FileType::CharDevice(PTMX_DEV));
+        assert_eq!(ptmx_updated.permissions.bits(), 0o600);
+        assert_eq!(ptmx_updated.uid, Uid::new(30001));
+        assert_eq!(ptmx_updated.gid, Gid::new(30002));
+        assert_eq!(ptmx_updated.atime, Duration::from_secs(10));
+        assert_eq!(ptmx_updated.mtime, Duration::from_secs(20));
+        assert_eq!(ptmx_updated.ctime, Duration::from_secs(30));
 
         let mut s = root.readdir(0).await.expect("readdir");
         assert_eq!(
