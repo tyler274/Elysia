@@ -11,7 +11,7 @@ pub mod wireguard;
 use crate::drivers::timer::now;
 #[cfg(target_arch = "x86_64")]
 use crate::drivers::virtio::net::VirtioNetDevice;
-use crate::memory::uaccess::{copy_from_user, copy_from_user_slice};
+use crate::memory::uaccess::{copy_from_user, copy_from_user_slice, copy_to_user_slice};
 use crate::sync::OnceLock;
 use crate::sync::SpinLock;
 use alloc::boxed::Box;
@@ -90,6 +90,69 @@ pub(crate) fn ipv4_octets(addr: IpAddress) -> Result<[u8; 4], KernelError> {
         IpAddress::Ipv4(v4) => Ok(v4.octets()),
         _ => Err(KernelError::AddressFamilyNotSupported),
     }
+}
+
+static ROOT_NET_NS: OnceLock<SpinLock<clone::net_ns::NetNamespace>> = OnceLock::new();
+
+pub(crate) fn root_net_ns() -> &'static SpinLock<clone::net_ns::NetNamespace> {
+    ROOT_NET_NS.get_or_init(|| SpinLock::new(clone::net_ns::NetNamespace::new_root()))
+}
+
+const fn map_ifreq_err(err: clone::ifreq::IfreqError) -> KernelError {
+    match err {
+        clone::ifreq::IfreqError::NotFound => KernelError::Fs(elysia_lib::error::FsError::NoDevice),
+        clone::ifreq::IfreqError::PermissionDenied => KernelError::NotPermitted,
+        clone::ifreq::IfreqError::InvalidValue => KernelError::InvalidValue,
+        clone::ifreq::IfreqError::Unsupported => KernelError::NotATty,
+    }
+}
+
+fn caller_has_ifreq_net_admin(task: &crate::process::Task, is_isolated_net_ns: bool) -> bool {
+    let cap = elysia_lib::proc::caps::CapabilitiesFlags::CAP_NET_ADMIN;
+    if crate::process::landlock::check_capability(task, cap.bits().trailing_zeros()).is_err() {
+        return false;
+    }
+    let creds_ok = {
+        let creds = task.creds.lock_save_irq();
+        let euid: u32 = creds.euid().into();
+        euid == 0 || creds.caps().check_capable(cap).is_ok()
+    };
+    creds_ok || (is_isolated_net_ns && task.in_user_ns.load(core::sync::atomic::Ordering::Acquire))
+}
+
+/// Handles Linux loopback `ifreq` socket ioctls (`SIOCGIF*` / `SIOCSIF*`)
+/// scoped to the caller's network namespace.
+pub(crate) async fn handle_ifreq_ioctl(request: usize, argp: usize) -> Result<usize, KernelError> {
+    if argp == 0 {
+        return Err(KernelError::Fault);
+    }
+    let uaddr = UA::from_value(argp);
+    let mut raw = [0u8; clone::ifreq::IFREQ_SIZE];
+    copy_from_user_slice(uaddr, &mut raw).await?;
+
+    let task = crate::sched::current_work();
+    let net_ns = task.net_ns.lock_save_irq().clone();
+    let is_net_admin = caller_has_ifreq_net_admin(&task, net_ns.is_some());
+    let copy_back = match net_ns {
+        Some(ns) => clone::ifreq::handle_ifreq(
+            &mut ns.state.lock_save_irq(),
+            request,
+            &mut raw,
+            is_net_admin,
+        ),
+        None => clone::ifreq::handle_ifreq(
+            &mut root_net_ns().lock_save_irq(),
+            request,
+            &mut raw,
+            is_net_admin,
+        ),
+    }
+    .map_err(map_ifreq_err)?;
+
+    if copy_back {
+        copy_to_user_slice(&raw, uaddr).await?;
+    }
+    Ok(0)
 }
 
 pub(crate) const fn map_net_ns_err(err: clone::net_ns::NetNsError) -> KernelError {
