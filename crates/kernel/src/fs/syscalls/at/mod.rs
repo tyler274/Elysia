@@ -95,7 +95,7 @@ pub(super) async fn resolve_start_mnt(dirfd: Fd, path: &Path, task: &Arc<Task>) 
     if path.is_absolute() {
         mount::ROOT_MOUNT_ID
     } else if dirfd.is_atcwd() {
-        let cwd = alloc::string::String::from(task.cwd.get().1.as_str());
+        let cwd = alloc::string::String::from(task.fs.cwd_path().as_str());
         VFS.resolve_start_mnt(Some(&cwd), task).await
     } else {
         let (mnt_id, base_abs) = match task.fd_table.shared().lock_save_irq().get(dirfd) {
@@ -123,7 +123,7 @@ pub(super) async fn resolve_path_flags_with_mnt(
     // simply return the inode that dirfd refers to
     if flags.contains(AtFlags::AT_EMPTY_PATH) && path.as_str().is_empty() {
         return Ok(if dirfd.is_atcwd() {
-            let (inode, cwd) = task.cwd.get();
+            let (inode, cwd) = task.fs.cwd();
             let mnt = VFS.resolve_start_mnt(Some(cwd.as_str()), task).await;
             (inode, mnt)
         } else {

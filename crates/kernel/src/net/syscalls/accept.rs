@@ -54,10 +54,7 @@ pub async fn sys_accept4(
     let open_file = OpenFile::new(new_socket, open_flags);
     let new_fd = ctx
         .shared()
-        .fd_table
-        .shared()
-        .lock_save_irq()
-        .insert_with_flags(alloc::sync::Arc::new(open_file), fd_flags)?;
+        .alloc_fd(alloc::sync::Arc::new(open_file), fd_flags)?;
     if let Some(addrlen_val) = req_addrlen {
         let bytes = socket_addr.to_bytes();
         reply_opt(&bytes, addrlen_val, addr, addrlen, bytes.len()).await?;

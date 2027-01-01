@@ -325,7 +325,8 @@ impl AsyncFdSlot for EventFdSlot {
     type Error = KernelError;
 
     fn reserve(&mut self) -> Result<u32> {
-        let reserved = ReservedFd::reserve(Arc::clone(&self.table))?;
+        let nofile = current_work().nofile_limit();
+        let reserved = ReservedFd::reserve_with_limit(Arc::clone(&self.table), nofile)?;
         let fd = reserved.fd().as_raw() as u32;
         self.reserved = Some(reserved);
         Ok(fd)

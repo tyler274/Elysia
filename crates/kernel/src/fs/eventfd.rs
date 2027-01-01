@@ -294,11 +294,6 @@ pub async fn sys_eventfd2(ctx: &ProcessCtx, initval: u32, flags: u32) -> Result<
     };
     let efd = EventFd::new(initval as u64, (flags & EFD_SEMAPHORE) != 0);
     let open_file = Arc::new(OpenFile::new(Box::new(efd), open_flags));
-    let fd = ctx
-        .shared()
-        .fd_table
-        .shared()
-        .lock_save_irq()
-        .insert_with_flags(open_file, fd_flags)?;
+    let fd = ctx.shared().alloc_fd(open_file, fd_flags)?;
     Ok(fd.as_raw() as usize)
 }

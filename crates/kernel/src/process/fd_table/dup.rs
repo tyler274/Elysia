@@ -1,4 +1,4 @@
-use crate::{process::thread_group::rsrc_lim::RlimitId, sched::syscall_ctx::ProcessCtx};
+use crate::sched::syscall_ctx::ProcessCtx;
 use elysia_lib::{
     error::{KernelError, Result},
     fs::OpenFlags,
@@ -8,12 +8,7 @@ use super::{Fd, FdFlags, FileDescriptorEntry};
 
 pub fn dup_fd(ctx: &ProcessCtx, fd: Fd, min_fd: Option<Fd>) -> Result<Fd> {
     let task = ctx.shared();
-    let nofile = task
-        .process
-        .rsrc_lim
-        .lock_save_irq()
-        .get(RlimitId::NOFILE)
-        .rlim_cur;
+    let nofile = task.nofile_limit();
     let _files_arc = task.fd_table.shared();
     let mut files = _files_arc.lock_save_irq();
     files.set_nofile_limit(nofile);
@@ -45,12 +40,7 @@ pub fn sys_dup3(ctx: &ProcessCtx, oldfd: Fd, newfd: Fd, flags: u32) -> Result<us
     }
 
     let task = ctx.shared();
-    let nofile = task
-        .process
-        .rsrc_lim
-        .lock_save_irq()
-        .get(RlimitId::NOFILE)
-        .rlim_cur;
+    let nofile = task.nofile_limit();
     let _files_arc = task.fd_table.shared();
     let mut files = _files_arc.lock_save_irq();
     files.set_nofile_limit(nofile);

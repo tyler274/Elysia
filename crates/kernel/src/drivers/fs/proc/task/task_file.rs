@@ -308,8 +308,8 @@ impl ProcTaskFileInode {
                     start_brk: vm.start_brk().value(),
                 })
             }
-            TaskFileType::Cwd => task.cwd.get().1.as_str().to_string(),
-            TaskFileType::Root => task.root.get().1.as_str().to_string(),
+            TaskFileType::Cwd => task.fs.cwd_path().as_str().to_string(),
+            TaskFileType::Root => task.fs.root_path().as_str().to_string(),
             TaskFileType::Maps => {
                 let proc_vm = task.vm.shared_vm();
                 let mut vm = proc_vm.lock_save_irq();
@@ -489,8 +489,8 @@ impl Inode for ProcTaskFileInode {
     async fn readlink(&self) -> elysia_lib::error::Result<PathBuf> {
         let task = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
         match self.file_type {
-            TaskFileType::Cwd => Ok(task.cwd.get().1),
-            TaskFileType::Root => Ok(task.root.get().1),
+            TaskFileType::Cwd => Ok(task.fs.cwd_path()),
+            TaskFileType::Root => Ok(task.fs.root_path()),
             TaskFileType::Exe => task
                 .process
                 .executable

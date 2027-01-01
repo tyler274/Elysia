@@ -45,9 +45,9 @@ async fn res_path(p: TUA<c_char>, t: &Arc<Task>, nofollow: bool) -> Result<Arc<d
     let mut b = [0u8; 1024];
     let path = Path::new(read_str(p, &mut b).await?);
     let (base, start_mnt) = if path.is_absolute() {
-        (t.root.get().0, ROOT_MOUNT_ID)
+        (t.fs.root_inode(), ROOT_MOUNT_ID)
     } else {
-        let (cwd_node, cwd_path_buf) = t.cwd.get();
+        let (cwd_node, cwd_path_buf) = t.fs.cwd();
         let cwd_path = String::from(cwd_path_buf.as_str());
         let mid = VFS.resolve_start_mnt(Some(&cwd_path), t).await;
         (cwd_node, mid)
@@ -120,11 +120,7 @@ fn put_fd(
     } else {
         FdFlags::empty()
     };
-    Ok(t.fd_table
-        .shared()
-        .lock_save_irq()
-        .insert_with_flags(Arc::new(of), f)?
-        .as_raw() as usize)
+    Ok(t.alloc_fd(Arc::new(of), f)?.as_raw() as usize)
 }
 
 pub(crate) struct OpenTreeFile {
@@ -227,7 +223,7 @@ fn display_mount_path(t: &Arc<Task>, raw: &str) -> String {
     if raw.starts_with('/') {
         return raw.to_owned();
     }
-    let cwd = String::from(t.cwd.get().1.as_str());
+    let cwd = String::from(t.fs.cwd_path().as_str());
     prctl::statmount_openat2::normalize_abs_path(Some(&cwd), raw)
 }
 
@@ -389,8 +385,10 @@ pub async fn sys_pivot_root(
         .as_deref()
         .map(|rel| (old_mnt, key_of(&old_node), rel));
     VFS.pivot_root_ns(new_mnt, put_old_arg, task)?;
-    task.root.set((new_node.clone(), PathBuf::from("/")));
-    task.cwd.set((new_node, PathBuf::from("/")));
+    task.fs.set_root_and_cwd(
+        (new_node.clone(), PathBuf::from("/")),
+        (new_node, PathBuf::from("/")),
+    );
     Ok(0)
 }
 
@@ -677,7 +675,7 @@ pub async fn sys_open_tree(
         if raw.starts_with('/') {
             None
         } else if (dfd as i32) == -100 {
-            Some(String::from(t.cwd.get().1.as_str()))
+            Some(String::from(t.fs.cwd_path().as_str()))
         } else {
             t.fd_table
                 .shared()

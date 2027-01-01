@@ -299,12 +299,7 @@ fn install_bpf_fd(ctx: &ProcessCtx, obj: BpfObjectRef) -> Result<usize> {
     }
 
     let file_keepalive = Arc::clone(&file);
-    let insert_res = ctx
-        .shared()
-        .fd_table
-        .shared()
-        .lock_save_irq()
-        .insert_with_flags(file, FdFlags::CLOEXEC);
+    let insert_res = ctx.shared().alloc_fd(file, FdFlags::CLOEXEC);
     // Drop `file_keepalive` only after releasing `fd_table`, so `BpfFileOps::drop`
     // never acquires `BPF_STATE` while `fd_table` is locked.
     drop(file_keepalive);
@@ -892,12 +887,7 @@ fn handle_prog_stream_open(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
         }),
         open_flags,
     ));
-    let fd = ctx
-        .shared()
-        .fd_table
-        .shared()
-        .lock_save_irq()
-        .insert_with_flags(file, FdFlags::CLOEXEC)?;
+    let fd = ctx.shared().alloc_fd(file, FdFlags::CLOEXEC)?;
     Ok(fd.as_raw() as usize)
 }
 

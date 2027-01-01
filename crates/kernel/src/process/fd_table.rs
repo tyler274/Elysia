@@ -88,8 +88,15 @@ impl ReservationStore for FdTableRef {
 pub struct ReservedFd(ReservedGuard<FdTableRef>);
 
 impl ReservedFd {
-    pub fn reserve(table: Arc<SpinLock<FileDescriptorTable>>) -> Result<Self> {
-        let reservation = table.lock_save_irq().reserve()?;
+    pub fn reserve_with_limit(
+        table: Arc<SpinLock<FileDescriptorTable>>,
+        nofile_limit: u64,
+    ) -> Result<Self> {
+        let reservation = {
+            let mut guard = table.lock_save_irq();
+            guard.set_nofile_limit(nofile_limit);
+            guard.reserve()?
+        };
         Ok(Self(ReservedGuard::new(FdTableRef(table), reservation.0)))
     }
 
@@ -144,43 +151,54 @@ impl FdTableHandle {
     }
 
     /// Creates a new handle sharing this task's underlying descriptor table and
-    /// increments its owner count.
+    /// increments its owner count. If the table has already been drained, returns
+    /// a detached released handle instead of resurrecting ownership.
     pub fn clone_shared(&self) -> Self {
         let slot = self.slot.lock_save_irq();
-        if !slot.released {
-            slot.table.lock_save_irq().acquire_owner();
+        if !slot.released && slot.table.lock_save_irq().acquire_owner() {
+            return Self {
+                slot: SpinLock::new(FdTableSlot {
+                    table: slot.table.clone(),
+                    released: false,
+                }),
+            };
         }
         Self {
             slot: SpinLock::new(FdTableSlot {
-                table: slot.table.clone(),
-                released: slot.released,
+                table: Arc::new(SpinLock::new(FileDescriptorTable::new())),
+                released: true,
             }),
         }
     }
 
     /// Creates a private handle containing a cloned copy of the underlying
-    /// descriptor table with `owners = 1`.
-    pub fn clone_private(&self) -> Self {
+    /// descriptor table with `owners = 1` and `nofile_limit` synchronized.
+    pub fn clone_private_with_limit(&self, nofile_limit: u64) -> Self {
         let table = self.shared();
-        let cloned = table.lock_save_irq().clone();
+        let mut cloned = table.lock_save_irq().clone();
+        cloned.set_nofile_limit(nofile_limit);
         Self::new(cloned)
     }
 
     /// Detaches this task from a shared descriptor table by cloning it into a
-    /// private table (`owners = 1`) and decrementing the old table's owner count.
-    /// Returns `true` if a shared table was actually split.
-    pub fn unshare(&self) -> bool {
+    /// private table (`owners = 1`), synchronizing `nofile_limit` on the
+    /// caller's table without mutating a shared peer's limit, and decrementing
+    /// the old table's owner count. Returns `true` if a shared table was
+    /// actually split.
+    pub fn unshare_with_limit(&self, nofile_limit: u64) -> bool {
         let mut slot = self.slot.lock_save_irq();
         if slot.released {
             return false;
         }
-        let replacement = {
+        let mut replacement = {
             let mut old = slot.table.lock_save_irq();
             if !old.owners.split_for_unshare() {
+                old.set_nofile_limit(nofile_limit);
                 return false;
             }
             old.clone()
         };
+        replacement.set_nofile_limit(nofile_limit);
         slot.table = Arc::new(SpinLock::new(replacement));
         true
     }
@@ -254,8 +272,8 @@ impl FileDescriptorTable {
         }
     }
 
-    pub fn acquire_owner(&mut self) {
-        self.owners.acquire();
+    pub fn acquire_owner(&mut self) -> bool {
+        self.owners.acquire()
     }
 
     /// Decrements handle ownership and, when the last owner exits, drains all

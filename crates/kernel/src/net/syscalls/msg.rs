@@ -345,8 +345,10 @@ pub async fn sys_recvmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) 
             }
             let mut installed_fds = Vec::with_capacity(fit_count);
             if fit_count > 0 {
+                let nofile = ctx.shared().nofile_limit();
                 let _fd_table_arc = ctx.shared().fd_table.shared();
                 let mut fd_table = _fd_table_arc.lock_save_irq();
+                fd_table.set_nofile_limit(nofile);
                 for f in rights.into_iter().take(fit_count) {
                     match fd_table.insert_passed(f, fd_flags) {
                         Ok(new_fd) => installed_fds.push(new_fd.as_raw()),

@@ -231,20 +231,39 @@ pub struct ITimers {
     pub posix: itimer::PosixTimerTable,
 }
 
-type FsEntry = (Arc<dyn Inode>, PathBuf);
-
-/// Per-task handle to a potentially shared `(Inode, PathBuf)` entry (`cwd` or `root`).
-///
-/// Lock order is strictly acyclic: outer slot lock -> inner entry lock.
-pub struct FsEntryHandle {
-    slot: SpinLock<Arc<SpinLock<FsEntry>>>,
+#[derive(Clone)]
+struct FsContext {
+    cwd: (Arc<dyn Inode>, PathBuf),
+    root: (Arc<dyn Inode>, PathBuf),
+    umask: u32,
 }
 
-impl FsEntryHandle {
-    pub fn new(entry: (Arc<dyn Inode>, PathBuf)) -> Self {
+/// Per-task handle to a potentially shared filesystem context (`cwd`, `root`, `umask`).
+///
+/// Lock order is strictly acyclic: outer slot lock -> inner context lock.
+pub struct FsContextHandle {
+    slot: SpinLock<Arc<SpinLock<FsContext>>>,
+}
+
+impl FsContextHandle {
+    pub fn new(
+        cwd: (Arc<dyn Inode>, PathBuf),
+        root: (Arc<dyn Inode>, PathBuf),
+        umask: u32,
+    ) -> Self {
+        let ctx = FsContext {
+            cwd,
+            root,
+            umask: umask & 0o777,
+        };
         Self {
-            slot: SpinLock::new(Arc::new(SpinLock::new(entry))),
+            slot: SpinLock::new(Arc::new(SpinLock::new(ctx))),
         }
+    }
+
+    fn with_ctx<R>(&self, f: impl FnOnce(&mut FsContext) -> R) -> R {
+        let inner = self.slot.lock_save_irq().clone();
+        f(&mut inner.lock_save_irq())
     }
 
     pub fn clone_shared(&self) -> Self {
@@ -254,19 +273,52 @@ impl FsEntryHandle {
     }
 
     pub fn clone_private(&self) -> Self {
-        Self::new(self.get())
+        let copy = self.with_ctx(|ctx| ctx.clone());
+        Self {
+            slot: SpinLock::new(Arc::new(SpinLock::new(copy))),
+        }
     }
 
-    pub fn get(&self) -> (Arc<dyn Inode>, PathBuf) {
-        let inner = self.slot.lock_save_irq().clone();
-        inner.lock_save_irq().clone()
+    pub fn cwd(&self) -> (Arc<dyn Inode>, PathBuf) {
+        self.with_ctx(|ctx| ctx.cwd.clone())
     }
-
-    pub fn set(&self, entry: (Arc<dyn Inode>, PathBuf)) {
-        let inner = self.slot.lock_save_irq().clone();
-        *inner.lock_save_irq() = entry;
+    pub fn root(&self) -> (Arc<dyn Inode>, PathBuf) {
+        self.with_ctx(|ctx| ctx.root.clone())
     }
-
+    pub fn cwd_inode(&self) -> Arc<dyn Inode> {
+        self.with_ctx(|ctx| ctx.cwd.0.clone())
+    }
+    pub fn root_inode(&self) -> Arc<dyn Inode> {
+        self.with_ctx(|ctx| ctx.root.0.clone())
+    }
+    pub fn cwd_path(&self) -> PathBuf {
+        self.with_ctx(|ctx| ctx.cwd.1.clone())
+    }
+    pub fn root_path(&self) -> PathBuf {
+        self.with_ctx(|ctx| ctx.root.1.clone())
+    }
+    pub fn set_cwd(&self, entry: (Arc<dyn Inode>, PathBuf)) {
+        self.with_ctx(|ctx| ctx.cwd = entry);
+    }
+    pub fn set_root(&self, entry: (Arc<dyn Inode>, PathBuf)) {
+        self.with_ctx(|ctx| ctx.root = entry);
+    }
+    pub fn set_root_and_cwd(
+        &self,
+        root: (Arc<dyn Inode>, PathBuf),
+        cwd: (Arc<dyn Inode>, PathBuf),
+    ) {
+        self.with_ctx(|ctx| {
+            ctx.root = root;
+            ctx.cwd = cwd;
+        });
+    }
+    pub fn umask(&self) -> u32 {
+        self.with_ctx(|ctx| ctx.umask)
+    }
+    pub fn swap_umask(&self, new_umask: u32) -> u32 {
+        self.with_ctx(|ctx| core::mem::replace(&mut ctx.umask, new_umask & 0o777))
+    }
     pub fn unshare(&self) {
         let mut slot = self.slot.lock_save_irq();
         let copy = slot.lock_save_irq().clone();
@@ -279,8 +331,7 @@ pub struct Task {
     pub comm: Arc<SpinLock<Comm>>,
     pub process: Arc<ThreadGroup>,
     pub vm: Arc<VmHandle>,
-    pub cwd: FsEntryHandle,
-    pub root: FsEntryHandle,
+    pub fs: FsContextHandle,
     pub creds: SpinLock<Credentials>,
     pub i_timers: SpinLock<ITimers>,
     pub fd_table: FdTableHandle,
@@ -380,6 +431,31 @@ pub struct DeadlineState {
 }
 
 impl Task {
+    pub fn nofile_limit(&self) -> u64 {
+        use thread_group::rsrc_lim::RlimitId;
+        self.process
+            .rsrc_lim
+            .lock_save_irq()
+            .get(RlimitId::NOFILE)
+            .rlim_cur
+    }
+
+    pub fn alloc_fd(
+        &self,
+        file: Arc<crate::fs::open_file::OpenFile>,
+        flags: fd_table::FdFlags,
+    ) -> Result<fd_table::Fd> {
+        let nofile = self.nofile_limit();
+        let table = self.fd_table.shared();
+        let mut guard = table.lock_save_irq();
+        guard.set_nofile_limit(nofile);
+        guard.insert_with_flags(file, flags)
+    }
+
+    pub fn reserve_fd(&self) -> Result<fd_table::ReservedFd> {
+        fd_table::ReservedFd::reserve_with_limit(self.fd_table.shared(), self.nofile_limit())
+    }
+
     /// Updates this task's Syscall User Dispatch configuration and its
     /// lock-free `sud_armed` fast-path flag.
     pub fn set_sud(&self, config: Option<security::sud::SudConfig>) {

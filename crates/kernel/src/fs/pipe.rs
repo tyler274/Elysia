@@ -330,8 +330,10 @@ pub async fn sys_pipe2(ctx: &ProcessCtx, fds: TUA<[Fd; 2]>, flags: u32) -> Resul
     };
     let (read_fd, write_fd) = {
         static INODE_ID: AtomicU64 = AtomicU64::new(0);
+        let nofile = ctx.task().nofile_limit();
         let _fdt_arc = ctx.task().fd_table.shared();
         let mut fdt = _fdt_arc.lock_save_irq();
+        fdt.set_nofile_limit(nofile);
         let inode = {
             let creds = ctx.task().creds.lock_save_irq();
             Arc::new(PipeInode {

@@ -1364,11 +1364,7 @@ impl FileOps for KvmSystemFileOps {
                     Box::new(KvmVmFileOps { vm }),
                     OpenFlags::O_RDWR | OpenFlags::O_CLOEXEC,
                 ));
-                let fd = current_work()
-                    .fd_table
-                    .shared()
-                    .lock_save_irq()
-                    .insert_with_flags(file, FdFlags::CLOEXEC)?;
+                let fd = current_work().alloc_fd(file, FdFlags::CLOEXEC)?;
                 Ok(fd.as_raw() as usize)
             }
             _ => Err(KernelError::NotATty),
@@ -1639,11 +1635,7 @@ impl FileOps for KvmVmFileOps {
                     Box::new(KvmVcpuFileOps { vcpu }),
                     OpenFlags::O_RDWR | OpenFlags::O_CLOEXEC,
                 ));
-                let fd = current_work()
-                    .fd_table
-                    .shared()
-                    .lock_save_irq()
-                    .insert_with_flags(file, FdFlags::CLOEXEC)?;
+                let fd = current_work().alloc_fd(file, FdFlags::CLOEXEC)?;
                 Ok(fd.as_raw() as usize)
             }
             _ => Err(KernelError::NotATty),

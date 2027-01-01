@@ -20,7 +20,7 @@ use crate::fs::open_file::{FileCtx, OpenFile};
 use crate::kernel_driver;
 use crate::memory::shared_anon::SharedAnon;
 use crate::memory::uaccess::{copy_from_user, copy_to_user, copy_to_user_slice, validate_user_buf};
-use crate::process::fd_table::{Fd, FdFlags, ReservedFd};
+use crate::process::fd_table::{Fd, FdFlags};
 use crate::sched::current_work;
 use crate::sync::SpinLock;
 use security::{SecurityError, toctou::SingleFetchGuard};
@@ -826,7 +826,7 @@ impl FileOps for DrmFileOps {
                 // Reserve, copy, then install, as Linux `get_unused_fd_flags` and
                 // `fd_install`: a faulting or cancelled copy drops `reserved`,
                 // releasing the number without closing anything reused.
-                let reserved = ReservedFd::reserve(current_work().fd_table.shared())?;
+                let reserved = current_work().reserve_fd()?;
                 req.fd = reserved.fd().as_raw();
                 copy_to_user(TUA::<DrmPrimeHandle>::from_value(argp), req).await?;
                 let _ = reserved.install(file, fd_flags);

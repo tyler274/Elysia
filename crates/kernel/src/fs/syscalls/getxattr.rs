@@ -56,7 +56,7 @@ pub(super) async fn resolve_xattr_path_with_mnt(
     let start_mnt = if path.is_absolute() {
         mount::ROOT_MOUNT_ID
     } else {
-        let cwd = alloc::string::String::from(task.cwd.get().1.as_str());
+        let cwd = alloc::string::String::from(task.fs.cwd_path().as_str());
         VFS.resolve_start_mnt(Some(&cwd), &task).await
     };
     let (node, mnt_id) = VFS

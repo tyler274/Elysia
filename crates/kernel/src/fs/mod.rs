@@ -953,7 +953,7 @@ impl VFS {
         task: &Arc<Task>,
         enter_final: bool,
     ) -> Result<(Arc<dyn Inode>, u64)> {
-        let r = task.root.get().0;
+        let r = task.fs.root_inode();
         let (mut chain, _, mnt_id) = self
             .walk_raw(path, r, true, enter_final, mount::ROOT_MOUNT_ID, Some(task))
             .await?;
@@ -1072,7 +1072,7 @@ impl VFS {
                         break;
                     }
                     if cur_mnt == mount::ROOT_MOUNT_ID
-                        && task.is_some_and(|t| Arc::ptr_eq(&current_inode, &t.root.get().0))
+                        && task.is_some_and(|t| Arc::ptr_eq(&current_inode, &t.fs.root_inode()))
                     {
                         break;
                     }
@@ -1125,7 +1125,7 @@ impl VFS {
                     mount_stack.clear();
                     cur_mnt = mount::ROOT_MOUNT_ID;
                     current_inode = task
-                        .map(|t| t.root.get().0)
+                        .map(|t| t.fs.root_inode())
                         .unwrap_or_else(|| self.root_inode());
                 }
                 continue;
@@ -1157,11 +1157,11 @@ impl VFS {
         follow_last_sym: bool,
         task: &Arc<Task>,
     ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>, u64)> {
-        let task_root = task.root.get().0;
+        let task_root = task.fs.root_inode();
         let (root, cwd, start_mnt) = if path.is_absolute() {
             (task_root.clone(), None, mount::ROOT_MOUNT_ID)
         } else {
-            let (inode, at) = task.cwd.get();
+            let (inode, at) = task.fs.cwd();
             let cwd = Arc::ptr_eq(&inode, &root).then_some(at);
             (root, cwd, start_mnt)
         };
@@ -1547,11 +1547,10 @@ impl VFS {
     }
 
     pub fn path_base(path: &Path, task: &Arc<Task>) -> Arc<dyn Inode> {
-        let slot = match xattr::resolve_base_for_path(path.is_absolute()) {
-            xattr::XattrResolveBase::Root => &task.root,
-            xattr::XattrResolveBase::Cwd => &task.cwd,
-        };
-        slot.get().0
+        match xattr::resolve_base_for_path(path.is_absolute()) {
+            xattr::XattrResolveBase::Root => task.fs.root_inode(),
+            xattr::XattrResolveBase::Cwd => task.fs.cwd_inode(),
+        }
     }
 
     pub async fn create_socket_at_from_mnt(
@@ -1585,10 +1584,10 @@ impl VFS {
         let start_mnt = if path.is_absolute() {
             mount::ROOT_MOUNT_ID
         } else {
-            let cwd = alloc::string::String::from(task.cwd.get().1.as_str());
+            let cwd = alloc::string::String::from(task.fs.cwd_path().as_str());
             self.resolve_start_mnt(Some(&cwd), task).await
         };
-        let mask = *task.process.umask.lock_save_irq() as u16;
+        let mask = task.fs.umask() as u16;
         let mode = FilePermissions::from_bits_retain(0o777 & !mask);
         self.create_socket_at_from_mnt(path, root, start_mnt, mode, task)
             .await

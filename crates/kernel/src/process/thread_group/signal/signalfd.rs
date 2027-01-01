@@ -266,12 +266,7 @@ pub async fn sys_signalfd4(
     if fd == -1 {
         let signalfd = SignalFd::new(mask);
         let file = Arc::new(OpenFile::new(Box::new(signalfd), file_flags));
-        let fd = ctx
-            .shared()
-            .fd_table
-            .shared()
-            .lock_save_irq()
-            .insert_with_flags(file, fd_flags)?;
+        let fd = ctx.shared().alloc_fd(file, fd_flags)?;
         Ok(fd.0 as usize)
     } else {
         let fd = Fd(fd);

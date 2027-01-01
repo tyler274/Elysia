@@ -214,13 +214,19 @@ pub async fn sys_prlimit64(
             .rsrc_lim
             .lock_save_irq()
             .set(resource, new_limit, true)?;
-        if matches!(resource, RlimitId::NOFILE)
-            && let Some(t) = target_task_handle.as_ref()
-        {
-            t.fd_table
-                .shared()
+        if matches!(resource, RlimitId::NOFILE) {
+            let live_tasks: alloc::vec::Vec<_> = task
+                .tasks
                 .lock_save_irq()
-                .set_nofile_limit(new_limit.rlim_cur);
+                .values()
+                .filter_map(|w| w.upgrade())
+                .collect();
+            for t in live_tasks {
+                t.fd_table
+                    .shared()
+                    .lock_save_irq()
+                    .set_nofile_limit(new_limit.rlim_cur);
+            }
         }
         old
     } else {

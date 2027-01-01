@@ -150,19 +150,15 @@ pub async fn sys_clone(
         let files = if flags.contains(CloneFlags::CLONE_FILES) {
             current_task.fd_table.clone_shared()
         } else {
-            current_task.fd_table.clone_private()
+            current_task
+                .fd_table
+                .clone_private_with_limit(current_task.nofile_limit())
         };
 
-        let cwd = if flags.contains(CloneFlags::CLONE_FS) {
-            current_task.cwd.clone_shared()
+        let fs = if flags.contains(CloneFlags::CLONE_FS) {
+            current_task.fs.clone_shared()
         } else {
-            current_task.cwd.clone_private()
-        };
-
-        let root = if flags.contains(CloneFlags::CLONE_FS) {
-            current_task.root.clone_shared()
-        } else {
-            current_task.root.clone_private()
+            current_task.fs.clone_private()
         };
 
         let ptrace = if flags.contains(CloneFlags::CLONE_PTRACE) || should_trace_new_tsk {
@@ -273,8 +269,7 @@ pub async fn sys_clone(
                 process: tg,
                 vm,
                 fd_table: files,
-                cwd,
-                root,
+                fs,
                 i_timers: SpinLock::new(ITimers::default()),
                 creds: SpinLock::new(creds),
                 ptrace: SpinLock::new(ptrace),
@@ -397,10 +392,7 @@ pub async fn sys_clone(
         );
         let pidfd = ctx
             .shared()
-            .fd_table
-            .shared()
-            .lock_save_irq()
-            .insert_with_flags(pidfd_file, crate::process::fd_table::FdFlags::CLOEXEC)?;
+            .alloc_fd(pidfd_file, crate::process::fd_table::FdFlags::CLOEXEC)?;
         copy_to_user(parent_tidptr, pidfd.as_raw() as u32).await?;
     } else if flags.contains(CloneFlags::CLONE_PARENT_SETTID) && !parent_tidptr.is_null() {
         copy_to_user(parent_tidptr, desc.tid.value()).await?;

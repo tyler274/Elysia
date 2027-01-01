@@ -260,12 +260,18 @@ pub fn validate_clone3_args(args: Clone3Args, args_size: usize) -> Result<CloneP
     Ok(plan)
 }
 
-/// Validates `unshare(2)` flags against [`SUPPORTED_UNSHARE_FLAGS`].
+/// Validates `unshare(2)` flags against [`SUPPORTED_UNSHARE_FLAGS`], enforcing
+/// Linux's implicit `CLONE_FS` detachment when unsharing mount or user
+/// namespaces (`CLONE_NEWNS` or `CLONE_NEWUSER`).
 pub fn validate_unshare_flags(raw_flags: u32) -> Result<CloneFlags, CloneError> {
     if (raw_flags & !SUPPORTED_UNSHARE_FLAGS) != 0 {
         return Err(CloneError::InvalidValue);
     }
-    Ok(CloneFlags::from_bits_truncate(raw_flags))
+    let mut flags = CloneFlags::from_bits_truncate(raw_flags);
+    if flags.intersects(CloneFlags::CLONE_NEWNS | CloneFlags::CLONE_NEWUSER) {
+        flags |= CloneFlags::CLONE_FS;
+    }
+    Ok(flags)
 }
 
 /// Bitmask of namespace flags supported by `setns(2)`.
@@ -608,6 +614,28 @@ mod tests {
             Err(SetnsError::InvalidValue)
         );
     }
+
+    #[test]
+    fn unshare_mount_or_user_ns_implies_clone_fs() {
+        let mnt = validate_unshare_flags(CloneFlags::CLONE_NEWNS.bits()).unwrap();
+        assert!(mnt.contains(CloneFlags::CLONE_NEWNS | CloneFlags::CLONE_FS));
+
+        let user = validate_unshare_flags(CloneFlags::CLONE_NEWUSER.bits()).unwrap();
+        assert!(user.contains(CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_FS));
+
+        let uts = validate_unshare_flags(CloneFlags::CLONE_NEWUTS.bits()).unwrap();
+        assert!(uts.contains(CloneFlags::CLONE_NEWUTS));
+        assert!(!uts.contains(CloneFlags::CLONE_FS));
+
+        let files = validate_unshare_flags(CloneFlags::CLONE_FILES.bits()).unwrap();
+        assert!(files.contains(CloneFlags::CLONE_FILES));
+        assert!(!files.contains(CloneFlags::CLONE_FS));
+
+        assert_eq!(
+            validate_unshare_flags(1 << 31),
+            Err(CloneError::InvalidValue)
+        );
+    }
 }
 
 #[cfg(kani)]
@@ -688,6 +716,24 @@ mod kani_proofs {
                 assert!(same_user_ns);
                 assert!(target_is_private);
                 assert!(!matches!(target, NsKind::User));
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_validate_unshare_flags_implies_clone_fs() {
+        let raw_flags: u32 = kani::any();
+        match validate_unshare_flags(raw_flags) {
+            Ok(flags) => {
+                assert_eq!(raw_flags & !SUPPORTED_UNSHARE_FLAGS, 0);
+                if flags.intersects(CloneFlags::CLONE_NEWNS | CloneFlags::CLONE_NEWUSER) {
+                    assert!(flags.contains(CloneFlags::CLONE_FS));
+                } else {
+                    assert_eq!(flags.bits(), raw_flags);
+                }
+            }
+            Err(CloneError::InvalidValue) => {
+                assert_ne!(raw_flags & !SUPPORTED_UNSHARE_FLAGS, 0);
             }
         }
     }

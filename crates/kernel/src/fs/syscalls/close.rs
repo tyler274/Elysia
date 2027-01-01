@@ -38,7 +38,7 @@ pub async fn sys_close_range(ctx: &ProcessCtx, first: Fd, last: Fd, flags: i32) 
         .map_err(|_| KernelError::InvalidValue)?;
     let task = ctx.shared();
     if plan.unshare {
-        let _ = task.fd_table.unshare();
+        let _ = task.fd_table.unshare_with_limit(task.nofile_limit());
     }
     if plan.set_cloexec {
         task.fd_table

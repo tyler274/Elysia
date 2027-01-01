@@ -20,7 +20,7 @@ pub async fn sys_mkdirat(
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
     let start_node = resolve_at_start_node(ctx, dirfd, path, AtFlags::empty()).await?;
     let start_mnt = resolve_start_mnt(dirfd, path, &task).await;
-    let umask = *task.process.umask.lock_save_irq() as u16;
+    let umask = task.fs.umask() as u16;
     let mode = FilePermissions::from_bits_retain(mode & !umask);
 
     VFS.mkdir_from_mnt(path, start_node, start_mnt, mode, &task)
@@ -44,7 +44,7 @@ pub async fn sys_mknodat(
     let path = Path::new(path_str);
     let start_node = resolve_at_start_node(ctx, dirfd, path, AtFlags::empty()).await?;
     let start_mnt = resolve_start_mnt(dirfd, path, &task).await;
-    let umask = *task.process.umask.lock_save_irq() as u16;
+    let umask = task.fs.umask() as u16;
     let perms = FilePermissions::from_bits_retain((mode as u16) & 0o7777 & !umask);
     match mount::classify_mknod_mode(mode) {
         mount::MknodKind::Regular => {
