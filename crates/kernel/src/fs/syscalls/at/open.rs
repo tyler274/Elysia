@@ -26,9 +26,10 @@ fn open_base_abs(task: &crate::process::Task, dirfd: Fd, path: &Path) -> Option<
     if path.is_absolute() || crate::process::capsicum::mode(&task.process).is_on() {
         None
     } else if dirfd.is_atcwd() {
-        Some(String::from(task.cwd.lock_save_irq().1.as_str()))
+        Some(String::from(task.cwd.get().1.as_str()))
     } else {
         task.fd_table
+            .shared()
             .lock_save_irq()
             .get(dirfd)
             .and_then(|f| f.path().map(|p| String::from(p.as_str())))
@@ -94,6 +95,7 @@ pub async fn sys_openat(
     }
     Ok(task
         .fd_table
+        .shared()
         .lock_save_irq()
         .insert_with_flags(file, fd_flags_for(flags))?
         .as_raw() as usize)
@@ -158,6 +160,7 @@ pub async fn sys_openat2(
             None
         } else {
             task.fd_table
+                .shared()
                 .lock_save_irq()
                 .get(dirfd)
                 .and_then(|f| f.path().map(|p| String::from(p.as_str())))
@@ -183,11 +186,16 @@ pub async fn sys_openat2(
         };
         let anchor = resolve_at_start_node(ctx, dirfd, seed, AtFlags::empty()).await?;
         let anchor_mnt = if (how_resolve & RESOLVE_IN_ROOT) != 0 && !dirfd.is_atcwd() {
-            let p = task.fd_table.lock_save_irq().get(dirfd).and_then(|f| {
-                f.path()
-                    .filter(|p| p.is_absolute())
-                    .map(alloc::borrow::ToOwned::to_owned)
-            });
+            let p = task
+                .fd_table
+                .shared()
+                .lock_save_irq()
+                .get(dirfd)
+                .and_then(|f| {
+                    f.path()
+                        .filter(|p| p.is_absolute())
+                        .map(alloc::borrow::ToOwned::to_owned)
+                });
             if let Some(abs) = p
                 && let Ok((_, mid)) = VFS.resolve_with_mnt(&abs, &task, true).await
             {
@@ -300,7 +308,7 @@ pub async fn sys_openat2(
                         anchor.clone()
                     } else {
                         cur_mnt = mount::ROOT_MOUNT_ID;
-                        task.root.lock_save_irq().0.clone()
+                        task.root.get().0
                     };
                     cur = r.clone();
                     chain = alloc::vec![r];
@@ -380,6 +388,7 @@ pub async fn sys_openat2(
     }
     Ok(task
         .fd_table
+        .shared()
         .lock_save_irq()
         .insert_with_flags(file, fd_flags_for(flags))?
         .as_raw() as usize)

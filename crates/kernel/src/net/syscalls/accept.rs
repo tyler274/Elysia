@@ -21,6 +21,7 @@ pub async fn sys_accept4(
     let file = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .get_checked(fd, security::capsicum::Rights::ACCEPT)?;
 
@@ -54,6 +55,7 @@ pub async fn sys_accept4(
     let new_fd = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .insert_with_flags(alloc::sync::Arc::new(open_file), fd_flags)?;
     if let Some(addrlen_val) = req_addrlen {

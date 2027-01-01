@@ -33,6 +33,15 @@ pub async fn sys_unshare(ctx: &ProcessCtx, unshare_flags: u32) -> Result<usize> 
         crate::process::landlock::check_namespace(task, ns_mask)?;
     }
 
+    if flags.contains(CloneFlags::CLONE_FILES) {
+        let _ = task.fd_table.unshare();
+    }
+
+    if flags.contains(CloneFlags::CLONE_FS) {
+        task.cwd.unshare();
+        task.root.unshare();
+    }
+
     if flags.contains(CloneFlags::CLONE_NEWUSER) {
         // Allocate a fresh user namespace mapping table without elevating global root caps.
         task.in_user_ns.store(true, Ordering::Release);
@@ -85,6 +94,7 @@ pub async fn sys_setns(ctx: &ProcessCtx, fd: Fd, nstype: u32) -> Result<usize> {
     let task = ctx.shared();
     let file = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?;

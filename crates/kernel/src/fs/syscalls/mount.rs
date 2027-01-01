@@ -45,12 +45,10 @@ async fn res_path(p: TUA<c_char>, t: &Arc<Task>, nofollow: bool) -> Result<Arc<d
     let mut b = [0u8; 1024];
     let path = Path::new(read_str(p, &mut b).await?);
     let (base, start_mnt) = if path.is_absolute() {
-        (t.root.lock_save_irq().0.clone(), ROOT_MOUNT_ID)
+        (t.root.get().0, ROOT_MOUNT_ID)
     } else {
-        let (cwd_node, cwd_path) = {
-            let cwd = t.cwd.lock_save_irq();
-            (cwd.0.clone(), String::from(cwd.1.as_str()))
-        };
+        let (cwd_node, cwd_path_buf) = t.cwd.get();
+        let cwd_path = String::from(cwd_path_buf.as_str());
         let mid = VFS.resolve_start_mnt(Some(&cwd_path), t).await;
         (cwd_node, mid)
     };
@@ -123,6 +121,7 @@ fn put_fd(
         FdFlags::empty()
     };
     Ok(t.fd_table
+        .shared()
         .lock_save_irq()
         .insert_with_flags(Arc::new(of), f)?
         .as_raw() as usize)
@@ -172,6 +171,7 @@ mount_fops!(FsCtxFile, Ok(xattr::ENODATA_RET));
 
 fn get_fd(t: &Arc<Task>, fd: usize) -> Result<Arc<OpenFile>> {
     t.fd_table
+        .shared()
         .lock_save_irq()
         .get(Fd::from(fd as u64))
         .ok_or(KernelError::BadFd)
@@ -216,6 +216,7 @@ fn display_mount_path(t: &Arc<Task>, raw: &str) -> String {
     if let Some(n) = proc_fmt::parse_proc_fd_link(raw)
         && let Some(p) = t
             .fd_table
+            .shared()
             .lock_save_irq()
             .get(Fd(n as i32))
             .and_then(|f| f.path().map(|p| String::from(p.as_str())))
@@ -226,7 +227,7 @@ fn display_mount_path(t: &Arc<Task>, raw: &str) -> String {
     if raw.starts_with('/') {
         return raw.to_owned();
     }
-    let cwd = String::from(t.cwd.lock_save_irq().1.as_str());
+    let cwd = String::from(t.cwd.get().1.as_str());
     prctl::statmount_openat2::normalize_abs_path(Some(&cwd), raw)
 }
 
@@ -388,8 +389,8 @@ pub async fn sys_pivot_root(
         .as_deref()
         .map(|rel| (old_mnt, key_of(&old_node), rel));
     VFS.pivot_root_ns(new_mnt, put_old_arg, task)?;
-    *task.root.lock_save_irq() = (new_node.clone(), PathBuf::from("/"));
-    *task.cwd.lock_save_irq() = (new_node, PathBuf::from("/"));
+    task.root.set((new_node.clone(), PathBuf::from("/")));
+    task.cwd.set((new_node, PathBuf::from("/")));
     Ok(0)
 }
 
@@ -676,9 +677,10 @@ pub async fn sys_open_tree(
         if raw.starts_with('/') {
             None
         } else if (dfd as i32) == -100 {
-            Some(String::from(t.cwd.lock_save_irq().1.as_str()))
+            Some(String::from(t.cwd.get().1.as_str()))
         } else {
             t.fd_table
+                .shared()
                 .lock_save_irq()
                 .get(Fd::from(dfd as u64))
                 .and_then(|file| file.path().map(|p| String::from(p.as_str())))

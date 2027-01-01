@@ -31,17 +31,20 @@ pub async fn sys_fcntl(ctx: &ProcessCtx, fd: Fd, op: u32, arg: usize) -> Result<
                 .map_err(|_| KernelError::InvalidValue)?;
             let new_fd = dup_fd(ctx, fd, Some(min_fd))?;
             task.fd_table
+                .shared()
                 .lock_save_irq()
                 .add_flags(new_fd, FdFlags::CLOEXEC)?;
             Ok(new_fd.as_raw() as _)
         }
         F_GETFD => {
-            let fds = task.fd_table.lock_save_irq();
+            let _fds_arc = task.fd_table.shared();
+            let fds = _fds_arc.lock_save_irq();
             let fd = fds.slot(fd).ok_or(KernelError::BadFd)?;
             Ok(fd.flags.bits() as _)
         }
         F_SETFD => {
-            let mut fds = task.fd_table.lock_save_irq();
+            let _fds_arc = task.fd_table.shared();
+            let mut fds = _fds_arc.lock_save_irq();
             let fd = fds.slot_mut(fd).ok_or(KernelError::BadFd)?;
 
             let new_flags = FdFlags::from_bits_retain(arg as _);
@@ -53,7 +56,8 @@ pub async fn sys_fcntl(ctx: &ProcessCtx, fd: Fd, op: u32, arg: usize) -> Result<
         }
         F_GETFL => {
             let open_fd = {
-                let fds = task.fd_table.lock_save_irq();
+                let _fds_arc = task.fd_table.shared();
+                let fds = _fds_arc.lock_save_irq();
                 fds.slot(fd).ok_or(KernelError::BadFd)?.file.clone()
             };
 
@@ -65,7 +69,8 @@ pub async fn sys_fcntl(ctx: &ProcessCtx, fd: Fd, op: u32, arg: usize) -> Result<
                 return Err(KernelError::InvalidValue);
             }
             let open_fd = {
-                let fds = task.fd_table.lock_save_irq();
+                let _fds_arc = task.fd_table.shared();
+                let fds = _fds_arc.lock_save_irq();
                 fds.slot(fd).ok_or(KernelError::BadFd)?.file.clone()
             };
             // TODO: Ignore sync/dsync when implemented
@@ -81,6 +86,7 @@ pub async fn sys_fcntl(ctx: &ProcessCtx, fd: Fd, op: u32, arg: usize) -> Result<
         F_ADD_SEALS => {
             let open_fd = task
                 .fd_table
+                .shared()
                 .lock_save_irq()
                 .get(fd)
                 .ok_or(KernelError::BadFd)?;
@@ -92,6 +98,7 @@ pub async fn sys_fcntl(ctx: &ProcessCtx, fd: Fd, op: u32, arg: usize) -> Result<
         F_GET_SEALS => {
             let open_fd = task
                 .fd_table
+                .shared()
                 .lock_save_irq()
                 .get(fd)
                 .ok_or(KernelError::BadFd)?;

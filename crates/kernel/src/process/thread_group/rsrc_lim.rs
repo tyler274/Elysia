@@ -218,6 +218,7 @@ pub async fn sys_prlimit64(
             && let Some(t) = target_task_handle.as_ref()
         {
             t.fd_table
+                .shared()
                 .lock_save_irq()
                 .set_nofile_limit(new_limit.rlim_cur);
         }

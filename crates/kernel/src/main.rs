@@ -194,8 +194,8 @@ async fn launch_init(mut ctx: ProcessCtx, mut opts: KOptions) {
 
     // Now that the root fs has been mounted, set the real root inode as the
     // cwd and root.
-    *task.cwd.lock_save_irq() = (VFS.root_inode(), PathBuf::from("/"));
-    *task.root.lock_save_irq() = (VFS.root_inode(), PathBuf::from("/"));
+    task.cwd.set((VFS.root_inode(), PathBuf::from("/")));
+    task.root.set((VFS.root_inode(), PathBuf::from("/")));
 
     let console = VFS
         .open(
@@ -209,7 +209,8 @@ async fn launch_init(mut ctx: ProcessCtx, mut opts: KOptions) {
         .expect("Could not open console for init process");
 
     {
-        let mut fd_table = task.fd_table.lock_save_irq();
+        let _fd_table_arc = task.fd_table.shared();
+        let mut fd_table = _fd_table_arc.lock_save_irq();
 
         // stdin, stdout, stderr
         fd_table
@@ -750,8 +751,8 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
     let task = ctx.shared().clone();
     assert!(task.process.tgid.is_init());
 
-    *task.cwd.lock_save_irq() = (VFS.root_inode(), PathBuf::from("/"));
-    *task.root.lock_save_irq() = (VFS.root_inode(), PathBuf::from("/"));
+    task.cwd.set((VFS.root_inode(), PathBuf::from("/")));
+    task.root.set((VFS.root_inode(), PathBuf::from("/")));
 
     let console = VFS
         .open(
@@ -765,7 +766,8 @@ async fn launch_x86_64_init(mut ctx: ProcessCtx, mut opts: KOptions) {
         .expect("Could not open /dev/console for x86_64 init process");
 
     {
-        let mut fd_table = task.fd_table.lock_save_irq();
+        let _fd_table_arc = task.fd_table.shared();
+        let mut fd_table = _fd_table_arc.lock_save_irq();
         fd_table.insert(console.clone()).expect("stdin fd");
         fd_table.insert(console.clone()).expect("stdout fd");
         fd_table.insert(console).expect("stderr fd");

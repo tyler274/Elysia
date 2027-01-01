@@ -518,6 +518,7 @@ pub fn sys_userfaultfd(ctx: &ProcessCtx, flags: u32) -> Result<usize> {
     let fd = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .insert_with_flags(file, fd_flags)?;
     Ok(fd.as_raw() as usize)

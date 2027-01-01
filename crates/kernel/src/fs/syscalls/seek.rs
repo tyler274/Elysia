@@ -19,6 +19,7 @@ pub async fn sys_lseek(ctx: &ProcessCtx, fd: Fd, offset: isize, whence: i32) -> 
     let fd = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .get_checked(fd, security::capsicum::Rights::SEEK)?;
 

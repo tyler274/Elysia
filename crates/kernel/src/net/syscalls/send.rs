@@ -17,6 +17,7 @@ pub async fn sys_sendto(
     let file = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .get_checked(fd, security::capsicum::Rights::WRITE)?;
     let (flags, has_unknown) = decode_send_flags(flags);

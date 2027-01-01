@@ -302,6 +302,7 @@ fn install_bpf_fd(ctx: &ProcessCtx, obj: BpfObjectRef) -> Result<usize> {
     let insert_res = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .insert_with_flags(file, FdFlags::CLOEXEC);
     // Drop `file_keepalive` only after releasing `fd_table`, so `BpfFileOps::drop`
@@ -316,6 +317,7 @@ fn resolve_bpf_fd(ctx: &ProcessCtx, raw_fd: u32) -> Result<BpfObjectRef> {
     let file = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?;
@@ -702,6 +704,7 @@ fn handle_prog_attach(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
     let target_fid = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(Fd(attr.target_fd))
         .ok_or(KernelError::BadFd)?
@@ -739,6 +742,7 @@ fn handle_prog_detach(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
     let target_fid = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(Fd(attr.target_fd))
         .ok_or(KernelError::BadFd)?
@@ -891,6 +895,7 @@ fn handle_prog_stream_open(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
     let fd = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .insert_with_flags(file, FdFlags::CLOEXEC)?;
     Ok(fd.as_raw() as usize)
@@ -1008,6 +1013,7 @@ fn handle_token_create(ctx: &ProcessCtx, raw: &[u8]) -> Result<usize> {
     let file = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?;

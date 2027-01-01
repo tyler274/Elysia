@@ -424,6 +424,7 @@ pub async fn sys_waitid(
         IdType::P_PIDFD => {
             let open_file = task
                 .fd_table
+                .shared()
                 .lock_save_irq()
                 .get(crate::process::fd_table::Fd(id))
                 .ok_or(KernelError::BadFd)?;

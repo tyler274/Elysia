@@ -19,6 +19,7 @@ pub async fn sys_recvfrom(
     let file = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .get_checked(fd, security::capsicum::Rights::READ)?;
     let (flags, has_unknown) = decode_recv_flags(flags);

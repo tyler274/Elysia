@@ -246,7 +246,13 @@ async fn sys_arch_prctl(ctx: &mut ProcessCtx, code: u64, addr: u64) -> Result<us
 fn sys_dup2(ctx: &ProcessCtx, oldfd: Fd, newfd: Fd) -> Result<usize> {
     if oldfd == newfd {
         // POSIX dup2(fd, fd): verify `oldfd` is open and return it without closing.
-        let exists = ctx.task().fd_table.lock_save_irq().get(oldfd).is_some();
+        let exists = ctx
+            .task()
+            .fd_table
+            .shared()
+            .lock_save_irq()
+            .get(oldfd)
+            .is_some();
         if exists {
             return Ok(newfd.as_raw() as usize);
         }

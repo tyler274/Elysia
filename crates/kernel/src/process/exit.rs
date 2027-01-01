@@ -53,6 +53,7 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
         {
             // We're already on our way out. Just kill this thread.
             drop(process_state);
+            drop(task.fd_table.release_and_drain());
             sched::current_work().state.finish();
             return;
         }
@@ -94,8 +95,8 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
         ns_guard.unregister_task(task.descriptor().tid().value());
     }
     // Wake signaled siblings so executors promptly drop their futures and pinned refs.
-    for other in siblings_to_wake {
-        crate::sched::waker::create_waker(other).wake();
+    for other in &siblings_to_wake {
+        crate::sched::waker::create_waker(Arc::clone(other)).wake();
     }
 
     // Close the exiting thread group's fd table immediately (outside the lock) so
@@ -107,8 +108,12 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
     {
         crate::fs::syscalls::flock::release_process_locks(process.tgid.value().into());
     }
-    let closed_files = task.fd_table.lock_save_irq().release_tg_owner_and_drain();
+    let closed_files = task.fd_table.release_and_drain();
     drop(closed_files);
+    for other in &siblings_to_wake {
+        let sibling_files = other.fd_table.release_and_drain();
+        drop(sibling_files);
+    }
 
     // If this process was created with `CLONE_VFORK`, the parent may resume as
     // soon as we are guaranteed not to run in the shared address space again.
@@ -238,6 +243,10 @@ pub async fn sys_exit(ctx: &mut ProcessCtx, exit_code: usize) -> Result<usize> {
 
         // Remove ourself from the process's thread list.
         tasks_lock.remove(&task.tid);
+        drop(tasks_lock);
+
+        // Release this exiting thread's descriptor table ownership (idempotent).
+        drop(task.fd_table.release_and_drain());
 
         // 3. This thread stops executing forever. The task struct will be
         // deallocated when the last Arc<Task> is dropped (e.g., by the

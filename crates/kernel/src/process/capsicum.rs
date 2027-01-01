@@ -180,6 +180,7 @@ pub fn cap_rights_limit(ctx: &ProcessCtx, fd: u64, rights: u64) -> Result<usize>
     let rights = Rights::from_bits(rights).ok_or(KernelError::InvalidValue)?;
     ctx.shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .rights_mut(fd)?
         .limit(rights)
@@ -204,6 +205,7 @@ pub async fn cap_ioctls_limit(ctx: &ProcessCtx, fd: u64, cmds: u64, ncmds: u64) 
     let list = IoctlList::new(&buf[..n]).map_err(errno)?;
     ctx.shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .rights_mut(fd)?
         .limit_ioctls(list)
@@ -213,6 +215,6 @@ pub async fn cap_ioctls_limit(ctx: &ProcessCtx, fd: u64, cmds: u64, ncmds: u64) 
 
 pub fn cap_rights_get(ctx: &ProcessCtx, fd: u64) -> Result<usize> {
     let fd = Fd(i32::try_from(fd).map_err(|_| KernelError::BadFd)?);
-    let rights = ctx.shared().fd_table.lock_save_irq().rights(fd)?;
+    let rights = ctx.shared().fd_table.shared().lock_save_irq().rights(fd)?;
     Ok(rights.rights().bits() as usize)
 }

@@ -68,6 +68,7 @@ fn errno(err: Error) -> KernelError {
 
 fn file(task: &Task, fd: Fd) -> Result<Arc<OpenFile>> {
     task.fd_table
+        .shared()
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)
@@ -97,6 +98,7 @@ pub async fn create(ctx: &ProcessCtx, attr: UA, size: usize, flags: u32) -> Resu
     let fd = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .insert_with_flags(file, FdFlags::CLOEXEC)?;
     Ok(fd.as_raw() as usize)

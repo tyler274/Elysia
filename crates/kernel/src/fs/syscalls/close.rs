@@ -19,6 +19,7 @@ async fn close(ctx: &ProcessCtx, fd: Fd) -> Result<()> {
     let task = ctx.shared();
     let file = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .remove(fd)
         .ok_or(KernelError::BadFd)?;
@@ -36,18 +37,21 @@ pub async fn sys_close_range(ctx: &ProcessCtx, first: Fd, last: Fd, flags: i32) 
     let plan = parse_close_range(first.as_raw() as u32, last.as_raw() as u32, flags)
         .map_err(|_| KernelError::InvalidValue)?;
     let task = ctx.shared();
+    if plan.unshare {
+        let _ = task.fd_table.unshare();
+    }
     if plan.set_cloexec {
-        task.fd_table.lock_save_irq().set_cloexec_range_filtered(
-            plan.first,
-            plan.last,
-            plan.except,
-        );
+        task.fd_table
+            .shared()
+            .lock_save_irq()
+            .set_cloexec_range_filtered(plan.first, plan.last, plan.except);
         return Ok(0);
     }
     if !plan.except && plan.first == plan.last {
         let fd = Fd::from(plan.first as u64);
         let maybe_file = {
-            let mut tbl = task.fd_table.lock_save_irq();
+            let tbl_arc = task.fd_table.shared();
+            let mut tbl = tbl_arc.lock_save_irq();
             if plan.cloexec_only && !tbl.is_cloexec(fd) {
                 return Ok(0);
             }
@@ -60,7 +64,7 @@ pub async fn sys_close_range(ctx: &ProcessCtx, first: Fd, last: Fd, flags: i32) 
         }
         return Ok(0);
     }
-    let removed = task.fd_table.lock_save_irq().remove_range_pairs(
+    let removed = task.fd_table.shared().lock_save_irq().remove_range_pairs(
         plan.first,
         plan.last,
         plan.except,

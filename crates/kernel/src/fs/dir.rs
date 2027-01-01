@@ -146,6 +146,7 @@ pub async fn sys_getdents64(ctx: &ProcessCtx, fd: Fd, mut ubuf: UA, size: u32) -
     let task = ctx.shared().clone();
     let file = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?;

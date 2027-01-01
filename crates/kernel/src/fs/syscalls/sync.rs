@@ -12,6 +12,7 @@ pub async fn sys_syncfs(ctx: &ProcessCtx, fd: Fd) -> Result<usize> {
 
     let inode = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?
@@ -27,6 +28,7 @@ pub async fn sys_fsync(ctx: &ProcessCtx, fd: Fd) -> Result<usize> {
 
     let inode = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?
@@ -42,6 +44,7 @@ pub async fn sys_fdatasync(ctx: &ProcessCtx, fd: Fd) -> Result<usize> {
 
     let inode = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?

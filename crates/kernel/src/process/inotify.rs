@@ -308,6 +308,7 @@ pub async fn sys_inotify_init1(ctx: &ProcessCtx, flags: u32) -> Result<usize> {
     let fd = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .insert_with_flags(file, fd_flags)?;
     Ok(fd.as_raw() as usize)
@@ -331,7 +332,7 @@ pub async fn sys_inotify_add_watch(
             .copy_from_user(&mut buf)
             .await?,
     );
-    let cwd = task.cwd.lock_save_irq().0.clone();
+    let cwd = task.cwd.get().0;
 
     let inode = if mask & IN_DONT_FOLLOW != 0 {
         VFS.resolve_path_nofollow(path, cwd, &task).await?
@@ -355,6 +356,7 @@ pub async fn sys_inotify_add_watch(
 
     let inotify_file = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?;
@@ -367,6 +369,7 @@ pub async fn sys_inotify_rm_watch(ctx: &ProcessCtx, fd: Fd, wd: i32) -> Result<u
     let task = ctx.shared().clone();
     let inotify_file = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?;

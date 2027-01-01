@@ -23,6 +23,7 @@ use elysia_lib::{
 pub(super) fn sock_file(ctx: &ProcessCtx, fd: Fd) -> Result<Arc<OpenFile>> {
     ctx.shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)

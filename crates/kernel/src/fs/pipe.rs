@@ -330,7 +330,8 @@ pub async fn sys_pipe2(ctx: &ProcessCtx, fds: TUA<[Fd; 2]>, flags: u32) -> Resul
     };
     let (read_fd, write_fd) = {
         static INODE_ID: AtomicU64 = AtomicU64::new(0);
-        let mut fdt = ctx.task().fd_table.lock_save_irq();
+        let _fdt_arc = ctx.task().fd_table.shared();
+        let mut fdt = _fdt_arc.lock_save_irq();
         let inode = {
             let creds = ctx.task().creds.lock_save_irq();
             Arc::new(PipeInode {
@@ -363,7 +364,8 @@ pub async fn sys_pipe2(ctx: &ProcessCtx, fds: TUA<[Fd; 2]>, flags: u32) -> Resul
         (rfd, wfd)
     };
     if let Err(e) = copy_to_user(fds, [read_fd as _, write_fd as _]).await {
-        let mut fdt = ctx.task().fd_table.lock_save_irq();
+        let _fdt_arc = ctx.task().fd_table.shared();
+        let mut fdt = _fdt_arc.lock_save_irq();
         fdt.remove(read_fd);
         fdt.remove(write_fd);
         return Err(e);

@@ -14,7 +14,8 @@ pub fn dup_fd(ctx: &ProcessCtx, fd: Fd, min_fd: Option<Fd>) -> Result<Fd> {
         .lock_save_irq()
         .get(RlimitId::NOFILE)
         .rlim_cur;
-    let mut files = task.fd_table.lock_save_irq();
+    let _files_arc = task.fd_table.shared();
+    let mut files = _files_arc.lock_save_irq();
     files.set_nofile_limit(nofile);
 
     let file = files.get(fd).ok_or(KernelError::BadFd)?;
@@ -50,7 +51,8 @@ pub fn sys_dup3(ctx: &ProcessCtx, oldfd: Fd, newfd: Fd, flags: u32) -> Result<us
         .lock_save_irq()
         .get(RlimitId::NOFILE)
         .rlim_cur;
-    let mut files = task.fd_table.lock_save_irq();
+    let _files_arc = task.fd_table.shared();
+    let mut files = _files_arc.lock_save_irq();
     files.set_nofile_limit(nofile);
 
     let old_file = files.get(oldfd).ok_or(KernelError::BadFd)?;

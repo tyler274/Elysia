@@ -8,7 +8,9 @@ use elysia_lib::{
     pod::Pod,
 };
 pub use fd_table::{AT_FDCWD, FdFlags};
-use fd_table::{FdTable, FdTableError, ReservationStore, ReservationToken, ReservedGuard};
+use fd_table::{
+    FdTable, FdTableError, FdTableOwner, ReservationStore, ReservationToken, ReservedGuard,
+};
 use security::capsicum::{FdRights, Rights};
 
 pub mod dup;
@@ -111,11 +113,122 @@ impl ReservedFd {
     }
 }
 
+struct FdTableSlot {
+    table: Arc<SpinLock<FileDescriptorTable>>,
+    released: bool,
+}
+
+/// Per-task handle to a potentially shared [`FileDescriptorTable`].
+///
+/// Lock order is strictly acyclic: outer `slot` lock -> inner `table` lock.
+pub struct FdTableHandle {
+    slot: SpinLock<FdTableSlot>,
+}
+
+impl FdTableHandle {
+    pub fn new(table: FileDescriptorTable) -> Self {
+        Self {
+            slot: SpinLock::new(FdTableSlot {
+                table: Arc::new(SpinLock::new(table)),
+                released: false,
+            }),
+        }
+    }
+
+    /// Returns the currently attached descriptor table handle.
+    ///
+    /// Always returns a valid `Arc` (an empty table after `release_and_drain`),
+    /// so readers such as `/proc/<pid>/fd` on zombies never panic.
+    pub fn shared(&self) -> Arc<SpinLock<FileDescriptorTable>> {
+        self.slot.lock_save_irq().table.clone()
+    }
+
+    /// Creates a new handle sharing this task's underlying descriptor table and
+    /// increments its owner count.
+    pub fn clone_shared(&self) -> Self {
+        let slot = self.slot.lock_save_irq();
+        if !slot.released {
+            slot.table.lock_save_irq().acquire_owner();
+        }
+        Self {
+            slot: SpinLock::new(FdTableSlot {
+                table: slot.table.clone(),
+                released: slot.released,
+            }),
+        }
+    }
+
+    /// Creates a private handle containing a cloned copy of the underlying
+    /// descriptor table with `owners = 1`.
+    pub fn clone_private(&self) -> Self {
+        let table = self.shared();
+        let cloned = table.lock_save_irq().clone();
+        Self::new(cloned)
+    }
+
+    /// Detaches this task from a shared descriptor table by cloning it into a
+    /// private table (`owners = 1`) and decrementing the old table's owner count.
+    /// Returns `true` if a shared table was actually split.
+    pub fn unshare(&self) -> bool {
+        let mut slot = self.slot.lock_save_irq();
+        if slot.released {
+            return false;
+        }
+        let replacement = {
+            let mut old = slot.table.lock_save_irq();
+            if !old.owners.split_for_unshare() {
+                return false;
+            }
+            old.clone()
+        };
+        slot.table = Arc::new(SpinLock::new(replacement));
+        true
+    }
+
+    /// Replaces this task's attached table with a private `new_table` (`owners = 1`),
+    /// decrementing ownership on the previous table and returning any drained files
+    /// to drop outside all locks (used on `execve` so `O_CLOEXEC` never affects
+    /// `CLONE_FILES` peers).
+    pub fn replace_private(&self, new_table: FileDescriptorTable) -> Vec<Arc<OpenFile>> {
+        let mut slot = self.slot.lock_save_irq();
+        if slot.released {
+            return Vec::new();
+        }
+        let old = core::mem::replace(&mut slot.table, Arc::new(SpinLock::new(new_table)));
+        drop(slot);
+        old.lock_save_irq().release_owner_and_drain()
+    }
+
+    /// Idempotently detaches this task's handle from its descriptor table,
+    /// decrements `owners`, and returns all installed files when the last owner
+    /// exits so the caller drops them outside any spinlock.
+    pub fn release_and_drain(&self) -> Vec<Arc<OpenFile>> {
+        let old = {
+            let mut slot = self.slot.lock_save_irq();
+            if slot.released {
+                return Vec::new();
+            }
+            slot.released = true;
+            core::mem::replace(
+                &mut slot.table,
+                Arc::new(SpinLock::new(FileDescriptorTable::new())),
+            )
+        };
+        old.lock_save_irq().release_owner_and_drain()
+    }
+}
+
+impl Drop for FdTableHandle {
+    fn drop(&mut self) {
+        drop(self.release_and_drain());
+    }
+}
+
 /// Kernel file descriptor table wrapping [`FdTable<Arc<OpenFile>>`].
 pub struct FileDescriptorTable {
     inner: FdTable<Arc<OpenFile>>,
-    /// Number of live thread groups sharing this table via `CLONE_FILES`.
-    tg_owners: usize,
+    /// Number of live per-task handles sharing this table.
+    owners: FdTableOwner,
 }
 
 impl Default for FileDescriptorTable {
@@ -128,7 +241,7 @@ impl Clone for FileDescriptorTable {
     fn clone(&self) -> Self {
         Self {
             inner: self.inner.clone(),
-            tg_owners: 1,
+            owners: FdTableOwner::new(),
         }
     }
 }
@@ -137,19 +250,18 @@ impl FileDescriptorTable {
     pub fn new() -> Self {
         Self {
             inner: FdTable::new(),
-            tg_owners: 1,
+            owners: FdTableOwner::new(),
         }
     }
 
-    pub fn acquire_tg_owner(&mut self) {
-        self.tg_owners = self.tg_owners.saturating_add(1);
+    pub fn acquire_owner(&mut self) {
+        self.owners.acquire();
     }
 
-    /// Decrements thread-group ownership and, when the last owner exits, drains
-    /// all installed files so the caller drops them outside the spinlock.
-    pub fn release_tg_owner_and_drain(&mut self) -> Vec<Arc<OpenFile>> {
-        self.tg_owners = self.tg_owners.saturating_sub(1);
-        if self.tg_owners == 0 {
+    /// Decrements handle ownership and, when the last owner exits, drains all
+    /// installed files so the caller drops them outside the spinlock.
+    pub fn release_owner_and_drain(&mut self) -> Vec<Arc<OpenFile>> {
+        if self.owners.release() {
             self.inner.remove_range(0, u32::MAX)
         } else {
             Vec::new()
