@@ -228,3 +228,34 @@ fn kani_waker_set_zero_capacity_overflows_without_growth() {
     assert!(set.wake_one());
     assert!(!set.is_overflowed());
 }
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn kani_rwlock_counters_mutual_exclusion_and_cancel_safety() {
+    use crate::rwlock::{rw_can_read, rw_can_write, rw_invariant, rw_is_idle};
+    let (mut ar, mut aw, mut gr, mut gw) = (0usize, false, 0usize, false);
+    for _ in 0..5 {
+        match kani::any::<u8>() & 7 {
+            0 if rw_can_read(aw, gw, kani::any()) && ar < 4 => ar += 1,
+            1 if rw_can_write(ar, aw, gr, gw, kani::any()) => aw = true,
+            2 if !aw && !gw && gr < 4 => gr += 1,
+            3 if rw_is_idle(ar, aw, gr, gw) => gw = true,
+            4 if gr > 0 => {
+                gr -= 1;
+                if kani::any() {
+                    ar += 1;
+                }
+            }
+            5 if gw => {
+                gw = false;
+                if kani::any() {
+                    aw = true;
+                }
+            }
+            6 if ar > 0 => ar -= 1,
+            7 if aw => aw = false,
+            _ => {}
+        }
+        assert!(rw_invariant(ar, aw, gr, gw));
+    }
+}
