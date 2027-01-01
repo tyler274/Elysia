@@ -11,6 +11,46 @@ use elysia_core::CpuOps;
 
 use super::spinlock::SpinLockIrq;
 
+/// RAII guard owning one registration token inside a `SpinLockIrq<WakerSet, C>`.
+///
+/// Replaces any previous token under the queue lock and removes the active
+/// token on [`Self::clear`] or [`Drop`], preventing signal-interrupted or
+/// cancelled waits from leaking stale wakers.
+pub struct WakerTokenGuard<'a, C: CpuOps> {
+    queue: &'a SpinLockIrq<WakerSet, C>,
+    token: Option<u64>,
+}
+
+impl<'a, C: CpuOps> WakerTokenGuard<'a, C> {
+    /// Creates an empty guard bound to `queue`.
+    #[must_use]
+    pub const fn new(queue: &'a SpinLockIrq<WakerSet, C>) -> Self {
+        Self { queue, token: None }
+    }
+
+    /// Replaces any prior registration with `waker` under `queue`'s lock.
+    pub fn replace(&mut self, waker: &Waker) {
+        let mut wq = self.queue.lock_save_irq();
+        if let Some(old) = self.token.take() {
+            wq.remove(old);
+        }
+        self.token = Some(wq.register(waker));
+    }
+
+    /// Removes the active registration token, if any.
+    pub fn clear(&mut self) {
+        if let Some(old) = self.token.take() {
+            self.queue.lock_save_irq().remove(old);
+        }
+    }
+}
+
+impl<C: CpuOps> Drop for WakerTokenGuard<'_, C> {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 /// Default upper bound on distinct wakers stored in a single [`WakerSet`].
 ///
 /// Repeated polls from the same task are deduplicated via [`Waker::will_wake`]
@@ -618,5 +658,29 @@ mod wait_until_tests {
 
         let result = tokio::time::timeout(Duration::from_millis(50), handle).await;
         assert!(result.is_ok(), "Waiter stranded after spurious wake_all");
+    }
+
+    #[test]
+    fn waker_token_guard_clears_on_replace_and_drop() {
+        let queue = SpinLockIrq::<_, MockCpuOps>::new(WakerSet::new());
+        let waker = Waker::noop();
+
+        {
+            let mut guard = WakerTokenGuard::new(&queue);
+            guard.replace(waker);
+            assert_eq!(queue.lock_save_irq().len(), 1);
+
+            guard.replace(waker);
+            assert_eq!(queue.lock_save_irq().len(), 1);
+        }
+        assert_eq!(queue.lock_save_irq().len(), 0);
+
+        let mut guard = WakerTokenGuard::new(&queue);
+        guard.replace(waker);
+        assert_eq!(queue.lock_save_irq().len(), 1);
+        guard.clear();
+        assert_eq!(queue.lock_save_irq().len(), 0);
+        guard.clear();
+        assert_eq!(queue.lock_save_irq().len(), 0);
     }
 }

@@ -13,7 +13,7 @@ use exit_state::{
     ExitParentStep, GroupExitDecision, ThreadExitDecision, decide_group_exit, decide_thread_exit,
     is_live_peer_task, next_exit_parent_step,
 };
-use log::warn;
+use log::{debug, warn};
 use ringbuf::Arc;
 
 pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
@@ -193,7 +193,7 @@ pub async fn sys_exit(ctx: &mut ProcessCtx, exit_code: usize) {
         // Best-effort clear matching Linux mm_release(): an unmapped or invalid
         // user address must never abort task exit before TaskState::Finished.
         if copy_to_user(ptr, 0u32).await.is_err() {
-            warn!("Failed to clear child_tid_ptr on sys_exit");
+            debug!("Failed to clear child_tid_ptr on sys_exit");
         } else if let Ok(key) = FutexKey::new_shared(ctx, ptr) {
             futex::wake_key(1, key, u32::MAX);
         } else {

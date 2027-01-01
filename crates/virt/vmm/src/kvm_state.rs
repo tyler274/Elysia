@@ -33,12 +33,16 @@ pub const KVM_GET_VCPU_MMAP_SIZE: usize = 0xAE04;
 pub const KVM_CAP_IRQCHIP: usize = 0;
 /// `KVM_CAP_EXT_CPUID` capability ID.
 pub const KVM_CAP_EXT_CPUID: usize = 7;
+/// `KVM_CAP_NR_VCPUS` capability ID (recommended vCPU count).
+pub const KVM_CAP_NR_VCPUS: usize = 9;
 /// `KVM_CAP_IRQFD` capability ID.
 pub const KVM_CAP_IRQFD: usize = 32;
 /// `KVM_CAP_PIT2` capability ID.
 pub const KVM_CAP_PIT2: usize = 33;
 /// `KVM_CAP_IOEVENTFD` capability ID.
 pub const KVM_CAP_IOEVENTFD: usize = 36;
+/// `KVM_CAP_MAX_VCPUS` capability ID (maximum vCPU count per VM).
+pub const KVM_CAP_MAX_VCPUS: usize = 66;
 /// `KVM_CAP_NESTED_STATE` capability ID.
 pub const KVM_CAP_NESTED_STATE: usize = 157;
 
@@ -377,11 +381,15 @@ pub fn set_msrs_batch(
 }
 
 /// Evaluates `KVM_CHECK_EXTENSION` capability queries.
+///
+/// `KVM_CAP_NR_VCPUS` and `KVM_CAP_MAX_VCPUS` intentionally remain `1` until
+/// per-vCPU LAPIC interrupt routing, INIT-SIPI-SIPI AP bring-up, and inter-vCPU
+/// IPI delivery are implemented in `drivers::vmm::kvm`.
 #[must_use]
 pub const fn check_kvm_extension(cap: usize) -> usize {
     match cap {
-        KVM_CAP_IRQCHIP | 3 | KVM_CAP_EXT_CPUID | 9 | KVM_CAP_IRQFD | KVM_CAP_PIT2
-        | KVM_CAP_IOEVENTFD | 66 => 1,
+        KVM_CAP_IRQCHIP | 3 | KVM_CAP_EXT_CPUID | KVM_CAP_NR_VCPUS | KVM_CAP_IRQFD
+        | KVM_CAP_PIT2 | KVM_CAP_IOEVENTFD | KVM_CAP_MAX_VCPUS => 1,
         KVM_CAP_NESTED_STATE => KVM_STATE_NESTED_SVM_MAX_SIZE,
         _ => 0,
     }
@@ -903,6 +911,8 @@ mod tests {
         let fields = vmcb_seg_to_fields(seg);
         assert_eq!(fields_to_vmcb_seg(fields), seg);
         assert_eq!(check_kvm_extension(KVM_CAP_IRQCHIP), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_NR_VCPUS), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_MAX_VCPUS), 1);
         assert_eq!(
             check_kvm_extension(KVM_CAP_NESTED_STATE),
             KVM_STATE_NESTED_SVM_MAX_SIZE
