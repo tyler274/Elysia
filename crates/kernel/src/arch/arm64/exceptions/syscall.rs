@@ -112,7 +112,9 @@ use crate::{
             pid::{sys_getpgid, sys_getpid, sys_getppid, sys_setpgid},
             rsrc_lim::sys_prlimit64,
             signal::{
-                kill::{sys_kill, sys_rt_tgsigqueueinfo, sys_tgkill, sys_tkill},
+                kill::{
+                    sys_kill, sys_rt_sigqueueinfo, sys_rt_tgsigqueueinfo, sys_tgkill, sys_tkill,
+                },
                 sigaction::sys_rt_sigaction,
                 sigaltstack::sys_sigaltstack,
                 signalfd::{sys_rt_sigtimedwait, sys_signalfd4},
@@ -790,6 +792,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        0x8a => sys_rt_sigqueueinfo(&ctx, arg1 as _, arg2.into(), UA::from_value(arg3 as _)).await,
         0x8b => {
             // Special case for sys_rt_sigreturn
             //

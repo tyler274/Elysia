@@ -256,6 +256,92 @@ pub const fn classify_kill_outcome(matched: usize, permitted: usize) -> KillOutc
     }
 }
 
+/// Linux LP64 `SI_MAX_SIZE` for `siginfo_t` in bytes.
+pub const SIGINFO_MAX_SIZE: usize = 128;
+/// Linux `SI_QUEUE` code sent by `sigqueue(3)`.
+pub const SI_QUEUE: i32 = -1;
+/// Linux `SI_TKILL` code reserved for kernel/tkill origin.
+pub const SI_TKILL: i32 = -6;
+
+/// Error returned when validating an `rt_sigqueueinfo(2)` request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SigQueueError {
+    /// Invalid signal number or malformed `siginfo_t` buffer (`EINVAL`).
+    InvalidValue,
+    /// Disallowed `si_code` spoofing attempt (`EPERM`).
+    NotPermitted,
+}
+
+/// First three `i32` header fields of a Linux LP64 `siginfo_t` (`128` bytes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SigInfoHeader {
+    /// Signal number (`offset 0..4`).
+    pub si_signo: i32,
+    /// Errno value (`offset 4..8`).
+    pub si_errno: i32,
+    /// Signal origin code (`offset 8..12`).
+    pub si_code: i32,
+}
+
+/// Parses the 12-byte header from an exact 128-byte Linux LP64 `siginfo_t` buffer.
+pub fn parse_siginfo_header(raw: &[u8]) -> Result<SigInfoHeader, SigQueueError> {
+    if raw.len() != SIGINFO_MAX_SIZE {
+        return Err(SigQueueError::InvalidValue);
+    }
+    let si_signo = i32::from_le_bytes(
+        raw[0..4]
+            .try_into()
+            .map_err(|_| SigQueueError::InvalidValue)?,
+    );
+    let si_errno = i32::from_le_bytes(
+        raw[4..8]
+            .try_into()
+            .map_err(|_| SigQueueError::InvalidValue)?,
+    );
+    let si_code = i32::from_le_bytes(
+        raw[8..12]
+            .try_into()
+            .map_err(|_| SigQueueError::InvalidValue)?,
+    );
+    Ok(SigInfoHeader {
+        si_signo,
+        si_errno,
+        si_code,
+    })
+}
+
+/// Validates an `rt_sigqueueinfo(2)` signal number and `si_code` against Linux
+/// anti-spoofing rules:
+/// - rejects `sig > MAX_LINUX_SIGNALS` with `InvalidValue` (`EINVAL`),
+/// - rejects `si_code == SI_TKILL` with `NotPermitted` (`EPERM`),
+/// - rejects `si_code >= 0` when `target_tgid != current_tgid` with `NotPermitted` (`EPERM`).
+pub const fn validate_rt_sigqueueinfo(
+    sig: u32,
+    target_tgid: u32,
+    current_tgid: u32,
+    si_code: i32,
+) -> Result<(), SigQueueError> {
+    if sig > MAX_LINUX_SIGNALS {
+        return Err(SigQueueError::InvalidValue);
+    }
+    if si_code == SI_TKILL || (si_code >= 0 && target_tgid != current_tgid) {
+        return Err(SigQueueError::NotPermitted);
+    }
+    Ok(())
+}
+
+/// Parses a 128-byte `siginfo_t` buffer and enforces [`validate_rt_sigqueueinfo`].
+pub fn validate_rt_sigqueueinfo_bytes(
+    sig: u32,
+    target_tgid: u32,
+    current_tgid: u32,
+    raw: &[u8],
+) -> Result<SigInfoHeader, SigQueueError> {
+    let hdr = parse_siginfo_header(raw)?;
+    validate_rt_sigqueueinfo(sig, target_tgid, current_tgid, hdr.si_code)?;
+    Ok(hdr)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,6 +515,55 @@ mod tests {
         assert_eq!(classify_kill_outcome(3, 0), KillOutcome::NotPermitted);
         assert_eq!(classify_kill_outcome(3, 1), KillOutcome::Ok);
     }
+
+    #[test]
+    fn rt_sigqueueinfo_validation_matches_linux() {
+        let mut buf = [0u8; SIGINFO_MAX_SIZE];
+        buf[0..4].copy_from_slice(&15i32.to_le_bytes());
+        buf[4..8].copy_from_slice(&2i32.to_le_bytes());
+        buf[8..12].copy_from_slice(&SI_QUEUE.to_le_bytes());
+        assert_eq!(
+            validate_rt_sigqueueinfo_bytes(15, 200, 100, &buf),
+            Ok(SigInfoHeader {
+                si_signo: 15,
+                si_errno: 2,
+                si_code: SI_QUEUE,
+            })
+        );
+        // Probe signal 0 allowed for negative si_code != SI_TKILL.
+        assert!(validate_rt_sigqueueinfo_bytes(0, 200, 100, &buf).is_ok());
+        // Truncated or oversized buffer rejected.
+        assert_eq!(
+            parse_siginfo_header(&buf[..127]),
+            Err(SigQueueError::InvalidValue)
+        );
+        assert_eq!(
+            parse_siginfo_header(&[0u8; 129]),
+            Err(SigQueueError::InvalidValue)
+        );
+        // Invalid signal rejected.
+        assert_eq!(
+            validate_rt_sigqueueinfo_bytes(65, 100, 100, &buf),
+            Err(SigQueueError::InvalidValue)
+        );
+        // SI_TKILL rejected unconditionally (both self and cross-process).
+        buf[8..12].copy_from_slice(&SI_TKILL.to_le_bytes());
+        assert_eq!(
+            validate_rt_sigqueueinfo_bytes(15, 100, 100, &buf),
+            Err(SigQueueError::NotPermitted)
+        );
+        assert_eq!(
+            validate_rt_sigqueueinfo_bytes(15, 200, 100, &buf),
+            Err(SigQueueError::NotPermitted)
+        );
+        // Kernel si_code >= 0 rejected cross-process, permitted for self.
+        buf[8..12].copy_from_slice(&0i32.to_le_bytes());
+        assert_eq!(
+            validate_rt_sigqueueinfo_bytes(15, 200, 100, &buf),
+            Err(SigQueueError::NotPermitted)
+        );
+        assert!(validate_rt_sigqueueinfo_bytes(15, 100, 100, &buf).is_ok());
+    }
 }
 
 #[cfg(kani)]
@@ -522,6 +657,28 @@ mod kani_proofs {
             }
             KillOutcome::NoProcess => {
                 assert!(permitted == 0 && matched == 0);
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_validate_rt_sigqueueinfo_rules() {
+        let sig: u32 = kani::any();
+        let target_tgid: u32 = kani::any();
+        let current_tgid: u32 = kani::any();
+        let si_code: i32 = kani::any();
+        match validate_rt_sigqueueinfo(sig, target_tgid, current_tgid, si_code) {
+            Ok(()) => {
+                assert!(sig <= MAX_LINUX_SIGNALS);
+                assert!(si_code != SI_TKILL);
+                assert!(si_code < 0 || target_tgid == current_tgid);
+            }
+            Err(SigQueueError::InvalidValue) => {
+                assert!(sig > MAX_LINUX_SIGNALS);
+            }
+            Err(SigQueueError::NotPermitted) => {
+                assert!(sig <= MAX_LINUX_SIGNALS);
+                assert!(si_code == SI_TKILL || (si_code >= 0 && target_tgid != current_tgid));
             }
         }
     }
