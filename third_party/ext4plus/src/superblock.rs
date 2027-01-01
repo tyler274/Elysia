@@ -626,6 +626,8 @@ mod tests {
                 first_data_block: 1,
                 free_blocks_count: AtomicU64::new(105),
                 free_inodes_count: AtomicU32::new(0), // TODO: not checked
+                inodes_count: read_u32le(data, 0x0),
+                last_orphan: AtomicU32::new(read_u32le(data, 0xe8)),
                 inode_size: 256,
                 inodes_per_block_group: NonZero::new(16).unwrap(),
                 block_group_descriptor_size: 64,
