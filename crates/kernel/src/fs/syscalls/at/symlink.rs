@@ -5,7 +5,7 @@ use elysia_lib::{error::Result, fs::path::Path, memory::address::TUA};
 use crate::{
     fs::{
         VFS,
-        syscalls::at::{AtFlags, resolve_at_start_node},
+        syscalls::at::{AtFlags, resolve_at_start_node, resolve_start_mnt},
     },
     memory::uaccess::cstr::UserCStr,
     process::fd_table::Fd,
@@ -33,8 +33,10 @@ pub async fn sys_symlinkat(
             .await?,
     );
     let start_node = resolve_at_start_node(ctx, new_dirfd, target, AtFlags::empty()).await?;
+    let start_mnt = resolve_start_mnt(new_dirfd, target, &task).await;
 
-    VFS.symlink(source, target, start_node, &task).await?;
+    VFS.symlink_from_mnt(source, target, start_node, start_mnt, &task)
+        .await?;
 
     Ok(0)
 }

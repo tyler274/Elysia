@@ -99,6 +99,10 @@ impl Credentials {
         self.sgid
     }
 
+    pub fn sup_groups(&self) -> &[Gid] {
+        &self.sup_groups
+    }
+
     pub fn caps(&self) -> Capabilities {
         self.caps
     }

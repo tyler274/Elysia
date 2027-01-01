@@ -24,7 +24,8 @@ use elysia_lib::{
     error::{FsError, KernelError, Result},
     fs::{
         BlockDevice, FS_ID_START, FileType, Filesystem, Inode, InodeId, OpenFlags,
-        attr::FilePermissions, path::Path,
+        attr::{FileAttr, FilePermissions},
+        path::Path,
     },
     proc::caps::CapabilitiesFlags,
 };
@@ -687,6 +688,44 @@ impl VFS {
         crate::drivers::fs::proc::notify_mountinfo_changed();
     }
 
+    /// Returns `true` if `mnt_id` is marked read-only in `task`'s mount view.
+    pub(crate) fn is_mount_read_only(&self, mnt_id: u64, task: &Arc<Task>) -> bool {
+        match Self::task_mount_ns(task) {
+            Some(ns) => ns.lock_save_irq().is_read_only(mnt_id),
+            None => self.state.lock_save_irq().mounts.is_read_only(mnt_id),
+        }
+    }
+
+    /// Rejects mutations on a read-only mount with `EROFS`, even for root or `CAP_DAC_OVERRIDE`.
+    pub(crate) fn check_mount_writable(&self, mnt_id: u64, task: &Arc<Task>) -> Result<()> {
+        mount::check_mount_writable(self.is_mount_read_only(mnt_id, task))
+            .map_err(|_| KernelError::from(FsError::ReadOnlyFilesystem))
+    }
+
+    /// Enforces POSIX `W_OK | X_OK` DAC checks on `dir_attr` for `task`.
+    pub(crate) fn check_dir_write_dac(&self, dir_attr: &FileAttr, task: &Arc<Task>) -> Result<()> {
+        let (euid, egid, groups, has_dac_override) = {
+            let creds = task.creds.lock_save_irq();
+            let groups: Vec<u32> = creds.sup_groups().iter().copied().map(u32::from).collect();
+            (
+                u32::from(creds.euid()),
+                u32::from(creds.egid()),
+                groups,
+                creds.caps().is_capable(CapabilitiesFlags::CAP_DAC_OVERRIDE),
+            )
+        };
+        mount::check_dir_write_dac(
+            u32::from(dir_attr.permissions.bits()),
+            u32::from(dir_attr.uid),
+            u32::from(dir_attr.gid),
+            euid,
+            egid,
+            &groups,
+            has_dac_override,
+        )
+        .map_err(|_| KernelError::from(FsError::PermissionDenied))
+    }
+
     /// Atomically moves `src_mnt` onto `(parent_mnt, mount_point)`.
     pub async fn move_mount(
         &self,
@@ -887,6 +926,25 @@ impl VFS {
             .walk(path, root, follow_last_sym, start_mnt, task)
             .await?;
         Ok(chain.pop().unwrap())
+    }
+
+    pub(crate) async fn resolve_path_with_mnt_from(
+        &self,
+        path: &Path,
+        root: Arc<dyn Inode>,
+        follow_last_sym: bool,
+        start_mnt: u64,
+        task: &Arc<Task>,
+    ) -> Result<(Arc<dyn Inode>, u64)> {
+        let (r, mnt) = if path.is_absolute() {
+            (Self::path_base(path, task), mount::ROOT_MOUNT_ID)
+        } else {
+            (root, start_mnt)
+        };
+        let (mut chain, _, mnt_id) = self
+            .walk_raw(path, r, follow_last_sym, true, mnt, Some(task))
+            .await?;
+        Ok((chain.pop().unwrap(), mnt_id))
     }
 
     pub(crate) async fn resolve_with_mnt(
@@ -1099,7 +1157,7 @@ impl VFS {
         start_mnt: u64,
         follow_last_sym: bool,
         task: &Arc<Task>,
-    ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>)> {
+    ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>, u64)> {
         let task_root = task.root.lock_save_irq().0.clone();
         let (root, cwd, start_mnt) = if path.is_absolute() {
             (task_root.clone(), None, mount::ROOT_MOUNT_ID)
@@ -1151,9 +1209,16 @@ impl VFS {
         task_root: &Arc<dyn Inode>,
         follow_last_sym: bool,
         task: &Arc<Task>,
-    ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>)> {
-        let (mut chain, magic) = self
-            .walk(path, root.clone(), follow_last_sym, start_mnt, Some(task))
+    ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>, u64)> {
+        let (mut chain, magic, mnt_id) = self
+            .walk_raw(
+                path,
+                root.clone(),
+                follow_last_sym,
+                true,
+                start_mnt,
+                Some(task),
+            )
             .await?;
         let start = chain[0].clone();
         if let Some(at) = cwd
@@ -1172,7 +1237,7 @@ impl VFS {
             prefix.append(&mut chain);
             chain = prefix;
         }
-        Ok((chain, magic))
+        Ok((chain, magic, mnt_id))
     }
 
     pub async fn resolve_exec(
@@ -1183,7 +1248,7 @@ impl VFS {
     ) -> Result<Arc<dyn Inode>> {
         let inode = match landlock::active(task) {
             Some(domain) => {
-                let (chain, _) = self
+                let (chain, _, _) = self
                     .walk_stable(path, root, mount::ROOT_MOUNT_ID, true, task)
                     .await?;
                 landlock::check(&domain, &chain, EXECUTE | READ_FILE).await?;
@@ -1205,7 +1270,7 @@ impl VFS {
         task: &Arc<Task>,
     ) -> Result<Vec<Arc<dyn Inode>>> {
         let dir = path.parent().unwrap_or(Path::new("."));
-        let (chain, _) = self
+        let (chain, _, _) = self
             .walk_stable(dir, root, mount::ROOT_MOUNT_ID, true, task)
             .await?;
         if !Arc::ptr_eq(chain.last().unwrap(), parent) {
@@ -1229,21 +1294,35 @@ impl VFS {
         self.root_inode.lock_save_irq().as_ref().unwrap().clone()
     }
 
-    async fn resolve_parent_dir<'a>(
+    pub(crate) async fn resolve_parent_dir_from_mnt<'a>(
         &self,
         path: &'a Path,
         root: Arc<dyn Inode>,
+        start_mnt: u64,
         task: &Arc<Task>,
-    ) -> Result<(Arc<dyn Inode>, &'a str)> {
+    ) -> Result<(Arc<dyn Inode>, &'a str, u64)> {
         let name = path.file_name().ok_or(FsError::InvalidInput)?;
-        let parent = match path.parent() {
-            Some(p) => self.resolve_path(p, root, task).await?,
-            None => root,
+        let (parent, mnt_id) = match path.parent() {
+            Some(p) => {
+                self.resolve_path_with_mnt_from(p, root, true, start_mnt, task)
+                    .await?
+            }
+            None => {
+                let (r, mnt) = if path.is_absolute() {
+                    (Self::path_base(path, task), mount::ROOT_MOUNT_ID)
+                } else {
+                    (root, start_mnt)
+                };
+                let mut m = mnt;
+                let mut dummy = Vec::new();
+                let dir = self.enter_mount(r, &mut m, &mut dummy, Some(task));
+                (dir, m)
+            }
         };
         if parent.getattr().await?.file_type != FileType::Directory {
             return Err(FsError::NotADirectory.into());
         }
-        Ok((parent, name))
+        Ok((parent, name, mnt_id))
     }
 
     pub(crate) async fn reopen_magic_link(
@@ -1289,6 +1368,7 @@ impl VFS {
         };
         let eff_path = src.path().filter(|p| p.is_absolute()).unwrap_or(path);
         let mut of = OpenFile::new(fops, flags);
+        of.set_mnt_id(src.mnt_id());
         match inode {
             Some(i) => of.update(i, eff_path.to_owned()),
             None => of.set_path(eff_path.to_owned()),
@@ -1347,12 +1427,13 @@ impl VFS {
                 } else {
                     (root.clone(), start_mnt)
                 };
-                self.walk(path, start, follow, mnt, Some(task)).await
+                self.walk_raw(path, start, follow, true, mnt, Some(task))
+                    .await
             }
         };
 
-        let (target_inode, magic_file) = match resolve_result {
-            Ok((chain, magic)) => {
+        let (target_inode, magic_file, walked_mnt) = match resolve_result {
+            Ok((chain, magic, mnt_id)) => {
                 if flags.contains(OpenFlags::O_CREAT | OpenFlags::O_EXCL) {
                     return Err(FsError::AlreadyExists.into());
                 }
@@ -1365,11 +1446,15 @@ impl VFS {
                     }
                     landlock::check(domain, &chain, open_access(flags.bits(), directory)).await?;
                 }
-                (chain.last().unwrap().clone(), magic)
+                (chain.last().unwrap().clone(), magic, mnt_id)
             }
             Err(KernelError::Fs(FsError::NotFound)) if flags.contains(OpenFlags::O_CREAT) => {
-                let (parent_inode, file_name) =
-                    self.resolve_parent_dir(path, root.clone(), task).await?;
+                let (parent_inode, file_name, parent_mnt) = self
+                    .resolve_parent_dir_from_mnt(path, root.clone(), start_mnt, task)
+                    .await?;
+                self.check_mount_writable(parent_mnt, task)?;
+                let pattr = parent_inode.getattr().await?;
+                self.check_dir_write_dac(&pattr, task)?;
                 if let Some(domain) = &landlock {
                     let chain = self
                         .parent_chain(path, &parent_inode, root.clone(), task)
@@ -1382,10 +1467,11 @@ impl VFS {
                     .await?;
                 assign_created_owner(&parent_inode, &target_inode, task).await;
                 notify_create(parent_inode.id(), file_name, false).await;
-                (target_inode, None)
+                (target_inode, None, parent_mnt)
             }
             Err(e) => return Err(e),
         };
+        let target_mnt = magic_file.as_ref().map_or(walked_mnt, |f| f.mnt_id());
 
         let attr = target_inode.getattr().await?;
         if flags.contains(OpenFlags::O_DIRECTORY) && attr.file_type != FileType::Directory {
@@ -1395,6 +1481,13 @@ impl VFS {
             && (flags.contains(OpenFlags::O_WRONLY) || flags.contains(OpenFlags::O_RDWR))
         {
             return Err(FsError::IsADirectory.into());
+        }
+        let is_wr = flags.contains(OpenFlags::O_WRONLY) || flags.contains(OpenFlags::O_RDWR);
+        if !flags.contains(OpenFlags::O_PATH)
+            && (is_wr || flags.contains(OpenFlags::O_TRUNC))
+            && attr.file_type == FileType::File
+        {
+            self.check_mount_writable(target_mnt, task)?;
         }
         let eff_path = magic_file
             .as_ref()
@@ -1409,12 +1502,10 @@ impl VFS {
         if flags.contains(OpenFlags::O_PATH) {
             let mut of = OpenFile::new(Box::new(syscalls::mount::OpenTreeFile::empty()), flags);
             of.update(target_inode, eff_path.to_owned());
+            of.set_mnt_id(target_mnt);
             return Ok(Arc::new(of));
         }
-        if flags.contains(OpenFlags::O_TRUNC)
-            && attr.file_type == FileType::File
-            && (flags.contains(OpenFlags::O_WRONLY) || flags.contains(OpenFlags::O_RDWR))
-        {
+        if flags.contains(OpenFlags::O_TRUNC) && attr.file_type == FileType::File && is_wr {
             target_inode.truncate(0).await?;
             notify_modify(target_inode.id()).await;
         }
@@ -1424,7 +1515,11 @@ impl VFS {
             FileType::Symlink => return Err(FsError::Loop.into()),
             FileType::BlockDevice(_) => return Err(FsError::NoDevice.into()),
             FileType::CharDevice(d) => {
-                return open_char_device(d, flags, Some((target_inode, eff_path)));
+                let mut of = open_char_device(d, flags, Some((target_inode, eff_path)))?;
+                if let Some(f) = Arc::get_mut(&mut of) {
+                    f.set_mnt_id(target_mnt);
+                }
+                return Ok(of);
             }
             FileType::Fifo => {
                 pipe::open_pipe_chan(Some(mp_key(target_inode.id())), None, flags).await?
@@ -1433,6 +1528,7 @@ impl VFS {
         };
         let mut open_file = OpenFile::new(fops, flags);
         open_file.update(target_inode, eff_path.to_owned());
+        open_file.set_mnt_id(target_mnt);
         Ok(Arc::new(open_file))
     }
 
@@ -1459,14 +1555,20 @@ impl VFS {
         slot.lock_save_irq().0.clone()
     }
 
-    pub async fn create_socket_at(
+    pub async fn create_socket_at_from_mnt(
         &self,
         path: &Path,
         root: Arc<dyn Inode>,
+        start_mnt: u64,
         mode: FilePermissions,
         task: &Arc<Task>,
     ) -> Result<elysia_lib::fs::InodeId> {
-        let (parent, name) = self.resolve_parent_dir(path, root, task).await?;
+        let (parent, name, parent_mnt) = self
+            .resolve_parent_dir_from_mnt(path, root, start_mnt, task)
+            .await?;
+        self.check_mount_writable(parent_mnt, task)?;
+        let pattr = parent.getattr().await?;
+        self.check_dir_write_dac(&pattr, task)?;
         let inode = parent
             .create(name, FileType::Socket, mode, Some(date()))
             .await?;
@@ -1481,11 +1583,19 @@ impl VFS {
         task: &Arc<Task>,
     ) -> Result<elysia_lib::fs::InodeId> {
         let root = Self::path_base(path, task);
+        let start_mnt = if path.is_absolute() {
+            mount::ROOT_MOUNT_ID
+        } else {
+            let cwd = alloc::string::String::from(task.cwd.lock_save_irq().1.as_str());
+            self.resolve_start_mnt(Some(&cwd), task).await
+        };
         let mask = *task.process.umask.lock_save_irq() as u16;
         let mode = FilePermissions::from_bits_retain(0o777 & !mask);
-        self.create_socket_at(path, root, mode, task).await
+        self.create_socket_at_from_mnt(path, root, start_mnt, mode, task)
+            .await
     }
 
+    #[cfg_attr(target_arch = "aarch64", expect(dead_code))]
     pub async fn mkdir(
         &self,
         path: &Path,
@@ -1493,10 +1603,30 @@ impl VFS {
         mode: FilePermissions,
         task: &Arc<Task>,
     ) -> Result<()> {
-        match self.resolve_path(path, root.clone(), task).await {
+        self.mkdir_from_mnt(path, root, mount::ROOT_MOUNT_ID, mode, task)
+            .await
+    }
+
+    pub async fn mkdir_from_mnt(
+        &self,
+        path: &Path,
+        root: Arc<dyn Inode>,
+        start_mnt: u64,
+        mode: FilePermissions,
+        task: &Arc<Task>,
+    ) -> Result<()> {
+        match self
+            .resolve_path_from_mnt(path, root.clone(), start_mnt, task)
+            .await
+        {
             Ok(_) => Err(FsError::AlreadyExists.into()),
             Err(KernelError::Fs(FsError::NotFound)) => {
-                let (parent, name) = self.resolve_parent_dir(path, root.clone(), task).await?;
+                let (parent, name, parent_mnt) = self
+                    .resolve_parent_dir_from_mnt(path, root.clone(), start_mnt, task)
+                    .await?;
+                self.check_mount_writable(parent_mnt, task)?;
+                let pattr = parent.getattr().await?;
+                self.check_dir_write_dac(&pattr, task)?;
                 self.check_parent_ll(path, &parent, root, task, MAKE_DIR)
                     .await?;
                 let dir = parent
@@ -1517,7 +1647,21 @@ impl VFS {
         remove_dir: bool,
         task: &Arc<Task>,
     ) -> Result<()> {
-        let target = self.resolve_path_nofollow(path, root.clone(), task).await?;
+        self.unlink_from_mnt(path, root, mount::ROOT_MOUNT_ID, remove_dir, task)
+            .await
+    }
+
+    pub async fn unlink_from_mnt(
+        &self,
+        path: &Path,
+        root: Arc<dyn Inode>,
+        start_mnt: u64,
+        remove_dir: bool,
+        task: &Arc<Task>,
+    ) -> Result<()> {
+        let (target, target_mnt) = self
+            .resolve_path_with_mnt_from(path, root.clone(), false, start_mnt, task)
+            .await?;
         let attr = target.getattr().await?;
         match attr.file_type {
             FileType::Directory if !remove_dir => return Err(FsError::IsADirectory.into()),
@@ -1525,8 +1669,16 @@ impl VFS {
             _ if remove_dir => return Err(FsError::NotADirectory.into()),
             _ => {}
         }
-        let (parent, name) = self.resolve_parent_dir(path, root.clone(), task).await?;
+        // Reject removing an active mount point root with EBUSY.
+        if self.is_mount_root_in(target.id(), target_mnt, Some(task)) {
+            return Err(FsError::Busy.into());
+        }
+        let (parent, name, parent_mnt) = self
+            .resolve_parent_dir_from_mnt(path, root.clone(), start_mnt, task)
+            .await?;
+        self.check_mount_writable(parent_mnt, task)?;
         let pattr = parent.getattr().await?;
+        self.check_dir_write_dac(&pattr, task)?;
         {
             let creds = task.creds.lock_save_irq();
             if attr.permissions.contains(FilePermissions::S_ISVTX)
@@ -1562,17 +1714,26 @@ impl VFS {
         Ok(())
     }
 
-    pub async fn symlink(
+    pub async fn symlink_from_mnt(
         &self,
         target: &Path,
         link: &Path,
         root: Arc<dyn Inode>,
+        start_mnt: u64,
         task: &Arc<Task>,
     ) -> Result<()> {
-        match self.resolve_path_nofollow(link, root.clone(), task).await {
+        match self
+            .resolve_path_nofollow_from_mnt(link, root.clone(), start_mnt, task)
+            .await
+        {
             Ok(_) => Err(FsError::AlreadyExists.into()),
             Err(KernelError::Fs(FsError::NotFound)) => {
-                let (parent, name) = self.resolve_parent_dir(link, root.clone(), task).await?;
+                let (parent, name, parent_mnt) = self
+                    .resolve_parent_dir_from_mnt(link, root.clone(), start_mnt, task)
+                    .await?;
+                self.check_mount_writable(parent_mnt, task)?;
+                let pattr = parent.getattr().await?;
+                self.check_dir_write_dac(&pattr, task)?;
                 self.check_parent_ll(link, &parent, root, task, MAKE_SYM)
                     .await?;
                 parent.symlink(name, target).await?;

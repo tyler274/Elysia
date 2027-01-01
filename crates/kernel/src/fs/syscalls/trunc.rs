@@ -46,6 +46,7 @@ pub async fn sys_ftruncate(ctx: &ProcessCtx, fd: Fd, new_size: usize) -> Result<
         .fd_table
         .lock_save_irq()
         .get_checked(fd, security::capsicum::Rights::WRITE)?;
+    VFS.check_mount_writable(fd.mnt_id(), &task)?;
 
     {
         let (ops, fctx) = &mut *fd.lock().await;
@@ -95,6 +96,7 @@ pub async fn sys_fallocate(
     if (file.flags().await.bits() & 3) == OpenFlags::O_RDONLY.bits() {
         return Err(KernelError::BadFd);
     }
+    VFS.check_mount_writable(file.mnt_id(), &task)?;
     let inode = file.inode().ok_or(FsError::NoDevice)?;
     let attr = inode.getattr().await?;
     if attr.file_type == FileType::Directory {

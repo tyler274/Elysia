@@ -297,6 +297,8 @@ pub async fn sys_mount(
         let eff = effective_mount_flags(flags, userns);
         let inherit_nosuid =
             VFS.is_mount_nosuid(src_mnt, ctx.shared()) || eff.contains(MountFlags::MS_NOSUID);
+        let inherit_ro =
+            VFS.is_mount_read_only(src_mnt, ctx.shared()) || eff.contains(MountFlags::MS_RDONLY);
         let child_mnt = VFS
             .bind_mount(
                 mp_mnt,
@@ -309,6 +311,7 @@ pub async fn sys_mount(
                 ctx.shared(),
             )
             .await?;
+        VFS.set_mount_read_only(child_mnt, inherit_ro, ctx.shared());
         VFS.set_mount_nosuid(child_mnt, inherit_nosuid, ctx.shared());
         return Ok(0);
     }
@@ -347,6 +350,7 @@ pub async fn sys_mount(
             ctx.shared(),
         )
         .await?;
+    VFS.set_mount_read_only(child_mnt, eff.contains(MountFlags::MS_RDONLY), ctx.shared());
     VFS.set_mount_nosuid(child_mnt, eff.contains(MountFlags::MS_NOSUID), ctx.shared());
     rec_mnt(root_key, eff, userns, ctx.shared())?;
     Ok(0)
@@ -633,10 +637,12 @@ pub async fn sys_move_mount(
                 &t,
             )
             .await?;
+        VFS.set_mount_read_only(child_mnt, eff.contains(MountFlags::MS_RDONLY), &t);
         VFS.set_mount_nosuid(child_mnt, eff.contains(MountFlags::MS_NOSUID), &t);
         rec_mnt(root_key, eff, userns, ctx.shared())?;
     } else {
         let inherit_nosuid = userns || VFS.is_mount_nosuid(from_mnt, &t);
+        let inherit_ro = VFS.is_mount_read_only(from_mnt, &t);
         let child_mnt = VFS
             .bind_mount(
                 to_mnt,
@@ -649,6 +655,7 @@ pub async fn sys_move_mount(
                 &t,
             )
             .await?;
+        VFS.set_mount_read_only(child_mnt, inherit_ro, &t);
         VFS.set_mount_nosuid(child_mnt, inherit_nosuid, &t);
     }
     Ok(0)

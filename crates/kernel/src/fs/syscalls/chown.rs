@@ -19,6 +19,7 @@ pub async fn sys_fchown(ctx: &ProcessCtx, fd: Fd, owner: i32, group: i32) -> Res
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?;
+    crate::fs::VFS.check_mount_writable(file.mnt_id(), &task)?;
 
     let inode = file.inode().ok_or(KernelError::BadFd)?;
     let mut attr = inode.getattr().await?;
