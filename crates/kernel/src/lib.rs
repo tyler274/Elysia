@@ -597,7 +597,8 @@ pub mod facade {
         /// Hotplug bus state machine (`x86_64` only).
         #[cfg(target_arch = "x86_64")]
         pub use ::elysia_hotplug_bus;
-        /// Pure-safe hot-swap control plane and uevent framing crate.
+        /// Pure-safe hot-swap control plane and uevent framing crate (`x86_64` only).
+        #[cfg(target_arch = "x86_64")]
         pub use ::elysia_hotswap_ctrl;
         /// NVIDIA GSP shim interface crate.
         pub use ::elysia_nv_shim;

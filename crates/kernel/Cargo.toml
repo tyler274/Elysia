@@ -130,7 +130,6 @@ tock-registers = "0.10.1"
 virtio-drivers = "0.13.0"
 atomic_enum = "0.3.0"
 elysia-fw-tables = { workspace = true }
-elysia-hotswap-ctrl = { version = "0.1.0", path = "../drivers/elysia-hotswap-ctrl" }
 elysia-nv-shim = { workspace = true }
 elysia-nv-uabi = { version = "0.1.0", path = "../drivers/elysia-nv-uabi" }
 elysia-ostd = { workspace = true }
@@ -145,6 +144,7 @@ cpufreq-amd = { package = "elysia-cpufreq-amd", version = "0.1.1", path = "../sc
 cpufreq-intel = { package = "elysia-cpufreq-intel", version = "0.1.1", path = "../sched/cpufreq-intel" }
 dmabuf-nvme = { package = "elysia-dmabuf-nvme", version = "0.1.1", path = "../drivers/dmabuf-nvme" }
 elysia-hotplug-bus = { workspace = true }
+elysia-hotswap-ctrl = { version = "0.1.0", path = "../drivers/elysia-hotswap-ctrl" }
 iommu = { workspace = true }
 nested-svm = { workspace = true }
 nvme = { workspace = true }
