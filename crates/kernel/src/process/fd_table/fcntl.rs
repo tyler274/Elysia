@@ -38,7 +38,7 @@ pub async fn sys_fcntl(ctx: &ProcessCtx, fd: Fd, op: u32, arg: usize) -> Result<
         }
         F_GETFD => {
             let _fds_arc = task.fd_table.shared();
-            let Nonefds = _fds_arc.lock_save_irq();
+            let fds = _fds_arc.lock_save_irq();
             let fd = fds.slot(fd).ok_or(KernelError::BadFd)?;
             Ok(fd.flags.bits() as _)
         }
@@ -57,7 +57,7 @@ pub async fn sys_fcntl(ctx: &ProcessCtx, fd: Fd, op: u32, arg: usize) -> Result<
         F_GETFL => {
             let open_fd = {
                 let _fds_arc = task.fd_table.shared();
-                let Nonefds = _fds_arc.lock_save_irq();
+                let fds = _fds_arc.lock_save_irq();
                 fds.slot(fd).ok_or(KernelError::BadFd)?.file.clone()
             };
 
@@ -70,7 +70,7 @@ pub async fn sys_fcntl(ctx: &ProcessCtx, fd: Fd, op: u32, arg: usize) -> Result<
             }
             let open_fd = {
                 let _fds_arc = task.fd_table.shared();
-                let Nonefds = _fds_arc.lock_save_irq();
+                let fds = _fds_arc.lock_save_irq();
                 fds.slot(fd).ok_or(KernelError::BadFd)?.file.clone()
             };
             // TODO: Ignore sync/dsync when implemented

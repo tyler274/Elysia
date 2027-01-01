@@ -30,7 +30,7 @@ pub async fn sys_sendfile(
     let (reader, writer) = {
         let task = ctx.shared();
         let _fds_arc = task.fd_table.shared();
-        let Nonefds = _fds_arc.lock_save_irq();
+        let fds = _fds_arc.lock_save_irq();
 
         let reader = fds.get(in_fd).ok_or(KernelError::BadFd)?;
         let writer = fds.get(out_fd).ok_or(KernelError::BadFd)?;
@@ -87,7 +87,7 @@ pub async fn sys_splice(
     let (reader, writer) = {
         let task = ctx.shared();
         let _fds_arc = task.fd_table.shared();
-        let Nonefds = _fds_arc.lock_save_irq();
+        let fds = _fds_arc.lock_save_irq();
         let reader = fds.get(fd_in).ok_or(KernelError::BadFd)?;
         let writer = fds.get(fd_out).ok_or(KernelError::BadFd)?;
         (reader, writer)

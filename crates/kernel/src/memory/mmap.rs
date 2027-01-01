@@ -183,7 +183,7 @@ pub async fn sys_mmap(
         // `CAP_MMAP` does.
         let file = {
             let _fds_arc = ctx.shared().fd_table.shared();
-            let Nonefds = _fds_arc.lock_save_irq();
+            let fds = _fds_arc.lock_save_irq();
             fds.rights(fd)?
                 .check_mmap(
                     true,

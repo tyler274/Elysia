@@ -45,7 +45,7 @@ fn parse_scm_rights(ctx: &ProcessCtx, control: &[u8]) -> Result<Vec<PassedFd>> {
         return Ok(Vec::new());
     }
     let _fd_table_arc = ctx.shared().fd_table.shared();
-    let Nonefd_table = _fd_table_arc.lock_save_irq();
+    let fd_table = _fd_table_arc.lock_save_irq();
     raw_fds
         .into_iter()
         .map(|f| fd_table.get_passed(Fd(f)))

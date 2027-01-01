@@ -327,7 +327,7 @@ async fn ppoll_with_timeout(
 
     let fds = {
         let _fd_table_arc = task.fd_table.shared();
-        let Nonefd_table = _fd_table_arc.lock_save_irq();
+        let fd_table = _fd_table_arc.lock_save_irq();
         poll_fds
             .iter()
             .map(|poll_fd| {

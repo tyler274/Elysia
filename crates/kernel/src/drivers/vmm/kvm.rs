@@ -1586,7 +1586,7 @@ impl FileOps for KvmVmFileOps {
                 let (file, resample) = {
                     let cur = current_work();
                     let _fd_tbl_arc = cur.fd_table.shared();
-                    let Nonefd_tbl = _fd_tbl_arc.lock_save_irq();
+                    let fd_tbl = _fd_tbl_arc.lock_save_irq();
                     let file = fd_tbl.get(Fd(raw_fd)).ok_or(KernelError::BadFd)?;
                     let resample = if (flags & KVM_IRQFD_FLAG_RESAMPLE) != 0 {
                         if resample_raw < 0 {

@@ -317,7 +317,7 @@ pub(crate) fn prune_closed_files(task: &crate::process::Task, closed: &[(Fd, Arc
     }
     let (tables, to_prune) = {
         let _fds_arc = task.fd_table.shared();
-        let Nonefds = _fds_arc.lock_save_irq();
+        let fds = _fds_arc.lock_save_irq();
         let tables: Vec<_> = fds
             .iter_entries()
             .filter_map(|(_, f)| {
@@ -365,7 +365,7 @@ pub async fn sys_epoll_ctl(
     let task = ctx.shared();
     let (epoll_file, target_file) = {
         let _fds_arc = task.fd_table.shared();
-        let Nonefds = _fds_arc.lock_save_irq();
+        let fds = _fds_arc.lock_save_irq();
         (
             fds.get(epfd).ok_or(KernelError::BadFd)?,
             fds.get(fd).ok_or(KernelError::BadFd)?,

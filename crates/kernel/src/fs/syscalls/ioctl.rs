@@ -103,7 +103,7 @@ pub async fn sys_ioctl(ctx: &ProcessCtx, fd: Fd, request: usize, arg: usize) -> 
 
     let file = {
         let _fds_arc = ctx.shared().fd_table.shared();
-        let Nonefds = _fds_arc.lock_save_irq();
+        let fds = _fds_arc.lock_save_irq();
         fds.rights(fd)?
             .check_ioctl(request)
             .map_err(crate::process::capsicum::errno)?;

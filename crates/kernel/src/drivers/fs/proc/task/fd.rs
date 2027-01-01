@@ -59,7 +59,7 @@ impl Inode for ProcFdInode {
     async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
         let task = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
         let _fd_table_arc = task.fd_table.shared();
-        let Nonefd_table = _fd_table_arc.lock_save_irq();
+        let fd_table = _fd_table_arc.lock_save_irq();
         let mut entries = Vec::new();
         for fd in fd_table.open_fds() {
             let fd_str = fd.to_string();
