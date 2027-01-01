@@ -53,3 +53,28 @@ fn loom_vgsp_latch_epoch_preserves_fault() {
         assert!(faulted);
     });
 }
+
+#[test]
+fn loom_vgsp_latch_fault_absorbs_unregister() {
+    loom::model(|| {
+        let latch = Arc::new(AtomicVgspLatch::new(2, 1));
+        let l1 = Arc::clone(&latch);
+        let l2 = Arc::clone(&latch);
+
+        let t1 = thread::spawn(move || {
+            let _ = l1.unregister_tenant();
+        });
+        let t2 = thread::spawn(move || {
+            let (_, _, faulted) = l2.latch_fault();
+            assert!(faulted);
+        });
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let (epoch, active, faulted) = latch.snapshot();
+        assert_eq!(epoch, 2);
+        assert_eq!(active, 0);
+        assert!(faulted);
+    });
+}
