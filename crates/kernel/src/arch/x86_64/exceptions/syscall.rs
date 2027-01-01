@@ -144,7 +144,10 @@ use crate::{
             rsrc_lim::sys_prlimit64,
             signal::{
                 SigId,
-                kill::{sys_kill, sys_pause, sys_rt_tgsigqueueinfo, sys_tgkill, sys_tkill},
+                kill::{
+                    sys_kill, sys_pause, sys_rt_sigqueueinfo, sys_rt_tgsigqueueinfo, sys_tgkill,
+                    sys_tkill,
+                },
                 sigaction::sys_rt_sigaction,
                 sigaltstack::sys_sigaltstack,
                 signalfd::{sys_rt_sigtimedwait, sys_signalfd4},
@@ -882,6 +885,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
+        129 => sys_rt_sigqueueinfo(&ctx, arg1 as _, arg2.into(), UA::from_value(arg3 as _)).await,
         131 => sys_sigaltstack(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
         135 => crate::process::prctl::sys_personality(&ctx, arg1),
         137 => sys_statfs(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,

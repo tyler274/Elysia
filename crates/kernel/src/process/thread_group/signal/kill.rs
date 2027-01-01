@@ -159,6 +159,54 @@ pub async fn sys_pause(ctx: &ProcessCtx) -> Result<usize> {
     Err(KernelError::Interrupted)
 }
 
+/// Linux `rt_sigqueueinfo(2)` (x86_64 nr=129, arm64/riscv64 nr=138): validate
+/// 128-byte `siginfo_t` header and permissions, then deliver queued signal to
+/// thread group `tgid` (accepting probe `sig == 0`).
+pub async fn sys_rt_sigqueueinfo(
+    ctx: &ProcessCtx,
+    tgid: PidT,
+    signal: UserSigId,
+    uinfo: elysia_lib::memory::address::UA,
+) -> Result<usize> {
+    if tgid <= 0 {
+        return Err(KernelError::InvalidValue);
+    }
+    let current_task = ctx.shared();
+    let self_tgid = current_task.process.tgid.value();
+    if tgid as u32 != self_tgid {
+        crate::process::capsicum::check_global(&current_task.process)?;
+    }
+    let sig_num = validate_kill_sig(signal.raw()).map_err(|_| KernelError::InvalidValue)?;
+    let mut info_buf = [0u8; SIGINFO_MAX_SIZE];
+    crate::memory::uaccess::copy_from_user_slice(uinfo, &mut info_buf).await?;
+    validate_rt_sigqueueinfo_bytes(sig_num, tgid as u32, self_tgid, &info_buf).map_err(
+        |e| match e {
+            SigQueueError::InvalidValue => KernelError::InvalidValue,
+            SigQueueError::NotPermitted => KernelError::NotPermitted,
+        },
+    )?;
+    let target_tg = ThreadGroup::get(Tgid(tgid as _)).ok_or(KernelError::NoProcess)?;
+    let rep = target_tg
+        .tasks
+        .lock_save_irq()
+        .values()
+        .find_map(|w| w.upgrade())
+        .ok_or(KernelError::NoProcess)?;
+    if !can_signal_target(
+        sig_num,
+        task_sender(current_task),
+        task_target(&target_tg, &rep),
+    ) {
+        return Err(KernelError::NotPermitted);
+    }
+    if sig_num == 0 {
+        return Ok(0);
+    }
+    let sig: SigId = signal.try_into()?;
+    target_tg.deliver_signal(sig);
+    Ok(0)
+}
+
 /// Linux `rt_tgsigqueueinfo(2)` (x86_64 nr=297): validate target thread and
 /// deliver queued signal (accepting probe `sig == 0`).
 pub fn sys_rt_tgsigqueueinfo(
