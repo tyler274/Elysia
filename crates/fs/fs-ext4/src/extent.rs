@@ -106,10 +106,115 @@ fn dir_checksum_tail_only_matches_exact_end_record() {
     assert_eq!(matched, expected);
 }
 
+#[cfg(kani)]
+#[kani::proof]
+fn bg_free_blocks_checked_math_never_underflows_or_exceeds_limit() {
+    let free: u32 = kani::any();
+    let limit: u32 = kani::any();
+    let delta: u32 = kani::any();
+
+    match ext4plus::checked_bg_free_blocks_sub(free, limit, delta) {
+        None => {
+            assert!(free > limit || delta > free);
+        }
+        Some(next) => {
+            assert!(free <= limit);
+            assert!(next <= free);
+            assert!(next <= limit);
+            assert_eq!(u64::from(next) + u64::from(delta), u64::from(free));
+            assert_eq!(
+                ext4plus::checked_bg_free_blocks_add(next, limit, delta),
+                Some(free)
+            );
+        }
+    }
+    match ext4plus::checked_bg_free_blocks_add(free, limit, delta) {
+        None => {
+            assert!(free > limit || u64::from(free) + u64::from(delta) > u64::from(limit));
+        }
+        Some(next) => {
+            assert!(free <= limit);
+            assert!(next >= free);
+            assert!(next <= limit);
+            assert_eq!(u64::from(free) + u64::from(delta), u64::from(next));
+            assert_eq!(
+                ext4plus::checked_bg_free_blocks_sub(next, limit, delta),
+                Some(free)
+            );
+        }
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn xattr_hash_matches_spec_and_zero_entry_short_circuits() {
+    let name: [u8; 4] = [kani::any(), kani::any(), kani::any(), kani::any()];
+    let val: [u8; 5] = [
+        kani::any(),
+        kani::any(),
+        kani::any(),
+        kani::any(),
+        kani::any(),
+    ];
+    let h1 = ext4plus::calc_xattr_entry_hash(&name, &val);
+    let h2 = ext4plus::calc_xattr_entry_hash(&name, &val);
+    assert_eq!(h1, h2);
+
+    let e0: u32 = kani::any();
+    let e1: u32 = kani::any();
+    let bh = ext4plus::calc_xattr_block_hash(&[e0, e1]);
+    if e0 == 0 || e1 == 0 {
+        assert_eq!(bh, 0);
+    } else {
+        assert_eq!(bh, e0.rotate_left(16) ^ e1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn bg_free_blocks_guards_underflow_and_overflow() {
+        let limit = 32_768u32;
+        assert_eq!(
+            ext4plus::checked_bg_free_blocks_sub(u32::MAX - 2, limit, 1),
+            None
+        );
+        assert_eq!(
+            ext4plus::checked_bg_free_blocks_add(u32::MAX - 2, limit, 1),
+            None
+        );
+        assert_eq!(ext4plus::checked_bg_free_blocks_sub(0, limit, 1), None);
+        assert_eq!(ext4plus::checked_bg_free_blocks_sub(5, limit, 6), None);
+        assert_eq!(ext4plus::checked_bg_free_blocks_sub(5, limit, 5), Some(0));
+        assert_eq!(ext4plus::checked_bg_free_blocks_add(limit, limit, 1), None);
+        assert_eq!(
+            ext4plus::checked_bg_free_blocks_add(0, limit, limit),
+            Some(limit)
+        );
+    }
+
+    #[test]
+    fn xattr_hash_matches_known_ext4_vectors() {
+        let acl = [
+            0x02u8, 0x00, 0x00, 0x00, 0x01, 0x00, 0x06, 0x00, 0xff, 0xff, 0xff, 0xff, 0x04, 0x00,
+            0x04, 0x00, 0xff, 0xff, 0xff, 0xff, 0x20, 0x00, 0x04, 0x00, 0xff, 0xff, 0xff, 0xff,
+        ];
+        let e_acl = ext4plus::calc_xattr_entry_hash(b"", &acl);
+        assert_eq!(e_acl, 0xffda_fffb);
+        assert_eq!(ext4plus::calc_xattr_block_hash(&[e_acl]), 0xffda_fffb);
+
+        let e_demo = ext4plus::calc_xattr_entry_hash(b"demo", b"hello");
+        assert_eq!(e_demo, 0x655b_f5cc);
+        assert_eq!(
+            ext4plus::calc_xattr_block_hash(&[e_demo, e_acl]),
+            0x0a16_9aa0
+        );
+        assert_eq!(ext4plus::calc_xattr_block_hash(&[e_demo, 0, e_acl]), 0);
+        assert_eq!(ext4plus::calc_xattr_block_hash(&[]), 0);
+    }
 
     #[test]
     fn extent_end_is_exclusive() {

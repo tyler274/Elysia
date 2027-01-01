@@ -451,6 +451,46 @@ impl BlockGroupDescriptor {
         self.free_blocks_count.store(count, Ordering::Relaxed);
     }
 
+    pub(crate) fn checked_sub_free_blocks_count(
+        &self,
+        blocks_in_group: u32,
+        delta: u32,
+    ) -> Option<u32> {
+        let mut cur = self.free_blocks_count.load(Ordering::Relaxed);
+        loop {
+            let next = checked_bg_free_blocks_sub(cur, blocks_in_group, delta)?;
+            match self.free_blocks_count.compare_exchange(
+                cur,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(next),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    pub(crate) fn checked_add_free_blocks_count(
+        &self,
+        blocks_in_group: u32,
+        delta: u32,
+    ) -> Option<u32> {
+        let mut cur = self.free_blocks_count.load(Ordering::Relaxed);
+        loop {
+            let next = checked_bg_free_blocks_add(cur, blocks_in_group, delta)?;
+            match self.free_blocks_count.compare_exchange(
+                cur,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(next),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
     pub(crate) fn free_inodes_count(&self) -> u32 {
         self.free_inodes_count.load(Ordering::Relaxed)
     }
