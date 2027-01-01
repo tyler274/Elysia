@@ -10,7 +10,8 @@ use super::darwin_ipc::{
 };
 use super::latch::{DARWIN_EPOCH_MASK, pack_darwin_latch, unpack_darwin_latch};
 use super::macho_loader::{
-    VM_PROT_EXECUTE, VM_PROT_WRITE, resolve_chained_rebase, validate_wx_prot,
+    MAX_CHAINED_FIXUPS, VM_PROT_EXECUTE, VM_PROT_WRITE, resolve_chained_rebase,
+    validate_chained_fixups_header, validate_wx_prot,
 };
 
 #[kani::proof]
@@ -73,6 +74,25 @@ fn kani_coreaudio_stream_bounds_sound() {
         );
         assert!(desc.channels >= 1 && desc.channels <= MAX_AUDIO_CHANNELS);
         assert!(desc.frames_per_callback >= 1 && desc.frames_per_callback <= MAX_AUDIO_FRAMES);
+    }
+}
+
+#[kani::proof]
+fn kani_validate_chained_fixups_header_bounds() {
+    let blob: [u8; 40] = kani::any();
+    if let Ok(hdr) = validate_chained_fixups_header(&blob) {
+        assert_eq!(hdr.fixups_version, 0);
+        assert!(hdr.imports_count <= MAX_CHAINED_FIXUPS);
+        assert!(hdr.starts_offset == 0 || hdr.starts_offset >= 28);
+        assert!(hdr.imports_offset == 0 || hdr.imports_offset >= 28);
+        assert!(hdr.symbols_offset == 0 || hdr.symbols_offset >= 28);
+        assert!((hdr.starts_offset as usize) <= blob.len());
+        assert!((hdr.imports_offset as usize) <= blob.len());
+        assert!((hdr.symbols_offset as usize) <= blob.len());
+        if hdr.imports_offset != 0 && hdr.imports_count > 0 {
+            let end = (hdr.imports_offset as usize) + (hdr.imports_count as usize) * 4;
+            assert!(end <= blob.len());
+        }
     }
 }
 
