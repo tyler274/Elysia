@@ -556,6 +556,7 @@ impl KvmVm {
                 IpiDeliveryMode::Nmi => target.mailbox.post_nmi(),
                 IpiDeliveryMode::Init => target.mailbox.post_init(),
                 IpiDeliveryMode::StartUp => target.mailbox.post_sipi(req.vector),
+                IpiDeliveryMode::Smi => continue,
             }
             target.wake();
         }
@@ -946,7 +947,9 @@ impl KvmVcpu {
             self.sync_route(st);
         }
         if let Some(vec) = ctrl.sipi_vector {
-            let _ = apply_sipi_startup(&mut st.mp_state, &mut st.vmcb_mut().save, vec);
+            let mut mp = st.mp_state;
+            let _ = apply_sipi_startup(&mut mp, &mut st.vmcb_mut().save, vec);
+            st.mp_state = mp;
         }
         if ctrl.nmi {
             st.pending_nmi = true;
