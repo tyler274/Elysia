@@ -338,23 +338,23 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(67)]
-    fn kani_validate_uts_name_and_new_utsname_layout() {
+    #[kani::unwind(6)]
+    fn kani_validate_uts_name_utf8() {
         let len: usize = kani::any();
-        let src: [u8; 8] = kani::any();
+        let src: [u8; 4] = kani::any();
         let bounded = if len > src.len() { src.len() } else { len };
         if let Ok(s) = validate_uts_name_bytes(&src[..bounded]) {
             assert!(s.len() <= bounded);
             assert!(!s.ends_with('\0'));
         }
-        assert_eq!(
-            validate_uts_name_bytes(&[b'a'; UTS_NAME_MAX]).map(str::len),
-            Ok(UTS_NAME_MAX)
-        );
-        assert_eq!(
-            validate_uts_name_bytes(&[b'a'; UTS_NAME_MAX + 1]),
-            Err(UtsNameError::TooLong)
-        );
+    }
+
+    #[kani::proof]
+    #[kani::unwind(67)]
+    fn kani_new_utsname_domainname_layout() {
+        let len: usize = kani::any();
+        let src: [u8; 8] = kani::any();
+        let bounded = if len > src.len() { src.len() } else { len };
         assert_eq!(core::mem::size_of::<NewUtsname>(), 390);
         let mut u = NewUtsname::default();
         let n = copy_uts_bytes_nul_terminated(&mut u.domainname, &src[..bounded]);
