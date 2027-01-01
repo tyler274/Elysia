@@ -1281,3 +1281,111 @@ async fn external_xattr_block_hashes_and_iblocks_pass_e2fsck() {
     run(Command::new("e2fsck").args(["-fn"]).arg(&image), &[0]);
     let _ = fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+#[ignore = "requires mkfs.ext4 and e2fsck; creates isolated images under build/ext4-tests"]
+async fn create_duplicate_and_churn_preserve_blocks_used_dirs_and_dtime_e2fsck() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/ext4-tests")
+        .join(format!("churn-leaks-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let image = base.join("ext4-churn.img");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&image)
+        .unwrap();
+    file.set_len(16 * 1024 * 1024).unwrap();
+    drop(file);
+    run(
+        Command::new("mkfs.ext4")
+            .args([
+                "-q",
+                "-F",
+                "-t",
+                "ext4",
+                "-b",
+                "4096",
+                "-I",
+                "256",
+                "-O",
+                "metadata_csum,metadata_csum_seed",
+                "-E",
+                "lazy_itable_init=0",
+            ])
+            .arg(&image),
+        &[0],
+    );
+
+    let fs = mount(&image).await;
+    let root = fs.root_inode().await.unwrap();
+    let file_mode = FilePermissions::from_bits_truncate(0o644);
+    let dir_mode = FilePermissions::from_bits_truncate(0o755);
+
+    // Duplicate creates in a case-sensitive directory must fail before
+    // allocating an inode or directory block.
+    let dup_dir = root
+        .create("dup_dir", FileType::Directory, dir_mode, None)
+        .await
+        .unwrap();
+    let dup_file = root
+        .create("dup_file", FileType::File, file_mode, None)
+        .await
+        .unwrap();
+    for _ in 0..8 {
+        assert_eq!(
+            root.create("dup_dir", FileType::Directory, dir_mode, None)
+                .await
+                .unwrap_err(),
+            KernelError::Fs(FsError::AlreadyExists)
+        );
+        assert_eq!(
+            root.create("dup_file", FileType::File, file_mode, None)
+                .await
+                .unwrap_err(),
+            KernelError::Fs(FsError::AlreadyExists)
+        );
+    }
+    drop(dup_file);
+    drop(dup_dir);
+
+    // Churn create + write + overwrite + multi-extent rebuild + truncate +
+    // rename + unlink + rmdir across subdirectories.
+    let block_a = vec![0x33u8; 4096];
+    let block_b = vec![0x77u8; 4096];
+    for round in 0..16u64 {
+        let dir_name = format!("round_{round:02}");
+        let d = root
+            .create(&dir_name, FileType::Directory, dir_mode, None)
+            .await
+            .unwrap();
+        let f = d
+            .create("data.bin", FileType::File, file_mode, None)
+            .await
+            .unwrap();
+        for ext in 0..8u64 {
+            assert_eq!(f.write_at(ext * 8192, &block_a).await.unwrap(), 4096);
+        }
+        assert_eq!(f.write_at(2 * 8192, &block_b).await.unwrap(), 4096);
+        f.truncate(3 * 8192).await.unwrap();
+        f.truncate(0).await.unwrap();
+        drop(f);
+        d.rename_from(d.clone(), "data.bin", "moved.bin", false)
+            .await
+            .unwrap();
+        d.unlink("moved.bin").await.unwrap();
+        drop(d);
+        root.unlink(&dir_name).await.unwrap();
+    }
+
+    fs.sync().await.unwrap();
+    drop(root);
+    drop(fs);
+
+    run(Command::new("e2fsck").args(["-fn"]).arg(&image), &[0]);
+    let _ = fs::remove_dir_all(&base);
+}

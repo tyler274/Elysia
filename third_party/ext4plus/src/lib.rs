@@ -225,6 +225,18 @@ fn mark_bitmap_bit(buf: &mut [u8], bit_index: u32) {
     }
 }
 
+fn deleted_inode_dtime(inode: &Inode) -> u32 {
+    let ctime = u32::try_from(inode.ctime().as_secs()).unwrap_or(u32::MAX);
+    if ctime != 0 {
+        return ctime;
+    }
+    let mtime = u32::try_from(inode.mtime().as_secs()).unwrap_or(u32::MAX);
+    if mtime != 0 {
+        return mtime;
+    }
+    1
+}
+
 struct Ext4Inner {
     superblock: Superblock,
     block_group_descriptors: Vec<BlockGroupDescriptor>,
@@ -636,20 +648,6 @@ impl Ext4 {
         Ok(())
     }
 
-    #[maybe_async::maybe_async]
-    async fn update_inode_bitmap_checksum(
-        &self,
-        block_group_index: BlockGroupIndex,
-        bitmap_handle: BitmapHandle,
-    ) -> Result<(), Ext4Error> {
-        let checksum =
-            bitmap_handle.calc_checksum(self, block_group_index).await?;
-        let block_group = self.get_block_group_descriptor(block_group_index);
-        block_group.set_inode_bitmap_checksum(checksum);
-        block_group.write(self).await?;
-        Ok(())
-    }
-
     #[expect(unused)]
     /// Query the bitmap to check if a block is in use.
     #[maybe_async::maybe_async]
@@ -840,21 +838,61 @@ impl Ext4 {
                     .and_then(|v| v.checked_add(1))
                     .and_then(InodeIndex::new)
                     .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
+                let new_used_dirs = if matches!(inode_type, FileType::Directory)
+                {
+                    Some(
+                        used_dirs
+                            .checked_add(1)
+                            .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?,
+                    )
+                } else {
+                    None
+                };
+
+                let old_unused_inodes = bg.unused_inodes_count();
+                let old_inode_csum = bg.inode_bitmap_checksum().as_u32();
 
                 inode_bitmap_handle.set(inode_num, true, self).await?;
-                self.update_inode_bitmap_checksum(bg_id, inode_bitmap_handle)
-                    .await?;
+                let new_inode_csum = match inode_bitmap_handle
+                    .calc_checksum(self, bg_id)
+                    .await
+                {
+                    Ok(csum) => csum,
+                    Err(err) => {
+                        let _ =
+                            inode_bitmap_handle.set(inode_num, false, self).await;
+                        return Err(err);
+                    }
+                };
+                bg.set_inode_bitmap_checksum(new_inode_csum);
                 bg.set_free_inodes_count(new_free_inodes);
                 bg.set_unused_inodes_count(new_unused_inodes);
-
-                if matches!(inode_type, FileType::Directory) {
-                    bg.set_used_dirs_count(used_dirs.saturating_add(1));
+                if let Some(new_used_dirs) = new_used_dirs {
+                    bg.set_used_dirs_count(new_used_dirs);
                 }
-                bg.write(self).await?;
+                if let Err(err) = bg.write(self).await {
+                    bg.set_inode_bitmap_checksum(old_inode_csum);
+                    bg.set_free_inodes_count(free_inodes);
+                    bg.set_unused_inodes_count(old_unused_inodes);
+                    bg.set_used_dirs_count(used_dirs);
+                    let _ =
+                        inode_bitmap_handle.set(inode_num, false, self).await;
+                    return Err(err);
+                }
                 self.0
                     .superblock
                     .set_free_inodes_count(new_total_free_inodes);
-                self.0.superblock.write(self).await?;
+                if let Err(err) = self.0.superblock.write(self).await {
+                    self.0.superblock.set_free_inodes_count(total_free_inodes);
+                    bg.set_inode_bitmap_checksum(old_inode_csum);
+                    bg.set_free_inodes_count(free_inodes);
+                    bg.set_unused_inodes_count(old_unused_inodes);
+                    bg.set_used_dirs_count(used_dirs);
+                    let _ =
+                        inode_bitmap_handle.set(inode_num, false, self).await;
+                    let _ = bg.write(self).await;
+                    return Err(err);
+                }
 
                 return Ok(inode_index);
             }
@@ -863,12 +901,13 @@ impl Ext4 {
     }
 
     #[maybe_async::maybe_async]
-    pub(crate) async fn free_inode(
+    async fn free_inode_slot(
         &self,
-        inode: Inode,
+        inode_index: InodeIndex,
+        is_dir: bool,
     ) -> Result<(), Ext4Error> {
         let (block_group_index, inode_offset) =
-            get_inode_block_group_location(&self.0.superblock, inode.index)?;
+            get_inode_block_group_location(&self.0.superblock, inode_index)?;
         let bg = self.get_block_group_descriptor(block_group_index);
         if (bg.flags() & EXT4_BG_INODE_UNINIT) != 0 {
             return Err(
@@ -885,14 +924,18 @@ impl Ext4 {
         let new_total_free_inodes = total_free_inodes
             .checked_add(1)
             .ok_or(CorruptKind::BlockGroupDescriptor(block_group_index))?;
-        let new_used_dirs =
-            if inode.file_type().is_dir() {
-                Some(bg.used_dirs_count().checked_sub(1).ok_or(
-                    CorruptKind::BlockGroupDescriptor(block_group_index),
-                )?)
-            } else {
-                None
-            };
+        let old_used_dirs = bg.used_dirs_count();
+        let new_used_dirs = if is_dir {
+            Some(
+                old_used_dirs
+                    .checked_sub(1)
+                    .ok_or(CorruptKind::BlockGroupDescriptor(
+                        block_group_index,
+                    ))?,
+            )
+        } else {
+            None
+        };
 
         let inode_bitmap_handle =
             self.get_inode_bitmap_handle(block_group_index);
@@ -901,22 +944,52 @@ impl Ext4 {
                 CorruptKind::BlockGroupDescriptor(block_group_index).into()
             );
         }
+        let old_inode_csum = bg.inode_bitmap_checksum().as_u32();
         inode_bitmap_handle.set(inode_offset, false, self).await?;
-        self.update_inode_bitmap_checksum(
-            block_group_index,
-            inode_bitmap_handle,
-        )
-        .await?;
+        let new_inode_csum = match inode_bitmap_handle
+            .calc_checksum(self, block_group_index)
+            .await
+        {
+            Ok(csum) => csum,
+            Err(err) => {
+                let _ = inode_bitmap_handle.set(inode_offset, true, self).await;
+                return Err(err);
+            }
+        };
+        bg.set_inode_bitmap_checksum(new_inode_csum);
         bg.set_free_inodes_count(new_free_inodes);
         if let Some(used_dirs) = new_used_dirs {
             bg.set_used_dirs_count(used_dirs);
         }
-        bg.write(self).await?;
+        if let Err(err) = bg.write(self).await {
+            bg.set_inode_bitmap_checksum(old_inode_csum);
+            bg.set_free_inodes_count(free_inodes);
+            bg.set_used_dirs_count(old_used_dirs);
+            let _ = inode_bitmap_handle.set(inode_offset, true, self).await;
+            return Err(err);
+        }
         self.0
             .superblock
             .set_free_inodes_count(new_total_free_inodes);
-        self.0.superblock.write(self).await?;
+        if let Err(err) = self.0.superblock.write(self).await {
+            self.0.superblock.set_free_inodes_count(total_free_inodes);
+            bg.set_inode_bitmap_checksum(old_inode_csum);
+            bg.set_free_inodes_count(free_inodes);
+            bg.set_used_dirs_count(old_used_dirs);
+            let _ = inode_bitmap_handle.set(inode_offset, true, self).await;
+            let _ = bg.write(self).await;
+            return Err(err);
+        }
         Ok(())
+    }
+
+    #[maybe_async::maybe_async]
+    pub(crate) async fn free_inode(
+        &self,
+        inode: Inode,
+    ) -> Result<(), Ext4Error> {
+        self.free_inode_slot(inode.index, inode.file_type().is_dir())
+            .await
     }
 
     pub(crate) fn block_block_group_location(
@@ -1307,16 +1380,32 @@ impl Ext4 {
         let blocks = FileBlocks::from_inode(&inode, self.clone())?;
         blocks.free_all().await?;
         let old_file_acl = inode.file_acl();
+        let dtime = deleted_inode_dtime(&inode);
         inode.set_file_acl(0);
         inode.set_size_in_bytes(0);
         inode.set_links_count(0);
+        inode.set_dtime_val(dtime);
         inode.write(self).await?;
         if old_file_acl != 0 {
             inode.release_xattr_block(self, old_file_acl).await?;
         }
-        // TODO: Fix dtime handling
-        inode.zero(self).await?;
+        inode.zero_deleted(self, dtime).await?;
         self.free_inode(inode).await
+    }
+
+    /// Frees all blocks owned by an unlinked inode and marks it deleted.
+    ///
+    /// Callers must ensure no directory entry still references `inode`.
+    ///
+    /// # Errors
+    /// Returns an error if freeing blocks, updating metadata, or clearing the
+    /// inode bitmap fails.
+    #[maybe_async::maybe_async]
+    pub async fn delete_unlinked_inode(
+        &self,
+        inode: Inode,
+    ) -> Result<(), Ext4Error> {
+        self.delete_file(inode).await
     }
 
     /// Create a new inode of the given type, and return its index.
@@ -1326,8 +1415,15 @@ impl Ext4 {
         options: InodeCreationOptions,
     ) -> Result<Inode, Ext4Error> {
         // TODO: for the purposes of fscking during recovery, it is proper to write inode data, then mark as used
+        let is_dir = matches!(options.file_type, FileType::Directory);
         let inode_index = self.alloc_inode(options.file_type).await?;
-        Inode::create(inode_index, options, self).await
+        match Inode::create(inode_index, options, self).await {
+            Ok(inode) => Ok(inode),
+            Err(err) => {
+                let _ = self.free_inode_slot(inode_index, is_dir).await;
+                Err(err)
+            }
+        }
     }
 
     /// Read the entire contents of a file into a `Vec<u8>`.
@@ -1402,13 +1498,29 @@ impl Ext4 {
             inode.set_inline_data(target_bytes);
             inode.set_size_in_bytes(u64_from_usize(target.as_ref().len()));
             inode.set_flags(inode.flags().difference(InodeFlags::EXTENTS));
-            inode.write(self).await?;
+            if let Err(err) = inode.write(self).await {
+                let _ = self.delete_file(inode).await;
+                return Err(err);
+            }
         } else {
             // Slow symlink: store the target in a data block.
             let target_bytes = target.as_ref();
-            write_at(self, &mut inode, target_bytes, 0).await?;
+            if let Err(err) = write_at(self, &mut inode, target_bytes, 0).await
+            {
+                let _ = self.delete_file(inode).await;
+                return Err(err);
+            }
         }
-        parent_dir.link(name, &mut inode).await?;
+        if let Err(err) = parent_dir.link(name, &mut inode).await {
+            let linked = matches!(
+                parent_dir.get_entry(name).await,
+                Ok(existing) if existing.index == inode.index
+            );
+            if !linked {
+                let _ = self.delete_file(inode).await;
+            }
+            return Err(err);
+        }
         Ok(inode)
     }
 
@@ -2230,6 +2342,265 @@ mod tests {
                 &data.lock().unwrap()[bg_start..bg_start + bg_len],
                 bg_bytes_before.as_slice(),
                 "free bg step {fail_step}"
+            );
+        }
+    }
+
+    #[cfg(all(feature = "std", not(feature = "sync")))]
+    #[tokio::test]
+    async fn test_delete_file_sets_nonzero_dtime_and_tracks_used_dirs_count() {
+        let (fs, raw_arc) =
+            crate::test_util::load_compressed_filesystem_rw("test_disk1.bin.zst")
+                .await;
+        let bg_count = fs.0.superblock.num_block_groups();
+        let initial_bg_free: Vec<u32> = (0..bg_count)
+            .map(|i| fs.get_block_group_descriptor(i).free_blocks_count())
+            .collect();
+        let initial_bg_dirs: Vec<u32> = (0..bg_count)
+            .map(|i| fs.get_block_group_descriptor(i).used_dirs_count())
+            .collect();
+        let initial_sb_free_blocks = fs.0.superblock.free_blocks_count();
+        let initial_sb_free_inodes = fs.0.superblock.free_inodes_count();
+        let bs = fs.0.superblock.block_size().to_u64();
+        let bs_usize = fs.0.superblock.block_size().to_usize();
+        let inode_size = usize::from(fs.0.superblock.inode_size());
+
+        // Case 1: zero-timestamp file falls back to dtime = 1 and frees
+        // depth-1 extent metadata + data blocks cleanly.
+        let mut f_zero = fs
+            .create_inode(InodeCreationOptions {
+                file_type: FileType::Regular,
+                mode: InodeMode::S_IFREG
+                    | InodeMode::S_IRUSR
+                    | InodeMode::S_IWUSR,
+                uid: 0,
+                gid: 0,
+                time: Duration::from_secs(0),
+                flags: InodeFlags::empty(),
+            })
+            .await
+            .unwrap();
+        let f_zero_id = f_zero.index;
+        let payload = vec![0x5au8; bs_usize];
+        for blk in [0u64, 2, 4, 6, 8] {
+            write_at(&fs, &mut f_zero, &payload, blk * bs)
+                .await
+                .unwrap();
+        }
+        // Overwrite an existing block and truncate before deleting.
+        let overwrite = vec![0xa5u8; bs_usize];
+        write_at(&fs, &mut f_zero, &overwrite, 4 * bs)
+            .await
+            .unwrap();
+        let mut file_handle = File::open_inode(&fs, f_zero).unwrap();
+        file_handle.truncate(3 * bs).await.unwrap();
+        fs.delete_file(file_handle.into_inode()).await.unwrap();
+
+        let (blk, off) = crate::inode::get_inode_location(&fs, f_zero_id)
+            .unwrap();
+        let pos = usize::try_from(blk * bs + u64::from(off)).unwrap();
+        let raw_slot = raw_arc.lock().unwrap()[pos..pos + inode_size].to_vec();
+        assert_eq!(u16::from_le_bytes([raw_slot[0], raw_slot[1]]), 0);
+        assert_eq!(u16::from_le_bytes([raw_slot[0x1a], raw_slot[0x1b]]), 0);
+        assert_eq!(
+            u32::from_le_bytes([
+                raw_slot[0x14],
+                raw_slot[0x15],
+                raw_slot[0x16],
+                raw_slot[0x17],
+            ]),
+            1
+        );
+
+        // Case 2: non-zero timestamp is preserved in i_dtime on deletion.
+        let expected_dtime = 1_700_000_000u32;
+        let f_ts = fs
+            .create_inode(InodeCreationOptions {
+                file_type: FileType::Regular,
+                mode: InodeMode::S_IFREG
+                    | InodeMode::S_IRUSR
+                    | InodeMode::S_IWUSR,
+                uid: 0,
+                gid: 0,
+                time: Duration::from_secs(u64::from(expected_dtime)),
+                flags: InodeFlags::empty(),
+            })
+            .await
+            .unwrap();
+        let f_ts_id = f_ts.index;
+        fs.delete_file(f_ts).await.unwrap();
+        let (blk, off) = crate::inode::get_inode_location(&fs, f_ts_id)
+            .unwrap();
+        let pos = usize::try_from(blk * bs + u64::from(off)).unwrap();
+        let raw_slot = raw_arc.lock().unwrap()[pos..pos + inode_size].to_vec();
+        assert_eq!(
+            u32::from_le_bytes([
+                raw_slot[0x14],
+                raw_slot[0x15],
+                raw_slot[0x16],
+                raw_slot[0x17],
+            ]),
+            expected_dtime
+        );
+
+        // Case 3: directory creation and deletion preserve used_dirs_count and
+        // set non-zero dtime on the deleted directory inode.
+        let dir_inode = fs
+            .create_inode(InodeCreationOptions {
+                file_type: FileType::Directory,
+                mode: InodeMode::S_IFDIR
+                    | InodeMode::S_IRWXU
+                    | InodeMode::S_IRGRP
+                    | InodeMode::S_IXGRP,
+                uid: 0,
+                gid: 0,
+                time: Duration::from_secs(1_700_000_123),
+                flags: InodeFlags::empty(),
+            })
+            .await
+            .unwrap();
+        let dir_id = dir_inode.index;
+        let (dir_bg, _) =
+            get_inode_block_group_location(&fs.0.superblock, dir_id).unwrap();
+        assert_eq!(
+            fs.get_block_group_descriptor(dir_bg).used_dirs_count(),
+            initial_bg_dirs[usize_from_u32(dir_bg)] + 1
+        );
+        let dir = Dir::init(fs.clone(), dir_inode, InodeIndex::new(2).unwrap())
+            .await
+            .unwrap();
+        fs.delete_file(dir.inode().clone()).await.unwrap();
+
+        let (blk, off) = crate::inode::get_inode_location(&fs, dir_id).unwrap();
+        let pos = usize::try_from(blk * bs + u64::from(off)).unwrap();
+        let raw_slot = raw_arc.lock().unwrap()[pos..pos + inode_size].to_vec();
+        assert_eq!(
+            u32::from_le_bytes([
+                raw_slot[0x14],
+                raw_slot[0x15],
+                raw_slot[0x16],
+                raw_slot[0x17],
+            ]),
+            1_700_000_123
+        );
+
+        for i in 0..bg_count {
+            assert_eq!(
+                fs.get_block_group_descriptor(i).free_blocks_count(),
+                initial_bg_free[usize_from_u32(i)],
+                "bg {i} free blocks leaked"
+            );
+            assert_eq!(
+                fs.get_block_group_descriptor(i).used_dirs_count(),
+                initial_bg_dirs[usize_from_u32(i)],
+                "bg {i} used_dirs_count drifted"
+            );
+        }
+        assert_eq!(fs.0.superblock.free_blocks_count(), initial_sb_free_blocks);
+        assert_eq!(fs.0.superblock.free_inodes_count(), initial_sb_free_inodes);
+    }
+
+    #[cfg(all(feature = "std", not(feature = "sync")))]
+    #[tokio::test]
+    async fn test_inode_alloc_free_rollback_on_write_failures() {
+        use std::sync::atomic::{AtomicUsize, Ordering as StdOrdering};
+        use std::sync::{Arc, Mutex};
+
+        struct FaultWriter {
+            data: Arc<Mutex<Vec<u8>>>,
+            write_count: Arc<AtomicUsize>,
+            fail_on_write: Arc<AtomicUsize>,
+        }
+
+        #[cfg_attr(
+            not(feature = "multi-threaded"),
+            async_trait::async_trait(?Send)
+        )]
+        #[cfg_attr(feature = "multi-threaded", async_trait::async_trait)]
+        impl Ext4Write for FaultWriter {
+            async fn write(
+                &self,
+                start_byte: u64,
+                src: &[u8],
+            ) -> Result<(), crate::error::BoxedError> {
+                let n = self.write_count.fetch_add(1, StdOrdering::SeqCst) + 1;
+                if n == self.fail_on_write.load(StdOrdering::SeqCst) {
+                    return Err(Box::new(std::io::Error::other(
+                        "injected inode metadata fault",
+                    )));
+                }
+                let mut g = self.data.lock().unwrap();
+                let start = usize::try_from(start_byte).unwrap();
+                g[start..start + src.len()].copy_from_slice(src);
+                Ok(())
+            }
+        }
+
+        let (_, base_arc) =
+            crate::test_util::load_compressed_filesystem_rw("test_disk1.bin.zst")
+                .await;
+        let base = base_arc.lock().unwrap().clone();
+
+        for fail_step in [1usize, 2, 3] {
+            let data = Arc::new(Mutex::new(base.clone()));
+            let fs = Ext4::load_with_writer(
+                Box::new(crate::test_util::MemRw(data.clone())),
+                Some(Box::new(FaultWriter {
+                    data: data.clone(),
+                    write_count: Arc::new(AtomicUsize::new(0)),
+                    fail_on_write: Arc::new(AtomicUsize::new(fail_step)),
+                })),
+            )
+            .await
+            .unwrap();
+            let bg = fs.get_block_group_descriptor(0);
+            let fi_before = bg.free_inodes_count();
+            let ud_before = bg.used_dirs_count();
+            let sb_before = fs.0.superblock.free_inodes_count();
+
+            assert!(fs.alloc_inode(FileType::Directory).await.is_err());
+            assert_eq!(bg.free_inodes_count(), fi_before, "alloc step {fail_step}");
+            assert_eq!(bg.used_dirs_count(), ud_before, "alloc step {fail_step}");
+            assert_eq!(
+                fs.0.superblock.free_inodes_count(),
+                sb_before,
+                "alloc step {fail_step}"
+            );
+        }
+
+        let (seed_fs, seed_arc) =
+            crate::test_util::load_compressed_filesystem_rw("test_disk1.bin.zst")
+                .await;
+        let dir_id = seed_fs.alloc_inode(FileType::Directory).await.unwrap();
+        let (dir_bg, _) =
+            get_inode_block_group_location(&seed_fs.0.superblock, dir_id)
+                .unwrap();
+        let alloc_base = seed_arc.lock().unwrap().clone();
+
+        for fail_step in [1usize, 2, 3] {
+            let data = Arc::new(Mutex::new(alloc_base.clone()));
+            let fs = Ext4::load_with_writer(
+                Box::new(crate::test_util::MemRw(data.clone())),
+                Some(Box::new(FaultWriter {
+                    data: data.clone(),
+                    write_count: Arc::new(AtomicUsize::new(0)),
+                    fail_on_write: Arc::new(AtomicUsize::new(fail_step)),
+                })),
+            )
+            .await
+            .unwrap();
+            let bg = fs.get_block_group_descriptor(dir_bg);
+            let fi_before = bg.free_inodes_count();
+            let ud_before = bg.used_dirs_count();
+            let sb_before = fs.0.superblock.free_inodes_count();
+
+            assert!(fs.free_inode_slot(dir_id, true).await.is_err());
+            assert_eq!(bg.free_inodes_count(), fi_before, "free step {fail_step}");
+            assert_eq!(bg.used_dirs_count(), ud_before, "free step {fail_step}");
+            assert_eq!(
+                fs.0.superblock.free_inodes_count(),
+                sb_before,
+                "free step {fail_step}"
             );
         }
     }
