@@ -83,6 +83,18 @@ mod proofs {
             assert_eq!(current & 4, 0);
         }
     }
+
+    #[kani::proof]
+    fn unlink_nlinks_transition_exact() {
+        let nlinks: u32 = kani::any();
+        let (next, free) = crate::unlink_nlinks_transition(nlinks);
+        assert_eq!(next, nlinks.saturating_sub(1));
+        assert_eq!(free, nlinks == 1);
+        assert!(next <= nlinks);
+        if free {
+            assert_eq!(next, 0);
+        }
+    }
 }
 
 #[cfg(test)]

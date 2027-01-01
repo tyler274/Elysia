@@ -553,16 +553,7 @@ where
             }
         };
 
-        if let Ok(mut attr) = removed_inode.getattr().await {
-            attr.nlinks = attr.nlinks.saturating_sub(1);
-            if attr.nlinks == 0
-                && let Some(fs) = self.fs.upgrade()
-                && let Some(q) = &fs.quota
-            {
-                q.free_inode();
-            }
-            let _ = removed_inode.setattr(attr).await;
-        }
+        release_removed_inode(&self.fs, &removed_inode).await;
         Ok(())
     }
 
@@ -655,27 +646,33 @@ where
 
         let new_name = new_name.to_owned();
         if old_parent.id() == self.id() {
-            let case_mode = *self.case_sensitivity.lock_save_irq();
-            let mut entries = self.entries.lock_save_irq();
-            let target_idx = find_dir_entry_idx(case_mode, &entries.items, &new_name)?;
-            if no_replace && target_idx.is_some() {
-                return Err(FsError::AlreadyExists.into());
-            }
+            let replaced = {
+                let case_mode = *self.case_sensitivity.lock_save_irq();
+                let mut entries = self.entries.lock_save_irq();
+                let target_idx = find_dir_entry_idx(case_mode, &entries.items, &new_name)?;
+                if no_replace && target_idx.is_some() {
+                    return Err(FsError::AlreadyExists.into());
+                }
 
-            let source_idx = find_dir_entry_idx(case_mode, &entries.items, old_name)?
-                .ok_or(FsError::NotFound)?;
+                let source_idx = find_dir_entry_idx(case_mode, &entries.items, old_name)?
+                    .ok_or(FsError::NotFound)?;
 
-            if let Some(target_idx) = target_idx
-                && target_idx != source_idx
-            {
-                validate_rename_replace(
-                    entries.items[source_idx].kind,
-                    &entries.items[target_idx],
-                )?;
-                entries.items[source_idx].name = new_name;
-                entries.items.remove(target_idx);
-            } else {
-                entries.items[source_idx].name = new_name;
+                if let Some(target_idx) = target_idx
+                    && target_idx != source_idx
+                {
+                    validate_rename_replace(
+                        entries.items[source_idx].kind,
+                        &entries.items[target_idx],
+                    )?;
+                    entries.items[source_idx].name = new_name;
+                    Some(entries.items.remove(target_idx).inode)
+                } else {
+                    entries.items[source_idx].name = new_name;
+                    None
+                }
+            };
+            if let Some(removed_inode) = replaced {
+                release_removed_inode(&self.fs, &removed_inode).await;
             }
 
             return Ok(());
@@ -686,55 +683,61 @@ where
         let old_case_mode = *old_parent.case_sensitivity.lock_save_irq();
         let new_case_mode = *self.case_sensitivity.lock_save_irq();
 
-        // prevent deadlocks
-        let (mut lock1, mut lock2) = if old_parent.id().inode_id() > self.id().inode_id() {
-            (
-                old_parent.entries.lock_save_irq(),
-                self.entries.lock_save_irq(),
-            )
-        } else {
-            (
-                self.entries.lock_save_irq(),
-                old_parent.entries.lock_save_irq(),
-            )
-        };
+        let (moved_dir, replaced) = {
+            // prevent deadlocks
+            let (mut lock1, mut lock2) = if old_parent.id().inode_id() > self.id().inode_id() {
+                (
+                    old_parent.entries.lock_save_irq(),
+                    self.entries.lock_save_irq(),
+                )
+            } else {
+                (
+                    self.entries.lock_save_irq(),
+                    old_parent.entries.lock_save_irq(),
+                )
+            };
 
-        let (old_parent, new_parent) = if old_parent.id().inode_id() > self.id().inode_id() {
-            (&mut lock1, &mut lock2)
-        } else {
-            (&mut lock2, &mut lock1)
-        };
+            let (old_parent, new_parent) = if old_parent.id().inode_id() > self.id().inode_id() {
+                (&mut lock1, &mut lock2)
+            } else {
+                (&mut lock2, &mut lock1)
+            };
 
-        let target_idx = find_dir_entry_idx(new_case_mode, &new_parent.items, &new_name)?;
-        if no_replace && target_idx.is_some() {
-            return Err(FsError::AlreadyExists.into());
-        }
-        let source_idx = find_dir_entry_idx(old_case_mode, &old_parent.items, old_name)?
-            .ok_or(FsError::NotFound)?;
-        if !new_parent.has_cookie_room() {
-            return Err(FsError::OutOfBounds.into());
-        }
-        if let Some(target_idx) = target_idx {
-            validate_rename_replace(
-                old_parent.items[source_idx].kind,
-                &new_parent.items[target_idx],
-            )?;
-            new_parent.items.remove(target_idx);
-        }
+            let target_idx = find_dir_entry_idx(new_case_mode, &new_parent.items, &new_name)?;
+            if no_replace && target_idx.is_some() {
+                return Err(FsError::AlreadyExists.into());
+            }
+            let source_idx = find_dir_entry_idx(old_case_mode, &old_parent.items, old_name)?
+                .ok_or(FsError::NotFound)?;
+            if !new_parent.has_cookie_room() {
+                return Err(FsError::OutOfBounds.into());
+            }
+            let replaced = if let Some(target_idx) = target_idx {
+                validate_rename_replace(
+                    old_parent.items[source_idx].kind,
+                    &new_parent.items[target_idx],
+                )?;
+                Some(new_parent.items.remove(target_idx).inode)
+            } else {
+                None
+            };
 
-        let mut entry = old_parent.items.remove(source_idx);
-        entry.name = new_name;
-        entry.cookie = new_parent.alloc_cookie();
-        let moved_dir = if entry.kind == FileType::Directory {
-            Arc::downcast::<TmpFsDirInode<C, G, T>>(entry.inode.clone()).ok()
-        } else {
-            None
+            let mut entry = old_parent.items.remove(source_idx);
+            entry.name = new_name;
+            entry.cookie = new_parent.alloc_cookie();
+            let moved_dir = if entry.kind == FileType::Directory {
+                Arc::downcast::<TmpFsDirInode<C, G, T>>(entry.inode.clone()).ok()
+            } else {
+                None
+            };
+            new_parent.items.push(entry);
+            (moved_dir, replaced)
         };
-        new_parent.items.push(entry);
-        drop(lock1);
-        drop(lock2);
         if let Some(dir) = moved_dir {
             *dir.parent.lock_save_irq() = self.this.clone();
+        }
+        if let Some(removed_inode) = replaced {
+            release_removed_inode(&self.fs, &removed_inode).await;
         }
 
         Ok(())
@@ -1287,6 +1290,80 @@ where
             fragment_size: PAGE_SIZE as u64,
             flags: vfs::stats::ST_VALID,
         })
+    }
+}
+
+/// Computes the updated link count and whether an inode quota slot should be
+/// freed after removing one directory entry referencing the inode.
+///
+/// Frees the slot only on the `1 -> 0` transition so hardlinks keep their
+/// quota reservation until the final link disappears and an already-zero link
+/// count never double-frees.
+pub(crate) const fn unlink_nlinks_transition(nlinks: u32) -> (u32, bool) {
+    match nlinks {
+        0 => (0, false),
+        1 => (0, true),
+        n => (n - 1, false),
+    }
+}
+
+fn decrement_nlinks_in_place<C, G, T>(inode: &Arc<dyn Inode>) -> Option<bool>
+where
+    C: CpuOps,
+    G: PageAllocGetter<C>,
+    T: AddressTranslator<()>,
+{
+    let any = inode.as_any();
+    let should_free = if let Some(reg) = any.downcast_ref::<TmpFsReg<C, G, T>>() {
+        let mut attr = reg.attr.lock_save_irq();
+        let (next, free) = unlink_nlinks_transition(attr.nlinks);
+        attr.nlinks = next;
+        free
+    } else if let Some(dir) = any.downcast_ref::<TmpFsDirInode<C, G, T>>() {
+        let mut attr = dir.attrs.lock_save_irq();
+        let (next, free) = unlink_nlinks_transition(attr.nlinks);
+        attr.nlinks = next;
+        free
+    } else if let Some(sym) = any.downcast_ref::<TmpFsSymlinkInode<C>>() {
+        let mut attr = sym.attr.lock_save_irq();
+        let (next, free) = unlink_nlinks_transition(attr.nlinks);
+        attr.nlinks = next;
+        free
+    } else {
+        let sock = any.downcast_ref::<TmpFsSocketInode<C>>()?;
+        let mut attr = sock.attr.lock_save_irq();
+        let (next, free) = unlink_nlinks_transition(attr.nlinks);
+        attr.nlinks = next;
+        free
+    };
+    Some(should_free)
+}
+
+async fn release_removed_inode<C, G, T>(
+    fs_ref: &Weak<TmpFs<C, G, T>>,
+    removed_inode: &Arc<dyn Inode>,
+) where
+    C: CpuOps,
+    G: PageAllocGetter<C>,
+    T: AddressTranslator<()>,
+{
+    let should_free = match decrement_nlinks_in_place::<C, G, T>(removed_inode) {
+        Some(free) => free,
+        None => match removed_inode.getattr().await {
+            Ok(mut attr) => {
+                let (next, free) = unlink_nlinks_transition(attr.nlinks);
+                attr.nlinks = next;
+                let _ = removed_inode.setattr(attr).await;
+                free
+            }
+            Err(_) => false,
+        },
+    };
+    if should_free
+        && let Some(fs) = fs_ref.upgrade()
+        && let Some(q) = &fs.quota
+    {
+        q.free_inode();
     }
 }
 
@@ -2276,5 +2353,137 @@ mod tests {
         assert!(s.next_entry().await.expect("done").is_none());
         dir2.unlink("c").await.expect("unlink c");
         root.unlink("cookie_dir").await.expect("unlink dir2");
+    }
+
+    #[test]
+    fn unlink_nlinks_transition_edges() {
+        assert_eq!(unlink_nlinks_transition(0), (0, false));
+        assert_eq!(unlink_nlinks_transition(1), (0, true));
+        assert_eq!(unlink_nlinks_transition(2), (1, false));
+        assert_eq!(unlink_nlinks_transition(u32::MAX), (u32::MAX - 1, false));
+    }
+
+    #[tokio::test]
+    async fn rename_replace_releases_inode_quota_same_and_cross_dir() {
+        init_allocator();
+        let file_mode = FilePermissions::from_bits_retain(0o600);
+        let dir_mode = FilePermissions::from_bits_retain(0o755);
+
+        // Same-dir rename replace frees target inode quota slot.
+        let fs = TestTmpFs::new_ramfs(51, BLOCK_SZ as u64 * 4, 2);
+        let root = fs.root_inode().await.expect("root");
+        let a = root
+            .create("a", FileType::File, file_mode, None)
+            .await
+            .expect("create a");
+        let b = root
+            .create("b", FileType::File, file_mode, None)
+            .await
+            .expect("create b");
+        assert!(matches!(
+            root.create("full", FileType::File, file_mode, None).await,
+            Err(KernelError::NoSpace)
+        ));
+        root.rename_from(root.clone(), "a", "b", false)
+            .await
+            .expect("same-dir replace");
+        assert_eq!(b.getattr().await.expect("b attr").nlinks, 0);
+        assert_eq!(a.getattr().await.expect("a attr").nlinks, 1);
+        assert_eq!(fs.statfs().await.expect("statfs").files_free, 1);
+        let _c = root
+            .create("c", FileType::File, file_mode, None)
+            .await
+            .expect("slot reclaimed after same-dir replace");
+        assert_eq!(fs.statfs().await.expect("statfs full").files_free, 0);
+
+        // Replacing a hardlink keeps its inode quota slot until the last link is removed.
+        root.link("b_link", a.clone()).await.expect("link b_link");
+        assert_eq!(a.getattr().await.expect("a nlinks 2").nlinks, 2);
+        root.rename_from(root.clone(), "c", "b", false)
+            .await
+            .expect("replace hardlink");
+        assert_eq!(a.getattr().await.expect("a nlinks 1").nlinks, 1);
+        assert_eq!(fs.statfs().await.expect("statfs hardlink").files_free, 0);
+        assert!(matches!(
+            root.create("d", FileType::File, file_mode, None).await,
+            Err(KernelError::NoSpace)
+        ));
+        root.unlink("b_link").await.expect("unlink b_link");
+        assert_eq!(a.getattr().await.expect("a nlinks 0").nlinks, 0);
+        assert_eq!(
+            fs.statfs().await.expect("statfs after unlink").files_free,
+            1
+        );
+        root.unlink("b").await.expect("unlink b");
+        assert_eq!(fs.statfs().await.expect("statfs empty").files_free, 2);
+
+        // Replacing an empty directory also releases its inode quota slot.
+        let rd1 = root
+            .create("rd1", FileType::Directory, dir_mode, None)
+            .await
+            .expect("rd1");
+        let rd2 = root
+            .create("rd2", FileType::Directory, dir_mode, None)
+            .await
+            .expect("rd2");
+        root.rename_from(root.clone(), "rd1", "rd2", false)
+            .await
+            .expect("replace dir");
+        assert_eq!(rd2.getattr().await.expect("rd2 attr").nlinks, 0);
+        assert_eq!(rd1.getattr().await.expect("rd1 attr").nlinks, 1);
+        assert_eq!(fs.statfs().await.expect("statfs dir replace").files_free, 1);
+
+        // Same-dir casefold self-rename (`target_idx == source_idx`) must not
+        // decrement nlinks or free quota.
+        root.unlink("rd2").await.expect("unlink rd2");
+        let ci = root
+            .create("ci", FileType::Directory, dir_mode, None)
+            .await
+            .expect("ci");
+        ci.set_case_sensitivity(CaseSensitivity::Insensitive)
+            .expect("casefold");
+        let f = ci
+            .create("foo", FileType::File, file_mode, None)
+            .await
+            .expect("create foo");
+        ci.rename_from(ci.clone(), "foo", "FOO", false)
+            .await
+            .expect("casefold self rename");
+        assert_eq!(f.getattr().await.expect("f attr after self").nlinks, 1);
+        assert_eq!(fs.statfs().await.expect("statfs ci self").files_free, 0);
+
+        // Cross-dir rename replace frees destination inode quota slot.
+        let xfs = TestTmpFs::new_ramfs(52, BLOCK_SZ as u64 * 4, 4);
+        let xroot = xfs.root_inode().await.expect("xroot");
+        let d1 = xroot
+            .create("d1", FileType::Directory, dir_mode, None)
+            .await
+            .expect("d1");
+        let d2 = xroot
+            .create("d2", FileType::Directory, dir_mode, None)
+            .await
+            .expect("d2");
+        let _src = d1
+            .create("src", FileType::File, file_mode, None)
+            .await
+            .expect("src");
+        let dst = d2
+            .create("dst", FileType::File, file_mode, None)
+            .await
+            .expect("dst");
+        assert_eq!(xfs.statfs().await.expect("xfs full").files_free, 0);
+        assert!(matches!(
+            d1.create("blocked", FileType::File, file_mode, None).await,
+            Err(KernelError::NoSpace)
+        ));
+        d2.rename_from(d1.clone(), "src", "dst", false)
+            .await
+            .expect("cross-dir replace");
+        assert_eq!(dst.getattr().await.expect("dst attr").nlinks, 0);
+        assert_eq!(xfs.statfs().await.expect("xfs reclaimed").files_free, 1);
+        d1.create("after", FileType::File, file_mode, None)
+            .await
+            .expect("slot reclaimed after cross-dir replace");
+        assert_eq!(xfs.statfs().await.expect("xfs full again").files_free, 0);
     }
 }
