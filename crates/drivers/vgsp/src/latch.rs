@@ -67,6 +67,22 @@ impl AtomicVgspLatch {
         }
     }
 
+    /// Decrements the active tenant count (saturating at `0`) while preserving any latched fault.
+    pub fn unregister_tenant(&self) -> (u32, u32, bool) {
+        let mut cur = self.state.load(Ordering::Acquire);
+        loop {
+            let (epoch, active, faulted) = unpack_vgsp_latch(cur);
+            let next = pack_vgsp_latch(epoch, active.saturating_sub(1), faulted);
+            match self
+                .state
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return unpack_vgsp_latch(next),
+                Err(obs) => cur = obs,
+            }
+        }
+    }
+
     /// Advances the RPC epoch while preserving any latched fault.
     pub fn advance_epoch(&self) -> (u32, u32, bool) {
         let mut cur = self.state.load(Ordering::Acquire);

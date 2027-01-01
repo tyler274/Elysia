@@ -227,6 +227,22 @@ pub fn alloc_vm_id() -> u32 {
     STATE.lock_save_irq().alloc_vm_id()
 }
 
+/// Tears down `vGSP` handles/TSGs and clears ownership metadata for one `mdev` slot.
+///
+/// Returns `true` when a non-zero tenant binding was removed so callers can
+/// decrement `VGSP_LATCH` after dropping `STATE`.
+fn clear_tenant_binding(st: &mut VfioMdevState, idx: usize) -> bool {
+    let tenant = st.metas[idx].tenant;
+    let had_tenant = tenant.0 != 0;
+    if had_tenant {
+        let _ = st.handles.teardown_tenant(tenant);
+        let _ = st.scheduler.teardown_tenant(tenant);
+    }
+    st.metas[idx].vm_id = 0;
+    st.metas[idx].tenant = TenantId(0);
+    had_tenant
+}
+
 /// Detaches every `mdev` instance and tears down all `vGSP` handles/TSGs owned by `vm_id`.
 ///
 /// Called automatically from `impl Drop for KvmVm` so closing a VM never leaves
@@ -236,33 +252,34 @@ pub fn detach_vm_devices(vm_id: u32) {
         return;
     }
     let mut detached = false;
+    let mut removed_tenants = 0usize;
     {
         let mut st = STATE.lock_save_irq();
         if st.metas.is_empty() {
             return;
         }
-        let mut targets: Vec<(MdevUuid, TenantId)> = Vec::new();
+        let mut targets: Vec<MdevUuid> = Vec::new();
         for meta in &st.metas {
             if meta.vm_id == vm_id {
-                targets.push((meta.uuid, meta.tenant));
+                targets.push(meta.uuid);
             }
         }
-        for (uuid, tenant) in targets {
+        for uuid in targets {
             let _ = st.bus.detach(uuid, vm_id);
-            if tenant.0 != 0 {
-                let _ = st.handles.teardown_tenant(tenant);
-                let _ = st.scheduler.teardown_tenant(tenant);
-            }
             if let Some(idx) = st.meta_index(uuid) {
+                if clear_tenant_binding(&mut st, idx) {
+                    removed_tenants += 1;
+                }
                 let next =
                     advance_restore_state(st.metas[idx].restore_state, RestoreEvent::BeginTeardown)
                         .unwrap_or(HostRestoreState::Faulted);
                 st.metas[idx].restore_state = next;
-                st.metas[idx].vm_id = 0;
-                st.metas[idx].tenant = TenantId(0);
             }
             detached = true;
         }
+    }
+    for _ in 0..removed_tenants {
+        let _ = VGSP_LATCH.unregister_tenant();
     }
     if detached {
         let _ = MDEV_LATCH.bump_epoch();
@@ -366,6 +383,9 @@ async fn handle_mdev_attach(argp: usize) -> Result<usize> {
 
     {
         let mut st = STATE.lock_save_irq();
+        if st.metas.iter().any(|m| m.tenant == TenantId(tenant_id)) {
+            return Err(KernelError::InUse);
+        }
         let idx = st.meta_index(uuid).ok_or(FsError::NotFound)?;
         let next_restore =
             advance_restore_state(st.metas[idx].restore_state, RestoreEvent::EnterMediated)
@@ -387,22 +407,20 @@ async fn handle_mdev_detach(argp: usize) -> Result<usize> {
     let uuid = read_uuid(&raw);
     let vm_id = read_u32_le(&raw, 16);
 
+    let mut removed_tenant = false;
     {
         let mut st = STATE.lock_save_irq();
         st.bus.detach(uuid, vm_id).map_err(map_mdev_err)?;
         if let Some(idx) = st.meta_index(uuid) {
-            let tenant = st.metas[idx].tenant;
-            if tenant.0 != 0 {
-                let _ = st.handles.teardown_tenant(tenant);
-                let _ = st.scheduler.teardown_tenant(tenant);
-            }
+            removed_tenant = clear_tenant_binding(&mut st, idx);
             let next_restore =
                 advance_restore_state(st.metas[idx].restore_state, RestoreEvent::BeginTeardown)
                     .unwrap_or(HostRestoreState::Faulted);
             st.metas[idx].restore_state = next_restore;
-            st.metas[idx].vm_id = 0;
-            st.metas[idx].tenant = TenantId(0);
         }
+    }
+    if removed_tenant {
+        let _ = VGSP_LATCH.unregister_tenant();
     }
     let _ = MDEV_LATCH.bump_epoch();
     Ok(0)
@@ -426,6 +444,9 @@ async fn handle_mdev_destroy(argp: usize) -> Result<usize> {
 
 async fn handle_mdev_cfg_read(argp: usize) -> Result<usize> {
     require_cap_sys_admin()?;
+    if MDEV_LATCH.snapshot().0 || VGSP_LATCH.is_faulted() {
+        return Err(FsError::Io.into());
+    }
     let mut raw = [0u8; MDEV_CFG_IO_BYTES];
     copy_from_user_slice(UA::from_value(argp), &mut raw).await?;
     let uuid = read_uuid(&raw);
@@ -433,6 +454,9 @@ async fn handle_mdev_cfg_read(argp: usize) -> Result<usize> {
     let val = {
         let st = STATE.lock_save_irq();
         let idx = st.meta_index(uuid).ok_or(FsError::NotFound)?;
+        if st.metas[idx].restore_state == HostRestoreState::Faulted {
+            return Err(FsError::Io.into());
+        }
         st.metas[idx]
             .pci_cfg
             .read_u32(offset)
@@ -445,6 +469,9 @@ async fn handle_mdev_cfg_read(argp: usize) -> Result<usize> {
 
 async fn handle_mdev_cfg_write(argp: usize) -> Result<usize> {
     require_cap_sys_admin()?;
+    if MDEV_LATCH.snapshot().0 || VGSP_LATCH.is_faulted() {
+        return Err(FsError::Io.into());
+    }
     let mut raw = [0u8; MDEV_CFG_IO_BYTES];
     copy_from_user_slice(UA::from_value(argp), &mut raw).await?;
     let uuid = read_uuid(&raw);
@@ -452,6 +479,9 @@ async fn handle_mdev_cfg_write(argp: usize) -> Result<usize> {
     let val = read_u32_le(&raw, 20);
     let mut st = STATE.lock_save_irq();
     let idx = st.meta_index(uuid).ok_or(FsError::NotFound)?;
+    if st.metas[idx].restore_state == HostRestoreState::Faulted {
+        return Err(FsError::Io.into());
+    }
     st.metas[idx]
         .pci_cfg
         .write_u32(offset, val)
@@ -465,24 +495,35 @@ async fn handle_mdev_restore_step(argp: usize) -> Result<usize> {
     copy_from_user_slice(UA::from_value(argp), &mut raw).await?;
     let uuid = read_uuid(&raw);
     let event = decode_restore_event(read_u32_le(&raw, 16))?;
+    if event == RestoreEvent::EnterMediated {
+        return Err(KernelError::InvalidValue);
+    }
+    let mut removed_tenant = false;
     let next_state = {
         let mut st = STATE.lock_save_irq();
         let idx = st.meta_index(uuid).ok_or(FsError::NotFound)?;
         let next =
             advance_restore_state(st.metas[idx].restore_state, event).map_err(map_mdev_err)?;
         st.metas[idx].restore_state = next;
-        if event == RestoreEvent::Fault {
-            let tenant = st.metas[idx].tenant;
-            if tenant.0 != 0 {
-                let _ = st.handles.teardown_tenant(tenant);
-                let _ = st.scheduler.teardown_tenant(tenant);
+        match event {
+            RestoreEvent::BeginTeardown => {
+                let vm_id = st.metas[idx].vm_id;
+                if vm_id != 0 {
+                    let _ = st.bus.detach(uuid, vm_id);
+                }
+                removed_tenant = clear_tenant_binding(&mut st, idx);
             }
-            let _ = st.bus.fault(uuid);
-            st.metas[idx].vm_id = 0;
-            st.metas[idx].tenant = TenantId(0);
+            RestoreEvent::Fault => {
+                removed_tenant = clear_tenant_binding(&mut st, idx);
+                let _ = st.bus.fault(uuid);
+            }
+            _ => {}
         }
         next
     };
+    if removed_tenant {
+        let _ = VGSP_LATCH.unregister_tenant();
+    }
     if event == RestoreEvent::Fault {
         MDEV_LATCH.latch_fault();
         let _ = VGSP_LATCH.latch_fault();

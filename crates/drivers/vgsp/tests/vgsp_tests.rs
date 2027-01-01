@@ -222,10 +222,16 @@ fn vgsp_latch_fault_absorbs() {
     let latch = AtomicVgspLatch::new(3, 1);
     assert!(!latch.is_faulted());
     assert_eq!(latch.register_tenant(), (3, 2, false));
+    assert_eq!(latch.unregister_tenant(), (3, 1, false));
+    assert_eq!(latch.register_tenant(), (3, 2, false));
     assert_eq!(latch.latch_fault(), (3, 2, true));
     assert_eq!(latch.register_tenant(), (3, 3, true));
-    assert_eq!(latch.advance_epoch(), (4, 3, true));
+    assert_eq!(latch.unregister_tenant(), (3, 2, true));
+    assert_eq!(latch.advance_epoch(), (4, 2, true));
     assert!(latch.is_faulted());
+    assert_eq!(latch.unregister_tenant(), (4, 1, true));
+    assert_eq!(latch.unregister_tenant(), (4, 0, true));
+    assert_eq!(latch.unregister_tenant(), (4, 0, true));
 }
 
 #[test]
