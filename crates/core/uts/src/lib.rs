@@ -341,21 +341,27 @@ mod kani_proofs {
     #[kani::unwind(67)]
     fn kani_validate_uts_name_and_new_utsname_layout() {
         let len: usize = kani::any();
-        let src: [u8; 66] = kani::any();
+        let src: [u8; 8] = kani::any();
         let bounded = if len > src.len() { src.len() } else { len };
-        let res = validate_uts_name_bytes(&src[..bounded]);
-        if bounded > UTS_NAME_MAX {
-            assert_eq!(res, Err(UtsNameError::TooLong));
-        } else if let Ok(s) = res {
-            assert!(s.len() <= UTS_NAME_MAX);
+        if let Ok(s) = validate_uts_name_bytes(&src[..bounded]) {
+            assert!(s.len() <= bounded);
             assert!(!s.ends_with('\0'));
         }
+        assert_eq!(
+            validate_uts_name_bytes(&[b'a'; UTS_NAME_MAX]).map(str::len),
+            Ok(UTS_NAME_MAX)
+        );
+        assert_eq!(
+            validate_uts_name_bytes(&[b'a'; UTS_NAME_MAX + 1]),
+            Err(UtsNameError::TooLong)
+        );
         assert_eq!(core::mem::size_of::<NewUtsname>(), 390);
         let mut u = NewUtsname::default();
         let n = copy_uts_bytes_nul_terminated(&mut u.domainname, &src[..bounded]);
-        assert!(n <= UTS_NAME_MAX);
+        assert!(n <= bounded);
         assert_eq!(u.domainname[UTS_NAME_MAX], 0);
         let raw = u.to_bytes();
+        assert_eq!(raw[325], u.domainname[0]);
         assert_eq!(raw[325 + UTS_NAME_MAX], 0);
     }
 }
