@@ -468,13 +468,20 @@ where
         };
         let mode = fs.case_mode(self.id);
         let entry_name = Ext4Filesystem::<CPU>::entry_name(name)?;
-        if mode != CaseSensitivity::Sensitive
-            && fs
+        if mode != CaseSensitivity::Sensitive {
+            if fs
                 .resolve_casefold_entry(inner_dir, self.id, mode, name)
                 .await?
                 .is_some()
-        {
-            return Err(FsError::AlreadyExists.into());
+            {
+                return Err(FsError::AlreadyExists.into());
+            }
+        } else {
+            match inner_dir.get_entry(entry_name).await {
+                Ok(_) => return Err(FsError::AlreadyExists.into()),
+                Err(Ext4Error::NotFound) => (),
+                Err(error) => return Err(ext4_err(error)),
+            }
         }
         let mut new_inode = if matches!(file_type, FileType::File) {
             let inode = fs
@@ -489,7 +496,13 @@ where
                 })
                 .await
                 .map_err(ext4_err)?;
-            InodeInner::Regular(File::open_inode(&fs.inner, inode).map_err(ext4_err)?)
+            match File::open_inode(&fs.inner, inode.clone()) {
+                Ok(file) => InodeInner::Regular(file),
+                Err(error) => {
+                    let _ = fs.inner.delete_unlinked_inode(inode).await;
+                    return Err(ext4_err(error));
+                }
+            }
         } else if matches!(file_type, FileType::Directory) {
             // Dir::link accounts for the child's ".." link to this parent.
             let inode = fs
@@ -504,9 +517,16 @@ where
                 })
                 .await
                 .map_err(ext4_err)?;
-            let dir = Dir::init(fs.inner.clone(), inode, self.id)
-                .await
-                .map_err(ext4_err)?;
+            let id = inode.index;
+            let dir = match Dir::init(fs.inner.clone(), inode, self.id).await {
+                Ok(dir) => dir,
+                Err(error) => {
+                    if let Ok(disk_inode) = ExtInode::read(&fs.inner, id).await {
+                        let _ = fs.inner.delete_unlinked_inode(disk_inode).await;
+                    }
+                    return Err(ext4_err(error));
+                }
+            };
             InodeInner::Directory(dir)
         } else if matches!(file_type, FileType::Socket) {
             let inode = fs
@@ -522,16 +542,26 @@ where
                 .await
                 .map_err(ext4_err)?;
             let id = inode.index;
-            fs.disk.clear_socket_extents(&fs.dev, id).await?;
-            let clean = ExtInode::read(&fs.inner, id).await.map_err(ext4_err)?;
+            if let Err(error) = fs.disk.clear_socket_extents(&fs.dev, id).await {
+                let _ = fs.inner.delete_unlinked_inode(inode).await;
+                return Err(error);
+            }
+            let clean = match ExtInode::read(&fs.inner, id).await {
+                Ok(clean) => clean,
+                Err(error) => {
+                    let _ = fs.inner.delete_unlinked_inode(inode).await;
+                    return Err(ext4_err(error));
+                }
+            };
             InodeInner::Other(clean)
         } else {
             return Err(KernelError::NotSupported);
         };
-        inner_dir
-            .link(entry_name, new_inode.deref_mut())
-            .await
-            .map_err(ext4_err)?;
+        if let Err(error) = inner_dir.link(entry_name, new_inode.deref_mut()).await {
+            fs.cleanup_unlinked_if_absent(inner_dir, entry_name, new_inode.deref().clone())
+                .await;
+            return Err(ext4_err(error));
+        }
         fs.set_dir_empty(self.id, false);
         if matches!(file_type, FileType::Directory) {
             fs.init_dir_case_state(new_inode.index, mode, true);
@@ -720,18 +750,31 @@ where
                 })
                 .await
                 .map_err(ext4_err)?;
-            if write_at(&fs.inner, &mut inode, target.as_str().as_bytes(), 0)
-                .await
-                .map_err(ext4_err)?
-                != 60
-            {
-                return Err(KernelError::Other("short symlink write"));
+            match write_at(&fs.inner, &mut inode, target.as_str().as_bytes(), 0).await {
+                Ok(60) => (),
+                Ok(_) => {
+                    let _ = fs.inner.delete_unlinked_inode(inode).await;
+                    return Err(KernelError::Other("short symlink write"));
+                }
+                Err(error) => {
+                    let _ = fs.inner.delete_unlinked_inode(inode).await;
+                    return Err(ext4_err(error));
+                }
             }
-            inode
-                .set_mode(InodeMode::S_IFLNK | InodeMode::from_bits_truncate(0o777))
-                .map_err(ext4_err)?;
-            inode.write(&fs.inner).await.map_err(ext4_err)?;
-            inner_dir.link(entry, &mut inode).await.map_err(ext4_err)?;
+            if let Err(error) =
+                inode.set_mode(InodeMode::S_IFLNK | InodeMode::from_bits_truncate(0o777))
+            {
+                let _ = fs.inner.delete_unlinked_inode(inode).await;
+                return Err(ext4_err(error));
+            }
+            if let Err(error) = inode.write(&fs.inner).await {
+                let _ = fs.inner.delete_unlinked_inode(inode).await;
+                return Err(ext4_err(error));
+            }
+            if let Err(error) = inner_dir.link(entry, &mut inode).await {
+                fs.cleanup_unlinked_if_absent(inner_dir, entry, inode).await;
+                return Err(ext4_err(error));
+            }
             fs.inode_cache.lock().await.remove(inode.index);
             fs.set_dir_empty(self.id, false);
             return Ok(());
@@ -1071,6 +1114,21 @@ where
             self.inode_cache.lock().await.remove(id);
         }
         Ok(())
+    }
+
+    async fn cleanup_unlinked_if_absent(
+        &self,
+        parent: &Dir,
+        entry_name: DirEntryName<'_>,
+        inode: ExtInode,
+    ) {
+        let linked = matches!(
+            parent.get_entry(entry_name).await,
+            Ok(existing) if existing.index == inode.index
+        );
+        if !linked {
+            let _ = self.inner.delete_unlinked_inode(inode).await;
+        }
     }
 
     fn entry_name(name: &str) -> Result<DirEntryName<'_>> {

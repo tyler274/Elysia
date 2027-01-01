@@ -401,9 +401,14 @@ impl Inode {
         Ok(())
     }
 
-    /// Zero out the disk at inode location
+    /// Zero out the disk at inode location while preserving a non-zero
+    /// `i_dtime` (and updating metadata checksums when enabled).
     #[maybe_async::maybe_async]
-    pub(crate) async fn zero(&mut self, ext4: &Ext4) -> Result<(), Ext4Error> {
+    pub(crate) async fn zero_deleted(
+        &mut self,
+        ext4: &Ext4,
+        dtime: u32,
+    ) -> Result<(), Ext4Error> {
         let (block_index, offset_within_block) =
             get_inode_location(ext4, self.index)?;
         let block_size = ext4.0.superblock.block_size().to_u64();
@@ -412,10 +417,27 @@ impl Inode {
             .ok_or(CorruptKind::InvalidBlockSize)?
             .checked_add(u64::from(offset_within_block))
             .ok_or(CorruptKind::InvalidBlockSize)?;
-        let zeros = vec![0; self.inode_data.len()];
-        // Write only the data we've saved to avoid overwriting any unread info
+        self.inode_data.fill(0);
+        self.set_dtime_val(dtime);
+        if ext4.has_metadata_checksums()
+            && self.inode_data.len() >= Self::I_CHECKSUM_HI_OFFSET + 2
+        {
+            // Keep i_extra_isize >= 4 so i_checksum_hi participates in
+            // full 32-bit CRC32C verification across the entire inode slot.
+            write_u16le(&mut self.inode_data, 0x80, 4);
+        }
+        // i_generation was zeroed above, so recompute checksum_base for gen=0.
+        let mut checksum_base =
+            Checksum::with_seed(ext4.0.superblock.checksum_seed());
+        checksum_base.update_u32_le(self.index.get());
+        checksum_base.update_u32_le(0);
+        self.checksum_base = checksum_base;
+        self.update_inode_data(ext4);
         let writer = ext4.0.writer.as_ref().ok_or(Ext4Error::Readonly)?;
-        writer.write(pos, &zeros).await.map_err(Ext4Error::Io)?;
+        writer
+            .write(pos, &self.inode_data)
+            .await
+            .map_err(Ext4Error::Io)?;
         Ok(())
     }
 
@@ -837,7 +859,7 @@ pub(crate) fn get_inode_block_group_location(
 /// Get an inode's location: block index and offset within that block.
 /// Note that this is the location of the inode itself, not the file
 /// data associated with the inode.
-fn get_inode_location(
+pub(crate) fn get_inode_location(
     ext4: &Ext4,
     inode: InodeIndex,
 ) -> Result<(FsBlockIndex, u32), Ext4Error> {
