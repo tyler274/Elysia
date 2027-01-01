@@ -573,24 +573,40 @@ impl ExtentTree {
     #[maybe_async::maybe_async]
     pub(crate) async fn free_metadata_blocks(&self) -> Result<u32, Ext4Error> {
         let blocks = self.collect_metadata_blocks().await?;
-        for block in &blocks {
-            self.ext4.free_block(*block).await?;
-        }
+        self.free_obsolete_blocks(&blocks).await?;
         u32::try_from(blocks.len())
             .map_err(|_| CorruptKind::ExtentNodeSize(self.inode).into())
     }
 
     #[maybe_async::maybe_async]
-    pub(crate) async fn free_all(&self) -> Result<(), Ext4Error> {
-        let freed = self
+    pub(crate) async fn collect_all_blocks(
+        &self,
+    ) -> Result<(Vec<(FsBlockIndex, u32)>, Vec<FsBlockIndex>), Ext4Error> {
+        let data = self
             .collect_extents()
             .await?
             .into_iter()
             .map(|extent| (extent.start_block, u32::from(extent.num_blocks)))
             .collect();
-        free_freed_ranges(&self.ext4, self.inode, freed).await?;
-        self.free_metadata_blocks().await?;
-        Ok(())
+        let metadata = self.collect_metadata_blocks().await?;
+        Ok((data, metadata))
+    }
+
+    #[maybe_async::maybe_async]
+    pub(crate) async fn free_all(&self) -> Result<(), Ext4Error> {
+        let (freed, metadata) = self.collect_all_blocks().await?;
+        let mut first_err = free_freed_ranges(&self.ext4, self.inode, freed)
+            .await
+            .err();
+        if let Err(err) = self.free_obsolete_blocks(&metadata).await {
+            if first_err.is_none() {
+                first_err = Some(err);
+            }
+        }
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     fn required_metadata_blocks(

@@ -58,6 +58,8 @@ pub struct Superblock {
     first_data_block: u32,
     free_blocks_count: AtomicU64,
     free_inodes_count: AtomicU32,
+    inodes_count: u32,
+    last_orphan: AtomicU32,
     inode_size: u16,
     inodes_per_block_group: NonZeroU32,
     block_group_descriptor_size: u16,
@@ -107,6 +109,7 @@ impl Superblock {
         assert!(bytes.len() >= Self::SIZE_IN_BYTES_ON_DISK);
 
         // OK to unwrap: already checked the length.
+        let s_inodes_count = read_u32le(bytes, 0x0);
         let s_blocks_count_lo = read_u32le(bytes, 0x4);
         let s_free_blocks_count_lo = read_u32le(bytes, 0xC);
         let s_free_inodes_count = read_u32le(bytes, 0x10);
@@ -122,6 +125,7 @@ impl Superblock {
         let s_uuid = &bytes[0x68..0x68 + 16];
         let s_volume_name = &bytes[0x78..0x78 + 16];
         let s_journal_inum = read_u32le(bytes, 0xe0);
+        let s_last_orphan = read_u32le(bytes, 0xe8);
         const S_HASH_SEED_OFFSET: usize = 0xec;
         let s_hash_seed = [
             read_u32le(bytes, S_HASH_SEED_OFFSET),
@@ -240,6 +244,8 @@ impl Superblock {
             first_data_block: s_first_data_block,
             free_blocks_count: AtomicU64::new(free_blocks_count),
             free_inodes_count: AtomicU32::new(s_free_inodes_count),
+            inodes_count: s_inodes_count,
+            last_orphan: AtomicU32::new(s_last_orphan),
             inode_size: s_inode_size,
             inodes_per_block_group,
             block_group_descriptor_size,
@@ -279,6 +285,7 @@ impl Superblock {
             u64_to_hilo(self.free_blocks_count.load(Ordering::Relaxed));
         write_u32le(&mut data, 0xC, free_blocks_lo);
         write_u32le(&mut data, 0x158, free_blocks_hi);
+        write_u32le(&mut data, 0xe8, self.last_orphan.load(Ordering::Relaxed));
 
         if self
             .read_only_compatible_features()
@@ -418,6 +425,21 @@ impl Superblock {
 
     pub(crate) fn set_free_inodes_count(&self, count: u32) {
         self.free_inodes_count.store(count, Ordering::Relaxed);
+    }
+
+    /// Total number of inodes in the filesystem.
+    pub fn inodes_count(&self) -> u32 {
+        self.inodes_count
+    }
+
+    /// Head inode number of the orphan linked list (`0` when empty).
+    pub fn last_orphan(&self) -> u32 {
+        self.last_orphan.load(Ordering::Relaxed)
+    }
+
+    /// Updates the in-memory head inode number of the orphan linked list.
+    pub(crate) fn set_last_orphan(&self, ino: u32) {
+        self.last_orphan.store(ino, Ordering::Relaxed);
     }
 
     /// Number of free blocks in the filesystem
@@ -604,6 +626,8 @@ mod tests {
                 first_data_block: 1,
                 free_blocks_count: AtomicU64::new(105),
                 free_inodes_count: AtomicU32::new(0), // TODO: not checked
+                inodes_count: read_u32le(data, 0x0),
+                last_orphan: AtomicU32::new(read_u32le(data, 0xe8)),
                 inode_size: 256,
                 inodes_per_block_group: NonZero::new(16).unwrap(),
                 block_group_descriptor_size: 64,
