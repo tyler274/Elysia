@@ -93,57 +93,58 @@ fn concurrent_readers_do_not_deadlock_and_block_writer() {
 fn cancel_pending_and_granted_readers_and_writers_never_wedge() {
     let rw: TestRwlock = Rwlock::new(0);
     let mut cx = Context::from_waker(Waker::noop());
+    {
+        let mut w0 = pin!(rw.write());
+        let Poll::Ready(mut g0) = w0.as_mut().poll(&mut cx) else {
+            panic!("initial writer must acquire immediately");
+        };
+        *g0 = 1;
 
-    let mut w0 = pin!(rw.write());
-    let Poll::Ready(mut g0) = w0.as_mut().poll(&mut cx) else {
-        panic!("initial writer must acquire immediately");
-    };
-    *g0 = 1;
+        let mut r_queued_cancel = Box::pin(rw.read());
+        let mut r_granted_cancel = Box::pin(rw.read());
+        let mut r_live = pin!(rw.read());
+        let mut w_next = Box::pin(rw.write());
+        let mut r_after = pin!(rw.read());
 
-    let mut r_queued_cancel = Box::pin(rw.read());
-    let mut r_granted_cancel = Box::pin(rw.read());
-    let mut r_live = pin!(rw.read());
-    let mut w_next = Box::pin(rw.write());
-    let mut r_after = pin!(rw.read());
+        assert!(r_queued_cancel.as_mut().poll(&mut cx).is_pending());
+        assert!(r_granted_cancel.as_mut().poll(&mut cx).is_pending());
+        assert!(r_live.as_mut().poll(&mut cx).is_pending());
+        assert!(w_next.as_mut().poll(&mut cx).is_pending());
+        assert!(r_after.as_mut().poll(&mut cx).is_pending());
 
-    assert!(r_queued_cancel.as_mut().poll(&mut cx).is_pending());
-    assert!(r_granted_cancel.as_mut().poll(&mut cx).is_pending());
-    assert!(r_live.as_mut().poll(&mut cx).is_pending());
-    assert!(w_next.as_mut().poll(&mut cx).is_pending());
-    assert!(r_after.as_mut().poll(&mut cx).is_pending());
+        // Cancel a queued reader.
+        drop(r_queued_cancel);
 
-    // Cancel a queued reader.
-    drop(r_queued_cancel);
+        // Dropping the initial writer grants the remaining leading readers.
+        drop(g0);
 
-    // Dropping the initial writer grants the remaining leading readers.
-    drop(g0);
+        // Cancel one granted reader before poll; `r_live` still holds grant so `w_next` waits.
+        drop(r_granted_cancel);
+        assert!(w_next.as_mut().poll(&mut cx).is_pending());
 
-    // Cancel one granted reader before poll; `r_live` still holds grant so `w_next` waits.
-    drop(r_granted_cancel);
-    assert!(w_next.as_mut().poll(&mut cx).is_pending());
+        // `r_live` acquires and drops, promoting `w_next`.
+        let Poll::Ready(gl) = r_live.as_mut().poll(&mut cx) else {
+            panic!("remaining granted reader must acquire");
+        };
+        assert_eq!(*gl, 1);
+        drop(gl);
 
-    // `r_live` acquires and drops, promoting `w_next`.
-    let Poll::Ready(gl) = r_live.as_mut().poll(&mut cx) else {
-        panic!("remaining granted reader must acquire");
-    };
-    assert_eq!(*gl, 1);
-    drop(gl);
+        // Cancel `w_next` while granted; `r_after` must be promoted immediately.
+        drop(w_next);
+        let Poll::Ready(ga) = r_after.as_mut().poll(&mut cx) else {
+            panic!("reader after cancelled granted writer must acquire");
+        };
+        assert_eq!(*ga, 1);
+        drop(ga);
 
-    // Cancel `w_next` while granted; `r_after` must be promoted immediately.
-    drop(w_next);
-    let Poll::Ready(ga) = r_after.as_mut().poll(&mut cx) else {
-        panic!("reader after cancelled granted writer must acquire");
-    };
-    assert_eq!(*ga, 1);
-    drop(ga);
-
-    // Lock must be completely idle and reusable.
-    let mut w_final = pin!(rw.write());
-    let Poll::Ready(mut gf) = w_final.as_mut().poll(&mut cx) else {
-        panic!("lock must not remain wedged after cancellations");
-    };
-    *gf = 7;
-    drop(gf);
+        // Lock must be completely idle and reusable.
+        let mut w_final = pin!(rw.write());
+        let Poll::Ready(mut gf) = w_final.as_mut().poll(&mut cx) else {
+            panic!("lock must not remain wedged after cancellations");
+        };
+        *gf = 7;
+        drop(gf);
+    }
     assert_eq!(rw.into_inner(), 7);
 }
 
