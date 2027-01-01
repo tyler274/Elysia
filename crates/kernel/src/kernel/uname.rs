@@ -1,114 +1,70 @@
 #[cfg(test)]
-use crate::kernel::hostname::hostname;
+use crate::kernel::hostname::{domainname, hostname};
 use crate::sched::syscall_ctx::ProcessCtx;
 use crate::{
     arch::{Arch, ArchImpl},
-    memory::uaccess::{UserCopyable, copy_to_user},
+    memory::uaccess::copy_to_user_slice,
 };
-use alloc::ffi::CString;
-#[cfg(test)]
-use core::ffi::CStr;
-use core::ffi::c_char;
-use core::str::FromStr;
 use elysia_lib::{error::Result, memory::address::TUA};
-use uts::{
-    DEFAULT_RELEASE as RELEASE, DEFAULT_SYSNAME as SYSNAME, UTS_FIELD_LEN, copy_bytes_to_c_char_arr,
-};
+pub use uts::NewUtsname;
+use uts::{DEFAULT_RELEASE as RELEASE, DEFAULT_SYSNAME as SYSNAME, copy_uts_bytes_nul_terminated};
 
-///  POSIX specifies the order when using -a (equivalent to -snrvm):
-///   1. sysname (-s) - OS name
-///   2. nodename (-n) - hostname
-///   3. release (-r) - OS release
-///   4. version (-v) - OS version
-///   5. machine (-m) - hardware type
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OldUtsname {
-    sysname: [c_char; UTS_FIELD_LEN],
-    nodename: [c_char; UTS_FIELD_LEN],
-    release: [c_char; UTS_FIELD_LEN],
-    version: [c_char; UTS_FIELD_LEN],
-    machine: [c_char; UTS_FIELD_LEN],
-}
-
-impl Default for OldUtsname {
-    fn default() -> Self {
-        Self {
-            sysname: [0; UTS_FIELD_LEN],
-            nodename: [0; UTS_FIELD_LEN],
-            release: [0; UTS_FIELD_LEN],
-            version: [0; UTS_FIELD_LEN],
-            machine: [0; UTS_FIELD_LEN],
-        }
-    }
-}
-
-unsafe impl UserCopyable for OldUtsname {}
-
-fn copy_str_to_c_char_arr(dest: &mut [c_char], src: &[u8]) {
-    copy_bytes_to_c_char_arr(dest, src);
-}
-
-/// Build an `OldUtsname` struct with the current system information, without involving the
-/// kernel. This makes it easier to test.
+/// Build a 6-field Linux `NewUtsname` with the current system information.
 #[cfg(test)]
-fn build_utsname() -> OldUtsname {
+fn build_utsname() -> NewUtsname {
     let nodename = hostname().lock_save_irq().clone();
-    build_utsname_for(&nodename)
+    let dom = domainname().lock_save_irq().clone();
+    build_utsname_for(&nodename, &dom)
 }
 
-fn build_utsname_for(nodename: &str) -> OldUtsname {
-    let mut uts = OldUtsname::default();
-
-    copy_str_to_c_char_arr(&mut uts.sysname, SYSNAME.to_bytes_with_nul());
-
-    let nodename = CString::from_str(nodename).unwrap();
-    copy_str_to_c_char_arr(&mut uts.nodename, nodename.as_c_str().to_bytes_with_nul());
-
-    copy_str_to_c_char_arr(&mut uts.release, RELEASE.to_bytes_with_nul());
-
-    let version = CString::from_str(env!("ELYSIA_VERSION")).unwrap();
-    copy_str_to_c_char_arr(&mut uts.version, version.as_c_str().to_bytes_with_nul());
-
-    let machine = CString::new(ArchImpl::name()).unwrap();
-    let machine = machine.to_bytes_with_nul();
-    copy_str_to_c_char_arr(&mut uts.machine, machine);
-
+fn build_utsname_for(nodename: &str, domainname: &str) -> NewUtsname {
+    let mut uts = NewUtsname::default();
+    copy_uts_bytes_nul_terminated(&mut uts.sysname, SYSNAME.to_bytes());
+    copy_uts_bytes_nul_terminated(&mut uts.nodename, nodename.as_bytes());
+    copy_uts_bytes_nul_terminated(&mut uts.release, RELEASE.to_bytes());
+    copy_uts_bytes_nul_terminated(&mut uts.version, env!("ELYSIA_VERSION").as_bytes());
+    copy_uts_bytes_nul_terminated(&mut uts.machine, ArchImpl::name().as_bytes());
+    copy_uts_bytes_nul_terminated(&mut uts.domainname, domainname.as_bytes());
     uts
 }
 
-/// Implement the uname syscall, returning 0 for success
-pub async fn sys_uname(ctx: &ProcessCtx, uts_ptr: TUA<OldUtsname>) -> Result<usize> {
-    let nodename = ctx
-        .shared()
-        .uts_hostname
-        .lock_save_irq()
-        .lock_save_irq()
-        .clone();
-    let uts = build_utsname_for(&nodename);
-    copy_to_user(uts_ptr, uts).await?;
+/// Implements Linux `uname(2)` writing the 6-field `struct new_utsname` (390 bytes).
+pub async fn sys_uname(ctx: &ProcessCtx, uts_ptr: TUA<NewUtsname>) -> Result<usize> {
+    let task = ctx.shared();
+    let nodename = task.uts_hostname.lock_save_irq().lock_save_irq().clone();
+    let dom = task.uts_domainname.lock_save_irq().lock_save_irq().clone();
+    let uts = build_utsname_for(&nodename, &dom);
+    copy_to_user_slice(&uts.to_bytes(), uts_ptr.to_untyped()).await?;
     Ok(0)
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::kernel::uname::{SYSNAME, build_utsname};
+    use crate::kernel::uname::{NewUtsname, SYSNAME, build_utsname};
     use core::ffi::CStr;
     use elysia_macros::ktest;
 
     #[ktest]
     fn sysname_correct() {
         let uts = build_utsname();
-        let sysname_cstr = unsafe { CStr::from_ptr(uts.sysname.as_ptr()) };
+        let sysname_cstr = CStr::from_bytes_until_nul(&uts.sysname).unwrap();
         assert_eq!(sysname_cstr, SYSNAME);
     }
 
     #[ktest]
     fn version_format_smp() {
         let uts = build_utsname();
-        let version_cstr = unsafe { CStr::from_ptr(uts.version.as_ptr()) };
+        let version_cstr = CStr::from_bytes_until_nul(&uts.version).unwrap();
         let version = version_cstr.to_str().unwrap();
 
         assert!(uts::is_valid_uts_version(version, cfg!(feature = "smp")));
+    }
+
+    #[ktest]
+    fn domainname_default_and_new_utsname_size() {
+        assert_eq!(core::mem::size_of::<NewUtsname>(), 390);
+        let uts = build_utsname();
+        let dom = CStr::from_bytes_until_nul(&uts.domainname).unwrap();
+        assert_eq!(dom.to_str().unwrap(), uts::DEFAULT_DOMAINNAME);
     }
 }

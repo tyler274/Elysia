@@ -43,7 +43,6 @@ use proc_fmt::{
 use root::ProcRootInode;
 
 static MODPROBE_PATH: SpinLock<String> = SpinLock::new(String::new());
-static DOMAINNAME: SpinLock<String> = SpinLock::new(String::new());
 static BOOT_ID: OnceLock<[u8; BOOT_ID_UUID_LEN]> = OnceLock::new();
 static MOUNT_GEN: MountGeneration = MountGeneration::new();
 static MOUNT_WAKERS: OnceLock<SpinLock<WakerSet>> = OnceLock::new();
@@ -291,7 +290,10 @@ impl ProcSysctlFile {
     fn with_slot<R>(k: SysctlKind, f: impl FnOnce(&mut String) -> R) -> Option<R> {
         Some(match k {
             SysctlKind::Modprobe => f(&mut MODPROBE_PATH.lock_save_irq()),
-            SysctlKind::Domainname => f(&mut DOMAINNAME.lock_save_irq()),
+            SysctlKind::Domainname => {
+                let d = current_work().uts_domainname.lock_save_irq().clone();
+                f(&mut d.lock_save_irq())
+            }
             SysctlKind::Hostname => {
                 let h = current_work().uts_hostname.lock_save_irq().clone();
                 f(&mut h.lock_save_irq())

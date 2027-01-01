@@ -29,6 +29,11 @@ pub async fn sys_unshare(ctx: &ProcessCtx, unshare_flags: u32) -> Result<usize> 
         let mut uts = task.uts_hostname.lock_save_irq();
         let current_name = uts.lock_save_irq().clone();
         *uts = Arc::new(SpinLock::new(current_name));
+        drop(uts);
+        let mut dom = task.uts_domainname.lock_save_irq();
+        let current_domain = dom.lock_save_irq().clone();
+        *dom = Arc::new(SpinLock::new(current_domain));
+        drop(dom);
         task.uts_is_private.store(true, Ordering::Release);
     }
 

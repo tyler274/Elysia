@@ -49,10 +49,14 @@ pub async fn sys_chdir(ctx: &ProcessCtx, path: TUA<c_char>) -> Result<usize> {
 pub async fn sys_chroot(ctx: &ProcessCtx, path: TUA<c_char>) -> Result<usize> {
     crate::process::capsicum::check_global(&ctx.shared().process)?;
     let task = ctx.shared().clone();
-    task.creds
-        .lock_save_irq()
-        .caps()
-        .check_capable(CapabilitiesFlags::CAP_SYS_CHROOT)?;
+    let ns_allowed = task.in_user_ns.load(core::sync::atomic::Ordering::Acquire)
+        && task.mount_ns.lock_save_irq().is_some();
+    if !ns_allowed {
+        task.creds
+            .lock_save_irq()
+            .caps()
+            .check_capable(CapabilitiesFlags::CAP_SYS_CHROOT)?;
+    }
 
     let mut buf = [0; 1024];
 

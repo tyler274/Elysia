@@ -7,14 +7,111 @@
 
 use core::ffi::{CStr, c_char};
 
-/// Length of each `struct old_utsname` string field on Linux.
+/// Length of each `struct new_utsname` string field on Linux.
 pub const UTS_FIELD_LEN: usize = 65;
+
+/// Maximum payload length for `sethostname(2)` / `setdomainname(2)`.
+pub const UTS_NAME_MAX: usize = UTS_FIELD_LEN - 1;
+
+/// Total byte size of the 6-field Linux `struct new_utsname` (`6 * 65`).
+pub const NEW_UTSNAME_LEN: usize = UTS_FIELD_LEN * 6;
 
 /// Default OS name (`utsname.sysname`).
 pub const DEFAULT_SYSNAME: &CStr = c"Elysia";
 
 /// Default compatibility release reported to libc/systemd (`utsname.release`).
 pub const DEFAULT_RELEASE: &CStr = c"7.4.0-elysia";
+
+/// Default NIS domain name (`utsname.domainname`).
+pub const DEFAULT_DOMAINNAME: &str = "(none)";
+
+/// Errors returned by [`validate_uts_name_bytes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UtsNameError {
+    /// Input exceeded [`UTS_NAME_MAX`] bytes (`ENAMETOOLONG`).
+    TooLong,
+    /// Input was not valid UTF-8 (`EINVAL`).
+    InvalidUtf8,
+}
+
+/// Validates raw bytes passed to `sethostname(2)` or `setdomainname(2)`.
+///
+/// Rejects slices longer than [`UTS_NAME_MAX`] bytes or containing invalid
+/// UTF-8, and trims any trailing NUL bytes.
+pub fn validate_uts_name_bytes(raw: &[u8]) -> Result<&str, UtsNameError> {
+    if raw.len() > UTS_NAME_MAX {
+        return Err(UtsNameError::TooLong);
+    }
+    let s = core::str::from_utf8(raw).map_err(|_| UtsNameError::InvalidUtf8)?;
+    Ok(s.trim_end_matches('\0'))
+}
+
+/// Copies up to [`UTS_NAME_MAX`] non-NUL bytes from `src` into a 65-byte
+/// `u8` UTS field, zero-filling the remainder so byte 64 is always NUL.
+pub fn copy_uts_bytes_nul_terminated(dest: &mut [u8; UTS_FIELD_LEN], src: &[u8]) -> usize {
+    let mut written = 0usize;
+    while written < UTS_NAME_MAX && written < src.len() {
+        let b = src[written];
+        if b == 0 {
+            break;
+        }
+        dest[written] = b;
+        written += 1;
+    }
+    let mut i = written;
+    while i < UTS_FIELD_LEN {
+        dest[i] = 0;
+        i += 1;
+    }
+    written
+}
+
+/// Linux 6-field `struct new_utsname` (`390` bytes, ABI-identical on
+/// `x86_64`, `aarch64`, and `riscv64`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewUtsname {
+    /// Operating system name (`uname -s`).
+    pub sysname: [u8; UTS_FIELD_LEN],
+    /// Network node hostname (`uname -n`).
+    pub nodename: [u8; UTS_FIELD_LEN],
+    /// Operating system release (`uname -r`).
+    pub release: [u8; UTS_FIELD_LEN],
+    /// Operating system version (`uname -v`).
+    pub version: [u8; UTS_FIELD_LEN],
+    /// Hardware identifier (`uname -m`).
+    pub machine: [u8; UTS_FIELD_LEN],
+    /// NIS domain name (`getdomainname(2)` / `setdomainname(2)`).
+    pub domainname: [u8; UTS_FIELD_LEN],
+}
+
+impl Default for NewUtsname {
+    fn default() -> Self {
+        Self {
+            sysname: [0; UTS_FIELD_LEN],
+            nodename: [0; UTS_FIELD_LEN],
+            release: [0; UTS_FIELD_LEN],
+            version: [0; UTS_FIELD_LEN],
+            machine: [0; UTS_FIELD_LEN],
+            domainname: [0; UTS_FIELD_LEN],
+        }
+    }
+}
+
+impl NewUtsname {
+    /// Encodes all six 65-byte fields contiguously into a 390-byte buffer.
+    #[must_use]
+    pub fn to_bytes(&self) -> [u8; NEW_UTSNAME_LEN] {
+        let mut out = [0u8; NEW_UTSNAME_LEN];
+        out[0..UTS_FIELD_LEN].copy_from_slice(&self.sysname);
+        out[UTS_FIELD_LEN..UTS_FIELD_LEN * 2].copy_from_slice(&self.nodename);
+        out[UTS_FIELD_LEN * 2..UTS_FIELD_LEN * 3].copy_from_slice(&self.release);
+        out[UTS_FIELD_LEN * 3..UTS_FIELD_LEN * 4].copy_from_slice(&self.version);
+        out[UTS_FIELD_LEN * 4..UTS_FIELD_LEN * 5].copy_from_slice(&self.machine);
+        out[UTS_FIELD_LEN * 5..NEW_UTSNAME_LEN].copy_from_slice(&self.domainname);
+        out
+    }
+}
 
 /// Copies `src` bytes into a `c_char` destination slice without unsafe casts.
 ///
@@ -159,8 +256,39 @@ mod tests {
     fn default_cstr_constants_fit() {
         assert_eq!(DEFAULT_SYSNAME, c"Elysia");
         assert_eq!(DEFAULT_RELEASE, c"7.4.0-elysia");
+        assert_eq!(DEFAULT_DOMAINNAME, "(none)");
         assert!(DEFAULT_SYSNAME.to_bytes_with_nul().len() <= UTS_FIELD_LEN);
         assert!(DEFAULT_RELEASE.to_bytes_with_nul().len() <= UTS_FIELD_LEN);
+        assert!(DEFAULT_DOMAINNAME.len() <= UTS_NAME_MAX);
+        assert_eq!(core::mem::size_of::<NewUtsname>(), NEW_UTSNAME_LEN);
+        assert_eq!(NEW_UTSNAME_LEN, 390);
+    }
+
+    #[test]
+    fn validates_uts_name_bytes_and_domainname_encoding() {
+        assert_eq!(validate_uts_name_bytes(b"(none)\0\0"), Ok("(none)"));
+        assert_eq!(validate_uts_name_bytes(b""), Ok(""));
+        assert_eq!(
+            validate_uts_name_bytes(&[b'a'; UTS_NAME_MAX]).map(str::len),
+            Ok(UTS_NAME_MAX)
+        );
+        assert_eq!(
+            validate_uts_name_bytes(&[b'a'; UTS_NAME_MAX + 1]),
+            Err(UtsNameError::TooLong)
+        );
+        assert_eq!(
+            validate_uts_name_bytes(&[0xFF, 0xFE]),
+            Err(UtsNameError::InvalidUtf8)
+        );
+
+        let mut u = NewUtsname::default();
+        copy_uts_bytes_nul_terminated(&mut u.sysname, b"Elysia");
+        copy_uts_bytes_nul_terminated(&mut u.domainname, DEFAULT_DOMAINNAME.as_bytes());
+        let raw = u.to_bytes();
+        assert_eq!(&raw[0..6], b"Elysia");
+        assert_eq!(raw[6], 0);
+        assert_eq!(&raw[325..331], b"(none)");
+        assert_eq!(raw[389], 0);
     }
 
     #[test]
@@ -207,5 +335,33 @@ mod kani_proofs {
         assert!(n <= UTS_FIELD_LEN - 1);
         assert_eq!(dest[UTS_FIELD_LEN - 1], 0);
         assert_eq!(dest[n], 0);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn kani_validate_uts_name_utf8() {
+        let len: usize = kani::any();
+        let src: [u8; 4] = kani::any();
+        let bounded = if len > src.len() { src.len() } else { len };
+        if let Ok(s) = validate_uts_name_bytes(&src[..bounded]) {
+            assert!(s.len() <= bounded);
+            assert!(!s.ends_with('\0'));
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(67)]
+    fn kani_new_utsname_domainname_layout() {
+        let len: usize = kani::any();
+        let src: [u8; 8] = kani::any();
+        let bounded = if len > src.len() { src.len() } else { len };
+        assert_eq!(core::mem::size_of::<NewUtsname>(), 390);
+        let mut u = NewUtsname::default();
+        let n = copy_uts_bytes_nul_terminated(&mut u.domainname, &src[..bounded]);
+        assert!(n <= bounded);
+        assert_eq!(u.domainname[UTS_NAME_MAX], 0);
+        let raw = u.to_bytes();
+        assert_eq!(raw[325], u.domainname[0]);
+        assert_eq!(raw[325 + UTS_NAME_MAX], 0);
     }
 }

@@ -279,6 +279,8 @@ pub struct Task {
     pub seccomp_filters: SpinLock<Vec<Arc<Vec<seccomp::SockFilter>>>>,
     /// Per-task UTS hostname handle (shared until `unshare(CLONE_NEWUTS)`).
     pub uts_hostname: SpinLock<Arc<SpinLock<String>>>,
+    /// Per-task UTS NIS domain name handle (shared until `unshare(CLONE_NEWUTS)`).
+    pub uts_domainname: SpinLock<Arc<SpinLock<String>>>,
     /// `true` once this task (or an ancestor) unshared `CLONE_NEWUTS`.
     pub uts_is_private: AtomicBool,
     /// `true` once this task (or an ancestor) unshared `CLONE_NEWUSER`.
