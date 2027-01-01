@@ -186,7 +186,6 @@ impl Deref for BlockGroupDescriptorBytes {
     }
 }
 
-#[expect(unused)]
 pub(crate) enum TruncatedChecksum {
     Truncated(u16),
     Full(u32),
