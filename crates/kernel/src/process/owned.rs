@@ -99,6 +99,9 @@ impl OwnedTask {
             uts_hostname: SpinLock::new(Arc::new(SpinLock::new(alloc::string::String::from(
                 "elysia-machine",
             )))),
+            uts_domainname: SpinLock::new(Arc::new(SpinLock::new(alloc::string::String::from(
+                uts::DEFAULT_DOMAINNAME,
+            )))),
             uts_is_private: AtomicBool::new(false),
             in_user_ns: AtomicBool::new(false),
             mount_ns: SpinLock::new(None),
@@ -166,6 +169,11 @@ impl OwnedTask {
             seccomp_filters: SpinLock::new(Vec::new()),
             uts_hostname: SpinLock::new(Arc::new(SpinLock::new(
                 crate::kernel::hostname::hostname().lock_save_irq().clone(),
+            ))),
+            uts_domainname: SpinLock::new(Arc::new(SpinLock::new(
+                crate::kernel::hostname::domainname()
+                    .lock_save_irq()
+                    .clone(),
             ))),
             uts_is_private: AtomicBool::new(false),
             in_user_ns: AtomicBool::new(false),

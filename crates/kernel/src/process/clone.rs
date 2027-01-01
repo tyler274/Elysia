@@ -191,18 +191,26 @@ pub async fn sys_clone(
             current_task.alt_stack.lock_save_irq().clone()
         };
 
-        let (uts_hostname, uts_is_private) = if flags.contains(CloneFlags::CLONE_NEWUTS) {
-            let uts_arc = current_task.uts_hostname.lock_save_irq().clone();
-            let current_name = uts_arc.lock_save_irq().clone();
-            (Arc::new(SpinLock::new(current_name)), true)
-        } else {
-            (
-                current_task.uts_hostname.lock_save_irq().clone(),
-                current_task
-                    .uts_is_private
-                    .load(core::sync::atomic::Ordering::Acquire),
-            )
-        };
+        let (uts_hostname, uts_domainname, uts_is_private) =
+            if flags.contains(CloneFlags::CLONE_NEWUTS) {
+                let uts_arc = current_task.uts_hostname.lock_save_irq().clone();
+                let current_name = uts_arc.lock_save_irq().clone();
+                let dom_arc = current_task.uts_domainname.lock_save_irq().clone();
+                let current_domain = dom_arc.lock_save_irq().clone();
+                (
+                    Arc::new(SpinLock::new(current_name)),
+                    Arc::new(SpinLock::new(current_domain)),
+                    true,
+                )
+            } else {
+                (
+                    current_task.uts_hostname.lock_save_irq().clone(),
+                    current_task.uts_domainname.lock_save_irq().clone(),
+                    current_task
+                        .uts_is_private
+                        .load(core::sync::atomic::Ordering::Acquire),
+                )
+            };
 
         let (in_user_ns, user_ns) = if flags.contains(CloneFlags::CLONE_NEWUSER) {
             (
@@ -317,6 +325,7 @@ pub async fn sys_clone(
                     current_task.seccomp_filters.lock_save_irq().clone(),
                 ),
                 uts_hostname: SpinLock::new(uts_hostname),
+                uts_domainname: SpinLock::new(uts_domainname),
                 uts_is_private: core::sync::atomic::AtomicBool::new(uts_is_private),
                 in_user_ns: core::sync::atomic::AtomicBool::new(in_user_ns),
                 partition_handle: SpinLock::new(

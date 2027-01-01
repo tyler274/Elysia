@@ -86,8 +86,12 @@ use crate::{
         },
     },
     kernel::{
-        getcpu::sys_getcpu, hostname::sys_sethostname, power::sys_reboot, rand::sys_getrandom,
-        sysinfo::sys_sysinfo, uname::sys_uname,
+        getcpu::sys_getcpu,
+        hostname::{sys_setdomainname, sys_sethostname},
+        power::sys_reboot,
+        rand::sys_getrandom,
+        sysinfo::sys_sysinfo,
+        uname::sys_uname,
     },
     memory::{
         brk::sys_brk,
@@ -903,6 +907,16 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         155 => sys_pivot_root(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
         157 => sys_prctl(&mut ctx, arg1 as _, arg2, arg3, arg4, arg5).await,
         158 => sys_arch_prctl(&mut ctx, arg1, arg2).await,
+        160 => {
+            sys_prlimit64(
+                &ctx,
+                0,
+                arg1 as _,
+                TUA::from_value(arg2 as _),
+                TUA::from_value(0),
+            )
+            .await
+        }
         161 => sys_chroot(&ctx, TUA::from_value(arg1 as _)).await,
         162 => sys_sync(&ctx).await,
         164 => sys_settimeofday(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
@@ -922,6 +936,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         168 => sys_swapoff(&ctx, TUA::from_value(arg1 as _)).await,
         169 => sys_reboot(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _).await,
         170 => sys_sethostname(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
+        171 => sys_setdomainname(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
         186 => sys_gettid(&ctx).map_err(|e| match e {}),
         // --- Extended attributes ---
         188 => {

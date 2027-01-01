@@ -57,8 +57,12 @@ use crate::{
         },
     },
     kernel::{
-        getcpu::sys_getcpu, hostname::sys_sethostname, power::sys_reboot, rand::sys_getrandom,
-        sysinfo::sys_sysinfo, uname::sys_uname,
+        getcpu::sys_getcpu,
+        hostname::{sys_setdomainname, sys_sethostname},
+        power::sys_reboot,
+        rand::sys_getrandom,
+        sysinfo::sys_sysinfo,
+        uname::sys_uname,
     },
     memory::{
         brk::sys_brk,
@@ -839,6 +843,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         0x9d => sys_setsid(&ctx).await,
         0xa0 => sys_uname(&ctx, TUA::from_value(arg1 as _)).await,
         0xa1 => sys_sethostname(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
+        0xa2 => sys_setdomainname(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
         0xa3 => Err(KernelError::InvalidValue),
         0xa5 => sys_getrusage(&ctx, arg1.cast_signed() as _, TUA::from_value(arg2 as _)).await,
         0xa6 => sys_umask(&ctx, arg1 as _).map_err(|e| match e {}),
