@@ -464,11 +464,16 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
         let mut user_state = frame.to_user_state(cpu_ops::read_fs_base());
         // SAFETY: Entered from Ring 3; no concurrent kernel work owns `OwnedTask`.
         let mut ctx = unsafe { ProcessCtx::from_current() };
-        if ctx.task().process.tgid.is_init() || debug::debug_faults_enabled() {
+        if sig == SigId::SIGSEGV
+            || ctx.task().process.tgid.is_init()
+            || debug::debug_faults_enabled()
+        {
+            let comm = *ctx.task().comm.lock_save_irq();
             log::warn!(
-                "Ring-3 trap on pid={} tid={}: {} (vec={}, err=0x{:x}) at RIP=0x{:x}, RSP=0x{:x}, CR2=0x{:x} -> {:?}",
+                "Ring-3 trap on pid={} tid={} comm={}: {} (vec={}, err=0x{:x}) at RIP=0x{:x}, RSP=0x{:x}, CR2=0x{:x} -> {:?}",
                 ctx.task().process.tgid.value(),
                 ctx.task().tid.value(),
+                comm.as_str(),
                 exception_name(frame.vector),
                 frame.vector,
                 frame.error_code,
