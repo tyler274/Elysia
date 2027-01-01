@@ -897,7 +897,7 @@ mod tests {
             LapicRouteEntry {
                 vcpu_id: 2,
                 apic_id: 2,
-                ldr: 0x1100_0000,
+                ldr: 0x1400_0000,
                 dfr: 0x0FFF_FFFF,
             },
         ];
@@ -922,7 +922,7 @@ mod tests {
         assert_eq!(route_ipi(0, req_flat, &entries, &mut out), 2);
         assert_eq!(&out[..2], &[0, 1]);
 
-        let req_cluster = IpiRequest::decode((1 << 11) | 0x40, 0x11, false).unwrap();
+        let req_cluster = IpiRequest::decode((1 << 11) | 0x40, 0x14, false).unwrap();
         assert_eq!(route_ipi(0, req_cluster, &entries, &mut out), 1);
         assert_eq!(out[0], 2);
 
