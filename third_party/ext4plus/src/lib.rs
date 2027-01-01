@@ -226,15 +226,38 @@ fn mark_bitmap_bit(buf: &mut [u8], bit_index: u32) {
 }
 
 fn deleted_inode_dtime(inode: &Inode) -> u32 {
-    let ctime = u32::try_from(inode.ctime().as_secs()).unwrap_or(u32::MAX);
+    checked_deleted_dtime(inode.ctime().as_secs(), inode.mtime().as_secs())
+}
+
+/// Computes a non-zero ext4 deletion timestamp (`i_dtime`), preferring `ctime`,
+/// then `mtime`, and falling back to `1` so deleted inodes never persist
+/// `i_dtime == 0`.
+pub fn checked_deleted_dtime(ctime_secs: u64, mtime_secs: u64) -> u32 {
+    let ctime = u32::try_from(ctime_secs).unwrap_or(u32::MAX);
     if ctime != 0 {
         return ctime;
     }
-    let mtime = u32::try_from(inode.mtime().as_secs()).unwrap_or(u32::MAX);
+    let mtime = u32::try_from(mtime_secs).unwrap_or(u32::MAX);
     if mtime != 0 {
         return mtime;
     }
     1
+}
+
+/// Validates an ext4 orphan linked-list pointer (`0` for tail, or
+/// `1..=inodes_count`).
+pub fn checked_orphan_next(next_orphan: u32, inodes_count: u32) -> Option<u32> {
+    if next_orphan <= inodes_count {
+        Some(next_orphan)
+    } else {
+        None
+    }
+}
+
+enum OrphanUnlink {
+    Untouched,
+    Head { old_head: u32 },
+    Prev { prev_idx: InodeIndex, old_dtime: u32 },
 }
 
 struct Ext4Inner {
@@ -1368,7 +1391,93 @@ impl Ext4 {
         Ok(())
     }
 
+    #[maybe_async::maybe_async]
+    async fn unlink_from_orphan_list_if_present(
+        &self,
+        target: InodeIndex,
+        target_dtime: u32,
+    ) -> Result<OrphanUnlink, Ext4Error> {
+        const MAX_ORPHAN_WALK: usize = 1024;
+        let sb = &self.0.superblock;
+        let head = sb.last_orphan();
+        let inodes_count = sb.inodes_count();
+        if head == 0 || head > inodes_count {
+            return Ok(OrphanUnlink::Untouched);
+        }
+        if head == target.get() {
+            let next = checked_orphan_next(target_dtime, inodes_count)
+                .unwrap_or(0);
+            sb.set_last_orphan(next);
+            if let Err(err) = sb.write(self).await {
+                sb.set_last_orphan(head);
+                return Err(err);
+            }
+            return Ok(OrphanUnlink::Head { old_head: head });
+        }
+
+        let mut visited = Vec::new();
+        visited.push(head);
+        let mut cur_raw = head;
+        for _ in 0..MAX_ORPHAN_WALK {
+            let Some(cur_idx) = InodeIndex::new(cur_raw) else {
+                break;
+            };
+            let Ok(mut cur_inode) = Inode::read(self, cur_idx).await else {
+                break;
+            };
+            let next_raw = cur_inode.dtime_val();
+            if next_raw == 0 || next_raw > inodes_count {
+                break;
+            }
+            if next_raw == target.get() {
+                let after = checked_orphan_next(target_dtime, inodes_count)
+                    .unwrap_or(0);
+                cur_inode.set_dtime_val(after);
+                if let Err(err) = cur_inode.write(self).await {
+                    cur_inode.set_dtime_val(next_raw);
+                    return Err(err);
+                }
+                return Ok(OrphanUnlink::Prev {
+                    prev_idx: cur_idx,
+                    old_dtime: next_raw,
+                });
+            }
+            if visited.contains(&next_raw) {
+                break;
+            }
+            visited.push(next_raw);
+            cur_raw = next_raw;
+        }
+        Ok(OrphanUnlink::Untouched)
+    }
+
+    #[maybe_async::maybe_async]
+    async fn restore_orphan_unlink(&self, undo: OrphanUnlink) {
+        match undo {
+            OrphanUnlink::Untouched => {}
+            OrphanUnlink::Head { old_head } => {
+                self.0.superblock.set_last_orphan(old_head);
+                let _ = self.0.superblock.write(self).await;
+            }
+            OrphanUnlink::Prev {
+                prev_idx,
+                old_dtime,
+            } => {
+                if let Ok(mut prev) = Inode::read(self, prev_idx).await {
+                    prev.set_dtime_val(old_dtime);
+                    let _ = prev.write(self).await;
+                }
+            }
+        }
+    }
+
     /// Frees all blocks and deletes file.
+    ///
+    /// Persists the zeroed inode (with non-zero `i_dtime` and zeroed `i_block` /
+    /// `i_file_acl` / `i_size` / `i_links_count`) before freeing any block so a
+    /// crash or I/O error cannot leave a live inode referencing freed blocks.
+    /// Unlinks `inode` from `s_last_orphan` first when present so stamping
+    /// `i_dtime` cannot corrupt an active orphan linked list.
     ///
     /// # Errors
     /// If file blocks are corrupted in any way an error is returned.
@@ -1377,19 +1486,32 @@ impl Ext4 {
         &self,
         mut inode: Inode,
     ) -> Result<(), Ext4Error> {
-        let blocks = FileBlocks::from_inode(&inode, self.clone())?;
-        blocks.free_all().await?;
+        let collected = FileBlocks::from_inode(&inode, self.clone())?
+            .collect_all()
+            .await?;
         let old_file_acl = inode.file_acl();
+        let orig_dtime = inode.dtime_val();
         let dtime = deleted_inode_dtime(&inode);
-        inode.set_file_acl(0);
-        inode.set_size_in_bytes(0);
-        inode.set_links_count(0);
-        inode.set_dtime_val(dtime);
-        inode.write(self).await?;
-        if old_file_acl != 0 {
-            inode.release_xattr_block(self, old_file_acl).await?;
+        let orphan_undo = self
+            .unlink_from_orphan_list_if_present(inode.index, orig_dtime)
+            .await?;
+        if let Err(err) = inode.zero_deleted(self, dtime).await {
+            self.restore_orphan_unlink(orphan_undo).await;
+            return Err(err);
         }
-        inode.zero_deleted(self, dtime).await?;
+        let mut first_err = collected.free_all(self, inode.index).await.err();
+        if old_file_acl != 0 {
+            if let Err(err) =
+                inode.release_xattr_block(self, old_file_acl).await
+            {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
         self.free_inode(inode).await
     }
 
@@ -2603,5 +2725,195 @@ mod tests {
                 "free step {fail_step}"
             );
         }
+    }
+
+    #[test]
+    fn test_checked_deleted_dtime_and_orphan_next_bounds() {
+        assert_eq!(checked_deleted_dtime(0, 0), 1);
+        assert_eq!(checked_deleted_dtime(0, 42), 42);
+        assert_eq!(checked_deleted_dtime(99, 42), 99);
+        assert_eq!(checked_deleted_dtime(u64::MAX, 0), u32::MAX);
+        assert_eq!(checked_deleted_dtime(0, u64::MAX), u32::MAX);
+
+        assert_eq!(checked_orphan_next(0, 100), Some(0));
+        assert_eq!(checked_orphan_next(100, 100), Some(100));
+        assert_eq!(checked_orphan_next(101, 100), None);
+        assert_eq!(checked_orphan_next(u32::MAX, 100), None);
+    }
+
+    #[tokio::test]
+    async fn test_delete_file_unlinks_orphan_list_and_preserves_nonzero_dtime() {
+        let (fs, raw_arc) =
+            crate::test_util::load_compressed_filesystem_rw("test_disk1.bin.zst")
+                .await;
+        let bs = fs.0.superblock.block_size().to_u64();
+        let inode_size = usize::from(fs.0.superblock.inode_size());
+        let initial_sb_free_inodes = fs.0.superblock.free_inodes_count();
+
+        let mk = |t: u64| InodeCreationOptions {
+            file_type: FileType::Regular,
+            mode: InodeMode::S_IFREG | InodeMode::S_IRUSR | InodeMode::S_IWUSR,
+            uid: 0,
+            gid: 0,
+            time: Duration::from_secs(t),
+            flags: InodeFlags::empty(),
+        };
+        let mut head = fs.create_inode(mk(1_700_000_001)).await.unwrap();
+        let mut mid = fs.create_inode(mk(1_700_000_002)).await.unwrap();
+        let mut tail = fs.create_inode(mk(0)).await.unwrap();
+
+        // Build orphan list: head -> mid -> tail -> 0.
+        head.set_dtime_val(mid.index.get());
+        head.write(&fs).await.unwrap();
+        mid.set_dtime_val(tail.index.get());
+        mid.write(&fs).await.unwrap();
+        tail.set_dtime_val(0);
+        tail.write(&fs).await.unwrap();
+        fs.0.superblock.set_last_orphan(head.index.get());
+        fs.0.superblock.write(&fs).await.unwrap();
+
+        let head_id = head.index;
+        let tail_id = tail.index;
+
+        // Unlink middle orphan first: head.dtime must advance to tail.
+        fs.delete_file(mid).await.unwrap();
+        assert_eq!(fs.0.superblock.last_orphan(), head_id.get());
+        assert_eq!(
+            Inode::read(&fs, head_id).await.unwrap().dtime_val(),
+            tail_id.get()
+        );
+
+        // Unlink head orphan: s_last_orphan must advance to tail.
+        fs.delete_file(Inode::read(&fs, head_id).await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(fs.0.superblock.last_orphan(), tail_id.get());
+
+        // Unlink tail orphan: s_last_orphan must become 0 and tail dtime = 1.
+        fs.delete_file(Inode::read(&fs, tail_id).await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(fs.0.superblock.last_orphan(), 0);
+        assert_eq!(fs.0.superblock.free_inodes_count(), initial_sb_free_inodes);
+
+        let (blk, off) = crate::inode::get_inode_location(&fs, tail_id)
+            .unwrap();
+        let pos = usize::try_from(blk * bs + u64::from(off)).unwrap();
+        let raw_slot = raw_arc.lock().unwrap()[pos..pos + inode_size].to_vec();
+        assert_eq!(
+            u32::from_le_bytes([
+                raw_slot[0x14],
+                raw_slot[0x15],
+                raw_slot[0x16],
+                raw_slot[0x17],
+            ]),
+            1
+        );
+    }
+
+    #[cfg(all(feature = "std", not(feature = "sync")))]
+    #[tokio::test]
+    async fn test_delete_file_zeroes_inode_before_freeing_blocks_and_continues()
+    {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as StdOrdering};
+        use std::sync::{Arc, Mutex};
+
+        struct DeleteFaultWriter {
+            data: Arc<Mutex<Vec<u8>>>,
+            active: Arc<AtomicBool>,
+            write_count: Arc<AtomicUsize>,
+            fail_on_write: usize,
+        }
+
+        #[cfg_attr(
+            not(feature = "multi-threaded"),
+            async_trait::async_trait(?Send)
+        )]
+        #[cfg_attr(feature = "multi-threaded", async_trait::async_trait)]
+        impl Ext4Write for DeleteFaultWriter {
+            async fn write(
+                &self,
+                start_byte: u64,
+                src: &[u8],
+            ) -> Result<(), crate::error::BoxedError> {
+                if self.active.load(StdOrdering::SeqCst) {
+                    let n =
+                        self.write_count.fetch_add(1, StdOrdering::SeqCst) + 1;
+                    if n == self.fail_on_write {
+                        return Err(Box::new(std::io::Error::other(
+                            "injected delete block-free fault",
+                        )));
+                    }
+                }
+                let mut g = self.data.lock().unwrap();
+                let start = usize::try_from(start_byte).unwrap();
+                g[start..start + src.len()].copy_from_slice(src);
+                Ok(())
+            }
+        }
+
+        let (_, base_arc) =
+            crate::test_util::load_compressed_filesystem_rw("test_disk1.bin.zst")
+                .await;
+        let data = Arc::new(Mutex::new(base_arc.lock().unwrap().clone()));
+        let active = Arc::new(AtomicBool::new(false));
+        let write_count = Arc::new(AtomicUsize::new(0));
+        let fs = Ext4::load_with_writer(
+            Box::new(crate::test_util::MemRw(data.clone())),
+            Some(Box::new(DeleteFaultWriter {
+                data: data.clone(),
+                active: active.clone(),
+                write_count: write_count.clone(),
+                fail_on_write: 2,
+            })),
+        )
+        .await
+        .unwrap();
+
+        let bs = fs.0.superblock.block_size().to_u64();
+        let bs_usize = fs.0.superblock.block_size().to_usize();
+        let inode_size = usize::from(fs.0.superblock.inode_size());
+        let mut f = fs
+            .create_inode(InodeCreationOptions {
+                file_type: FileType::Regular,
+                mode: InodeMode::S_IFREG
+                    | InodeMode::S_IRUSR
+                    | InodeMode::S_IWUSR,
+                uid: 0,
+                gid: 0,
+                time: Duration::from_secs(1_700_000_500),
+                flags: InodeFlags::empty(),
+            })
+            .await
+            .unwrap();
+        let payload = vec![0x33u8; bs_usize];
+        for blk in [0u64, 2] {
+            write_at(&fs, &mut f, &payload, blk * bs).await.unwrap();
+        }
+        let fid = f.index;
+
+        // Fail write #2 (first block-bitmap update after zero_deleted write #1).
+        active.store(true, StdOrdering::SeqCst);
+        let res = fs.delete_file(f).await;
+        active.store(false, StdOrdering::SeqCst);
+        assert!(res.is_err());
+
+        // Write #1 already zeroed the inode with non-zero dtime, AND delete_file
+        // continued trying to free the remaining extent range (> 2 writes).
+        assert!(write_count.load(StdOrdering::SeqCst) > 2);
+        let (blk, off) = crate::inode::get_inode_location(&fs, fid).unwrap();
+        let pos = usize::try_from(blk * bs + u64::from(off)).unwrap();
+        let raw_slot = data.lock().unwrap()[pos..pos + inode_size].to_vec();
+        assert_eq!(u16::from_le_bytes([raw_slot[0], raw_slot[1]]), 0);
+        assert_eq!(u16::from_le_bytes([raw_slot[0x1a], raw_slot[0x1b]]), 0);
+        assert_eq!(
+            u32::from_le_bytes([
+                raw_slot[0x14],
+                raw_slot[0x15],
+                raw_slot[0x16],
+                raw_slot[0x17],
+            ]),
+            1_700_000_500
+        );
     }
 }

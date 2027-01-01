@@ -566,17 +566,29 @@ impl BlockMap {
     }
 
     #[maybe_async::maybe_async]
+    pub(crate) async fn collect_all_blocks(
+        &self,
+    ) -> Result<(Vec<FsBlockIndex>, Vec<FsBlockIndex>), Ext4Error> {
+        self.collect_data_and_metadata_blocks().await
+    }
+
+    #[maybe_async::maybe_async]
     pub(crate) async fn free_all(&self) -> Result<(), Ext4Error> {
         let (data_blocks, metadata_blocks) =
             self.collect_data_and_metadata_blocks().await?;
+        let mut first_err = None;
 
-        for block in data_blocks {
-            self.fs.free_block(block).await?;
+        for block in data_blocks.into_iter().chain(metadata_blocks) {
+            if let Err(err) = self.fs.free_block(block).await {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
         }
-        for block in metadata_blocks {
-            self.fs.free_block(block).await?;
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     #[maybe_async::maybe_async]

@@ -1,10 +1,65 @@
 use crate::block_index::{FileBlockIndex, FsBlockIndex};
 use crate::features::FilesystemFeature;
+use crate::inode::InodeIndex;
 use crate::{Ext4, Ext4Error, IncompatibleFeatures, Inode, InodeFlags};
+use alloc::vec::Vec;
 
 pub(crate) mod block_map;
 pub(crate) mod extent_tree;
 mod utils;
+
+pub(crate) enum CollectedFileBlocks {
+    BlockMap {
+        data: Vec<FsBlockIndex>,
+        metadata: Vec<FsBlockIndex>,
+    },
+    ExtentTree {
+        data: Vec<(FsBlockIndex, u32)>,
+        metadata: Vec<FsBlockIndex>,
+    },
+}
+
+impl CollectedFileBlocks {
+    /// Frees every collected data and metadata block, recording the first error
+    /// instead of aborting early so a single failure cannot leak remaining blocks.
+    #[maybe_async::maybe_async]
+    pub(crate) async fn free_all(
+        self,
+        ext4: &Ext4,
+        inode: InodeIndex,
+    ) -> Result<(), Ext4Error> {
+        let mut first_err = None;
+        match self {
+            Self::BlockMap { data, metadata } => {
+                for block in data.into_iter().chain(metadata) {
+                    if let Err(err) = ext4.free_block(block).await {
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                        }
+                    }
+                }
+            }
+            Self::ExtentTree { data, metadata } => {
+                if let Err(err) =
+                    utils::free_freed_ranges(ext4, inode, data).await
+                {
+                    first_err = Some(err);
+                }
+                for block in metadata {
+                    if let Err(err) = ext4.free_block(block).await {
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                        }
+                    }
+                }
+            }
+        }
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+}
 
 pub(crate) enum FileBlocks {
     BlockMap(block_map::BlockMap),
@@ -62,6 +117,22 @@ impl FileBlocks {
                 extent_tree.get_block(block_index).await
             }
             Self::BlockMap(block_map) => block_map.get_block(block_index).await,
+        }
+    }
+
+    #[maybe_async::maybe_async]
+    pub(crate) async fn collect_all(
+        &self,
+    ) -> Result<CollectedFileBlocks, Ext4Error> {
+        match self {
+            Self::ExtentTree(extent_tree) => {
+                let (data, metadata) = extent_tree.collect_all_blocks().await?;
+                Ok(CollectedFileBlocks::ExtentTree { data, metadata })
+            }
+            Self::BlockMap(block_map) => {
+                let (data, metadata) = block_map.collect_all_blocks().await?;
+                Ok(CollectedFileBlocks::BlockMap { data, metadata })
+            }
         }
     }
 

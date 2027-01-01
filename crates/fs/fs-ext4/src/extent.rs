@@ -325,3 +325,30 @@ mod tests {
         }
     }
 }
+
+#[cfg(kani)]
+#[kani::proof]
+fn deleted_dtime_is_always_nonzero() {
+    let ctime: u64 = kani::any();
+    let mtime: u64 = kani::any();
+    let dtime = ext4plus::checked_deleted_dtime(ctime, mtime);
+    assert!(dtime != 0);
+    if ctime != 0 {
+        assert_eq!(dtime, u32::try_from(ctime).unwrap_or(u32::MAX));
+    } else if mtime != 0 {
+        assert_eq!(dtime, u32::try_from(mtime).unwrap_or(u32::MAX));
+    } else {
+        assert_eq!(dtime, 1);
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn orphan_next_bounds_exact() {
+    let next: u32 = kani::any();
+    let count: u32 = kani::any();
+    match ext4plus::checked_orphan_next(next, count) {
+        Some(v) => assert!(v == next && v <= count),
+        None => assert!(next > count),
+    }
+}

@@ -47,6 +47,7 @@ pub(super) async fn free_freed_ranges(
     freed: Vec<(FsBlockIndex, u32)>,
 ) -> Result<u64, Ext4Error> {
     let mut freed_data_blocks = 0u64;
+    let mut first_err = None;
 
     for (start, len) in freed {
         if start == 0 || len == 0 {
@@ -54,13 +55,28 @@ pub(super) async fn free_freed_ranges(
         }
 
         if let Some(nz) = NonZeroU32::new(len) {
-            ext4.free_blocks(start, nz).await?;
-
-            freed_data_blocks = freed_data_blocks
-                .checked_add(u64::from(len))
-                .ok_or(CorruptKind::InodeBlockCount(inode))?;
+            match ext4.free_blocks(start, nz).await {
+                Ok(()) => {
+                    if let Some(next) =
+                        freed_data_blocks.checked_add(u64::from(len))
+                    {
+                        freed_data_blocks = next;
+                    } else if first_err.is_none() {
+                        first_err =
+                            Some(CorruptKind::InodeBlockCount(inode).into());
+                    }
+                }
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
         }
     }
 
-    Ok(freed_data_blocks)
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(freed_data_blocks),
+    }
 }
