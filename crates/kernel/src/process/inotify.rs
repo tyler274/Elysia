@@ -32,7 +32,10 @@ use crate::{
         open_file::{FileCtx, OpenFile},
     },
     memory::uaccess::{copy_to_user, copy_to_user_slice, cstr::UserCStr},
-    process::fd_table::{Fd, FdFlags},
+    process::{
+        fd_table::{Fd, FdFlags},
+        thread_group::signal::{InterruptResult, Interruptable},
+    },
     sched::syscall_ctx::ProcessCtx,
     sync::{OnceLock, SpinLock},
 };
@@ -108,7 +111,14 @@ impl Inotify {
                 PopEventOutcome::Empty if bytes_read > 0 => return Ok(bytes_read),
                 PopEventOutcome::Empty if nonblock => return Err(KernelError::TryAgain),
                 PopEventOutcome::Empty => {
-                    sleep(core::time::Duration::from_millis(10)).await;
+                    if matches!(
+                        sleep(core::time::Duration::from_millis(10))
+                            .interruptable()
+                            .await,
+                        InterruptResult::Interrupted
+                    ) {
+                        return Err(KernelError::Interrupted);
+                    }
                     continue;
                 }
             };

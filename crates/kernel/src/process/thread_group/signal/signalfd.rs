@@ -1,4 +1,4 @@
-use super::{SigId, SigSet};
+use super::{InterruptResult, Interruptable, SigId, SigSet};
 use crate::fs::fops::FileOps;
 use crate::fs::open_file::{FileCtx, OpenFile};
 use crate::memory::uaccess::{copy_from_user, copy_to_user};
@@ -138,8 +138,11 @@ impl SignalFd {
                 break;
             } else if nonblock {
                 return Err(KernelError::TryAgain);
-            } else {
-                self.wait_for_pending_signal().await;
+            } else if matches!(
+                self.wait_for_pending_signal().interruptable().await,
+                InterruptResult::Interrupted
+            ) {
+                return Err(KernelError::Interrupted);
             }
         }
 

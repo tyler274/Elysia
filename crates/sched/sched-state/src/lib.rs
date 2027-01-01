@@ -439,6 +439,20 @@ pub enum IdleAction {
     ReturnToUser,
 }
 
+/// Returns `true` if a task in `state` is guaranteed to observe a newly queued
+/// non-`SIGKILL` signal without an explicit wake.
+///
+/// `PendingSleep` and `PendingStop` are excluded because the task may finalize
+/// deactivation into `Sleeping` or `Stopped` after the signal check unless woken
+/// to transition through `Woken`.
+#[must_use]
+pub const fn signal_is_already_actionable(state: TaskState) -> bool {
+    matches!(
+        state,
+        TaskState::Running | TaskState::Runnable | TaskState::Woken
+    )
+}
+
 /// Decides whether the dispatcher should halt the CPU, reschedule, or return
 /// to userspace.
 #[must_use]
@@ -626,6 +640,18 @@ mod tests {
         assert_eq!(decide_idle_step(false, false), IdleAction::ReturnToUser);
         assert_eq!(decide_idle_step(false, true), IdleAction::ReturnToUser);
     }
+
+    #[test]
+    fn signal_actionable_excludes_pending_deactivation() {
+        assert!(signal_is_already_actionable(TaskState::Running));
+        assert!(signal_is_already_actionable(TaskState::Runnable));
+        assert!(signal_is_already_actionable(TaskState::Woken));
+        assert!(!signal_is_already_actionable(TaskState::PendingSleep));
+        assert!(!signal_is_already_actionable(TaskState::PendingStop));
+        assert!(!signal_is_already_actionable(TaskState::Sleeping));
+        assert!(!signal_is_already_actionable(TaskState::Stopped));
+        assert!(!signal_is_already_actionable(TaskState::Finished));
+    }
 }
 
 #[cfg(kani)]
@@ -672,5 +698,25 @@ mod kani_proofs {
                 assert_eq!(after, other);
             }
         }
+    }
+
+    #[kani::proof]
+    fn kani_signal_actionable_exact() {
+        let idx: u8 = kani::any();
+        let state = match idx & 7 {
+            0 => TaskState::Running,
+            1 => TaskState::Runnable,
+            2 => TaskState::Woken,
+            3 => TaskState::Stopped,
+            4 => TaskState::Sleeping,
+            5 => TaskState::Finished,
+            6 => TaskState::PendingSleep,
+            _ => TaskState::PendingStop,
+        };
+        let expected = matches!(
+            state,
+            TaskState::Running | TaskState::Runnable | TaskState::Woken
+        );
+        assert_eq!(signal_is_already_actionable(state), expected);
     }
 }

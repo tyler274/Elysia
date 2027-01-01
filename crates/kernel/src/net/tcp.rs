@@ -6,6 +6,7 @@ use crate::net::{
     AF_INET, NetNsState, SOCK_STREAM, ShutdownHow, SockAddr, current_net_ns, defer_remove_socket,
     ipv4_octets, map_net_ns_err, process_packets, socket_wait_queue, sockets, tcp_connect,
 };
+use crate::process::thread_group::signal::{InterruptResult, Interruptable};
 use crate::sync::SpinLock;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -87,6 +88,16 @@ where
         Poll::Pending
     })
     .await;
+}
+
+async fn wait_socket_event_interruptible<F>(is_ready: F) -> Result<(), KernelError>
+where
+    F: FnMut() -> bool,
+{
+    match wait_socket_event(is_ready).interruptable().await {
+        InterruptResult::Interrupted => Err(KernelError::Interrupted),
+        InterruptResult::Uninterrupted(()) => Ok(()),
+    }
 }
 
 pub struct TcpSocket {
@@ -338,12 +349,12 @@ impl SocketOps for TcpSocket {
         process_packets();
 
         let handle = self.handle;
-        wait_socket_event(|| {
+        wait_socket_event_interruptible(|| {
             let guard = sockets().lock_save_irq();
             let state = guard.get::<smoltcp::socket::tcp::Socket>(handle).state();
             state == State::Established || state == State::Closed || state == State::CloseWait
         })
-        .await;
+        .await?;
 
         let (state, local) = {
             let guard = sockets().lock_save_irq();
@@ -395,7 +406,7 @@ impl SocketOps for TcpSocket {
             if nonblock {
                 return Err(KernelError::TryAgain);
             }
-            wait_socket_event(|| self.has_acceptable()).await;
+            wait_socket_event_interruptible(|| self.has_acceptable()).await?;
         }
     }
 
@@ -444,7 +455,10 @@ impl SocketOps for TcpSocket {
                     return Err(KernelError::TryAgain);
                 }
                 Err(KernelError::TryAgain) => {
-                    wait_socket_event(|| Self::read_ready_handle(handle, &self.alive)).await;
+                    wait_socket_event_interruptible(|| {
+                        Self::read_ready_handle(handle, &self.alive)
+                    })
+                    .await?;
                 }
                 Err(e) => return Err(e),
             }
@@ -504,7 +518,10 @@ impl SocketOps for TcpSocket {
                     return Err(KernelError::TryAgain);
                 }
                 Err(KernelError::TryAgain) => {
-                    wait_socket_event(|| Self::write_ready_handle(handle, &self.alive)).await;
+                    wait_socket_event_interruptible(|| {
+                        Self::write_ready_handle(handle, &self.alive)
+                    })
+                    .await?;
                 }
                 Err(e) => return Err(e),
             }

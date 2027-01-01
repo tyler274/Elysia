@@ -1,10 +1,7 @@
 use super::Tid;
 use crate::{
     drivers::fs::cgroup,
-    sched::{
-        sched_task::{Work, state::TaskState},
-        waker::create_waker,
-    },
+    sched::{sched_task::Work, waker::create_waker},
     sync::{CondVar, SpinLock},
 };
 use alloc::{
@@ -172,9 +169,11 @@ impl ThreadGroup {
     }
 
     pub async fn wait_for_vfork_release(&self) {
-        self.vfork_blocked_parent
-            .wait_until(|blocked| (!*blocked).then_some(()))
-            .await;
+        let _ = signal::wait_killable(
+            self.vfork_blocked_parent
+                .wait_until(|blocked| (!*blocked).then_some(())),
+        )
+        .await;
     }
 
     pub fn complete_vfork(&self) {
@@ -238,17 +237,12 @@ impl ThreadGroup {
                     let mut fallback_candidate = None;
                     let mut already_actionable = false;
                     for task in tasks.values().filter_map(|w| w.upgrade()) {
+                        let st = task.state.load(Ordering::Acquire);
+                        if st.is_finished() {
+                            continue;
+                        }
                         let masked = task.sig_mask.load().contains(sig_bit);
-                        if !masked
-                            && matches!(
-                                task.state.load(Ordering::Acquire),
-                                TaskState::Runnable
-                                    | TaskState::Running
-                                    | TaskState::Woken
-                                    | TaskState::PendingSleep
-                                    | TaskState::PendingStop
-                            )
-                        {
+                        if !masked && sched_state::signal_is_already_actionable(st) {
                             already_actionable = true;
                             break;
                         }

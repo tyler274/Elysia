@@ -507,6 +507,13 @@ impl Task {
         self.signal_notifier.lock_save_irq().wake_all();
     }
 
+    /// Returns `true` if `SIGKILL` is pending on this task or its thread group.
+    pub fn has_pending_sigkill(&self) -> bool {
+        let task_bits = self.pending_signals.load().bits();
+        let group_bits = self.process.pending_signals.lock_save_irq().bits();
+        elysia_lib::proc::signal::has_pending_sigkill(task_bits | group_bits)
+    }
+
     /// Check for a pending signal on this task or its process, respecting the
     /// signal mask.
     pub fn peek_signal(&self) -> Option<SigId> {

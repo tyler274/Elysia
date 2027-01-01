@@ -20,6 +20,7 @@ use elysia_lib::{
 
 use crate::{
     memory::uaccess::{copy_from_user_slice, copy_to_user_slice, validate_user_buf},
+    process::thread_group::signal::{InterruptResult, Interruptable},
     sync::CondVar,
 };
 
@@ -288,7 +289,7 @@ pub async fn handle_ioctl(table: &SyncobjTable, request: usize, argp: usize) -> 
                     Ok(0)
                 }
                 Err(KernelError::TimedOut) if timeout_nsec > 0 => {
-                    let awaited = table
+                    let awaited = match table
                         .inner
                         .wait_until(
                             |st| match SyncobjTable::check_ready(st, &handles, wait_all) {
@@ -297,7 +298,12 @@ pub async fn handle_ioctl(table: &SyncobjTable, request: usize, argp: usize) -> 
                                 Err(e) => Some(Err(e)),
                             },
                         )
-                        .await;
+                        .interruptable()
+                        .await
+                    {
+                        InterruptResult::Interrupted => return Err(KernelError::Interrupted),
+                        InterruptResult::Uninterrupted(res) => res,
+                    };
                     let first_idx = awaited?;
                     write_u32_ne(&mut buf, 24, first_idx);
                     copy_to_user_slice(&buf, ua).await?;

@@ -25,6 +25,7 @@ use crate::{
         open_file::{FileCtx, OpenFile},
     },
     memory::uaccess::copy_to_user_slice,
+    process::thread_group::signal::{InterruptResult, Interruptable},
     sync::{CondVar, OnceLock, SpinLock},
 };
 
@@ -225,7 +226,10 @@ impl FileOps for HidrawFileOps {
             if ctx.flags.contains(OpenFlags::O_NONBLOCK) {
                 return Err(KernelError::TryAgain);
             }
-            self.poll_read_ready().await?;
+            match self.poll_read_ready().interruptable().await {
+                InterruptResult::Interrupted => return Err(KernelError::Interrupted),
+                InterruptResult::Uninterrupted(res) => res?,
+            }
         }
     }
 

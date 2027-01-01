@@ -20,6 +20,7 @@ use crate::kernel_driver;
 use crate::memory::uaccess::{
     copy_from_user, copy_from_user_slice, copy_to_user, copy_to_user_slice,
 };
+use crate::process::thread_group::signal::{InterruptResult, Interruptable};
 use crate::sync::{CondVar, OnceLock, SpinLock};
 
 use input::{
@@ -549,7 +550,10 @@ impl FileOps for EvdevFileOps {
                 return Err(KernelError::TryAgain);
             }
 
-            self.poll_read_ready().await?;
+            match self.poll_read_ready().interruptable().await {
+                InterruptResult::Interrupted => return Err(KernelError::Interrupted),
+                InterruptResult::Uninterrupted(res) => res?,
+            }
         }
     }
 

@@ -4,6 +4,7 @@
 use crate::fs::{fops::FileOps, open_file::FileCtx};
 use crate::memory::uaccess::{copy_from_user_slice, copy_to_user_slice};
 use crate::net::{AF_VSOCK, ShutdownHow, SockAddr, SockAddrVm, socket_wait_queue, sops::*};
+use crate::process::thread_group::signal::{InterruptResult, Interruptable};
 use crate::sync::{OnceLock, SpinLock};
 use alloc::{boxed::Box, vec};
 use async_trait::async_trait;
@@ -62,7 +63,7 @@ impl Drop for WaitTokenGuard {
 }
 async fn wait_vsock<T, F: FnMut() -> Option<T>>(nonblock: bool, mut try_op: F) -> Result<T> {
     let mut guard = WaitTokenGuard(None);
-    poll_fn(|cx| {
+    match poll_fn(|cx| {
         if let Some(val) = try_op() {
             guard.clear();
             return Poll::Ready(Ok(val));
@@ -77,7 +78,12 @@ async fn wait_vsock<T, F: FnMut() -> Option<T>>(nonblock: bool, mut try_op: F) -
         }
         Poll::Pending
     })
+    .interruptable()
     .await
+    {
+        InterruptResult::Interrupted => Err(KernelError::Interrupted),
+        InterruptResult::Uninterrupted(res) => res,
+    }
 }
 fn info(id: Option<u64>) -> Option<(VsockAddr, Option<VsockAddr>, bool)> {
     broker().lock_save_irq().endpoint_info(id?)
