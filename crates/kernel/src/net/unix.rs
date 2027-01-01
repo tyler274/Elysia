@@ -57,7 +57,7 @@ fn map_err(err: UnixError) -> KernelError {
 }
 const PEER_WRITE_CLOSED: u8 = 1;
 const PEER_READ_CLOSED: u8 = 2;
-struct UnixPipeChannel {
+pub(crate) struct UnixPipeChannel {
     pipe: KPipe,
     /// Bitmask: `PEER_WRITE_CLOSED` (recv EOF), `PEER_READ_CLOSED` (send EPIPE).
     peer_closed: CondVar<u8>,
@@ -90,7 +90,7 @@ impl UnixPipeChannel {
             .wait_until(move |m| ((*m & bit) != 0).then_some(()))
     }
 }
-struct UnixDgramChannel {
+pub(crate) struct UnixDgramChannel {
     queue: SpinLock<UnixDgramQueue<SockAddrUn>>,
     wakers: SpinLock<WakerSet>,
     rights: SpinLock<VecDeque<Vec<PassedFd>>>,
@@ -105,7 +105,7 @@ impl UnixDgramChannel {
     }
 }
 #[derive(Clone)]
-enum Inbox {
+pub(crate) enum Inbox {
     Pipe(Arc<UnixPipeChannel>),
     Datagram(Arc<UnixDgramChannel>),
 }
