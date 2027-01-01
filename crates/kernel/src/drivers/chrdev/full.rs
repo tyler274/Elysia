@@ -1,8 +1,6 @@
 //! `/dev/full` character device: reads return zero bytes and writes always
 //! fail with `ENOSPC` (`KernelError::NoSpace`).
 
-#![forbid(unsafe_code)]
-
 use crate::{
     drivers::{
         CharDriver, DriverManager, OpenableDevice, ReservedMajors, fs::dev::devfs,
