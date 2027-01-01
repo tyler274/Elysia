@@ -1414,9 +1414,9 @@ impl KvmVcpu {
                                 .then(|| xapic_mmio_offset(gpa))
                                 .flatten();
                                 let ioapic_off = (self.vm.irqchip_enabled()
-                                    && gpa >= IOAPIC_DEFAULT_BASE
-                                    && gpa < IOAPIC_DEFAULT_BASE + 0x1000)
-                                    .then(|| (gpa - IOAPIC_DEFAULT_BASE) as u32);
+                                    && (IOAPIC_DEFAULT_BASE..IOAPIC_DEFAULT_BASE + 0x1000)
+                                        .contains(&gpa))
+                                .then(|| (gpa - IOAPIC_DEFAULT_BASE) as u32);
                                 if xapic_off.is_some() || ioapic_off.is_some() {
                                     let next = st.active_vmcb().control.next_rip;
                                     let rip = st.active_vmcb().save.rip;
