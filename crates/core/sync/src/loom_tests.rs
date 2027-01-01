@@ -220,6 +220,46 @@ fn loom_async_rwlock_readers_writers_exclusion() {
 }
 
 #[test]
+fn loom_async_rwlock_cancel_and_handoff() {
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(1);
+    builder.max_branches = 10_000;
+    builder.check(|| {
+        let rw = Arc::new(Rwlock::<usize, MockCpuOps>::new(0));
+
+        let rw1 = Arc::clone(&rw);
+        let t1 = thread::spawn(move || {
+            let guard = block_on(rw1.read());
+            {
+                let mut cancelled_w = pin!(rw1.write());
+                let mut cx = Context::from_waker(Waker::noop());
+                assert!(matches!(cancelled_w.as_mut().poll(&mut cx), Poll::Pending));
+            }
+            {
+                let mut cancelled_r = pin!(rw1.read());
+                let mut cx = Context::from_waker(Waker::noop());
+                let _ = cancelled_r.as_mut().poll(&mut cx);
+            }
+            drop(guard);
+
+            let mut wg = block_on(rw1.write());
+            *wg += 1;
+        });
+
+        let rw2 = Arc::clone(&rw);
+        let t2 = thread::spawn(move || {
+            let mut wg = block_on(rw2.write());
+            *wg += 1;
+        });
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        assert_eq!(*block_on(rw.read()), 2);
+    });
+}
+
+#[test]
 fn loom_mpsc_concurrent_send_recv_close() {
     let mut builder = loom::model::Builder::new();
     builder.preemption_bound = Some(1);
