@@ -39,7 +39,7 @@ pub const fn nodemask_byte_len(maxnode: usize) -> Option<usize> {
     if maxnode == 0 {
         return None;
     }
-    let longs = (maxnode - 1) / 64 + 1;
+    let longs = (maxnode - 1).div_ceil(64);
     let raw = longs.saturating_mul(8);
     if raw > MAX_NODEMASK_BYTES {
         Some(MAX_NODEMASK_BYTES)
@@ -146,11 +146,14 @@ mod tests {
     #[test]
     fn nodemask_byte_len_bounds_and_clamping() {
         assert_eq!(nodemask_byte_len(0), None);
-        assert_eq!(nodemask_byte_len(1), Some(8));
+        assert_eq!(nodemask_byte_len(1), Some(0));
+        assert_eq!(nodemask_byte_len(2), Some(8));
         assert_eq!(nodemask_byte_len(64), Some(8));
-        assert_eq!(nodemask_byte_len(65), Some(16));
+        assert_eq!(nodemask_byte_len(65), Some(8));
+        assert_eq!(nodemask_byte_len(66), Some(16));
         assert_eq!(nodemask_byte_len(1024), Some(MAX_NODEMASK_BYTES));
         assert_eq!(nodemask_byte_len(1025), Some(MAX_NODEMASK_BYTES));
+        assert_eq!(nodemask_byte_len(1026), Some(MAX_NODEMASK_BYTES));
         assert_eq!(nodemask_byte_len(usize::MAX), Some(MAX_NODEMASK_BYTES));
     }
 
@@ -174,6 +177,14 @@ mod tests {
         );
         assert_eq!(
             plan_get_mempolicy(false, false, 65, 0, MPOL_F_MEMS_ALLOWED),
+            Ok(GetMempolicyPlan {
+                write_mode: Some(MPOL_DEFAULT),
+                check_addr: None,
+                nodemask_bytes: 8,
+            })
+        );
+        assert_eq!(
+            plan_get_mempolicy(false, false, 66, 0, MPOL_F_MEMS_ALLOWED),
             Ok(GetMempolicyPlan {
                 write_mode: Some(MPOL_DEFAULT),
                 check_addr: None,
@@ -249,8 +260,19 @@ mod kani_proofs {
             None => assert_eq!(maxnode, 0),
             Some(n) => {
                 assert!(maxnode > 0);
-                assert!(n >= 8 && n <= MAX_NODEMASK_BYTES);
-                assert_eq!(n % 8, 0);
+                if maxnode == 1 {
+                    assert_eq!(n, 0);
+                } else {
+                    assert!(n >= 8 && n <= MAX_NODEMASK_BYTES);
+                    assert_eq!(n % 8, 0);
+                    let expected_bytes = (maxnode - 1).div_ceil(64).saturating_mul(8);
+                    let clamped = if expected_bytes > MAX_NODEMASK_BYTES {
+                        MAX_NODEMASK_BYTES
+                    } else {
+                        expected_bytes
+                    };
+                    assert_eq!(n, clamped);
+                }
             }
         }
     }
