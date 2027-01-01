@@ -220,3 +220,106 @@ fn loom_gsi_pending_no_lost_interrupt() {
         assert_eq!(map.take_next_gsi(), None);
     });
 }
+
+#[test]
+fn loom_mutual_simultaneous_ipi_deadlock_free() {
+    use crate::vcpu_sync::VcpuIrqMailbox;
+
+    loom::model(|| {
+        let mb0 = Arc::new(VcpuIrqMailbox::new());
+        let mb1 = Arc::new(VcpuIrqMailbox::new());
+        let c0 = Arc::new(VcpuRunCoordinator::new());
+        let c1 = Arc::new(VcpuRunCoordinator::new());
+
+        let m1_tx = Arc::clone(&mb1);
+        let c1_tx = Arc::clone(&c1);
+        let m0_rx = Arc::clone(&mb0);
+        let t0 = thread::spawn(move || {
+            let _ = m1_tx.post_vector(0x40);
+            let _ = c1_tx.kick_for_irq();
+            m0_rx.take_highest_vector()
+        });
+
+        let m0_tx = Arc::clone(&mb0);
+        let c0_tx = Arc::clone(&c0);
+        let m1_rx = Arc::clone(&mb1);
+        let t1 = thread::spawn(move || {
+            let _ = m0_tx.post_vector(0x41);
+            let _ = c0_tx.kick_for_irq();
+            m1_rx.take_highest_vector()
+        });
+
+        let r0 = t0.join().unwrap();
+        let r1 = t1.join().unwrap();
+        let final0 = r0.or_else(|| mb0.take_highest_vector());
+        let final1 = r1.or_else(|| mb1.take_highest_vector());
+        assert_eq!(final0, Some(0x41));
+        assert_eq!(final1, Some(0x40));
+        assert_eq!(c0.state(), VcpuState::Idle);
+        assert_eq!(c1.state(), VcpuState::Idle);
+    });
+}
+
+#[test]
+fn loom_post_vector_kick_vs_hlt_exit_no_lost_wakeup() {
+    use crate::vcpu_sync::VcpuIrqMailbox;
+
+    loom::model(|| {
+        let coord = Arc::new(VcpuRunCoordinator::new());
+        let mb = Arc::new(VcpuIrqMailbox::new());
+        let observed_gen = coord.try_enter_guest_on_cpu(0).unwrap();
+
+        let c_vcpu = Arc::clone(&coord);
+        let vcpu = thread::spawn(move || {
+            c_vcpu.exit_guest(true, observed_gen);
+        });
+
+        let c_tx = Arc::clone(&coord);
+        let m_tx = Arc::clone(&mb);
+        let sender = thread::spawn(move || {
+            assert!(m_tx.post_vector(0x31));
+            c_tx.kick_for_irq()
+        });
+
+        vcpu.join().unwrap();
+        let kicked = sender.join().unwrap();
+        if let Some(cpu) = kicked {
+            assert_eq!(cpu, 0);
+        }
+        // Atomic (state, gen) CAS guarantees the vCPU is never stranded in Halted.
+        assert_eq!(coord.state(), VcpuState::Idle);
+        assert!(coord.try_enter_guest_on_cpu(0).is_some());
+        assert_eq!(mb.take_highest_vector(), Some(0x31));
+    });
+}
+
+#[test]
+fn loom_concurrent_init_and_sipi_ordering() {
+    use crate::vcpu_sync::{PendingCtrl, VcpuIrqMailbox};
+
+    loom::model(|| {
+        let mb = Arc::new(VcpuIrqMailbox::new());
+        let m_init = Arc::clone(&mb);
+        let m_sipi = Arc::clone(&mb);
+
+        let t_init = thread::spawn(move || {
+            m_init.post_init();
+        });
+        let t_sipi = thread::spawn(move || {
+            m_sipi.post_sipi(0x08);
+        });
+
+        t_init.join().unwrap();
+        t_sipi.join().unwrap();
+
+        assert_eq!(
+            mb.drain_ctrl(),
+            PendingCtrl {
+                nmi: false,
+                init: true,
+                sipi_vector: Some(0x08),
+            }
+        );
+        assert_eq!(mb.drain_ctrl(), PendingCtrl::default());
+    });
+}

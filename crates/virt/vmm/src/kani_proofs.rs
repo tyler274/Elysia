@@ -366,3 +366,100 @@ fn kani_x86_mov_decode_and_mmio_datamatch_fail_closed() {
         None,
     ));
 }
+
+#[kani::proof]
+fn kani_vcpu_irq_mailbox_ctrl_pack_roundtrip() {
+    use crate::vcpu_sync::{
+        CTRL_PENDING_INIT, CTRL_PENDING_NMI, CTRL_PENDING_SIPI_VALID, CTRL_SIPI_VEC_MASK,
+        PendingCtrl, VcpuIrqMailbox, pack_ctrl, unpack_ctrl,
+    };
+
+    // Flag and vector fields must be pairwise disjoint.
+    assert_eq!(CTRL_PENDING_NMI & CTRL_PENDING_INIT, 0);
+    assert_eq!(CTRL_PENDING_NMI & CTRL_PENDING_SIPI_VALID, 0);
+    assert_eq!(CTRL_PENDING_INIT & CTRL_PENDING_SIPI_VALID, 0);
+    assert_eq!(
+        (CTRL_PENDING_NMI | CTRL_PENDING_INIT | CTRL_PENDING_SIPI_VALID) & CTRL_SIPI_VEC_MASK,
+        0
+    );
+
+    let nmi: bool = kani::any();
+    let init: bool = kani::any();
+    let sipi_valid: bool = kani::any();
+    let sipi_vec: u8 = kani::any();
+    let sipi = if sipi_valid { Some(sipi_vec) } else { None };
+    let packed = pack_ctrl(nmi, init, sipi);
+    assert_eq!(
+        unpack_ctrl(packed),
+        PendingCtrl {
+            nmi,
+            init,
+            sipi_vector: sipi,
+        }
+    );
+
+    // Concurrent-safe mailbox methods preserve independent control bits.
+    let mb = VcpuIrqMailbox::new();
+    if nmi {
+        mb.post_nmi();
+    }
+    if init {
+        mb.post_init();
+    }
+    if let Some(v) = sipi {
+        mb.post_sipi(v);
+    }
+    assert_eq!(
+        mb.drain_ctrl(),
+        PendingCtrl {
+            nmi,
+            init,
+            sipi_vector: sipi,
+        }
+    );
+    assert_eq!(mb.drain_ctrl(), PendingCtrl::default());
+}
+
+#[kani::proof]
+fn kani_ioapic_redir_entry_and_irqchip_roundtrip() {
+    use crate::ioapic::{
+        IOAPIC_IRR_MASK, IOAPIC_NUM_PINS, IoApicRedirEntry, IoApicRedirTable, route_redir_entry,
+    };
+
+    let raw: u64 = kani::any();
+    let entry = IoApicRedirEntry::from_raw(raw);
+    assert_eq!(entry.raw(), raw);
+    assert_eq!(entry.vector(), (raw & 0xFF) as u8);
+    assert_eq!(entry.destination(), ((raw >> 56) & 0xFF) as u8);
+    assert!(entry.with_masked(true).is_masked());
+    assert!(!entry.with_masked(false).is_masked());
+
+    let gsi: usize = kani::any();
+    let mut table = IoApicRedirTable::new();
+    assert_eq!(table.set_entry_raw(gsi, raw), gsi < IOAPIC_NUM_PINS);
+    if gsi < IOAPIC_NUM_PINS {
+        assert_eq!(table.entry(gsi), Some(entry));
+    } else {
+        assert_eq!(table.entry(gsi), None);
+    }
+
+    let base: u64 = kani::any();
+    let id: u32 = kani::any();
+    let irr_pin: usize = kani::any();
+    table.base_address = base;
+    table.id = id;
+    table.assert_gsi_irr(irr_pin);
+    assert_eq!(table.irr() & !IOAPIC_IRR_MASK, 0);
+
+    let encoded = table.to_kvm_irqchip_bytes();
+    let decoded = IoApicRedirTable::from_kvm_irqchip_bytes(&encoded).unwrap();
+    assert_eq!(decoded, table);
+
+    let apic_ids: [u8; 4] = kani::any();
+    let ldrs: [u8; 4] = kani::any();
+    if let Some(route) = route_redir_entry(entry, &apic_ids, &ldrs) {
+        assert!(!entry.is_masked());
+        assert!(!entry.delivery_mode().is_reserved());
+        assert_eq!(route.target_vcpu_mask & !0b1111u64, 0);
+    }
+}
