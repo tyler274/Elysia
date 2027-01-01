@@ -1340,13 +1340,15 @@ async fn create_duplicate_and_churn_preserve_blocks_used_dirs_and_dtime_e2fsck()
         assert_eq!(
             root.create("dup_dir", FileType::Directory, dir_mode, None)
                 .await
-                .unwrap_err(),
+                .err()
+                .expect("duplicate dir create must fail"),
             KernelError::Fs(FsError::AlreadyExists)
         );
         assert_eq!(
             root.create("dup_file", FileType::File, file_mode, None)
                 .await
-                .unwrap_err(),
+                .err()
+                .expect("duplicate file create must fail"),
             KernelError::Fs(FsError::AlreadyExists)
         );
     }
