@@ -258,7 +258,7 @@ pub async fn sys_clone(
             ctx: Context::from_user_ctx(user_ctx),
             priority: current_task.priority,
             robust_list: None,
-            child_tid_ptr: if !child_tidptr.is_null() {
+            child_tid_ptr: if plan.should_clear_child_tid() && !child_tidptr.is_null() {
                 Some(child_tidptr)
             } else {
                 None

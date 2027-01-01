@@ -646,9 +646,9 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         0x5b => sys_capset(&ctx, TUA::from_value(arg1 as _), TUA::from_value(arg2 as _)).await,
         0x5c => crate::process::prctl::sys_personality(&ctx, arg1),
         0x5d => {
-            let _ = sys_exit(&mut ctx, arg1 as _).await;
+            sys_exit(&mut ctx, arg1 as _).await;
 
-            debug_assert!(
+            assert!(
                 sched::current_work()
                     .state
                     .load(core::sync::atomic::Ordering::Acquire)
@@ -659,9 +659,9 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             return;
         }
         0x5e => {
-            let _ = sys_exit_group(&ctx, arg1 as _).await;
+            sys_exit_group(&ctx, arg1 as _).await;
 
-            debug_assert!(
+            assert!(
                 sched::current_work()
                     .state
                     .load(core::sync::atomic::Ordering::Acquire)
