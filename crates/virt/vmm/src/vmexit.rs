@@ -31,6 +31,8 @@ pub mod codes {
     pub const INTR: u64 = 0x060;
     /// Non-maskable interrupt (`SVM_EXIT_NMI`).
     pub const NMI: u64 = 0x061;
+    /// Virtual interrupt window (`SVM_EXIT_VINTR`).
+    pub const VINTR: u64 = 0x064;
     /// `CPUID` instruction (`SVM_EXIT_CPUID`).
     pub const CPUID: u64 = 0x072;
     /// `HLT` instruction (`SVM_EXIT_HLT`).
@@ -105,6 +107,8 @@ pub enum VmExitReason {
     Intr,
     /// Non-maskable interrupt intercepted.
     Nmi,
+    /// Virtual interrupt window intercepted.
+    Vintr,
     /// Guest shutdown / triple fault.
     Shutdown,
     /// Guest executed `VMMCALL`.
@@ -134,6 +138,7 @@ impl VmExitReason {
         match exit_code {
             codes::INTR => Self::Intr,
             codes::NMI => Self::Nmi,
+            codes::VINTR => Self::Vintr,
             codes::CPUID => Self::Cpuid,
             codes::HLT => Self::Hlt,
             codes::IOIO => {

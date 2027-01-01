@@ -302,9 +302,10 @@ pub fn classify_nested_exit(
     l2_fault_in_shadow_only: bool,
 ) -> NestedExitDecision {
     match exit {
-        VmExitReason::Intr | VmExitReason::Nmi | VmExitReason::InvalidGuestState => {
-            NestedExitDecision::HandleInL0
-        }
+        VmExitReason::Intr
+        | VmExitReason::Nmi
+        | VmExitReason::Vintr
+        | VmExitReason::InvalidGuestState => NestedExitDecision::HandleInL0,
         VmExitReason::NestedPageFault { .. } => {
             if l2_fault_in_shadow_only {
                 NestedExitDecision::HandleInL0
