@@ -263,7 +263,7 @@ async fn exec_elf(
     let exec_abs = if path.is_absolute() {
         path.to_owned()
     } else {
-        let cwd = ctx.shared().cwd.get().1;
+        let cwd = ctx.shared().fs.cwd_path();
         elysia_lib::fs::pathbuf::PathBuf::from(prctl::statmount_openat2::normalize_abs_path(
             Some(cwd.as_str()),
             path.as_str(),
