@@ -682,10 +682,8 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             .await
         }
         60 => {
-            let _ = sys_exit(&mut ctx, arg1 as _).await;
-            debug_assert!(
-                sched::current_work().state.load(Ordering::Acquire) == TaskState::Finished
-            );
+            sys_exit(&mut ctx, arg1 as _).await;
+            assert!(sched::current_work().state.load(Ordering::Acquire) == TaskState::Finished);
             return;
         }
         61 => {
@@ -1069,10 +1067,8 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             .await
         }
         231 => {
-            let _ = sys_exit_group(&ctx, arg1 as _).await;
-            debug_assert!(
-                sched::current_work().state.load(Ordering::Acquire) == TaskState::Finished
-            );
+            sys_exit_group(&ctx, arg1 as _).await;
+            assert!(sched::current_work().state.load(Ordering::Acquire) == TaskState::Finished);
             return;
         }
         232 => {

@@ -9,7 +9,6 @@ use crate::memory::uaccess::copy_to_user;
 use crate::sched::syscall_ctx::ProcessCtx;
 use crate::sched::{self};
 use alloc::vec::Vec;
-use elysia_lib::error::Result;
 use exit_state::{
     ExitParentStep, GroupExitDecision, ThreadExitDecision, decide_group_exit, decide_thread_exit,
     is_live_peer_task, next_exit_parent_step,
@@ -173,7 +172,7 @@ pub fn kernel_exit_with_signal(task: Arc<Task>, signal: SigId, core: bool) {
     do_exit_group(&task, ChildState::SignalExit { signal, core });
 }
 
-pub async fn sys_exit_group(ctx: &ProcessCtx, exit_code: usize) -> Result<usize> {
+pub async fn sys_exit_group(ctx: &ProcessCtx, exit_code: usize) {
     ptrace_stop(ctx, TracePoint::Exit).await;
 
     do_exit_group(
@@ -182,20 +181,20 @@ pub async fn sys_exit_group(ctx: &ProcessCtx, exit_code: usize) -> Result<usize>
             code: exit_code as _,
         },
     );
-
-    Ok(0)
 }
 
-pub async fn sys_exit(ctx: &mut ProcessCtx, exit_code: usize) -> Result<usize> {
+pub async fn sys_exit(ctx: &mut ProcessCtx, exit_code: usize) {
     // Honour CLONE_CHILD_CLEARTID: clear the user TID word and futex-wake any waiters.
     let ptr = ctx.task_mut().child_tid_ptr.take();
 
     ptrace_stop(ctx, TracePoint::Exit).await;
 
     if let Some(ptr) = ptr {
-        copy_to_user(ptr, 0u32).await?;
-
-        if let Ok(key) = FutexKey::new_shared(ctx, ptr) {
+        // Best-effort clear matching Linux mm_release(): an unmapped or invalid
+        // user address must never abort task exit before TaskState::Finished.
+        if copy_to_user(ptr, 0u32).await.is_err() {
+            warn!("Failed to clear child_tid_ptr on sys_exit");
+        } else if let Ok(key) = FutexKey::new_shared(ctx, ptr) {
             futex::wake_key(1, key, u32::MAX);
         } else {
             warn!("Failed to get futex wake key on sys_exit");
@@ -235,8 +234,6 @@ pub async fn sys_exit(ctx: &mut ProcessCtx, exit_code: usize) -> Result<usize> {
                 code: exit_code as _,
             },
         );
-
-        Ok(0)
     } else {
         // Mark our own state as finished.
         sched::current_work().state.finish();
@@ -251,6 +248,5 @@ pub async fn sys_exit(ctx: &mut ProcessCtx, exit_code: usize) -> Result<usize> {
         // 3. This thread stops executing forever. The task struct will be
         // deallocated when the last Arc<Task> is dropped (e.g., by the
         // scheduler).
-        Ok(0)
     }
 }

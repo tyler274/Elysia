@@ -175,6 +175,12 @@ impl ClonePlan {
         self.flags.contains(CloneFlags::CLONE_PARENT)
     }
 
+    /// Returns `true` if `child_tidptr` must be cleared and futex-woken on exit.
+    #[must_use]
+    pub const fn should_clear_child_tid(self) -> bool {
+        self.flags.contains(CloneFlags::CLONE_CHILD_CLEARTID)
+    }
+
     /// Returns `true` if the parent must suspend until `execve` / exit.
     #[must_use]
     pub const fn is_vfork(self) -> bool {
@@ -636,6 +642,22 @@ mod tests {
             Err(CloneError::InvalidValue)
         );
     }
+
+    #[test]
+    fn should_clear_child_tid_requires_cleartid_flag() {
+        let without = ClonePlan::validate(CloneFlags::CLONE_FILES.bits(), false).unwrap();
+        assert!(!without.should_clear_child_tid());
+
+        let with = ClonePlan::validate(CloneFlags::CLONE_CHILD_CLEARTID.bits(), false).unwrap();
+        assert!(with.should_clear_child_tid());
+
+        let mixed = ClonePlan::validate(
+            (CloneFlags::CLONE_FILES | CloneFlags::CLONE_CHILD_SETTID).bits(),
+            false,
+        )
+        .unwrap();
+        assert!(!mixed.should_clear_child_tid());
+    }
 }
 
 #[cfg(kani)]
@@ -735,6 +757,16 @@ mod kani_proofs {
             Err(CloneError::InvalidValue) => {
                 assert_ne!(raw_flags & !SUPPORTED_UNSHARE_FLAGS, 0);
             }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_should_clear_child_tid_matches_flag() {
+        let raw_flags: u32 = kani::any();
+        let tls_valid: bool = kani::any();
+        if let Ok(plan) = ClonePlan::validate(raw_flags, tls_valid) {
+            let expected = (raw_flags & CloneFlags::CLONE_CHILD_CLEARTID.bits()) != 0;
+            assert_eq!(plan.should_clear_child_tid(), expected);
         }
     }
 }
