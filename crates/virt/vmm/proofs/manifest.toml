@@ -74,3 +74,28 @@ KVM_IOEVENTFD_FLAG_DATAMATCH = 1
 KVM_IOEVENTFD_FLAG_PIO = 2
 FUTEX_WAITV_MAX = 128
 NTSYNC_MAX_WAIT_COUNT = 64
+
+[[entry]]
+proof = "verus/kvm_lapic_smp_invariants.rs"
+targets = ["../src/lapic.rs"]
+symbols = [
+  "LAPIC_STATE_SIZE",
+  "SIPI_CR0_VALUE",
+  "SIPI_RFLAGS_VALUE",
+  "REAL_MODE_CS_ATTRIB",
+  "REAL_MODE_CS_LIMIT",
+  "KVM_MP_STATE_RUNNABLE_VAL",
+  "KVM_MP_STATE_INIT_RECEIVED_VAL",
+  "compute_ppr",
+  "can_deliver_vector",
+]
+binding = "model-bound"
+
+[entry.constants]
+LAPIC_STATE_SIZE = 1024
+SIPI_CR0_VALUE = 48
+SIPI_RFLAGS_VALUE = 2
+REAL_MODE_CS_ATTRIB = 155
+REAL_MODE_CS_LIMIT = 65535
+KVM_MP_STATE_RUNNABLE_VAL = 0
+KVM_MP_STATE_INIT_RECEIVED_VAL = 2
