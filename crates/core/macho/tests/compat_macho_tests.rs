@@ -280,3 +280,111 @@ fn darwin_latch_fault_absorbs() {
     assert_eq!(latch.advance_epoch(), (3, 3, true));
     assert!(latch.is_faulted());
 }
+
+#[test]
+fn macho64_rejects_bad_nsects_overlap_and_duplicate_singletons() {
+    // nsects = 1 inside a 72-byte LC_SEGMENT_64 command must fail closed.
+    let mut bad_nsects = build_synthetic_macho64(VM_PROT_READ, VM_PROT_READ);
+    bad_nsects[96..100].copy_from_slice(&1u32.to_le_bytes());
+    assert_eq!(
+        parse_macho64(&bad_nsects),
+        Err(MachoError::InvalidLoadCommand)
+    );
+    bad_nsects[96..100].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(
+        parse_macho64(&bad_nsects),
+        Err(MachoError::InvalidLoadCommand)
+    );
+
+    // Overlapping LC_SEGMENT_64 virtual address ranges must fail closed.
+    let sizeofcmds = 72u32 * 2;
+    let mut overlap = vec![0u8; 32 + sizeofcmds as usize + 64];
+    overlap[0..4].copy_from_slice(&MH_MAGIC_64.to_le_bytes());
+    overlap[4..8].copy_from_slice(&CPU_TYPE_ARM64.to_le_bytes());
+    overlap[12..16].copy_from_slice(&2u32.to_le_bytes());
+    overlap[16..20].copy_from_slice(&2u32.to_le_bytes());
+    overlap[20..24].copy_from_slice(&sizeofcmds.to_le_bytes());
+    for (idx, vmaddr) in [0x1_0000_0000u64, 0x1_0000_2000u64].into_iter().enumerate() {
+        let seg = 32 + idx * 72;
+        overlap[seg..seg + 4].copy_from_slice(&LC_SEGMENT_64.to_le_bytes());
+        overlap[seg + 4..seg + 8].copy_from_slice(&72u32.to_le_bytes());
+        overlap[seg + 24..seg + 32].copy_from_slice(&vmaddr.to_le_bytes());
+        overlap[seg + 32..seg + 40].copy_from_slice(&0x4000u64.to_le_bytes());
+        overlap[seg + 56..seg + 60].copy_from_slice(&VM_PROT_READ.to_le_bytes());
+        overlap[seg + 60..seg + 64].copy_from_slice(&VM_PROT_READ.to_le_bytes());
+    }
+    assert_eq!(
+        parse_macho64(&overlap),
+        Err(MachoError::InvalidSegmentBounds)
+    );
+
+    // Duplicate LC_MAIN must fail closed.
+    let mut dup_main = vec![0u8; 32 + 48 + 16];
+    dup_main[0..4].copy_from_slice(&MH_MAGIC_64.to_le_bytes());
+    dup_main[4..8].copy_from_slice(&CPU_TYPE_ARM64.to_le_bytes());
+    dup_main[12..16].copy_from_slice(&2u32.to_le_bytes());
+    dup_main[16..20].copy_from_slice(&2u32.to_le_bytes());
+    dup_main[20..24].copy_from_slice(&48u32.to_le_bytes());
+    for idx in 0..2 {
+        let cmd = 32 + idx * 24;
+        dup_main[cmd..cmd + 4].copy_from_slice(&LC_MAIN.to_le_bytes());
+        dup_main[cmd + 4..cmd + 8].copy_from_slice(&24u32.to_le_bytes());
+        dup_main[cmd + 8..cmd + 16].copy_from_slice(&80u64.to_le_bytes());
+    }
+    assert_eq!(
+        parse_macho64(&dup_main),
+        Err(MachoError::InvalidLoadCommand)
+    );
+
+    // Duplicate LC_DYLD_CHAINED_FIXUPS must fail closed.
+    let mut dup_fix = vec![0u8; 32 + 32 + 32];
+    dup_fix[0..4].copy_from_slice(&MH_MAGIC_64.to_le_bytes());
+    dup_fix[4..8].copy_from_slice(&CPU_TYPE_ARM64.to_le_bytes());
+    dup_fix[12..16].copy_from_slice(&2u32.to_le_bytes());
+    dup_fix[16..20].copy_from_slice(&2u32.to_le_bytes());
+    dup_fix[20..24].copy_from_slice(&32u32.to_le_bytes());
+    for idx in 0..2 {
+        let cmd = 32 + idx * 16;
+        dup_fix[cmd..cmd + 4].copy_from_slice(&LC_DYLD_CHAINED_FIXUPS.to_le_bytes());
+        dup_fix[cmd + 4..cmd + 8].copy_from_slice(&16u32.to_le_bytes());
+        dup_fix[cmd + 8..cmd + 12].copy_from_slice(&64u32.to_le_bytes());
+        dup_fix[cmd + 12..cmd + 16].copy_from_slice(&32u32.to_le_bytes());
+    }
+    assert_eq!(parse_macho64(&dup_fix), Err(MachoError::InvalidLoadCommand));
+}
+
+#[test]
+fn chained_fixups_header_rejects_overlap_and_oob_imports() {
+    let mut blob = [0u8; 36];
+    // starts_offset overlapping 28-byte header
+    blob[4..8].copy_from_slice(&16u32.to_le_bytes());
+    assert_eq!(
+        validate_chained_fixups_header(&blob),
+        Err(MachoError::InvalidFixup)
+    );
+    blob[4..8].copy_from_slice(&0u32.to_le_bytes());
+    // imports_offset overlapping header
+    blob[8..12].copy_from_slice(&12u32.to_le_bytes());
+    assert_eq!(
+        validate_chained_fixups_header(&blob),
+        Err(MachoError::InvalidFixup)
+    );
+    blob[8..12].copy_from_slice(&0u32.to_le_bytes());
+    // symbols_offset overlapping header
+    blob[12..16].copy_from_slice(&8u32.to_le_bytes());
+    assert_eq!(
+        validate_chained_fixups_header(&blob),
+        Err(MachoError::InvalidFixup)
+    );
+    blob[12..16].copy_from_slice(&0u32.to_le_bytes());
+    // imports_offset = 28 with 4 entries (28 + 16 = 44 > 36)
+    blob[8..12].copy_from_slice(&28u32.to_le_bytes());
+    blob[16..20].copy_from_slice(&4u32.to_le_bytes());
+    assert_eq!(
+        validate_chained_fixups_header(&blob),
+        Err(MachoError::InvalidFixup)
+    );
+    // imports_offset = 28 with 2 entries (28 + 8 = 36 <= 36)
+    blob[16..20].copy_from_slice(&2u32.to_le_bytes());
+    assert!(validate_chained_fixups_header(&blob).is_ok());
+}

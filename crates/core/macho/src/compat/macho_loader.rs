@@ -311,7 +311,7 @@ pub fn parse_macho64(bytes: &[u8]) -> Result<ParsedMacho64, MachoError> {
     }
 
     let mut cursor = 32usize;
-    let mut segments = Vec::new();
+    let mut segments: Vec<Segment64> = Vec::new();
     let mut entry = None;
     let mut chained_fixups_blob = None;
     let file_len = bytes.len() as u64;
@@ -363,9 +363,27 @@ pub fn parse_macho64(bytes: &[u8]) -> Result<ParsedMacho64, MachoError> {
                 ]);
                 let maxprot = u32::from_le_bytes([body[56], body[57], body[58], body[59]]);
                 let initprot = u32::from_le_bytes([body[60], body[61], body[62], body[63]]);
+                let nsects = u32::from_le_bytes([body[64], body[65], body[66], body[67]]);
+                let sects_end = (nsects as usize)
+                    .checked_mul(crate::load_cmd::SECTION_64_SIZE)
+                    .and_then(|s| s.checked_add(crate::load_cmd::SEGMENT_COMMAND_64_SIZE))
+                    .ok_or(MachoError::InvalidLoadCommand)?;
+                if sects_end > cmdsize {
+                    return Err(MachoError::InvalidLoadCommand);
+                }
                 validate_wx_prot(initprot, maxprot)?;
-                if vmaddr.checked_add(vmsize).is_none() {
-                    return Err(MachoError::InvalidSegmentBounds);
+                let vm_end = vmaddr
+                    .checked_add(vmsize)
+                    .ok_or(MachoError::InvalidSegmentBounds)?;
+                if vmsize > 0 {
+                    for prev in &segments {
+                        if prev.vmsize > 0 {
+                            let prev_end = prev.vmaddr + prev.vmsize;
+                            if vmaddr < prev_end && prev.vmaddr < vm_end {
+                                return Err(MachoError::InvalidSegmentBounds);
+                            }
+                        }
+                    }
                 }
                 let file_end = fileoff
                     .checked_add(filesize)
@@ -384,7 +402,7 @@ pub fn parse_macho64(bytes: &[u8]) -> Result<ParsedMacho64, MachoError> {
                 });
             }
             LC_MAIN => {
-                if cmdsize < 24 {
+                if entry.is_some() || cmdsize < 24 {
                     return Err(MachoError::InvalidLoadCommand);
                 }
                 let entryoff = u64::from_le_bytes([
@@ -402,7 +420,7 @@ pub fn parse_macho64(bytes: &[u8]) -> Result<ParsedMacho64, MachoError> {
                 });
             }
             LC_DYLD_CHAINED_FIXUPS => {
-                if cmdsize < 16 {
+                if chained_fixups_blob.is_some() || cmdsize < 16 {
                     return Err(MachoError::InvalidLoadCommand);
                 }
                 let dataoff = u32::from_le_bytes([body[8], body[9], body[10], body[11]]);
@@ -453,8 +471,22 @@ pub const fn validate_chained_fixups_header(
     if (starts_offset as usize) > len
         || (imports_offset as usize) > len
         || (symbols_offset as usize) > len
+        || (starts_offset != 0 && (starts_offset as usize) < 28)
+        || (imports_offset != 0 && (imports_offset as usize) < 28)
+        || (symbols_offset != 0 && (symbols_offset as usize) < 28)
     {
         return Err(MachoError::InvalidFixup);
+    }
+    if imports_offset != 0 && imports_count > 0 {
+        let Some(imports_bytes) = (imports_count as usize).checked_mul(4) else {
+            return Err(MachoError::InvalidFixup);
+        };
+        let Some(imports_end) = (imports_offset as usize).checked_add(imports_bytes) else {
+            return Err(MachoError::InvalidFixup);
+        };
+        if imports_end > len {
+            return Err(MachoError::InvalidFixup);
+        }
     }
     Ok(ChainedFixupsHeader {
         fixups_version,
