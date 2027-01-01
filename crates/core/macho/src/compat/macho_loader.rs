@@ -311,7 +311,7 @@ pub fn parse_macho64(bytes: &[u8]) -> Result<ParsedMacho64, MachoError> {
     }
 
     let mut cursor = 32usize;
-    let mut segments = Vec::new();
+    let mut segments: Vec<Segment64> = Vec::new();
     let mut entry = None;
     let mut chained_fixups_blob = None;
     let file_len = bytes.len() as u64;
