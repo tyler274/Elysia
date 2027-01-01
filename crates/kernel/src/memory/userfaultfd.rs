@@ -43,7 +43,11 @@ use crate::{
         page::ClaimedPage,
         uaccess::{copy_from_user, copy_from_user_slice, copy_to_user},
     },
-    process::{ProcVM, fd_table::FdFlags},
+    process::{
+        ProcVM,
+        fd_table::FdFlags,
+        thread_group::signal::{InterruptResult, Interruptable},
+    },
     sched::syscall_ctx::ProcessCtx,
     sync::SpinLock,
 };
@@ -315,7 +319,8 @@ impl FileOps for UffdFileOps {
             });
             popped.ok_or(KernelError::TryAgain)?
         } else {
-            self.0
+            match self
+                .0
                 .read_cv
                 .wait_until(|q| {
                     if let Some(m) = q.pop() {
@@ -326,7 +331,12 @@ impl FileOps for UffdFileOps {
                         None
                     }
                 })
-                .await?
+                .interruptable()
+                .await
+            {
+                InterruptResult::Interrupted => return Err(KernelError::Interrupted),
+                InterruptResult::Uninterrupted(res) => res?,
+            }
         };
         copy_to_user(TUA::from_value(buf.value()), msg).await?;
         Ok(size_of::<UffdMsg>())

@@ -65,6 +65,16 @@ pub enum SigWaitDecision {
     Pending,
 }
 
+/// Returns `true` if `SIGKILL` is present in `pending_bits`.
+///
+/// `SIGKILL` can never be masked, caught, or consumed via `signalfd`, so any
+/// killable or interruptible kernel wait must abort immediately when this
+/// returns `true`.
+#[must_use]
+pub const fn has_pending_sigkill(pending_bits: u64) -> bool {
+    (pending_bits & SIGKILL_BIT) != 0
+}
+
 /// Validates `sigsetsize` for `rt_sigtimedwait(2)`.
 pub const fn validate_sigtimedwait_sigsetsize(
     sigsetsize: usize,
@@ -437,6 +447,16 @@ mod tests {
     }
 
     #[test]
+    fn has_pending_sigkill_detects_only_sigkill_bit() {
+        let sigterm = 1u64 << 14;
+        assert!(!has_pending_sigkill(0));
+        assert!(!has_pending_sigkill(sigterm));
+        assert!(!has_pending_sigkill(SIGSTOP_BIT));
+        assert!(has_pending_sigkill(SIGKILL_BIT));
+        assert!(has_pending_sigkill(sigterm | SIGKILL_BIT));
+    }
+
+    #[test]
     fn kill_target_permission_and_outcome_match_linux() {
         assert_eq!(validate_kill_sig(0), Ok(0));
         assert_eq!(validate_kill_sig(SIGKILL_NUM), Ok(SIGKILL_NUM));
@@ -681,5 +701,15 @@ mod kani_proofs {
                 assert!(si_code == SI_TKILL || (si_code >= 0 && target_tgid != current_tgid));
             }
         }
+    }
+
+    #[kani::proof]
+    fn kani_has_pending_sigkill_exact() {
+        let task_bits: u64 = kani::any();
+        let group_bits: u64 = kani::any();
+        assert_eq!(
+            has_pending_sigkill(task_bits | group_bits),
+            ((task_bits & SIGKILL_BIT) != 0) || ((group_bits & SIGKILL_BIT) != 0)
+        );
     }
 }

@@ -398,6 +398,22 @@ impl<T, F: Future<Output = T>> Future for InterruptableFut<T, F> {
     }
 }
 
+/// Awaits `fut` until it completes or `SIGKILL` becomes pending on the current
+/// task/thread group, matching Linux `wait_for_completion_killable` semantics.
+///
+/// Ordinary catchable signals (such as `SIGCHLD` during `CLONE_VFORK`) do not
+/// abort the wait.
+pub async fn wait_killable<T, F: Future<Output = T>>(fut: F) -> Option<T> {
+    let task = Arc::clone(&*current_work());
+    let mut fut = core::pin::pin!(fut);
+    core::future::poll_fn(|cx| match fut.as_mut().poll(cx) {
+        Poll::Ready(val) => Poll::Ready(Some(val)),
+        Poll::Pending if task.has_pending_sigkill() => Poll::Ready(None),
+        Poll::Pending => Poll::Pending,
+    })
+    .await
+}
+
 /// The result of running an interruptable operation within the kernel.
 pub enum InterruptResult<T> {
     /// The operation was interrupted due to the delivery of the specified
