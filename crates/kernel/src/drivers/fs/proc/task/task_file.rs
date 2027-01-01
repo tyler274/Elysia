@@ -5,11 +5,13 @@ use crate::{
         cgroup::cgroup_path_for_thread_group,
         proc::{map_proc_err, static_attr},
     },
-    process::{Tid, find_task_by_tid},
+    process::{Tid, UserNsState, find_task_by_tid},
     sched::current_work,
+    sync::SpinLock,
 };
-use alloc::{boxed::Box, format, string::ToString, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, format, string::String, string::ToString, sync::Arc, vec::Vec};
 use async_trait::async_trait;
+use clone::NsKind;
 use core::{any::Any, sync::atomic::Ordering};
 use elysia_lib::{
     error::{FsError, KernelError},
@@ -69,6 +71,139 @@ pub(crate) fn ns_ino(task: &crate::process::Task, ft: TaskFileType) -> u64 {
             }
         },
         _ => ft.init_ns_ino().unwrap_or(proc_fmt::INIT_MNT_NS_INO),
+    }
+}
+
+pub(crate) enum CapturedNs {
+    Mnt(Option<Arc<SpinLock<crate::fs::MountNamespace>>>),
+    Uts {
+        hostname: Arc<SpinLock<String>>,
+        domainname: Arc<SpinLock<String>>,
+        is_private: bool,
+    },
+    Ipc(Option<Arc<SpinLock<clone::ipc_ns::IpcNamespace>>>),
+    User(Arc<SpinLock<UserNsState>>),
+    Pid(Option<Arc<SpinLock<clone::pid_ns::PidNamespace>>>),
+    Net(Option<Arc<crate::net::NetNsState>>),
+}
+
+pub(crate) struct ProcNsFileInode {
+    id: InodeId,
+    ns: CapturedNs,
+    owner_in_user_ns: bool,
+    owner_user_ns: Arc<SpinLock<UserNsState>>,
+}
+
+impl ProcNsFileInode {
+    fn capture(id: InodeId, task: &crate::process::Task, ft: TaskFileType) -> Option<Self> {
+        let owner_in_user_ns = task.in_user_ns.load(Ordering::Acquire);
+        let owner_user_ns = task.user_ns.lock_save_irq().clone();
+        let ns = match ft {
+            TaskFileType::NsMnt => CapturedNs::Mnt(task.mount_ns.lock_save_irq().clone()),
+            TaskFileType::NsUts => {
+                let hostname = task.uts_hostname.lock_save_irq().clone();
+                let domainname = task.uts_domainname.lock_save_irq().clone();
+                let is_private = task.uts_is_private.load(Ordering::Acquire);
+                CapturedNs::Uts {
+                    hostname,
+                    domainname,
+                    is_private,
+                }
+            }
+            TaskFileType::NsIpc => CapturedNs::Ipc(task.ipc_ns.lock_save_irq().clone()),
+            TaskFileType::NsUser => CapturedNs::User(owner_user_ns.clone()),
+            TaskFileType::NsPid => CapturedNs::Pid(task.pid_ns.lock_save_irq().clone()),
+            TaskFileType::NsNet => CapturedNs::Net(task.net_ns.lock_save_irq().clone()),
+            _ => return None,
+        };
+        Some(Self {
+            id,
+            ns,
+            owner_in_user_ns,
+            owner_user_ns,
+        })
+    }
+
+    pub(crate) fn kind(&self) -> NsKind {
+        match &self.ns {
+            CapturedNs::Mnt(_) => NsKind::Mnt,
+            CapturedNs::Uts { .. } => NsKind::Uts,
+            CapturedNs::Ipc(_) => NsKind::Ipc,
+            CapturedNs::User(_) => NsKind::User,
+            CapturedNs::Pid(_) => NsKind::Pid,
+            CapturedNs::Net(_) => NsKind::Net,
+        }
+    }
+
+    pub(crate) fn owner_in_user_ns(&self) -> bool {
+        self.owner_in_user_ns
+    }
+
+    pub(crate) fn owner_user_ns(&self) -> &Arc<SpinLock<UserNsState>> {
+        &self.owner_user_ns
+    }
+
+    pub(crate) fn is_private(&self) -> bool {
+        match &self.ns {
+            CapturedNs::Mnt(ns) => ns.is_some(),
+            CapturedNs::Uts { is_private, .. } => *is_private,
+            CapturedNs::Ipc(ns) => ns.is_some(),
+            CapturedNs::User(_) => self.owner_in_user_ns,
+            CapturedNs::Pid(ns) => ns.is_some(),
+            CapturedNs::Net(ns) => ns.is_some(),
+        }
+    }
+
+    pub(crate) fn install(&self, task: &crate::process::Task) {
+        match &self.ns {
+            CapturedNs::Mnt(ns) => *task.mount_ns.lock_save_irq() = ns.clone(),
+            CapturedNs::Uts {
+                hostname,
+                domainname,
+                is_private,
+            } => {
+                *task.uts_hostname.lock_save_irq() = hostname.clone();
+                *task.uts_domainname.lock_save_irq() = domainname.clone();
+                task.uts_is_private.store(*is_private, Ordering::Release);
+            }
+            CapturedNs::Ipc(ns) => *task.ipc_ns.lock_save_irq() = ns.clone(),
+            CapturedNs::User(ns) => {
+                *task.user_ns.lock_save_irq() = ns.clone();
+                task.in_user_ns
+                    .store(self.owner_in_user_ns, Ordering::Release);
+            }
+            CapturedNs::Pid(ns) => *task.pid_ns_for_children.lock_save_irq() = ns.clone(),
+            CapturedNs::Net(ns) => *task.net_ns.lock_save_irq() = ns.clone(),
+        }
+    }
+}
+
+#[async_trait]
+impl Inode for ProcNsFileInode {
+    fn id(&self) -> InodeId {
+        self.id
+    }
+
+    async fn read_at(&self, _offset: u64, _buf: &mut [u8]) -> elysia_lib::error::Result<usize> {
+        Ok(0)
+    }
+
+    async fn getattr(&self) -> elysia_lib::error::Result<FileAttr> {
+        let mut attr = static_attr(FileType::File, 0o444);
+        attr.id = self.id;
+        Ok(attr)
+    }
+
+    async fn lookup(&self, _name: &str) -> elysia_lib::error::Result<Arc<dyn Inode>> {
+        Err(FsError::NotADirectory.into())
+    }
+
+    async fn readdir(&self, _start_offset: u64) -> elysia_lib::error::Result<Box<dyn DirStream>> {
+        Err(FsError::NotADirectory.into())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 
@@ -372,8 +507,18 @@ impl Inode for ProcTaskFileInode {
     }
 
     async fn follow_link(&self) -> elysia_lib::error::Result<Option<Arc<dyn Inode>>> {
-        Ok(self.file_type.is_ns_link().then(|| {
-            crate::drivers::fs::proc::ProcTextFile::new(self.id, 0o444, Vec::new) as Arc<dyn Inode>
-        }))
+        if !self.file_type.is_ns_link() {
+            return Ok(None);
+        }
+        if matches!(self.file_type, TaskFileType::NsCgroup) {
+            return Ok(Some(
+                crate::drivers::fs::proc::ProcTextFile::new(self.id, 0o444, Vec::new)
+                    as Arc<dyn Inode>,
+            ));
+        }
+        let task = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
+        let ns_inode = ProcNsFileInode::capture(self.id, &task, self.file_type)
+            .ok_or(KernelError::InvalidValue)?;
+        Ok(Some(Arc::new(ns_inode) as Arc<dyn Inode>))
     }
 }
