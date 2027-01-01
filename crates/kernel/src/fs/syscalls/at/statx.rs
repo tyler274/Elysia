@@ -40,6 +40,7 @@ pub async fn sys_statx(
         (flags.contains(AtFlags::AT_EMPTY_PATH) && path.as_str().is_empty() && !dirfd.is_atcwd())
             .then(|| {
                 task.fd_table
+                    .shared()
                     .lock_save_irq()
                     .get(dirfd)
                     .and_then(|f| f.path().filter(|p| p.is_absolute()).map(ToOwned::to_owned))

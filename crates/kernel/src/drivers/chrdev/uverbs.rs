@@ -346,7 +346,7 @@ impl AsyncFdSlot for EventFdSlot {
 impl UverbsFileOps {
     async fn get_context(&mut self, response: u64, core_out: usize) -> Result<()> {
         let slot = EventFdSlot {
-            table: Arc::clone(&current_work().fd_table),
+            table: current_work().fd_table.shared(),
             reserved: None,
         };
         self.file
@@ -454,6 +454,7 @@ impl FileOps for UverbsFileOps {
                 let task = current_work();
                 let open = task
                     .fd_table
+                    .shared()
                     .lock_save_irq()
                     .get(Fd(req.fd))
                     .ok_or(KernelError::BadFd)?;

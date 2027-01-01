@@ -249,7 +249,7 @@ impl ProcTaskFileInode {
                     name.as_str(),
                     &state.to_string(),
                     task.process.tgid.value(),
-                    task.fd_table.lock_save_irq().len(),
+                    task.fd_table.shared().lock_save_irq().len(),
                     task.tid.value(),
                     task.process.tasks.lock_save_irq().len(),
                     CapMasks {
@@ -308,8 +308,8 @@ impl ProcTaskFileInode {
                     start_brk: vm.start_brk().value(),
                 })
             }
-            TaskFileType::Cwd => task.cwd.lock_save_irq().1.as_str().to_string(),
-            TaskFileType::Root => task.root.lock_save_irq().1.as_str().to_string(),
+            TaskFileType::Cwd => task.cwd.get().1.as_str().to_string(),
+            TaskFileType::Root => task.root.get().1.as_str().to_string(),
             TaskFileType::Maps => {
                 let proc_vm = task.vm.shared_vm();
                 let mut vm = proc_vm.lock_save_irq();
@@ -489,8 +489,8 @@ impl Inode for ProcTaskFileInode {
     async fn readlink(&self) -> elysia_lib::error::Result<PathBuf> {
         let task = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
         match self.file_type {
-            TaskFileType::Cwd => Ok(task.cwd.lock_save_irq().1.clone()),
-            TaskFileType::Root => Ok(task.root.lock_save_irq().1.clone()),
+            TaskFileType::Cwd => Ok(task.cwd.get().1),
+            TaskFileType::Root => Ok(task.root.get().1),
             TaskFileType::Exe => task
                 .process
                 .executable

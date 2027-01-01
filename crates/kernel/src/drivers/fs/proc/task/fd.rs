@@ -48,6 +48,7 @@ impl Inode for ProcFdInode {
         let fd: i32 = name.parse().map_err(|_| FsError::NotFound)?;
         let task = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
         task.fd_table
+            .shared()
             .lock_save_irq()
             .get(Fd(fd))
             .ok_or(FsError::NotFound)?;
@@ -57,7 +58,8 @@ impl Inode for ProcFdInode {
 
     async fn readdir(&self, start_offset: u64) -> Result<Box<dyn DirStream>> {
         let task = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
-        let fd_table = task.fd_table.lock_save_irq();
+        let _fd_table_arc = task.fd_table.shared();
+        let Nonefd_table = _fd_table_arc.lock_save_irq();
         let mut entries = Vec::new();
         for fd in fd_table.open_fds() {
             let fd_str = fd.to_string();
@@ -99,6 +101,7 @@ impl ProcFdFile {
         let task = find_task_by_tid(self.tid).ok_or(FsError::NotFound)?;
         check_ptrace_or_vm_access(&current_work(), &task, security::ptrace::PtraceMode::Read)?;
         task.fd_table
+            .shared()
             .lock_save_irq()
             .get(Fd(self.fd))
             .ok_or_else(|| FsError::NotFound.into())

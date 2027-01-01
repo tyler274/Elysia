@@ -826,7 +826,7 @@ impl FileOps for DrmFileOps {
                 // Reserve, copy, then install, as Linux `get_unused_fd_flags` and
                 // `fd_install`: a faulting or cancelled copy drops `reserved`,
                 // releasing the number without closing anything reused.
-                let reserved = ReservedFd::reserve(current_work().fd_table.clone())?;
+                let reserved = ReservedFd::reserve(current_work().fd_table.shared())?;
                 req.fd = reserved.fd().as_raw();
                 copy_to_user(TUA::<DrmPrimeHandle>::from_value(argp), req).await?;
                 let _ = reserved.install(file, fd_flags);
@@ -841,6 +841,7 @@ impl FileOps for DrmFileOps {
                 .consume();
                 let file = current_work()
                     .fd_table
+                    .shared()
                     .lock_save_irq()
                     .get(Fd(req.fd))
                     .ok_or(KernelError::BadFd)?;

@@ -19,7 +19,7 @@ pub async fn sys_truncate(ctx: &ProcessCtx, path: TUA<c_char>, new_size: usize) 
     let task = ctx.shared().clone();
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
 
-    let root = task.root.lock_save_irq().0.clone();
+    let root = task.root.get().0;
     let file = VFS
         .open(
             path,
@@ -44,6 +44,7 @@ pub async fn sys_ftruncate(ctx: &ProcessCtx, fd: Fd, new_size: usize) -> Result<
     let task = ctx.shared().clone();
     let fd = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .get_checked(fd, security::capsicum::Rights::WRITE)?;
     VFS.check_mount_writable(fd.mnt_id(), &task)?;
@@ -91,6 +92,7 @@ pub async fn sys_fallocate(
     let task = ctx.shared().clone();
     let file = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .get_checked(fd, security::capsicum::Rights::WRITE)?;
     if (file.flags().await.bits() & 3) == OpenFlags::O_RDONLY.bits() {

@@ -298,6 +298,7 @@ pub async fn sys_epoll_create1(ctx: &ProcessCtx, flags: u32) -> Result<usize> {
     };
     let fd = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .insert_with_flags(file, fd_flags)?;
     Ok(fd.as_raw() as usize)
@@ -315,7 +316,8 @@ pub(crate) fn prune_closed_files(task: &crate::process::Task, closed: &[(Fd, Arc
         return;
     }
     let (tables, to_prune) = {
-        let fds = task.fd_table.lock_save_irq();
+        let _fds_arc = task.fd_table.shared();
+        let Nonefds = _fds_arc.lock_save_irq();
         let tables: Vec<_> = fds
             .iter_entries()
             .filter_map(|(_, f)| {
@@ -362,7 +364,8 @@ pub async fn sys_epoll_ctl(
 ) -> Result<usize> {
     let task = ctx.shared();
     let (epoll_file, target_file) = {
-        let fds = task.fd_table.lock_save_irq();
+        let _fds_arc = task.fd_table.shared();
+        let Nonefds = _fds_arc.lock_save_irq();
         (
             fds.get(epfd).ok_or(KernelError::BadFd)?,
             fds.get(fd).ok_or(KernelError::BadFd)?,
@@ -451,6 +454,7 @@ async fn epoll_pwait_inner(
     let task = ctx.shared();
     let epoll_file = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(epfd)
         .ok_or(KernelError::BadFd)?;

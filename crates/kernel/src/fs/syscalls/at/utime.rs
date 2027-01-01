@@ -39,6 +39,7 @@ pub async fn sys_utimensat(
     let (node, mnt_id) = if path.is_null() {
         let file = task
             .fd_table
+            .shared()
             .lock_save_irq()
             .get(dirfd)
             .ok_or(KernelError::BadFd)?;

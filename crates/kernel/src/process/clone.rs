@@ -148,21 +148,21 @@ pub async fn sys_clone(
         };
 
         let files = if flags.contains(CloneFlags::CLONE_FILES) {
-            current_task.fd_table.clone()
+            current_task.fd_table.clone_shared()
         } else {
-            Arc::new(SpinLock::new(current_task.fd_table.lock_save_irq().clone()))
+            current_task.fd_table.clone_private()
         };
 
         let cwd = if flags.contains(CloneFlags::CLONE_FS) {
-            current_task.cwd.clone()
+            current_task.cwd.clone_shared()
         } else {
-            Arc::new(SpinLock::new(current_task.cwd.lock_save_irq().clone()))
+            current_task.cwd.clone_private()
         };
 
         let root = if flags.contains(CloneFlags::CLONE_FS) {
-            current_task.root.clone()
+            current_task.root.clone_shared()
         } else {
-            Arc::new(SpinLock::new(current_task.root.lock_save_irq().clone()))
+            current_task.root.clone_private()
         };
 
         let ptrace = if flags.contains(CloneFlags::CLONE_PTRACE) || should_trace_new_tsk {
@@ -362,10 +362,6 @@ pub async fn sys_clone(
         }
     };
 
-    if flags.contains(CloneFlags::CLONE_FILES) && !flags.contains(CloneFlags::CLONE_THREAD) {
-        new_task.fd_table.lock_save_irq().acquire_tg_owner();
-    }
-
     if flags.contains(CloneFlags::CLONE_VFORK) {
         new_task.process.start_vfork();
     }
@@ -402,6 +398,7 @@ pub async fn sys_clone(
         let pidfd = ctx
             .shared()
             .fd_table
+            .shared()
             .lock_save_irq()
             .insert_with_flags(pidfd_file, crate::process::fd_table::FdFlags::CLOEXEC)?;
         copy_to_user(parent_tidptr, pidfd.as_raw() as u32).await?;

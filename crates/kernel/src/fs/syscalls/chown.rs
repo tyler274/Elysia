@@ -16,6 +16,7 @@ pub async fn sys_fchown(ctx: &ProcessCtx, fd: Fd, owner: i32, group: i32) -> Res
     let task = ctx.shared().clone();
     let file = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?;

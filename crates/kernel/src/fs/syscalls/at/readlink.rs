@@ -54,10 +54,12 @@ pub async fn sys_readlinkat(
         }
         let file = if cap_mode {
             task.fd_table
+                .shared()
                 .lock_save_irq()
                 .get_checked(dirfd, Rights::FSTAT)?
         } else {
             task.fd_table
+                .shared()
                 .lock_save_irq()
                 .get(dirfd)
                 .ok_or(KernelError::BadFd)?

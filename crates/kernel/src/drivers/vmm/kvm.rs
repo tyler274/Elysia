@@ -1366,6 +1366,7 @@ impl FileOps for KvmSystemFileOps {
                 ));
                 let fd = current_work()
                     .fd_table
+                    .shared()
                     .lock_save_irq()
                     .insert_with_flags(file, FdFlags::CLOEXEC)?;
                 Ok(fd.as_raw() as usize)
@@ -1538,6 +1539,7 @@ impl FileOps for KvmVmFileOps {
                 }
                 let file = current_work()
                     .fd_table
+                    .shared()
                     .lock_save_irq()
                     .get(Fd(raw_fd))
                     .ok_or(KernelError::BadFd)?;
@@ -1583,7 +1585,8 @@ impl FileOps for KvmVmFileOps {
                 }
                 let (file, resample) = {
                     let cur = current_work();
-                    let fd_tbl = cur.fd_table.lock_save_irq();
+                    let _fd_tbl_arc = cur.fd_table.shared();
+                    let Nonefd_tbl = _fd_tbl_arc.lock_save_irq();
                     let file = fd_tbl.get(Fd(raw_fd)).ok_or(KernelError::BadFd)?;
                     let resample = if (flags & KVM_IRQFD_FLAG_RESAMPLE) != 0 {
                         if resample_raw < 0 {
@@ -1638,6 +1641,7 @@ impl FileOps for KvmVmFileOps {
                 ));
                 let fd = current_work()
                     .fd_table
+                    .shared()
                     .lock_save_irq()
                     .insert_with_flags(file, FdFlags::CLOEXEC)?;
                 Ok(fd.as_raw() as usize)

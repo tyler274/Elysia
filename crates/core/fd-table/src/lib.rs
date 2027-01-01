@@ -57,6 +57,8 @@ pub struct CloseRangePlan {
     pub first: u32,
     /// Inclusive end of range.
     pub last: u32,
+    /// Unshare the descriptor table before modifying entries (`CLOSE_RANGE_UNSHARE`).
+    pub unshare: bool,
     /// Target descriptors outside `[first, last]` instead of inside.
     pub except: bool,
     /// Close only descriptors with `FD_CLOEXEC`.
@@ -81,10 +83,64 @@ pub fn parse_close_range(
     Ok(CloseRangePlan {
         first,
         last,
+        unshare: flags.contains(CloseRangeFlags::CLOSE_RANGE_UNSHARE),
         except: flags.contains(CloseRangeFlags::CLOSE_RANGE_EXCEPT),
         cloexec_only: flags.contains(CloseRangeFlags::CLOSE_RANGE_CLOEXEC_ONLY),
         set_cloexec: flags.contains(CloseRangeFlags::CLOSE_RANGE_CLOEXEC),
     })
+}
+
+/// Pure-safe ownership state machine for a potentially shared [`FdTable`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FdTableOwner {
+    owners: usize,
+}
+
+impl Default for FdTableOwner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FdTableOwner {
+    /// Creates an ownership counter initialized to a single owner (`1`).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { owners: 1 }
+    }
+
+    /// Returns the current number of active handles sharing the table.
+    #[must_use]
+    pub const fn count(self) -> usize {
+        self.owners
+    }
+
+    /// Records a new handle sharing the table (saturating at `usize::MAX`).
+    pub fn acquire(&mut self) {
+        self.owners = self.owners.saturating_add(1);
+    }
+
+    /// Detaches one owner when `count() > 1`, returning `true` when the caller
+    /// should clone into a fresh table (`owners == 1`). Returns `false` if this
+    /// handle is already the sole owner (`count() <= 1`).
+    pub fn split_for_unshare(&mut self) -> bool {
+        if self.owners > 1 {
+            self.owners -= 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Releases one owner without underflowing. Returns `true` iff this release
+    /// dropped the count from `1` to `0` (meaning the caller must drain the table).
+    pub fn release(&mut self) -> bool {
+        if self.owners == 0 {
+            return false;
+        }
+        self.owners -= 1;
+        self.owners == 0
+    }
 }
 
 /// Errors produced by pure-safe [`FdTable`] operations.
@@ -848,10 +904,53 @@ mod tests {
             CloseRangePlan {
                 first: 3,
                 last: 10,
+                unshare: false,
                 except: true,
                 cloexec_only: true,
                 set_cloexec: false,
             }
+        );
+        let u0 = parse_close_range(
+            3,
+            u32::MAX,
+            CloseRangeFlags::CLOSE_RANGE_UNSHARE.bits() as i32,
+        )
+        .unwrap();
+        assert!(u0.unshare && !u0.set_cloexec && !u0.except && !u0.cloexec_only);
+        let u_clo = parse_close_range(
+            3,
+            10,
+            (CloseRangeFlags::CLOSE_RANGE_UNSHARE | CloseRangeFlags::CLOSE_RANGE_CLOEXEC).bits()
+                as i32,
+        )
+        .unwrap();
+        assert!(u_clo.unshare && u_clo.set_cloexec && !u_clo.except && !u_clo.cloexec_only);
+        let u_exc = parse_close_range(
+            0,
+            2,
+            (CloseRangeFlags::CLOSE_RANGE_UNSHARE | CloseRangeFlags::CLOSE_RANGE_EXCEPT).bits()
+                as i32,
+        )
+        .unwrap();
+        assert!(u_exc.unshare && u_exc.except && !u_exc.set_cloexec && !u_exc.cloexec_only);
+        let u_co = parse_close_range(
+            3,
+            10,
+            (CloseRangeFlags::CLOSE_RANGE_UNSHARE | CloseRangeFlags::CLOSE_RANGE_CLOEXEC_ONLY)
+                .bits() as i32,
+        )
+        .unwrap();
+        assert!(u_co.unshare && u_co.cloexec_only && !u_co.set_cloexec && !u_co.except);
+        assert_eq!(
+            parse_close_range(
+                0,
+                5,
+                (CloseRangeFlags::CLOSE_RANGE_UNSHARE
+                    | CloseRangeFlags::CLOSE_RANGE_CLOEXEC
+                    | CloseRangeFlags::CLOSE_RANGE_CLOEXEC_ONLY)
+                    .bits() as i32,
+            ),
+            Err(FdTableError::InvalidValue)
         );
         assert_eq!(
             parse_close_range(
@@ -867,5 +966,25 @@ mod tests {
             parse_close_range(0, 5, 1 << 20),
             Err(FdTableError::InvalidValue)
         );
+    }
+
+    #[test]
+    fn fd_table_owner_lifecycle_rules() {
+        let mut o = FdTableOwner::new();
+        assert_eq!(o.count(), 1);
+        assert!(!o.split_for_unshare());
+        assert_eq!(o.count(), 1);
+        o.acquire();
+        assert_eq!(o.count(), 2);
+        assert!(o.split_for_unshare());
+        assert_eq!(o.count(), 1);
+        o.acquire();
+        assert_eq!(o.count(), 2);
+        assert!(!o.release());
+        assert_eq!(o.count(), 1);
+        assert!(o.release());
+        assert_eq!(o.count(), 0);
+        assert!(!o.release());
+        assert_eq!(o.count(), 0);
     }
 }

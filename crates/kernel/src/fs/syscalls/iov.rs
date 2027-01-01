@@ -26,6 +26,7 @@ pub async fn sys_writev(
     let task = ctx.shared().clone();
     let file = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .get_checked(fd, security::capsicum::Rights::WRITE)?;
 
@@ -60,6 +61,7 @@ pub async fn sys_readv(
     let file = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .get_checked(fd, security::capsicum::Rights::READ)?;
 
@@ -107,7 +109,7 @@ pub async fn sys_pwritev2(
     _flags: u32, // TODO: implement these flags
 ) -> Result<usize> {
     let task = ctx.shared().clone();
-    let file = task.fd_table.lock_save_irq().get_checked(
+    let file = task.fd_table.shared().lock_save_irq().get_checked(
         fd,
         security::capsicum::Rights::WRITE.union(security::capsicum::Rights::SEEK),
     )?;
@@ -142,7 +144,7 @@ pub async fn sys_preadv2(
     offset: u64,
     _flags: u32,
 ) -> Result<usize> {
-    let file = ctx.shared().fd_table.lock_save_irq().get_checked(
+    let file = ctx.shared().fd_table.shared().lock_save_irq().get_checked(
         fd,
         security::capsicum::Rights::READ.union(security::capsicum::Rights::SEEK),
     )?;

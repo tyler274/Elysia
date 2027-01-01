@@ -205,6 +205,7 @@ pub async fn sys_memfd_create(ctx: &ProcessCtx, _name: TUA<c_char>, flags: u32) 
     Ok(ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .insert_with_flags(Arc::new(open_file), fd_flags)?
         .as_raw() as usize)

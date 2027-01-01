@@ -182,7 +182,8 @@ pub async fn sys_mmap(
         // Any file mapping needs `MMAP_R`, even `PROT_NONE`, as FreeBSD's
         // `CAP_MMAP` does.
         let file = {
-            let fds = ctx.shared().fd_table.lock_save_irq();
+            let _fds_arc = ctx.shared().fd_table.shared();
+            let Nonefds = _fds_arc.lock_save_irq();
             fds.rights(fd)?
                 .check_mmap(
                     true,

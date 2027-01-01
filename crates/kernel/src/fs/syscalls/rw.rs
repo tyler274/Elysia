@@ -22,6 +22,7 @@ pub async fn sys_write(ctx: &ProcessCtx, fd: Fd, user_buf: UA, count: usize) -> 
     let task = ctx.shared().clone();
     let file = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .get_checked(fd, security::capsicum::Rights::WRITE)?;
     validate_user_buf(user_buf, count)?;
@@ -46,6 +47,7 @@ pub async fn sys_read(ctx: &ProcessCtx, fd: Fd, user_buf: UA, count: usize) -> R
     let file = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .get_checked(fd, security::capsicum::Rights::READ)?;
     validate_user_buf(user_buf, count)?;
@@ -69,7 +71,7 @@ pub async fn sys_pwrite64(
     offset: u64,
 ) -> Result<usize> {
     let task = ctx.shared().clone();
-    let file = task.fd_table.lock_save_irq().get_checked(
+    let file = task.fd_table.shared().lock_save_irq().get_checked(
         fd,
         security::capsicum::Rights::WRITE.union(security::capsicum::Rights::SEEK),
     )?;
@@ -94,7 +96,7 @@ pub async fn sys_pread64(
     count: usize,
     offset: u64,
 ) -> Result<usize> {
-    let file = ctx.shared().fd_table.lock_save_irq().get_checked(
+    let file = ctx.shared().fd_table.shared().lock_save_irq().get_checked(
         fd,
         security::capsicum::Rights::READ.union(security::capsicum::Rights::SEEK),
     )?;

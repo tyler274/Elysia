@@ -407,6 +407,7 @@ pub async fn sys_perf_event_open(
         let _ = ctx
             .shared()
             .fd_table
+            .shared()
             .lock_save_irq()
             .get(Fd(group_fd))
             .ok_or(KernelError::BadFd)?;
@@ -450,6 +451,7 @@ pub async fn sys_perf_event_open(
     };
     let fd = current_work()
         .fd_table
+        .shared()
         .lock_save_irq()
         .insert_with_flags(file, fd_flags)?;
     let _ = Duration::from_nanos(0);

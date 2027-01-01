@@ -27,6 +27,7 @@ pub async fn sys_ioctl(ctx: &ProcessCtx, fd: Fd, request: usize, arg: usize) -> 
         FIOCLEX => {
             ctx.shared()
                 .fd_table
+                .shared()
                 .lock_save_irq()
                 .add_flags(fd, FdFlags::CLOEXEC)?;
             return Ok(0);
@@ -34,6 +35,7 @@ pub async fn sys_ioctl(ctx: &ProcessCtx, fd: Fd, request: usize, arg: usize) -> 
         FIONCLEX => {
             ctx.shared()
                 .fd_table
+                .shared()
                 .lock_save_irq()
                 .remove_flags(fd, FdFlags::CLOEXEC)?;
             return Ok(0);
@@ -43,6 +45,7 @@ pub async fn sys_ioctl(ctx: &ProcessCtx, fd: Fd, request: usize, arg: usize) -> 
             let file = ctx
                 .shared()
                 .fd_table
+                .shared()
                 .lock_save_irq()
                 .get(fd)
                 .ok_or(KernelError::BadFd)?;
@@ -59,6 +62,7 @@ pub async fn sys_ioctl(ctx: &ProcessCtx, fd: Fd, request: usize, arg: usize) -> 
             let file = ctx
                 .shared()
                 .fd_table
+                .shared()
                 .lock_save_irq()
                 .get(fd)
                 .ok_or(KernelError::BadFd)?;
@@ -81,6 +85,7 @@ pub async fn sys_ioctl(ctx: &ProcessCtx, fd: Fd, request: usize, arg: usize) -> 
             let file = ctx
                 .shared()
                 .fd_table
+                .shared()
                 .lock_save_irq()
                 .get(fd)
                 .ok_or(KernelError::BadFd)?;
@@ -97,7 +102,8 @@ pub async fn sys_ioctl(ctx: &ProcessCtx, fd: Fd, request: usize, arg: usize) -> 
     }
 
     let file = {
-        let fds = ctx.shared().fd_table.lock_save_irq();
+        let _fds_arc = ctx.shared().fd_table.shared();
+        let Nonefds = _fds_arc.lock_save_irq();
         fds.rights(fd)?
             .check_ioctl(request)
             .map_err(crate::process::capsicum::errno)?;

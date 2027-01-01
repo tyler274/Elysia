@@ -269,6 +269,7 @@ pub async fn sys_signalfd4(
         let fd = ctx
             .shared()
             .fd_table
+            .shared()
             .lock_save_irq()
             .insert_with_flags(file, fd_flags)?;
         Ok(fd.0 as usize)
@@ -277,6 +278,7 @@ pub async fn sys_signalfd4(
         let file_arc = ctx
             .shared()
             .fd_table
+            .shared()
             .lock_save_irq()
             .get(fd)
             .ok_or(KernelError::BadFd)?;
@@ -293,6 +295,7 @@ pub async fn sys_signalfd4(
         if !fd_flags.is_empty() {
             ctx.shared()
                 .fd_table
+                .shared()
                 .lock_save_irq()
                 .add_flags(fd, fd_flags)?;
         }

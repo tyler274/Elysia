@@ -953,7 +953,7 @@ impl VFS {
         task: &Arc<Task>,
         enter_final: bool,
     ) -> Result<(Arc<dyn Inode>, u64)> {
-        let r = task.root.lock_save_irq().0.clone();
+        let r = task.root.get().0;
         let (mut chain, _, mnt_id) = self
             .walk_raw(path, r, true, enter_final, mount::ROOT_MOUNT_ID, Some(task))
             .await?;
@@ -1072,8 +1072,7 @@ impl VFS {
                         break;
                     }
                     if cur_mnt == mount::ROOT_MOUNT_ID
-                        && task
-                            .is_some_and(|t| Arc::ptr_eq(&current_inode, &t.root.lock_save_irq().0))
+                        && task.is_some_and(|t| Arc::ptr_eq(&current_inode, &t.root.get().0))
                     {
                         break;
                     }
@@ -1126,7 +1125,7 @@ impl VFS {
                     mount_stack.clear();
                     cur_mnt = mount::ROOT_MOUNT_ID;
                     current_inode = task
-                        .map(|t| t.root.lock_save_irq().0.clone())
+                        .map(|t| t.root.get().0)
                         .unwrap_or_else(|| self.root_inode());
                 }
                 continue;
@@ -1158,11 +1157,11 @@ impl VFS {
         follow_last_sym: bool,
         task: &Arc<Task>,
     ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>, u64)> {
-        let task_root = task.root.lock_save_irq().0.clone();
+        let task_root = task.root.get().0;
         let (root, cwd, start_mnt) = if path.is_absolute() {
             (task_root.clone(), None, mount::ROOT_MOUNT_ID)
         } else {
-            let (inode, at) = task.cwd.lock_save_irq().clone();
+            let (inode, at) = task.cwd.get();
             let cwd = Arc::ptr_eq(&inode, &root).then_some(at);
             (root, cwd, start_mnt)
         };
@@ -1552,7 +1551,7 @@ impl VFS {
             xattr::XattrResolveBase::Root => &task.root,
             xattr::XattrResolveBase::Cwd => &task.cwd,
         };
-        slot.lock_save_irq().0.clone()
+        slot.get().0
     }
 
     pub async fn create_socket_at_from_mnt(
@@ -1586,7 +1585,7 @@ impl VFS {
         let start_mnt = if path.is_absolute() {
             mount::ROOT_MOUNT_ID
         } else {
-            let cwd = alloc::string::String::from(task.cwd.lock_save_irq().1.as_str());
+            let cwd = alloc::string::String::from(task.cwd.get().1.as_str());
             self.resolve_start_mnt(Some(&cwd), task).await
         };
         let mask = *task.process.umask.lock_save_irq() as u16;

@@ -44,7 +44,8 @@ fn parse_scm_rights(ctx: &ProcessCtx, control: &[u8]) -> Result<Vec<PassedFd>> {
     if raw_fds.is_empty() {
         return Ok(Vec::new());
     }
-    let fd_table = ctx.shared().fd_table.lock_save_irq();
+    let _fd_table_arc = ctx.shared().fd_table.shared();
+    let Nonefd_table = _fd_table_arc.lock_save_irq();
     raw_fds
         .into_iter()
         .map(|f| fd_table.get_passed(Fd(f)))
@@ -344,7 +345,8 @@ pub async fn sys_recvmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) 
             }
             let mut installed_fds = Vec::with_capacity(fit_count);
             if fit_count > 0 {
-                let mut fd_table = ctx.shared().fd_table.lock_save_irq();
+                let _fd_table_arc = ctx.shared().fd_table.shared();
+                let mut fd_table = _fd_table_arc.lock_save_irq();
                 for f in rights.into_iter().take(fit_count) {
                     match fd_table.insert_passed(f, fd_flags) {
                         Ok(new_fd) => installed_fds.push(new_fd.as_raw()),
@@ -362,7 +364,8 @@ pub async fn sys_recvmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) 
             }
             if !out_ctrl.is_empty() {
                 if let Err(e) = copy_to_user_slice(&out_ctrl, msg_control).await {
-                    let mut tbl = ctx.shared().fd_table.lock_save_irq();
+                    let _tbl_arc = ctx.shared().fd_table.shared();
+                    let mut tbl = _tbl_arc.lock_save_irq();
                     let rm: Vec<_> = installed_fds
                         .into_iter()
                         .filter_map(|fd| tbl.remove(Fd(fd)))

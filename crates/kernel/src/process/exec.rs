@@ -263,7 +263,7 @@ async fn exec_elf(
     let exec_abs = if path.is_absolute() {
         path.to_owned()
     } else {
-        let cwd = ctx.shared().cwd.lock_save_irq().1.clone();
+        let cwd = ctx.shared().cwd.get().1;
         elysia_lib::fs::pathbuf::PathBuf::from(prctl::statmount_openat2::normalize_abs_path(
             Some(cwd.as_str()),
             path.as_str(),
@@ -371,9 +371,9 @@ async fn exec_elf(
     // and drops inherited reservations), then swap it in. Stale pre-exec
     // reservations carry the old generation and cannot install into or release
     // a same-numbered slot in the replacement table.
-    let mut fd_table = ctx.shared().fd_table.lock_save_irq().clone();
+    let mut fd_table = ctx.shared().fd_table.shared().lock_save_irq().clone();
     fd_table.close_cloexec_entries().await;
-    *ctx.shared().fd_table.lock_save_irq() = fd_table;
+    drop(ctx.shared().fd_table.replace_private(fd_table));
     *ctx.shared().process.executable.lock_save_irq() = Some(path.to_owned());
     *ctx.shared().i_timers.lock_save_irq() = ITimers::default();
 
@@ -660,7 +660,7 @@ pub async fn sys_execve(
     }
 
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
-    let cwd = task.cwd.lock_save_irq().0.clone();
+    let cwd = task.cwd.get().0;
     let inode = VFS.resolve_exec(path, cwd, &task).await?;
 
     kernel_exec(ctx, path, inode, argv, envp).await?;

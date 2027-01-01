@@ -236,6 +236,7 @@ impl OpenableDevice for TtyDev {
         // TODO: This should really open the controlling terminal of the session.
         Ok(current_work()
             .fd_table
+            .shared()
             .lock_save_irq()
             .get(Fd(0))
             .ok_or(FsError::NoDevice)?)

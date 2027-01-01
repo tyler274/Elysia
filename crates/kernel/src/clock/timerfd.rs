@@ -257,6 +257,7 @@ pub async fn sys_timerfd_create(ctx: &ProcessCtx, clockid: i32, flags: i32) -> R
     let fd = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .insert_with_flags(file, fd_flags)?;
     Ok(fd.as_raw() as usize)
@@ -270,6 +271,7 @@ async fn with_timerfd<T>(
     let file = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?;

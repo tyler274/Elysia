@@ -31,7 +31,7 @@ use elysia_lib::{
     },
     sync::waker_set::WakerSet,
 };
-use fd_table::FileDescriptorTable;
+use fd_table::FdTableHandle;
 use ptrace::PTrace;
 use thread_group::pid::PidT;
 use thread_group::signal::{AtomicSigSet, SigId};
@@ -231,16 +231,58 @@ pub struct ITimers {
     pub posix: itimer::PosixTimerTable,
 }
 
+/// Per-task handle to a potentially shared `(Inode, PathBuf)` entry (`cwd` or `root`).
+///
+/// Lock order is strictly acyclic: outer slot lock -> inner entry lock.
+pub struct FsEntryHandle {
+    slot: SpinLock<Arc<SpinLock<(Arc<dyn Inode>, PathBuf)>>>,
+}
+
+impl FsEntryHandle {
+    pub fn new(entry: (Arc<dyn Inode>, PathBuf)) -> Self {
+        Self {
+            slot: SpinLock::new(Arc::new(SpinLock::new(entry))),
+        }
+    }
+
+    pub fn clone_shared(&self) -> Self {
+        Self {
+            slot: SpinLock::new(self.slot.lock_save_irq().clone()),
+        }
+    }
+
+    pub fn clone_private(&self) -> Self {
+        Self::new(self.get())
+    }
+
+    pub fn get(&self) -> (Arc<dyn Inode>, PathBuf) {
+        let inner = self.slot.lock_save_irq().clone();
+        let entry = inner.lock_save_irq().clone();
+        entry
+    }
+
+    pub fn set(&self, entry: (Arc<dyn Inode>, PathBuf)) {
+        let inner = self.slot.lock_save_irq().clone();
+        *inner.lock_save_irq() = entry;
+    }
+
+    pub fn unshare(&self) {
+        let mut slot = self.slot.lock_save_irq();
+        let copy = slot.lock_save_irq().clone();
+        *slot = Arc::new(SpinLock::new(copy));
+    }
+}
+
 pub struct Task {
     pub tid: Tid,
     pub comm: Arc<SpinLock<Comm>>,
     pub process: Arc<ThreadGroup>,
     pub vm: Arc<VmHandle>,
-    pub cwd: Arc<SpinLock<(Arc<dyn Inode>, PathBuf)>>,
-    pub root: Arc<SpinLock<(Arc<dyn Inode>, PathBuf)>>,
+    pub cwd: FsEntryHandle,
+    pub root: FsEntryHandle,
     pub creds: SpinLock<Credentials>,
     pub i_timers: SpinLock<ITimers>,
-    pub fd_table: Arc<SpinLock<FileDescriptorTable>>,
+    pub fd_table: FdTableHandle,
     pub ptrace: SpinLock<PTrace>,
     pub ptrace_active: core::sync::atomic::AtomicBool,
     pub sig_mask: AtomicSigSet,

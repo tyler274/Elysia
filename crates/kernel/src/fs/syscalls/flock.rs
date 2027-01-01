@@ -74,6 +74,7 @@ pub async fn sys_fcntl_lock(ctx: &ProcessCtx, fd: Fd, op: u32, arg: usize) -> Re
     let task = ctx.shared();
     let file = task
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?;
@@ -151,6 +152,7 @@ pub async fn sys_flock(ctx: &ProcessCtx, fd: Fd, operation: i32) -> Result<usize
     let file = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?;

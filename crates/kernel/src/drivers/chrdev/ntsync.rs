@@ -135,6 +135,7 @@ impl NtsyncInstance {
         file_id.store(id, Ordering::Release);
         current_work()
             .fd_table
+            .shared()
             .lock_save_irq()
             .insert_with_flags(file, FdFlags::CLOEXEC)
     }
@@ -144,7 +145,8 @@ impl NtsyncInstance {
     /// own the same way.
     fn resolve(&self, fds: &[u32]) -> Result<Vec<ObjId>> {
         let work = current_work();
-        let table = work.fd_table.lock_save_irq();
+        let _table_arc = work.fd_table.shared();
+        let Nonetable = _table_arc.lock_save_irq();
         fds.iter()
             .map(|&raw| {
                 let fd = i32::try_from(raw).map_err(|_| KernelError::InvalidValue)?;

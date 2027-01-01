@@ -106,3 +106,83 @@ fn kani_fd_table_reserve_and_clone_clear_bit() {
         assert!(tbl.is_free(0));
     }
 }
+
+/// Proves `parse_close_range` validates `CLOSE_RANGE_UNSHARE` combinations and
+/// rejects unknown bits, conflicting flags, and inverted bounds (zero `kani::assume`).
+#[kani::proof]
+fn kani_parse_close_range_unshare_flags() {
+    let first: u32 = kani::any();
+    let last: u32 = kani::any();
+    let raw_flags: i32 = kani::any();
+    let bits = raw_flags as u32;
+    let allowed = CloseRangeFlags::all().bits();
+    let clo = CloseRangeFlags::CLOSE_RANGE_CLOEXEC.bits();
+    let clo_only = CloseRangeFlags::CLOSE_RANGE_CLOEXEC_ONLY.bits();
+    let exc = CloseRangeFlags::CLOSE_RANGE_EXCEPT.bits();
+    let unshare = CloseRangeFlags::CLOSE_RANGE_UNSHARE.bits();
+
+    match parse_close_range(first, last, raw_flags) {
+        Ok(plan) => {
+            assert_eq!(bits & !allowed, 0);
+            assert!((bits & (clo | clo_only)) != (clo | clo_only));
+            assert!(first <= last);
+            assert_eq!(plan.first, first);
+            assert_eq!(plan.last, last);
+            assert_eq!(plan.unshare, (bits & unshare) != 0);
+            assert_eq!(plan.except, (bits & exc) != 0);
+            assert_eq!(plan.cloexec_only, (bits & clo_only) != 0);
+            assert_eq!(plan.set_cloexec, (bits & clo) != 0);
+        }
+        Err(FdTableError::InvalidValue) => {
+            assert!(
+                (bits & !allowed) != 0
+                    || (bits & (clo | clo_only)) == (clo | clo_only)
+                    || first > last
+            );
+        }
+        Err(_) => unreachable!(),
+    }
+}
+
+/// Proves `FdTableOwner` never underflows, splits only when `count() > 1`, and
+/// signals drain strictly once when transitioning `1 -> 0` (zero `kani::assume`).
+#[kani::proof]
+#[kani::unwind(5)]
+fn kani_fd_table_owner_lifecycle_invariants() {
+    let mut owner = FdTableOwner::new();
+    let mut drains: usize = 0;
+
+    for _ in 0..4 {
+        let prev = owner.count();
+        let op: u8 = kani::any();
+        match op & 3 {
+            0 => {
+                owner.acquire();
+                assert!(owner.count() >= prev);
+            }
+            1 => {
+                let split = owner.split_for_unshare();
+                assert_eq!(split, prev > 1);
+                if split {
+                    assert_eq!(owner.count(), prev - 1);
+                    assert!(owner.count() >= 1);
+                } else {
+                    assert_eq!(owner.count(), prev);
+                }
+            }
+            _ => {
+                let should_drain = owner.release();
+                assert_eq!(should_drain, prev == 1);
+                if prev == 0 {
+                    assert_eq!(owner.count(), 0);
+                } else {
+                    assert_eq!(owner.count(), prev - 1);
+                }
+                if should_drain {
+                    drains += 1;
+                }
+            }
+        }
+    }
+    assert!(drains <= 1);
+}

@@ -43,7 +43,8 @@ pub async fn sys_copy_file_range(
 
     let (reader, writer) = {
         let task = ctx.shared();
-        let fds = task.fd_table.lock_save_irq();
+        let _fds_arc = task.fd_table.shared();
+        let Nonefds = _fds_arc.lock_save_irq();
 
         let reader = fds.get(fd_in).ok_or(KernelError::BadFd)?;
         let writer = fds.get(fd_out).ok_or(KernelError::BadFd)?;

@@ -176,6 +176,7 @@ pub async fn sys_pidfd_open(ctx: &ProcessCtx, pid: PidT, flags: u32) -> Result<u
     let fd = ctx
         .task()
         .fd_table
+        .shared()
         .lock_save_irq()
         .insert_with_flags(file, FdFlags::CLOEXEC)?;
 
@@ -197,6 +198,7 @@ pub async fn sys_pidfd_send_signal(
     let open_file = ctx
         .shared()
         .fd_table
+        .shared()
         .lock_save_irq()
         .get(pidfd)
         .ok_or(KernelError::BadFd)?;
