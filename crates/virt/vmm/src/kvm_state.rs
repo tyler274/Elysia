@@ -35,6 +35,8 @@ pub const KVM_CAP_IRQCHIP: usize = 0;
 pub const KVM_CAP_EXT_CPUID: usize = 7;
 /// `KVM_CAP_NR_VCPUS` capability ID (recommended vCPU count).
 pub const KVM_CAP_NR_VCPUS: usize = 9;
+/// `KVM_CAP_MP_STATE` capability ID.
+pub const KVM_CAP_MP_STATE: usize = 14;
 /// `KVM_CAP_IRQFD` capability ID.
 pub const KVM_CAP_IRQFD: usize = 32;
 /// `KVM_CAP_PIT2` capability ID.
@@ -76,6 +78,12 @@ pub const KVM_SET_LAPIC: usize = 0x4400_AE8F;
 pub const KVM_SET_CPUID2: usize = 0x4008_AE90;
 /// `KVM_GET_CPUID2` ioctl number.
 pub const KVM_GET_CPUID2: usize = 0xC008_AE91;
+/// `KVM_GET_MP_STATE` ioctl number.
+pub const KVM_GET_MP_STATE: usize = 0x8004_AE98;
+/// `KVM_SET_MP_STATE` ioctl number.
+pub const KVM_SET_MP_STATE: usize = 0x4004_AE99;
+/// `KVM_NMI` ioctl number.
+pub const KVM_NMI: usize = 0xAE9A;
 /// `KVM_GET_PIT2` ioctl number.
 pub const KVM_GET_PIT2: usize = 0x8070_AE9F;
 /// `KVM_SET_PIT2` ioctl number.
@@ -132,6 +140,10 @@ pub const MAX_IOEVENTFDS: usize = 64;
 pub const MAX_IRQFDS: usize = 64;
 /// Maximum irqchip GSI lines.
 pub const MAX_IRQCHIP_GSI: usize = 24;
+/// Recommended multi-vCPU count to advertise once SMP wiring lands in Track 28C.
+pub const KVM_DEFAULT_NR_VCPUS: usize = 8;
+/// Maximum supported multi-vCPU count per VM once SMP wiring lands in Track 28C.
+pub const KVM_MAX_VCPUS_SUPPORTED: usize = 64;
 /// Maximum memory slot size accepted in `KVM_SET_USER_MEMORY_REGION` (256 MiB).
 pub const MAX_KVM_MEM_REGION_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -913,6 +925,12 @@ mod tests {
         assert_eq!(check_kvm_extension(KVM_CAP_IRQCHIP), 1);
         assert_eq!(check_kvm_extension(KVM_CAP_NR_VCPUS), 1);
         assert_eq!(check_kvm_extension(KVM_CAP_MAX_VCPUS), 1);
+        assert_eq!(KVM_CAP_MP_STATE, 14);
+        assert_eq!(KVM_GET_MP_STATE, 0x8004_AE98);
+        assert_eq!(KVM_SET_MP_STATE, 0x4004_AE99);
+        assert_eq!(KVM_NMI, 0xAE9A);
+        assert_eq!(KVM_DEFAULT_NR_VCPUS, 8);
+        assert_eq!(KVM_MAX_VCPUS_SUPPORTED, 64);
         assert_eq!(
             check_kvm_extension(KVM_CAP_NESTED_STATE),
             KVM_STATE_NESTED_SVM_MAX_SIZE
