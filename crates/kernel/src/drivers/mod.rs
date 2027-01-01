@@ -59,6 +59,7 @@ pub enum ReservedMajors {
     Null = 1,
     Zero = 2,
     Random = 3,
+    Full = 4,
     Console = 5,
     Fb = 6,
     Uart = 10,
