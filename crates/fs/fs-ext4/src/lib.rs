@@ -210,6 +210,23 @@ impl DirStream for ReadDirWrapper {
     }
 }
 
+struct LockedReadDirWrapper<CPU: CpuOps> {
+    inner: ReadDirWrapper,
+    fs_ref: Weak<Ext4Filesystem<CPU>>,
+}
+
+#[async_trait]
+impl<CPU> DirStream for LockedReadDirWrapper<CPU>
+where
+    CPU: CpuOps + Send + Sync,
+{
+    async fn next_entry(&mut self) -> Result<Option<Dirent>> {
+        let fs = self.fs_ref.upgrade().ok_or(FsError::InvalidFs)?;
+        let _namespace = fs.namespace.lock().await;
+        self.inner.next_entry().await
+    }
+}
+
 enum InodeInner {
     Regular(File),
     Directory(Dir),
@@ -591,11 +608,14 @@ where
             return Err(KernelError::NotSupported);
         }
         let fs = self.fs_ref.upgrade().unwrap();
-        Ok(Box::new(ReadDirWrapper::new(
-            ReadDir::new_at_offset(fs.inner.clone(), &inner, self.path.clone(), start_offset)
-                .map_err(ext4_err)?,
-            fs.id(),
-        )))
+        Ok(Box::new(LockedReadDirWrapper {
+            inner: ReadDirWrapper::new(
+                ReadDir::new_at_offset(fs.inner.clone(), &inner, self.path.clone(), start_offset)
+                    .map_err(ext4_err)?,
+                fs.id(),
+            ),
+            fs_ref: self.fs_ref.clone(),
+        }))
     }
 
     async fn readlink(&self) -> Result<PathBuf> {

@@ -106,6 +106,33 @@ pub fn checked_bg_free_blocks_add(
     (next <= blocks_in_group).then_some(next)
 }
 
+/// Atomically computes paired `(next_bg_free, next_sb_free)` for a block
+/// allocation (`is_alloc = true`) or free (`is_alloc = false`), rejecting any
+/// out-of-range descriptor, superblock counter, underflow, or overflow before
+/// modifying on-disk metadata.
+pub fn checked_bg_free_blocks_delta(
+    bg_free: u32,
+    bg_limit: u32,
+    sb_free: u64,
+    sb_total: u64,
+    delta: u32,
+    is_alloc: bool,
+) -> Option<(u32, u64)> {
+    if sb_free > sb_total {
+        return None;
+    }
+    let sb_delta = u64::from(delta);
+    if is_alloc {
+        let next_bg = checked_bg_free_blocks_sub(bg_free, bg_limit, delta)?;
+        let next_sb = sb_free.checked_sub(sb_delta)?;
+        Some((next_bg, next_sb))
+    } else {
+        let next_bg = checked_bg_free_blocks_add(bg_free, bg_limit, delta)?;
+        let next_sb = sb_free.checked_add(sb_delta).filter(|&n| n <= sb_total)?;
+        Some((next_bg, next_sb))
+    }
+}
+
 /// Finds the first run of `n` consecutive zero (free) bits in `buf[..limit]`.
 pub(crate) fn find_first_n_free_in_buf(
     buf: &[u8],
@@ -163,6 +190,15 @@ impl Deref for BlockGroupDescriptorBytes {
 pub(crate) enum TruncatedChecksum {
     Truncated(u16),
     Full(u32),
+}
+
+impl TruncatedChecksum {
+    pub(crate) fn as_u32(self) -> u32 {
+        match self {
+            Self::Truncated(c) => u32::from(c),
+            Self::Full(c) => c,
+        }
+    }
 }
 
 impl From<&AtomicTruncatedChecksum> for TruncatedChecksum {
@@ -553,7 +589,7 @@ impl BlockGroupDescriptor {
 
     /// Map from a block group descriptor index to the absolute byte
     /// within the file where the descriptor starts.
-    fn get_start_byte(
+    pub(crate) fn get_start_byte(
         sb: &Superblock,
         bgd_index: BlockGroupIndex,
     ) -> Option<u64> {
@@ -683,6 +719,47 @@ mod tests {
         assert_eq!(checked_bg_free_blocks_sub(10, 32_768, 4), Some(6));
         assert_eq!(checked_bg_free_blocks_add(32_768, 32_768, 1), None);
         assert_eq!(checked_bg_free_blocks_add(612, 32_768, 4), Some(616));
+
+        // 4294967271 (u32::MAX - 24, observed in e2fsck on group #105) fails closed.
+        let underflow_105 = 4_294_967_271u32;
+        assert_eq!(
+            checked_bg_free_blocks_delta(
+                underflow_105,
+                32_768,
+                100,
+                1_000_000,
+                1,
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            checked_bg_free_blocks_delta(
+                underflow_105,
+                32_768,
+                100,
+                1_000_000,
+                1,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            checked_bg_free_blocks_delta(10, 32_768, 2, 1_000, 3, true),
+            None
+        );
+        assert_eq!(
+            checked_bg_free_blocks_delta(10, 32_768, 999, 1_000, 2, false),
+            None
+        );
+        assert_eq!(
+            checked_bg_free_blocks_delta(10, 32_768, 50, 1_000, 4, true),
+            Some((6, 46))
+        );
+        assert_eq!(
+            checked_bg_free_blocks_delta(6, 32_768, 46, 1_000, 4, false),
+            Some((10, 50))
+        );
     }
 
     #[test]

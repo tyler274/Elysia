@@ -147,6 +147,53 @@ fn bg_free_blocks_checked_math_never_underflows_or_exceeds_limit() {
 
 #[cfg(kani)]
 #[kani::proof]
+fn bg_free_blocks_delta_atomic_and_reversible() {
+    let bg_free: u32 = kani::any();
+    let bg_limit: u32 = kani::any();
+    let sb_free: u64 = kani::any();
+    let sb_total: u64 = kani::any();
+    let delta: u32 = kani::any();
+    let is_alloc: bool = kani::any();
+
+    let res = ext4plus::checked_bg_free_blocks_delta(
+        bg_free, bg_limit, sb_free, sb_total, delta, is_alloc,
+    );
+    let sb_delta = u64::from(delta);
+    if is_alloc {
+        let valid =
+            bg_free <= bg_limit && sb_free <= sb_total && delta <= bg_free && sb_delta <= sb_free;
+        assert_eq!(res.is_some(), valid);
+        if let Some((next_bg, next_sb)) = res {
+            assert_eq!(next_bg, bg_free - delta);
+            assert_eq!(next_sb, sb_free - sb_delta);
+            assert_eq!(
+                ext4plus::checked_bg_free_blocks_delta(
+                    next_bg, bg_limit, next_sb, sb_total, delta, false
+                ),
+                Some((bg_free, sb_free))
+            );
+        }
+    } else {
+        let valid = bg_free <= bg_limit
+            && sb_free <= sb_total
+            && u64::from(bg_free) + sb_delta <= u64::from(bg_limit)
+            && sb_free.checked_add(sb_delta).is_some_and(|n| n <= sb_total);
+        assert_eq!(res.is_some(), valid);
+        if let Some((next_bg, next_sb)) = res {
+            assert_eq!(next_bg, bg_free + delta);
+            assert_eq!(next_sb, sb_free + sb_delta);
+            assert_eq!(
+                ext4plus::checked_bg_free_blocks_delta(
+                    next_bg, bg_limit, next_sb, sb_total, delta, true
+                ),
+                Some((bg_free, sb_free))
+            );
+        }
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
 fn xattr_hash_matches_spec_and_zero_entry_short_circuits() {
     let name: [u8; 4] = [kani::any(), kani::any(), kani::any(), kani::any()];
     let val: [u8; 5] = [
@@ -193,6 +240,43 @@ mod tests {
         assert_eq!(
             ext4plus::checked_bg_free_blocks_add(0, limit, limit),
             Some(limit)
+        );
+    }
+
+    #[test]
+    fn bg_free_blocks_delta_rejects_underflow_and_sb_desync() {
+        let limit = 32_768u32;
+        assert_eq!(
+            ext4plus::checked_bg_free_blocks_delta(4_294_967_271, limit, 500, 10_000, 1, true),
+            None
+        );
+        assert_eq!(
+            ext4plus::checked_bg_free_blocks_delta(4_294_967_271, limit, 500, 10_000, 1, false),
+            None
+        );
+        assert_eq!(
+            ext4plus::checked_bg_free_blocks_delta(0, limit, 500, 10_000, 1, true),
+            None
+        );
+        assert_eq!(
+            ext4plus::checked_bg_free_blocks_delta(20, limit, 5, 10_000, 6, true),
+            None
+        );
+        assert_eq!(
+            ext4plus::checked_bg_free_blocks_delta(20, limit, 10_000, 10_000, 1, false),
+            None
+        );
+        assert_eq!(
+            ext4plus::checked_bg_free_blocks_delta(20, limit, 10_001, 10_000, 1, true),
+            None
+        );
+        assert_eq!(
+            ext4plus::checked_bg_free_blocks_delta(20, limit, 100, 10_000, 5, true),
+            Some((15, 95))
+        );
+        assert_eq!(
+            ext4plus::checked_bg_free_blocks_delta(15, limit, 95, 10_000, 5, false),
+            Some((20, 100))
         );
     }
 

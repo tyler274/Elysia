@@ -180,9 +180,9 @@ use sync::PtrPrimitive;
 use util::{u64_from_usize, usize_from_u32};
 
 pub use block_group::{
-    checked_bg_free_blocks_add, checked_bg_free_blocks_sub,
-    checked_used_inode_prefix, count_free_bitmap_bits, next_bg_id,
-    next_unused_inodes_count,
+    checked_bg_free_blocks_add, checked_bg_free_blocks_delta,
+    checked_bg_free_blocks_sub, checked_used_inode_prefix,
+    count_free_bitmap_bits, next_bg_id, next_unused_inodes_count,
 };
 pub use dir::is_dir_checksum_tail;
 pub use dir_entry::{DirEntry, DirEntryName, DirEntryNameError};
@@ -542,17 +542,97 @@ impl Ext4 {
         BitmapHandle::new(block_group.inode_bitmap_block(), true)
     }
 
+    /// Atomically commits a block bitmap update along with paired block-group
+    /// descriptor and superblock `free_blocks_count` deltas.
+    ///
+    /// Reserves both in-memory counters before touching storage, writes `bg`
+    /// exactly once with the updated bitmap checksum, and rolls back both
+    /// on-disk bitmap bytes and in-memory/on-disk counters on any write error.
+    #[expect(clippy::too_many_arguments)]
     #[maybe_async::maybe_async]
-    async fn update_block_bitmap_checksum(
+    async fn commit_block_bitmap_change(
         &self,
-        block_group_index: BlockGroupIndex,
-        bitmap_handle: BitmapHandle,
+        bg_id: BlockGroupIndex,
+        bg: &BlockGroupDescriptor,
+        limit: u32,
+        delta: u32,
+        is_alloc: bool,
+        block_bitmap_handle: BitmapHandle,
+        old_buf: &[u8],
+        new_buf: &[u8],
     ) -> Result<(), Ext4Error> {
-        let checksum =
-            bitmap_handle.calc_checksum(self, block_group_index).await?;
-        let block_group = self.get_block_group_descriptor(block_group_index);
-        block_group.set_block_bitmap_checksum(checksum);
-        block_group.write(self).await?;
+        let sb = &self.0.superblock;
+        checked_bg_free_blocks_delta(
+            bg.free_blocks_count(),
+            limit,
+            sb.free_blocks_count(),
+            sb.blocks_count(),
+            delta,
+            is_alloc,
+        )
+        .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
+
+        let bg_reserved = if is_alloc {
+            bg.checked_sub_free_blocks_count(limit, delta)
+        } else {
+            bg.checked_add_free_blocks_count(limit, delta)
+        };
+        bg_reserved.ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
+
+        let rollback_bg_count = || {
+            if is_alloc {
+                let _ = bg.checked_add_free_blocks_count(limit, delta);
+            } else {
+                let _ = bg.checked_sub_free_blocks_count(limit, delta);
+            }
+        };
+        let rollback_sb_count = || {
+            if is_alloc {
+                let _ = sb.checked_inc_free_blocks_count(u64::from(delta));
+            } else {
+                let _ = sb.checked_dec_free_blocks_count(u64::from(delta));
+            }
+        };
+
+        let sb_reserved = if is_alloc {
+            sb.checked_dec_free_blocks_count(u64::from(delta))
+        } else {
+            sb.checked_inc_free_blocks_count(u64::from(delta))
+        };
+        if sb_reserved.is_none() {
+            rollback_bg_count();
+            return Err(CorruptKind::BlockGroupDescriptor(bg_id).into());
+        }
+
+        let old_csum = bg.block_bitmap_checksum().as_u32();
+        if let Err(err) =
+            block_bitmap_handle.write_full_block(new_buf, self).await
+        {
+            rollback_bg_count();
+            rollback_sb_count();
+            return Err(err);
+        }
+
+        let new_csum =
+            block_bitmap_handle.calc_checksum_from_bytes(new_buf, self);
+        bg.set_block_bitmap_checksum(new_csum);
+        if let Err(err) = bg.write(self).await {
+            let _ = block_bitmap_handle.write_full_block(old_buf, self).await;
+            bg.set_block_bitmap_checksum(old_csum);
+            rollback_bg_count();
+            rollback_sb_count();
+            return Err(err);
+        }
+
+        if let Err(err) = sb.write(self).await {
+            let _ = block_bitmap_handle.write_full_block(old_buf, self).await;
+            bg.set_block_bitmap_checksum(old_csum);
+            rollback_bg_count();
+            rollback_sb_count();
+            let _ = bg.write(self).await;
+            return Err(err);
+        }
+
         Ok(())
     }
 
@@ -889,38 +969,32 @@ impl Ext4 {
         }
         let block_bitmap_handle =
             self.get_block_bitmap_handle(block_group_index);
-        if block_bitmap_handle.query(block_offset, self).await? {
+        let block_size = self.0.superblock.block_size().to_usize();
+        let mut old_buf = vec![0u8; block_size];
+        self.read_from_block(bg.block_bitmap_block(), 0, &mut old_buf)
+            .await?;
+        let byte_index = usize_from_u32(block_offset / 8);
+        let mask = 1u8 << (block_offset % 8);
+        let cur_byte = old_buf
+            .get(byte_index)
+            .copied()
+            .ok_or(CorruptKind::BlockGroupDescriptor(block_group_index))?;
+        if (cur_byte & mask) != 0 {
             return Err(Ext4Error::AlreadyExists);
         }
-        let _ = bg
-            .checked_sub_free_blocks_count(limit, 1)
-            .ok_or(CorruptKind::BlockGroupDescriptor(block_group_index))?;
-        if let Err(err) = block_bitmap_handle.set(block_offset, true, self).await
-        {
-            let _ = bg.checked_add_free_blocks_count(limit, 1);
-            return Err(err);
-        }
-        if let Err(err) = self
-            .update_block_bitmap_checksum(
-                block_group_index,
-                block_bitmap_handle,
-            )
-            .await
-        {
-            let _ = bg.checked_add_free_blocks_count(limit, 1);
-            return Err(err);
-        }
-        if let Err(err) = bg.write(self).await {
-            let _ = bg.checked_add_free_blocks_count(limit, 1);
-            return Err(err);
-        }
-        if self.0.superblock.checked_dec_free_blocks_count(1).is_none() {
-            let _ = bg.checked_add_free_blocks_count(limit, 1);
-            return Err(
-                CorruptKind::BlockGroupDescriptor(block_group_index).into()
-            );
-        }
-        self.0.superblock.write(self).await?;
+        let mut new_buf = old_buf.clone();
+        mark_bitmap_bit(&mut new_buf, block_offset);
+        self.commit_block_bitmap_change(
+            block_group_index,
+            bg,
+            limit,
+            1,
+            true,
+            block_bitmap_handle,
+            &old_buf,
+            &new_buf,
+        )
+        .await?;
         Ok(())
     }
 
@@ -950,46 +1024,31 @@ impl Ext4 {
                 if (bg.flags() & EXT4_BG_BLOCK_UNINIT) != 0 {
                     self.init_uninit_block_bitmap(bg_id, bg).await?;
                 }
-                let Some(block_num) = block_bitmap_handle
-                    .find_first(false, ..limit, self)
-                    .await?
+                let block_size = self.0.superblock.block_size().to_usize();
+                let mut old_buf = vec![0u8; block_size];
+                self.read_from_block(bg.block_bitmap_block(), 0, &mut old_buf)
+                    .await?;
+                let Some(block_num) =
+                    find_first_n_free_in_buf(&old_buf, 1, limit)
                 else {
                     continue;
                 };
                 if self.0.superblock.free_blocks_count() < 1 {
                     return Err(CorruptKind::BlockGroupDescriptor(bg_id).into());
                 }
-                if bg.checked_sub_free_blocks_count(limit, 1).is_none() {
-                    if bg.free_blocks_count() > limit {
-                        return Err(
-                            CorruptKind::BlockGroupDescriptor(bg_id).into()
-                        );
-                    }
-                    continue;
-                }
-                if let Err(err) =
-                    block_bitmap_handle.set(block_num, true, self).await
-                {
-                    let _ = bg.checked_add_free_blocks_count(limit, 1);
-                    return Err(err);
-                }
-                if let Err(err) = self
-                    .update_block_bitmap_checksum(bg_id, block_bitmap_handle)
-                    .await
-                {
-                    let _ = bg.checked_add_free_blocks_count(limit, 1);
-                    return Err(err);
-                }
-                if let Err(err) = bg.write(self).await {
-                    let _ = bg.checked_add_free_blocks_count(limit, 1);
-                    return Err(err);
-                }
-                if self.0.superblock.checked_dec_free_blocks_count(1).is_none()
-                {
-                    let _ = bg.checked_add_free_blocks_count(limit, 1);
-                    return Err(CorruptKind::BlockGroupDescriptor(bg_id).into());
-                }
-                self.0.superblock.write(self).await?;
+                let mut new_buf = old_buf.clone();
+                mark_bitmap_bit(&mut new_buf, block_num);
+                self.commit_block_bitmap_change(
+                    bg_id,
+                    bg,
+                    limit,
+                    1,
+                    true,
+                    block_bitmap_handle,
+                    &old_buf,
+                    &new_buf,
+                )
+                .await?;
 
                 let block_index = u64::from(bg_id)
                     .checked_mul(
@@ -1039,11 +1098,11 @@ impl Ext4 {
                 if (bg.flags() & EXT4_BG_BLOCK_UNINIT) != 0 {
                     self.init_uninit_block_bitmap(bg_id, bg).await?;
                 }
-                let mut buf = vec![0u8; block_size];
-                self.read_from_block(bg.block_bitmap_block(), 0, &mut buf)
+                let mut old_buf = vec![0u8; block_size];
+                self.read_from_block(bg.block_bitmap_block(), 0, &mut old_buf)
                     .await?;
                 let Some(block_num) =
-                    find_first_n_free_in_buf(&buf, num_blocks.get(), limit)
+                    find_first_n_free_in_buf(&old_buf, num_blocks.get(), limit)
                 else {
                     continue;
                 };
@@ -1052,55 +1111,24 @@ impl Ext4 {
                 {
                     return Err(CorruptKind::BlockGroupDescriptor(bg_id).into());
                 }
-                if bg
-                    .checked_sub_free_blocks_count(limit, num_blocks.get())
-                    .is_none()
-                {
-                    if bg.free_blocks_count() > limit {
-                        return Err(
-                            CorruptKind::BlockGroupDescriptor(bg_id).into()
-                        );
-                    }
-                    continue;
-                }
+                let mut new_buf = old_buf.clone();
                 for i in 0..num_blocks.get() {
-                    let Some(bit) = block_num.checked_add(i) else {
-                        let _ = bg.checked_add_free_blocks_count(
-                            limit,
-                            num_blocks.get(),
-                        );
-                        return Err(
-                            CorruptKind::BlockGroupDescriptor(bg_id).into()
-                        );
-                    };
-                    mark_bitmap_bit(&mut buf, bit);
+                    let bit = block_num
+                        .checked_add(i)
+                        .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
+                    mark_bitmap_bit(&mut new_buf, bit);
                 }
-                if let Err(err) =
-                    block_bitmap_handle.write_full_block(&buf, self).await
-                {
-                    let _ =
-                        bg.checked_add_free_blocks_count(limit, num_blocks.get());
-                    return Err(err);
-                }
-                let checksum =
-                    block_bitmap_handle.calc_checksum_from_bytes(&buf, self);
-                bg.set_block_bitmap_checksum(checksum);
-                if let Err(err) = bg.write(self).await {
-                    let _ =
-                        bg.checked_add_free_blocks_count(limit, num_blocks.get());
-                    return Err(err);
-                }
-                if self
-                    .0
-                    .superblock
-                    .checked_dec_free_blocks_count(u64::from(num_blocks.get()))
-                    .is_none()
-                {
-                    let _ =
-                        bg.checked_add_free_blocks_count(limit, num_blocks.get());
-                    return Err(CorruptKind::BlockGroupDescriptor(bg_id).into());
-                }
-                self.0.superblock.write(self).await?;
+                self.commit_block_bitmap_change(
+                    bg_id,
+                    bg,
+                    limit,
+                    num_blocks.get(),
+                    true,
+                    block_bitmap_handle,
+                    &old_buf,
+                    &new_buf,
+                )
+                .await?;
                 let block_index = (u64::from(bg_id)
                     .checked_mul(
                         NonZeroU64::from(self.0.superblock.blocks_per_group())
@@ -1225,16 +1253,17 @@ impl Ext4 {
                 return Err(CorruptKind::BlockGroupDescriptor(bg_id).into());
             }
 
-            let mut buf = vec![0u8; block_size];
-            self.read_from_block(bg.block_bitmap_block(), 0, &mut buf)
+            let mut old_buf = vec![0u8; block_size];
+            self.read_from_block(bg.block_bitmap_block(), 0, &mut old_buf)
                 .await?;
+            let mut new_buf = old_buf.clone();
             for i in 0..chunk {
                 let bit = block_offset
                     .checked_add(i)
                     .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
                 let byte_index = usize_from_u32(bit / 8);
                 let mask = 1u8 << (bit % 8);
-                let byte = buf
+                let byte = new_buf
                     .get_mut(byte_index)
                     .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
                 if (*byte & mask) == 0 {
@@ -1244,32 +1273,17 @@ impl Ext4 {
             }
 
             let block_bitmap_handle = self.get_block_bitmap_handle(bg_id);
-            let _ = bg
-                .checked_add_free_blocks_count(limit, chunk)
-                .ok_or(CorruptKind::BlockGroupDescriptor(bg_id))?;
-            if let Err(err) =
-                block_bitmap_handle.write_full_block(&buf, self).await
-            {
-                let _ = bg.checked_sub_free_blocks_count(limit, chunk);
-                return Err(err);
-            }
-            let checksum =
-                block_bitmap_handle.calc_checksum_from_bytes(&buf, self);
-            bg.set_block_bitmap_checksum(checksum);
-            if let Err(err) = bg.write(self).await {
-                let _ = bg.checked_sub_free_blocks_count(limit, chunk);
-                return Err(err);
-            }
-            if self
-                .0
-                .superblock
-                .checked_inc_free_blocks_count(u64::from(chunk))
-                .is_none()
-            {
-                let _ = bg.checked_sub_free_blocks_count(limit, chunk);
-                return Err(CorruptKind::BlockGroupDescriptor(bg_id).into());
-            }
-            self.0.superblock.write(self).await?;
+            self.commit_block_bitmap_change(
+                bg_id,
+                bg,
+                limit,
+                chunk,
+                false,
+                block_bitmap_handle,
+                &old_buf,
+                &new_buf,
+            )
+            .await?;
 
             cur_block = cur_block
                 .checked_add(u64::from(chunk))
@@ -2058,5 +2072,165 @@ mod tests {
             Ext4Error::Corrupt(CorruptKind::BlockGroupDescriptor(0))
         ));
         assert_eq!(bg.free_blocks_count(), u32::MAX - 2);
+    }
+
+    #[cfg(all(feature = "std", not(feature = "sync")))]
+    #[tokio::test]
+    async fn test_commit_block_bitmap_change_rolls_back_on_write_failures() {
+        use std::sync::atomic::{AtomicUsize, Ordering as StdOrdering};
+        use std::sync::{Arc, Mutex};
+
+        struct FaultWriter {
+            data: Arc<Mutex<Vec<u8>>>,
+            write_count: Arc<AtomicUsize>,
+            fail_on_write: Arc<AtomicUsize>,
+        }
+
+        #[cfg_attr(
+            not(feature = "multi-threaded"),
+            async_trait::async_trait(?Send)
+        )]
+        #[cfg_attr(feature = "multi-threaded", async_trait::async_trait)]
+        impl Ext4Write for FaultWriter {
+            async fn write(
+                &self,
+                start_byte: u64,
+                src: &[u8],
+            ) -> Result<(), crate::error::BoxedError> {
+                let n = self.write_count.fetch_add(1, StdOrdering::SeqCst) + 1;
+                if n == self.fail_on_write.load(StdOrdering::SeqCst) {
+                    return Err(Box::new(std::io::Error::other(
+                        "injected write fault",
+                    )));
+                }
+                let mut g = self.data.lock().unwrap();
+                let start = usize::try_from(start_byte).unwrap();
+                g[start..start + src.len()].copy_from_slice(src);
+                Ok(())
+            }
+        }
+
+        let (_, base_arc) =
+            crate::test_util::load_compressed_filesystem_rw("test_disk1.bin.zst")
+                .await;
+        let base = base_arc.lock().unwrap().clone();
+
+        // Test alloc_block rollback when bitmap (1), bg (2), or superblock (3) write fails.
+        for fail_step in [1usize, 2, 3] {
+            let data = Arc::new(Mutex::new(base.clone()));
+            let write_count = Arc::new(AtomicUsize::new(0));
+            let fail_on_write = Arc::new(AtomicUsize::new(fail_step));
+            let fs = Ext4::load_with_writer(
+                Box::new(crate::test_util::MemRw(data.clone())),
+                Some(Box::new(FaultWriter {
+                    data: data.clone(),
+                    write_count: write_count.clone(),
+                    fail_on_write: fail_on_write.clone(),
+                })),
+            )
+            .await
+            .unwrap();
+            let bg = fs.get_block_group_descriptor(0);
+            let bg_before = bg.free_blocks_count();
+            let sb_before = fs.0.superblock.free_blocks_count();
+            let bm_start = usize::try_from(
+                bg.block_bitmap_block() * fs.0.superblock.block_size().to_u64(),
+            )
+            .unwrap();
+            let bm_len = fs.0.superblock.block_size().to_usize();
+            let bg_start = usize::try_from(
+                BlockGroupDescriptor::get_start_byte(&fs.0.superblock, 0)
+                    .unwrap(),
+            )
+            .unwrap();
+            let bg_len = usize::from(
+                fs.0.superblock.block_group_descriptor_size(),
+            );
+            let bm_before =
+                data.lock().unwrap()[bm_start..bm_start + bm_len].to_vec();
+            let bg_bytes_before =
+                data.lock().unwrap()[bg_start..bg_start + bg_len].to_vec();
+
+            assert!(fs.alloc_block(InodeIndex::new(2).unwrap()).await.is_err());
+            assert_eq!(bg.free_blocks_count(), bg_before, "alloc step {fail_step}");
+            assert_eq!(
+                fs.0.superblock.free_blocks_count(),
+                sb_before,
+                "alloc step {fail_step}"
+            );
+            assert_eq!(
+                &data.lock().unwrap()[bm_start..bm_start + bm_len],
+                bm_before.as_slice(),
+                "alloc bitmap step {fail_step}"
+            );
+            assert_eq!(
+                &data.lock().unwrap()[bg_start..bg_start + bg_len],
+                bg_bytes_before.as_slice(),
+                "alloc bg step {fail_step}"
+            );
+        }
+
+        // Test free_blocks rollback when bitmap (1), bg (2), or superblock (3) write fails.
+        let (seed_fs, seed_arc) =
+            crate::test_util::load_compressed_filesystem_rw("test_disk1.bin.zst")
+                .await;
+        let allocated = seed_fs
+            .alloc_block(InodeIndex::new(2).unwrap())
+            .await
+            .unwrap();
+        let alloc_base = seed_arc.lock().unwrap().clone();
+        for fail_step in [1usize, 2, 3] {
+            let data = Arc::new(Mutex::new(alloc_base.clone()));
+            let write_count = Arc::new(AtomicUsize::new(0));
+            let fail_on_write = Arc::new(AtomicUsize::new(fail_step));
+            let fs = Ext4::load_with_writer(
+                Box::new(crate::test_util::MemRw(data.clone())),
+                Some(Box::new(FaultWriter {
+                    data: data.clone(),
+                    write_count: write_count.clone(),
+                    fail_on_write: fail_on_write.clone(),
+                })),
+            )
+            .await
+            .unwrap();
+            let bg = fs.get_block_group_descriptor(0);
+            let bg_before = bg.free_blocks_count();
+            let sb_before = fs.0.superblock.free_blocks_count();
+            let bm_start = usize::try_from(
+                bg.block_bitmap_block() * fs.0.superblock.block_size().to_u64(),
+            )
+            .unwrap();
+            let bm_len = fs.0.superblock.block_size().to_usize();
+            let bg_start = usize::try_from(
+                BlockGroupDescriptor::get_start_byte(&fs.0.superblock, 0)
+                    .unwrap(),
+            )
+            .unwrap();
+            let bg_len = usize::from(
+                fs.0.superblock.block_group_descriptor_size(),
+            );
+            let bm_before =
+                data.lock().unwrap()[bm_start..bm_start + bm_len].to_vec();
+            let bg_bytes_before =
+                data.lock().unwrap()[bg_start..bg_start + bg_len].to_vec();
+
+            assert!(fs.free_block(allocated).await.is_err());
+            assert_eq!(bg.free_blocks_count(), bg_before, "free step {fail_step}");
+            assert_eq!(
+                fs.0.superblock.free_blocks_count(),
+                sb_before,
+                "free step {fail_step}"
+            );
+            assert_eq!(
+                &data.lock().unwrap()[bm_start..bm_start + bm_len],
+                bm_before.as_slice(),
+                "free bitmap step {fail_step}"
+            );
+            assert_eq!(
+                &data.lock().unwrap()[bg_start..bg_start + bg_len],
+                bg_bytes_before.as_slice(),
+                "free bg step {fail_step}"
+            );
+        }
     }
 }

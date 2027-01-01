@@ -46,7 +46,7 @@ impl Extent {
                 .await
             {
                 Ok(start_fs) => break start_fs,
-                Err(_) => {
+                Err(Ext4Error::NoSpace) => {
                     if tried_blocks == 0 {
                         return Err(Ext4Error::NoSpace);
                     }
@@ -61,6 +61,7 @@ impl Extent {
                         return Err(Ext4Error::NoSpace);
                     }
                 }
+                Err(err) => return Err(err),
             }
         };
         // Insert extent: file-blocks [current_block, current_block + tried_blocks) -> FS blocks [start_fs_block, ...]
