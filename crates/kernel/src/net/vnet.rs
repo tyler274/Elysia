@@ -10,6 +10,7 @@ use crate::net::sops::{RecvFlags, SendFlags, SocketOps};
 use crate::net::{AF_NETLINK, SOCK_RAW, SockAddr, SockAddrNl};
 use crate::sync::SpinLock;
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use core::{future::Future, pin::Pin};
 use elysia_lib::error::{FsError, KernelError, Result};
 use elysia_lib::memory::address::UA;
@@ -178,6 +179,7 @@ pub(crate) const fn nl_addr(pid: u32) -> SockAddr {
 /// `RTM_DELLINK`, and `NLM_F_DUMP` termination for `RTM_GET{LINK,ADDR,ROUTE}`.
 pub struct RtNetlinkSocket {
     bound_pid: SpinLock<u32>,
+    net_ns: Option<Arc<crate::net::NetNsState>>,
     rx_queue: KernelNlRxQueue,
     filter: SpinLock<Option<net_sockopt::cbpf::ValidatedCbpf>>,
 }
@@ -187,6 +189,7 @@ impl RtNetlinkSocket {
     pub fn new() -> Self {
         Self {
             bound_pid: SpinLock::new(0),
+            net_ns: crate::net::current_net_ns(),
             rx_queue: KernelNlRxQueue::new(),
             filter: SpinLock::new(None),
         }
@@ -204,6 +207,9 @@ impl RtNetlinkSocket {
     }
 
     fn handle_rtm_newlink(&self, payload: &[u8]) -> Result<()> {
+        if self.net_ns.is_some() {
+            return Err(KernelError::NotSupported);
+        }
         let op = parse_rtm_newlink(payload).ok_or(KernelError::InvalidValue)?;
         let has_net_admin = caller_has_net_admin();
         match op {
@@ -220,6 +226,9 @@ impl RtNetlinkSocket {
     }
 
     fn handle_rtm_dellink(&self, payload: &[u8]) -> Result<()> {
+        if self.net_ns.is_some() {
+            return Err(KernelError::NotSupported);
+        }
         let target = parse_rtm_dellink(payload).ok_or(KernelError::InvalidValue)?;
         let has_net_admin = caller_has_net_admin();
         match target {
@@ -234,21 +243,29 @@ impl RtNetlinkSocket {
     }
 
     fn dump_links(&self, seq: u32, reply_pid: u32) {
+        let lo_flags = match self.net_ns.as_ref() {
+            Some(ns) if !ns.state.lock_save_irq().is_lo_up() => IFF_LOOPBACK,
+            _ => IFF_UP | IFF_LOOPBACK | IFF_RUNNING,
+        };
         let lo = encode_rtm_newlink(
             seq,
             reply_pid,
             LinkSpec {
-                ifindex: 1,
+                ifindex: clone::net_ns::LO_IFINDEX,
                 ifi_type: ARPHRD_LOOPBACK,
-                flags: IFF_UP | IFF_LOOPBACK | IFF_RUNNING,
+                flags: lo_flags,
                 name: "lo",
-                mtu: 65536,
+                mtu: clone::net_ns::LO_MTU,
                 operstate: IF_OPER_UNKNOWN,
                 address: Some([0; 6]),
                 broadcast: Some([0; 6]),
             },
         );
         self.enqueue_rx(lo);
+
+        if self.net_ns.is_some() {
+            return;
+        }
 
         if let Some((_, _, mac)) = crate::net::primary_ipv4_config() {
             let eth = encode_rtm_newlink(
@@ -312,9 +329,9 @@ impl RtNetlinkSocket {
             seq,
             reply_pid,
             Ipv4AddrSpec {
-                ifindex: 1,
-                addr: [127, 0, 0, 1],
-                prefix_len: 8,
+                ifindex: clone::net_ns::LO_IFINDEX,
+                addr: clone::net_ns::LO_IPV4_ADDR,
+                prefix_len: clone::net_ns::LO_IPV4_PREFIX_LEN,
                 scope: RT_SCOPE_HOST,
                 flags: IFA_F_PERMANENT,
                 label: "lo",
@@ -322,6 +339,10 @@ impl RtNetlinkSocket {
             },
         );
         self.enqueue_rx(lo);
+
+        if self.net_ns.is_some() {
+            return;
+        }
 
         if let Some((addr, prefix_len, _)) = crate::net::primary_ipv4_config()
             && addr != [0, 0, 0, 0]
@@ -345,6 +366,9 @@ impl RtNetlinkSocket {
     }
 
     fn dump_routes(&self, seq: u32, reply_pid: u32) {
+        if self.net_ns.is_some() {
+            return;
+        }
         let mut routes = [None; 16];
         let n = crate::net::firewall::snapshot_routes(&mut routes);
         let default_gw = crate::net::default_ipv4_gateway();

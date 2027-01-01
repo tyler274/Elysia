@@ -3,8 +3,8 @@ use crate::fs::open_file::FileCtx;
 use crate::memory::uaccess::{copy_from_user_slice, copy_to_user_slice};
 use crate::net::sops::{DEFAULT_SOCKBUF, RecvFlags, SendFlags, SocketOps};
 use crate::net::{
-    AF_INET, SOCK_STREAM, ShutdownHow, SockAddr, defer_remove_socket, process_packets,
-    socket_wait_queue, sockets, tcp_connect,
+    AF_INET, NetNsState, SOCK_STREAM, ShutdownHow, SockAddr, current_net_ns, defer_remove_socket,
+    ipv4_octets, map_net_ns_err, process_packets, socket_wait_queue, sockets, tcp_connect,
 };
 use crate::sync::SpinLock;
 use alloc::boxed::Box;
@@ -92,6 +92,7 @@ where
 pub struct TcpSocket {
     handle: SocketHandle,
     alive: Arc<TcpHandleLiveness>,
+    net_ns: Option<Arc<NetNsState>>,
     local_endpoint: SpinLock<Option<IpEndpoint>>,
     backlogs: SpinLock<Vec<TcpSocket>>,
     num_backlogs: AtomicUsize,
@@ -104,6 +105,10 @@ pub struct TcpSocket {
 
 impl TcpSocket {
     pub fn new() -> Self {
+        Self::new_in_net_ns(current_net_ns())
+    }
+
+    fn new_in_net_ns(net_ns: Option<Arc<NetNsState>>) -> Self {
         let rx_buffer = SocketBuffer::new(vec![0; TCP_BUF_SIZE]);
         let tx_buffer = SocketBuffer::new(vec![0; TCP_BUF_SIZE]);
         let mut inner = smoltcp::socket::tcp::Socket::new(rx_buffer, tx_buffer);
@@ -112,6 +117,7 @@ impl TcpSocket {
         TcpSocket {
             handle,
             alive: Arc::new(TcpHandleLiveness::new()),
+            net_ns,
             local_endpoint: SpinLock::new(None),
             backlogs: SpinLock::new(Vec::new()),
             num_backlogs: AtomicUsize::new(0),
@@ -121,6 +127,10 @@ impl TcpSocket {
             nodelay: AtomicBool::new(false),
             reuseaddr: AtomicBool::new(false),
         }
+    }
+
+    fn owner_id(&self) -> u64 {
+        Arc::as_ptr(&self.alive) as usize as u64
     }
 
     fn apply_opts(&self, sock: &mut smoltcp::socket::tcp::Socket<'_>) {
@@ -146,7 +156,7 @@ impl TcpSocket {
         let target = self.num_backlogs.load(Ordering::Relaxed);
 
         while backlogs.len() < target {
-            let socket = TcpSocket::new();
+            let socket = TcpSocket::new_in_net_ns(self.net_ns.clone());
             socket
                 .nodelay
                 .store(self.nodelay.load(Ordering::Relaxed), Ordering::Relaxed);
@@ -246,6 +256,11 @@ impl TcpSocket {
 
 impl Drop for TcpSocket {
     fn drop(&mut self) {
+        if let Some(ref ns) = self.net_ns {
+            ns.state
+                .lock_save_irq()
+                .unbind(clone::net_ns::NetProto::Tcp, self.owner_id());
+        }
         self.alive.mark_dead();
         let should_defer = {
             let mut guard = sockets().lock_save_irq();
@@ -271,7 +286,22 @@ impl Drop for TcpSocket {
 #[async_trait]
 impl SocketOps for TcpSocket {
     async fn bind(&self, addr: SockAddr) -> elysia_lib::error::Result<()> {
-        let ep: IpEndpoint = addr.try_into()?;
+        let mut ep: IpEndpoint = addr.try_into()?;
+        if let Some(ref ns) = self.net_ns {
+            let ip = ipv4_octets(ep.addr)?;
+            let chosen = ns
+                .state
+                .lock_save_irq()
+                .bind(
+                    clone::net_ns::NetProto::Tcp,
+                    ip,
+                    ep.port,
+                    self.reuseaddr(),
+                    self.owner_id(),
+                )
+                .map_err(map_net_ns_err)?;
+            ep.port = chosen;
+        }
         log::info!("tcp: bind {ep}");
         *self.local_endpoint.lock_save_irq() = Some(ep);
         Ok(())
@@ -279,6 +309,18 @@ impl SocketOps for TcpSocket {
 
     async fn connect(&self, addr: SockAddr) -> elysia_lib::error::Result<()> {
         let remote: IpEndpoint = addr.try_into()?;
+        if let Some(ref ns) = self.net_ns {
+            let dst = ipv4_octets(remote.addr)?;
+            let guard = ns.state.lock_save_irq();
+            if !guard.allows_ipv4_dest(dst) {
+                return Err(KernelError::Other("network unreachable"));
+            }
+            if !guard.is_bound(clone::net_ns::NetProto::Tcp, dst, remote.port) {
+                return Err(KernelError::Other("connection refused"));
+            }
+            // Isolated netns has no loopback smoltcp interface yet; block eth0 escape.
+            return Err(KernelError::Other("connection refused"));
+        }
         let local_port = self
             .local_endpoint
             .lock_save_irq()

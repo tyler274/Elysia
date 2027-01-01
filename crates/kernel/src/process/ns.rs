@@ -48,11 +48,12 @@ pub async fn sys_unshare(ctx: &ProcessCtx, unshare_flags: u32) -> Result<usize> 
     }
 
     if flags.contains(CloneFlags::CLONE_NEWIPC) {
-        *task.ipc_ns.lock_save_irq() = Some(Arc::new(0u8));
+        *task.ipc_ns.lock_save_irq() =
+            Some(Arc::new(SpinLock::new(clone::ipc_ns::IpcNamespace::new())));
     }
 
     if flags.contains(CloneFlags::CLONE_NEWNET) {
-        *task.net_ns.lock_save_irq() = Some(Arc::new(0u8));
+        *task.net_ns.lock_save_irq() = Some(Arc::new(crate::net::NetNsState::new()));
     }
 
     Ok(0)
