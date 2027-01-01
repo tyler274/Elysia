@@ -291,10 +291,10 @@ pub struct Task {
     pub pid_ns: SpinLock<Option<Arc<SpinLock<::clone::pid_ns::PidNamespace>>>>,
     /// PID namespace assigned to children spawned by non-thread `clone`/`fork`.
     pub pid_ns_for_children: SpinLock<Option<Arc<SpinLock<::clone::pid_ns::PidNamespace>>>>,
-    /// Private IPC namespace identity token (`None` = initial root IPC namespace).
-    pub ipc_ns: SpinLock<Option<Arc<u8>>>,
-    /// Private network namespace identity token (`None` = initial root network namespace).
-    pub net_ns: SpinLock<Option<Arc<u8>>>,
+    /// IPC namespace state (`None` = initial root IPC namespace).
+    pub ipc_ns: SpinLock<Option<Arc<SpinLock<::clone::ipc_ns::IpcNamespace>>>>,
+    /// Network namespace state (`None` = initial root network namespace).
+    pub net_ns: SpinLock<Option<Arc<crate::net::NetNsState>>>,
     /// Linux `PR_GET_DUMPABLE` / `PR_SET_DUMPABLE` state (`0` = disabled, `1` = user, `2` = suidsafe).
     pub dumpable: AtomicU8,
     /// Shared INTEGRITY-style isolation partition record (`PartitionId(0)` = root).

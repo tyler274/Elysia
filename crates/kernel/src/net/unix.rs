@@ -319,10 +319,30 @@ fn current_cred() -> UnixCred {
         gid: creds.egid().into(),
     }
 }
-type EndpointRegistry = UnixEndpointTable<(Inbox, UnixCred), UnixSocket, Waker>;
+pub(crate) type EndpointRegistry = UnixEndpointTable<(Inbox, UnixCred), UnixSocket, Waker>;
+pub(crate) fn new_endpoint_registry() -> EndpointRegistry {
+    UnixEndpointTable::new()
+}
 static UNIX_ENDPOINTS: OnceLock<SpinLock<EndpointRegistry>> = OnceLock::new();
 fn endpoints() -> &'static SpinLock<EndpointRegistry> {
     UNIX_ENDPOINTS.get_or_init(|| SpinLock::new(UnixEndpointTable::new()))
+}
+fn is_abstract_key(key: &[u8]) -> bool {
+    key.first() == Some(&0)
+}
+fn endpoints_for<'a>(
+    net_ns: &'a Option<Arc<crate::net::NetNsState>>,
+    key: &[u8],
+) -> &'a SpinLock<EndpointRegistry> {
+    // Abstract AF_UNIX names are scoped per network namespace; pathname sockets
+    // stay in the global VFS-keyed table.
+    if is_abstract_key(key)
+        && let Some(ns) = net_ns.as_ref()
+    {
+        &ns.unix_endpoints
+    } else {
+        endpoints()
+    }
 }
 pub(crate) fn bind_inode(id: elysia_lib::fs::InodeId, path: &str) {
     endpoints()
@@ -341,6 +361,7 @@ pub(crate) fn unbind_inode(id: elysia_lib::fs::InodeId) {
 }
 pub struct UnixSocket {
     socket_type: UnixSocketType,
+    net_ns: Option<Arc<crate::net::NetNsState>>,
     inbox: Inbox,
     peer_inbox: SpinLock<Option<Inbox>>,
     local_addr: SpinLock<Option<SockAddrUn>>,
@@ -364,9 +385,13 @@ impl Drop for UnixSocket {
     }
 }
 impl UnixSocket {
-    fn new(socket_type: UnixSocketType) -> Self {
+    fn new_in_net_ns(
+        socket_type: UnixSocketType,
+        net_ns: Option<Arc<crate::net::NetNsState>>,
+    ) -> Self {
         Self {
             socket_type,
+            net_ns,
             inbox: Inbox::new(socket_type),
             peer_inbox: SpinLock::new(None),
             local_addr: SpinLock::new(None),
@@ -382,6 +407,9 @@ impl UnixSocket {
             sndbuf: DEFAULT_UNIX_BUF_SIZE,
             rcvbuf: DEFAULT_UNIX_BUF_SIZE,
         }
+    }
+    fn new(socket_type: UnixSocketType) -> Self {
+        Self::new_in_net_ns(socket_type, crate::net::current_net_ns())
     }
     pub fn new_stream() -> Self {
         Self::new(UnixSocketType::Stream)
@@ -421,9 +449,9 @@ impl UnixSocket {
     fn path_bytes(saun: &SockAddrUn) -> Option<Vec<u8>> {
         extract_unix_addr_key(&saun.path)
     }
-    fn resolve_endpoint_inbox(saun: &SockAddrUn) -> Result<Inbox> {
+    fn resolve_endpoint_inbox(&self, saun: &SockAddrUn) -> Result<Inbox> {
         let path = Self::path_bytes(saun).ok_or(KernelError::InvalidValue)?;
-        endpoints()
+        endpoints_for(&self.net_ns, &path)
             .lock_save_irq()
             .get(&path)
             .ok_or(KernelError::Fs(FsError::NotFound))
@@ -440,7 +468,7 @@ impl UnixSocket {
             return Err(KernelError::BrokenPipe);
         }
         match addr {
-            Some(SockAddr::Un(saun)) => Self::resolve_endpoint_inbox(saun),
+            Some(SockAddr::Un(saun)) => self.resolve_endpoint_inbox(saun),
             Some(_) => Err(KernelError::InvalidValue),
             None => {
                 if check_connect
@@ -482,7 +510,7 @@ impl SocketOps for UnixSocket {
             return Err(KernelError::InvalidValue);
         };
         let path = Self::path_bytes(&saun).ok_or(KernelError::InvalidValue)?;
-        endpoints()
+        endpoints_for(&self.net_ns, &path)
             .lock_save_irq()
             .bind(path, (self.inbox.clone(), current_cred()))
             .map_err(map_err)?;
@@ -495,23 +523,25 @@ impl SocketOps for UnixSocket {
         };
         let path = Self::path_bytes(&saun).ok_or(KernelError::InvalidValue)?;
         let caller = current_cred();
-        let mut reg = endpoints().lock_save_irq();
-        let ep = reg.get(&path).ok_or(KernelError::Fs(FsError::NotFound))?;
-        if ep.listening {
-            let server_sock = UnixSocket::new(self.socket_type);
-            *server_sock.local_addr.lock_save_irq() = Some(saun);
-            server_sock.set_peer(self.inbox.clone(), self.local_un(), caller);
-            let (server_inbox, server_cred) = (server_sock.inbox.clone(), ep.inbox.1);
-            let waiters = reg.enqueue_pending(&path, server_sock).map_err(map_err)?;
-            self.set_peer(server_inbox, saun, server_cred);
-            for w in waiters {
-                w.wake();
+        let (peer_inbox, peer_cred, waiters) = {
+            let mut reg = endpoints_for(&self.net_ns, &path).lock_save_irq();
+            let ep = reg.get(&path).ok_or(KernelError::Fs(FsError::NotFound))?;
+            if ep.listening {
+                let server_sock = UnixSocket::new_in_net_ns(self.socket_type, self.net_ns.clone());
+                *server_sock.local_addr.lock_save_irq() = Some(saun);
+                server_sock.set_peer(self.inbox.clone(), self.local_un(), caller);
+                let (server_inbox, server_cred) = (server_sock.inbox.clone(), ep.inbox.1);
+                let waiters = reg.enqueue_pending(&path, server_sock).map_err(map_err)?;
+                (server_inbox, server_cred, waiters)
+            } else {
+                (ep.inbox.0.clone(), ep.inbox.1, Vec::new())
             }
-            Ok(())
-        } else {
-            self.set_peer(ep.inbox.0.clone(), saun, ep.inbox.1);
-            Ok(())
+        };
+        self.set_peer(peer_inbox, saun, peer_cred);
+        for w in waiters {
+            w.wake();
         }
+        Ok(())
     }
     async fn listen(&self, backlog: i32) -> Result<()> {
         if !self.socket_type.supports_listen() {
@@ -523,7 +553,7 @@ impl SocketOps for UnixSocket {
             .as_ref()
             .and_then(Self::path_bytes)
             .ok_or(KernelError::InvalidValue)?;
-        let cap = endpoints()
+        let cap = endpoints_for(&self.net_ns, &path)
             .lock_save_irq()
             .listen(&path, backlog)
             .map_err(map_err)?;
@@ -545,7 +575,7 @@ impl SocketOps for UnixSocket {
             .and_then(Self::path_bytes)
             .ok_or(KernelError::InvalidValue)?;
         let sock = match poll_fn(|cx| {
-            let mut reg = endpoints().lock_save_irq();
+            let mut reg = endpoints_for(&self.net_ns, &path).lock_save_irq();
             match reg.dequeue_pending(&path) {
                 Ok(Some(sock)) => Poll::Ready(Ok(sock)),
                 Ok(None) if nonblock => Poll::Ready(Err(KernelError::TryAgain)),
@@ -725,8 +755,9 @@ impl SocketOps for UnixSocket {
                 .as_ref()
                 .and_then(Self::path_bytes)
         {
+            let net_ns = self.net_ns.clone();
             return Box::pin(poll_fn(move |cx| {
-                let mut reg = endpoints().lock_save_irq();
+                let mut reg = endpoints_for(&net_ns, &path).lock_save_irq();
                 let Some(ep) = reg.get_mut(&path) else {
                     return Poll::Ready(Ok(()));
                 };

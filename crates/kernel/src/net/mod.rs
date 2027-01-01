@@ -56,6 +56,52 @@ const MAX_ETH_FRAME_LEN: usize = net_sockopt::frame_pool::MAX_ETH_FRAME_LEN;
 #[cfg(target_arch = "x86_64")]
 const MAX_POLL_ROUNDS: usize = 4;
 
+/// Per-network-namespace runtime state for non-initial `CLONE_NEWNET` tasks.
+pub struct NetNsState {
+    pub(crate) state: SpinLock<clone::net_ns::NetNamespace>,
+    pub(crate) unix_endpoints: SpinLock<unix::EndpointRegistry>,
+}
+
+impl NetNsState {
+    /// Creates an isolated network namespace with loopback (`lo`) and a private
+    /// abstract `AF_UNIX` endpoint registry.
+    pub fn new() -> Self {
+        Self {
+            state: SpinLock::new(clone::net_ns::NetNamespace::new()),
+            unix_endpoints: SpinLock::new(unix::new_endpoint_registry()),
+        }
+    }
+}
+
+impl Default for NetNsState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Returns the calling task's isolated network namespace, or `None` for the
+/// initial root network namespace.
+pub(crate) fn current_net_ns() -> Option<Arc<NetNsState>> {
+    crate::sched::current_work().net_ns.lock_save_irq().clone()
+}
+
+pub(crate) fn ipv4_octets(addr: IpAddress) -> Result<[u8; 4], KernelError> {
+    match addr {
+        IpAddress::Ipv4(v4) => Ok(v4.octets()),
+        _ => Err(KernelError::AddressFamilyNotSupported),
+    }
+}
+
+pub(crate) const fn map_net_ns_err(err: clone::net_ns::NetNsError) -> KernelError {
+    match err {
+        clone::net_ns::NetNsError::AddrInUse => KernelError::InUse,
+        clone::net_ns::NetNsError::Full | clone::net_ns::NetNsError::Exhausted => {
+            KernelError::TryAgain
+        }
+        clone::net_ns::NetNsError::NetworkUnreachable => KernelError::Other("network unreachable"),
+    }
+}
+
 static SOCKETS: OnceLock<SpinLock<SocketSet>> = OnceLock::new();
 
 fn sockets() -> &'static SpinLock<SocketSet<'static>> {
@@ -682,6 +728,8 @@ pub struct UdpSocket {
     handle: SocketHandle,
     peer: SpinLock<Option<IpEndpoint>>,
     local_port: SpinLock<Option<u16>>,
+    net_ns: Option<Arc<NetNsState>>,
+    owner_token: Arc<u8>,
 }
 
 impl UdpSocket {
@@ -694,12 +742,32 @@ impl UdpSocket {
             handle,
             peer: SpinLock::new(None),
             local_port: SpinLock::new(None),
+            net_ns: current_net_ns(),
+            owner_token: Arc::new(0u8),
         }
+    }
+    fn owner_id(&self) -> u64 {
+        Arc::as_ptr(&self.owner_token) as usize as u64
     }
     fn with_udp<R>(&self, f: impl FnOnce(&mut smoltcp::socket::udp::Socket) -> R) -> R {
         f(sockets().lock_save_irq().get_mut(self.handle))
     }
-    fn bind_port(&self, port: u16) -> Result<(), KernelError> {
+    fn bind_endpoint(&self, addr: [u8; 4], port: u16) -> Result<(), KernelError> {
+        if let Some(ref ns) = self.net_ns {
+            let chosen = ns
+                .state
+                .lock_save_irq()
+                .bind(
+                    clone::net_ns::NetProto::Udp,
+                    addr,
+                    port,
+                    false,
+                    self.owner_id(),
+                )
+                .map_err(map_net_ns_err)?;
+            *self.local_port.lock_save_irq() = Some(chosen);
+            return Ok(());
+        }
         let port = if port == 0 {
             tcp::alloc_ephemeral_port()
         } else {
@@ -721,7 +789,7 @@ impl UdpSocket {
         if self.local_port.lock_save_irq().is_some() {
             return Ok(());
         }
-        self.bind_port(tcp::alloc_ephemeral_port())
+        self.bind_endpoint([0, 0, 0, 0], 0)
     }
     fn try_recv(&self, out: &mut [u8]) -> Result<Option<(usize, SockAddr)>, KernelError> {
         self.with_udp(|s| {
@@ -738,6 +806,11 @@ impl UdpSocket {
 
 impl Drop for UdpSocket {
     fn drop(&mut self) {
+        if let Some(ref ns) = self.net_ns {
+            ns.state
+                .lock_save_irq()
+                .unbind(clone::net_ns::NetProto::Udp, self.owner_id());
+        }
         sockets().lock_save_irq().remove(self.handle);
     }
 }
@@ -745,10 +818,18 @@ impl Drop for UdpSocket {
 #[async_trait::async_trait]
 impl SocketOps for UdpSocket {
     async fn bind(&self, addr: SockAddr) -> Result<(), KernelError> {
-        self.bind_port(IpEndpoint::try_from(addr)?.port)
+        let ep: IpEndpoint = addr.try_into()?;
+        self.bind_endpoint(ipv4_octets(ep.addr)?, ep.port)
     }
     async fn connect(&self, addr: SockAddr) -> Result<(), KernelError> {
-        *self.peer.lock_save_irq() = Some(addr.try_into()?);
+        let ep: IpEndpoint = addr.try_into()?;
+        if let Some(ref ns) = self.net_ns {
+            let dst = ipv4_octets(ep.addr)?;
+            if !ns.state.lock_save_irq().allows_ipv4_dest(dst) {
+                return Err(KernelError::Other("network unreachable"));
+            }
+        }
+        *self.peer.lock_save_irq() = Some(ep);
         self.ensure_bound()
     }
     async fn send(
@@ -773,6 +854,15 @@ impl SocketOps for UdpSocket {
             return Err(KernelError::TooLarge);
         }
         let ep: IpEndpoint = addr.try_into()?;
+        if let Some(ref ns) = self.net_ns {
+            let dst = ipv4_octets(ep.addr)?;
+            if !ns.state.lock_save_irq().allows_ipv4_dest(dst) {
+                return Err(KernelError::Other("network unreachable"));
+            }
+            self.ensure_bound()?;
+            // Isolated netns has no uplink; do not leak datagrams onto eth0.
+            return Err(KernelError::Other("network unreachable"));
+        }
         self.ensure_bound()?;
         let mut kbuf = Self::alloc_udp_buf(count)?;
         if count > 0 {

@@ -228,13 +228,13 @@ pub async fn sys_clone(
         };
 
         let ipc_ns = if flags.contains(CloneFlags::CLONE_NEWIPC) {
-            Some(Arc::new(0u8))
+            Some(Arc::new(SpinLock::new(clone::ipc_ns::IpcNamespace::new())))
         } else {
             current_task.ipc_ns.lock_save_irq().clone()
         };
 
         let net_ns = if flags.contains(CloneFlags::CLONE_NEWNET) {
-            Some(Arc::new(0u8))
+            Some(Arc::new(crate::net::NetNsState::new()))
         } else {
             current_task.net_ns.lock_save_irq().clone()
         };
