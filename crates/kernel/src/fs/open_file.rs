@@ -46,6 +46,7 @@ pub struct OpenFile {
     file_type: FileType,
     inode: Option<Arc<dyn Inode>>,
     path: Option<PathBuf>,
+    mnt_id: u64,
     state: Mutex<(Box<dyn FileOps>, FileCtx)>,
 }
 
@@ -70,6 +71,7 @@ impl OpenFile {
             state: Mutex::new((ops, FileCtx::new(flags))),
             inode: None,
             path: None,
+            mnt_id: mount::ROOT_MOUNT_ID,
         }
     }
 
@@ -110,6 +112,16 @@ impl OpenFile {
     /// Updates the stored absolute pathname for `/proc/<pid>/fd/<n>` readlink.
     pub fn set_path(&mut self, path: PathBuf) {
         self.path = Some(path);
+    }
+
+    /// Records the mount ID on which this file descriptor was resolved.
+    pub fn set_mnt_id(&mut self, mnt_id: u64) {
+        self.mnt_id = mnt_id;
+    }
+
+    /// Returns the mount ID on which this file descriptor was resolved.
+    pub fn mnt_id(&self) -> u64 {
+        self.mnt_id
     }
 
     pub fn inode(&self) -> Option<Arc<dyn Inode>> {

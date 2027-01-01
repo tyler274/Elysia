@@ -259,6 +259,58 @@ pub enum MountError {
     QuotaExceeded,
 }
 
+/// Error returned by pure-safe VFS mount-writability and directory DAC checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VfsAccessError {
+    /// Target mount is read-only (`EROFS`).
+    ReadOnlyFilesystem,
+    /// Caller lacks POSIX `W_OK | X_OK` permission on parent directory (`EACCES`).
+    PermissionDenied,
+}
+
+/// Rejects mutations on a read-only mount with [`VfsAccessError::ReadOnlyFilesystem`],
+/// even for root (`euid == 0`) or callers holding `CAP_DAC_OVERRIDE`.
+#[inline]
+pub const fn check_mount_writable(read_only: bool) -> Result<(), VfsAccessError> {
+    if read_only {
+        Err(VfsAccessError::ReadOnlyFilesystem)
+    } else {
+        Ok(())
+    }
+}
+
+/// Enforces POSIX directory mutation DAC (`W_OK | X_OK` on the parent directory).
+///
+/// Allows root (`euid == 0`) or callers holding `CAP_DAC_OVERRIDE`. Otherwise
+/// checks owner bits (`0o300`) when `euid == dir_uid`, group bits (`0o030`) when
+/// `egid == dir_gid` or `groups` contains `dir_gid`, and other bits (`0o003`)
+/// otherwise.
+pub fn check_dir_write_dac(
+    dir_mode: u32,
+    dir_uid: u32,
+    dir_gid: u32,
+    euid: u32,
+    egid: u32,
+    groups: &[u32],
+    has_dac_override: bool,
+) -> Result<(), VfsAccessError> {
+    if euid == 0 || has_dac_override {
+        return Ok(());
+    }
+    let required = if euid == dir_uid {
+        0o300
+    } else if egid == dir_gid || groups.contains(&dir_gid) {
+        0o030
+    } else {
+        0o003
+    };
+    if (dir_mode & required) == required {
+        Ok(())
+    } else {
+        Err(VfsAccessError::PermissionDenied)
+    }
+}
+
 /// Returns effective mount flags after applying user-namespace security coercions.
 ///
 /// Inside a user namespace Linux always forces `MS_NOSUID` on newly created
@@ -1264,6 +1316,90 @@ mod tests {
         assert_eq!(decode_umount_flags(-1), Err(MountError::InvalidValue));
         assert_eq!(decode_umount_flags(0x10), Err(MountError::InvalidValue));
     }
+
+    #[test]
+    fn vfs_access_ro_always_denies_even_root_and_cap() {
+        assert_eq!(
+            check_mount_writable(true),
+            Err(VfsAccessError::ReadOnlyFilesystem)
+        );
+        assert_eq!(check_mount_writable(false), Ok(()));
+    }
+
+    #[test]
+    fn vfs_access_dir_dac_posix_matrix() {
+        let denied = Err(VfsAccessError::PermissionDenied);
+
+        // Non-root uid=1000 without CAP_DAC_OVERRIDE cannot mutate 0755 root:root.
+        assert_eq!(
+            check_dir_write_dac(0o755, 0, 0, 1000, 1000, &[], false),
+            denied
+        );
+        // Root and CAP_DAC_OVERRIDE bypass directory DAC (but never RO mount).
+        assert_eq!(check_dir_write_dac(0o000, 0, 0, 0, 0, &[], false), Ok(()));
+        assert_eq!(
+            check_dir_write_dac(0o000, 0, 0, 1000, 1000, &[], true),
+            Ok(())
+        );
+
+        // Owner class (0o300) takes precedence over group and other bits.
+        assert_eq!(
+            check_dir_write_dac(0o300, 1000, 2000, 1000, 9999, &[], false),
+            Ok(())
+        );
+        assert_eq!(
+            check_dir_write_dac(0o200, 1000, 2000, 1000, 9999, &[], false),
+            denied
+        );
+        assert_eq!(
+            check_dir_write_dac(0o100, 1000, 2000, 1000, 9999, &[], false),
+            denied
+        );
+        assert_eq!(
+            check_dir_write_dac(0o077, 1000, 2000, 1000, 2000, &[2000], false),
+            denied
+        );
+
+        // Group class (0o030) matches egid or supplementary groups and beats other.
+        assert_eq!(
+            check_dir_write_dac(0o030, 0, 2000, 1000, 2000, &[], false),
+            Ok(())
+        );
+        assert_eq!(
+            check_dir_write_dac(0o030, 0, 2000, 1000, 9999, &[42, 2000], false),
+            Ok(())
+        );
+        assert_eq!(
+            check_dir_write_dac(0o020, 0, 2000, 1000, 2000, &[], false),
+            denied
+        );
+        assert_eq!(
+            check_dir_write_dac(0o010, 0, 2000, 1000, 9999, &[2000], false),
+            denied
+        );
+        assert_eq!(
+            check_dir_write_dac(0o007, 0, 2000, 1000, 2000, &[], false),
+            denied
+        );
+        assert_eq!(
+            check_dir_write_dac(0o007, 0, 2000, 1000, 9999, &[2000], false),
+            denied
+        );
+
+        // Other class (0o003) applies when neither owner nor group matches.
+        assert_eq!(
+            check_dir_write_dac(0o003, 0, 2000, 1000, 9999, &[42], false),
+            Ok(())
+        );
+        assert_eq!(
+            check_dir_write_dac(0o002, 0, 2000, 1000, 9999, &[42], false),
+            denied
+        );
+        assert_eq!(
+            check_dir_write_dac(0o001, 0, 2000, 1000, 9999, &[42], false),
+            denied
+        );
+    }
 }
 
 #[cfg(kani)]
@@ -1419,6 +1555,58 @@ mod kani_proofs {
                 assert!(bad_bits || bad_expire);
             }
             Err(_) => unreachable!(),
+        }
+    }
+
+    #[kani::proof]
+    fn kani_check_mount_writable_and_dir_dac_sound() {
+        let read_only: bool = kani::any();
+        match check_mount_writable(read_only) {
+            Ok(()) => assert!(!read_only),
+            Err(VfsAccessError::ReadOnlyFilesystem) => assert!(read_only),
+            Err(VfsAccessError::PermissionDenied) => unreachable!(),
+        }
+
+        let dir_mode: u32 = kani::any();
+        let dir_uid: u32 = kani::any();
+        let dir_gid: u32 = kani::any();
+        let euid: u32 = kani::any();
+        let egid: u32 = kani::any();
+        let groups: [u32; 2] = [kani::any(), kani::any()];
+        let has_dac_override: bool = kani::any();
+
+        let res = check_dir_write_dac(
+            dir_mode,
+            dir_uid,
+            dir_gid,
+            euid,
+            egid,
+            &groups,
+            has_dac_override,
+        );
+        let in_group = egid == dir_gid || groups[0] == dir_gid || groups[1] == dir_gid;
+        let required = if euid == dir_uid {
+            0o300
+        } else if in_group {
+            0o030
+        } else {
+            0o003
+        };
+        let expected_ok = euid == 0 || has_dac_override || (dir_mode & required) == required;
+        assert_eq!(res.is_ok(), expected_ok);
+        if let Err(err) = res {
+            assert_eq!(err, VfsAccessError::PermissionDenied);
+        }
+        if !has_dac_override
+            && euid != 0
+            && dir_uid == 0
+            && dir_gid == 0
+            && dir_mode == 0o755
+            && egid != 0
+            && groups[0] != 0
+            && groups[1] != 0
+        {
+            assert_eq!(res, Err(VfsAccessError::PermissionDenied));
         }
     }
 }

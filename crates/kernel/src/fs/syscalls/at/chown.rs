@@ -11,9 +11,12 @@ use elysia_lib::{
 };
 
 use crate::{
-    fs::syscalls::{
-        at::{AtFlags, resolve_at_start_node, resolve_path_flags},
-        chmod::strip_suid_sgid_bits,
+    fs::{
+        VFS,
+        syscalls::{
+            at::{AtFlags, resolve_at_start_node, resolve_path_flags_with_mnt},
+            chmod::strip_suid_sgid_bits,
+        },
     },
     memory::uaccess::cstr::UserCStr,
     process::{fd_table::Fd, inotify::notify_attrib},
@@ -35,7 +38,8 @@ pub async fn sys_fchownat(
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
     let start_node = resolve_at_start_node(ctx, dirfd, path, flags).await?;
 
-    let node = resolve_path_flags(dirfd, path, start_node, &task, flags).await?;
+    let (node, mnt_id) = resolve_path_flags_with_mnt(dirfd, path, start_node, &task, flags).await?;
+    VFS.check_mount_writable(mnt_id, &task)?;
     let mut attr = node.getattr().await?;
 
     {

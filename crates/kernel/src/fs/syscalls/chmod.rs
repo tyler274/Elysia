@@ -62,6 +62,7 @@ pub async fn sys_fchmod(ctx: &ProcessCtx, fd: Fd, mode: u16) -> Result<usize> {
         .lock_save_irq()
         .get(fd)
         .ok_or(KernelError::BadFd)?;
+    crate::fs::VFS.check_mount_writable(file.mnt_id(), &task)?;
     let mut permissions = FilePermissions::from_bits_truncate(mode);
 
     let inode = file.inode().ok_or(KernelError::BadFd)?;

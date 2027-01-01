@@ -10,7 +10,7 @@ use elysia_lib::{
 use crate::{
     fs::{
         VFS,
-        syscalls::at::{AtFlags, resolve_at_start_node, resolve_path_flags},
+        syscalls::at::{AtFlags, resolve_at_start_node, resolve_path_flags, resolve_start_mnt},
     },
     memory::uaccess::cstr::UserCStr,
     process::fd_table::Fd,
@@ -60,6 +60,7 @@ pub async fn sys_linkat(
     );
     let old_start_node = resolve_at_start_node(ctx, old_dirfd, old_path, flags).await?;
     let new_start_node = resolve_at_start_node(ctx, new_dirfd, new_path, flags).await?;
+    let new_start_mnt = resolve_start_mnt(new_dirfd, new_path, &task).await;
 
     let target_inode =
         resolve_path_flags(old_dirfd, old_path, old_start_node.clone(), &task, flags).await?;
@@ -72,7 +73,7 @@ pub async fn sys_linkat(
 
     // newpath does not follow flags, and doesnt follow symlinks either
     if VFS
-        .resolve_path_nofollow(new_path, new_start_node.clone(), &task)
+        .resolve_path_nofollow_from_mnt(new_path, new_start_node.clone(), new_start_mnt, &task)
         .await
         .is_ok()
     {
@@ -80,15 +81,16 @@ pub async fn sys_linkat(
     }
 
     // parent newpath should follow symlinks though
-    let parent_inode = if let Some(parent) = new_path.parent() {
-        VFS.resolve_path(parent, new_start_node, &task).await?
-    } else {
-        new_start_node
-    };
-
-    if parent_inode.getattr().await?.file_type != FileType::Directory {
-        return Err(FsError::NotADirectory.into());
-    }
+    let (parent_inode, new_name, parent_mnt) = VFS
+        .resolve_parent_dir_from_mnt(new_path, new_start_node, new_start_mnt, &task)
+        .await
+        .map_err(|e| match e {
+            KernelError::Fs(FsError::InvalidInput) => KernelError::InvalidValue,
+            other => other,
+        })?;
+    VFS.check_mount_writable(parent_mnt, &task)?;
+    let pattr = parent_inode.getattr().await?;
+    VFS.check_dir_write_dac(&pattr, &task)?;
 
     if crate::process::landlock::active(&task).is_some() {
         let old_parent = if let Some(p) = old_path.parent() {
@@ -107,12 +109,7 @@ pub async fn sys_linkat(
         )?;
     }
 
-    VFS.link(
-        target_inode,
-        parent_inode,
-        new_path.file_name().ok_or(KernelError::InvalidValue)?,
-    )
-    .await?;
+    VFS.link(target_inode, parent_inode, new_name).await?;
 
     Ok(0)
 }

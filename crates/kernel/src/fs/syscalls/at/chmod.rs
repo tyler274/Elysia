@@ -9,7 +9,10 @@ use elysia_lib::{
 use ringbuf::Arc;
 
 use crate::{
-    fs::syscalls::at::{AtFlags, resolve_at_start_node, resolve_path_flags},
+    fs::{
+        VFS,
+        syscalls::at::{AtFlags, resolve_at_start_node, resolve_path_flags_with_mnt},
+    },
     memory::uaccess::cstr::UserCStr,
     process::{Task, fd_table::Fd, inotify::notify_attrib},
     sched::syscall_ctx::ProcessCtx,
@@ -33,7 +36,8 @@ async fn fchmodat_inner(
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
     let start_node = resolve_at_start_node(ctx, dirfd, path, flags).await?;
     let mut mode = FilePermissions::from_bits_truncate(mode);
-    let node = resolve_path_flags(dirfd, path, start_node, &task, flags).await?;
+    let (node, mnt_id) = resolve_path_flags_with_mnt(dirfd, path, start_node, &task, flags).await?;
+    VFS.check_mount_writable(mnt_id, &task)?;
     let mut attr = node.getattr().await?;
     if reject_symlink
         && flags.contains(AtFlags::AT_SYMLINK_NOFOLLOW)

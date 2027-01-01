@@ -843,6 +843,12 @@ impl<V> MountMap<V> {
         false
     }
 
+    /// Returns `true` when mount node `id` has `read_only` set.
+    #[must_use]
+    pub fn is_read_only(&self, id: u64) -> bool {
+        self.meta.get(&id).is_some_and(|m| m.read_only)
+    }
+
     /// Updates display `mount_point` and `source` on all nodes mounted at `mp_key`.
     pub fn set_label_for_mp(&mut self, mp_key: (u64, u64), mount_point: &str, source: &str) {
         for n in self.tree.nodes() {
@@ -2148,6 +2154,8 @@ mod tests {
             .unwrap();
         child.set_read_only(store_id, true);
 
+        assert!(child.is_read_only(root));
+        assert!(child.is_read_only(store_id));
         assert!(child.meta(root).unwrap().read_only);
         assert!(child.meta(store_id).unwrap().read_only);
         assert!(
@@ -2158,6 +2166,8 @@ mod tests {
                 .contains(MountFlags::MS_RDONLY)
         );
 
+        assert!(!parent.is_read_only(root));
+        assert!(!parent.is_read_only(store_id));
         assert!(!parent.meta(root).unwrap().read_only);
         assert!(!parent.meta(store_id).unwrap().read_only);
         assert_eq!(

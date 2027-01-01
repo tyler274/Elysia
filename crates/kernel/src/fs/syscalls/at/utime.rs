@@ -14,7 +14,10 @@ use ringbuf::Arc;
 use crate::process::Task;
 use crate::{
     clock::{realtime::date, timespec::TimeSpec},
-    fs::syscalls::at::{AtFlags, resolve_at_start_node, resolve_path_flags},
+    fs::{
+        VFS,
+        syscalls::at::{AtFlags, resolve_at_start_node, resolve_path_flags_with_mnt},
+    },
     memory::uaccess::{copy_from_user, cstr::UserCStr},
     process::{fd_table::Fd, inotify::notify_attrib},
     sched::syscall_ctx::ProcessCtx,
@@ -33,13 +36,13 @@ pub async fn sys_utimensat(
     let task = ctx.shared().clone();
 
     // linux specifically uses NULL path to indicate futimens, see utimensat(2)
-    let node = if path.is_null() {
-        task.fd_table
+    let (node, mnt_id) = if path.is_null() {
+        let file = task
+            .fd_table
             .lock_save_irq()
             .get(dirfd)
-            .ok_or(KernelError::BadFd)?
-            .inode()
-            .ok_or(KernelError::BadFd)?
+            .ok_or(KernelError::BadFd)?;
+        (file.inode().ok_or(KernelError::BadFd)?, file.mnt_id())
     } else {
         let mut buf = [0; 1024];
 
@@ -47,8 +50,9 @@ pub async fn sys_utimensat(
         let flags = AtFlags::from_bits_retain(flags);
         let start_node = resolve_at_start_node(ctx, dirfd, path, flags).await?;
 
-        resolve_path_flags(dirfd, path, start_node, &task, flags).await?
+        resolve_path_flags_with_mnt(dirfd, path, start_node, &task, flags).await?
     };
+    VFS.check_mount_writable(mnt_id, &task)?;
 
     let mut attr = node.getattr().await?;
 

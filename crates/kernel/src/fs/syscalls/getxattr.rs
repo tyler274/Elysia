@@ -1,4 +1,4 @@
-use crate::fs::syscalls::at::{AtFlags, resolve_at_start_node, resolve_path_flags};
+use crate::fs::syscalls::at::{AtFlags, resolve_at_start_node, resolve_path_flags_with_mnt};
 use crate::fs::{VFS, xattr_fallback};
 use crate::memory::uaccess::{copy_from_user_slice, copy_to_user_slice, cstr::UserCStr};
 use crate::process::fd_table::Fd;
@@ -42,24 +42,39 @@ async fn getxattr(node: Arc<dyn Inode>, name: &str, ua: UA, size: usize) -> Resu
     }
 }
 
+pub(super) async fn resolve_xattr_path_with_mnt(
+    ctx: &ProcessCtx,
+    path: TUA<c_char>,
+    name: TUA<c_char>,
+    nofollow: bool,
+) -> Result<(Arc<dyn Inode>, alloc::string::String, u64)> {
+    crate::process::capsicum::check_global(&ctx.shared().process)?;
+    let (mut pbuf, mut nbuf) = ([0u8; 1024], [0u8; 1024]);
+    let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut pbuf).await?);
+    let task = ctx.shared().clone();
+    let base = VFS::path_base(path, &task);
+    let start_mnt = if path.is_absolute() {
+        mount::ROOT_MOUNT_ID
+    } else {
+        let cwd = alloc::string::String::from(task.cwd.lock_save_irq().1.as_str());
+        VFS.resolve_start_mnt(Some(&cwd), &task).await
+    };
+    let (node, mnt_id) = VFS
+        .resolve_path_with_mnt_from(path, base, !nofollow, start_mnt, &task)
+        .await?;
+    let n = UserCStr::from_ptr(name).copy_from_user(&mut nbuf).await?;
+    Ok((node, n.into(), mnt_id))
+}
+
 pub(super) async fn resolve_xattr_path(
     ctx: &ProcessCtx,
     path: TUA<c_char>,
     name: TUA<c_char>,
     nofollow: bool,
 ) -> Result<(Arc<dyn Inode>, alloc::string::String)> {
-    crate::process::capsicum::check_global(&ctx.shared().process)?;
-    let (mut pbuf, mut nbuf) = ([0u8; 1024], [0u8; 1024]);
-    let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut pbuf).await?);
-    let task = ctx.shared().clone();
-    let base = VFS::path_base(path, &task);
-    let node = if nofollow {
-        VFS.resolve_path_nofollow(path, base, &task).await?
-    } else {
-        VFS.resolve_path(path, base, &task).await?
-    };
-    let n = UserCStr::from_ptr(name).copy_from_user(&mut nbuf).await?;
-    Ok((node, n.into()))
+    resolve_xattr_path_with_mnt(ctx, path, name, nofollow)
+        .await
+        .map(|(node, n, _)| (node, n))
 }
 
 async fn getxattr_path(
@@ -94,14 +109,21 @@ pub async fn sys_lgetxattr(
     getxattr_path(ctx, path, name, value, size, true).await
 }
 
-pub(super) fn fd_inode(ctx: &ProcessCtx, fd: Fd) -> Result<Arc<dyn Inode>> {
-    ctx.shared()
+pub(super) fn fd_inode_with_mnt(ctx: &ProcessCtx, fd: Fd) -> Result<(Arc<dyn Inode>, u64)> {
+    let file = ctx
+        .shared()
         .fd_table
         .lock_save_irq()
         .get(fd)
-        .ok_or(KernelError::BadFd)?
-        .inode()
-        .ok_or(KernelError::OpNotSupported)
+        .ok_or(KernelError::BadFd)?;
+    Ok((
+        file.inode().ok_or(KernelError::OpNotSupported)?,
+        file.mnt_id(),
+    ))
+}
+
+pub(super) fn fd_inode(ctx: &ProcessCtx, fd: Fd) -> Result<Arc<dyn Inode>> {
+    fd_inode_with_mnt(ctx, fd).map(|(inode, _)| inode)
 }
 
 pub async fn sys_fgetxattr(
@@ -122,11 +144,11 @@ pub async fn sys_fgetxattr(
 }
 
 /// Shared decoder + access check for `getxattrat` and `setxattrat`.
-pub(super) async fn prepare_xattrat(
+pub(super) async fn prepare_xattrat_with_mnt(
     ctx: &ProcessCtx,
     a: [usize; 6],
     is_set: bool,
-) -> Result<(Arc<dyn Inode>, alloc::string::String, UA, usize, i32)> {
+) -> Result<(Arc<dyn Inode>, u64, alloc::string::String, UA, usize, i32)> {
     let (dirfd, path, at_flags, name, uargs, size) = (
         Fd::from(a[0] as u64),
         TUA::<c_char>::from_value(a[1]),
@@ -158,14 +180,25 @@ pub(super) async fn prepare_xattrat(
     validate_xattr_access(name, has_cap, is_set).map_err(map_xattr_err)?;
     let flags = AtFlags::from_bits_truncate(at_flags as i32);
     let start = resolve_at_start_node(ctx, dirfd, path, flags).await?;
-    let node = resolve_path_flags(dirfd, path, start, &task, flags).await?;
+    let (node, mnt_id) = resolve_path_flags_with_mnt(dirfd, path, start, &task, flags).await?;
     Ok((
         node,
+        mnt_id,
         name.into(),
         UA::from_value(vptr as usize),
         vsize as usize,
         xflags as i32,
     ))
+}
+
+pub(super) async fn prepare_xattrat(
+    ctx: &ProcessCtx,
+    a: [usize; 6],
+    is_set: bool,
+) -> Result<(Arc<dyn Inode>, alloc::string::String, UA, usize, i32)> {
+    prepare_xattrat_with_mnt(ctx, a, is_set)
+        .await
+        .map(|(node, _, name, ua, vsz, xf)| (node, name, ua, vsz, xf))
 }
 
 /// Linux `getxattrat(2)` syscall handler (x86_64/arm64 nr=464).

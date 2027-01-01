@@ -6,7 +6,6 @@ use alloc::sync::Arc;
 use core::ffi::c_char;
 use elysia_lib::error::{FsError, KernelError, Result};
 use elysia_lib::fs::Inode;
-use elysia_lib::fs::path::Path;
 use elysia_lib::memory::address::TUA;
 
 async fn removexattr(node: Arc<dyn Inode>, name: &str) -> Result<usize> {
@@ -29,19 +28,10 @@ pub async fn sys_removexattr(
     path: TUA<c_char>,
     name: TUA<c_char>,
 ) -> Result<usize> {
-    crate::process::capsicum::check_global(&ctx.shared().process)?;
-    let mut buf = [0; 1024];
-
-    let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
-    let task = ctx.shared().clone();
-    let base = VFS::path_base(path, &task);
-    let node = VFS.resolve_path(path, base, &task).await?;
-    let mut buf = [0; 1024];
-    removexattr(
-        node,
-        UserCStr::from_ptr(name).copy_from_user(&mut buf).await?,
-    )
-    .await
+    let (node, n, mnt_id) =
+        super::getxattr::resolve_xattr_path_with_mnt(ctx, path, name, false).await?;
+    VFS.check_mount_writable(mnt_id, ctx.shared())?;
+    removexattr(node, &n).await
 }
 
 pub async fn sys_lremovexattr(
@@ -49,25 +39,18 @@ pub async fn sys_lremovexattr(
     path: TUA<c_char>,
     name: TUA<c_char>,
 ) -> Result<usize> {
-    crate::process::capsicum::check_global(&ctx.shared().process)?;
-    let mut buf = [0; 1024];
-
-    let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
-    let task = ctx.shared().clone();
-    let base = VFS::path_base(path, &task);
-    let node = VFS.resolve_path_nofollow(path, base, &task).await?;
-    let mut buf = [0; 1024];
-    removexattr(
-        node,
-        UserCStr::from_ptr(name).copy_from_user(&mut buf).await?,
-    )
-    .await
+    let (node, n, mnt_id) =
+        super::getxattr::resolve_xattr_path_with_mnt(ctx, path, name, true).await?;
+    VFS.check_mount_writable(mnt_id, ctx.shared())?;
+    removexattr(node, &n).await
 }
 
 pub async fn sys_fremovexattr(ctx: &ProcessCtx, fd: Fd, name: TUA<c_char>) -> Result<usize> {
     let mut buf = [0; 1024];
+    let (node, mnt_id) = super::getxattr::fd_inode_with_mnt(ctx, fd)?;
+    VFS.check_mount_writable(mnt_id, ctx.shared())?;
     removexattr(
-        super::getxattr::fd_inode(ctx, fd)?,
+        node,
         UserCStr::from_ptr(name).copy_from_user(&mut buf).await?,
     )
     .await

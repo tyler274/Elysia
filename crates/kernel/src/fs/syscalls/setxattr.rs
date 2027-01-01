@@ -1,4 +1,7 @@
-use crate::fs::syscalls::getxattr::{map_xattr_err, prepare_xattrat, resolve_xattr_path};
+use crate::fs::VFS;
+use crate::fs::syscalls::getxattr::{
+    fd_inode_with_mnt, map_xattr_err, prepare_xattrat_with_mnt, resolve_xattr_path_with_mnt,
+};
 use crate::fs::xattr_fallback;
 use crate::memory::uaccess::{copy_from_user_slice, cstr::UserCStr};
 use crate::process::{fd_table::Fd, inotify::notify_attrib};
@@ -52,7 +55,8 @@ async fn setxattr_path(
     flags: i32,
     nofollow: bool,
 ) -> Result<usize> {
-    let (node, n) = resolve_xattr_path(ctx, path, name, nofollow).await?;
+    let (node, n, mnt_id) = resolve_xattr_path_with_mnt(ctx, path, name, nofollow).await?;
+    VFS.check_mount_writable(mnt_id, ctx.shared())?;
     setxattr(node, &n, value, size, flags).await
 }
 
@@ -87,8 +91,10 @@ pub async fn sys_fsetxattr(
     flags: i32,
 ) -> Result<usize> {
     let mut buf = [0u8; 1024];
+    let (node, mnt_id) = fd_inode_with_mnt(ctx, fd)?;
+    VFS.check_mount_writable(mnt_id, ctx.shared())?;
     setxattr(
-        super::getxattr::fd_inode(ctx, fd)?,
+        node,
         UserCStr::from_ptr(name).copy_from_user(&mut buf).await?,
         value,
         size,
@@ -99,6 +105,7 @@ pub async fn sys_fsetxattr(
 
 /// Linux `setxattrat(2)` syscall handler (x86_64/arm64 nr=463).
 pub async fn sys_setxattrat(ctx: &ProcessCtx, a: [usize; 6]) -> Result<usize> {
-    let (node, name, ua, vsz, xf) = prepare_xattrat(ctx, a, true).await?;
+    let (node, mnt_id, name, ua, vsz, xf) = prepare_xattrat_with_mnt(ctx, a, true).await?;
+    VFS.check_mount_writable(mnt_id, ctx.shared())?;
     setxattr(node, &name, ua, vsz, xf).await
 }

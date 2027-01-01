@@ -74,11 +74,7 @@ pub async fn sys_openat(
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
     let base_abs = open_base_abs(&task, dirfd, path);
     let start_node = resolve_at_start_node(ctx, dirfd, path, AtFlags::empty()).await?;
-    let start_mnt = if path.is_absolute() {
-        mount::ROOT_MOUNT_ID
-    } else {
-        VFS.resolve_start_mnt(base_abs.as_deref(), &task).await
-    };
+    let start_mnt = super::resolve_start_mnt(dirfd, path, &task).await;
     let umask = *task.process.umask.lock_save_irq() as u16;
     let mut file = VFS
         .open_from_mnt(
@@ -238,6 +234,9 @@ pub async fn sys_openat2(
                 Err(KernelError::Fs(FsError::NotFound))
                     if is_last && flags.contains(OpenFlags::O_CREAT) =>
                 {
+                    VFS.check_mount_writable(cur_mnt, &task)?;
+                    let pattr = cur.getattr().await?;
+                    VFS.check_dir_write_dac(&pattr, &task)?;
                     if let Some(d) = crate::process::landlock::active(&task) {
                         let req = security::landlock::MAKE_REG
                             | security::landlock::open_access(flags.bits(), false);
@@ -331,6 +330,14 @@ pub async fn sys_openat2(
             OpenFinalCheck::NotADirectory => FsError::NotADirectory,
             OpenFinalCheck::IsADirectory => FsError::IsADirectory,
         })?;
+        let target_mnt = magic_file.as_ref().map_or(cur_mnt, |f| f.mnt_id());
+        if !created_new
+            && !flags.contains(OpenFlags::O_PATH)
+            && (is_wr || flags.contains(OpenFlags::O_TRUNC))
+            && ft == FileType::File
+        {
+            VFS.check_mount_writable(target_mnt, &task)?;
+        }
         if !created_new && let Some(domain) = crate::process::landlock::active(&task) {
             let req = security::landlock::open_access(flags.bits(), ft == FileType::Directory);
             crate::process::landlock::check(&domain, &chain, req).await?;
@@ -350,13 +357,18 @@ pub async fn sys_openat2(
         {
             reopened
         } else if let FileType::CharDevice(d) = ft {
-            crate::fs::open_char_device(d, flags, Some((cur, eff_path)))?
+            let mut of = crate::fs::open_char_device(d, flags, Some((cur, eff_path)))?;
+            if let Some(f) = Arc::get_mut(&mut of) {
+                f.set_mnt_id(target_mnt);
+            }
+            of
         } else {
             let mut f = match ft {
                 FileType::Directory => OpenFile::new(Box::new(DirFile::new(cur.clone())), flags),
                 _ => OpenFile::new(Box::new(RegFile::new(cur.clone())), flags),
             };
             f.update(cur, eff_path.to_owned());
+            f.set_mnt_id(target_mnt);
             Arc::new(f)
         }
     };

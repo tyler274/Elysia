@@ -5,7 +5,7 @@ use elysia_lib::{error::Result, fs::path::Path, memory::address::TUA};
 use crate::{
     fs::{
         VFS,
-        syscalls::at::{AtFlags, resolve_at_start_node},
+        syscalls::at::{AtFlags, resolve_at_start_node, resolve_start_mnt},
     },
     memory::uaccess::cstr::UserCStr,
     process::fd_table::Fd,
@@ -35,10 +35,12 @@ pub async fn sys_unlinkat(
     // Determine the starting inode for path resolution.
     let flags = AtFlags::from_bits_retain(flags as _);
     let start_node = resolve_at_start_node(ctx, dirfd, path, flags).await?;
+    let start_mnt = resolve_start_mnt(dirfd, path, &task).await;
 
     let remove_dir = flags.bits() as u32 & AT_REMOVEDIR != 0;
 
-    VFS.unlink(path, start_node, remove_dir, &task).await?;
+    VFS.unlink_from_mnt(path, start_node, start_mnt, remove_dir, &task)
+        .await?;
 
     Ok(0)
 }

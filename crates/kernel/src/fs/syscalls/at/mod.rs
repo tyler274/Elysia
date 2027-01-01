@@ -89,6 +89,58 @@ pub(super) async fn resolve_at_start_node(
     Ok(start_node)
 }
 
+pub(super) async fn resolve_start_mnt(dirfd: Fd, path: &Path, task: &Arc<Task>) -> u64 {
+    if path.is_absolute() {
+        mount::ROOT_MOUNT_ID
+    } else if dirfd.is_atcwd() {
+        let cwd = alloc::string::String::from(task.cwd.lock_save_irq().1.as_str());
+        VFS.resolve_start_mnt(Some(&cwd), task).await
+    } else {
+        let (mnt_id, base_abs) = match task.fd_table.lock_save_irq().get(dirfd) {
+            Some(f) => (
+                f.mnt_id(),
+                f.path().map(|p| alloc::string::String::from(p.as_str())),
+            ),
+            None => return mount::ROOT_MOUNT_ID,
+        };
+        if mnt_id != mount::ROOT_MOUNT_ID {
+            mnt_id
+        } else {
+            VFS.resolve_start_mnt(base_abs.as_deref(), task).await
+        }
+    }
+}
+
+pub(super) async fn resolve_path_flags_with_mnt(
+    dirfd: Fd,
+    path: &Path,
+    root: Arc<dyn Inode>,
+    task: &Arc<Task>,
+    flags: AtFlags,
+) -> Result<(Arc<dyn Inode>, u64)> {
+    // simply return the inode that dirfd refers to
+    if flags.contains(AtFlags::AT_EMPTY_PATH) && path.as_str().is_empty() {
+        return Ok(if dirfd.is_atcwd() {
+            let (inode, cwd) = task.cwd.lock_save_irq().clone();
+            let mnt = VFS.resolve_start_mnt(Some(cwd.as_str()), task).await;
+            (inode, mnt)
+        } else {
+            let file = task
+                .fd_table
+                .lock_save_irq()
+                .get(dirfd)
+                .ok_or(KernelError::BadFd)?;
+            let inode = file.inode().ok_or(KernelError::NotSupported)?;
+            (inode, file.mnt_id())
+        });
+    };
+
+    let start_mnt = resolve_start_mnt(dirfd, path, task).await;
+    let follow_last = !flags.contains(AtFlags::AT_SYMLINK_NOFOLLOW);
+    VFS.resolve_path_with_mnt_from(path, root, follow_last, start_mnt, task)
+        .await
+}
+
 pub(super) async fn resolve_path_flags(
     dirfd: Fd,
     path: &Path,
@@ -96,42 +148,7 @@ pub(super) async fn resolve_path_flags(
     task: &Arc<Task>,
     flags: AtFlags,
 ) -> Result<Arc<dyn Inode>> {
-    // simply return the inode that dirfd refers to
-    if flags.contains(AtFlags::AT_EMPTY_PATH) && path.as_str().is_empty() {
-        return Ok(if dirfd.is_atcwd() {
-            task.cwd.lock_save_irq().0.clone()
-        } else {
-            let file = task
-                .fd_table
-                .lock_save_irq()
-                .get(dirfd)
-                .ok_or(KernelError::BadFd)?;
-
-            file.inode().ok_or(KernelError::NotSupported)?
-        });
-    };
-
-    let start_mnt = if path.is_absolute() {
-        mount::ROOT_MOUNT_ID
-    } else {
-        let base_abs = if dirfd.is_atcwd() {
-            Some(alloc::string::String::from(
-                task.cwd.lock_save_irq().1.as_str(),
-            ))
-        } else {
-            task.fd_table
-                .lock_save_irq()
-                .get(dirfd)
-                .and_then(|f| f.path().map(|p| alloc::string::String::from(p.as_str())))
-        };
-        VFS.resolve_start_mnt(base_abs.as_deref(), task).await
-    };
-
-    if flags.contains(AtFlags::AT_SYMLINK_NOFOLLOW) {
-        return VFS
-            .resolve_path_nofollow_from_mnt(path, root, start_mnt, task)
-            .await;
-    }
-
-    VFS.resolve_path_from_mnt(path, root, start_mnt, task).await
+    resolve_path_flags_with_mnt(dirfd, path, root, task, flags)
+        .await
+        .map(|(inode, _)| inode)
 }
