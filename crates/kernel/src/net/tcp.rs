@@ -62,27 +62,18 @@ pub(crate) async fn wait_socket_event<F>(mut is_ready: F)
 where
     F: FnMut() -> bool,
 {
-    let mut registered_token: Option<u64> = None;
+    let mut guard = elysia_lib::sync::waker_set::WakerTokenGuard::new(socket_wait_queue());
     poll_fn(|cx| {
         process_packets();
         if is_ready() {
-            if let Some(tok) = registered_token.take() {
-                socket_wait_queue().lock_save_irq().remove(tok);
-            }
+            guard.clear();
             return Poll::Ready(());
         }
-        let mut wq = socket_wait_queue().lock_save_irq();
-        if let Some(tok) = registered_token {
-            wq.remove(tok);
-        }
-        let tok = wq.register(cx.waker());
-        registered_token = Some(tok);
-        drop(wq);
+        guard.replace(cx.waker());
 
         // Re-check after registering to avoid missing a concurrent wakeup.
         if is_ready() {
-            socket_wait_queue().lock_save_irq().remove(tok);
-            registered_token = None;
+            guard.clear();
             return Poll::Ready(());
         }
         Poll::Pending
