@@ -1914,6 +1914,7 @@ impl FileOps for KvmVmFileOps {
                     let table = IoApicRedirTable::from_kvm_irqchip_bytes(arr)
                         .ok_or(KernelError::InvalidValue)?;
                     *self.vm.ioapic.lock_save_irq() = table;
+                    return Ok(0);
                 }
                 let mut chip = self.vm.irqchip.lock_save_irq();
                 let Some(state) = chip.as_mut() else {

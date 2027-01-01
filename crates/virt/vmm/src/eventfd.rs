@@ -164,6 +164,9 @@ pub fn decode_x86_mov_read_dest(insn: &[u8]) -> Option<(u32, usize, usize)> {
     if i > insn.len() {
         return None;
     }
+    if opcode == 0x8A && rex == 0 && reg_field >= 4 {
+        return None;
+    }
     let rex_w = (rex & 0x08) != 0;
     let rex_r = ((rex & 0x04) != 0) as usize;
     let dst_idx = (rex_r << 3) | reg_field;
@@ -573,5 +576,10 @@ mod tests {
             Some((4, 8, 3))
         );
         assert_eq!(decode_x86_mov_read_dest(&[0x89, 0x03]), None);
+        assert_eq!(decode_x86_mov_read_dest(&[0x8A, 0x20]), None);
+        assert_eq!(
+            decode_x86_mov_read_dest(&[0x40, 0x8A, 0x20]),
+            Some((1, 4, 3))
+        );
     }
 }
