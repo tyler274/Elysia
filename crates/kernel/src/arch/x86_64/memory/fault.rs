@@ -166,6 +166,20 @@ fn deliver_sync_sigsegv(ctx: &ProcessCtx, fault_addr: VA, error_code: u64) {
         SEGV_MAPERR
     };
 
+    let state = ctx.task().ctx.user();
+    let comm = *task.comm.lock_save_irq();
+    log::warn!(
+        "SIGSEGV pid={} tid={} comm={} rip=0x{:x} rsp=0x{:x} fault_va=0x{:x} err=0x{:x} si_code={}",
+        task.process.tgid.value(),
+        task.tid.value(),
+        comm.as_str(),
+        state.rip,
+        state.rsp,
+        fault_addr.value(),
+        error_code,
+        si_code,
+    );
+
     deliver_sync_fault_signal(task, SigId::SIGSEGV, si_code, fault_addr);
 }
 
