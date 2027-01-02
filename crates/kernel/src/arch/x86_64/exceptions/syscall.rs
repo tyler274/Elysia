@@ -428,7 +428,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         7 => sys_poll(&ctx, TUA::from_value(arg1 as _), arg2 as _, arg3 as _).await,
         8 => sys_lseek(&ctx, arg1.into(), arg2 as _, arg3 as _).await,
         9 => sys_mmap(&ctx, arg1, arg2, arg3, arg4, arg5.into(), arg6).await,
-        10 => sys_mprotect(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3 as _),
+        10 => sys_mprotect(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3 as _).await,
         11 => sys_munmap(&ctx, VA::from_value(arg1 as usize), arg2 as _).await,
         12 => sys_brk(&ctx, VA::from_value(arg1 as _))
             .await
@@ -1510,13 +1510,16 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
-        329 => sys_pkey_mprotect(
-            &ctx,
-            VA::from_value(arg1 as _),
-            arg2 as _,
-            arg3 as _,
-            arg4 as _,
-        ),
+        329 => {
+            sys_pkey_mprotect(
+                &ctx,
+                VA::from_value(arg1 as _),
+                arg2 as _,
+                arg3 as _,
+                arg4 as _,
+            )
+            .await
+        }
         330 => sys_pkey_alloc(arg1 as _, arg2 as _),
         331 => sys_pkey_free(arg1 as _),
         332 => {
