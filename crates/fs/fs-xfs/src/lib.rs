@@ -17,6 +17,7 @@ pub mod extent;
 pub mod fs;
 pub mod inode;
 pub mod log;
+pub mod recovery;
 pub mod sb;
 pub mod xattr;
 pub mod xlog;
