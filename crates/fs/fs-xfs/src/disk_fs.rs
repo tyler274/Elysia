@@ -1874,12 +1874,12 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) fn ag_at(&self, agno: usize) -> Result<&AgState, XfsError> {
+    fn ag_at(&self, agno: usize) -> Result<&AgState, XfsError> {
         self.ags.get(agno).ok_or(XfsError::InvalidGeometry)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) fn ag_at_mut(&mut self, agno: usize) -> Result<&mut AgState, XfsError> {
+    fn ag_at_mut(&mut self, agno: usize) -> Result<&mut AgState, XfsError> {
         self.ags.get_mut(agno).ok_or(XfsError::InvalidGeometry)
     }
 
