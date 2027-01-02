@@ -125,10 +125,13 @@ impl CbsServerState {
         if let Err(e) = params.validate() {
             return Err(e);
         }
+        let Some(deadline_ns) = now_ns.checked_add(params.period_ns) else {
+            return Err(RtError::InvalidCbsParams);
+        };
         Ok(Self {
             params,
             remaining_budget_ns: params.runtime_ns,
-            deadline_ns: now_ns.saturating_add(params.period_ns),
+            deadline_ns,
             throttled: false,
             replenishments: 0,
         })
@@ -137,6 +140,10 @@ impl CbsServerState {
     /// CBS job-arrival rule: replenishes and postpones deadline when `now_ns >= deadline_ns`
     /// or when `remaining_budget_ns / (deadline_ns - now_ns) > runtime_ns / period_ns`
     /// (checked via `u128` cross-multiplication).
+    ///
+    /// Fails closed (`remaining_budget_ns = 0, throttled = true`) if advancing
+    /// the deadline from `now_ns` would overflow `u64`.
+    #[inline]
     pub fn on_job_arrival(&mut self, now_ns: u64) {
         let need_postpone = if now_ns >= self.deadline_ns {
             true
@@ -148,29 +155,50 @@ impl CbsServerState {
         };
 
         if need_postpone {
-            self.deadline_ns = now_ns.saturating_add(self.params.period_ns);
-            self.remaining_budget_ns = self.params.runtime_ns;
-            self.throttled = false;
-            self.replenishments = self.replenishments.saturating_add(1);
+            if let Some(next_deadline) = now_ns.checked_add(self.params.period_ns) {
+                self.deadline_ns = next_deadline;
+                self.remaining_budget_ns = self.params.runtime_ns;
+                self.throttled = false;
+                self.replenishments = self.replenishments.saturating_add(1);
+            } else {
+                // Fail closed instead of pinning `deadline_ns` at `u64::MAX`.
+                self.remaining_budget_ns = 0;
+                self.throttled = true;
+            }
         }
     }
 
     /// Consumes `elapsed_ns` of runtime at `now_ns` and returns `true` if the server
     /// is now throttled (hard-isolation guarantee: never exceeds `runtime_ns` per period).
+    ///
+    /// Fails closed (`remaining_budget_ns = 0, throttled = true`) if advancing
+    /// the deadline past `now_ns` would overflow `u64`.
+    #[inline]
     pub fn consume_and_check_throttle(&mut self, elapsed_ns: u64, now_ns: u64) -> bool {
         self.remaining_budget_ns = self.remaining_budget_ns.saturating_sub(elapsed_ns);
         if self.remaining_budget_ns == 0 {
             if now_ns >= self.deadline_ns {
-                let next_from_deadline = self.deadline_ns.saturating_add(self.params.period_ns);
-                let next_from_now = now_ns.saturating_add(self.params.period_ns);
-                self.deadline_ns = if next_from_deadline >= next_from_now {
-                    next_from_deadline
-                } else {
-                    next_from_now
+                let next_deadline = match (
+                    self.deadline_ns.checked_add(self.params.period_ns),
+                    now_ns.checked_add(self.params.period_ns),
+                ) {
+                    (Some(d), Some(n)) => Some(if d >= n { d } else { n }),
+                    (Some(d), None) => Some(d),
+                    (None, Some(n)) => Some(n),
+                    (None, None) => None,
                 };
-                self.remaining_budget_ns = self.params.runtime_ns;
-                self.throttled = false;
-                self.replenishments = self.replenishments.saturating_add(1);
+                match next_deadline {
+                    Some(deadline) if deadline > now_ns => {
+                        self.deadline_ns = deadline;
+                        self.remaining_budget_ns = self.params.runtime_ns;
+                        self.throttled = false;
+                        self.replenishments = self.replenishments.saturating_add(1);
+                    }
+                    _ => {
+                        // Fail closed instead of pinning `deadline_ns` at `u64::MAX`.
+                        self.throttled = true;
+                    }
+                }
             } else {
                 self.throttled = true;
             }

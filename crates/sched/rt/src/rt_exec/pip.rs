@@ -54,6 +54,7 @@ pub struct PipLockState {
 
 impl PipLockState {
     /// Creates an unlocked, uncontested PIP lock state.
+    #[inline]
     pub const fn new() -> Self {
         Self {
             holder: None,
@@ -92,11 +93,13 @@ pub struct AsyncPipMutex {
 
 impl AsyncPipMutex {
     /// Wraps a raw [`PipLockId`].
+    #[inline]
     pub const fn new(id: PipLockId) -> Self {
         Self { id }
     }
 
     /// Returns the underlying lock identifier.
+    #[inline]
     pub const fn id(self) -> PipLockId {
         self.id
     }
@@ -120,6 +123,7 @@ impl<const NL: usize, const NT: usize> PipLockTable<NL, NT> {
     }
 
     /// Returns the current state of `lock_id` if valid.
+    #[inline]
     pub fn lock_state(&self, lock_id: PipLockId) -> Option<PipLockState> {
         if lock_id.0 >= NL {
             return None;
@@ -128,11 +132,13 @@ impl<const NL: usize, const NT: usize> PipLockTable<NL, NT> {
     }
 
     /// Returns `true` if `task_slot` currently holds `lock_id`.
+    #[inline]
     pub fn is_holder(&self, lock_id: PipLockId, task_slot: usize) -> bool {
         lock_id.0 < NL && task_slot < NT && self.locks[lock_id.0].holder == Some(task_slot)
     }
 
     /// Returns the lock a task is currently waiting on, if any.
+    #[inline]
     pub fn waiting_on(&self, task_slot: usize) -> Option<PipLockId> {
         if task_slot >= NT {
             return None;
@@ -141,11 +147,13 @@ impl<const NL: usize, const NT: usize> PipLockTable<NL, NT> {
     }
 
     /// Returns how many times a higher-priority task blocked on a lower-priority holder.
+    #[inline]
     pub const fn inversions_detected(&self) -> u64 {
         self.inversions_detected
     }
 
     /// Returns how many priority boosts have been applied across all chains.
+    #[inline]
     pub const fn boosts_applied(&self) -> u64 {
         self.boosts_applied
     }
@@ -224,7 +232,7 @@ impl<const NL: usize, const NT: usize> PipLockTable<NL, NT> {
         &mut self,
         lock_id: PipLockId,
         task_slot: usize,
-        base_priorities: &[u8; NT],
+        _base_priorities: &[u8; NT],
         effective_priorities: &mut [u8; NT],
     ) -> Result<PipAcquire, PipError> {
         if lock_id.0 >= NL {
@@ -270,7 +278,6 @@ impl<const NL: usize, const NT: usize> PipLockTable<NL, NT> {
                         effective_priorities[h] = waiter_eff;
                         self.boosts_applied = self.boosts_applied.saturating_add(1);
                     }
-                    let _ = base_priorities[h];
                     cur = self.waiting_on[h].and_then(|wl| self.locks[wl].holder);
                     steps += 1;
                 }
@@ -281,6 +288,7 @@ impl<const NL: usize, const NT: usize> PipLockTable<NL, NT> {
     }
 
     /// Selects the highest effective-priority waiter on `lid` (tie-break: lowest slot).
+    #[inline]
     fn pick_next_waiter(&self, lid: usize, effective_priorities: &[u8; NT]) -> Option<usize> {
         let mut mask = self.locks[lid].waiters_mask;
         let mut best: Option<(usize, u8)> = None;

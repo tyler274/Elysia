@@ -98,6 +98,7 @@ pub fn select_atg_cpu(
     }
 
     // Filter out hard-RT isolated and disallowed cores before any ATG math.
+    // Keep bounded index loops so CBMC/Kani avoids symbolic `trailing_zeros` unwinding.
     let mut eligible_count = 0usize;
     for entry in candidates {
         if entry.candidate.allowed && entry.candidate.core.is_eligible_for_fair() {

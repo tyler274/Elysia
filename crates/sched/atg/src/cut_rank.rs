@@ -70,6 +70,7 @@ pub fn cut_rank_gf2(adj: &[u64], n: usize, subset: u64) -> Result<usize, AtgErro
     let mut basis = [0u64; MAX_CUT_NODES];
     let mut rank = 0usize;
 
+    // Keep bounded index iteration so CBMC/Kani avoids symbolic `trailing_zeros` unwinding.
     for (i, &adj_row) in adj.iter().enumerate().take(n) {
         if (s & (1u64 << i)) == 0 {
             continue;

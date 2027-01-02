@@ -33,6 +33,7 @@ mod ntsync;
 mod nvidia;
 mod partition;
 mod pidfd;
+mod rt_guarantees;
 mod sched;
 mod security_wire;
 mod signalfd;
