@@ -81,7 +81,7 @@ fn test_fault_policy_checkpoint_and_restart() {
     attempts.store(0, Ordering::SeqCst);
 
     // 1. SafeResumeCheckpoint: 2 intra-budget rollbacks, 3rd escalates fail-closed.
-    let pid = unsafe { libc::fork() };
+    let pid = crate::sys::fork();
     assert!(pid >= 0);
     if pid == 0 {
         let rc = unsafe {
@@ -110,7 +110,7 @@ fn test_fault_policy_checkpoint_and_restart() {
         unsafe { libc::_exit(94) };
     }
     let mut status = 0;
-    let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+    let waited = crate::sys::waitpid(pid, &mut status, 0);
     assert_eq!(waited, pid);
     assert!(
         libc::WIFSIGNALED(status),
@@ -120,7 +120,7 @@ fn test_fault_policy_checkpoint_and_restart() {
     assert_eq!(attempts.load(Ordering::SeqCst), 3);
 
     // 2. SafeResumeCheckpoint with explicit (rip, rsp) landing pad.
-    let pid = unsafe { libc::fork() };
+    let pid = crate::sys::fork();
     assert!(pid >= 0);
     if pid == 0 {
         let mut landing_stack = [0u64; 1024];
@@ -143,14 +143,14 @@ fn test_fault_policy_checkpoint_and_restart() {
         }
     }
     let mut status = 0;
-    let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+    let waited = crate::sys::waitpid(pid, &mut status, 0);
     assert_eq!(waited, pid);
     assert!(libc::WIFEXITED(status));
     assert_eq!(libc::WEXITSTATUS(status), 77);
 
     // 3. RestartPartition warm (return 2) and cold (return 3).
     for (cold_flag, expected_ret, exit_ok) in [(0u64, 2i64, 20i32), (1u64, 3i64, 30i32)] {
-        let pid = unsafe { libc::fork() };
+        let pid = crate::sys::fork();
         assert!(pid >= 0);
         if pid == 0 {
             let rc = unsafe {
@@ -174,7 +174,7 @@ fn test_fault_policy_checkpoint_and_restart() {
             unsafe { libc::_exit(98) };
         }
         let mut status = 0;
-        let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+        let waited = crate::sys::waitpid(pid, &mut status, 0);
         assert_eq!(waited, pid);
         assert!(
             libc::WIFEXITED(status),
@@ -184,7 +184,7 @@ fn test_fault_policy_checkpoint_and_restart() {
     }
 
     // 4. Explicit FailClosed kills immediately.
-    let pid = unsafe { libc::fork() };
+    let pid = crate::sys::fork();
     assert!(pid >= 0);
     if pid == 0 {
         let rc = unsafe {
@@ -205,7 +205,7 @@ fn test_fault_policy_checkpoint_and_restart() {
         }
     }
     let mut status = 0;
-    let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+    let waited = crate::sys::waitpid(pid, &mut status, 0);
     assert_eq!(waited, pid);
     assert!(libc::WIFSIGNALED(status));
     assert_eq!(libc::WTERMSIG(status), libc::SIGSEGV);

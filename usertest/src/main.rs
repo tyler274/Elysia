@@ -39,6 +39,7 @@ mod socket;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod sud;
 mod swap_stress;
+mod sys;
 mod uinput;
 mod uverbs;
 mod wave6e;

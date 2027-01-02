@@ -28,7 +28,7 @@ static SI_SYSCALL: AtomicI32 = AtomicI32::new(0);
 static SI_ARCH: AtomicU32 = AtomicU32::new(0);
 
 fn sud_prctl(mode: u64, offset: u64, len: u64, selector: u64) -> Result<(), i32> {
-    let ret = unsafe { libc::prctl(PR_SET_SYSCALL_USER_DISPATCH, mode, offset, len, selector) };
+    let ret = crate::sys::prctl(PR_SET_SYSCALL_USER_DISPATCH, mode, offset, len, selector);
     if ret == 0 {
         Ok(())
     } else {
@@ -123,7 +123,7 @@ fn reset_observations() {
 fn wait_child(pid: libc::pid_t) -> libc::c_int {
     let mut status = 0;
     loop {
-        let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+        let waited = crate::sys::waitpid(pid, &mut status, 0);
         if waited == pid {
             return status;
         }
@@ -223,7 +223,7 @@ register_test!(test_sud_range_bypasses_selector);
 
 fn test_sud_bad_selector_kills() {
     // Invalid selector byte: SIGSYS kill.
-    let pid = unsafe { libc::fork() };
+    let pid = crate::sys::fork();
     assert!(pid >= 0);
     if pid == 0 {
         SELECTOR.store(SYSCALL_DISPATCH_FILTER_ALLOW, Ordering::SeqCst);
@@ -251,7 +251,7 @@ fn test_sud_bad_selector_kills() {
     };
     assert_ne!(page, libc::MAP_FAILED);
     assert_eq!(unsafe { libc::munmap(page, 4096) }, 0);
-    let pid = unsafe { libc::fork() };
+    let pid = crate::sys::fork();
     assert!(pid >= 0);
     if pid == 0 {
         if sud_prctl(PR_SYS_DISPATCH_EXCLUSIVE_ON, 0, 0, page as u64).is_err() {
@@ -356,7 +356,7 @@ fn raw_execve(path: *const libc::c_char, argv: *const *const libc::c_char) -> i6
 
 fn test_sud_cleared_on_exec() {
     static TRUE_PATH: &[u8] = b"/bin/true\0";
-    let pid = unsafe { libc::fork() };
+    let pid = crate::sys::fork();
     assert!(pid >= 0);
     if pid == 0 {
         let path = TRUE_PATH.as_ptr().cast::<libc::c_char>();
@@ -381,7 +381,7 @@ fn test_sud_cleared_on_fork() {
     reset_observations();
     SELECTOR.store(SYSCALL_DISPATCH_FILTER_ALLOW, Ordering::SeqCst);
     sud_prctl(PR_SYS_DISPATCH_EXCLUSIVE_ON, 0, 0, selector_addr()).unwrap();
-    let pid = unsafe { libc::fork() };
+    let pid = crate::sys::fork();
     assert!(pid >= 0);
     if pid == 0 {
         // The child inherits memory but not the dispatch configuration.
@@ -424,7 +424,7 @@ fn ptrace_raw(
 }
 
 fn test_ptrace_sud_config_round_trip() {
-    let pid = unsafe { libc::fork() };
+    let pid = crate::sys::fork();
     assert!(pid >= 0);
     if pid == 0 {
         if ptrace_raw(libc::PTRACE_TRACEME as libc::c_long, 0, 0, 0).is_err() {
@@ -686,7 +686,7 @@ fn test_sud_trampoline_emulates_while_selector_blocked() {
 register_test!(test_sud_trampoline_emulates_while_selector_blocked);
 
 fn test_sud_blocked_sigsys_kills() {
-    let pid = unsafe { libc::fork() };
+    let pid = crate::sys::fork();
     assert!(pid >= 0);
     if pid == 0 {
         install_sigsys_handler();
@@ -724,7 +724,7 @@ fn test_sud_unreadable_selector_kills_sigsegv() {
         )
     };
     assert_ne!(page, libc::MAP_FAILED);
-    let pid = unsafe { libc::fork() };
+    let pid = crate::sys::fork();
     assert!(pid >= 0);
     if pid == 0 {
         if sud_prctl(PR_SYS_DISPATCH_EXCLUSIVE_ON, 0, 0, page as u64).is_err() {

@@ -383,7 +383,7 @@ fn test_clone_settls_rejects_non_canonical() {
         }
         if ret > 0 {
             let mut status = 0;
-            unsafe { libc::waitpid(ret as libc::pid_t, &mut status, 0) };
+            crate::sys::waitpid(ret as libc::pid_t, &mut status, 0);
             panic!("clone(CLONE_SETTLS, {tls:#x}) unexpectedly succeeded with pid {ret}");
         }
         assert_eq!(

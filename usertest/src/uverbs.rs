@@ -486,7 +486,7 @@ fn as_user(uid: u32, f: impl FnOnce() -> i32) -> libc::pid_t {
 
 fn wait_ok(child: libc::pid_t, what: &str) {
     let mut status = 0;
-    assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+    assert_eq!(crate::sys::waitpid(child, &mut status, 0), child);
     assert!(libc::WIFEXITED(status), "{what}: status {status:#x}");
     assert_eq!(libc::WEXITSTATUS(status), 0, "{what} failed");
 }
