@@ -182,14 +182,12 @@ Note: `arch/x86_64/cpu_ops.rs` (1,295 L, 22 `Atomic*`) remains in `arch/` as
 architecture-specific wiring, but pure SMP/TLB/state protocols should delegate
 to `crates/core/arch`, `crates/core/cpu`, and `crates/core/elysia-cpu-hotplug`.
 
-## 6. Mapping Top-Level `formal/` Proofs to Owning Domains
+## 6. Mapping Colocated `proofs/` to Owning Domains
 
-At `ef22d43`, the repository carries **209** Verus modules under
-`formal/verus/*.rs` and **7** Lean 4 modules under `formal/lean/*.lean`. When a
-proof family is migrated during an extraction wave, it moves into
-`crates/<domain>/<crate>/formal/{verus,lean}/` alongside a local
-`proof-manifest.toml` fragment while removing its old entry from the top-level
-manifest in the same atomic commit.
+All Verus and Lean 4 proofs have been colocated with their owning crates under
+`crates/<domain>/<crate>/proofs/{verus,lean}/` with sibling
+`proofs/manifest.toml` fragments (`0` detached `formal/verus/*.rs` files remain
+across all 5 stack repositories; tombstone: `formal/verus/README.md`).
 
 | Proof Family (top-level `formal/`) | Owning Crate Domain |
 | --- | --- |
@@ -208,8 +206,9 @@ manifest in the same atomic commit.
 
 | Script | Responsibility |
 | --- | --- |
-| `scripts/run-verus.sh` | Runs Verus on both `formal/verus/*.rs` and colocated `crates/**/formal/verus/*.rs` (using relative-path slugs for logs so identical filenames across crates never collide). |
-| `scripts/check-lean.sh` | Discovers both `formal/lean/*.lean` and colocated `crates/**/formal/lean/*.lean` when invoked without explicit file arguments. |
-| `scripts/check-proof-drift.py` | Discovers top-level proofs, legacy `crates/*/verus/*.rs`, and colocated `crates/**/formal/{verus/*.rs,lean/**/*.lean}` while loading `formal/proof-manifest.d/*.toml` and `crates/**/formal/proof-manifest.toml` fragments (rejecting `[ratchet]` in fragments). |
-| `scripts/proof-ratchet.sh` | Recursively scans all `*.rs` files across `crates/` and `formal/` (covering colocated `crates/**/formal/verus/*.rs` automatically). |
+| `scripts/run-verus.sh` | Runs Verus across colocated `crates/**/proofs/verus/*.rs` (plus legacy `formal/verus/*.rs` and `crates/**/formal/verus/*.rs` if present), using relative-path slugs for logs so identical filenames never collide. |
+| `scripts/check-lean.sh` | Discovers colocated `crates/**/proofs/lean/**/*.lean` (plus legacy `formal/lean/*.lean` and `crates/**/formal/lean/*.lean`) when invoked without explicit file arguments. |
+| `scripts/check-proof-drift.py` | Discovers colocated `crates/**/proofs/{verus/*.rs,lean/**/*.lean}` and `proofs/manifest.toml` fragments alongside legacy paths (rejecting `[ratchet]` in fragments). |
+| `scripts/proof-ratchet.sh` | Recursively scans all `*.rs` files across `crates/` and `formal/` (covering colocated `crates/**/proofs/verus/*.rs` automatically). |
 | `scripts/check-kernel-facade-boundary.py` | Enforces monotonic non-growth of `rs_files`, `total_lines`, `non_wiring_lines`, `atomic_refs`, and `ordering_refs` against `formal/kernel-facade-ratchet.json` in CI job `fast-hygiene-and-tcb`. |
+| `crates/tools/elysia-xtask` | Zero-dependency `#![forbid(unsafe_code)]` Rust CLI with 12 subcommands (`proof-ratchet`, `proof-drift`, `model-refinement`, `kernel-facade-boundary`, `stale-brand`, `unsafe-ratchet`, `release-bump`, `check-publish-tiers`, `check-semver`, `traceability`, `verify-verus`, `verify-lean`). |

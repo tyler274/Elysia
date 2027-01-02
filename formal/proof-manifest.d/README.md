@@ -9,7 +9,7 @@ schema as `formal/proof-manifest.toml`:
 
 ```toml
 [[entry]]
-proof = "formal/verus/my_feature_invariants.rs"
+proof = "crates/core/my-crate/proofs/verus/my_feature_invariants.rs"
 targets = ["crates/core/my-crate/src/lib.rs"]
 symbols = ["MyType"]
 binding = "model-bound"

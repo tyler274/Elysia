@@ -5,7 +5,7 @@ All certificates under `formal/lean/` are **core Lean 4** (zero Mathlib, zero
 installs Lean `4.35.0` (SHA-256 verified), compiles every `.lean` file with
 `--require-lean`, verifies `#print axioms` stays inside standard core axioms
 (`propext`, `Classical.choice`, `Quot.sound`), and checks every refinement link
-below against real files and symbols in `crates/` and `formal/verus/`.
+below against real files and symbols in `crates/` (colocated under `crates/**/proofs/verus/`).
 
 ## Verus & Rust Refinement Cross-Reference
 
