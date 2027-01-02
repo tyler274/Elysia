@@ -68,8 +68,8 @@ fn kani_partition_acl_matrix_fail_closed_unless_authorized() {
 
 #[kani::proof]
 fn kani_cbs_pair_fits_exact_no_overflow() {
-    let r1: u64 = kani::any();
-    let r2: u64 = kani::any();
+    let r1: u64 = u64::from(kani::any::<u16>() & 0x03ff);
+    let r2: u64 = u64::from(kani::any::<u16>() & 0x03ff);
     let p1 = 1000u64;
     let p2 = 1000u64;
     let max_ppm = if kani::any() {
@@ -77,7 +77,9 @@ fn kani_cbs_pair_fits_exact_no_overflow() {
     } else {
         CBS_BANDWIDTH_SCALE
     };
-    kani::assume(r1 > 0 && r1 <= p1 && r2 > 0 && r2 <= p2);
+    if r1 == 0 || r1 > p1 || r2 == 0 || r2 > p2 {
+        return;
+    }
 
     let a = CbsParams {
         runtime_ns: r1,
@@ -93,12 +95,14 @@ fn kani_cbs_pair_fits_exact_no_overflow() {
 
 #[kani::proof]
 fn kani_cbs_admission_check_enforces_max_util() {
-    let r1: u64 = kani::any();
-    let r2: u64 = kani::any();
+    let r1: u64 = u64::from(kani::any::<u16>() & 0x03ff);
+    let r2: u64 = u64::from(kani::any::<u16>() & 0x03ff);
     let p1: u64 = if kani::any() { 1000 } else { 500 };
     let p2: u64 = if kani::any() { 1000 } else { 250 };
-    let max_ppm: u64 = (kani::any::<u16>() as u64) * 16;
-    kani::assume(r1 <= 1000 && r2 <= 1000);
+    let max_ppm: u64 = u64::from(kani::any::<u16>()) * 16;
+    if r1 > 1000 || r2 > 1000 {
+        return;
+    }
 
     let a = CbsParams {
         runtime_ns: r1,
@@ -121,9 +125,15 @@ fn kani_cbs_budget_throttle_hard_isolation() {
     let now: u64 = kani::any();
     let elapsed: u64 = kani::any();
     let later: u64 = kani::any();
-    kani::assume(runtime > 0 && runtime <= period);
-    kani::assume(now < now.saturating_add(period));
-    kani::assume(later >= now && later < u64::MAX - period);
+    if runtime == 0 || runtime > period {
+        return;
+    }
+    if now >= now.saturating_add(period) {
+        return;
+    }
+    if later < now || later >= u64::MAX - period {
+        return;
+    }
 
     let params = CbsParams {
         runtime_ns: runtime,
@@ -144,11 +154,13 @@ fn kani_cbs_budget_throttle_hard_isolation() {
 
 #[kani::proof]
 fn kani_fault_policy_quarantine_is_monotone() {
-    let max_rec: u32 = kani::any();
+    let max_rec: u32 = u32::from(kani::any::<u8>() & 0x03);
     let win: u64 = kani::any();
     let t0: u64 = kani::any();
     let t1: u64 = kani::any();
-    kani::assume(max_rec <= 3 && win > 0);
+    if win == 0 {
+        return;
+    }
 
     let cfg = FaultPolicyConfig {
         action: FaultAction::RestartPartition,
@@ -194,12 +206,13 @@ mod rt_m8_1 {
     #[kani::proof]
     #[kani::unwind(4)]
     fn kani_multicore_schedule_isolates_cores_and_minor_frames() {
-        let p0: u16 = kani::any();
-        let p1: u16 = kani::any();
-        kani::assume(p0 < 2 && p1 < 2);
+        let p0: u16 = u16::from(kani::any::<bool>());
+        let p1: u16 = u16::from(kani::any::<bool>());
         let windows = [any_window(p0), any_window(p1)];
-        let mif: u64 = kani::any();
-        kani::assume(mif > 0 && mif < 0x100);
+        let mif: u64 = u64::from(kani::any::<u8>());
+        if mif == 0 {
+            return;
+        }
         if let Ok(s) = MultiCoreSchedule::new(0x100, 3, &[0, mif], &windows) {
             let [a, b] = windows;
             // Core-sharing windows never overlap in time.
@@ -221,9 +234,11 @@ mod rt_m8_1 {
             {
                 assert!(!a.cores.intersects(b.cores));
             }
-            let core: usize = kani::any();
-            let t: u64 = kani::any();
-            kani::assume(core < 3 && t < 0x100);
+            let core: usize = usize::from(kani::any::<u8>() & 0x03);
+            let t: u64 = u64::from(kani::any::<u8>());
+            if core >= 3 {
+                return;
+            }
             if let Some(p) = s.active_on(core, t) {
                 assert!(windows.iter().any(|w| w.partition == p
                     && w.cores.contains(core)
@@ -258,8 +273,7 @@ mod rt_m8_1 {
             }
         };
         let mut masks = ClosMasks::new();
-        let other_clos: u16 = kani::any();
-        kani::assume(other_clos < 4);
+        let other_clos: u16 = u16::from(kani::any::<u8>() & 0x03);
         masks.record(0, kani::any::<u32>() & 0xff);
         masks.record(other_clos, kani::any::<u32>() & 0xff);
         let other = ClosMember {
@@ -392,7 +406,9 @@ mod rt_m8_1 {
     #[kani::unwind(4)]
     fn kani_memguard_regulated_core_stops_at_budget() {
         let budget: u64 = kani::any();
-        kani::assume(budget > 0);
+        if budget == 0 {
+            return;
+        }
         let mut r = CoreRegulator::new(CoreBudget {
             budget,
             regulated: true,

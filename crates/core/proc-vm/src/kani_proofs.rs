@@ -12,8 +12,6 @@ use memory::{
 
 #[kani::proof]
 fn kani_vma_validate_fault_enforces_bounds_and_permissions() {
-    let start_raw: usize = kani::any();
-    let size: usize = kani::any();
     let probe_raw: usize = kani::any();
     let read: bool = kani::any();
     let write: bool = kani::any();
@@ -24,9 +22,14 @@ fn kani_vma_validate_fault_enforces_bounds_and_permissions() {
         _ => AccessKind::Execute,
     };
 
-    kani::assume(start_raw <= 0x7FFF_FFFF_0000);
-    kani::assume(size > 0 && size <= 0x1000_0000);
-    kani::assume(start_raw.checked_add(size).is_some());
+    let start_raw: usize = (kani::any::<u64>() & 0x7FFF_FFFF_FFFF) as usize;
+    if start_raw > 0x7FFF_FFFF_0000 {
+        return;
+    }
+    let size: usize = ((kani::any::<u32>() & 0x0FFF_FFFF) as usize) + 1;
+    let Some(end_raw) = start_raw.checked_add(size) else {
+        return;
+    };
 
     let region = VirtMemoryRegion::new(VA::from_value(start_raw), size);
     let perms = VMAPermissions {
@@ -38,7 +41,7 @@ fn kani_vma_validate_fault_enforces_bounds_and_permissions() {
     let probe = VA::from_value(probe_raw);
     let res = vma.validate_fault(probe, kind);
 
-    let in_bounds = probe_raw >= start_raw && probe_raw < start_raw + size;
+    let in_bounds = probe_raw >= start_raw && probe_raw < end_raw;
     assert_eq!(vma.contains_address(probe), in_bounds);
     let permitted = match kind {
         AccessKind::Read => read,
@@ -56,10 +59,12 @@ fn kani_vma_validate_fault_enforces_bounds_and_permissions() {
 
 #[kani::proof]
 fn kani_vma_split_adjacent_non_overlapping_and_mergeable() {
-    let base_pages: usize = kani::any();
-    let pages1: usize = kani::any();
-    let pages2: usize = kani::any();
-    kani::assume(base_pages <= 1024 && pages1 >= 1 && pages1 <= 64 && pages2 >= 1 && pages2 <= 64);
+    let base_pages: usize = usize::from(kani::any::<u16>() & 0x07ff);
+    if base_pages > 1024 {
+        return;
+    }
+    let pages1: usize = usize::from(kani::any::<u8>() & 0x3f) + 1;
+    let pages2: usize = usize::from(kani::any::<u8>() & 0x3f) + 1;
 
     let start = base_pages * PAGE_SIZE;
     let size1 = pages1 * PAGE_SIZE;
@@ -104,7 +109,9 @@ fn kani_vma_standard_perms_enforce_wx() {
 #[kani::proof]
 fn kani_cow_refcount_conservation_zero_leak() {
     let old_refcount: usize = kani::any();
-    kani::assume(old_refcount >= 1);
+    if old_refcount == 0 {
+        return;
+    }
 
     let (old_rem, new_ref, copied) = if old_refcount == 1 {
         (1usize, 0usize, false)
@@ -125,19 +132,23 @@ fn kani_cow_refcount_conservation_zero_leak() {
 /// outside it, so splitting never seals too much or too little.
 #[kani::proof]
 fn kani_seal_split_partitions_exactly() {
-    let vma_start: usize = kani::any();
-    let vma_pages: usize = kani::any();
-    let seal_start: usize = kani::any();
-    let seal_pages: usize = kani::any();
-    kani::assume(vma_start <= 64 && seal_start <= 64);
-    kani::assume(vma_pages >= 1 && vma_pages <= 16 && seal_pages >= 1 && seal_pages <= 16);
+    let vma_start: usize = usize::from(kani::any::<u8>() & 0x7f);
+    let seal_start: usize = usize::from(kani::any::<u8>() & 0x7f);
+    if vma_start > 64 || seal_start > 64 {
+        return;
+    }
+    let vma_pages: usize = usize::from(kani::any::<u8>() & 0x0f) + 1;
+    let seal_pages: usize = usize::from(kani::any::<u8>() & 0x0f) + 1;
 
     let vma = VirtMemoryRegion::new(VA::from_value(vma_start * PAGE_SIZE), vma_pages * PAGE_SIZE);
     let seal = VirtMemoryRegion::new(
         VA::from_value(seal_start * PAGE_SIZE),
         seal_pages * PAGE_SIZE,
     );
-    kani::assume(vma.overlaps(seal));
+    if !vma.overlaps(seal) {
+        assert_eq!(vma.intersection(seal), None);
+        return;
+    }
 
     let (left, mid, right) = seal_split(vma, seal);
 
@@ -168,9 +179,11 @@ fn kani_seal_split_partitions_exactly() {
 /// never merges with an unsealed neighbour.
 #[kani::proof]
 fn kani_seal_survives_split_and_blocks_merge() {
-    let pages: usize = kani::any();
-    let cut: usize = kani::any();
-    kani::assume(pages >= 2 && pages <= 16 && cut >= 1 && cut < pages);
+    let pages: usize = usize::from(kani::any::<u8>() & 0x0f) + 1;
+    let cut: usize = usize::from(kani::any::<u8>() & 0x0f) + 1;
+    if pages < 2 || cut >= pages {
+        return;
+    }
 
     let start = 16 * PAGE_SIZE;
     let mut sealed = VMArea::new(
