@@ -95,17 +95,21 @@ Measured inside a **virtualized / nested L1 QEMU/KVM guest** (not bare-metal Cyr
 | `KVM_CAP_NR_VCPUS` | `8` | - | - | Virtualized / nested L1 KVM probe |
 | `QEMU_KVM_SMP2_RUNNING` | `OK` | - | - | Virtualized / nested L1 L2 SMP check |
 
-### `fs-xfs` Decomposition Progress (`DAB-3707`, Slices 1-7/9 Merged)
+### `fs-xfs` Decomposition Complete (`DAB-3707`, All 11/11 PRs Merged)
 
-| Slice | Ticket | PR | Commit | Status | Scope |
+| Item | Ticket | PR | Commit | Status | Scope |
 | --- | --- | --- | --- | --- | --- |
-| 1/9 | `DAB-3709` | `#395` | `c78c69a7` | Merged | Hardened low-level v5 format parsers |
-| 2/9 | `DAB-3710` | `#403` | `5396511b` | Merged | Hardened `btree`, `dir2`, and `xattr` codecs |
-| 3/9 | `DAB-3711` | `#420` | `2692a596` | Merged | Hardened XLOG recovery module |
-| 4/9 | `DAB-3712` | `#421` | `ba362a96` | Merged | AG B+tree validator and `bmbt`/`dir3` layout helpers |
-| 5/9 | `DAB-3713` | `#425` | `08aa0aa4` | Merged | Pure-safe ownership ledger and bounded `WriteBatch` |
-| 6/9 | `DAB-3714` | `#426` | `125b73ee` | Merged | Hardened native v5 `xattr` module |
-| 7/9 | `DAB-3715` | `#427` | `cde62497` | Merged | Hardened `quota` and `realtime` core |
+| Slice 1/9 | `DAB-3709` | `#395` | `c78c69a7` | Merged | Hardened low-level v5 format parsers |
+| Slice 2/9 | `DAB-3710` | `#403` | `5396511b` | Merged | Hardened `btree`, `dir2`, and `xattr` codecs |
+| Slice 3/9 | `DAB-3711` | `#420` | `2692a596` | Merged | Hardened XLOG recovery module |
+| Slice 4/9 | `DAB-3712` | `#421` | `ba362a96` | Merged | AG B+tree validator and `bmbt`/`dir3` layout helpers |
+| Slice 5/9 | `DAB-3713` | `#425` | `08aa0aa4` | Merged | Pure-safe ownership ledger and bounded `WriteBatch` |
+| Slice 6/9 | `DAB-3714` | `#426` | `125b73ee` | Merged | Hardened native v5 `xattr` module |
+| Slice 7/9 | `DAB-3715` | `#427` | `cde62497` | Merged | Hardened `quota` and `realtime` core |
+| Slice 8/9 | `DAB-3716` | `#430` | `fb957b24` | Merged | `RootVolume`, deferred validation, and hardening |
+| Slice 9/9 | `DAB-3717` | `#429` | `9f937f23` | Merged | v5 mount validation, `readdir` handling, and `statfs` RO flags |
+| Test 10/11 | `DAB-3718` | `#399` | `51f6a33f` | Merged | `xfstests` KVM harness (`auto` group, pin, fail-closed ratchet) |
+| Test 11/11 | - | `#401` | `4c671348` | Merged | Standalone torture, crash-chaos, and perf suite |
 
 ### `x86_64` Syscall Fast-Path Extension (`#424`)
 
