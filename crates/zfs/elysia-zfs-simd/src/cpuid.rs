@@ -17,7 +17,8 @@ pub struct CpuSimdCaps {
     pub sha_ni: bool,
     /// 128-bit `AES-NI` + `PCLMULQDQ` + `SSE4.1` + `SSSE3`.
     pub aes_ni_pclmul: bool,
-    /// 512-bit `VAES` + `VPCLMULQDQ` + `AVX-512F/VL/BW/DQ`.
+    /// 512-bit `VAES` CTR + 128-bit `PCLMULQDQ` GHASH (CPUID gates `VAES` + `VPCLMULQDQ` +
+    /// `AVX-512F/VL/BW/DQ`; `compute_ghash` currently uses 128-bit `PCLMULQDQ`).
     pub vaes_avx512: bool,
 }
 
@@ -87,6 +88,20 @@ impl CpuSimdCaps {
             aes_ni_pclmul,
             vaes_avx512,
         }
+    }
+
+    /// Returns `true` when 512-bit `VAES` CTR acceleration is enabled.
+    #[must_use]
+    pub const fn vaes_ctr(self) -> bool {
+        self.vaes_avx512
+    }
+
+    /// Returns `true` when 512-bit `VPCLMULQDQ` GHASH is implemented and enabled.
+    ///
+    /// Currently always `false` because `compute_ghash` uses 128-bit `PCLMULQDQ`.
+    #[must_use]
+    pub const fn vpclmul_ghash(self) -> bool {
+        false
     }
 
     /// Empty capabilities (forces portable scalar fallbacks everywhere).

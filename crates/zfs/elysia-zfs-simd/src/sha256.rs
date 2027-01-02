@@ -54,10 +54,9 @@ pub fn zio_checksum_sha256_simd(data: &[u8], caps: CpuSimdCaps) -> ZioCksum {
 #[target_feature(enable = "sha,sse4.1,ssse3")]
 unsafe fn sha256_shani(data: &[u8]) -> [u8; 32] {
     use core::arch::x86_64::{
-        __m128i, _mm_add_epi32, _mm_alignr_epi8, _mm_loadu_si128, _mm_set_epi32, _mm_set_epi64x,
-        _mm_setr_epi8, _mm_sha256msg1_epu32, _mm_sha256msg2_epu32, _mm_sha256rnds2_epu32,
-        _mm_shuffle_epi8, _mm_shuffle_epi32, _mm_storeu_si128, _mm_unpackhi_epi64,
-        _mm_unpacklo_epi64,
+        __m128i, _mm_add_epi32, _mm_alignr_epi8, _mm_loadu_si128, _mm_set_epi32, _mm_setr_epi8,
+        _mm_sha256msg1_epu32, _mm_sha256msg2_epu32, _mm_sha256rnds2_epu32, _mm_shuffle_epi8,
+        _mm_shuffle_epi32, _mm_storeu_si128, _mm_unpackhi_epi64, _mm_unpacklo_epi64,
     };
 
     // SAFETY: Internal helper called only from `sha256_shani` with `sha,sse4.1,ssse3` enabled.
@@ -305,7 +304,6 @@ unsafe fn sha256_shani(data: &[u8]) -> [u8; 32] {
     let bswap = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
     let out0 = _mm_shuffle_epi8(abcd, bswap);
     let out1 = _mm_shuffle_epi8(efgh, bswap);
-    let _ = _mm_set_epi64x(0, 0);
 
     let mut digest = [0u8; 32];
     // SAFETY: `digest` is 32 bytes (`2 * 16B`).

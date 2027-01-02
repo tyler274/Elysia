@@ -60,6 +60,8 @@ mod kani_proofs {
             assert!(caps.avx512_full);
             assert!(caps.aes_ni_pclmul);
         }
+        assert_eq!(caps.vaes_ctr(), caps.vaes_avx512);
+        assert!(!caps.vpclmul_ghash());
         if caps.sha_ni {
             assert!(max_leaf >= 7);
             assert!(caps.sse41_ssse3);
@@ -69,10 +71,8 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(12)]
     fn kani_fletcher4_8lane_reduction_matches_scalar() {
-        // Prove exact algebraic identity for one 8-word (32-byte) stride on concrete + symbolic words
-        let w0: u32 = kani::any();
-        let w7: u32 = kani::any();
-        let words = [w0, 0x1122_3344, 0x5566_7788, 0, 1, 2, 3, w7];
+        // Prove exact algebraic identity for one 8-word (32-byte) stride across all 8 symbolic lanes.
+        let words: [u32; 8] = kani::any();
 
         let mut raw = [0u8; 32];
         let mut i = 0;
