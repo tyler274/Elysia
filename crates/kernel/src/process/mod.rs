@@ -385,8 +385,8 @@ pub struct Task {
     pub mount_ns: SpinLock<Option<Arc<SpinLock<crate::fs::MountNamespace>>>>,
     /// Shared user-namespace ID-mapping & `setgroups` state (`CLONE_NEWUSER`).
     pub user_ns: SpinLock<Arc<SpinLock<UserNsState>>>,
-    /// PID namespace this task belongs to (`None` = initial root PID namespace).
-    pub pid_ns: SpinLock<Option<Arc<SpinLock<::clone::pid_ns::PidNamespace>>>>,
+    /// PID namespace this task belongs to (`None` = initial root PID namespace; immutable).
+    pub pid_ns: Option<Arc<SpinLock<::clone::pid_ns::PidNamespace>>>,
     /// PID namespace assigned to children spawned by non-thread `clone`/`fork`.
     pub pid_ns_for_children: SpinLock<Option<Arc<SpinLock<::clone::pid_ns::PidNamespace>>>>,
     /// IPC namespace state (`None` = initial root IPC namespace).
@@ -399,6 +399,8 @@ pub struct Task {
     pub partition_handle: SpinLock<Arc<partition::PartitionRecord>>,
     /// Lock-free packed `(clos_id << 16) | rmid` for `context_switch` (`M6.5d`).
     pub qos_packed: core::sync::atomic::AtomicU32,
+    /// Lock-free hint mirroring `fault_recovery.pending_recovered_ctx.is_some()`.
+    pub has_recovered_ctx: elysia_lib::sync::hint_flag::HintFlag,
     /// Per-task `RT-M6.4` fault recovery policy, checkpoint, and budget.
     pub fault_recovery: SpinLock<partition::TaskFaultRecovery>,
     /// Lock-free fast-path flag mirroring `sud.is_some()`.
@@ -511,33 +513,26 @@ impl Task {
 
     /// Returns `true` if `SIGKILL` is pending on this task or its thread group.
     pub fn has_pending_sigkill(&self) -> bool {
-        let task_bits = self.pending_signals.load().bits();
-        let group_bits = self.process.pending_signals.lock_save_irq().bits();
-        elysia_lib::proc::signal::has_pending_sigkill(task_bits | group_bits)
+        let bits = self.pending_signals.load().bits() | self.process.pending_signals.load().bits();
+        elysia_lib::proc::signal::has_pending_sigkill(bits)
     }
 
     /// Check for a pending signal on this task or its process, respecting the
     /// signal mask.
     pub fn peek_signal(&self) -> Option<SigId> {
         let mask = self.sig_mask.load();
-        self.pending_signals.peek_signal(mask).or_else(|| {
-            self.process
-                .pending_signals
-                .lock_save_irq()
-                .peek_signal(mask)
-        })
+        self.pending_signals
+            .peek_signal(mask)
+            .or_else(|| self.process.pending_signals.peek_signal(mask))
     }
 
     /// Take a pending signal from this task or its process, respecting the
     /// signal mask.
     pub fn take_signal(&self) -> Option<SigId> {
         let mask = self.sig_mask.load();
-        self.pending_signals.take_signal(mask).or_else(|| {
-            self.process
-                .pending_signals
-                .lock_save_irq()
-                .take_signal(mask)
-        })
+        self.pending_signals
+            .take_signal(mask)
+            .or_else(|| self.process.pending_signals.take_signal(mask))
     }
 
     /// Return a new descriptor that uniquely represents this task in the
@@ -651,7 +646,6 @@ impl Task {
     pub fn reset_last_account(&self, now: Instant) {
         let now = now.user_normalized();
         let now = now.ticks() as usize;
-        self.last_account.store(now, Ordering::Relaxed);
         self.last_account.store(now, Ordering::Relaxed);
     }
 }

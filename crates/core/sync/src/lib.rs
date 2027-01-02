@@ -20,6 +20,7 @@ mod kani_proofs;
 
 pub mod condvar;
 pub mod early_init;
+pub mod hint_flag;
 pub mod mpsc;
 pub mod mutex;
 pub mod once_lock;

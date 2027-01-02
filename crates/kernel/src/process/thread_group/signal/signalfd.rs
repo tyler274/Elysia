@@ -83,12 +83,9 @@ impl SignalFd {
     }
 
     fn take_pending_signal_for(task: &Work, blocked: SigSet) -> Option<SigId> {
-        task.pending_signals.take_signal(blocked).or_else(|| {
-            task.process
-                .pending_signals
-                .lock_save_irq()
-                .take_signal(blocked)
-        })
+        task.pending_signals
+            .take_signal(blocked)
+            .or_else(|| task.process.pending_signals.take_signal(blocked))
     }
 
     fn take_pending_signal(&self) -> Option<SigId> {
@@ -97,12 +94,7 @@ impl SignalFd {
 
     fn has_pending_signal_for(task: &Work, blocked: SigSet) -> bool {
         task.pending_signals.peek_signal(blocked).is_some()
-            || task
-                .process
-                .pending_signals
-                .lock_save_irq()
-                .peek_signal(blocked)
-                .is_some()
+            || task.process.pending_signals.peek_signal(blocked).is_some()
     }
 
     async fn wait_for_pending_signal(&self) {
@@ -333,7 +325,7 @@ impl Future for SigTimedWaitFut {
         loop {
             let mut notifier = this.task.signal_notifier.lock_save_irq();
             let pending = this.task.pending_signals.load().bits()
-                | this.task.process.pending_signals.lock_save_irq().bits();
+                | this.task.process.pending_signals.load().bits();
             let blocked = this.task.sig_mask.load().bits();
             match elysia_lib::proc::signal::classify_sigwait_outcome(
                 pending,

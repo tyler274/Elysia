@@ -15,7 +15,7 @@ use core::{fmt::Display, sync::atomic::Ordering};
 use elysia_lib::{fs::pathbuf::PathBuf, sync::condvar::WakeupType};
 use pid::PidT;
 use rsrc_lim::ResourceLimits;
-use signal::{SigId, SigSet, SignalActionState};
+use signal::{AtomicSigSet, SigId, SigSet, SignalActionState};
 use wait::Notifiers;
 
 pub mod builder;
@@ -105,7 +105,7 @@ pub struct ThreadGroup {
     pub tasks: SpinLock<BTreeMap<Tid, Weak<Work>>>,
     pub signals: Arc<SpinLock<SignalActionState>>,
     pub rsrc_lim: Arc<SpinLock<ResourceLimits>>,
-    pub pending_signals: SpinLock<SigSet>,
+    pub pending_signals: AtomicSigSet,
     pub priority: SpinLock<i8>,
     pub child_notifiers: Notifiers,
     /// `true` while a parent is blocked in `CLONE_VFORK` waiting for this
@@ -201,12 +201,12 @@ impl ThreadGroup {
     }
 
     pub fn queue_signal(&self, signal: SigId) {
-        self.pending_signals.lock_save_irq().set_signal(signal);
+        self.pending_signals.insert(signal.into());
         self.notify_signal_waiters();
     }
 
     pub fn set_pending_signals(&self, signals: SigSet) {
-        *self.pending_signals.lock_save_irq() = signals;
+        self.pending_signals.store(signals);
         self.notify_signal_waiters();
     }
 

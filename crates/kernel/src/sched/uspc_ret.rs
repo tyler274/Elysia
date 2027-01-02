@@ -22,16 +22,13 @@ enum State {
 
 fn has_pending_signals(task: &crate::process::Task, signals: SigSet) -> bool {
     task.pending_signals.load().intersects(signals)
-        || task
-            .process
-            .pending_signals
-            .lock_save_irq()
-            .intersects(signals)
+        || task.process.pending_signals.load().intersects(signals)
 }
 
 /// Prepares return to userspace with a valid `frame`; halts idle CPUs in-kernel.
 pub fn dispatch_userspace_task(frame: *mut UserCtx) {
     let mut state = State::PickNewTask;
+    let mut process_checked_running = false;
 
     // SAFETY: Access is exclusive since we're not polling any futures.
     let mut ctx = unsafe { ProcessCtx::from_current() };
@@ -45,6 +42,7 @@ pub fn dispatch_userspace_task(frame: *mut UserCtx) {
                 schedule();
                 // SAFETY: As above.
                 ctx = unsafe { ProcessCtx::from_current() };
+                process_checked_running = false;
                 state = State::ProcessKernelWork;
             }
             State::ProcessKernelWork => {
@@ -103,12 +101,13 @@ pub fn dispatch_userspace_task(frame: *mut UserCtx) {
                         Poll::Ready(()) => {
                             if current_work().state.load(Ordering::Acquire).is_finished()
                                 || *ctx.task().process.state.lock_save_irq()
-                                    == crate::process::thread_group::ProcessState::Exiting
+                                    == ProcessState::Exiting
                             {
                                 current_work().state.finish();
                                 state = State::PickNewTask;
                                 continue;
                             }
+                            process_checked_running = true;
                             state = if yield_requested() {
                                 State::PickNewTask
                             } else {
@@ -137,6 +136,7 @@ pub fn dispatch_userspace_task(frame: *mut UserCtx) {
                     }
                 }
                 if !is_idle
+                    && !process_checked_running
                     && *ctx.task().process.state.lock_save_irq()
                         == crate::process::thread_group::ProcessState::Exiting
                 {
@@ -160,12 +160,14 @@ pub fn dispatch_userspace_task(frame: *mut UserCtx) {
                     sched_state::IdleAction::ReturnToUser => {}
                 }
 
-                let recovered = ctx
-                    .shared()
-                    .fault_recovery
-                    .lock_save_irq()
-                    .pending_recovered_ctx
-                    .take();
+                let recovered = if ctx.shared().has_recovered_ctx.is_set() {
+                    let mut fr = ctx.shared().fault_recovery.lock_save_irq();
+                    let r = fr.pending_recovered_ctx.take();
+                    ctx.shared().has_recovered_ctx.clear();
+                    r
+                } else {
+                    None
+                };
                 if let Some(recovered) = recovered {
                     *ctx.task_mut().ctx.user_mut() = recovered;
                 }

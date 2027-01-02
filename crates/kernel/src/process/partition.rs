@@ -377,6 +377,7 @@ pub fn configure_fault_policy(
     fr.explicit = true;
     fr.budget = budget;
     fr.pending_recovered_ctx = None;
+    task.has_recovered_ctx.clear();
 
     if let Ok(rt_state) = PartitionFaultState::new(rt_cfg, monotonic_now_ns()) {
         *part.rt_fault_state.lock_save_irq() = Some(rt_state);
@@ -685,6 +686,7 @@ pub fn try_recover_sync_fault(
                 RecoveryDecision::Allow => {
                     cp.set_return_value(1);
                     fr.pending_recovered_ctx = Some(cp);
+                    task.has_recovered_ctx.set();
                     let _ = task
                         .pending_signals
                         .take_signal(SigSet::from(SigId::SIGSEGV));
@@ -721,6 +723,7 @@ pub fn try_recover_sync_fault(
                     }
                     cp.set_return_value(if cold { 3 } else { 2 });
                     fr.pending_recovered_ctx = Some(cp);
+                    task.has_recovered_ctx.set();
                     part.health
                         .lock_save_irq()
                         .record_restart(cold, vector, fault_addr, now_ns);

@@ -12,7 +12,7 @@ pub type PidT = i32;
 pub fn sys_getpid(ctx: &ProcessCtx) -> core::result::Result<usize, Infallible> {
     let task = ctx.shared();
     let g = task.process.tgid.value();
-    let pid = match task.pid_ns.lock_save_irq().as_ref() {
+    let pid = match task.pid_ns.as_ref() {
         Some(ns) => ns.lock_save_irq().lookup_pid(g).unwrap_or(g),
         None => g,
     };
@@ -32,7 +32,7 @@ pub fn sys_getppid(ctx: &ProcessCtx) -> core::result::Result<usize, Infallible> 
     let ppid = if parent_tgid == 0 {
         0
     } else {
-        match task.pid_ns.lock_save_irq().as_ref() {
+        match task.pid_ns.as_ref() {
             Some(ns) => ns.lock_save_irq().lookup_ppid(parent_tgid),
             None => parent_tgid,
         }

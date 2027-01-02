@@ -52,7 +52,7 @@ pub(crate) fn ns_ino(task: &crate::process::Task, ft: TaskFileType) -> u64 {
                 proc_fmt::derived_ns_ino(proc_fmt::INIT_UTS_NS_INO, ptr)
             }
         }
-        TaskFileType::NsPid => match task.pid_ns.lock_save_irq().as_ref() {
+        TaskFileType::NsPid => match task.pid_ns.as_ref() {
             None => proc_fmt::INIT_PID_NS_INO,
             Some(ns) => {
                 proc_fmt::derived_ns_ino(proc_fmt::INIT_PID_NS_INO, Arc::as_ptr(ns) as usize as u64)
@@ -112,7 +112,7 @@ impl ProcNsFileInode {
             }
             TaskFileType::NsIpc => CapturedNs::Ipc(task.ipc_ns.lock_save_irq().clone()),
             TaskFileType::NsUser => CapturedNs::User(owner_user_ns.clone()),
-            TaskFileType::NsPid => CapturedNs::Pid(task.pid_ns.lock_save_irq().clone()),
+            TaskFileType::NsPid => CapturedNs::Pid(task.pid_ns.clone()),
             TaskFileType::NsNet => CapturedNs::Net(task.net_ns.lock_save_irq().clone()),
             _ => return None,
         };
