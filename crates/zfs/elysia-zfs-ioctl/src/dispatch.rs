@@ -600,17 +600,13 @@ where
         ),
         ZfsIoctlRequest::PoolDestroy(r) => {
             if let Some(m) = find_mount_for_pool(mounts, &r.pool_name) {
-                let is_raidz = m.dev().is_raidz();
                 m.with_rw(false, |txg, writer| {
                     let st = classify_pool_destroy_status(writer.is_none(), r.force);
                     if st != ReplyStatus::Ok {
                         return (st, 0, 0, 0);
                     }
-                    if is_raidz {
-                        return (ReplyStatus::NotSupported, 0, 0, 0);
-                    }
                     let mut dev = m.dev().clone();
-                    match elysia_zfs::pool_ops::clear_vdev_labels(&mut dev) {
+                    match dev.clear_vdev_labels() {
                         Ok(cleared) => {
                             // Drop the live TXG writer only after label wipe + flush succeed.
                             writer.take();
