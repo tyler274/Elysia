@@ -172,23 +172,29 @@ impl UndoLog {
         self.used_bytes = 0;
     }
 
-    fn record(&mut self, idx: usize, ag: &AgState) -> Result<()> {
-        if self.entries.contains_key(&idx) {
-            return Ok(());
-        }
-        if self.entries.len() >= self.max_records {
+    fn record_all(&mut self, ags: &[AgState]) -> Result<()> {
+        if ags.len() > self.max_records {
             return Err(XfsError::NoSpace);
         }
-        let budget_left = self
-            .max_bytes
-            .checked_sub(self.used_bytes)
-            .ok_or(XfsError::NoSpace)?;
-        let (undo, cost) = AgUndo::capture(ag, budget_left)?;
-        self.used_bytes = self
-            .used_bytes
-            .checked_add(cost)
-            .ok_or(XfsError::Overflow)?;
-        self.entries.insert(idx, undo);
+        // Snapshot every AG atomically before the first mutation so cross-AG
+        // fallbacks (`alloc_blocks_any_ag`, `alloc_inode`, `free_*`) can never
+        // leave an unrecorded AG diverged on rollback.
+        let mut staged = BTreeMap::new();
+        let mut next_bytes = self.used_bytes;
+        for (idx, ag) in ags.iter().enumerate() {
+            if self.entries.contains_key(&idx) {
+                continue;
+            }
+            let budget_left = self
+                .max_bytes
+                .checked_sub(next_bytes)
+                .ok_or(XfsError::NoSpace)?;
+            let (undo, cost) = AgUndo::capture(ag, budget_left)?;
+            next_bytes = next_bytes.checked_add(cost).ok_or(XfsError::Overflow)?;
+            staged.insert(idx, undo);
+        }
+        self.used_bytes = next_bytes;
+        self.entries.extend(staged);
         Ok(())
     }
 
@@ -551,7 +557,7 @@ impl<D: XfsBlockDevice> Edit<'_, D> {
         if let Some(err) = self.failure {
             return Err(err);
         }
-        let result = self.record_ag_for_ino(ino).and_then(|()| {
+        let result = self.undo.record_all(&self.fs.ags).and_then(|()| {
             self.fs.check_user_inode(ino)?;
             self.touched_inodes.insert(ino);
             op(self.fs)
@@ -560,12 +566,6 @@ impl<D: XfsBlockDevice> Edit<'_, D> {
             self.failure = Some(*err);
         }
         result
-    }
-
-    fn record_ag_for_ino(&mut self, ino: u64) -> Result<()> {
-        let agno = self.fs.ino_to_ag(ino)?;
-        let ag = self.fs.ag_at(agno)?;
-        self.undo.record(agno, ag)
     }
 
     /// Returns staged filesystem statistics inside the active transaction.
@@ -652,13 +652,6 @@ impl<D: XfsBlockDevice> Edit<'_, D> {
         new_name: &str,
         no_replace: bool,
     ) -> Result<()> {
-        if let Some(err) = self.failure {
-            return Err(err);
-        }
-        if let Err(err) = self.record_ag_for_ino(to) {
-            self.failure = Some(err);
-            return Err(err);
-        }
         self.run(parent, |fs| {
             fs.check_user_inode(to)?;
             let src = fs.lookup(parent, name)?;
@@ -674,13 +667,6 @@ impl<D: XfsBlockDevice> Edit<'_, D> {
 
     /// Atomically exchanges two existing directory entries inside one transaction.
     pub fn exchange(&mut self, parent: u64, name: &str, to: u64, other: &str) -> Result<()> {
-        if let Some(err) = self.failure {
-            return Err(err);
-        }
-        if let Err(err) = self.record_ag_for_ino(to) {
-            self.failure = Some(err);
-            return Err(err);
-        }
         self.run(parent, |fs| {
             validate_name(name)?;
             validate_name(other)?;
@@ -861,14 +847,31 @@ mod tests {
 
     #[test]
     fn undo_log_enforces_record_and_byte_bounds() {
-        let ag = owners::tests_helper_ag(0, 128);
+        let mut ags = alloc::vec![
+            owners::tests_helper_ag(0, 128),
+            owners::tests_helper_ag(1, 128)
+        ];
         let mut tiny_records = UndoLog::new(1, MAX_UNDO_BYTES);
-        tiny_records.record(0, &ag).unwrap();
-        tiny_records.record(0, &ag).unwrap();
-        assert_eq!(tiny_records.record(1, &ag), Err(XfsError::NoSpace));
+        assert_eq!(tiny_records.record_all(&ags[..1]), Ok(()));
+        assert_eq!(tiny_records.record_all(&ags[..1]), Ok(()));
+        assert_eq!(tiny_records.record_all(&ags), Err(XfsError::NoSpace));
 
         let mut tiny_bytes = UndoLog::new(MAX_UNDO_RECORDS, 16);
-        assert_eq!(tiny_bytes.record(0, &ag), Err(XfsError::NoSpace));
+        assert_eq!(tiny_bytes.record_all(&ags[..1]), Err(XfsError::NoSpace));
+
+        // Multi-AG atomic snapshot and rollback across every AG.
+        ags[0].ifree = 10;
+        ags[1].ifree = 20;
+        let mut log = UndoLog::new(MAX_UNDO_RECORDS, MAX_UNDO_BYTES);
+        log.record_all(&ags).unwrap();
+        ags[0].ifree = 0;
+        ags[1].ifree = 0;
+        log.rollback(&mut ags, 2).unwrap();
+        assert_eq!(ags[0].ifree, 10);
+        assert_eq!(ags[1].ifree, 20);
+        let mut too_many = UndoLog::new(1, MAX_UNDO_BYTES);
+        assert_eq!(too_many.record_all(&ags), Err(XfsError::NoSpace));
+        assert!(too_many.entries.is_empty());
     }
 
     #[test]

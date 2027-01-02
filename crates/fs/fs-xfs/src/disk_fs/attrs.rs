@@ -10,7 +10,10 @@ use core::ops::Range;
 
 use super::*;
 use crate::dir2::xfs_da_hashname;
-use crate::xattr::{XFS_ATTR_MAX_NAME_LEN, XFS_ATTR_ROOT, XFS_ATTR_SECURE, format_xattr_name};
+use crate::xattr::{
+    XFS_ATTR_MAX_NAME_LEN, XFS_ATTR_ROOT, XFS_ATTR_SECURE, decode_attr_sf, encode_attr_sf,
+    format_xattr_name,
+};
 
 type Result<T> = core::result::Result<T, XfsError>;
 type Attrs = BTreeMap<String, Vec<u8>>;
