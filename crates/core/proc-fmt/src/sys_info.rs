@@ -51,6 +51,17 @@ pub fn extract_comm_basename(arg0: &str) -> &str {
     &base[..end]
 }
 
+/// Formats `/proc/cmdline` with a guaranteed single trailing newline.
+#[must_use]
+pub fn format_kernel_cmdline(raw: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len().saturating_add(1));
+    out.extend_from_slice(raw.as_bytes());
+    if !out.ends_with(b"\n") {
+        out.push(b'\n');
+    }
+    out
+}
+
 /// Encodes process argv as NUL-separated bytes for `/proc/<pid>/cmdline`,
 /// bounded to [`MAX_PROC_CMDLINE_BYTES`].
 #[must_use]
@@ -303,6 +314,9 @@ mod tests {
             format_proc_cmdline(&["/bin/sh", "-c", "ls"]),
             b"/bin/sh\0-c\0ls\0"
         );
+        assert_eq!(format_kernel_cmdline("console=ttyS0"), b"console=ttyS0\n");
+        assert_eq!(format_kernel_cmdline("console=ttyS0\n"), b"console=ttyS0\n");
+        assert_eq!(format_kernel_cmdline(""), b"\n");
         assert_eq!(format_proc_cmdline(&[]), b"");
         let long = "a".repeat(MAX_PROC_CMDLINE_BYTES + 128);
         assert_eq!(

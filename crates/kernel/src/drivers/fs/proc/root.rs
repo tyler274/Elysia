@@ -90,7 +90,7 @@ fn static_reader(entry: E) -> Option<fn() -> Vec<u8>> {
         E::Stat => read_stat,
         E::Swaps => crate::memory::swap::format_proc_swaps,
         E::Meminfo => read_meminfo,
-        E::Cmdline => || ArchImpl::get_cmdline().unwrap_or_default().into_bytes(),
+        E::Cmdline => || si::format_kernel_cmdline(&ArchImpl::get_cmdline().unwrap_or_default()),
         E::Cpuinfo => || si::format_default_cpuinfo(ArchImpl::cpu_count()),
         E::Uptime => || si::format_uptime(uptime().as_nanos(), 0),
         E::Loadavg => read_loadavg,

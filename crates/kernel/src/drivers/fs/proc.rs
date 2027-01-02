@@ -246,6 +246,9 @@ impl Inode for ProcSysStaticDir {
         self.id
     }
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
+        if name == ".." && matches!(self.dir, ProcSysDir::Root | ProcSysDir::Net) {
+            return Ok(Arc::new(ProcRootInode::new()));
+        }
         let child = self.dir.lookup(name).ok_or(FsError::NotFound)?;
         let id = proc_id(child.segments());
         match child {
@@ -298,7 +301,7 @@ impl ProcSysctlFile {
                 let h = current_work().uts_hostname.lock_save_irq().clone();
                 f(&mut h.lock_save_irq())
             }
-            SysctlKind::BootId | SysctlKind::EntropyAvail | SysctlKind::NetDev => return None,
+            _ => return None,
         })
     }
     fn require_admin() -> Result<()> {
@@ -319,13 +322,16 @@ impl Inode for ProcSysctlFile {
         if self.kind == SysctlKind::BootId {
             return Ok(copy_slice_at(boot_id_bytes().await, offset, buf));
         }
-        if let Some(out) = proc_fmt::sys_info::read_static_sysctl(self.kind) {
+        if let Some(out) = self.kind.read_value() {
             return Ok(copy_slice_at(&out, offset, buf));
         }
         Ok(Self::with_slot(self.kind, |s| self.kind.read_into(s, offset, buf)).unwrap_or(0))
     }
     async fn write_at(&self, _offset: u64, buf: &[u8]) -> Result<usize> {
         Self::require_admin()?;
+        if self.kind.write_numeric(buf).map_err(map_proc_err)? {
+            return Ok(buf.len());
+        }
         let val = self.kind.validate_write(buf).map_err(map_proc_err)?;
         Self::with_slot(self.kind, |s| *s = val);
         Ok(buf.len())

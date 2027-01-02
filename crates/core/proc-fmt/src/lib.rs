@@ -8,7 +8,10 @@
 extern crate alloc;
 
 pub mod sys_info;
+pub mod sysctl;
 pub mod task_fmt;
+
+pub use sysctl::NumericSysctl;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -955,6 +958,12 @@ pub enum ProcSysDir {
     SysNetIpv4,
     /// `/proc/sys/net/ipv6`.
     SysNetIpv6,
+    /// `/proc/sys/fs`.
+    Fs,
+    /// `/proc/sys/fs/inotify`.
+    FsInotify,
+    /// `/proc/sys/vm`.
+    Vm,
     /// `/proc/net`.
     Net,
 }
@@ -986,12 +995,33 @@ impl ProcSysChild {
 }
 
 impl ProcSysDir {
+    /// Parent directory within the static `/proc/sys` tree, or `None` when
+    /// the parent is `/proc` itself.
+    #[must_use]
+    pub const fn parent(self) -> Option<Self> {
+        match self {
+            Self::Root | Self::Net => None,
+            Self::Kernel | Self::SysNet | Self::Fs | Self::Vm => Some(Self::Root),
+            Self::KernelRandom => Some(Self::Kernel),
+            Self::SysNetIpv4 | Self::SysNetIpv6 => Some(Self::SysNet),
+            Self::FsInotify => Some(Self::Fs),
+        }
+    }
+
     /// Resolves a single child name within this directory.
     #[must_use]
     pub fn lookup(self, name: &str) -> Option<ProcSysChild> {
+        if name == "." {
+            return Some(ProcSysChild::Dir(self));
+        }
+        if name == ".." {
+            return self.parent().map(ProcSysChild::Dir);
+        }
         match (self, name) {
             (Self::Root, "kernel") => Some(ProcSysChild::Dir(Self::Kernel)),
             (Self::Root, "net") => Some(ProcSysChild::Dir(Self::SysNet)),
+            (Self::Root, "fs") => Some(ProcSysChild::Dir(Self::Fs)),
+            (Self::Root, "vm") => Some(ProcSysChild::Dir(Self::Vm)),
             (Self::Kernel, "random") => Some(ProcSysChild::Dir(Self::KernelRandom)),
             (Self::Kernel, n) => SysctlKind::from_name(n).map(ProcSysChild::Sysctl),
             (Self::KernelRandom, "boot_id") => Some(ProcSysChild::Sysctl(SysctlKind::BootId)),
@@ -1000,6 +1030,15 @@ impl ProcSysDir {
             }
             (Self::SysNet, "ipv4") => Some(ProcSysChild::Dir(Self::SysNetIpv4)),
             (Self::SysNet, "ipv6") => Some(ProcSysChild::Dir(Self::SysNetIpv6)),
+            (Self::Fs, "inotify") => Some(ProcSysChild::Dir(Self::FsInotify)),
+            (Self::Fs, n) => {
+                NumericSysctl::from_fs_name(n).map(|k| ProcSysChild::Sysctl(SysctlKind::Numeric(k)))
+            }
+            (Self::FsInotify, n) => NumericSysctl::from_inotify_name(n)
+                .map(|k| ProcSysChild::Sysctl(SysctlKind::Numeric(k))),
+            (Self::Vm, n) => {
+                NumericSysctl::from_vm_name(n).map(|k| ProcSysChild::Sysctl(SysctlKind::Numeric(k)))
+            }
             (Self::Net, "dev") => Some(ProcSysChild::Sysctl(SysctlKind::NetDev)),
             _ => None,
         }
@@ -1015,6 +1054,9 @@ impl ProcSysDir {
             Self::SysNet => &["sys", "net"],
             Self::SysNetIpv4 => &["sys", "net", "ipv4"],
             Self::SysNetIpv6 => &["sys", "net", "ipv6"],
+            Self::Fs => &["sys", "fs"],
+            Self::FsInotify => &["sys", "fs", "inotify"],
+            Self::Vm => &["sys", "vm"],
             Self::Net => &["net"],
         }
     }
@@ -1026,6 +1068,8 @@ impl ProcSysDir {
             Self::Root => &[
                 ("kernel", ProcSysChild::Dir(Self::Kernel)),
                 ("net", ProcSysChild::Dir(Self::SysNet)),
+                ("fs", ProcSysChild::Dir(Self::Fs)),
+                ("vm", ProcSysChild::Dir(Self::Vm)),
             ],
             Self::Kernel => &[
                 ("modprobe", ProcSysChild::Sysctl(SysctlKind::Modprobe)),
@@ -1045,12 +1089,73 @@ impl ProcSysDir {
                 ("ipv6", ProcSysChild::Dir(Self::SysNetIpv6)),
             ],
             Self::SysNetIpv4 | Self::SysNetIpv6 => &[],
+            Self::Fs => &[
+                (
+                    "file-max",
+                    ProcSysChild::Sysctl(SysctlKind::Numeric(NumericSysctl::FsFileMax)),
+                ),
+                (
+                    "nr_open",
+                    ProcSysChild::Sysctl(SysctlKind::Numeric(NumericSysctl::FsNrOpen)),
+                ),
+                (
+                    "pipe-max-size",
+                    ProcSysChild::Sysctl(SysctlKind::Numeric(NumericSysctl::FsPipeMaxSize)),
+                ),
+                (
+                    "suid_dumpable",
+                    ProcSysChild::Sysctl(SysctlKind::Numeric(NumericSysctl::FsSuidDumpable)),
+                ),
+                ("inotify", ProcSysChild::Dir(Self::FsInotify)),
+            ],
+            Self::FsInotify => &[
+                (
+                    "max_user_watches",
+                    ProcSysChild::Sysctl(SysctlKind::Numeric(NumericSysctl::InotifyMaxUserWatches)),
+                ),
+                (
+                    "max_user_instances",
+                    ProcSysChild::Sysctl(SysctlKind::Numeric(
+                        NumericSysctl::InotifyMaxUserInstances,
+                    )),
+                ),
+                (
+                    "max_user_queued_events",
+                    ProcSysChild::Sysctl(SysctlKind::Numeric(
+                        NumericSysctl::InotifyMaxUserQueuedEvents,
+                    )),
+                ),
+            ],
+            Self::Vm => &[
+                (
+                    "max_map_count",
+                    ProcSysChild::Sysctl(SysctlKind::Numeric(NumericSysctl::VmMaxMapCount)),
+                ),
+                (
+                    "overcommit_memory",
+                    ProcSysChild::Sysctl(SysctlKind::Numeric(NumericSysctl::VmOvercommitMemory)),
+                ),
+                (
+                    "swappiness",
+                    ProcSysChild::Sysctl(SysctlKind::Numeric(NumericSysctl::VmSwappiness)),
+                ),
+                (
+                    "dirty_ratio",
+                    ProcSysChild::Sysctl(SysctlKind::Numeric(NumericSysctl::VmDirtyRatio)),
+                ),
+                (
+                    "dirty_background_ratio",
+                    ProcSysChild::Sysctl(SysctlKind::Numeric(
+                        NumericSysctl::VmDirtyBackgroundRatio,
+                    )),
+                ),
+            ],
             Self::Net => &[("dev", ProcSysChild::Sysctl(SysctlKind::NetDev))],
         }
     }
 }
 
-/// Supported files under `/proc/sys/kernel`.
+/// Supported files under `/proc/sys` and `/proc/net`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SysctlKind {
     /// `/proc/sys/kernel/modprobe`.
@@ -1065,6 +1170,8 @@ pub enum SysctlKind {
     EntropyAvail,
     /// `/proc/net/dev` (read-only).
     NetDev,
+    /// Bounded atomic-backed numeric sysctl under `/proc/sys/{fs,fs/inotify,vm}`.
+    Numeric(NumericSysctl),
 }
 
 impl SysctlKind {
@@ -1089,6 +1196,7 @@ impl SysctlKind {
             Self::BootId => &["sys", "kernel", "random", "boot_id"],
             Self::EntropyAvail => &["sys", "kernel", "random", "entropy_avail"],
             Self::NetDev => &["net", "dev"],
+            Self::Numeric(n) => n.segments(),
         }
     }
 
@@ -1102,6 +1210,28 @@ impl SysctlKind {
     #[must_use]
     pub const fn mode(self) -> u16 {
         if self.is_read_only() { 0o444 } else { 0o644 }
+    }
+
+    /// Returns formatted bytes for static or atomic-backed numeric sysctls.
+    #[must_use]
+    pub fn read_value(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Numeric(n) => Some(n.read_bytes()),
+            _ => sys_info::read_static_sysctl(self),
+        }
+    }
+
+    /// Handles a write directly when this node is atomic-backed numeric.
+    /// Returns `Ok(true)` if stored, `Ok(false)` if caller should handle as string.
+    pub fn write_numeric(self, buf: &[u8]) -> Result<bool, ProcMapError> {
+        match self {
+            Self::Numeric(n) => {
+                let val = n.parse_write(buf)?;
+                n.store(val)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     /// Formats a sysctl value with trailing newline and copies the requested slice into `buf`.
@@ -1126,6 +1256,10 @@ impl SysctlKind {
         match self {
             Self::Modprobe => validate_modprobe_path(raw),
             Self::Domainname | Self::Hostname => validate_uts_sysctl_name(raw),
+            Self::Numeric(n) => {
+                let val = n.parse_write(buf)?;
+                Ok(alloc::string::ToString::to_string(&val))
+            }
             Self::BootId | Self::EntropyAvail | Self::NetDev => Err(ProcMapError::NotPermitted),
         }
     }
@@ -1785,6 +1919,58 @@ mod tests {
         );
         assert!(ProcSysDir::SysNetIpv4.entries().is_empty());
         assert!(ProcSysDir::SysNetIpv6.entries().is_empty());
+        assert_eq!(
+            ProcSysDir::Root.lookup("."),
+            Some(ProcSysChild::Dir(ProcSysDir::Root))
+        );
+        assert_eq!(ProcSysDir::Root.lookup(".."), None);
+        assert_eq!(ProcSysDir::Net.lookup(".."), None);
+        assert_eq!(
+            ProcSysDir::Kernel.lookup(".."),
+            Some(ProcSysChild::Dir(ProcSysDir::Root))
+        );
+        assert_eq!(
+            ProcSysDir::Fs.lookup(".."),
+            Some(ProcSysChild::Dir(ProcSysDir::Root))
+        );
+        assert_eq!(
+            ProcSysDir::Vm.lookup(".."),
+            Some(ProcSysChild::Dir(ProcSysDir::Root))
+        );
+        assert_eq!(
+            ProcSysDir::FsInotify.lookup(".."),
+            Some(ProcSysChild::Dir(ProcSysDir::Fs))
+        );
+        assert_eq!(
+            ProcSysDir::Root.lookup("fs"),
+            Some(ProcSysChild::Dir(ProcSysDir::Fs))
+        );
+        assert_eq!(
+            ProcSysDir::Root.lookup("vm"),
+            Some(ProcSysChild::Dir(ProcSysDir::Vm))
+        );
+        assert_eq!(
+            ProcSysDir::Fs.lookup("inotify"),
+            Some(ProcSysChild::Dir(ProcSysDir::FsInotify))
+        );
+        assert_eq!(
+            ProcSysDir::Fs.lookup("file-max"),
+            Some(ProcSysChild::Sysctl(SysctlKind::Numeric(
+                NumericSysctl::FsFileMax
+            )))
+        );
+        assert_eq!(
+            ProcSysDir::FsInotify.lookup("max_user_watches"),
+            Some(ProcSysChild::Sysctl(SysctlKind::Numeric(
+                NumericSysctl::InotifyMaxUserWatches
+            )))
+        );
+        assert_eq!(
+            ProcSysDir::Vm.lookup("max_map_count"),
+            Some(ProcSysChild::Sysctl(SysctlKind::Numeric(
+                NumericSysctl::VmMaxMapCount
+            )))
+        );
         assert!(PROC_TASK_DIR_ENTRIES.contains(&("ns", 1)));
         assert!(task_dir_entries(0).contains(&("task", 1)));
         assert!(!task_dir_entries(1).contains(&("task", 1)));
