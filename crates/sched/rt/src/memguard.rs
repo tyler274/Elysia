@@ -47,7 +47,10 @@ pub const fn budget_rate_tx_per_sec(budget: u64, period_ns: u64) -> Option<u64> 
         return Some(0);
     }
     let num = (budget as u128) * (NS_PER_SEC as u128);
-    let rate = num.div_ceil(period_ns as u128);
+    let den = period_ns as u128;
+    // Keep single-division ceiling form: `u128::div_ceil` emits an extra
+    // remainder circuit that stalls CBMC on symbolic 128-bit operands.
+    let rate = ((num - 1) / den) + 1;
     if rate > (u64::MAX as u128) {
         None
     } else {

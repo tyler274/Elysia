@@ -74,7 +74,18 @@ impl CbsParams {
         let Some(num) = num else {
             return Err(CbsError::Overflow);
         };
-        let ceil = num.div_ceil(self.period_ns as u128);
+        // Keep explicit `q`/`rem` form to avoid `u128::div_ceil` CBMC blowup.
+        let den = self.period_ns as u128;
+        let q = num / den;
+        let rem = num % den;
+        let ceil = if rem != 0 {
+            match q.checked_add(1) {
+                Some(v) => v,
+                None => return Err(CbsError::Overflow),
+            }
+        } else {
+            q
+        };
         if ceil > u64::MAX as u128 || ceil > CBS_BANDWIDTH_SCALE as u128 {
             return Err(CbsError::BandwidthExceeded);
         }

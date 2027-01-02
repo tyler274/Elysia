@@ -70,11 +70,12 @@ pub fn cut_rank_gf2(adj: &[u64], n: usize, subset: u64) -> Result<usize, AtgErro
     let mut basis = [0u64; MAX_CUT_NODES];
     let mut rank = 0usize;
 
-    let mut rem_s = s;
-    while rem_s != 0 {
-        let i = rem_s.trailing_zeros() as usize;
-        rem_s &= rem_s - 1;
-        let mut row = adj[i] & t;
+    // Keep bounded index iteration so CBMC/Kani avoids symbolic `trailing_zeros` unwinding.
+    for (i, &adj_row) in adj.iter().enumerate().take(n) {
+        if (s & (1u64 << i)) == 0 {
+            continue;
+        }
+        let mut row = adj_row & t;
         while row != 0 {
             let pivot = row.trailing_zeros() as usize;
             let existing = basis[pivot];
