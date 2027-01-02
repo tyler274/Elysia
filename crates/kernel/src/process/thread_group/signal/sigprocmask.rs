@@ -65,8 +65,8 @@ pub async fn sys_rt_sigpending(
 
     let pending_blocked = {
         let task = ctx.shared();
-        let pending = task.pending_signals.load().bits()
-            | task.process.pending_signals.lock_save_irq().bits();
+        let pending =
+            task.pending_signals.load().bits() | task.process.pending_signals.load().bits();
         let blocked = task.sig_mask.load().bits();
         SigSet::from_bits_retain(pending & blocked)
     };

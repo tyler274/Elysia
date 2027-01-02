@@ -86,7 +86,7 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
     }
     list.remove(&task.descriptor().tid());
     drop(list);
-    if let Some(ns) = task.pid_ns.lock_save_irq().clone() {
+    if let Some(ns) = task.pid_ns.as_ref() {
         let mut ns_guard = ns.lock_save_irq();
         for tid in &group_tids {
             ns_guard.unregister_task(tid.value());
@@ -215,7 +215,7 @@ pub async fn sys_exit(ctx: &mut ProcessCtx, exit_code: usize) {
 
     let exiting_tid = task.descriptor().tid();
     TASK_LIST.lock_save_irq().remove(&exiting_tid);
-    if let Some(ns) = task.pid_ns.lock_save_irq().clone() {
+    if let Some(ns) = task.pid_ns.as_ref() {
         ns.lock_save_irq().unregister_task(exiting_tid.value());
     }
 

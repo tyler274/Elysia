@@ -10,7 +10,7 @@ use crate::{
 use super::{
     Pgid, ProcessState, Sid, TG_LIST, Tgid, ThreadGroup,
     rsrc_lim::ResourceLimits,
-    signal::{SigSet, SignalActionState},
+    signal::{AtomicSigSet, SignalActionState},
     wait::Notifiers,
 };
 
@@ -78,7 +78,7 @@ impl ThreadGroupBuilder {
             rsrc_lim: self
                 .rsrc_lim
                 .unwrap_or_else(|| Arc::new(SpinLock::new(ResourceLimits::default()))),
-            pending_signals: SpinLock::new(SigSet::empty()),
+            pending_signals: AtomicSigSet::empty(),
             child_notifiers: Notifiers::new(),
             vfork_blocked_parent: CondVar::new(false),
             exited: CondVar::new(false),

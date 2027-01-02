@@ -90,7 +90,7 @@ pub async fn sys_clone(
         let target_pid_ns = if flags.contains(CloneFlags::CLONE_NEWPID) {
             Some(Arc::new(SpinLock::new(clone::pid_ns::PidNamespace::new())))
         } else if flags.contains(CloneFlags::CLONE_THREAD) {
-            current_task.pid_ns.lock_save_irq().clone()
+            current_task.pid_ns.clone()
         } else {
             current_task.pid_ns_for_children.lock_save_irq().clone()
         };
@@ -331,10 +331,11 @@ pub async fn sys_clone(
                         .qos_packed
                         .load(core::sync::atomic::Ordering::Acquire),
                 ),
+                has_recovered_ctx: elysia_lib::sync::hint_flag::HintFlag::new(false),
                 fault_recovery: SpinLock::new(super::partition::TaskFaultRecovery::default()),
                 mount_ns: SpinLock::new(mount_ns),
                 user_ns: SpinLock::new(user_ns),
-                pid_ns: SpinLock::new(pid_ns),
+                pid_ns,
                 pid_ns_for_children: SpinLock::new(pid_ns_for_children),
                 ipc_ns: SpinLock::new(ipc_ns),
                 net_ns: SpinLock::new(net_ns),

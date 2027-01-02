@@ -465,3 +465,42 @@ fn loom_waker_set_bounded_overflow_no_lost_wakeup() {
         assert!(observed_or_overflow || final_guard.is_empty() || final_guard.wake_one());
     });
 }
+
+#[test]
+fn loom_hint_flag_no_lost_signal_under_lock() {
+    use crate::hint_flag::HintFlag;
+
+    loom::model(|| {
+        let state = Arc::new((HintFlag::new(false), SpinLockIrq::<u64, MockCpuOps>::new(0)));
+
+        let s1 = Arc::clone(&state);
+        let producer = thread::spawn(move || {
+            let mut bits = s1.1.lock_save_irq();
+            *bits |= 1;
+            s1.0.set();
+        });
+
+        let s2 = Arc::clone(&state);
+        let consumer = thread::spawn(move || {
+            if !s2.0.is_set() {
+                return false;
+            }
+            let mut bits = s2.1.lock_save_irq();
+            let took = (*bits & 1) != 0;
+            *bits &= !1;
+            s2.0.set_to(*bits != 0);
+            took
+        });
+
+        producer.join().unwrap();
+        let took_early = consumer.join().unwrap();
+        // Post-join check: if consumer skipped or saw empty, producer's bit and flag are still set.
+        if !took_early {
+            assert!(state.0.is_set());
+            assert_eq!(*state.1.lock_save_irq(), 1);
+        } else {
+            assert!(!state.0.is_set());
+            assert_eq!(*state.1.lock_save_irq(), 0);
+        }
+    });
+}
