@@ -3,7 +3,7 @@ use crate::{
         VFS,
         fops::FileOps,
         open_file::OpenFile,
-        syscalls::at::{AtFlags, resolve_at_start_node, resolve_path_flags},
+        syscalls::at::{AtFlags, resolve_at_start_node, resolve_path_flags_with_mnt},
     },
     memory::uaccess::{copy_from_user_slice, copy_to_user_slice, cstr::UserCStr},
     process::{
@@ -105,12 +105,16 @@ fn put_fd(
     t: &Arc<Task>,
     ops: Box<dyn FileOps>,
     node: Option<Arc<dyn Inode>>,
+    mnt_id: Option<u64>,
     raw: &str,
     clo: bool,
 ) -> Result<usize> {
     let mut of = OpenFile::new(ops, OpenFlags::O_RDONLY);
     if let Some(n) = node {
         of.set_inode(n);
+    }
+    if let Some(m) = mnt_id {
+        of.set_mnt_id(m);
     }
     if !raw.is_empty() {
         of.set_path(PathBuf::from(raw));
@@ -187,7 +191,7 @@ async fn resolve_tgt(
     dfd: usize,
     path: usize,
     flags: u32,
-) -> Result<(Arc<Task>, Arc<dyn Inode>, String)> {
+) -> Result<(Arc<Task>, Arc<dyn Inode>, u64, String)> {
     let mut b = [0u8; 1024];
     let raw = read_str(TUA::from_value(path), &mut b).await?;
     let p = Path::new(raw);
@@ -201,11 +205,8 @@ async fn resolve_tgt(
     let t = ctx.shared().clone();
     let d = Fd::from(dfd as u64);
     let s = resolve_at_start_node(ctx, d, p, at).await?;
-    Ok((
-        t.clone(),
-        resolve_path_flags(d, p, s, &t, at).await?,
-        raw.to_owned(),
-    ))
+    let (node, mnt_id) = resolve_path_flags_with_mnt(d, p, s, &t, at).await?;
+    Ok((t, node, mnt_id, raw.to_owned()))
 }
 
 fn display_mount_path(t: &Arc<Task>, raw: &str) -> String {
@@ -428,6 +429,7 @@ pub async fn sys_fsopen(ctx: &ProcessCtx, fs_name: TUA<c_char>, flags: u32) -> R
         ctx.shared(),
         Box::new(FsCtxFile(Arc::new(SpinLock::new(fc)))),
         None,
+        None,
         "",
         (flags & FSOPEN_CLOEXEC) != 0,
     )
@@ -437,7 +439,7 @@ pub async fn sys_fspick(ctx: &ProcessCtx, dfd: usize, path: usize, flags: usize)
     cap_ok(ctx)?;
     let f = flags as u32;
     validate_fspick_flags(f).map_err(map_err)?;
-    let (t, node, raw) = resolve_tgt(ctx, dfd, path, fspick_to_at_flags(f)).await?;
+    let (t, node, mnt_id, raw) = resolve_tgt(ctx, dfd, path, fspick_to_at_flags(f)).await?;
     let k = key_of(&node);
     let cur = VFS
         .get_mount_security(k, &t)
@@ -452,6 +454,7 @@ pub async fn sys_fspick(ctx: &ProcessCtx, dfd: usize, path: usize, flags: usize)
         &t,
         Box::new(FsCtxFile(Arc::new(SpinLock::new(fc)))),
         Some(node),
+        Some(mnt_id),
         &raw,
         (f & FSPICK_CLOEXEC) != 0,
     )
@@ -568,6 +571,7 @@ pub async fn sys_fsmount(
             detached: Some((fs, eff, name)),
         }),
         Some(root),
+        None,
         "",
         (flags as u32 & FSMOUNT_CLOEXEC) != 0,
     )
@@ -584,7 +588,7 @@ pub async fn sys_move_mount(
     let (_, userns) = cap_ok(ctx)?;
     let f = flags as u32;
     validate_move_mount_flags(f).map_err(map_err)?;
-    let (t, to_node, to_path) = resolve_tgt(ctx, tdfd, tpath, move_mount_to_at_flags(f)).await?;
+    let (t, to_node, _, to_path) = resolve_tgt(ctx, tdfd, tpath, move_mount_to_at_flags(f)).await?;
     let mut det = None;
     let mut fb = [0u8; 1024];
     let mut from_mnt = ROOT_MOUNT_ID;
@@ -608,7 +612,7 @@ pub async fn sys_move_mount(
         }
         file.inode().ok_or(KernelError::InvalidValue)?
     } else {
-        let (_, node, raw_from) =
+        let (_, node, _, raw_from) =
             resolve_tgt(ctx, fdfd, fpath, move_mount_from_at_flags(f)).await?;
         let disp_from = display_mount_path(&t, &raw_from);
         if let Ok((_, mid)) = VFS.resolve_with_mnt(Path::new(&disp_from), &t, true).await {
@@ -669,7 +673,7 @@ pub async fn sys_open_tree(
     cap_ok(ctx)?;
     let f = flags as u32;
     validate_open_tree_flags(f).map_err(map_err)?;
-    let (t, node, raw) = resolve_tgt(ctx, dfd, path, f).await?;
+    let (t, node, mnt_id, raw) = resolve_tgt(ctx, dfd, path, f).await?;
     let abs = resolve_open_tree_abs_path(
         &raw,
         if raw.starts_with('/') {
@@ -690,6 +694,7 @@ pub async fn sys_open_tree(
         &t,
         Box::new(OpenTreeFile::empty()),
         Some(node),
+        Some(mnt_id),
         &abs,
         (f & OPEN_TREE_CLOEXEC) != 0,
     )
@@ -713,7 +718,7 @@ pub async fn sys_mount_setattr(
     let mut raw = [0u8; MOUNT_ATTR_MAX_SIZE];
     copy_from_user_slice(UA::from_value(uattr), &mut raw[..size]).await?;
     let (set, clr, prop) = decode_mount_attr(&raw[..size], flags as u32).map_err(map_err)?;
-    let (t, node, _) = resolve_tgt(ctx, dfd, path, flags as u32).await?;
+    let (t, node, _, _) = resolve_tgt(ctx, dfd, path, flags as u32).await?;
     if t.in_user_ns.load(Ordering::Acquire) {
         return Err(KernelError::NotPermitted);
     }

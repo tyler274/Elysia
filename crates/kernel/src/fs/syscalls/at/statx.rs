@@ -1,13 +1,12 @@
 use crate::{
     fs::{
         VFS,
-        syscalls::at::{resolve_at_start_node, resolve_path_flags},
+        syscalls::at::{resolve_at_start_node, resolve_path_flags_with_mnt},
     },
     memory::uaccess::{copy_to_user_slice, cstr::UserCStr},
     process::fd_table::Fd,
     sched::syscall_ctx::ProcessCtx,
 };
-use alloc::borrow::ToOwned;
 use core::ffi::c_char;
 use elysia_lib::{
     error::Result,
@@ -33,32 +32,9 @@ pub async fn sys_statx(
     let path = Path::new(UserCStr::from_ptr(path).copy_from_user(&mut buf).await?);
 
     let start_node = resolve_at_start_node(ctx, dirfd, path, flags).await?;
-    let node = resolve_path_flags(dirfd, path, start_node, &task, flags).await?;
+    let (node, mnt_id) = resolve_path_flags_with_mnt(dirfd, path, start_node, &task, flags).await?;
     let attr = node.getattr().await?;
-
-    let abs_fd =
-        (flags.contains(AtFlags::AT_EMPTY_PATH) && path.as_str().is_empty() && !dirfd.is_atcwd())
-            .then(|| {
-                task.fd_table
-                    .shared()
-                    .lock_save_irq()
-                    .get(dirfd)
-                    .and_then(|f| f.path().filter(|p| p.is_absolute()).map(ToOwned::to_owned))
-            })
-            .flatten();
-    let (mnt_id, is_mnt_root) = if let Some(abs) = abs_fd
-        && let Ok((n, mid)) = VFS.resolve_with_mnt(&abs, &task, true).await
-    {
-        (mid, VFS.is_mount_root_in(n.id(), mid, Some(&task)))
-    } else if path.is_absolute()
-        && let Ok((n, mid)) = VFS
-            .resolve_with_mnt(path, &task, !flags.contains(AtFlags::AT_SYMLINK_NOFOLLOW))
-            .await
-    {
-        (mid, VFS.is_mount_root_in(n.id(), mid, Some(&task)))
-    } else {
-        VFS.mount_info_for_inode(attr.id, Some(&task))
-    };
+    let is_mnt_root = VFS.is_mount_root_in(attr.id, mnt_id, Some(&task));
 
     let bytes = build_statx(StatXInput {
         mask,
