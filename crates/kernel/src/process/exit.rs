@@ -175,6 +175,11 @@ pub fn kernel_exit_with_signal(task: Arc<Task>, signal: SigId, core: bool) {
 pub async fn sys_exit_group(ctx: &ProcessCtx, exit_code: usize) {
     ptrace_stop(ctx, TracePoint::Exit).await;
 
+    let proc_vm = ctx.shared().vm.shared_vm();
+    if let Err(err) = crate::memory::mmap::sync_all_shared_file_vmas(&proc_vm).await {
+        warn!("exit_group: MAP_SHARED writeback failed: {err:?}");
+    }
+
     do_exit_group(
         ctx.shared(),
         ChildState::NormalExit {
@@ -219,10 +224,17 @@ pub async fn sys_exit(ctx: &mut ProcessCtx, exit_code: usize) {
         ns.lock_save_irq().unregister_task(exiting_tid.value());
     }
 
-    if decide_thread_exit(live_tasks) == ThreadExitDecision::EscalateToGroupExit {
+    if elysia_lib::memory::proc_vm::shared_writeback::shared_file_flush_needed_for_exit(
+        decide_thread_exit(live_tasks) == ThreadExitDecision::EscalateToGroupExit,
+    ) {
         // We are the last task. This is equivalent to an exit_group. The exit
         // code for an implicit exit_group is often 0.
         drop(tasks_lock);
+
+        let proc_vm = task.vm.shared_vm();
+        if let Err(err) = crate::memory::mmap::sync_all_shared_file_vmas(&proc_vm).await {
+            warn!("exit: MAP_SHARED writeback failed: {err:?}");
+        }
 
         // NOTE: We don't need to worry about a race condition here. Since
         // we've established we're the only thread and we're executing a

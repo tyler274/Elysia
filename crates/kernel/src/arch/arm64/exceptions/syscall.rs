@@ -990,7 +990,7 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         0xdf => Ok(0), // fadvise64_64 is a no-op
         0xe0 => sys_swapon(&ctx, TUA::from_value(arg1 as _), arg2 as _).await,
         0xe1 => sys_swapoff(&ctx, TUA::from_value(arg1 as _)).await,
-        0xe2 => sys_mprotect(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3 as _),
+        0xe2 => sys_mprotect(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3 as _).await,
         0xe3 => sys_msync(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3).await,
         0xe6 => sys_mlockall(&ctx, arg1 as _),
         0xe7 => sys_munlockall(&ctx),
@@ -1136,13 +1136,16 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
             )
             .await
         }
-        0x120 => sys_pkey_mprotect(
-            &ctx,
-            VA::from_value(arg1 as _),
-            arg2 as _,
-            arg3 as _,
-            arg4 as _,
-        ),
+        0x120 => {
+            sys_pkey_mprotect(
+                &ctx,
+                VA::from_value(arg1 as _),
+                arg2 as _,
+                arg3 as _,
+                arg4 as _,
+            )
+            .await
+        }
         0x121 => sys_pkey_alloc(arg1 as _, arg2 as _),
         0x122 => sys_pkey_free(arg1 as _),
         0x123 => {

@@ -23,6 +23,10 @@ use elysia_lib::{
         page::PageFrame,
         proc_vm::{
             memory_map::{AddressRequest, RemapDestination},
+            shared_writeback::{
+                shared_file_flush_needed_for_mmap, shared_file_flush_needed_for_mprotect,
+                shared_file_overlap_range,
+            },
             vmarea::{VMAPermissions, VMAreaKind, VMSharedMapping},
         },
         region::VirtMemoryRegion,
@@ -347,6 +351,17 @@ pub async fn sys_mmap(
 
     // Lock the task and call the core memory manager to perform the mapping.
     let proc_vm = ctx.shared().vm.shared_vm();
+    if shared_file_flush_needed_for_mmap((flags & MAP_FIXED) != 0, requested_len)
+        && let Some(aligned_len) = requested_len
+            .checked_add(elysia_lib::memory::PAGE_SIZE - 1)
+            .map(|n| n & !(elysia_lib::memory::PAGE_SIZE - 1))
+        && addr.value().checked_add(aligned_len).is_some()
+    {
+        let aligned = VirtMemoryRegion::new(addr, aligned_len);
+        if let Err(err) = sync_shared_file_vmas(&proc_vm, aligned).await {
+            log::warn!("mmap(MAP_FIXED): MAP_SHARED writeback failed: {err:?}");
+        }
+    }
     let (new_mapping_addr, pages) = proc_vm.lock_save_irq().mm_mut().mmap_replacing(
         address_request,
         requested_len,
@@ -394,7 +409,9 @@ pub async fn sys_munmap(ctx: &ProcessCtx, addr: VA, len: usize) -> Result<usize>
     {
         super::userfaultfd::unregister_range(Arc::as_ptr(&proc_vm) as usize, addr.value(), end);
     }
-    let _ = sync_shared_file_vmas(&proc_vm, region).await;
+    if let Err(err) = sync_shared_file_vmas(&proc_vm, region).await {
+        log::warn!("munmap: MAP_SHARED writeback failed: {err:?}");
+    }
     let pages = proc_vm.lock_save_irq().mm_mut().munmap(region)?;
     free_unmapped_pages(pages)?;
     Ok(0)
@@ -420,44 +437,73 @@ pub async fn sys_msync(ctx: &ProcessCtx, addr: VA, len: usize, flags: u64) -> Re
     Ok(0)
 }
 
+fn collect_shared_file_targets(
+    vm: &crate::process::ProcVM,
+    req: Option<(usize, usize)>,
+) -> Vec<(Arc<SharedFileBacking>, usize, usize)> {
+    vm.mm()
+        .iter_vmas()
+        .filter_map(|vma| {
+            if !vma.permissions().write {
+                return None;
+            }
+            let VMAreaKind::SharedAnon(mapping) = vma.kind() else {
+                return None;
+            };
+            let sf = mapping
+                .backing()
+                .as_any()
+                .and_then(|a| a.downcast_ref::<SharedFileBacking>())?;
+            let (file_start, len) = shared_file_overlap_range(
+                req,
+                vma.region.start_address().value(),
+                vma.region.end_address().value(),
+                mapping.offset(),
+            )?;
+            Some((sf.arc_self(), file_start, len))
+        })
+        .collect()
+}
+
+async fn flush_shared_file_targets(
+    targets: Vec<(Arc<SharedFileBacking>, usize, usize)>,
+) -> Result<()> {
+    let mut first_err = None;
+    for (backing, start_off, len) in targets {
+        if let Err(err) = backing.sync_range(start_off, len).await
+            && first_err.is_none()
+        {
+            first_err = Some(err);
+        }
+    }
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+pub(crate) async fn sync_all_shared_file_vmas(
+    proc_vm: &Arc<crate::sync::SpinLock<crate::process::ProcVM>>,
+) -> Result<()> {
+    let targets = {
+        let vm = proc_vm.lock_save_irq();
+        collect_shared_file_targets(&vm, None)
+    };
+    flush_shared_file_targets(targets).await
+}
+
 async fn sync_shared_file_vmas(
     proc_vm: &Arc<crate::sync::SpinLock<crate::process::ProcVM>>,
     region: VirtMemoryRegion,
 ) -> Result<()> {
-    let targets: Vec<(Arc<SharedFileBacking>, usize, usize)> = {
+    let targets = {
         let vm = proc_vm.lock_save_irq();
-        let req_start = region.start_address().value();
-        let req_end = region.end_address().value();
-        vm.mm()
-            .iter_vmas()
-            .filter_map(|vma| {
-                if !vma.permissions().write {
-                    return None;
-                }
-                let VMAreaKind::SharedAnon(mapping) = vma.kind() else {
-                    return None;
-                };
-                let sf = mapping
-                    .backing()
-                    .as_any()
-                    .and_then(|a| a.downcast_ref::<SharedFileBacking>())?;
-                let vma_start = vma.region.start_address().value();
-                let vma_end = vma.region.end_address().value();
-                let ov_start = req_start.max(vma_start);
-                let ov_end = req_end.min(vma_end);
-                if ov_start >= ov_end {
-                    return None;
-                }
-                let file_start = mapping.offset().saturating_add(ov_start - vma_start);
-                Some((sf.arc_self(), file_start, ov_end - ov_start))
-            })
-            .collect()
+        collect_shared_file_targets(
+            &vm,
+            Some((region.start_address().value(), region.end_address().value())),
+        )
     };
-
-    for (backing, start_off, len) in targets {
-        backing.sync_range(start_off, len).await?;
-    }
-    Ok(())
+    flush_shared_file_targets(targets).await
 }
 
 pub async fn sys_mremap(
@@ -560,21 +606,21 @@ pub fn sys_mseal(ctx: &ProcessCtx, addr: VA, len: usize, flags: u64) -> Result<u
     Ok(0)
 }
 
-pub fn sys_mprotect(ctx: &ProcessCtx, addr: VA, len: usize, prot: u64) -> Result<usize> {
-    sys_mprotect_impl(ctx, addr, len, prot, None)
+pub async fn sys_mprotect(ctx: &ProcessCtx, addr: VA, len: usize, prot: u64) -> Result<usize> {
+    sys_mprotect_impl(ctx, addr, len, prot, None).await
 }
 
 /// Handles `pkey_mprotect(2)`, holding a single `proc_vm` lock across
 /// `mseal(2)` / `memfd_secret(2)` immutability, key validation, `NX` stack
 /// policy, `W^X`, `XOM`, and `noexec` checks to eliminate lock-drop TOCTOU.
-pub fn sys_pkey_mprotect(
+pub async fn sys_pkey_mprotect(
     ctx: &ProcessCtx,
     addr: VA,
     len: usize,
     prot: u64,
     pkey: i32,
 ) -> Result<usize> {
-    sys_mprotect_impl(ctx, addr, len, prot, Some(pkey))
+    sys_mprotect_impl(ctx, addr, len, prot, Some(pkey)).await
 }
 
 fn lockdown_err_to_kernel(verdict: LockdownVerdict) -> Result<usize> {
@@ -587,7 +633,7 @@ fn lockdown_err_to_kernel(verdict: LockdownVerdict) -> Result<usize> {
     }
 }
 
-fn sys_mprotect_impl(
+async fn sys_mprotect_impl(
     ctx: &ProcessCtx,
     addr: VA,
     len: usize,
@@ -596,87 +642,106 @@ fn sys_mprotect_impl(
 ) -> Result<usize> {
     let perms = prot_to_perms(prot);
     let region = VirtMemoryRegion::new(addr, len);
-
     let proc_vm = ctx.shared().vm.shared_vm();
-    let mut vm_guard = proc_vm.lock_save_irq();
-    // Like Linux, a sealed range gives `EPERM` before any other check; also
-    // forbid upgrading stack VMAs (`[stack]` / `[anon:stack]`) to `PROT_EXEC`.
-    let checked_range =
-        addr.is_page_aligned() && len > 0 && addr.value().checked_add(len).is_some();
-    let (is_sealed, is_stack, is_secret) = if checked_range {
-        let aligned = region.align_to_page_boundary();
-        let sealed = vm_guard.mm().ensure_unsealed(aligned).is_err();
-        let stack = vm_guard
-            .mm()
-            .iter_vmas()
-            .any(|vma| vma.region().overlaps(aligned) && is_stack_vma_name(vma.name()));
-        let secret = vm_guard
-            .mm()
-            .iter_vmas()
-            .any(|vma| vma.region().overlaps(aligned) && vma.name() == MEMFD_SECRET_VMA_NAME);
-        (sealed, stack, secret)
-    } else {
-        (false, false, false)
-    };
-    let policy = mmap_security_policy();
-    if let Some(requested_pkey) = pkey {
-        let key_allocated =
-            u8::try_from(requested_pkey).is_ok_and(|k| k == 0 || KERNEL_PKEY_POOL.is_allocated(k));
-        let verdict = evaluate_pkey_mprotect_lockdown(
-            policy,
-            prot,
-            requested_pkey,
-            is_sealed,
-            is_stack,
-            is_secret,
-            key_allocated,
-        );
-        lockdown_err_to_kernel(verdict)?;
-        let validated_key = requested_pkey as u8;
-        let _is_xom = validate_xom_pkey_request(prot, validated_key).map_err(xom_err_to_kernel)?;
-    } else {
-        if is_secret {
-            SecretPagePolicy::sealed_non_swappable()
-                .check_mprotect(prot)
-                .map_err(map_secret_err)?;
+    let mut flushed = false;
+    loop {
+        let mut vm_guard = proc_vm.lock_save_irq();
+        // Like Linux, a sealed range gives `EPERM` before any other check; also
+        // forbid upgrading stack VMAs (`[stack]` / `[anon:stack]`) to `PROT_EXEC`.
+        let checked_range =
+            addr.is_page_aligned() && len > 0 && addr.value().checked_add(len).is_some();
+        let (is_sealed, is_stack, is_secret) = if checked_range {
+            let aligned = region.align_to_page_boundary();
+            let sealed = vm_guard.mm().ensure_unsealed(aligned).is_err();
+            let stack = vm_guard
+                .mm()
+                .iter_vmas()
+                .any(|vma| vma.region().overlaps(aligned) && is_stack_vma_name(vma.name()));
+            let secret = vm_guard
+                .mm()
+                .iter_vmas()
+                .any(|vma| vma.region().overlaps(aligned) && vma.name() == MEMFD_SECRET_VMA_NAME);
+            (sealed, stack, secret)
+        } else {
+            (false, false, false)
+        };
+        let policy = mmap_security_policy();
+        if let Some(requested_pkey) = pkey {
+            let key_allocated = u8::try_from(requested_pkey)
+                .is_ok_and(|k| k == 0 || KERNEL_PKEY_POOL.is_allocated(k));
+            let verdict = evaluate_pkey_mprotect_lockdown(
+                policy,
+                prot,
+                requested_pkey,
+                is_sealed,
+                is_stack,
+                is_secret,
+                key_allocated,
+            );
+            lockdown_err_to_kernel(verdict)?;
+            let validated_key = requested_pkey as u8;
+            let _is_xom =
+                validate_xom_pkey_request(prot, validated_key).map_err(xom_err_to_kernel)?;
+        } else {
+            if is_secret {
+                SecretPagePolicy::sealed_non_swappable()
+                    .check_mprotect(prot)
+                    .map_err(map_secret_err)?;
+            }
+            policy
+                .check_mprotect(prot, is_sealed, is_stack)
+                .map_err(security_err_to_kernel)?;
         }
-        policy
-            .check_mprotect(prot, is_sealed, is_stack)
-            .map_err(security_err_to_kernel)?;
-    }
-    // Like Linux, a shared mapping whose backing was not opened for writing
-    // cannot be upgraded to writable.
-    if perms.write
-        && len > 0
-        && vm_guard.mm().iter_vmas().any(|vma| {
-            vma.region().overlaps(region)
-                && matches!(vma.kind(), VMAreaKind::SharedAnon(shared) if !shared.may_write())
-        })
-    {
-        return Err(FsError::PermissionDenied.into());
-    }
-    if perms.execute && len > 0 {
-        for vma in vm_guard.mm().iter_vmas() {
-            if !vma.region().overlaps(region) {
+        // Like Linux, a shared mapping whose backing was not opened for writing
+        // cannot be upgraded to writable.
+        if perms.write
+            && len > 0
+            && vm_guard.mm().iter_vmas().any(|vma| {
+                vma.region().overlaps(region)
+                    && matches!(vma.kind(), VMAreaKind::SharedAnon(shared) if !shared.may_write())
+            })
+        {
+            return Err(FsError::PermissionDenied.into());
+        }
+        if perms.execute && len > 0 {
+            for vma in vm_guard.mm().iter_vmas() {
+                if !vma.region().overlaps(region) {
+                    continue;
+                }
+                let is_noexec = match vma.kind() {
+                    VMAreaKind::File(fm) => crate::fs::VFS.is_noexec_fs(fm.file().id().fs_id()),
+                    VMAreaKind::SharedAnon(shared) => shared
+                        .backing()
+                        .as_any()
+                        .and_then(|any| any.downcast_ref::<SharedFileBacking>())
+                        .is_some_and(|backing| crate::fs::VFS.is_noexec_fs(backing.fs_id())),
+                    VMAreaKind::Anon => false,
+                };
+                if is_noexec {
+                    return Err(KernelError::NotPermitted);
+                }
+            }
+        }
+        if !flushed
+            && checked_range
+            && shared_file_flush_needed_for_mprotect(true, perms.write, true)
+        {
+            let targets = collect_shared_file_targets(
+                &vm_guard,
+                Some((region.start_address().value(), region.end_address().value())),
+            );
+            if !targets.is_empty() {
+                drop(vm_guard);
+                if let Err(err) = flush_shared_file_targets(targets).await {
+                    log::warn!("mprotect: MAP_SHARED writeback failed: {err:?}");
+                }
+                flushed = true;
                 continue;
             }
-            let is_noexec = match vma.kind() {
-                VMAreaKind::File(fm) => crate::fs::VFS.is_noexec_fs(fm.file().id().fs_id()),
-                VMAreaKind::SharedAnon(shared) => shared
-                    .backing()
-                    .as_any()
-                    .and_then(|any| any.downcast_ref::<SharedFileBacking>())
-                    .is_some_and(|backing| crate::fs::VFS.is_noexec_fs(backing.fs_id())),
-                VMAreaKind::Anon => false,
-            };
-            if is_noexec {
-                return Err(KernelError::NotPermitted);
-            }
         }
+        vm_guard.mm_mut().mprotect(region, perms)?;
+        return Ok(0);
     }
-    vm_guard.mm_mut().mprotect(region, perms)?;
-
-    Ok(0)
 }
 
 /// Handles `pkey_alloc(2)`. Validates `flags == 0` and known `init_val` bits;

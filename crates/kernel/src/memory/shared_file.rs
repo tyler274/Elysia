@@ -129,13 +129,11 @@ impl SharedFileBacking {
         for (off, bytes) in snapshot {
             let mut written = 0usize;
             while written < bytes.len() {
-                let n = self
-                    .inode
-                    .write_at((off + written) as u64, &bytes[written..])
-                    .await?;
-                if n == 0 {
-                    break;
-                }
+                let n = elysia_lib::memory::proc_vm::shared_writeback::shared_file_writeback_step(
+                    self.inode
+                        .write_at((off + written) as u64, &bytes[written..])
+                        .await?,
+                )?;
                 written += n;
             }
         }
