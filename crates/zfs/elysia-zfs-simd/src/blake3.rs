@@ -125,9 +125,7 @@ pub fn zio_checksum_blake3_byteswap_simd(
 /// `(full_16k_batches, remainder_offset)` for 16-way BLAKE3 processing.
 #[must_use]
 pub const fn plan_blake3_16way_batches(total_len: usize) -> (usize, usize) {
-    // Always leave at least 1 byte for the final chunk/root node if `total_len` is an exact
-    // multiple of 16 KiB and `total_len == BATCH_BYTES`? No: even if `total_len == BATCH_BYTES`,
-    // all 16 chunks are non-root children of a 16-leaf Merkle tree (since > 1 chunk)!
+    // Full 16-chunk batches (>= 2 chunks) are always non-root leaves merged under a parent node.
     let batches = total_len / BATCH_BYTES;
     (batches, batches * BATCH_BYTES)
 }

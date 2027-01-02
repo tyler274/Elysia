@@ -51,8 +51,9 @@ pub fn aes_gcm_encrypt_simd(
     if key.len() == 32 && caps.aes_ni_pclmul {
         let mut k32 = [0u8; 32];
         k32.copy_from_slice(key);
-        let tag = if caps.vaes_avx512 && plaintext.len() >= 64 {
-            // SAFETY: `caps.vaes_avx512` guarantees VAES + VPCLMULQDQ + AVX-512F/VL/BW/DQ + XCR0 ZMM.
+        let tag = if caps.vaes_ctr() && plaintext.len() >= 64 {
+            // SAFETY: `caps.vaes_ctr()` guarantees VAES + VPCLMULQDQ + AVX-512F/VL/BW/DQ + XCR0 ZMM
+            // (512-bit VAES CTR with 128-bit PCLMULQDQ GHASH).
             unsafe { aes256_gcm_encrypt_vaes(&k32, iv, aad, plaintext, ciphertext_out) }
         } else {
             // SAFETY: `caps.aes_ni_pclmul` guarantees AES-NI + PCLMULQDQ + SSE4.1 + SSSE3.
@@ -94,8 +95,9 @@ pub fn aes_gcm_decrypt_simd(
     if key.len() == 32 && caps.aes_ni_pclmul {
         let mut k32 = [0u8; 32];
         k32.copy_from_slice(key);
-        let ok = if caps.vaes_avx512 && ciphertext.len() >= 64 {
-            // SAFETY: `caps.vaes_avx512` guarantees VAES + VPCLMULQDQ + AVX-512F/VL/BW/DQ + XCR0 ZMM.
+        let ok = if caps.vaes_ctr() && ciphertext.len() >= 64 {
+            // SAFETY: `caps.vaes_ctr()` guarantees VAES + VPCLMULQDQ + AVX-512F/VL/BW/DQ + XCR0 ZMM
+            // (512-bit VAES CTR with 128-bit PCLMULQDQ GHASH).
             unsafe { aes256_gcm_decrypt_vaes(&k32, iv, aad, ciphertext, tag, plaintext_out) }
         } else {
             // SAFETY: `caps.aes_ni_pclmul` guarantees AES-NI + PCLMULQDQ + SSE4.1 + SSSE3.
@@ -122,7 +124,7 @@ pub const fn plan_vaes_quad_blocks(len: usize) -> (usize, usize) {
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod hw {
     use core::arch::x86_64::{
-        __m128i, _mm_aesenc_si128, _mm_aesenclast_si128, _mm_aeskeygenassist_si128, _mm_and_si128,
+        __m128i, _mm_aesenc_si128, _mm_aesenclast_si128, _mm_aeskeygenassist_si128,
         _mm_clmulepi64_si128, _mm_loadu_si128, _mm_setr_epi8, _mm_setzero_si128, _mm_shuffle_epi8,
         _mm_shuffle_epi32, _mm_slli_epi32, _mm_slli_si128, _mm_srli_epi32, _mm_srli_si128,
         _mm_storeu_si128, _mm_xor_si128,
@@ -261,7 +263,6 @@ mod hw {
         let t2 = _mm_xor_si128(t2, t5);
         let t2 = _mm_xor_si128(t2, tmp9);
         tmp3 = _mm_xor_si128(tmp3, t2);
-        let _ = _mm_and_si128(tmp3, tmp3);
         _mm_xor_si128(tmp6, tmp3)
     }
 

@@ -122,8 +122,8 @@ impl<const N: usize> BusGuardian<N> {
     /// has used at most its budget.
     pub(crate) fn any_reachable(schedule: GuardianSchedule<N>) -> Self {
         let state: [ChannelState; N] = core::array::from_fn(|i| {
-            let st: ChannelState = kani::any();
-            kani::assume(st.used <= schedule.slots[i].budget);
+            let mut st: ChannelState = kani::any();
+            st.used = st.used.min(schedule.slots[i].budget);
             st
         });
         Self { schedule, state }

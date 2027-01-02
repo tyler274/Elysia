@@ -14,23 +14,23 @@ use crate::inexact::{
 use crate::quorum::{DegradationPolicy, QuorumMode, QuorumState, ReintegrationEvidence};
 
 fn any_channel() -> ChannelId {
-    let i: u8 = kani::any();
-    kani::assume(i < 3);
-    ChannelId::new(i).unwrap()
+    let idx = match kani::any::<u8>() & 0b11 {
+        0 => 0,
+        1 => 1,
+        _ => 2,
+    };
+    ChannelId::TMR[idx]
 }
 
 fn any_policy() -> DegradationPolicy {
-    let rounds: u32 = kani::any();
-    kani::assume(rounds >= 1);
     DegradationPolicy {
         allow_simplex: kani::any(),
-        reintegration_rounds: rounds,
+        reintegration_rounds: kani::any::<u32>().max(1),
     }
 }
 
 fn any_output() -> Option<u8> {
-    let v: u8 = kani::any();
-    kani::assume(v < 4);
+    let v = kani::any::<u8>() & 0b11;
     if kani::any() { Some(v) } else { None }
 }
 
@@ -171,8 +171,7 @@ fn kani_tolerance_accepts_reference_and_never_overflows() {
 #[kani::proof]
 #[kani::unwind(4)]
 fn kani_mvs_single_frame_transient_never_isolates() {
-    let persistence: u32 = kani::any();
-    kani::assume(persistence >= 2);
+    let persistence = kani::any::<u32>().max(2);
     let cfg = InexactConfig {
         tolerance: Tolerance {
             absolute: kani::any(),
@@ -211,8 +210,7 @@ fn kani_com_mon_latch_is_absorbing() {
 #[kani::unwind(5)]
 fn kani_om1_loyal_agreement_single_traitor() {
     let inputs: [u8; 4] = kani::any();
-    let faulty: usize = kani::any();
-    kani::assume(faulty < 4);
+    let faulty = (kani::any::<u8>() & 0b11) as usize;
     // Arbitrary values the traitor sends directly and as a relay.
     let lies_direct: [u8; 4] = kani::any();
     let lies_relay: [[u8; 4]; 4] = kani::any();
@@ -278,9 +276,13 @@ fn kani_sm1_lieutenants_agree_after_relay() {
 /// correct clocks. The midpoint must lie within the range of the correct ones.
 fn check_ftm_within_correct_clocks<const N: usize>(readings: [i64; N]) {
     let f: usize = kani::any();
-    kani::assume(tolerates(N, f));
+    if !tolerates(N, f) {
+        return;
+    }
     let faulty: u16 = kani::any();
-    kani::assume(faulty.count_ones() as usize <= f && faulty < (1 << N));
+    if faulty.count_ones() as usize > f || faulty >= (1 << N) {
+        return;
+    }
     let mut lo = i64::MAX;
     let mut hi = i64::MIN;
     for (i, &r) in readings.iter().enumerate() {
@@ -314,8 +316,9 @@ fn kani_ftm_within_correct_clocks_n7() {
 fn kani_ftm_tolerates_exactly_byzantine_bound() {
     let n: usize = kani::any();
     let f: usize = kani::any();
-    kani::assume(f <= usize::MAX / 3);
-    assert_eq!(tolerates(n, f), n >= 1 && n <= MAX_CLOCKS && n > 3 * f);
+    if f <= usize::MAX / 3 {
+        assert_eq!(tolerates(n, f), n >= 1 && n <= MAX_CLOCKS && n > 3 * f);
+    }
 }
 
 #[kani::proof]
@@ -323,19 +326,19 @@ fn kani_ftm_tolerates_exactly_byzantine_bound() {
 fn kani_ftm_rejects_unmaskable_configs() {
     let n: usize = kani::any();
     let f: usize = kani::any();
-    kani::assume(n <= 4 && !tolerates(n, f));
-    assert_eq!(
-        fault_tolerant_midpoint(&[0; 4][..n], f),
-        Err(crate::FtmrError::InvalidConfig)
-    );
+    if n <= 4 && !tolerates(n, f) {
+        assert_eq!(
+            fault_tolerant_midpoint(&[0; 4][..n], f),
+            Err(crate::FtmrError::InvalidConfig)
+        );
+    }
 }
 
 #[kani::proof]
 #[kani::unwind(5)]
 fn kani_clique_verdict_matches_synchronized_set() {
     let readings: [i64; 4] = kani::any();
-    let local: usize = kani::any();
-    kani::assume(local < 4);
+    let local = (kani::any::<u8>() & 0b11) as usize;
     let r = detect_clique(&readings, local, 1, kani::any()).unwrap();
     let in_set = r.synchronized & (1 << local) != 0;
     assert!(r.synchronized < 1 << 4);
@@ -356,9 +359,13 @@ fn kani_clique_correct_cluster_is_synchronized() {
     let a: i64 = kani::any();
     let b: i64 = kani::any();
     let c: i64 = kani::any();
-    kani::assume(a <= b && b <= c);
+    if !(a <= b && b <= c) {
+        return;
+    }
     let precision: u64 = kani::any();
-    kani::assume(c.abs_diff(a) <= precision);
+    if c.abs_diff(a) > precision {
+        return;
+    }
     let readings = [a, b, c, kani::any()];
     let r = detect_clique(&readings, 0, 1, precision).unwrap();
     assert_eq!(r.verdict, CliqueVerdict::Synchronized);
@@ -373,10 +380,16 @@ fn any_slot() -> ChannelSlot {
     }
 }
 
-fn any_schedule() -> GuardianSchedule<3> {
-    let schedule = GuardianSchedule::new(kani::any(), [any_slot(), any_slot(), any_slot()]);
-    kani::assume(schedule.is_ok());
-    schedule.unwrap()
+fn try_any_schedule() -> Option<GuardianSchedule<3>> {
+    GuardianSchedule::new(kani::any(), [any_slot(), any_slot(), any_slot()]).ok()
+}
+
+fn any_channel_idx() -> usize {
+    match kani::any::<u8>() & 0b11 {
+        0 => 0,
+        1 => 1,
+        _ => 2,
+    }
 }
 
 #[kani::proof]
@@ -384,11 +397,12 @@ fn any_schedule() -> GuardianSchedule<3> {
 fn kani_babbler_frame_never_touches_other_channels() {
     // From any reachable state, any frame from `babbler` leaves every other
     // channel's window, budget usage, fault counters and latch unchanged.
-    let schedule = any_schedule();
+    let Some(schedule) = try_any_schedule() else {
+        return;
+    };
     let mut g = BusGuardian::any_reachable(schedule);
     let before = g;
-    let babbler: usize = kani::any();
-    kani::assume(babbler < 3);
+    let babbler = any_channel_idx();
     let _ = g.admit_at(babbler, kani::any(), kani::any(), kani::any());
     assert_eq!(g.schedule(), before.schedule());
     for ch in 0..3 {
@@ -405,12 +419,15 @@ fn kani_channel_outcome_depends_only_on_own_state() {
     // every other channel (whatever babblers did to them) give `victim` the
     // same admission and the same next state. With the previous harness, by
     // induction no sequence of babbler frames changes what `victim` sees.
-    let schedule = any_schedule();
+    let Some(schedule) = try_any_schedule() else {
+        return;
+    };
     let mut g = BusGuardian::any_reachable(schedule);
     let mut h = BusGuardian::any_reachable(schedule);
-    let victim: usize = kani::any();
-    kani::assume(victim < 3);
-    kani::assume(g.channel(victim) == h.channel(victim));
+    let victim = any_channel_idx();
+    if g.channel(victim) != h.channel(victim) {
+        return;
+    }
     let cycle: u64 = kani::any();
     let offset: u64 = kani::any();
     let len: u32 = kani::any();
@@ -424,10 +441,11 @@ fn kani_channel_outcome_depends_only_on_own_state() {
 #[kani::proof]
 #[kani::unwind(4)]
 fn kani_admitted_frames_respect_window_and_budget() {
-    let schedule = any_schedule();
+    let Some(schedule) = try_any_schedule() else {
+        return;
+    };
     let mut g = BusGuardian::any_reachable(schedule);
-    let ch: usize = kani::any();
-    kani::assume(ch < 3);
+    let ch = any_channel_idx();
     let slot = schedule.slot(ch).unwrap();
     let before = *g.channel(ch).unwrap();
     let cycle: u64 = kani::any();
