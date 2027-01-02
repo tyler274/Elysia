@@ -278,8 +278,9 @@ impl<T> Checkpoint<T> {
     ) -> Result<(), CheckpointQuotaError> {
         if let Some(frame) = slot.as_mut()
             && Arc::ptr_eq(&frame.charge.quota, quota)
+            && let Some(dst) = frame.storage.first_mut()
         {
-            frame.storage[0] = value;
+            *dst = value;
             return Ok(());
         }
         let charge = Charge::reserve(quota, size_of::<T>())?;
@@ -377,8 +378,12 @@ impl<W> PartitionTable<W> {
         self.entries.len() >= MAX_PARTITIONS
     }
 
-    /// Allocates an unused non-zero [`PartitionId`], failing when saturated.
+    /// Allocates an unused non-zero [`PartitionId`], failing immediately when
+    /// saturated to avoid scanning [`MAX_PARTITIONS`] slots under pressure.
     pub fn alloc_id(&self) -> Option<PartitionId> {
+        if self.is_full() {
+            return None;
+        }
         for _ in 0..=MAX_PARTITIONS {
             let cand = self.next_id.fetch_add(1, Ordering::Relaxed);
             if cand != 0 && !self.entries.contains_key(&cand) {
@@ -388,9 +393,19 @@ impl<W> PartitionTable<W> {
         None
     }
 
-    /// Collects upgraded live handles using `upgrade`.
+    /// Collects upgraded live handles into `out`, clearing stale items and
+    /// reusing `out`'s existing allocation on repeated snapshots.
+    pub fn snapshot_live_into<T>(&self, out: &mut Vec<T>, upgrade: impl FnMut(&W) -> Option<T>) {
+        out.clear();
+        out.extend(self.entries.values().filter_map(upgrade));
+    }
+
+    /// Collects upgraded live handles using `upgrade` with a fallible capacity hint.
     pub fn snapshot_live<T>(&self, upgrade: impl FnMut(&W) -> Option<T>) -> Vec<T> {
-        self.entries.values().filter_map(upgrade).collect()
+        let mut out = Vec::new();
+        let _ = out.try_reserve(self.entries.len());
+        self.snapshot_live_into(&mut out, upgrade);
+        out
     }
 }
 
@@ -597,5 +612,92 @@ mod tests {
         )
         .unwrap();
         assert!(out.contains("part[1] name=tgid-7 tgid=7"));
+    }
+
+    #[test]
+    fn partition_table_alloc_id_stops_when_full_and_snapshot_reuses_capacity() {
+        let mut table = PartitionTable::new();
+        for i in 1..=MAX_PARTITIONS {
+            table.insert(i as u32, i);
+        }
+        assert!(table.is_full());
+        assert_eq!(table.alloc_id(), None);
+
+        let mut buf = Vec::with_capacity(MAX_PARTITIONS);
+        let cap_before = buf.capacity();
+        table.snapshot_live_into(&mut buf, |&v| Some(v));
+        assert_eq!(buf.len(), MAX_PARTITIONS);
+        assert_eq!(buf.capacity(), cap_before);
+        table.snapshot_live_into(&mut buf, |&v| (v <= 3).then_some(v));
+        assert_eq!(buf, alloc::vec![1, 2, 3]);
+        assert_eq!(buf.capacity(), cap_before);
+    }
+
+    #[test]
+    fn charge_cbs_server_rollover_zero_elapsed_and_u64_max() {
+        let params = CbsParams {
+            runtime_ns: 1_000,
+            period_ns: 10_000,
+        };
+        let mut srv = CbsServerState::new(params, 0).unwrap();
+        let (res, dirty) = charge_cbs_server(&mut srv, 500, 0);
+        assert!(!dirty);
+        assert!(matches!(res, CbsChargeResult::Ready(Some(_))));
+
+        let (res_roll, dirty_roll) = charge_cbs_server(&mut srv, 12_000, 500);
+        assert!(dirty_roll);
+        assert!(matches!(res_roll, CbsChargeResult::Ready(Some(_))));
+
+        let (res_max, _) = charge_cbs_server(&mut srv, u64::MAX, u64::MAX);
+        assert!(matches!(
+            res_max,
+            CbsChargeResult::Ready(_) | CbsChargeResult::Throttled { .. }
+        ));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_pack_unpack_qos_ids_roundtrip() {
+        let clos: u16 = kani::any();
+        let rmid: u16 = kani::any();
+        assert_eq!(unpack_qos_ids(pack_qos_ids(clos, rmid)), (clos, rmid));
+    }
+
+    #[kani::proof]
+    fn kani_clamp_budgets_bounded() {
+        let raw: u64 = kani::any();
+        let cp = clamp_checkpoint_faults(raw);
+        let rs = clamp_restart_budget(raw);
+        assert!((1..=1024).contains(&cp));
+        assert!((1..=256).contains(&rs));
+        if raw == 0 {
+            assert_eq!(cp, 8);
+            assert_eq!(rs, 4);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_is_valid_user_addr_sound() {
+        let addr: u64 = kani::any();
+        let limit: u64 = kani::any();
+        let valid = is_valid_user_addr(addr, limit);
+        if addr == 0 || addr >= limit {
+            assert!(!valid);
+        } else {
+            assert!(valid);
+        }
+    }
+
+    #[kani::proof]
+    fn kani_to_rt_partition_id_never_panics() {
+        let raw: u32 = kani::any();
+        let res = to_rt_partition_id(raw);
+        if raw > u32::from(u16::MAX) {
+            assert_eq!(res, Err(PartitionRtErrorKind::InvalidValue));
+        }
     }
 }
