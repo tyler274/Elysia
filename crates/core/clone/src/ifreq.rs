@@ -17,17 +17,64 @@ pub const IFREQ_SIZE: usize = 40;
 /// Linux `AF_INET` address family (`sockaddr_in.sin_family`).
 pub const AF_INET: u16 = 2;
 
+/// Linux `ARPHRD_ETHER` hardware address family.
+pub const ARPHRD_ETHER: u16 = 1;
+
 /// Linux `ARPHRD_LOOPBACK` hardware address family.
 pub const ARPHRD_LOOPBACK: u16 = 772;
 
 /// Linux `IFF_UP` interface flag.
 pub const IFF_UP: u16 = 0x0001;
 
+/// Linux `IFF_BROADCAST` interface flag.
+pub const IFF_BROADCAST: u16 = 0x0002;
+
 /// Linux `IFF_LOOPBACK` interface flag.
 pub const IFF_LOOPBACK: u16 = 0x0008;
 
 /// Linux `IFF_RUNNING` interface flag.
 pub const IFF_RUNNING: u16 = 0x0040;
+
+/// Linux `IFF_MULTICAST` interface flag.
+pub const IFF_MULTICAST: u16 = 0x1000;
+
+/// Default primary Ethernet interface index matching `rtnetlink` (`eth0`).
+pub const PRIMARY_ETH_IFINDEX: u32 = 2;
+
+/// Default primary Ethernet MTU (`eth0`).
+pub const PRIMARY_ETH_MTU: u32 = 1500;
+
+/// Default primary Ethernet flags representable in `ifreq.ifr_flags` (`u16`).
+pub const PRIMARY_ETH_FLAGS: u16 = IFF_UP | IFF_BROADCAST | IFF_RUNNING | IFF_MULTICAST;
+
+/// Read-only IPv4/MAC metadata for the root namespace's primary `eth0` device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrimaryEthInfo {
+    /// Interface index (matches `rtnetlink` `ifi_index`, normally `2`).
+    pub ifindex: u32,
+    /// IPv4 address octets.
+    pub ipv4: [u8; 4],
+    /// IPv4 prefix length (`0..=32`).
+    pub prefix_len: u8,
+    /// Ethernet MAC address bytes.
+    pub mac: [u8; 6],
+    /// Interface MTU in bytes.
+    pub mtu: u32,
+}
+
+impl PrimaryEthInfo {
+    /// Builds default primary `eth0` metadata from `(ipv4, prefix_len, mac)`.
+    #[must_use]
+    pub const fn from_ipv4(cfg: ([u8; 4], u8, [u8; 6])) -> Self {
+        Self {
+            ifindex: PRIMARY_ETH_IFINDEX,
+            ipv4: cfg.0,
+            prefix_len: cfg.1,
+            mac: cfg.2,
+            mtu: PRIMARY_ETH_MTU,
+        }
+    }
+}
 
 /// Default loopback flags in the initial root network namespace (`0x0049`).
 pub const LO_ROOT_FLAGS: u16 = IFF_UP | IFF_LOOPBACK | IFF_RUNNING;
@@ -169,6 +216,73 @@ fn decode_sockaddr_in(raw: &[u8; IFREQ_SIZE]) -> Result<[u8; 4], IfreqError> {
     Ok([raw[20], raw[21], raw[22], raw[23]])
 }
 
+const fn prefix_len_to_mask(prefix_len: u8) -> [u8; 4] {
+    if prefix_len == 0 {
+        [0, 0, 0, 0]
+    } else if prefix_len >= 32 {
+        [255, 255, 255, 255]
+    } else {
+        (!0u32 << (32 - prefix_len)).to_be_bytes()
+    }
+}
+
+fn handle_primary_eth_ifreq(
+    cmd: IfreqCmd,
+    eth: PrimaryEthInfo,
+    raw: &mut [u8; IFREQ_SIZE],
+) -> Result<bool, IfreqError> {
+    let mask = prefix_len_to_mask(eth.prefix_len);
+    match cmd {
+        IfreqCmd::GetName => {
+            raw[..IFNAMSIZ].fill(0);
+            raw[..4].copy_from_slice(b"eth0");
+            Ok(true)
+        }
+        IfreqCmd::GetFlags => {
+            raw[IFNAMSIZ..IFREQ_SIZE].fill(0);
+            raw[16..18].copy_from_slice(&PRIMARY_ETH_FLAGS.to_le_bytes());
+            Ok(true)
+        }
+        IfreqCmd::GetAddr | IfreqCmd::GetDstAddr => {
+            encode_sockaddr_in(raw, eth.ipv4);
+            Ok(true)
+        }
+        IfreqCmd::GetBrdAddr => {
+            let brd = [
+                eth.ipv4[0] | !mask[0],
+                eth.ipv4[1] | !mask[1],
+                eth.ipv4[2] | !mask[2],
+                eth.ipv4[3] | !mask[3],
+            ];
+            encode_sockaddr_in(raw, brd);
+            Ok(true)
+        }
+        IfreqCmd::GetNetmask => {
+            encode_sockaddr_in(raw, mask);
+            Ok(true)
+        }
+        IfreqCmd::GetMtu => {
+            raw[IFNAMSIZ..IFREQ_SIZE].fill(0);
+            raw[16..20].copy_from_slice(&(eth.mtu as i32).to_le_bytes());
+            Ok(true)
+        }
+        IfreqCmd::GetHwAddr => {
+            raw[IFNAMSIZ..IFREQ_SIZE].fill(0);
+            raw[16..18].copy_from_slice(&ARPHRD_ETHER.to_le_bytes());
+            raw[18..24].copy_from_slice(&eth.mac);
+            Ok(true)
+        }
+        IfreqCmd::GetIndex => {
+            raw[IFNAMSIZ..IFREQ_SIZE].fill(0);
+            raw[16..20].copy_from_slice(&(eth.ifindex as i32).to_le_bytes());
+            Ok(true)
+        }
+        IfreqCmd::SetFlags | IfreqCmd::SetAddr | IfreqCmd::SetNetmask | IfreqCmd::SetMtu => {
+            Err(IfreqError::Unsupported)
+        }
+    }
+}
+
 /// Executes a single `ifreq` socket ioctl against `ns`'s loopback (`lo`) device.
 ///
 /// Returns `Ok(true)` when `raw` was populated with output bytes to copy back to
@@ -179,6 +293,20 @@ pub fn handle_ifreq(
     raw: &mut [u8; IFREQ_SIZE],
     is_net_admin: bool,
 ) -> Result<bool, IfreqError> {
+    handle_ifreq_with_primary(ns, request, raw, is_net_admin, None)
+}
+
+/// Executes a single `ifreq` socket ioctl against `ns`'s loopback (`lo`) device
+/// and, when `primary_eth` is `Some` (root network namespace only), answers
+/// read-only `SIOCGIF*` queries for `eth0` so `if_nametoindex("eth0")` and
+/// `if_indextoname(ifindex)` match `rtnetlink`.
+pub fn handle_ifreq_with_primary(
+    ns: &mut NetNamespace,
+    request: usize,
+    raw: &mut [u8; IFREQ_SIZE],
+    is_net_admin: bool,
+    primary_eth: Option<PrimaryEthInfo>,
+) -> Result<bool, IfreqError> {
     let cmd = IfreqCmd::from_request(request).ok_or(IfreqError::Unsupported)?;
     if cmd.is_mutating() && !is_net_admin {
         return Err(IfreqError::PermissionDenied);
@@ -186,16 +314,28 @@ pub fn handle_ifreq(
 
     if matches!(cmd, IfreqCmd::GetName) {
         let ifindex = i32::from_le_bytes([raw[16], raw[17], raw[18], raw[19]]);
-        if ifindex != LO_IFINDEX as i32 {
-            return Err(IfreqError::NotFound);
+        if ifindex == LO_IFINDEX as i32 {
+            raw[..IFNAMSIZ].fill(0);
+            raw[0] = b'l';
+            raw[1] = b'o';
+            return Ok(true);
         }
-        raw[..IFNAMSIZ].fill(0);
-        raw[0] = b'l';
-        raw[1] = b'o';
-        return Ok(true);
+        if let Some(eth) = primary_eth
+            && ifindex == eth.ifindex as i32
+        {
+            return handle_primary_eth_ifreq(cmd, eth, raw);
+        }
+        return Err(IfreqError::NotFound);
     }
 
-    if extract_ifr_name(raw) != b"lo" {
+    let name = extract_ifr_name(raw);
+    if name == b"eth0"
+        && let Some(eth) = primary_eth
+    {
+        return handle_primary_eth_ifreq(cmd, eth, raw);
+    }
+
+    if name != b"lo" {
         return Err(IfreqError::NotFound);
     }
 
@@ -437,6 +577,114 @@ mod tests {
         assert!(!is_netdev_ifreq_ioctl(0x5401));
         assert_eq!(
             handle_ifreq(&mut ns, 0x5401, &mut get_mtu, true),
+            Err(IfreqError::Unsupported)
+        );
+    }
+
+    #[test]
+    fn ifreq_root_primary_eth0_lookup_and_isolation() {
+        let mut root = NetNamespace::new_root();
+        let mut iso = NetNamespace::new();
+        let eth0 = PrimaryEthInfo {
+            ifindex: PRIMARY_ETH_IFINDEX,
+            ipv4: [10, 0, 2, 15],
+            prefix_len: 24,
+            mac: [0x52, 0x54, 0x00, 0x12, 0x34, 0x56],
+            mtu: PRIMARY_ETH_MTU,
+        };
+
+        // SIOCGIFINDEX("eth0") -> 2.
+        let mut idx_req = make_ifreq(b"eth0");
+        assert_eq!(
+            handle_ifreq_with_primary(&mut root, SIOCGIFINDEX, &mut idx_req, false, Some(eth0)),
+            Ok(true)
+        );
+        assert_eq!(
+            i32::from_le_bytes([idx_req[16], idx_req[17], idx_req[18], idx_req[19]]),
+            2
+        );
+
+        // SIOCGIFNAME(2) -> "eth0".
+        let mut name_req = [0u8; IFREQ_SIZE];
+        name_req[16..20].copy_from_slice(&2i32.to_le_bytes());
+        assert_eq!(
+            handle_ifreq_with_primary(&mut root, SIOCGIFNAME, &mut name_req, false, Some(eth0)),
+            Ok(true)
+        );
+        assert_eq!(extract_ifr_name(&name_req), b"eth0");
+
+        // Flags, MTU, MAC, IPv4 address, netmask, and broadcast match eth0.
+        let mut flags_req = make_ifreq(b"eth0");
+        assert_eq!(
+            handle_ifreq_with_primary(&mut root, SIOCGIFFLAGS, &mut flags_req, false, Some(eth0)),
+            Ok(true)
+        );
+        assert_eq!(
+            u16::from_le_bytes([flags_req[16], flags_req[17]]),
+            PRIMARY_ETH_FLAGS
+        );
+
+        let mut mtu_req = make_ifreq(b"eth0");
+        assert_eq!(
+            handle_ifreq_with_primary(&mut root, SIOCGIFMTU, &mut mtu_req, false, Some(eth0)),
+            Ok(true)
+        );
+        assert_eq!(
+            i32::from_le_bytes([mtu_req[16], mtu_req[17], mtu_req[18], mtu_req[19]]),
+            1500
+        );
+
+        let mut hw_req = make_ifreq(b"eth0");
+        assert_eq!(
+            handle_ifreq_with_primary(&mut root, SIOCGIFHWADDR, &mut hw_req, false, Some(eth0)),
+            Ok(true)
+        );
+        assert_eq!(u16::from_le_bytes([hw_req[16], hw_req[17]]), ARPHRD_ETHER);
+        assert_eq!(&hw_req[18..24], &[0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+
+        let mut addr_req = make_ifreq(b"eth0");
+        assert_eq!(
+            handle_ifreq_with_primary(&mut root, SIOCGIFADDR, &mut addr_req, false, Some(eth0)),
+            Ok(true)
+        );
+        assert_eq!(&addr_req[20..24], &[10, 0, 2, 15]);
+
+        let mut mask_req = make_ifreq(b"eth0");
+        assert_eq!(
+            handle_ifreq_with_primary(&mut root, SIOCGIFNETMASK, &mut mask_req, false, Some(eth0)),
+            Ok(true)
+        );
+        assert_eq!(&mask_req[20..24], &[255, 255, 255, 0]);
+
+        let mut brd_req = make_ifreq(b"eth0");
+        assert_eq!(
+            handle_ifreq_with_primary(&mut root, SIOCGIFBRDADDR, &mut brd_req, false, Some(eth0)),
+            Ok(true)
+        );
+        assert_eq!(&brd_req[20..24], &[10, 0, 2, 255]);
+
+        // Isolated netns (primary_eth = None) must not expose eth0.
+        let mut iso_req = make_ifreq(b"eth0");
+        assert_eq!(
+            handle_ifreq_with_primary(&mut iso, SIOCGIFINDEX, &mut iso_req, false, None),
+            Err(IfreqError::NotFound)
+        );
+        let mut iso_name = [0u8; IFREQ_SIZE];
+        iso_name[16..20].copy_from_slice(&2i32.to_le_bytes());
+        assert_eq!(
+            handle_ifreq_with_primary(&mut iso, SIOCGIFNAME, &mut iso_name, false, None),
+            Err(IfreqError::NotFound)
+        );
+
+        // Mutations on read-only primary eth0 fail closed.
+        let mut set_mtu = make_ifreq(b"eth0");
+        set_mtu[16..20].copy_from_slice(&1400i32.to_le_bytes());
+        assert_eq!(
+            handle_ifreq_with_primary(&mut root, SIOCSIFMTU, &mut set_mtu, false, Some(eth0)),
+            Err(IfreqError::PermissionDenied)
+        );
+        assert_eq!(
+            handle_ifreq_with_primary(&mut root, SIOCSIFMTU, &mut set_mtu, true, Some(eth0)),
             Err(IfreqError::Unsupported)
         );
     }
