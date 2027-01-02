@@ -3,24 +3,37 @@
 use crate::NtsyncError;
 use crate::object::{ObjState, acquire_all};
 
+fn any_valid_sem() -> ObjState {
+    let max: u32 = kani::any();
+    let count: u32 = kani::any::<u32>().min(max);
+    ObjState::Sem { count, max }
+}
+
+fn any_valid_mutex() -> ObjState {
+    let locked: bool = kani::any();
+    let (owner, count) = if locked {
+        let o: u32 = kani::any();
+        let c: u32 = kani::any();
+        (if o == 0 { 1 } else { o }, if c == 0 { 1 } else { c })
+    } else {
+        (0, 0)
+    };
+    ObjState::Mutex {
+        owner,
+        count,
+        ownerdead: kani::any(),
+    }
+}
+
 fn any_state() -> ObjState {
-    let state = match kani::any::<u8>() % 3 {
-        0 => ObjState::Sem {
-            count: kani::any(),
-            max: kani::any(),
-        },
-        1 => ObjState::Mutex {
-            owner: kani::any(),
-            count: kani::any(),
-            ownerdead: kani::any(),
-        },
+    match kani::any::<u8>() % 3 {
+        0 => any_valid_sem(),
+        1 => any_valid_mutex(),
         _ => ObjState::Event {
             manual: kani::any(),
             signaled: kani::any(),
         },
-    };
-    kani::assume(state.is_valid());
-    state
+    }
 }
 
 /// `WAIT_ALL` takes every object or none: on failure no state changes, and on
@@ -29,7 +42,9 @@ fn any_state() -> ObjState {
 #[kani::proof]
 fn wait_all_acquires_all_or_nothing() {
     let owner: u32 = kani::any();
-    kani::assume(owner != 0);
+    if owner == 0 {
+        return;
+    }
     let before = [any_state(), any_state(), any_state()];
     let mut after = before;
     match acquire_all(&mut after, owner) {
@@ -56,14 +71,10 @@ fn wait_all_acquires_all_or_nothing() {
 /// preserves `owner == 0 <=> count == 0`.
 #[kani::proof]
 fn mutex_count_never_underflows() {
-    let owner: u32 = kani::any();
-    let count: u32 = kani::any();
-    let mut m = ObjState::Mutex {
-        owner,
-        count,
-        ownerdead: kani::any(),
+    let mut m = any_valid_mutex();
+    let ObjState::Mutex { owner, count, .. } = m else {
+        unreachable!()
     };
-    kani::assume(m.is_valid());
     let who: u32 = kani::any();
     let before = m;
     match kani::any::<u8>() % 3 {
@@ -106,7 +117,9 @@ fn mutex_count_never_underflows() {
 fn abandoned_mutex_reports_ownerdead_to_next_waiter() {
     let owner: u32 = kani::any();
     let count: u32 = kani::any();
-    kani::assume(owner != 0 && count != 0);
+    if owner == 0 || count == 0 {
+        return;
+    }
     let mut m = ObjState::Mutex {
         owner,
         count,
@@ -116,7 +129,9 @@ fn abandoned_mutex_reports_ownerdead_to_next_waiter() {
     assert!(m.mutex_read().unwrap().1);
 
     let next: u32 = kani::any();
-    kani::assume(next != 0);
+    if next == 0 {
+        return;
+    }
     let first = if kani::any() {
         m.try_acquire(next).unwrap()
     } else {
@@ -139,8 +154,7 @@ fn abandoned_mutex_reports_ownerdead_to_next_waiter() {
 /// A semaphore never exceeds its maximum or goes below zero.
 #[kani::proof]
 fn semaphore_stays_in_range() {
-    let mut s = any_state();
-    kani::assume(matches!(s, ObjState::Sem { .. }));
+    let mut s = any_valid_sem();
     let before = s;
     if kani::any() {
         if s.sem_release(kani::any()).is_err() {

@@ -339,8 +339,7 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(8)]
     fn kani_recovery_budget_enforces_strict_bound() {
-        let max_faults: u32 = kani::any();
-        kani::assume(max_faults <= 5);
+        let max_faults: u32 = u32::from(kani::any::<u8>() % 6);
         let mut budget = RecoveryBudget::new(max_faults, 0);
 
         let mut i: u32 = 0;
@@ -358,9 +357,13 @@ mod kani_proofs {
     #[kani::proof]
     fn kani_recovery_budget_window_reset_and_saturating_sub() {
         let window_ns: u64 = kani::any();
-        kani::assume(window_ns > 0 && window_ns < u64::MAX / 2);
+        if window_ns == 0 || window_ns >= u64::MAX / 2 {
+            return;
+        }
         let t0: u64 = kani::any();
-        kani::assume(t0 <= u64::MAX - window_ns);
+        if t0 > u64::MAX - window_ns {
+            return;
+        }
         let t1: u64 = kani::any();
 
         let mut budget = RecoveryBudget::new(1, window_ns);
@@ -383,7 +386,9 @@ mod kani_proofs {
         let b: u64 = kani::any();
         let c: u64 = kani::any();
         let d: u64 = kani::any();
-        kani::assume(a < b && b < c && c < d);
+        if !(a < b && b < c && c < d) {
+            return;
+        }
 
         let entries = [
             ExTableEntry {
@@ -405,8 +410,7 @@ mod kani_proofs {
         ];
         assert!(ExTable::is_sorted(&entries));
 
-        let idx: usize = kani::any();
-        kani::assume(idx < 4);
+        let idx: usize = usize::from(kani::any::<u8>() & 3);
         assert_eq!(
             ExTable::lookup_sorted(&entries, entries[idx].insn_rip),
             Some(entries[idx].fixup_rip)
@@ -420,7 +424,9 @@ mod kani_proofs {
         let b: u64 = kani::any();
         let c: u64 = kani::any();
         let d: u64 = kani::any();
-        kani::assume(a < b && b < c && c < d);
+        if !(a < b && b < c && c < d) {
+            return;
+        }
 
         let entries = [
             ExTableEntry {
@@ -442,7 +448,9 @@ mod kani_proofs {
         ];
 
         let query: u64 = kani::any();
-        kani::assume(query != a && query != b && query != c && query != d);
+        if query == a || query == b || query == c || query == d {
+            return;
+        }
         assert_eq!(ExTable::lookup_sorted(&entries, query), None);
     }
 }

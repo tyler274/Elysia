@@ -259,7 +259,9 @@ fn kani_copy_once_slice_and_guard_no_overread() {
     let buf: [u8; 16] = kani::any();
     let len1: usize = kani::any();
     let len2: usize = kani::any();
-    kani::assume(len1 <= 20 && len2 <= 20);
+    if len1 > 20 || len2 > 20 {
+        return;
+    }
     let mut slice = CopyOnceSlice::from_kernel_snapshot(&buf);
     let r1 = slice.take_bytes(len1);
     if len1 <= 16 {
@@ -294,8 +296,7 @@ fn kani_copy_once_slice_and_guard_no_overread() {
 }
 
 fn any_rights() -> crate::capsicum::Rights {
-    let bits: u64 = kani::any();
-    kani::assume(bits & !crate::capsicum::Rights::ALL.bits() == 0);
+    let bits: u64 = kani::any::<u64>() & crate::capsicum::Rights::ALL.bits();
     crate::capsicum::Rights::from_bits(bits).unwrap()
 }
 
