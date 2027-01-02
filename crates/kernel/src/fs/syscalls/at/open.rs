@@ -166,11 +166,7 @@ pub async fn sys_openat2(
     let norm_path = normalized_open_path(&task, base_abs.as_deref(), path, in_root);
     let mut file = if !openat2_requires_restricted_walk(how_resolve) {
         let start = resolve_at_start_node(ctx, dirfd, path, AtFlags::empty()).await?;
-        let start_mnt = if path.is_absolute() {
-            mount::ROOT_MOUNT_ID
-        } else {
-            VFS.resolve_start_mnt(base_abs.as_deref(), &task).await
-        };
+        let start_mnt = super::resolve_start_mnt(dirfd, path, &task).await;
         VFS.open_from_mnt(path, flags, start, start_mnt, mode, &task)
             .await?
     } else {
@@ -180,9 +176,7 @@ pub async fn sys_openat2(
             path
         };
         let anchor = resolve_at_start_node(ctx, dirfd, seed, AtFlags::empty()).await?;
-        // Resolve the starting mount ID for `anchor` (not the target `path`);
-        // otherwise absolute restricted walks start at `/` with the target's
-        // mount ID and miss mountpoint transitions such as `/run`.
+        // Resolve anchor's mount ID (not the target path's) for absolute walks.
         let anchor_mnt = super::resolve_start_mnt(dirfd, seed, &task).await;
         let nf = if cfg!(target_arch = "aarch64") {
             0o100_000
@@ -191,9 +185,8 @@ pub async fn sys_openat2(
         };
         let o_nofollow = (how_flags & nf) != 0;
         let start_fs = anchor.id().fs_id();
-        let mut cur = anchor.clone();
-        let mut cur_mnt = anchor_mnt;
-        let mut chain = alloc::vec![anchor.clone()];
+        let (mut cur, mut cur_mnt) = (anchor.clone(), anchor_mnt);
+        let (mut chain, mut mount_stack) = (alloc::vec![anchor.clone()], alloc::vec::Vec::new());
         let (mut walk, mut created_new) = (Openat2Walk::new(path.as_str(), how_resolve), false);
         let mut magic_file = None;
         loop {
@@ -203,15 +196,22 @@ pub async fn sys_openat2(
                     cur = anchor.clone();
                     cur_mnt = anchor_mnt;
                     chain = alloc::vec![anchor.clone()];
+                    mount_stack.clear();
                     continue;
                 }
                 WalkStep::Lookup { name, is_last } => (name, is_last),
             };
-            let prev_mnt = cur_mnt;
+            let (prev_mnt, prev_inode, chain_before) = (cur_mnt, cur.clone(), chain.len());
             cur = VFS.enter_mount(cur, &mut cur_mnt, &mut chain, Some(&task));
             if cur_mnt != prev_mnt {
                 openat2_check_xdev(how_resolve, start_fs, cur.id().fs_id())
                     .map_err(map_open_how_err)?;
+                mount_stack.push((prev_mnt, prev_inode));
+            }
+            if comp == ".."
+                && VFS.pop_mount_for_dotdot(&mut cur, &mut cur_mnt, &mut mount_stack, Some(&task))
+            {
+                chain.truncate(chain_before);
             }
             let next = match cur.lookup(&comp).await {
                 Ok(_) if is_last && flags.contains(OpenFlags::O_CREAT | OpenFlags::O_EXCL) => {
@@ -281,6 +281,7 @@ pub async fn sys_openat2(
                         .map_err(map_open_how_err)?;
                     cur = target.clone();
                     chain = alloc::vec![target];
+                    mount_stack.clear();
                 } else if reset {
                     let r = if (how_resolve & RESOLVE_IN_ROOT) != 0 {
                         cur_mnt = anchor_mnt;
@@ -291,6 +292,7 @@ pub async fn sys_openat2(
                     };
                     cur = r.clone();
                     chain = alloc::vec![r];
+                    mount_stack.clear();
                 }
                 continue;
             }
