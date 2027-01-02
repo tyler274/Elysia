@@ -73,6 +73,8 @@ pub const KVM_CAP_IOEVENTFD: usize = 36;
 pub const KVM_CAP_SET_IDENTITY_MAP_ADDR: usize = 37;
 /// `KVM_CAP_ADJUST_CLOCK` capability ID.
 pub const KVM_CAP_ADJUST_CLOCK: usize = 39;
+/// `KVM_CAP_INTERNAL_ERROR_DATA` capability ID (`include/uapi/linux/kvm.h`).
+pub const KVM_CAP_INTERNAL_ERROR_DATA: usize = 40;
 /// `KVM_CAP_VCPU_EVENTS` capability ID.
 pub const KVM_CAP_VCPU_EVENTS: usize = 41;
 /// `KVM_CAP_DEBUGREGS` capability ID.
@@ -503,6 +505,7 @@ pub const fn check_kvm_extension(cap: usize) -> usize {
         | KVM_CAP_IOEVENTFD
         | KVM_CAP_SET_IDENTITY_MAP_ADDR
         | KVM_CAP_ADJUST_CLOCK
+        | KVM_CAP_INTERNAL_ERROR_DATA
         | KVM_CAP_VCPU_EVENTS
         | KVM_CAP_DEBUGREGS
         | KVM_CAP_XSAVE
@@ -1070,6 +1073,8 @@ mod tests {
         assert_eq!(check_kvm_extension(KVM_CAP_SET_TSS_ADDR), 1);
         assert_eq!(check_kvm_extension(KVM_CAP_SET_IDENTITY_MAP_ADDR), 1);
         assert_eq!(check_kvm_extension(KVM_CAP_ADJUST_CLOCK), 1);
+        assert_eq!(KVM_CAP_INTERNAL_ERROR_DATA, 40);
+        assert_eq!(check_kvm_extension(KVM_CAP_INTERNAL_ERROR_DATA), 1);
         assert_eq!(check_kvm_extension(KVM_CAP_VCPU_EVENTS), 1);
         assert_eq!(check_kvm_extension(KVM_CAP_DEBUGREGS), 1);
         assert_eq!(check_kvm_extension(KVM_CAP_XSAVE), 1);
