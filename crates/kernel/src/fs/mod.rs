@@ -960,25 +960,6 @@ impl VFS {
         Ok((chain.pop().unwrap(), mnt_id))
     }
 
-    pub(crate) fn mount_info_for_inode(
-        &self,
-        id: InodeId,
-        task: Option<&Arc<Task>>,
-    ) -> (u64, bool) {
-        let key = mp_key(id);
-        if let Some(t) = task
-            && let Some(ns) = Self::task_mount_ns(t)
-            && let Some(info) = ns.lock_save_irq().mount_info_for_root(key)
-        {
-            return info;
-        }
-        self.state
-            .lock_save_irq()
-            .mounts
-            .mount_info_for_root(key)
-            .unwrap_or((id.fs_id(), false))
-    }
-
     pub(crate) fn is_mount_root_in(
         &self,
         id: InodeId,
