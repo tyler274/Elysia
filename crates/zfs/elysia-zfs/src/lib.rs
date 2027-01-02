@@ -292,6 +292,18 @@ pub trait BlockDeviceMut: BlockDevice {
         let _ = (dva, psize, repair, verify);
         None
     }
+
+    /// Zeroes `vl_vdev_phys` and `vl_uberblock` across all four redundant vdev labels
+    /// (`L0..L3`) and flushes the device so a force-destroyed pool cannot be re-imported.
+    ///
+    /// Compound vdevs (such as [`RaidzVdev`]) override this to wipe each present,
+    /// non-faulted leaf disk individually.
+    fn clear_vdev_labels(&mut self) -> Result<usize, ZfsError>
+    where
+        Self: Sized,
+    {
+        pool_ops::clear_vdev_labels(self)
+    }
 }
 
 /// In-memory mutable [`BlockDeviceMut`] backed by a `&mut [u8]` slice (`no_std`).
