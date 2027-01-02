@@ -2097,6 +2097,15 @@ mod tests {
         assert!(!mount_gen_changed(4, 5));
         assert!(mount_gen_changed(6, 5));
     }
+
+    #[test]
+    fn format_u32_stack_matches_decimal_boundaries() {
+        let mut buf = [0u8; 10];
+        assert_eq!(format_u32_stack(0, &mut buf), "0");
+        assert_eq!(format_u32_stack(1, &mut buf), "1");
+        assert_eq!(format_u32_stack(42, &mut buf), "42");
+        assert_eq!(format_u32_stack(u32::MAX, &mut buf), "4294967295");
+    }
 }
 
 #[cfg(all(test, loom))]
@@ -2135,15 +2144,6 @@ mod loom_tests {
                 assert_eq!(mgen.poll_pri(&cursor), None);
             }
         });
-    }
-
-    #[test]
-    fn format_u32_stack_matches_decimal_boundaries() {
-        let mut buf = [0u8; 10];
-        assert_eq!(format_u32_stack(0, &mut buf), "0");
-        assert_eq!(format_u32_stack(1, &mut buf), "1");
-        assert_eq!(format_u32_stack(42, &mut buf), "42");
-        assert_eq!(format_u32_stack(u32::MAX, &mut buf), "4294967295");
     }
 }
 
