@@ -174,7 +174,9 @@ mod kani_proofs {
         assert!(cache.alloc().is_none());
 
         let base_addr: usize = kani::any();
-        kani::assume(base_addr >= 0x1000 && base_addr <= 0x1_0000_0000);
+        if base_addr < 0x1000 || base_addr > 0x1_0000_0000 {
+            return;
+        }
         let base_addr = base_addr & !0xFFF;
 
         let mut i = 0usize;

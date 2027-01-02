@@ -593,7 +593,9 @@ mod kani_proofs {
         let req: u64 = kani::any();
         let hw_xcr0: u64 = kani::any();
         let hw_xss: u64 = kani::any();
-        kani::assume((hw_xcr0 & hw_xss) == 0);
+        if (hw_xcr0 & hw_xss) != 0 {
+            return;
+        }
 
         if let Ok(validated) = validate_xcr0(req, hw_xcr0, hw_xss) {
             assert_eq!(validated, req);

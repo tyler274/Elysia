@@ -124,16 +124,17 @@ fn kani_latency_hist_bucket_containment_and_bounds_monotone() {
 
     let b_lo: usize = kani::any();
     let b_hi: usize = kani::any();
-    kani::assume(b_lo <= b_hi && b_hi < NUM_BUCKETS);
+    if b_lo > b_hi || b_hi >= NUM_BUCKETS {
+        return;
+    }
     assert!(bucket_bounds(b_lo).1 <= bucket_bounds(b_hi).1);
 }
 
 #[kani::proof]
 #[kani::unwind(10)]
 fn kani_latency_hist_record_snapshot_invariants() {
-    let b0: usize = kani::any();
-    let b1: usize = kani::any();
-    kani::assume(b0 < 8 && b1 < 8);
+    let b0: usize = usize::from(kani::any::<u8>() & 7);
+    let b1: usize = usize::from(kani::any::<u8>() & 7);
     let ns0: u64 = kani::any();
     let ns1: u64 = kani::any();
 
@@ -161,17 +162,23 @@ fn kani_latency_hist_percentile_bucket_scan_monotone() {
         sum += c as u64;
         i += 1;
     }
-    kani::assume(sum > 0);
+    if sum == 0 {
+        return;
+    }
     let rank_a: u64 = kani::any();
     let rank_b: u64 = kani::any();
-    kani::assume(rank_a >= 1 && rank_a <= rank_b && rank_b <= sum);
+    if rank_a == 0 || rank_a > rank_b || rank_b > sum {
+        return;
+    }
     assert!(find_percentile_bucket(&buckets, rank_a) <= find_percentile_bucket(&buckets, rank_b));
 }
 
 #[kani::proof]
 fn kani_latency_hist_rank_monotone() {
     let total: u64 = kani::any();
-    kani::assume(total > 0 && total <= 4096);
+    if total == 0 || total > 4096 {
+        return;
+    }
     let r50 = rank_for_ppm(total, 500_000);
     let r95 = rank_for_ppm(total, 950_000);
     let r99 = rank_for_ppm(total, 990_000);

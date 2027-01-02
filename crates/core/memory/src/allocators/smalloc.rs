@@ -1613,7 +1613,9 @@ mod kani_proofs {
         let mem = PhysMemoryRegion::new(PA::from_value(base), 0x4000);
 
         let res_off: usize = kani::any();
-        kani::assume(res_off <= 0x3000 && (res_off & 0xFF) == 0);
+        if res_off > 0x3000 || (res_off & 0xFF) != 0 {
+            return;
+        }
         let res = PhysMemoryRegion::new(PA::from_value(base + res_off), 0x800);
 
         let mut mem_buf = [mem];
@@ -1635,7 +1637,9 @@ mod kani_proofs {
         };
 
         let shift: u32 = kani::any();
-        kani::assume((4..=10).contains(&shift));
+        if !(4..=10).contains(&shift) {
+            return;
+        }
         let align = 1usize << shift;
         let size = align;
 

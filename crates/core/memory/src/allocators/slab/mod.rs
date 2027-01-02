@@ -37,10 +37,14 @@ mod kani_proofs {
     #[kani::proof]
     fn kani_slab_alloc_order_bounds_and_capacity() {
         let size: usize = kani::any();
-        kani::assume(size <= SLAB_SIZE_BYTES * 2);
+        if size > SLAB_SIZE_BYTES * 2 {
+            return;
+        }
 
         let align_shift: u32 = kani::any();
-        kani::assume(align_shift <= 14);
+        if align_shift > 14 {
+            return;
+        }
         let align = 1usize << align_shift;
 
         let Ok(layout) = Layout::from_size_align(size, align) else {
