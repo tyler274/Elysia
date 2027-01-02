@@ -11,8 +11,38 @@ root_crate = "elysia"
 repository = "https://github.com/tyler274/Elysia"
 workflow_file = "release-publish.yml"
 environment = "crates-io"
-total_crates = 112
+total_crates = 133
 total_tiers = 8
+
+[[crate]]
+name = "atg"
+crates_io_name = "elysia-atg"
+needs_rename = true
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/sched/atg"
+internal_deps = []
+
+[[crate]]
+name = "cpufreq-arm"
+crates_io_name = "elysia-cpufreq-arm"
+needs_rename = true
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/sched/cpufreq-arm"
+internal_deps = []
+
+[[crate]]
+name = "cpufreq-rv"
+crates_io_name = "elysia-cpufreq-rv"
+needs_rename = true
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/sched/cpufreq-rv"
+internal_deps = []
 
 [[crate]]
 name = "elysia-asym-sched"
@@ -185,6 +215,16 @@ path = "crates/fs/flock"
 internal_deps = []
 
 [[crate]]
+name = "elysia-fpga-mgr"
+crates_io_name = "elysia-fpga-mgr"
+needs_rename = false
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/drivers/elysia-fpga-mgr"
+internal_deps = []
+
+[[crate]]
 name = "elysia-fs-anon"
 crates_io_name = "elysia-fs-anon"
 needs_rename = false
@@ -192,16 +232,6 @@ already_on_crates_io = true
 tier = 0
 version = "0.1.1"
 path = "crates/fs/fs-anon"
-internal_deps = []
-
-[[crate]]
-name = "elysia-fs-bcachefs"
-crates_io_name = "elysia-fs-bcachefs"
-needs_rename = false
-already_on_crates_io = true
-tier = 0
-version = "0.1.1"
-path = "crates/fs/fs-bcachefs"
 internal_deps = []
 
 [[crate]]
@@ -225,16 +255,6 @@ path = "crates/fs/fs-exfat"
 internal_deps = []
 
 [[crate]]
-name = "elysia-fs-f2fs"
-crates_io_name = "elysia-fs-f2fs"
-needs_rename = false
-already_on_crates_io = true
-tier = 0
-version = "0.1.1"
-path = "crates/fs/fs-f2fs"
-internal_deps = []
-
-[[crate]]
 name = "elysia-fs-nfs"
 crates_io_name = "elysia-fs-nfs"
 needs_rename = false
@@ -252,16 +272,6 @@ already_on_crates_io = true
 tier = 0
 version = "0.1.1"
 path = "crates/fs/fs-ntfs"
-internal_deps = []
-
-[[crate]]
-name = "elysia-fs-xfs"
-crates_io_name = "elysia-fs-xfs"
-needs_rename = false
-already_on_crates_io = true
-tier = 0
-version = "0.1.1"
-path = "crates/fs/fs-xfs"
 internal_deps = []
 
 [[crate]]
@@ -292,6 +302,16 @@ already_on_crates_io = true
 tier = 0
 version = "0.1.1"
 path = "crates/core/elysia-fw-tables"
+internal_deps = []
+
+[[crate]]
+name = "elysia-hotswap-ctrl"
+crates_io_name = "elysia-hotswap-ctrl"
+needs_rename = false
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/drivers/elysia-hotswap-ctrl"
 internal_deps = []
 
 [[crate]]
@@ -375,6 +395,16 @@ path = "crates/drivers/media"
 internal_deps = []
 
 [[crate]]
+name = "elysia-mlx5"
+crates_io_name = "elysia-mlx5"
+needs_rename = false
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/drivers/elysia-mlx5"
+internal_deps = []
+
+[[crate]]
 name = "elysia-mount"
 crates_io_name = "elysia-mount"
 needs_rename = false
@@ -392,16 +422,6 @@ already_on_crates_io = true
 tier = 0
 version = "0.1.1"
 path = "crates/net/net-fw"
-internal_deps = []
-
-[[crate]]
-name = "elysia-net-msg"
-crates_io_name = "elysia-net-msg"
-needs_rename = false
-already_on_crates_io = true
-tier = 0
-version = "0.1.1"
-path = "crates/net/net-msg"
 internal_deps = []
 
 [[crate]]
@@ -442,6 +462,16 @@ already_on_crates_io = true
 tier = 0
 version = "0.1.1"
 path = "crates/core/ntsync"
+internal_deps = []
+
+[[crate]]
+name = "elysia-nv-uabi"
+crates_io_name = "elysia-nv-uabi"
+needs_rename = false
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/drivers/elysia-nv-uabi"
 internal_deps = []
 
 [[crate]]
@@ -545,6 +575,16 @@ path = "crates/virt/pvclock"
 internal_deps = []
 
 [[crate]]
+name = "elysia-recover"
+crates_io_name = "elysia-recover"
+needs_rename = false
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/core/elysia-recover"
+internal_deps = []
+
+[[crate]]
 name = "elysia-rt"
 crates_io_name = "elysia-rt"
 needs_rename = false
@@ -552,6 +592,16 @@ already_on_crates_io = true
 tier = 0
 version = "0.2.3"
 path = "crates/sched/rt"
+internal_deps = []
+
+[[crate]]
+name = "elysia-rtc-cmos"
+crates_io_name = "elysia-rtc-cmos"
+needs_rename = false
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/drivers/rtc-cmos"
 internal_deps = []
 
 [[crate]]
@@ -705,6 +755,46 @@ path = "crates/core/uts"
 internal_deps = []
 
 [[crate]]
+name = "elysia-vfio-mdev"
+crates_io_name = "elysia-vfio-mdev"
+needs_rename = false
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/drivers/vfio-mdev"
+internal_deps = []
+
+[[crate]]
+name = "elysia-vgsp"
+crates_io_name = "elysia-vgsp"
+needs_rename = false
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/drivers/vgsp"
+internal_deps = []
+
+[[crate]]
+name = "elysia-virtio-fs"
+crates_io_name = "elysia-virtio-fs"
+needs_rename = false
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/drivers/virtio-fs"
+internal_deps = []
+
+[[crate]]
+name = "elysia-virtio-vsock"
+crates_io_name = "elysia-virtio-vsock"
+needs_rename = false
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/drivers/virtio-vsock"
+internal_deps = []
+
+[[crate]]
 name = "elysia-vmm-nested-multi"
 crates_io_name = "elysia-vmm-nested-multi"
 needs_rename = false
@@ -765,16 +855,6 @@ path = "crates/zfs/zfs-container-lease"
 internal_deps = []
 
 [[crate]]
-name = "elysia-zfs-ioctl"
-crates_io_name = "elysia-zfs-ioctl"
-needs_rename = false
-already_on_crates_io = true
-tier = 0
-version = "0.1.1"
-path = "crates/zfs/elysia-zfs-ioctl"
-internal_deps = []
-
-[[crate]]
 name = "elysia-zswap"
 crates_io_name = "elysia-zswap"
 needs_rename = false
@@ -782,6 +862,56 @@ already_on_crates_io = true
 tier = 0
 version = "0.2.3"
 path = "crates/core/zswap"
+internal_deps = []
+
+[[crate]]
+name = "fs-flash-tier"
+crates_io_name = "elysia-fs-flash-tier"
+needs_rename = true
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/fs/fs-flash-tier"
+internal_deps = []
+
+[[crate]]
+name = "riscv64"
+crates_io_name = "elysia-riscv64"
+needs_rename = true
+already_on_crates_io = false
+tier = 0
+version = "0.2.2"
+path = "crates/core/riscv64"
+internal_deps = []
+
+[[crate]]
+name = "tt-sync"
+crates_io_name = "elysia-tt-sync"
+needs_rename = true
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/net/tt-sync"
+internal_deps = []
+
+[[crate]]
+name = "vbs"
+crates_io_name = "elysia-vbs"
+needs_rename = true
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/virt/vbs"
+internal_deps = []
+
+[[crate]]
+name = "zcp"
+crates_io_name = "elysia-zcp"
+needs_rename = true
+already_on_crates_io = false
+tier = 0
+version = "0.1.0"
+path = "crates/zfs/zcp"
 internal_deps = []
 
 [[crate]]
@@ -845,6 +975,36 @@ path = "crates/core/fd-table"
 internal_deps = ["elysia-security"]
 
 [[crate]]
+name = "elysia-fs-bcachefs"
+crates_io_name = "elysia-fs-bcachefs"
+needs_rename = false
+already_on_crates_io = true
+tier = 1
+version = "0.1.1"
+path = "crates/fs/fs-bcachefs"
+internal_deps = ["fs-flash-tier"]
+
+[[crate]]
+name = "elysia-fs-f2fs"
+crates_io_name = "elysia-fs-f2fs"
+needs_rename = false
+already_on_crates_io = true
+tier = 1
+version = "0.1.1"
+path = "crates/fs/fs-f2fs"
+internal_deps = ["fs-flash-tier"]
+
+[[crate]]
+name = "elysia-fs-xfs"
+crates_io_name = "elysia-fs-xfs"
+needs_rename = false
+already_on_crates_io = true
+tier = 1
+version = "0.1.1"
+path = "crates/fs/fs-xfs"
+internal_deps = ["fs-flash-tier"]
+
+[[crate]]
 name = "elysia-nv-shim"
 crates_io_name = "elysia-nv-shim"
 needs_rename = false
@@ -905,6 +1065,26 @@ path = "crates/security/security-wire"
 internal_deps = ["elysia-cve-proofs", "elysia-eac-lockdown", "elysia-oci-sandbox", "elysia-vmm-nested-multi", "elysia-zfs-container-lease"]
 
 [[crate]]
+name = "elysia-tmr-oracle"
+crates_io_name = "elysia-tmr-oracle"
+needs_rename = false
+already_on_crates_io = false
+tier = 1
+version = "0.1.0"
+path = "crates/core/elysia-tmr-oracle"
+internal_deps = ["elysia-ftmr"]
+
+[[crate]]
+name = "elysia-ultra96v2"
+crates_io_name = "elysia-ultra96v2"
+needs_rename = false
+already_on_crates_io = false
+tier = 1
+version = "0.1.0"
+path = "crates/drivers/elysia-ultra96v2"
+internal_deps = ["elysia-fw-tables"]
+
+[[crate]]
 name = "elysia-vmm"
 crates_io_name = "elysia-vmm"
 needs_rename = false
@@ -913,6 +1093,26 @@ tier = 1
 version = "0.2.3"
 path = "crates/virt/vmm"
 internal_deps = ["elysia-ftmr"]
+
+[[crate]]
+name = "elysia-zfs-ioctl"
+crates_io_name = "elysia-zfs-ioctl"
+needs_rename = false
+already_on_crates_io = true
+tier = 1
+version = "0.1.1"
+path = "crates/zfs/elysia-zfs-ioctl"
+internal_deps = ["elysia-zfs", "zcp"]
+
+[[crate]]
+name = "elysia-zfs-simd"
+crates_io_name = "elysia-zfs-simd"
+needs_rename = false
+already_on_crates_io = false
+tier = 1
+version = "0.1.0"
+path = "crates/zfs/elysia-zfs-simd"
+internal_deps = ["elysia-zfs"]
 
 [[crate]]
 name = "elysia-nested-svm"
@@ -972,6 +1172,16 @@ already_on_crates_io = true
 tier = 3
 version = "0.2.3"
 path = "crates/core/memory"
+internal_deps = ["elysia-core", "elysia-sync"]
+
+[[crate]]
+name = "elysia-net-msg"
+crates_io_name = "elysia-net-msg"
+needs_rename = false
+already_on_crates_io = true
+tier = 3
+version = "0.1.1"
+path = "crates/net/net-msg"
 internal_deps = ["elysia-core", "elysia-sync"]
 
 [[crate]]
@@ -1042,7 +1252,7 @@ already_on_crates_io = true
 tier = 5
 version = "0.1.1"
 path = "crates/fs/fs-dev"
-internal_deps = ["elysia-core", "elysia-sync", "elysia-vfs"]
+internal_deps = ["elysia-core", "elysia-proc", "elysia-sync", "elysia-vfs"]
 
 [[crate]]
 name = "elysia-fs-ext4"
@@ -1062,7 +1272,7 @@ already_on_crates_io = true
 tier = 5
 version = "0.2.3"
 path = "crates/fs/fs-fat32"
-internal_deps = ["elysia-core", "elysia-vfs"]
+internal_deps = ["elysia-core", "elysia-sync", "elysia-vfs"]
 
 [[crate]]
 name = "elysia-fs-overlay"
@@ -1102,7 +1312,7 @@ already_on_crates_io = true
 tier = 5
 version = "0.2.3"
 path = "crates/fs/fs-tmpfs"
-internal_deps = ["elysia-core", "elysia-memory", "elysia-sync", "elysia-vfs"]
+internal_deps = ["elysia-core", "elysia-memory", "elysia-mount", "elysia-sync", "elysia-vfs"]
 
 [[crate]]
 name = "elysia-proc-vm"
@@ -1132,4 +1342,4 @@ already_on_crates_io = true
 tier = 7
 version = "0.1.0-alpha.4"
 path = "crates/kernel"
-internal_deps = ["elysia-asym-sched", "elysia-bpf", "elysia-bpf-jit", "elysia-caps", "elysia-clone", "elysia-copy-range", "elysia-cpu-hotplug", "elysia-cpufreq-amd", "elysia-cpufreq-intel", "elysia-dm-crypt", "elysia-dmabuf-nvme", "elysia-drm", "elysia-drm-amd", "elysia-drm-intel", "elysia-drm-msm", "elysia-epoll", "elysia-exit-state", "elysia-fd-table", "elysia-flock", "elysia-fs-anon", "elysia-fs-bcachefs", "elysia-fs-ceph", "elysia-fs-cgroup", "elysia-fs-dev", "elysia-fs-exfat", "elysia-fs-f2fs", "elysia-fs-nfs", "elysia-fs-ntfs", "elysia-fs-overlay", "elysia-fs-sys", "elysia-fs-xfs", "elysia-futex", "elysia-fw-tables", "elysia-hotplug-bus", "elysia-inotify", "elysia-input", "elysia-iommu", "elysia-iov", "elysia-irq-core", "elysia-itimer", "elysia-lib", "elysia-linuxkpi", "elysia-macros", "elysia-media", "elysia-mount", "elysia-nested-svm", "elysia-net-fw", "elysia-net-msg", "elysia-net-sockopt", "elysia-net-unix", "elysia-net-wg", "elysia-ntsync", "elysia-nv-shim", "elysia-nvme", "elysia-nvme-core", "elysia-open-flags", "elysia-ostd", "elysia-partition", "elysia-perf", "elysia-pipe", "elysia-platform", "elysia-prctl", "elysia-proc-dir", "elysia-proc-fmt", "elysia-ptrace", "elysia-pvclock", "elysia-rdma", "elysia-rt", "elysia-rtl8126", "elysia-sched-partition", "elysia-sched-policy", "elysia-sched-state", "elysia-security", "elysia-security-wire", "elysia-seek", "elysia-socket-desc", "elysia-stat", "elysia-stat-abi", "elysia-statfs-abi", "elysia-timerfd", "elysia-ttd-core", "elysia-tty", "elysia-usb", "elysia-userfaultfd", "elysia-uts", "elysia-vmm", "elysia-wait", "elysia-wireless", "elysia-xattr", "elysia-zfs", "elysia-zfs-ioctl", "elysia-zswap"]
+internal_deps = ["atg", "cpufreq-arm", "cpufreq-rv", "elysia-asym-sched", "elysia-bpf", "elysia-bpf-jit", "elysia-caps", "elysia-clone", "elysia-copy-range", "elysia-cpu-hotplug", "elysia-cpufreq-amd", "elysia-cpufreq-intel", "elysia-dm-crypt", "elysia-dmabuf-nvme", "elysia-drm", "elysia-drm-amd", "elysia-drm-intel", "elysia-drm-msm", "elysia-epoll", "elysia-exit-state", "elysia-fd-table", "elysia-flock", "elysia-fpga-mgr", "elysia-fs-anon", "elysia-fs-bcachefs", "elysia-fs-ceph", "elysia-fs-cgroup", "elysia-fs-dev", "elysia-fs-exfat", "elysia-fs-f2fs", "elysia-fs-nfs", "elysia-fs-ntfs", "elysia-fs-overlay", "elysia-fs-sys", "elysia-fs-xfs", "elysia-ftmr", "elysia-futex", "elysia-fw-tables", "elysia-hotplug-bus", "elysia-hotswap-ctrl", "elysia-inotify", "elysia-input", "elysia-iommu", "elysia-iov", "elysia-irq-core", "elysia-itimer", "elysia-lib", "elysia-linuxkpi", "elysia-macros", "elysia-media", "elysia-mlx5", "elysia-mount", "elysia-nested-svm", "elysia-net-fw", "elysia-net-msg", "elysia-net-sockopt", "elysia-net-unix", "elysia-net-wg", "elysia-ntsync", "elysia-nv-shim", "elysia-nv-uabi", "elysia-nvme", "elysia-nvme-core", "elysia-open-flags", "elysia-ostd", "elysia-partition", "elysia-perf", "elysia-pipe", "elysia-platform", "elysia-prctl", "elysia-proc-dir", "elysia-proc-fmt", "elysia-ptrace", "elysia-pvclock", "elysia-rdma", "elysia-recover", "elysia-rt", "elysia-rtc-cmos", "elysia-rtl8126", "elysia-sched-partition", "elysia-sched-policy", "elysia-sched-state", "elysia-security", "elysia-security-wire", "elysia-seek", "elysia-socket-desc", "elysia-stat", "elysia-stat-abi", "elysia-statfs-abi", "elysia-timerfd", "elysia-tmr-oracle", "elysia-ttd-core", "elysia-tty", "elysia-ultra96v2", "elysia-usb", "elysia-userfaultfd", "elysia-uts", "elysia-vfio-mdev", "elysia-vgsp", "elysia-virtio-fs", "elysia-virtio-vsock", "elysia-vmm", "elysia-vmm-nested-multi", "elysia-wait", "elysia-wireless", "elysia-xattr", "elysia-zfs", "elysia-zfs-ioctl", "elysia-zfs-simd", "elysia-zswap", "riscv64", "tt-sync", "vbs"]
