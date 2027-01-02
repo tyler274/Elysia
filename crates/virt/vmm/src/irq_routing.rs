@@ -248,9 +248,9 @@ impl GsiRoutingTable {
         }
         let mut table = Self::new();
         let count = nr as usize;
-        for i in 0..count {
+        for (i, slot) in table.entries.iter_mut().enumerate().take(count) {
             let off = KVM_IRQ_ROUTING_HDR_SIZE + i * KVM_IRQ_ROUTING_ENTRY_SIZE;
-            table.entries[i] = Some(GsiRouteEntry::from_bytes(&bytes[off..])?);
+            *slot = Some(GsiRouteEntry::from_bytes(&bytes[off..])?);
         }
         table.len = count;
         Ok(table)
