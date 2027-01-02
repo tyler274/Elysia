@@ -60,21 +60,28 @@ jobs:
           toolchain: nightly
           targets: x86_64-unknown-none
 
+      - name: Build elysia-xtask
+        run: |
+          HOST_TARGET="$(rustc -vV | awk '/^host:/{print $2}')"
+          cargo build --locked -p elysia-xtask --target "${HOST_TARGET}"
+
       - name: Verify SemVer 2.0.0 & release tag match
         env:
           EVENT_NAME: ${{ github.event_name }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
-          python3 -W error -B scripts/check-semver.py --self-test
+          HOST_TARGET="$(rustc -vV | awk '/^host:/{print $2}')"
+          XTASK="target/${HOST_TARGET}/debug/elysia-xtask"
+          "${XTASK}" check-semver --self-test
           python3 -W error -B scripts/check-publish-tiers.py --self-test
           python3 -W error -B scripts/check-publish-tiers.py
           if [[ "${EVENT_NAME}" == "release" ]]; then
-            python3 -W error -B scripts/check-semver.py --manifest crates/kernel/Cargo.toml --tag "${RELEASE_TAG}"
+            "${XTASK}" check-semver --manifest crates/kernel/Cargo.toml --tag "${RELEASE_TAG}"
           elif [[ -n "${INPUT_TAG}" ]]; then
-            python3 -W error -B scripts/check-semver.py --manifest crates/kernel/Cargo.toml --tag "${INPUT_TAG}" --allow-equal
+            "${XTASK}" check-semver --manifest crates/kernel/Cargo.toml --tag "${INPUT_TAG}" --allow-equal
           else
-            python3 -W error -B scripts/check-semver.py --manifest crates/kernel/Cargo.toml --allow-equal
+            "${XTASK}" check-semver --manifest crates/kernel/Cargo.toml --allow-equal
           fi
 
       - name: Verify crate metadata and READMEs via elysian-release-guard

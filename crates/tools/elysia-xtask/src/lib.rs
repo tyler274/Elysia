@@ -12,7 +12,9 @@ pub mod proof_drift;
 pub mod proof_ratchet;
 pub mod release;
 pub mod runners;
+pub mod semver_check;
 pub mod stale_brand;
+pub mod traceability;
 pub mod unsafe_ratchet;
 
 #[cfg(kani)]

@@ -11,6 +11,8 @@ Pure-Rust, zero-dependency (`std`-only, `#![forbid(unsafe_code)]`, `publish = fa
 - `stale-brand [--self-test]`: replaces `scripts/check-no-stale-brand-refs.sh`, checking tracked files against `scripts/stale-brand-allowlist.txt` (with a full temporary git-repo self-test).
 - `unsafe-ratchet [--baseline PATH]`: replaces `scripts/check-unsafe-ratchet.py` (`elysian-unsafe-ratchet/v1`).
 - `release-bump (--check | --list-tier N | --bump <patch|minor|major|alpha> (--crate NAME | --all) [--dry-run]) [--manifest PATH]`: validates `docs/release/elysia-publish-tiers.toml`, emits deterministic tier lists for OIDC Trusted Publishing, and computes strict monotonic SemVer 2.0.0 bumps.
+- `check-semver [--manifest PATH] [--repo PATH] [--tag TAG] [--prev-version VER] [--allow-equal] [--self-test]`: replaces `scripts/check-semver.py`, validating full SemVer 2.0.0 grammar, strict monotonicity against the highest valid `v*` git tag, release tag parity, and Conventional Commit bump guidance.
+- `traceability {check <pr-body-file> <commit-messages-file>|self-test}`: replaces `scripts/check-traceability.sh`, enforcing Linear ticket references, canonical 6-section PR headings, placeholder rejection outside HTML comments, and AI attribution hygiene.
 - `verify-verus [--jobs N]`: parallel `std::thread::scope` Verus runner covering top-level and colocated proofs (resolves `verus` from `$VERUS_BIN`, `PATH`, or `~/.cache/elysia-verus/`).
 - `verify-lean [--jobs N] [--escape-scan-only]`: parallel `std::thread::scope` Lean 4 escape scanner and type-checker covering top-level and colocated proofs (resolves `lean` from `$LEAN` or `PATH`; fails closed when `lean` is absent unless `--escape-scan-only` is passed).
 

@@ -22,7 +22,13 @@ use elysia_xtask::release::{
     BumpKind, SemVer, parse_tier_manifest, sync_dep_line_version, validate_manifest,
 };
 use elysia_xtask::runners::scan_lean_escapes;
+use elysia_xtask::semver_check::{
+    SemVer2, read_cargo_version, self_test as semver_self_test, suggest_bump_from_commits,
+};
 use elysia_xtask::stale_brand::{MAX_ALLOWLIST_ENTRIES, line_matches_stale_brand, scan_repo};
+use elysia_xtask::traceability::{
+    check_texts, self_test as traceability_self_test, strip_html_comments,
+};
 use elysia_xtask::unsafe_ratchet::scan_repo as scan_unsafe_repo;
 
 fn repo_root() -> PathBuf {
@@ -515,4 +521,46 @@ fn proof_ratchet_counts_miri_tests_and_doctests_on_repo() {
         "miri_doctests={}",
         report.counts.miri_doctests
     );
+}
+
+#[test]
+fn semver_check_parity_and_large_numeric_ordering() {
+    semver_self_test().unwrap();
+    let root = repo_root();
+    let ver = read_cargo_version(&root.join("crates/kernel/Cargo.toml")).unwrap();
+    let parsed = SemVer2::parse(&ver).unwrap();
+    assert_eq!(parsed.to_string(), ver);
+
+    let small = SemVer2::parse("10000000000000000000000.0.0").unwrap();
+    let big = SemVer2::parse("99999999999999999999999.0.0").unwrap();
+    assert_eq!(small.cmp_precedence(&big), std::cmp::Ordering::Less);
+    assert_eq!(
+        suggest_bump_from_commits(&["perf(io): batch reads"]),
+        "patch"
+    );
+    assert_eq!(
+        suggest_bump_from_commits(&["refactor(net): clean up", "feat(vmm): cap"]),
+        "minor"
+    );
+}
+
+#[test]
+fn traceability_parity_and_multiline_comment_stripping() {
+    traceability_self_test().unwrap();
+    assert_eq!(
+        strip_html_comments("before<!-- first\nsecond -->after\n"),
+        "before\nafter\n"
+    );
+    let body = concat!(
+        "## Traceability\nRefs DAB-123\n<!-- Refs DAB-NNN -->\n",
+        "## Summary\nS\n## Verification\nV\n## Unverified\nU\n## Impact\nI\n## Safety\nOk\n",
+    );
+    let human_commit = "feat: ok\nCo-Authored-By: Jane Abbot <jane@example.com>\n";
+    assert!(check_texts(body, human_commit).is_ok());
+
+    let bot_commit = "feat: x\nCo-Authored-By: helper [bot] <h@example.com>\n";
+    assert!(check_texts(body, bot_commit).is_err());
+
+    let leaked_placeholder = format!("{body}Refs DAB-NNN\n");
+    assert!(check_texts(&leaked_placeholder, human_commit).is_err());
 }
