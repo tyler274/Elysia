@@ -214,31 +214,38 @@ const fn capped_u32_copy_count(user_count: u32, avail_count: u32) -> Result<u32,
     Ok(count)
 }
 
+/// Element counts for `DRM_IOCTL_MODE_GETRESOURCES` object ID arrays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResourceCounts {
+    /// Number of framebuffer IDs.
+    pub fbs: u32,
+    /// Number of CRTC IDs.
+    pub crtcs: u32,
+    /// Number of connector IDs.
+    pub connectors: u32,
+    /// Number of encoder IDs.
+    pub encoders: u32,
+}
+
 /// Validates and caps `DRM_IOCTL_MODE_GETRESOURCES` output array counts so
 /// `count * size_of::<u32>()` cannot overflow or exceed [`MAX_RESOURCE_IDS`].
 pub const fn validate_getresources_counts(
-    count_fbs: u32,
-    count_crtcs: u32,
-    count_connectors: u32,
-    count_encoders: u32,
-    avail_fbs: u32,
-    avail_crtcs: u32,
-    avail_connectors: u32,
-    avail_encoders: u32,
+    requested: ResourceCounts,
+    available: ResourceCounts,
 ) -> Result<ResourceCopyPlan, DrmUapiError> {
-    let copy_fbs = match capped_u32_copy_count(count_fbs, avail_fbs) {
+    let copy_fbs = match capped_u32_copy_count(requested.fbs, available.fbs) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let copy_crtcs = match capped_u32_copy_count(count_crtcs, avail_crtcs) {
+    let copy_crtcs = match capped_u32_copy_count(requested.crtcs, available.crtcs) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let copy_connectors = match capped_u32_copy_count(count_connectors, avail_connectors) {
+    let copy_connectors = match capped_u32_copy_count(requested.connectors, available.connectors) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let copy_encoders = match capped_u32_copy_count(count_encoders, avail_encoders) {
+    let copy_encoders = match capped_u32_copy_count(requested.encoders, available.encoders) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
@@ -413,7 +420,21 @@ mod tests {
             Err(DrmUapiError::UnknownCapability)
         );
 
-        let plan = validate_getresources_counts(8, 2, 0, u32::MAX, 4, 4, 2, 1).unwrap();
+        let plan = validate_getresources_counts(
+            ResourceCounts {
+                fbs: 8,
+                crtcs: 2,
+                connectors: 0,
+                encoders: u32::MAX,
+            },
+            ResourceCounts {
+                fbs: 4,
+                crtcs: 4,
+                connectors: 2,
+                encoders: 1,
+            },
+        )
+        .unwrap();
         assert_eq!(
             plan,
             ResourceCopyPlan {
@@ -424,7 +445,20 @@ mod tests {
             }
         );
         assert_eq!(
-            validate_getresources_counts(2048, 0, 0, 0, 2048, 0, 0, 0),
+            validate_getresources_counts(
+                ResourceCounts {
+                    fbs: 2048,
+                    crtcs: 0,
+                    connectors: 0,
+                    encoders: 0,
+                },
+                ResourceCounts {
+                    fbs: 2048,
+                    crtcs: 0,
+                    connectors: 0,
+                    encoders: 0,
+                },
+            ),
             Err(DrmUapiError::CountOverflow)
         );
     }
