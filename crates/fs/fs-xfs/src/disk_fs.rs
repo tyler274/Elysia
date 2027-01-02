@@ -27,14 +27,13 @@ use crate::sb::{
     Superblock, XFS_SB_CRC_OFFSET, XFS_SB_MAGIC, XFS_SB_SECTOR_SIZE, XFS_SB_VERSION_5,
     XFS_SB_VERSION_NUMBITS, read_be_u16, read_be_u32, read_be_u64,
 };
-use crate::xattr::{decode_attr_sf, encode_attr_sf, split_xattr_name};
+use crate::xattr::split_xattr_name;
 use crate::xlog::XlogRing;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 mod ag_tree;
-#[cfg_attr(not(test), allow(dead_code))]
 mod attrs;
 #[cfg_attr(not(test), allow(dead_code))]
 mod layout;
@@ -45,8 +44,10 @@ mod queue;
 mod quota;
 #[cfg_attr(not(test), allow(dead_code))]
 mod realtime;
+mod root;
 
 pub use queue::{MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, WriteBatch, check_batch_budget};
+pub use root::{Edit, RootVolume};
 
 /// Null AG inode pointer (`NULLAGINO`).
 pub const NULLAGINO: u32 = 0xffff_ffff;
@@ -167,6 +168,8 @@ struct RawDinode {
     anextents: u16,
     forkoff: u8, // in 8-byte units; 0 means no attr fork
     aformat: u8,
+    diflags: u16,
+    flags2: u64,
     atime_sec: i64,
     mtime_sec: i64,
     ctime_sec: i64,
@@ -175,6 +178,15 @@ struct RawDinode {
 }
 
 impl RawDinode {
+    pub(super) const fn is_shared(&self) -> bool {
+        (self.flags2 & 2) != 0
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) const fn is_realtime(&self) -> bool {
+        (self.diflags & 1) != 0
+    }
+
     fn ftype(&self) -> FileType {
         match self.mode & 0o170_000 {
             0o040_000 => FileType::Directory,
@@ -226,7 +238,9 @@ impl RawDinode {
         buf[80..82].copy_from_slice(&self.anextents.to_be_bytes());
         buf[82] = self.forkoff;
         buf[83] = if self.aformat == 0 { 2 } else { self.aformat };
+        buf[90..92].copy_from_slice(&self.diflags.to_be_bytes());
         buf[96..100].copy_from_slice(&NULLAGINO.to_be_bytes());
+        buf[120..128].copy_from_slice(&self.flags2.to_be_bytes());
         buf[152..160].copy_from_slice(&self.ino.to_be_bytes());
         buf[160..176].copy_from_slice(&uuid);
         buf[DINODE_V3_DFORK_OFF..DINODE_V3_DFORK_OFF + self.dfork.len()]
@@ -288,6 +302,8 @@ impl RawDinode {
             anextents: read_be_u16(buf, 80),
             forkoff,
             aformat: buf[83],
+            diflags: read_be_u16(buf, 90),
+            flags2: read_be_u64(buf, 120),
             atime_sec: i64::from(read_be_u32(buf, 32) as i32),
             mtime_sec: i64::from(read_be_u32(buf, 40) as i32),
             ctime_sec: i64::from(read_be_u32(buf, 48) as i32),
@@ -493,6 +509,8 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             anextents: 0,
             forkoff: 0,
             aformat: 0,
+            diflags: 0,
+            flags2: 0,
             atime_sec: 0,
             mtime_sec: 0,
             ctime_sec: 0,
@@ -520,6 +538,10 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
     /// # Errors
     /// Returns [`XfsError`] if headers/CRCs/geometry are invalid or unsupported incompat flags exist.
     pub fn mount(dev: D) -> Result<Self, XfsError> {
+        Self::mount_with_log(dev, true)
+    }
+
+    pub(super) fn mount_with_log(dev: D, scan_private_log: bool) -> Result<Self, XfsError> {
         let mut sb_buf = [0u8; XFS_SB_SECTOR_SIZE];
         dev.read_bytes(0, &mut sb_buf)?;
         let mut sb = decode_sb_strict(&sb_buf)?;
@@ -551,6 +573,12 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             | XFS_SB_FEAT_INCOMPAT_NREXT64;
         if (sb.features_incompat & !supported_incompat) != 0 {
             return Err(XfsError::UnsupportedVersion);
+        }
+        let shift = u32::from(agblklog)
+            .checked_add(u32::from(inopblog))
+            .ok_or(XfsError::Overflow)?;
+        if agblklog == 0 || agblklog > 32 || shift == 0 || shift >= 64 {
+            return Err(XfsError::InvalidGeometry);
         }
         let has_finobt = (sb.features_ro_compat & XFS_SB_FEAT_RO_COMPAT_FINOBT) != 0;
         let has_rmap_or_reflink = (sb.features_ro_compat
@@ -607,26 +635,30 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             let newino = read_be_u32(&agi_raw, 32);
             let dirino = read_be_u32(&agi_raw, 36);
             let finobt_root = if has_finobt {
-                read_be_u32(&agi_raw, 320)
+                read_be_u32(&agi_raw, 328)
             } else {
                 0
             };
             let finobt_level = if has_finobt {
-                read_be_u32(&agi_raw, 324)
+                read_be_u32(&agi_raw, 332)
             } else {
                 0
             };
 
             // Parse active AGFL entries (sector offset 36..512).
-            let max_fl = (512 - 36) / 4;
+            let max_fl = (XFS_SB_SECTOR_SIZE - 36) / 4;
+            if flcount as usize > max_fl {
+                return Err(XfsError::InvalidGeometry);
+            }
             let mut fl_blocks = Vec::with_capacity(flcount as usize);
-            if flcount as usize <= max_fl {
-                for i in 0..flcount as usize {
-                    let idx = (flfirst as usize + i) % max_fl;
-                    let b = read_be_u32(&agfl_raw, 36 + idx * 4);
-                    if b != NULLAGBLOCK {
-                        fl_blocks.push(b);
-                    }
+            for i in 0..flcount as usize {
+                let idx = (flfirst as usize)
+                    .checked_add(i)
+                    .ok_or(XfsError::Overflow)?
+                    % max_fl;
+                let b = read_be_u32(&agfl_raw, 36 + idx * 4);
+                if b != NULLAGBLOCK {
+                    fl_blocks.push(b);
                 }
             }
 
@@ -732,7 +764,7 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             });
         }
 
-        let xlog = if sb.logblocks > 0 && !read_only {
+        let xlog = if scan_private_log && sb.logblocks > 0 && !read_only {
             let log_byte = fsbno_to_byte(logstart, agblklog, sb.agblocks, bs)?;
             let mut ring = XlogRing::new(log_byte, u64::from(sb.logblocks) * bs, meta_uuid)?;
             let _pending = ring.scan_pending(&dev)?;
@@ -756,6 +788,71 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             read_only,
             ags,
             xlog,
+            dirty: false,
+        })
+    }
+
+    /// Mounts a read-only view after validating only the primary superblock,
+    /// leaving `ags` empty. Any AG-resolving access fails closed with
+    /// [`XfsError::InvalidGeometry`] rather than indexing out of bounds.
+    ///
+    /// # Errors
+    /// Returns [`XfsError`] if the superblock fails CRC32C, geometry, or feature checks.
+    pub fn mount_lazy(dev: D) -> Result<Self, XfsError> {
+        let mut sb_buf = [0u8; XFS_SB_SECTOR_SIZE];
+        dev.read_bytes(0, &mut sb_buf)?;
+        let mut sb = decode_sb_strict(&sb_buf)?;
+        let logstart = read_be_u64(&sb_buf, 48);
+        let agblklog = sb_buf[124];
+        let inopblog = sb_buf[123];
+        let inoalignmt = read_be_u32(&sb_buf, 180).max(1);
+        let features2 = read_be_u32(&sb_buf, 200);
+        sb.features_compat = read_be_u32(&sb_buf, 208);
+        sb.features_ro_compat = read_be_u32(&sb_buf, 212);
+        sb.features_incompat = read_be_u32(&sb_buf, 216);
+        let features_log_incompat = read_be_u32(&sb_buf, 220);
+        let meta_uuid = if (sb.features_incompat & XFS_SB_FEAT_INCOMPAT_META_UUID) != 0 {
+            let mut u = [0u8; 16];
+            u.copy_from_slice(&sb_buf[248..264]);
+            u
+        } else {
+            sb.uuid
+        };
+        let bs = u64::from(sb.blocksize);
+        let total_needed = sb.dblocks.checked_mul(bs).ok_or(XfsError::Overflow)?;
+        if total_needed > dev.size_bytes() {
+            return Err(XfsError::InvalidGeometry);
+        }
+        let supported_incompat = XFS_SB_FEAT_INCOMPAT_FTYPE
+            | XFS_SB_FEAT_INCOMPAT_SPINODES
+            | XFS_SB_FEAT_INCOMPAT_META_UUID
+            | XFS_SB_FEAT_INCOMPAT_BIGTIME
+            | XFS_SB_FEAT_INCOMPAT_NREXT64;
+        if (sb.features_incompat & !supported_incompat) != 0 {
+            return Err(XfsError::UnsupportedVersion);
+        }
+        let shift = u32::from(agblklog)
+            .checked_add(u32::from(inopblog))
+            .ok_or(XfsError::Overflow)?;
+        if agblklog == 0 || agblklog > 32 || shift == 0 || shift >= 64 {
+            return Err(XfsError::InvalidGeometry);
+        }
+        let has_finobt = (sb.features_ro_compat & XFS_SB_FEAT_RO_COMPAT_FINOBT) != 0;
+        Ok(Self {
+            dev,
+            sb,
+            sb_raw: sb_buf,
+            meta_uuid,
+            logstart,
+            agblklog,
+            inopblog,
+            inoalignmt,
+            features2,
+            features_log_incompat,
+            has_finobt,
+            read_only: true,
+            ags: Vec::new(),
+            xlog: None,
             dirty: false,
         })
     }
@@ -957,6 +1054,8 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             anextents: 0,
             forkoff: 0,
             aformat: 2, // XFS_DINODE_FMT_EXTENTS (default empty attr fork)
+            diflags: 0,
+            flags2: 0,
             atime_sec: 0,
             mtime_sec: 0,
             ctime_sec: 0,
@@ -1314,6 +1413,9 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
                     self.free_blocks_fsbno(ext.start_block, u64::from(ext.block_count))?;
                 }
             }
+            if target.anextents != 0 {
+                self.release_attr_mapping(&mut target)?;
+            }
             self.free_inode(target_ino)?;
         } else {
             self.write_inode(&target)?;
@@ -1370,7 +1472,7 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
                 {
                     return Err(XfsError::InvalidFileType);
                 }
-                let victim_di = self.read_inode(victim_meta.ino)?;
+                let mut victim_di = self.read_inode(victim_meta.ino)?;
                 let victim_ftype = victim_meta.ftype;
                 let victim_ino = victim_meta.ino;
                 if victim_ftype == FileType::Directory {
@@ -1383,6 +1485,9 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
                     for ext in self.load_data_extents(&victim_di)? {
                         self.free_blocks_fsbno(ext.start_block, u64::from(ext.block_count))?;
                     }
+                }
+                if victim_di.anextents != 0 {
+                    self.release_attr_mapping(&mut victim_di)?;
                 }
                 self.free_inode(victim_ino)?;
                 let dst_remove_idx = old_entries
@@ -1452,7 +1557,7 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
                 {
                     return Err(XfsError::InvalidFileType);
                 }
-                let victim_di = self.read_inode(victim_meta.ino)?;
+                let mut victim_di = self.read_inode(victim_meta.ino)?;
                 let victim_ftype = victim_meta.ftype;
                 let victim_ino = victim_meta.ino;
                 if victim_ftype == FileType::Directory {
@@ -1465,6 +1570,9 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
                     for ext in self.load_data_extents(&victim_di)? {
                         self.free_blocks_fsbno(ext.start_block, u64::from(ext.block_count))?;
                     }
+                }
+                if victim_di.anextents != 0 {
+                    self.release_attr_mapping(&mut victim_di)?;
                 }
                 self.free_inode(victim_ino)?;
                 new_entries.remove(dst_idx);
@@ -1502,22 +1610,26 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
 
     /// Reads an extended attribute from `ino`.
     ///
+    /// Supports shortform, DA3 leaf/node, and remote (`XARM`) attribute forks.
+    ///
     /// # Errors
     /// Returns [`XfsError::NotFound`] if the attribute does not exist.
     pub fn getxattr(&self, ino: u64, name: &str) -> Result<Vec<u8>, XfsError> {
         let _ = split_xattr_name(name)?;
         let di = self.read_inode(ino)?;
-        if di.forkoff == 0 || di.afork.is_empty() {
+        if di.forkoff == 0 {
             return Err(XfsError::NotFound);
         }
-        let map = decode_attr_sf(&di.afork)?;
-        map.get(name).cloned().ok_or(XfsError::NotFound)
+        let mut map = self.read_attrs(&di)?;
+        map.remove(name).ok_or(XfsError::NotFound)
     }
 
     /// Sets or updates an extended attribute inside the v3 inode attribute fork.
     ///
+    /// Promotes from shortform to DA3/remote (`XARM`) blocks when needed.
+    ///
     /// # Errors
-    /// Returns [`XfsError`] on invalid name, `create`/`replace` mismatch, or insufficient literal space.
+    /// Returns [`XfsError`] on invalid name, `create`/`replace` mismatch, or insufficient space.
     pub fn setxattr(
         &mut self,
         ino: u64,
@@ -1529,11 +1641,7 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
         self.require_rw()?;
         let _ = split_xattr_name(name)?;
         let mut di = self.read_inode(ino)?;
-        let mut map = if di.forkoff == 0 || di.afork.is_empty() {
-            BTreeMap::new()
-        } else {
-            decode_attr_sf(&di.afork)?
-        };
+        let mut map = self.read_attrs(&di)?;
         let exists = map.contains_key(name);
         if create && exists {
             return Err(XfsError::AlreadyExists);
@@ -1542,24 +1650,7 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             return Err(XfsError::NotFound);
         }
         map.insert(name.to_string(), value.to_vec());
-        let inodesize = usize::from(self.sb.inodesize);
-        let lit = inodesize - DINODE_V3_DFORK_OFF;
-        let used_d = used_dfork_len(&di);
-        // Reserve minimum aligned space for data fork and store attr fork after it.
-        let new_forkoff_bytes = if di.forkoff == 0 {
-            used_d.max(8).next_multiple_of(FORKOFF_UNIT)
-        } else {
-            di.forkoff as usize * FORKOFF_UNIT
-        };
-        if new_forkoff_bytes >= lit {
-            return Err(XfsError::NoSpace);
-        }
-        let max_a = lit - new_forkoff_bytes;
-        let encoded = encode_attr_sf(&map, max_a)?;
-        di.forkoff = (new_forkoff_bytes / FORKOFF_UNIT) as u8;
-        di.aformat = 1; // local shortform
-        di.dfork.truncate(new_forkoff_bytes);
-        di.afork = encoded;
+        self.store_attrs(&mut di, &map)?;
         self.write_inode(&di)?;
         self.log_txn(ino, b"setxattr")?;
         Ok(())
@@ -1573,23 +1664,14 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
         self.require_rw()?;
         let _ = split_xattr_name(name)?;
         let mut di = self.read_inode(ino)?;
-        if di.forkoff == 0 || di.afork.is_empty() {
+        if di.forkoff == 0 {
             return Err(XfsError::NotFound);
         }
-        let mut map = decode_attr_sf(&di.afork)?;
+        let mut map = self.read_attrs(&di)?;
         if map.remove(name).is_none() {
             return Err(XfsError::NotFound);
         }
-        if map.is_empty() {
-            di.forkoff = 0;
-            di.aformat = 2; // XFS_DINODE_FMT_EXTENTS (default empty attr fork)
-            di.afork.clear();
-        } else {
-            let max_a = usize::from(self.sb.inodesize)
-                - DINODE_V3_DFORK_OFF
-                - di.forkoff as usize * FORKOFF_UNIT;
-            di.afork = encode_attr_sf(&map, max_a)?;
-        }
+        self.store_attrs(&mut di, &map)?;
         self.write_inode(&di)?;
         self.log_txn(ino, b"removexattr")?;
         Ok(())
@@ -1601,10 +1683,10 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
     /// Returns [`XfsError`] if the inode or attr fork is corrupt.
     pub fn listxattr(&self, ino: u64) -> Result<Vec<String>, XfsError> {
         let di = self.read_inode(ino)?;
-        if di.forkoff == 0 || di.afork.is_empty() {
+        if di.forkoff == 0 {
             return Ok(Vec::new());
         }
-        Ok(decode_attr_sf(&di.afork)?.into_keys().collect())
+        Ok(self.read_attrs(&di)?.into_keys().collect())
     }
 
     /// Flushes all dirty AG headers, B+trees, superblocks (primary + backups), and
@@ -1685,19 +1767,24 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
                 .checked_add(u64::from(ag.ifree))
                 .ok_or(XfsError::Overflow)?;
 
-            // Check every allocated inode's extents for overlap.
+            // Check every allocated inode's extents for overlap (propagate errors).
+            let shift = u32::from(self.agblklog)
+                .checked_add(u32::from(self.inopblog))
+                .ok_or(XfsError::Overflow)?;
+            if shift == 0 || shift >= 64 {
+                return Err(XfsError::InvalidGeometry);
+            }
             for rec in &ag.inobt_recs {
                 for bit in 0..64u32 {
                     if (rec.free_bitmap & (1u64 << bit)) == 0 {
-                        let ino = (u64::from(ag.seqno) << (self.agblklog + self.inopblog))
-                            | u64::from(rec.startino + bit);
+                        let agino = rec.startino.checked_add(bit).ok_or(XfsError::Overflow)?;
+                        let ino = (u64::from(ag.seqno) << shift) | u64::from(agino);
                         if ino < self.sb.rootino {
                             continue;
                         }
-                        if let Ok(di) = self.read_inode(ino)
-                            && (di.ftype() == FileType::Regular || di.format != 1)
-                            && let Ok(exts) = self.load_data_extents(&di)
-                        {
+                        let di = self.read_inode(ino)?;
+                        if di.ftype() == FileType::Regular || di.format != 1 {
+                            let exts = self.load_data_extents(&di)?;
                             if has_any_overlap(&exts) {
                                 return Err(XfsError::ExtentOverlap);
                             }
@@ -1709,6 +1796,14 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
                                     block_count: e.block_count,
                                 });
                             }
+                        }
+                        if let Some(attr_ext) = di.attr_mapping()? {
+                            all_phys.push(Extent {
+                                state: attr_ext.state,
+                                start_off: attr_ext.start_block,
+                                start_block: attr_ext.start_block,
+                                block_count: attr_ext.block_count,
+                            });
                         }
                     }
                 }
@@ -1741,9 +1836,61 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
         Ok(())
     }
 
+    pub(super) const fn shared_enabled(&self) -> bool {
+        (self.sb.features_ro_compat & XFS_SB_FEAT_RO_COMPAT_REFLINK) != 0
+    }
+
+    pub(super) const fn rmap_enabled(&self) -> bool {
+        (self.sb.features_ro_compat & XFS_SB_FEAT_RO_COMPAT_RMAPBT) != 0
+    }
+
+    pub(super) fn supported_quota_flags(&self) -> bool {
+        quota::superblock_quota_flags(&self.sb_raw).is_ok_and(quota::checked_domains)
+    }
+
+    pub(super) fn check_rt_geometry(&self) -> Result<(), XfsError> {
+        let rblocks = read_be_u64(&self.sb_raw, 16);
+        if rblocks == 0 {
+            if self.dev.realtime().is_some() {
+                return Err(XfsError::InvalidGeometry);
+            }
+            return Ok(());
+        }
+        let _ = realtime::RtGeometry::parse(&self.sb_raw)?;
+        Ok(())
+    }
+
+    pub(super) fn is_internal_inode(&self, ino: u64) -> bool {
+        if ino < self.sb.rootino {
+            return true;
+        }
+        for off in [64usize, 72, 160, 168, 232] {
+            let special = read_be_u64(&self.sb_raw, off);
+            if special != NULLFSBLOCK && special != 0 && ino == special {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn ag_at(&self, agno: usize) -> Result<&AgState, XfsError> {
+        self.ags.get(agno).ok_or(XfsError::InvalidGeometry)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn ag_at_mut(&mut self, agno: usize) -> Result<&mut AgState, XfsError> {
+        self.ags.get_mut(agno).ok_or(XfsError::InvalidGeometry)
+    }
+
     fn ino_to_ag(&self, ino: u64) -> Result<usize, XfsError> {
-        let shift = u32::from(self.agblklog) + u32::from(self.inopblog);
-        let agno = (ino >> shift) as usize;
+        let shift = u32::from(self.agblklog)
+            .checked_add(u32::from(self.inopblog))
+            .ok_or(XfsError::Overflow)?;
+        if shift == 0 || shift >= 64 {
+            return Err(XfsError::InvalidGeometry);
+        }
+        let agno = usize::try_from(ino >> shift).map_err(|_| XfsError::InvalidGeometry)?;
         if agno >= self.ags.len() {
             return Err(XfsError::InvalidGeometry);
         }
@@ -2160,8 +2307,8 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
         }
         agi[296..312].copy_from_slice(&self.meta_uuid);
         if self.has_finobt {
-            agi[320..324].copy_from_slice(&ag.finobt_root.to_be_bytes());
-            agi[324..328].copy_from_slice(&ag.finobt_level.to_be_bytes());
+            agi[328..332].copy_from_slice(&ag.finobt_root.to_be_bytes());
+            agi[332..336].copy_from_slice(&ag.finobt_level.to_be_bytes());
         }
         xfs_write_crc(&mut agi, XFS_AGI_CRC_OFFSET);
 
@@ -2252,10 +2399,25 @@ fn decode_sb_strict(buf: &[u8]) -> Result<Superblock, XfsError> {
     if !xfs_check_crc(&buf[..XFS_SB_SECTOR_SIZE], XFS_SB_CRC_OFFSET) {
         return Err(XfsError::BadCrc);
     }
-    Superblock::decode(buf)
+    let sb = Superblock::decode(buf)?;
+    if sb.blocksize < 512
+        || !sb.blocksize.is_power_of_two()
+        || sb.sectsize < 512
+        || !sb.sectsize.is_power_of_two()
+        || u32::from(sb.sectsize) > sb.blocksize
+        || sb.agblocks == 0
+        || sb.agcount == 0
+        || (sb.agcount as usize) > owners::MAX_AGS
+    {
+        return Err(XfsError::InvalidGeometry);
+    }
+    Ok(sb)
 }
 
 fn fsbno_to_byte(fsbno: u64, agblklog: u8, agblocks: u32, blocksize: u64) -> Result<u64, XfsError> {
+    if agblklog == 0 || agblklog >= 64 || agblocks == 0 || blocksize == 0 {
+        return Err(XfsError::InvalidGeometry);
+    }
     let agno = fsbno >> agblklog;
     let agblk = fsbno & ((1u64 << agblklog) - 1);
     if agblk >= u64::from(agblocks) {
@@ -2562,6 +2724,7 @@ mod tests {
 
     #[cfg(all(feature = "std", not(miri)))]
     #[test]
+    #[ignore = "requires host mkfs.xfs and xfs_repair binaries"]
     fn live_mkfs_xfs_mount_rw_and_xfs_repair_interop() {
         use crate::block_dev::FileBlockDevice;
         use std::process::Command;

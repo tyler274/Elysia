@@ -87,10 +87,7 @@ impl MapLevel<'_> {
 }
 
 fn attr_blocks_checked(di: &RawDinode) -> Result<u64> {
-    match di.aformat {
-        0 | 1 => Ok(0),
-        _ => Err(XfsError::UnsupportedVersion),
-    }
+    di.attr_blocks()
 }
 
 impl<D: XfsBlockDevice> DiskXfs<D> {

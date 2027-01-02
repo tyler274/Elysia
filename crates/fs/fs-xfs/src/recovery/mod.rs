@@ -20,7 +20,7 @@ mod log;
 mod replay;
 mod write;
 
-pub(crate) use replay::Pending;
+pub(crate) use replay::{Action, Pending};
 pub(crate) use write::Batch;
 
 /// Maximum native log size scanned synchronously for blank-tail checks (2 GiB).

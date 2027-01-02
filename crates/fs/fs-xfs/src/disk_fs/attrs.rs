@@ -254,7 +254,12 @@ impl RawDinode {
         if self.anextents != 1 || self.aformat != 2 || self.afork.len() < 16 {
             return Err(XfsError::UnsupportedVersion);
         }
-        let e = Extent::decode(self.afork[..16].try_into().unwrap())?;
+        let raw: [u8; 16] = self
+            .afork
+            .get(..16)
+            .and_then(|s| s.first_chunk().copied())
+            .ok_or(XfsError::BufferTooShort)?;
+        let e = Extent::decode(raw)?;
         if e.state != ExtentState::Normal || e.start_off != 0 {
             return Err(XfsError::UnsupportedVersion);
         }
@@ -511,7 +516,7 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
         .read_tree()
     }
 
-    fn release_attr_mapping(&mut self, di: &mut RawDinode) -> Result<()> {
+    pub(super) fn release_attr_mapping(&mut self, di: &mut RawDinode) -> Result<()> {
         if let Some(old) = di.attr_mapping()? {
             self.free_blocks_fsbno(old.start_block, u64::from(old.block_count))?;
             di.nblocks = di

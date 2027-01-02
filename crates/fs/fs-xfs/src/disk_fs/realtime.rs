@@ -231,7 +231,8 @@ impl RtGeometry {
         let expected_rbm =
             u32::try_from(total.div_ceil(RT_BITS_PER_BLOCK)).map_err(|_| XfsError::Overflow)?;
         let expected_log = u8::try_from(total.ilog2()).map_err(|_| XfsError::Overflow)?;
-        if rblocks.checked_div(width_u64) != Some(total_u64)
+        if !rblocks.is_multiple_of(width_u64)
+            || rblocks.checked_div(width_u64) != Some(total_u64)
             || rbmblocks != expected_rbm
             || rextslog != expected_log
         {
@@ -284,6 +285,9 @@ impl RtGeometry {
     /// All arithmetic is checked against wraparound and out-of-bounds access.
     /// On any error, `bitmap` is rolled back to its exact original contents.
     pub(super) fn release(&self, bitmap: &mut [u8], exts: &[Extent]) -> Result<(), XfsError> {
+        if self.width == 0 {
+            return Err(XfsError::InvalidGeometry);
+        }
         if bitmap.len() < self.total.div_ceil(8) {
             return Err(XfsError::BufferTooShort);
         }
@@ -796,6 +800,16 @@ mod tests {
         sb[83] = 0;
         assert!(RtGeometry::parse(&sb).is_err());
         assert_eq!(RtGeometry::parse(&sb[..32]), Err(XfsError::BufferTooShort));
+        // Trailing partial realtime extent block is rejected (#8717).
+        sb[16..24].copy_from_slice(&((RT_BITS_PER_BLOCK as u64 + 1) * 2 + 1).to_be_bytes());
+        assert_eq!(RtGeometry::parse(&sb), Err(XfsError::UnsupportedVersion));
+        // Direct zero-width construction fails closed in release (#8718).
+        let zero_w = RtGeometry { total: 8, width: 0 };
+        let mut bits = [0u8; 1];
+        assert_eq!(
+            zero_w.release(&mut bits, &[]),
+            Err(XfsError::InvalidGeometry)
+        );
     }
 }
 

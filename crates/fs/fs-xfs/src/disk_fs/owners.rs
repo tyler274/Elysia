@@ -10,6 +10,8 @@ use crate::extent::{Extent, ExtentState};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
+mod deferred;
+
 type Result<T> = core::result::Result<T, XfsError>;
 
 /// On-disk `refcntbt` CRC magic (`"R3FC"`).
@@ -243,7 +245,26 @@ impl Owners {
     }
 
     /// Record the allocated halves of one 64-inode chunk from `inobt`.
+    ///
+    /// Expects classic 4 KiB block / 512 B inode geometry (`8` inodes per block,
+    /// `4` blocks per 32-inode half).
     pub(super) fn add_chunk(&mut self, shift: u8, base: u64, chunk: InobtRec) -> Result<()> {
+        self.add_chunk_for_geometry(shift, base, chunk, 4096, 512)
+    }
+
+    /// Record the allocated halves of one 64-inode chunk after explicitly
+    /// validating `(blocksize, inodesize)` geometry (`#8710`).
+    pub(super) fn add_chunk_for_geometry(
+        &mut self,
+        shift: u8,
+        base: u64,
+        chunk: InobtRec,
+        blocksize: u32,
+        inodesize: u16,
+    ) -> Result<()> {
+        if blocksize != 4096 || inodesize != 512 {
+            return Err(XfsError::UnsupportedVersion);
+        }
         let _ = validate_shift(shift)?;
         let chunk_off = u64::from(chunk.startino / 8);
         for half in 0u64..2 {
@@ -538,6 +559,33 @@ impl Owners {
 }
 
 #[cfg(test)]
+pub(super) fn tests_helper_ag(seqno: u32, length: u32) -> AgState {
+    AgState {
+        seqno,
+        length,
+        bnoroot: 0,
+        cntroot: 0,
+        bnolevel: 0,
+        cntlevel: 0,
+        flfirst: 0,
+        fllast: 0,
+        flcount: 0,
+        fl_blocks: Vec::new(),
+        free_tree: crate::extent::FreeExtentTree::new(0, 0),
+        inobt_root: 0,
+        inobt_level: 0,
+        finobt_root: 0,
+        finobt_level: 0,
+        inobt_recs: Vec::new(),
+        icount: 0,
+        ifree: 0,
+        newino: 0,
+        dirino: 0,
+        btreeblks: 0,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::extent::FreeExtentTree;
@@ -749,6 +797,27 @@ mod tests {
             o.add_metadata(20, MAX_MAPPINGS_PER_AG as u64, 1, 999_999, 0),
             Err(XfsError::NoSpace)
         );
+    }
+
+    #[test]
+    fn add_chunk_for_geometry_rejects_non_classic_sizes() {
+        let mut o = Owners::with_ag_count(1).unwrap();
+        let rec = InobtRec {
+            startino: 64,
+            holemask: 0,
+            count: 64,
+            freecount: 64,
+            free_bitmap: u64::MAX,
+        };
+        assert_eq!(
+            o.add_chunk_for_geometry(8, 0, rec, 8192, 512),
+            Err(XfsError::UnsupportedVersion)
+        );
+        assert_eq!(
+            o.add_chunk_for_geometry(8, 0, rec, 4096, 256),
+            Err(XfsError::UnsupportedVersion)
+        );
+        assert_eq!(o.add_chunk_for_geometry(8, 0, rec, 4096, 512), Ok(()));
     }
 }
 
