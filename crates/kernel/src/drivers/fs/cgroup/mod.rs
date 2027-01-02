@@ -39,7 +39,9 @@ impl CgroupHost for KernelCgroupHost {
     }
 
     fn tgid_exists(&self, tgid: u32) -> bool {
-        ThreadGroup::get(Tgid(tgid)).is_some()
+        ThreadGroup::get(Tgid(tgid)).is_some_and(|tg| {
+            *tg.state.lock_save_irq() == crate::process::thread_group::ProcessState::Running
+        })
     }
 
     fn task_tgid(&self, tid: u32) -> Option<u32> {

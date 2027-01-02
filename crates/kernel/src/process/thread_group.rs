@@ -270,6 +270,7 @@ impl ThreadGroup {
 
 impl Drop for ThreadGroup {
     fn drop(&mut self) {
+        // Idempotent backstop for thread groups dropped without running do_exit_group.
         cgroup::unregister_thread_group(self.tgid);
         TG_LIST.lock_save_irq().remove(&self.tgid);
     }
