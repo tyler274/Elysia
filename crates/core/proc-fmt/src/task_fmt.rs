@@ -552,6 +552,7 @@ mod tests {
         );
 
         let mut tiny = [0u8; 24];
+        let tiny_len = tiny.len();
         let long_path = "éééééééééééééééééééé";
         let truncated = format_fault_vma(
             0x10,
@@ -564,7 +565,7 @@ mod tests {
             false,
             &mut tiny,
         );
-        assert!(truncated.len() <= tiny.len());
+        assert!(truncated.len() <= tiny_len);
         assert!(truncated.starts_with("[0x0-0x100) path="));
     }
 }
