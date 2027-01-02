@@ -803,3 +803,47 @@ fn pt_hardlink_rename_overwrite_preserves_surviving_link() {
     assert_eq!(vol.statfs().expect("statfs after cleanup"), empty);
     vol.fsck_invariants().expect("final fsck");
 }
+
+#[test]
+fn pt_unlinked_pinned_dir_rejects_create_and_link() {
+    let mut vol = RootVolume::mount(MemBlockDevice::from_vec(format_native_2ag())).expect("mount");
+    let root = vol.superblock().expect("sb").rootino;
+    let empty = vol.statfs().expect("empty statfs");
+
+    let (dir, target) = vol
+        .transaction(|edit| {
+            let d = edit.mkdir(root, "gone", 0o755)?;
+            let f = edit.create(root, "target", 0o644)?;
+            Ok((d, f))
+        })
+        .expect("seed dir and target");
+
+    vol.pin(dir).expect("pin dir");
+    vol.transaction(|edit| edit.unlink(root, "gone"))
+        .expect("unlink pinned dir");
+    assert_eq!(vol.getattr(dir).expect("dir attr").nlink, 0);
+
+    assert_eq!(
+        vol.transaction(|edit| edit.create(dir, "child", 0o644)),
+        Err(XfsError::NotFound)
+    );
+    assert_eq!(
+        vol.transaction(|edit| edit.mkdir(dir, "subdir", 0o755)),
+        Err(XfsError::NotFound)
+    );
+    assert_eq!(
+        vol.transaction(|edit| edit.symlink(dir, "sym", "target")),
+        Err(XfsError::NotFound)
+    );
+    assert_eq!(
+        vol.transaction(|edit| edit.link(target, dir, "hard")),
+        Err(XfsError::NotFound)
+    );
+    vol.fsck_invariants().expect("fsck after rejected ops");
+
+    vol.close(dir).expect("close pinned unlinked dir");
+    vol.transaction(|edit| edit.unlink(root, "target"))
+        .expect("unlink target");
+    assert_eq!(vol.statfs().expect("statfs after cleanup"), empty);
+    vol.fsck_invariants().expect("final fsck");
+}

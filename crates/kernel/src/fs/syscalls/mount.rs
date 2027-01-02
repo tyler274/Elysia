@@ -612,12 +612,8 @@ pub async fn sys_move_mount(
         }
         file.inode().ok_or(KernelError::InvalidValue)?
     } else {
-        let (_, node, _, raw_from) =
-            resolve_tgt(ctx, fdfd, fpath, move_mount_from_at_flags(f)).await?;
-        let disp_from = display_mount_path(&t, &raw_from);
-        if let Ok((_, mid)) = VFS.resolve_with_mnt(Path::new(&disp_from), &t, true).await {
-            from_mnt = mid;
-        }
+        let (_, node, mid, _) = resolve_tgt(ctx, fdfd, fpath, move_mount_from_at_flags(f)).await?;
+        from_mnt = mid;
         node
     };
     let disp_to = display_mount_path(&t, &to_path);

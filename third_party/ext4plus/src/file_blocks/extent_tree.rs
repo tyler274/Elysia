@@ -2455,8 +2455,9 @@ impl ExtentTree {
             if committed_size > inode.size_in_bytes() {
                 let prev_size = inode.size_in_bytes();
                 let prev_inline = inode.inline_data();
+                let inline = self.to_bytes()?;
                 inode.set_size_in_bytes(committed_size);
-                inode.set_inline_data(self.to_bytes()?);
+                inode.set_inline_data(inline);
                 if let Err(err) = inode.write(&ext4).await {
                     inode.set_size_in_bytes(prev_size);
                     inode.set_inline_data(prev_inline);
