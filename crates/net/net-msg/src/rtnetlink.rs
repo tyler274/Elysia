@@ -634,6 +634,93 @@ pub fn parse_rtm_dellink(payload: &[u8]) -> Option<DelLinkTarget<'_>> {
     Some(DelLinkTarget::ByName(name))
 }
 
+/// Parses a unicast (non-dump) `RTM_GETLINK` payload into a [`DelLinkTarget`].
+///
+/// Prefers a non-zero `ifinfomsg.ifi_index`; otherwise falls back to
+/// NUL-trimmed `IFLA_IFNAME`. Rejects empty names and truncated headers.
+#[must_use]
+pub fn parse_rtm_getlink(payload: &[u8]) -> Option<DelLinkTarget<'_>> {
+    match parse_rtm_dellink(payload)? {
+        DelLinkTarget::ByName(b"") => None,
+        other => Some(other),
+    }
+}
+
+/// Returns `true` when `target` matches interface `(ifindex, name)`.
+#[must_use]
+pub fn link_target_matches(target: DelLinkTarget<'_>, ifindex: u32, name: &str) -> bool {
+    match target {
+        DelLinkTarget::ByIndex(idx) => idx == ifindex,
+        DelLinkTarget::ByName(raw) => raw == name.as_bytes(),
+    }
+}
+
+/// Parses a unicast (non-dump) `RTM_GETADDR` payload, returning the target
+/// interface index (`ifaddrmsg.ifa_index != 0`) for `AF_UNSPEC`, `AF_INET`,
+/// or `AF_INET6`.
+#[must_use]
+pub fn parse_rtm_getaddr(payload: &[u8]) -> Option<u32> {
+    if payload.len() < IFADDR_MSG_LEN {
+        return None;
+    }
+    let family = payload[0];
+    if family != 0 && family != AF_INET_NL && family != AF_INET6_NL {
+        return None;
+    }
+    let ifindex = u32::from_ne_bytes([payload[4], payload[5], payload[6], payload[7]]);
+    (ifindex != 0).then_some(ifindex)
+}
+
+/// Clears [`NLM_F_MULTI`] in an encoded netlink message header for unicast replies.
+pub fn clear_nlm_multi_flag(frame: &mut [u8]) {
+    if frame.len() >= NLMSG_HDR_LEN {
+        let flags = u16::from_ne_bytes([frame[6], frame[7]]) & !NLM_F_MULTI;
+        frame[6..8].copy_from_slice(&flags.to_ne_bytes());
+    }
+}
+
+/// Encodes an `RTM_NEWLINK` frame when `link` matches `filter`.
+///
+/// Dump requests (`filter == None`) retain [`NLM_F_MULTI`]; unicast requests
+/// (`filter == Some(_)`) clear [`NLM_F_MULTI`].
+#[must_use]
+pub fn encode_rtm_newlink_for(
+    seq: u32,
+    pid: u32,
+    link: LinkSpec<'_>,
+    filter: Option<DelLinkTarget<'_>>,
+) -> Option<Vec<u8>> {
+    if filter.is_some_and(|t| !link_target_matches(t, link.ifindex, link.name)) {
+        return None;
+    }
+    let mut msg = encode_rtm_newlink(seq, pid, link);
+    if filter.is_some() {
+        clear_nlm_multi_flag(&mut msg);
+    }
+    Some(msg)
+}
+
+/// Encodes an IPv4 `RTM_NEWADDR` frame when `entry.ifindex` matches `filter`.
+///
+/// Dump requests (`filter == None`) retain [`NLM_F_MULTI`]; unicast requests
+/// (`filter == Some(_)`) clear [`NLM_F_MULTI`].
+#[must_use]
+pub fn encode_rtm_newaddr_v4_for(
+    seq: u32,
+    pid: u32,
+    entry: Ipv4AddrSpec<'_>,
+    filter: Option<u32>,
+) -> Option<Vec<u8>> {
+    if filter.is_some_and(|idx| idx != entry.ifindex) {
+        return None;
+    }
+    let mut msg = encode_rtm_newaddr_v4(seq, pid, entry);
+    if filter.is_some() {
+        clear_nlm_multi_flag(&mut msg);
+    }
+    Some(msg)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -935,6 +1022,95 @@ mod tests {
         assert_eq!(parse_rtm_newaddr(&v4), None);
         assert_eq!(parse_rtm_newaddr(&[0u8; 4]), None);
     }
+
+    #[test]
+    fn parses_rtm_getlink_and_rtm_getaddr_unicast() {
+        let mut by_name = vec![0u8; IFINFO_MSG_LEN];
+        push_nlattr(&mut by_name, IFLA_IFNAME, b"lo\0");
+        let target = parse_rtm_getlink(&by_name).unwrap();
+        assert_eq!(target, DelLinkTarget::ByName(b"lo"));
+        assert!(link_target_matches(target, 1, "lo"));
+        assert!(!link_target_matches(target, 2, "eth0"));
+
+        let mut by_idx = vec![0u8; IFINFO_MSG_LEN];
+        by_idx[4..8].copy_from_slice(&1u32.to_ne_bytes());
+        let idx_target = parse_rtm_getlink(&by_idx).unwrap();
+        assert_eq!(idx_target, DelLinkTarget::ByIndex(1));
+        assert!(link_target_matches(idx_target, 1, "lo"));
+        assert!(!link_target_matches(idx_target, 2, "eth0"));
+
+        let mut empty_name = vec![0u8; IFINFO_MSG_LEN];
+        push_nlattr(&mut empty_name, IFLA_IFNAME, b"\0");
+        assert_eq!(parse_rtm_getlink(&empty_name), None);
+        assert_eq!(parse_rtm_getlink(&[0u8; 4]), None);
+
+        let mut getaddr = vec![0u8; IFADDR_MSG_LEN];
+        getaddr[0] = AF_INET_NL;
+        getaddr[4..8].copy_from_slice(&1u32.to_ne_bytes());
+        assert_eq!(parse_rtm_getaddr(&getaddr), Some(1));
+        getaddr[0] = AF_INET6_NL;
+        assert_eq!(parse_rtm_getaddr(&getaddr), Some(1));
+        getaddr[0] = 0;
+        assert_eq!(parse_rtm_getaddr(&getaddr), Some(1));
+        getaddr[0] = 99;
+        assert_eq!(parse_rtm_getaddr(&getaddr), None);
+        getaddr[0] = AF_INET_NL;
+        getaddr[4..8].copy_from_slice(&0u32.to_ne_bytes());
+        assert_eq!(parse_rtm_getaddr(&getaddr), None);
+        assert_eq!(parse_rtm_getaddr(&[0u8; 4]), None);
+
+        let mut link_msg = encode_rtm_newlink(
+            5,
+            9,
+            LinkSpec {
+                ifindex: 1,
+                ifi_type: ARPHRD_LOOPBACK,
+                flags: IFF_UP | IFF_LOOPBACK | IFF_RUNNING,
+                name: "lo",
+                mtu: 65536,
+                operstate: IF_OPER_UNKNOWN,
+                address: Some([0; 6]),
+                broadcast: Some([0; 6]),
+            },
+        );
+        assert_ne!(decode_nlmsg_hdr(&link_msg).unwrap().flags & NLM_F_MULTI, 0);
+        clear_nlm_multi_flag(&mut link_msg);
+        assert_eq!(decode_nlmsg_hdr(&link_msg).unwrap().flags & NLM_F_MULTI, 0);
+
+        let lo_spec = LinkSpec {
+            ifindex: 1,
+            ifi_type: ARPHRD_LOOPBACK,
+            flags: IFF_UP | IFF_LOOPBACK | IFF_RUNNING,
+            name: "lo",
+            mtu: 65536,
+            operstate: IF_OPER_UNKNOWN,
+            address: Some([0; 6]),
+            broadcast: Some([0; 6]),
+        };
+        let dump_link = encode_rtm_newlink_for(5, 9, lo_spec, None).unwrap();
+        assert_ne!(decode_nlmsg_hdr(&dump_link).unwrap().flags & NLM_F_MULTI, 0);
+        let uni_link = encode_rtm_newlink_for(5, 9, lo_spec, Some(target)).unwrap();
+        assert_eq!(decode_nlmsg_hdr(&uni_link).unwrap().flags & NLM_F_MULTI, 0);
+        assert_eq!(
+            encode_rtm_newlink_for(5, 9, lo_spec, Some(DelLinkTarget::ByIndex(2))),
+            None
+        );
+
+        let lo_addr = Ipv4AddrSpec {
+            ifindex: 1,
+            addr: [127, 0, 0, 1],
+            prefix_len: 8,
+            scope: RT_SCOPE_HOST,
+            flags: IFA_F_PERMANENT,
+            label: "lo",
+            broadcast: None,
+        };
+        let dump_addr = encode_rtm_newaddr_v4_for(6, 9, lo_addr, None).unwrap();
+        assert_ne!(decode_nlmsg_hdr(&dump_addr).unwrap().flags & NLM_F_MULTI, 0);
+        let uni_addr = encode_rtm_newaddr_v4_for(6, 9, lo_addr, Some(1)).unwrap();
+        assert_eq!(decode_nlmsg_hdr(&uni_addr).unwrap().flags & NLM_F_MULTI, 0);
+        assert_eq!(encode_rtm_newaddr_v4_for(6, 9, lo_addr, Some(2)), None);
+    }
 }
 
 #[cfg(kani)]
@@ -987,5 +1163,36 @@ mod kani_proofs {
             None => assert_eq!(ifi_index, 0),
             Some(_) => panic!("unexpected variant without TLVs"),
         }
+    }
+
+    #[kani::proof]
+    fn kani_parse_rtm_getaddr_requires_nonzero_index() {
+        let mut buf = [0u8; IFADDR_MSG_LEN];
+        let family: u8 = kani::any();
+        let ifindex: u32 = kani::any();
+        buf[0] = family;
+        buf[4..8].copy_from_slice(&ifindex.to_ne_bytes());
+        match parse_rtm_getaddr(&buf) {
+            Some(idx) => {
+                assert!(idx != 0);
+                assert_eq!(idx, ifindex);
+                assert!(family == 0 || family == AF_INET_NL || family == AF_INET6_NL);
+            }
+            None => {
+                assert!(
+                    ifindex == 0 || (family != 0 && family != AF_INET_NL && family != AF_INET6_NL)
+                );
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_clear_nlm_multi_flag_clears_only_multi() {
+        let mut hdr = [0u8; NLMSG_HDR_LEN];
+        let flags: u16 = kani::any();
+        hdr[6..8].copy_from_slice(&flags.to_ne_bytes());
+        clear_nlm_multi_flag(&mut hdr);
+        let after = u16::from_ne_bytes([hdr[6], hdr[7]]);
+        assert_eq!(after, flags & !NLM_F_MULTI);
     }
 }

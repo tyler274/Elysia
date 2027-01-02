@@ -126,9 +126,9 @@ use net_msg::rtnetlink::{
     IFF_LOWER_UP, IFF_MULTICAST, IFF_RUNNING, IFF_UP, Ipv4AddrSpec, Ipv4RouteSpec, LinkSpec,
     NLM_F_ACK, NLM_F_DUMP, NLM_F_EXCL, NLMSG_HDR_LEN, NewLinkOp, RT_SCOPE_HOST, RT_SCOPE_UNIVERSE,
     RTM_DELLINK, RTM_GETADDR, RTM_GETLINK, RTM_GETROUTE, RTM_NEWADDR, RTM_NEWLINK,
-    decode_nlmsg_hdr, encode_nlmsg_done, encode_nlmsg_error_for_req, encode_rtm_newaddr_v4,
-    encode_rtm_newlink, encode_rtm_newroute_v4, ipv4_broadcast, is_lo_addr_match,
-    parse_rtm_dellink, parse_rtm_newaddr, parse_rtm_newlink,
+    decode_nlmsg_hdr, encode_nlmsg_done, encode_nlmsg_error_for_req, encode_rtm_newaddr_v4_for,
+    encode_rtm_newlink_for, encode_rtm_newroute_v4, ipv4_broadcast, is_lo_addr_match,
+    parse_rtm_dellink, parse_rtm_getaddr, parse_rtm_getlink, parse_rtm_newaddr, parse_rtm_newlink,
 };
 
 fn kernel_err_to_nlerrno(err: KernelError) -> i32 {
@@ -177,7 +177,7 @@ pub(crate) const fn nl_addr(pid: u32) -> SockAddr {
 
 /// Pure-safe `NETLINK_ROUTE` socket supporting `RTM_NEWLINK` (`veth` pairs,
 /// software `bridge` creation, and `IFLA_MASTER` port attachment),
-/// `RTM_DELLINK`, and `NLM_F_DUMP` termination for `RTM_GET{LINK,ADDR,ROUTE}`.
+/// `RTM_DELLINK`, and dump/unicast `RTM_GET{LINK,ADDR}` plus `RTM_GETROUTE` dump.
 pub struct RtNetlinkSocket {
     bound_pid: SpinLock<u32>,
     net_ns: Option<Arc<crate::net::NetNsState>>,
@@ -301,46 +301,40 @@ impl RtNetlinkSocket {
         }
     }
 
-    fn dump_links(&self, seq: u32, reply_pid: u32) {
+    fn emit_links(&self, seq: u32, reply_pid: u32, filter: Option<DelLinkTarget<'_>>) -> bool {
+        let mut matched = false;
+        let mut push = |spec: LinkSpec<'_>| {
+            if let Some(msg) = encode_rtm_newlink_for(seq, reply_pid, spec, filter) {
+                self.enqueue_rx(msg);
+                matched = true;
+            }
+        };
         let (lo_flags, lo_mtu) = self.with_lo_ns(|st| (st.lo_flags() as u32, st.lo_mtu()));
-        let lo = encode_rtm_newlink(
-            seq,
-            reply_pid,
-            LinkSpec {
-                ifindex: clone::net_ns::LO_IFINDEX,
-                ifi_type: ARPHRD_LOOPBACK,
-                flags: lo_flags,
-                name: "lo",
-                mtu: lo_mtu,
-                operstate: IF_OPER_UNKNOWN,
-                address: Some([0; 6]),
-                broadcast: Some([0; 6]),
-            },
-        );
-        self.enqueue_rx(lo);
-
+        push(LinkSpec {
+            ifindex: clone::net_ns::LO_IFINDEX,
+            ifi_type: ARPHRD_LOOPBACK,
+            flags: lo_flags,
+            name: "lo",
+            mtu: lo_mtu,
+            operstate: IF_OPER_UNKNOWN,
+            address: Some([0; 6]),
+            broadcast: Some([0; 6]),
+        });
         if self.net_ns.is_some() {
-            return;
+            return matched;
         }
-
         if let Some((_, _, mac)) = crate::net::primary_ipv4_config() {
-            let eth = encode_rtm_newlink(
-                seq,
-                reply_pid,
-                LinkSpec {
-                    ifindex: 2,
-                    ifi_type: ARPHRD_ETHER,
-                    flags: IFF_UP | IFF_BROADCAST | IFF_RUNNING | IFF_MULTICAST | IFF_LOWER_UP,
-                    name: "eth0",
-                    mtu: 1500,
-                    operstate: IF_OPER_UP,
-                    address: Some(mac),
-                    broadcast: Some([0xff; 6]),
-                },
-            );
-            self.enqueue_rx(eth);
+            push(LinkSpec {
+                ifindex: 2,
+                ifi_type: ARPHRD_ETHER,
+                flags: IFF_UP | IFF_BROADCAST | IFF_RUNNING | IFF_MULTICAST | IFF_LOWER_UP,
+                name: "eth0",
+                mtu: 1500,
+                operstate: IF_OPER_UP,
+                address: Some(mac),
+                broadcast: Some([0xff; 6]),
+            });
         }
-
         let mut vifs = [None; MAX_VNET_IFS];
         let n = VNET_TABLE.lock_save_irq().snapshot(&mut vifs);
         for iface in vifs.into_iter().take(n).flatten() {
@@ -362,64 +356,56 @@ impl RtNetlinkSocket {
                 CarrierState::LowerLayerDown => IF_OPER_LOWERLAYERDOWN,
                 CarrierState::AdminDown => IF_OPER_DOWN,
             };
-            let msg = encode_rtm_newlink(
-                seq,
-                reply_pid,
-                LinkSpec {
-                    ifindex: iface.ifindex,
-                    ifi_type,
-                    flags: iface.flags,
-                    name,
-                    mtu: iface.mtu,
-                    operstate,
-                    address: None,
-                    broadcast: None,
-                },
-            );
-            self.enqueue_rx(msg);
+            push(LinkSpec {
+                ifindex: iface.ifindex,
+                ifi_type,
+                flags: iface.flags,
+                name,
+                mtu: iface.mtu,
+                operstate,
+                address: None,
+                broadcast: None,
+            });
         }
+        matched
     }
 
-    fn dump_addrs(&self, seq: u32, reply_pid: u32) {
+    fn emit_addrs(&self, seq: u32, reply_pid: u32, filter: Option<u32>) -> bool {
+        let mut matched = false;
+        let mut push = |spec: Ipv4AddrSpec<'_>| {
+            if let Some(msg) = encode_rtm_newaddr_v4_for(seq, reply_pid, spec, filter) {
+                self.enqueue_rx(msg);
+                matched = true;
+            }
+        };
         let (lo_addr, lo_prefix) = self.with_lo_ns(|st| (st.lo_ipv4(), st.lo_prefix_len()));
-        let lo = encode_rtm_newaddr_v4(
-            seq,
-            reply_pid,
-            Ipv4AddrSpec {
-                ifindex: clone::net_ns::LO_IFINDEX,
-                addr: lo_addr,
-                prefix_len: lo_prefix,
-                scope: RT_SCOPE_HOST,
-                flags: IFA_F_PERMANENT,
-                label: "lo",
-                broadcast: None,
-            },
-        );
-        self.enqueue_rx(lo);
-
+        push(Ipv4AddrSpec {
+            ifindex: clone::net_ns::LO_IFINDEX,
+            addr: lo_addr,
+            prefix_len: lo_prefix,
+            scope: RT_SCOPE_HOST,
+            flags: IFA_F_PERMANENT,
+            label: "lo",
+            broadcast: None,
+        });
         if self.net_ns.is_some() {
-            return;
+            return matched;
         }
-
         if let Some((addr, prefix_len, _)) = crate::net::primary_ipv4_config()
             && addr != [0, 0, 0, 0]
             && !(addr[0] == 169 && addr[1] == 254)
         {
-            let eth = encode_rtm_newaddr_v4(
-                seq,
-                reply_pid,
-                Ipv4AddrSpec {
-                    ifindex: 2,
-                    addr,
-                    prefix_len,
-                    scope: RT_SCOPE_UNIVERSE,
-                    flags: IFA_F_PERMANENT,
-                    label: "eth0",
-                    broadcast: ipv4_broadcast(addr, prefix_len),
-                },
-            );
-            self.enqueue_rx(eth);
+            push(Ipv4AddrSpec {
+                ifindex: 2,
+                addr,
+                prefix_len,
+                scope: RT_SCOPE_UNIVERSE,
+                flags: IFA_F_PERMANENT,
+                label: "eth0",
+                broadcast: ipv4_broadcast(addr, prefix_len),
+            });
         }
+        matched
     }
 
     fn dump_routes(&self, seq: u32, reply_pid: u32) {
@@ -481,8 +467,8 @@ impl RtNetlinkSocket {
             && (hdr.flags & NLM_F_DUMP) == NLM_F_DUMP
         {
             match hdr.msg_type {
-                RTM_GETLINK => self.dump_links(hdr.seq, reply_pid),
-                RTM_GETADDR => self.dump_addrs(hdr.seq, reply_pid),
+                RTM_GETLINK => _ = self.emit_links(hdr.seq, reply_pid, None),
+                RTM_GETADDR => _ = self.emit_addrs(hdr.seq, reply_pid, None),
                 RTM_GETROUTE => self.dump_routes(hdr.seq, reply_pid),
                 _ => {}
             }
@@ -493,6 +479,16 @@ impl RtNetlinkSocket {
             RTM_NEWLINK => self.handle_rtm_newlink(payload),
             RTM_NEWADDR => self.handle_rtm_newaddr(payload, hdr.flags),
             RTM_DELLINK => self.handle_rtm_dellink(payload),
+            RTM_GETLINK => match parse_rtm_getlink(payload) {
+                Some(t) if self.emit_links(hdr.seq, reply_pid, Some(t)) => return Ok(count),
+                Some(_) => Err(KernelError::Fs(FsError::NotFound)),
+                None => Err(KernelError::InvalidValue),
+            },
+            RTM_GETADDR => match parse_rtm_getaddr(payload) {
+                Some(idx) if self.emit_addrs(hdr.seq, reply_pid, Some(idx)) => return Ok(count),
+                Some(_) => Err(KernelError::Fs(FsError::NotFound)),
+                None => Err(KernelError::InvalidValue),
+            },
             _ => Err(KernelError::NotSupported),
         };
         let req_hdr: [u8; NLMSG_HDR_LEN] = raw[..NLMSG_HDR_LEN].try_into().unwrap();
