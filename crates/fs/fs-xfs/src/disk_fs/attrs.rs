@@ -126,13 +126,25 @@ impl LeafByteMask {
         }
         let first_word = start >> 6;
         let last_word = (end - 1) >> 6;
-        for word in first_word..=last_word {
-            if (self.words[word] & Self::word_mask(word, first_word, last_word, start, end)) != 0 {
+        for (word, slot) in self
+            .words
+            .iter()
+            .enumerate()
+            .take(last_word + 1)
+            .skip(first_word)
+        {
+            if (slot & Self::word_mask(word, first_word, last_word, start, end)) != 0 {
                 return Err(XfsError::InvalidGeometry);
             }
         }
-        for word in first_word..=last_word {
-            self.words[word] |= Self::word_mask(word, first_word, last_word, start, end);
+        for (word, slot) in self
+            .words
+            .iter_mut()
+            .enumerate()
+            .take(last_word + 1)
+            .skip(first_word)
+        {
+            *slot |= Self::word_mask(word, first_word, last_word, start, end);
         }
         Ok(())
     }
