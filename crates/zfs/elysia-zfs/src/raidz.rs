@@ -2588,12 +2588,13 @@ mod tests {
         raidz.set_col_faulted(1, true).unwrap();
         assert_eq!(raidz.clear_vdev_labels(), Ok(3 * VDEV_LABELS));
 
+        let aligned = aligned_vdev_size(dev_size).unwrap();
         for col in [0usize, 2, 3] {
             let bytes = raidz.disk(col).unwrap().as_slice();
             for idx in 0..VDEV_LABELS {
-                let pad_off = vdev_label_offset(dev_size, idx, 0).unwrap() as usize;
+                let pad_off = vdev_label_offset(aligned, idx, 0).unwrap() as usize;
                 let phys_off =
-                    vdev_label_offset(dev_size, idx, VDEV_PHYS_OFFSET as u64).unwrap() as usize;
+                    vdev_label_offset(aligned, idx, VDEV_PHYS_OFFSET as u64).unwrap() as usize;
                 assert!(bytes[pad_off..phys_off].iter().all(|&b| b == 0xA5));
                 assert!(
                     bytes[phys_off..pad_off + VDEV_LABEL_SIZE]
@@ -2629,8 +2630,7 @@ mod tests {
         ));
         for col in [0usize, 2] {
             let bytes = partial.disk(col).unwrap().as_slice();
-            let phys_off =
-                vdev_label_offset(dev_size, 0, VDEV_PHYS_OFFSET as u64).unwrap() as usize;
+            let phys_off = vdev_label_offset(aligned, 0, VDEV_PHYS_OFFSET as u64).unwrap() as usize;
             assert!(bytes[phys_off..VDEV_LABEL_SIZE].iter().all(|&b| b == 0));
         }
     }
