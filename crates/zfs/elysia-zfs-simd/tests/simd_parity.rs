@@ -99,6 +99,7 @@ fn simd_parity_on_real_openzfs_blocks() {
     }
 }
 
+#[cfg(feature = "std")]
 #[test]
 fn simd_accel_trait_drives_encrypted_txg_writer_and_reader() {
     use elysia_zfs::{SliceDevice, VecDevice, ZfsDatasetWriter, scrub_pool_with_keys};

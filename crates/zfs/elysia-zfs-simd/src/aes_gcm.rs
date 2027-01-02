@@ -9,6 +9,23 @@ use elysia_zfs::error::ZfsError;
 
 use crate::cpuid::CpuSimdCaps;
 
+/// Maximum plaintext/ciphertext byte length allowed by NIST SP 800-38D AES-GCM
+/// (`(2^32 - 2) * 16` bytes) so the 32-bit CTR block counter starting at `2` never wraps.
+pub const MAX_GCM_PLAINTEXT_BYTES: u64 = ((1u64 << 32) - 2) * 16;
+
+/// Returns `true` when `len` fits within [`MAX_GCM_PLAINTEXT_BYTES`] without 32-bit CTR wrap.
+#[must_use]
+pub const fn validate_gcm_payload_len(len: u64) -> bool {
+    len <= MAX_GCM_PLAINTEXT_BYTES
+}
+
+#[inline]
+fn zeroize_bytes(buf: &mut [u8]) {
+    buf.fill(0);
+    core::hint::black_box(buf.as_slice());
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
 /// AES-GCM encrypt using `VAES`/`AES-NI` + `PCLMULQDQ` when available in `caps`.
 pub fn aes_gcm_encrypt_simd(
     key: &[u8],
@@ -24,18 +41,25 @@ pub fn aes_gcm_encrypt_simd(
             actual: ciphertext_out.len(),
         });
     }
+    if !validate_gcm_payload_len(plaintext.len() as u64) {
+        return Err(ZfsError::InvalidBufferLength {
+            expected: MAX_GCM_PLAINTEXT_BYTES.min(usize::MAX as u64) as usize,
+            actual: plaintext.len(),
+        });
+    }
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if key.len() == 32 && caps.aes_ni_pclmul {
         let mut k32 = [0u8; 32];
         k32.copy_from_slice(key);
-        if caps.vaes_avx512 && plaintext.len() >= 64 {
+        let tag = if caps.vaes_avx512 && plaintext.len() >= 64 {
             // SAFETY: `caps.vaes_avx512` guarantees VAES + VPCLMULQDQ + AVX-512F/VL/BW/DQ + XCR0 ZMM.
-            return Ok(unsafe {
-                aes256_gcm_encrypt_vaes(&k32, iv, aad, plaintext, ciphertext_out)
-            });
-        }
-        // SAFETY: `caps.aes_ni_pclmul` guarantees AES-NI + PCLMULQDQ + SSE4.1 + SSSE3.
-        return Ok(unsafe { aes256_gcm_encrypt_aesni(&k32, iv, aad, plaintext, ciphertext_out) });
+            unsafe { aes256_gcm_encrypt_vaes(&k32, iv, aad, plaintext, ciphertext_out) }
+        } else {
+            // SAFETY: `caps.aes_ni_pclmul` guarantees AES-NI + PCLMULQDQ + SSE4.1 + SSSE3.
+            unsafe { aes256_gcm_encrypt_aesni(&k32, iv, aad, plaintext, ciphertext_out) }
+        };
+        zeroize_bytes(&mut k32);
+        return Ok(tag);
     }
     let _ = caps;
     aes_gcm_encrypt(key, iv, aad, plaintext, ciphertext_out)
@@ -60,6 +84,12 @@ pub fn aes_gcm_decrypt_simd(
             actual: plaintext_out.len(),
         });
     }
+    if !validate_gcm_payload_len(ciphertext.len() as u64) {
+        return Err(ZfsError::InvalidBufferLength {
+            expected: MAX_GCM_PLAINTEXT_BYTES.min(usize::MAX as u64) as usize,
+            actual: ciphertext.len(),
+        });
+    }
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if key.len() == 32 && caps.aes_ni_pclmul {
         let mut k32 = [0u8; 32];
@@ -71,8 +101,9 @@ pub fn aes_gcm_decrypt_simd(
             // SAFETY: `caps.aes_ni_pclmul` guarantees AES-NI + PCLMULQDQ + SSE4.1 + SSSE3.
             unsafe { aes256_gcm_decrypt_aesni(&k32, iv, aad, ciphertext, tag, plaintext_out) }
         };
+        zeroize_bytes(&mut k32);
         if !ok {
-            plaintext_out.fill(0);
+            zeroize_bytes(plaintext_out);
             return Err(ZfsError::MacVerificationFailed);
         }
         return Ok(());
@@ -92,12 +123,19 @@ pub const fn plan_vaes_quad_blocks(len: usize) -> (usize, usize) {
 mod hw {
     use core::arch::x86_64::{
         __m128i, _mm_aesenc_si128, _mm_aesenclast_si128, _mm_aeskeygenassist_si128, _mm_and_si128,
-        _mm_clmulepi64_si128, _mm_loadu_si128, _mm_set_epi32, _mm_setr_epi8, _mm_setzero_si128,
-        _mm_shuffle_epi8, _mm_shuffle_epi32, _mm_slli_epi32, _mm_slli_si128, _mm_srli_epi32,
-        _mm_srli_si128, _mm_storeu_si128, _mm_xor_si128,
+        _mm_clmulepi64_si128, _mm_loadu_si128, _mm_setr_epi8, _mm_setzero_si128, _mm_shuffle_epi8,
+        _mm_shuffle_epi32, _mm_slli_epi32, _mm_slli_si128, _mm_srli_epi32, _mm_srli_si128,
+        _mm_storeu_si128, _mm_xor_si128,
     };
 
     use elysia_zfs::crypto::ct_eq_16;
+
+    #[inline]
+    fn zeroize_m128i_keys(rk: &mut [__m128i; 15]) {
+        rk.fill(_mm_setzero_si128());
+        core::hint::black_box(&*rk);
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
 
     /// # Safety
     ///
@@ -325,6 +363,7 @@ mod hw {
             for i in 0..(src.len() - off) {
                 dst[off + i] = src[off + i] ^ ks_bytes[i];
             }
+            super::zeroize_bytes(&mut ks_bytes);
         }
     }
 
@@ -338,10 +377,10 @@ mod hw {
     unsafe fn ctr_xor_vaes(rk: &[__m128i; 15], iv: &[u8; 12], src: &[u8], dst: &mut [u8]) {
         use core::arch::x86_64::{
             _mm512_aesenc_epi128, _mm512_aesenclast_epi128, _mm512_broadcast_i32x4,
-            _mm512_loadu_si512, _mm512_storeu_si512, _mm512_xor_si512,
+            _mm512_loadu_si512, _mm512_setzero_si512, _mm512_storeu_si512, _mm512_xor_si512,
         };
 
-        let rk512: [_; 15] = core::array::from_fn(|i| _mm512_broadcast_i32x4(rk[i]));
+        let mut rk512: [_; 15] = core::array::from_fn(|i| _mm512_broadcast_i32x4(rk[i]));
 
         let (quads, tail_off) = super::plan_vaes_quad_blocks(src.len());
         let mut ctr = 2u32;
@@ -377,6 +416,9 @@ mod hw {
             // and `src`/`dst` slices share the same tail bounds.
             unsafe { ctr_xor_aesni(rk, iv, ctr, &src[tail_off..], &mut dst[tail_off..]) };
         }
+        rk512.fill(_mm512_setzero_si512());
+        core::hint::black_box(&rk512);
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 
     /// # Safety
@@ -393,7 +435,7 @@ mod hw {
         // SAFETY: This function enables `aes,pclmulqdq,sse4.1,ssse3` via
         // `#[target_feature]`; callers ensure `pt.len() == ct_out.len()` and
         // `j0`/`mask` are 16-byte buffers.
-        let tag = unsafe {
+        let (mut rk, tag) = unsafe {
             let rk = expand_aes256_keys(key);
             let h_be = aes256_encrypt_block(&rk, _mm_setzero_si128());
             ctr_xor_aesni(&rk, iv, 2, pt, ct_out);
@@ -409,9 +451,9 @@ mod hw {
             for i in 0..16 {
                 tag[i] ^= mask[i];
             }
-            tag
+            (rk, tag)
         };
-        let _ = _mm_set_epi32(0, 0, 0, 0);
+        zeroize_m128i_keys(&mut rk);
         tag
     }
 
@@ -430,7 +472,7 @@ mod hw {
         // SAFETY: This function enables `aes,pclmulqdq,sse4.1,ssse3` via
         // `#[target_feature]`; callers ensure `ct.len() == pt_out.len()` and
         // `j0`/`mask` are 16-byte buffers.
-        unsafe {
+        let (mut rk, ok) = unsafe {
             let rk = expand_aes256_keys(key);
             let h_be = aes256_encrypt_block(&rk, _mm_setzero_si128());
 
@@ -445,12 +487,14 @@ mod hw {
             for i in 0..16 {
                 expected[i] ^= mask[i];
             }
-            if !ct_eq_16(&expected, tag) {
-                return false;
+            let ok = ct_eq_16(&expected, tag);
+            if ok {
+                ctr_xor_aesni(&rk, iv, 2, ct, pt_out);
             }
-            ctr_xor_aesni(&rk, iv, 2, ct, pt_out);
-            true
-        }
+            (rk, ok)
+        };
+        zeroize_m128i_keys(&mut rk);
+        ok
     }
 
     /// # Safety
@@ -469,7 +513,7 @@ mod hw {
     ) -> [u8; 16] {
         // SAFETY: This function enables the full VAES/AVX-512/AES-NI/PCLMULQDQ
         // feature set via `#[target_feature]`; callers ensure `pt.len() == ct_out.len()`.
-        unsafe {
+        let (mut rk, tag) = unsafe {
             let rk = expand_aes256_keys(key);
             let h_be = aes256_encrypt_block(&rk, _mm_setzero_si128());
             ctr_xor_vaes(&rk, iv, pt, ct_out);
@@ -485,8 +529,10 @@ mod hw {
             for i in 0..16 {
                 tag[i] ^= mask[i];
             }
-            tag
-        }
+            (rk, tag)
+        };
+        zeroize_m128i_keys(&mut rk);
+        tag
     }
 
     /// # Safety
@@ -506,7 +552,7 @@ mod hw {
     ) -> bool {
         // SAFETY: This function enables the full VAES/AVX-512/AES-NI/PCLMULQDQ
         // feature set via `#[target_feature]`; callers ensure `ct.len() == pt_out.len()`.
-        unsafe {
+        let (mut rk, ok) = unsafe {
             let rk = expand_aes256_keys(key);
             let h_be = aes256_encrypt_block(&rk, _mm_setzero_si128());
 
@@ -521,12 +567,14 @@ mod hw {
             for i in 0..16 {
                 expected[i] ^= mask[i];
             }
-            if !ct_eq_16(&expected, tag) {
-                return false;
+            let ok = ct_eq_16(&expected, tag);
+            if ok {
+                ctr_xor_vaes(&rk, iv, ct, pt_out);
             }
-            ctr_xor_vaes(&rk, iv, ct, pt_out);
-            true
-        }
+            (rk, ok)
+        };
+        zeroize_m128i_keys(&mut rk);
+        ok
     }
 }
 

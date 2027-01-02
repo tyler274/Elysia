@@ -108,14 +108,27 @@ pub trait ZcpSyncHost {
     fn sync_rollback(&mut self, dataset: &str) -> Result<(), ZcpError>;
 }
 
-fn validate_name(path: &str) -> Result<(), ZcpError> {
+/// Validates a ZCP dataset, snapshot, or bookmark name against length,
+/// control-character, slash-structure, and dot-segment traversal rules.
+pub fn validate_name(path: &str) -> Result<(), ZcpError> {
     if path.is_empty() {
         return Err(ZcpError::InvalidArg);
     }
     if path.len() > ZCP_MAX_DATASET_LEN {
         return Err(ZcpError::NameTooLong);
     }
-    if path.bytes().any(|b| b == 0 || b == b' ' || b == b'\n') {
+    if path.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err(ZcpError::InvalidArg);
+    }
+    if path.starts_with('/') || path.ends_with('/') || path.contains("//") {
+        return Err(ZcpError::InvalidArg);
+    }
+    let ds_part = path.split(['@', '#']).next().unwrap_or(path);
+    if ds_part.is_empty()
+        || ds_part
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
         return Err(ZcpError::InvalidArg);
     }
     Ok(())

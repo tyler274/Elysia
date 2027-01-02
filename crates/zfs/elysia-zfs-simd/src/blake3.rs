@@ -51,6 +51,14 @@ pub fn blake3_hash_simd(input: &[u8], caps: CpuSimdCaps) -> [u8; 32] {
     blake3_hash(input)
 }
 
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+#[inline]
+fn zeroize_u32s(buf: &mut [u32]) {
+    buf.fill(0);
+    core::hint::black_box(buf.as_slice());
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
 /// Compute a 32-byte keyed BLAKE3 hash using `AVX-512F` 16-way chunk compression when available.
 #[must_use]
 pub fn blake3_keyed_hash_simd(key: &[u8; 32], input: &[u8], caps: CpuSimdCaps) -> [u8; 32] {
@@ -62,7 +70,9 @@ pub fn blake3_keyed_hash_simd(key: &[u8; 32], input: &[u8], caps: CpuSimdCaps) -
             *slot = u32::from_le_bytes([key[b], key[b + 1], key[b + 2], key[b + 3]]);
         }
         // SAFETY: `caps.avx512_full` guarantees AVX-512F/DQ/BW/VL and OS XCR0 ZMM state.
-        return unsafe { blake3_hash_avx512(&kw, KEYED_HASH, input) };
+        let out = unsafe { blake3_hash_avx512(&kw, KEYED_HASH, input) };
+        zeroize_u32s(&mut kw);
+        return out;
     }
     let _ = caps;
     blake3_keyed_hash(key, input)
@@ -469,5 +479,11 @@ unsafe fn blake3_hash_avx512(key_words: &[u32; 8], base_flags: u32, input: &[u8]
         right = parent_cv(&left, &right, key_words, base_flags);
     }
     let left = cv_stack[0];
-    parent_root_bytes(&left, &right, key_words, base_flags)
+    let out = parent_root_bytes(&left, &right, key_words, base_flags);
+    if (base_flags & KEYED_HASH) != 0 {
+        for entry in &mut cv_stack {
+            zeroize_u32s(entry);
+        }
+    }
+    out
 }

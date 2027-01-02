@@ -128,3 +128,27 @@ fn kani_zcp_error_errno_strictly_negative() {
     assert!(err.to_lua_errno() > 0);
     assert_eq!(err.to_lua_errno(), -(err.to_errno() as i64));
 }
+
+#[kani::proof]
+fn kani_zcp_validate_name_rejects_invalid_bytes_and_slashes() {
+    let raw: [u8; 4] = kani::any();
+    let len: usize = kani::any();
+    if len <= raw.len()
+        && let Ok(name) = core::str::from_utf8(&raw[..len])
+        && crate::host::validate_name(name).is_ok()
+    {
+        assert!(!name.is_empty());
+        assert!(!name.starts_with('/'));
+        assert!(!name.ends_with('/'));
+        assert!(!name.contains("//"));
+        let mut i = 0usize;
+        while i < len {
+            assert!(raw[i] > 0x20 && raw[i] != 0x7f);
+            i += 1;
+        }
+        let ds_part = name.split(['@', '#']).next().unwrap_or(name);
+        assert!(!ds_part.is_empty());
+        assert!(ds_part != ".");
+        assert!(ds_part != "..");
+    }
+}

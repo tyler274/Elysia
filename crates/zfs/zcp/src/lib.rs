@@ -26,7 +26,9 @@ pub mod value;
 mod kani_proofs;
 
 pub use eval::{ZcpOutcome, eval_program, eval_program_dry_run};
-pub use host::{MemoryZcpHost, ZCP_MAX_DATASET_LEN, ZcpDataset, ZcpDatasetKind, ZcpSyncHost};
+pub use host::{
+    MemoryZcpHost, ZCP_MAX_DATASET_LEN, ZcpDataset, ZcpDatasetKind, ZcpSyncHost, validate_name,
+};
 pub use limits::{
     ZCP_DEFAULT_CALL_DEPTH, ZCP_DEFAULT_INSTRLIMIT, ZCP_DEFAULT_MEMLIMIT, ZCP_MAX_CALL_DEPTH,
     ZCP_MAX_ERROR_BYTES, ZCP_MAX_INSTRLIMIT, ZCP_MAX_LOG_LINES, ZCP_MAX_MEMLIMIT,
@@ -256,5 +258,56 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out.value, ZcpValue::Bool(true));
+    }
+
+    #[test]
+    fn validate_name_rejects_control_bytes_slashes_and_dot_segments() {
+        for ok in [
+            "tank",
+            "tank/a",
+            "tank/a.b",
+            "tank/a..b",
+            "tank/a@s1",
+            "tank/a#bm1",
+        ] {
+            assert_eq!(validate_name(ok), Ok(()), "expected ok for {ok:?}");
+        }
+        assert_eq!(
+            validate_name(&"a".repeat(ZCP_MAX_DATASET_LEN + 1)),
+            Err(ZcpError::NameTooLong)
+        );
+        for bad in [
+            "",
+            "tank\0",
+            "tank\t",
+            "tank\r",
+            "tank\n",
+            "tank\x01",
+            "tank\x1f",
+            "tank ",
+            "tank\x7f",
+            "/tank",
+            "tank/",
+            "tank//a",
+            "tank/a/",
+            ".",
+            "..",
+            "./a",
+            "../a",
+            "tank/.",
+            "tank/..",
+            "tank/./a",
+            "tank/../a",
+            "tank/..@s1",
+            "tank/.#b1",
+            "@snap",
+            "#bm",
+        ] {
+            assert_eq!(
+                validate_name(bad),
+                Err(ZcpError::InvalidArg),
+                "expected reject for {bad:?}"
+            );
+        }
     }
 }
