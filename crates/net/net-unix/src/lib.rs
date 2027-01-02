@@ -328,6 +328,36 @@ pub const fn unix_rights_send_gate(
     classify_unix_pipe_send(write_shutdown_or_peer_closed, nonblock, !peer_full as usize)
 }
 
+/// Action for a zero-length `AF_UNIX` `recv`/`recvmsg` call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnixZeroRecvAction {
+    /// Return `Ok(0)` immediately (delivering queued ancillary rights if any).
+    ReturnZero,
+    /// Return `-EAGAIN` because the inbox has neither data nor queued rights.
+    TryAgain,
+}
+
+/// Decides how a zero-length `AF_UNIX` `recv`/`recvmsg` call should complete.
+///
+/// For `MSG_PEEK` / `MSG_TRUNC` probes (such as systemd's `receive_one_fd`
+/// with `iovlen == 0`), an empty nonblocking socket must return `TryAgain`
+/// instead of `0` with no `SCM_RIGHTS` control message (which callers treat
+/// as `-EIO`).
+#[must_use]
+pub const fn unix_zero_recv_action(
+    is_probe: bool,
+    has_rights: bool,
+    has_data: bool,
+    peer_write_closed: bool,
+    nonblock: bool,
+) -> UnixZeroRecvAction {
+    if !is_probe || has_rights || has_data || peer_write_closed || !nonblock {
+        UnixZeroRecvAction::ReturnZero
+    } else {
+        UnixZeroRecvAction::TryAgain
+    }
+}
+
 /// Pure-safe outcome of a `SOCK_STREAM` `AF_UNIX` send attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnixPipeSendOutcome {
@@ -746,6 +776,34 @@ mod tests {
     }
 
     #[test]
+    fn unix_zero_recv_probe_returns_try_again_only_when_empty_and_nonblock() {
+        assert_eq!(
+            unix_zero_recv_action(true, false, false, false, true),
+            UnixZeroRecvAction::TryAgain
+        );
+        assert_eq!(
+            unix_zero_recv_action(true, true, false, false, true),
+            UnixZeroRecvAction::ReturnZero
+        );
+        assert_eq!(
+            unix_zero_recv_action(true, false, true, false, true),
+            UnixZeroRecvAction::ReturnZero
+        );
+        assert_eq!(
+            unix_zero_recv_action(true, false, false, true, true),
+            UnixZeroRecvAction::ReturnZero
+        );
+        assert_eq!(
+            unix_zero_recv_action(true, false, false, false, false),
+            UnixZeroRecvAction::ReturnZero
+        );
+        assert_eq!(
+            unix_zero_recv_action(false, false, false, false, true),
+            UnixZeroRecvAction::ReturnZero
+        );
+    }
+
+    #[test]
     #[ignore]
     fn bench_unix_path_and_endpoint() {
         extern crate std;
@@ -849,5 +907,25 @@ mod kani_proofs {
                 assert!(req_len >= 2);
             }
         }
+    }
+
+    #[kani::proof]
+    fn kani_unix_zero_recv_action_exact() {
+        let is_probe: bool = kani::any();
+        let has_rights: bool = kani::any();
+        let has_data: bool = kani::any();
+        let peer_write_closed: bool = kani::any();
+        let nonblock: bool = kani::any();
+        let action =
+            unix_zero_recv_action(is_probe, has_rights, has_data, peer_write_closed, nonblock);
+        let expect_retry = is_probe && !has_rights && !has_data && !peer_write_closed && nonblock;
+        assert_eq!(
+            action,
+            if expect_retry {
+                UnixZeroRecvAction::TryAgain
+            } else {
+                UnixZeroRecvAction::ReturnZero
+            }
+        );
     }
 }

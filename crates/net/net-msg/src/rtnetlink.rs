@@ -23,6 +23,8 @@ pub const RTM_NEWLINK: u16 = 16;
 pub const RTM_DELLINK: u16 = 17;
 /// Netlink `RTM_GETLINK` message type.
 pub const RTM_GETLINK: u16 = 18;
+/// Netlink `RTM_SETLINK` message type.
+pub const RTM_SETLINK: u16 = 19;
 /// Netlink `RTM_NEWADDR` message type.
 pub const RTM_NEWADDR: u16 = 20;
 /// Netlink `RTM_GETADDR` message type.

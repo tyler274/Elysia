@@ -28,9 +28,9 @@ use elysia_lib::{
 };
 use net_unix::{
     DEFAULT_UNIX_BUF_SIZE, UnixCred, UnixDgramQueue, UnixEndpointTable, UnixError, UnixIoctlCmd,
-    UnixPipeSendOutcome, UnixShutdownState, UnixSocketType, classify_unix_ioctl,
-    classify_unix_pipe_send, extract_unix_addr_key, unix_rights_send_gate,
-    validate_scm_rights_count,
+    UnixPipeSendOutcome, UnixShutdownState, UnixSocketType, UnixZeroRecvAction,
+    classify_unix_ioctl, classify_unix_pipe_send, extract_unix_addr_key, unix_rights_send_gate,
+    unix_zero_recv_action, validate_scm_rights_count,
 };
 
 fn to_ucred(c: UnixCred) -> net_msg::UserCred {
@@ -121,6 +121,21 @@ impl Inbox {
     fn is_peer_read_closed(&self) -> bool {
         matches!(self, Inbox::Pipe(ch) if ch.is_closed(PEER_READ_CLOSED))
     }
+    fn is_peer_write_closed(&self) -> bool {
+        matches!(self, Inbox::Pipe(ch) if ch.is_closed(PEER_WRITE_CLOSED))
+    }
+    fn rights(&self) -> &SpinLock<VecDeque<Vec<PassedFd>>> {
+        match self {
+            Inbox::Pipe(ch) => &ch.rights,
+            Inbox::Datagram(ch) => &ch.rights,
+        }
+    }
+    fn has_data(&self) -> bool {
+        match self {
+            Inbox::Pipe(ch) => !ch.pipe.is_empty(),
+            Inbox::Datagram(ch) => !ch.queue.lock_save_irq().is_empty(),
+        }
+    }
     fn mark_peer_closed(&self, read_closed: bool, write_closed: bool) {
         if let Inbox::Pipe(ch) = self {
             let bits =
@@ -131,19 +146,22 @@ impl Inbox {
         }
     }
     fn push_rights(&self, fds: Vec<PassedFd>) {
-        if fds.is_empty() {
-            return;
-        }
-        match self {
-            Inbox::Pipe(ch) => ch.rights.lock_save_irq().push_back(fds),
-            Inbox::Datagram(ch) => ch.rights.lock_save_irq().push_back(fds),
+        if !fds.is_empty() {
+            self.rights().lock_save_irq().push_back(fds);
         }
     }
     fn pop_rights(&self) -> Vec<PassedFd> {
-        match self {
-            Inbox::Pipe(ch) => ch.rights.lock_save_irq().pop_front().unwrap_or_default(),
-            Inbox::Datagram(ch) => ch.rights.lock_save_irq().pop_front().unwrap_or_default(),
-        }
+        self.rights()
+            .lock_save_irq()
+            .pop_front()
+            .unwrap_or_default()
+    }
+    fn peek_rights(&self) -> Vec<PassedFd> {
+        self.rights()
+            .lock_save_irq()
+            .front()
+            .cloned()
+            .unwrap_or_default()
     }
     fn push_dgram(&self, origin: SockAddrUn, data: Vec<u8>, cred: Option<UnixCred>) -> Result<()> {
         match self {
@@ -608,12 +626,25 @@ impl SocketOps for UnixSocket {
         count: usize,
         flags: RecvFlags,
     ) -> Result<(usize, Option<SockAddr>)> {
-        if count == 0 || self.shutdown.lock_save_irq().read {
+        if self.shutdown.lock_save_irq().read {
             return Ok((0, None));
         }
         let nonblock =
             ctx.flags.contains(OpenFlags::O_NONBLOCK) || flags.contains(RecvFlags::MSG_DONTWAIT);
         let peek = flags.contains(RecvFlags::MSG_PEEK);
+        if count == 0 {
+            let is_probe = flags.intersects(RecvFlags::MSG_PEEK | RecvFlags::MSG_TRUNC);
+            return match unix_zero_recv_action(
+                is_probe,
+                !self.inbox.rights().lock_save_irq().is_empty(),
+                self.inbox.has_data(),
+                self.inbox.is_peer_write_closed(),
+                nonblock,
+            ) {
+                UnixZeroRecvAction::ReturnZero => Ok((0, None)),
+                UnixZeroRecvAction::TryAgain => Err(KernelError::TryAgain),
+            };
+        }
         let (n, peer, cred) = self.inbox.recv(buf, count, nonblock, peek).await?;
         self.last_recv_cred = cred;
         Ok((n, peer.map(SockAddr::Un)))
@@ -809,6 +840,9 @@ impl SocketOps for UnixSocket {
     }
     fn recv_rights(&mut self) -> Vec<PassedFd> {
         self.inbox.pop_rights()
+    }
+    fn peek_rights(&mut self) -> Vec<PassedFd> {
+        self.inbox.peek_rights()
     }
     fn set_pending_sender_cred(&mut self, cred: Option<net_msg::UserCred>) {
         self.pending_cred = cred.map(|c| UnixCred {
