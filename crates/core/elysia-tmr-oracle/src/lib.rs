@@ -10,6 +10,7 @@
 
 pub mod campaign;
 pub mod oracle;
+pub mod telemetry;
 pub mod wcet;
 
 #[cfg(kani)]
@@ -24,5 +25,9 @@ pub use campaign::{
 };
 pub use oracle::{
     AtomicOracleLatch, OracleFrameVerdict, OracleState, TmrVmOracle, VmFaultInjection, VmFaultKind,
+};
+pub use telemetry::{
+    ClockVerdictCode, ConsensusCycleInput, ConsensusSnapshot, ConsensusTelemetry,
+    DEFAULT_CLOCK_PRECISION_NS,
 };
 pub use wcet::{MAX_WCET_SAMPLES, WcetBudget, WcetEvaluation, WcetEvaluator, WcetVerdict};

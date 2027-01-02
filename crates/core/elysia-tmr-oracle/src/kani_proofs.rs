@@ -3,6 +3,7 @@
 use crate::oracle::{
     AtomicOracleLatch, OracleFrameVerdict, OracleState, TmrVmOracle, VmFaultInjection, VmFaultKind,
 };
+use crate::telemetry::{ConsensusCycleInput, ConsensusTelemetry, DEFAULT_CLOCK_PRECISION_NS};
 use crate::wcet::{WcetBudget, WcetEvaluator, WcetVerdict};
 
 #[kani::proof]
@@ -103,5 +104,67 @@ fn kani_atomic_oracle_latch_is_monotonic() {
     assert!((s2 as u8) >= (s1 as u8));
     if s1 == OracleState::FailSafe {
         assert_eq!(s2, OracleState::FailSafe);
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn kani_consensus_telemetry_masks_single_fault_and_recovers() {
+    let base: i64 = kani::any();
+    let vm_idx: u8 = kani::any();
+    let mask: i64 = kani::any();
+    let target = match vm_idx {
+        0 => 0,
+        1 => 1,
+        _ => 2,
+    };
+    let mut engine = ConsensusTelemetry::new();
+    let s1 = engine.step_live_cycle(ConsensusCycleInput {
+        frame: 0,
+        base_value: base,
+        tmr_fault: Some(VmFaultInjection {
+            vm_index: target,
+            kind: VmFaultKind::BitFlip { mask },
+            active_from_frame: 0,
+            active_until_frame: 0,
+        }),
+        om1_values: [10, 20, 30, 999],
+        om1_faulty_vm: 3,
+        om1_lie_value: 777,
+        om1_default: -1,
+        clock_readings: [100, 102, 98, 5000],
+        local_clock: 0,
+        clock_precision_ns: DEFAULT_CLOCK_PRECISION_NS,
+    });
+    assert_eq!(s1.rounds, 1);
+    assert_eq!(s1.fail_safe_latches, 0);
+    assert_eq!(s1.om1_defeated, 1);
+    assert!(s1.healthy);
+
+    let s2 = engine.step_live_cycle(ConsensusCycleInput {
+        frame: 1,
+        base_value: base,
+        tmr_fault: None,
+        om1_values: [10, 20, 30, 999],
+        om1_faulty_vm: 3,
+        om1_lie_value: 777,
+        om1_default: -1,
+        clock_readings: [200, 202, 198, -4000],
+        local_clock: 0,
+        clock_precision_ns: DEFAULT_CLOCK_PRECISION_NS,
+    });
+    assert_eq!(s2.rounds, 2);
+    assert_eq!(s2.fail_safe_latches, 0);
+    assert_eq!(s2.om1_defeated, 2);
+    assert!(s2.healthy);
+    if mask != 0 {
+        assert_eq!(s1.masked_faults, 1);
+        assert!(s1.quarantine_active);
+        assert_eq!(s2.quarantine_recoveries, 1);
+        assert!(!s2.quarantine_active);
+    } else {
+        assert_eq!(s1.masked_faults, 0);
+        assert!(!s1.quarantine_active);
+        assert_eq!(s2.quarantine_recoveries, 0);
     }
 }

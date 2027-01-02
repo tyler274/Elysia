@@ -10,6 +10,7 @@ mod bhyve;
 mod bpf;
 mod capsicum;
 mod casefold_teb;
+mod consensus;
 mod dm_crypt;
 mod drm_kms;
 mod drm_prime;
