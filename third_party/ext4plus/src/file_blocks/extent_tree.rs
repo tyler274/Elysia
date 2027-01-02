@@ -2335,7 +2335,28 @@ impl ExtentTree {
                         return Err(CorruptKind::InvalidBlockSize.into());
                     }
 
-                    let to_try = match u16::try_from(needed_blocks) {
+                    let max_hole_blocks =
+                        match self.find_prev_next(current_block).await?.1 {
+                            Some(next_extent) => {
+                                let gap = next_extent
+                                    .block_within_file
+                                    .checked_sub(current_block)
+                                    .ok_or(CorruptKind::ExtentBlock(
+                                        inode.index,
+                                    ))?;
+                                if gap == 0 {
+                                    return Err(CorruptKind::ExtentBlock(
+                                        inode.index,
+                                    )
+                                    .into());
+                                }
+                                usize_from_u32(gap)
+                            }
+                            None => needed_blocks,
+                        };
+                    let clamped_blocks =
+                        core::cmp::min(needed_blocks, max_hole_blocks);
+                    let to_try = match u16::try_from(clamped_blocks) {
                         Ok(blocks) => blocks.min(MAX_INITIALIZED_EXTENT_BLOCKS),
                         Err(_) => MAX_INITIALIZED_EXTENT_BLOCKS,
                     };
@@ -3304,5 +3325,167 @@ mod tests {
             ext4.free_block(block).await.unwrap();
         }
         tree.free_metadata_blocks().await.unwrap();
+    }
+
+    fn assert_extents_sorted_non_overlapping(
+        extents: &[crate::extent::Extent],
+    ) {
+        for pair in extents.windows(2) {
+            let left_end = pair[0]
+                .block_within_file
+                .checked_add(u32::from(pair[0].num_blocks))
+                .unwrap();
+            assert!(
+                left_end <= pair[1].block_within_file,
+                "overlapping extents: {:?} and {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    #[maybe_async::test(
+        feature = "sync",
+        async(not(feature = "sync"), tokio::test)
+    )]
+    async fn test_write_at_clamps_hole_before_next_extent_repro() {
+        let fs = load_test_disk1_rw().await;
+        let mut inode = fs
+            .create_inode(InodeCreationOptions {
+                file_type: FileType::Regular,
+                mode: InodeMode::S_IFREG
+                    | InodeMode::S_IRUSR
+                    | InodeMode::S_IWUSR,
+                uid: 0,
+                gid: 0,
+                time: Default::default(),
+                flags: InodeFlags::empty(),
+            })
+            .await
+            .unwrap();
+        let mut tree = ExtentTree::from_inode(&inode, fs.0.clone()).unwrap();
+        let bs_u64 = fs.0.superblock.block_size().to_u64();
+        let bs = fs.0.superblock.block_size().to_usize();
+
+        // Exact byte offsets from the L1 reproducer when block size is 4096;
+        // equivalent block topology (0..=1, 82, 0, 0, 4, 3, 2->3) otherwise.
+        let writes: [(u64, usize, u8); 8] = if bs == 4096 {
+            [
+                (0x0, 0x100e, 0x11),
+                (0x52be8, 544, 0x22),
+                (0x3a8, 716, 0x33),
+                (0x678, 36, 0x44),
+                (0x4020, 32, 0x55),
+                (0x3440, 24, 0x66),
+                (0x2e70, 1416, 0x77),
+                (0x52e28, 16, 0x88),
+            ]
+        } else {
+            let tail_off = bs_u64.checked_sub(200).unwrap();
+            [
+                (0, bs.checked_add(14).unwrap(), 0x11),
+                (82u64.checked_mul(bs_u64).unwrap() + 64, 64, 0x22),
+                (64, 64, 0x33),
+                (160, 36, 0x44),
+                (4u64.checked_mul(bs_u64).unwrap() + 32, 32, 0x55),
+                (
+                    3u64.checked_mul(bs_u64).unwrap() + bs_u64 / 2,
+                    24,
+                    0x66,
+                ),
+                (2u64.checked_mul(bs_u64).unwrap() + tail_off, 400, 0x77),
+                (82u64.checked_mul(bs_u64).unwrap() + 192, 16, 0x88),
+            ]
+        };
+
+        let mut shadow = Vec::new();
+        for (off, len, byte) in writes {
+            let payload = vec![byte; len];
+            let written =
+                tree.write_at(&mut inode, &payload, off).await.unwrap();
+            assert_eq!(written, len);
+
+            let start = usize::try_from(off).unwrap();
+            let end = start.checked_add(len).unwrap();
+            if shadow.len() < end {
+                shadow.resize(end, 0);
+            }
+            shadow[start..end].copy_from_slice(&payload);
+        }
+
+        let disk_inode = Inode::read(&fs, inode.index).await.unwrap();
+        let reloaded =
+            ExtentTree::from_inode(&disk_inode, fs.0.clone()).unwrap();
+        let extents = reloaded.collect_extents().await.unwrap();
+        assert_extents_sorted_non_overlapping(&extents);
+        assert_eq!(disk_inode.size_in_bytes(), shadow.len() as u64);
+
+        let actual = fs.read_inode_file(&disk_inode).await.unwrap();
+        assert_eq!(actual, shadow);
+
+        fs.delete_file(disk_inode).await.unwrap();
+    }
+
+    #[maybe_async::test(
+        feature = "sync",
+        async(not(feature = "sync"), tokio::test)
+    )]
+    async fn test_write_at_crosses_multiple_holes_with_depth1_promotion() {
+        let fs = load_test_disk1_rw().await;
+        let mut inode = fs
+            .create_inode(InodeCreationOptions {
+                file_type: FileType::Regular,
+                mode: InodeMode::S_IFREG
+                    | InodeMode::S_IRUSR
+                    | InodeMode::S_IWUSR,
+                uid: 0,
+                gid: 0,
+                time: Default::default(),
+                flags: InodeFlags::empty(),
+            })
+            .await
+            .unwrap();
+        let mut tree = ExtentTree::from_inode(&inode, fs.0.clone()).unwrap();
+        let bs_u64 = fs.0.superblock.block_size().to_u64();
+        let bs = fs.0.superblock.block_size().to_usize();
+
+        let total_len = bs.checked_mul(10).unwrap();
+        let mut shadow = vec![0u8; total_len];
+
+        // Five isolated extents force depth 0 -> 1 root promotion before the
+        // multi-hole write spans logical blocks [0..10).
+        for blk in [1u64, 3, 5, 7, 9] {
+            let off = blk.checked_mul(bs_u64).unwrap();
+            let marker = vec![0xa0u8.wrapping_add(blk as u8); bs];
+            tree.write_at(&mut inode, &marker, off).await.unwrap();
+            let start = usize::try_from(off).unwrap();
+            shadow[start..start.checked_add(bs).unwrap()]
+                .copy_from_slice(&marker);
+        }
+        assert_eq!(tree.node.header.depth, 1);
+        assert_eq!(tree.metadata_block_count().await.unwrap(), 1);
+
+        let span: Vec<u8> =
+            (0..total_len).map(|i| (i % 251) as u8).collect();
+        let written = tree.write_at(&mut inode, &span, 0).await.unwrap();
+        assert_eq!(written, total_len);
+        shadow.copy_from_slice(&span);
+
+        let disk_inode = Inode::read(&fs, inode.index).await.unwrap();
+        let reloaded =
+            ExtentTree::from_inode(&disk_inode, fs.0.clone()).unwrap();
+        let extents = reloaded.collect_extents().await.unwrap();
+        assert_extents_sorted_non_overlapping(&extents);
+        let meta = u64::from(reloaded.metadata_block_count().await.unwrap());
+        assert_eq!(
+            disk_inode.fs_blocks(&fs).unwrap(),
+            10u64.checked_add(meta).unwrap()
+        );
+        assert_eq!(disk_inode.size_in_bytes(), total_len as u64);
+
+        let actual = fs.read_inode_file(&disk_inode).await.unwrap();
+        assert_eq!(actual, shadow);
+
+        fs.delete_file(disk_inode).await.unwrap();
     }
 }
