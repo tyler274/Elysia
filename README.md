@@ -46,7 +46,7 @@
 
 * Multi-class scheduler supporting `SCHED_DEADLINE` (EDF/CBS), `SCHED_FIFO`/`SCHED_RR`, and EEVDF, paired with Priority-Inheritance locks (`PiMutex` / `FUTEX_LOCK_PI`).
 * Asymmetric multicore scheduling (`asym-sched`) and firmware-assisted CPU frequency/governor cores (`cpufreq-{amd,intel,arm,rv}` for AMD CPPC, Intel HWP, ARM SCMI/PSCI, and RISC-V).
-* **Arithmetic Tensor Geometry (ATG)** bounds (`crates/sched/atg-sched`, `crates/sched/atg`, `crates/sched/elysia-atg-cyrene-sim`, Lean 4 certificate [`formal/lean/AtgCyreneCertificate.lean`](formal/lean/AtgCyreneCertificate.lean)): `TwoErrorBound`, CAT(0) geometry, and `GF(2)` cut-rank bounds for NUMA/CCD/cache placement and RAIDZ parity.
+* **Arithmetic Tensor Geometry (ATG)** bounds (`crates/sched/atg-sched`, `crates/sched/atg`, `crates/sched/elysia-atg-cyrene-sim`, Lean 4 certificate [`crates/sched/elysia-atg-cyrene-sim/proofs/lean/AtgCyreneCertificate.lean`](crates/sched/elysia-atg-cyrene-sim/proofs/lean/AtgCyreneCertificate.lean)): `TwoErrorBound`, CAT(0) geometry, and `GF(2)` cut-rank bounds for NUMA/CCD/cache placement and RAIDZ parity.
 
 ### Memory, Compressed RAM, Virtualization & Security
 
@@ -70,14 +70,28 @@
 
 ### Formal Verification & Proof-Carrying CI
 
-Monotonic CI ratchets ([`formal/proof-ratchet.json`](formal/proof-ratchet.json) and [`formal/tcb-ratchet.json`](formal/tcb-ratchet.json)) track verification coverage and enforce zero unjustified escapes:
+Monotonic CI ratchets ([`formal/proof-ratchet.json`](formal/proof-ratchet.json) and [`formal/tcb-ratchet.json`](formal/tcb-ratchet.json)) track verification coverage and enforce zero unjustified escapes. Current live counts measured by `./scripts/proof-ratchet.sh` at `Elysia@2a152e42`:
 
-* **417 Verus SMT proof functions** (floor) across **129 files** in [`formal/verus/`](formal/verus/)
-* **731 Kani CBMC harnesses** (floor)
-* **57 Loom DPOR concurrency tests** (floor)
-* **1,556 Miri Tree Borrows tests** (+ **24 doctests**, floor)
-* **Lean 4** ATG formal certificate ([`formal/lean/AtgCyreneCertificate.lean`](formal/lean/AtgCyreneCertificate.lean))
-* **TCB `unsafe` safety ratchet:** **91.7% `#![forbid(unsafe_code)]` crate share floor** (111 listed `forbid_crates`, target 88%) and **72% LOC share floor** enforced automatically in CI.
+* **1,610 Verus SMT proof functions** (ratchet floor `1,603`), with **0 detached `formal/verus/*.rs` files** across all 5 stack repos (all proofs colocated under `crates/<domain>/<crate>/proofs/verus/`; tombstone [`formal/verus/README.md`](formal/verus/README.md))
+* **1,444 Kani CBMC harnesses** (ratchet floor `1,379`), **0 `kani::assume(` escapes locked** (`approved_escapes: []`)
+* **246 Loom DPOR concurrency tests** (ratchet floor `239`)
+* **2,227 Miri Tree Borrows tests** (+ **24 doctests**, ratchet floors `2,151` / `24`)
+* **Lean 4** ATG formal certificate ([`crates/sched/elysia-atg-cyrene-sim/proofs/lean/AtgCyreneCertificate.lean`](crates/sched/elysia-atg-cyrene-sim/proofs/lean/AtgCyreneCertificate.lean))
+* **TCB `unsafe` safety ratchet:** **`140/148` (`94.5%`) `#![forbid(unsafe_code)]` crate share** (target `88%`) and **`489,843/626,104` (`78.2%`) LOC share** (recorded `78%`, target `88%`) enforced automatically in CI.
+
+### Live Nested-L1 Baseline (`Elysia@1fa93d6b`)
+
+Measured inside a **virtualized / nested L1 QEMU/KVM guest** (not bare-metal Cyrene):
+
+| Metric | Value | Scope |
+| --- | --- | --- |
+| Boot time | `28.056s` | Virtualized / nested L1 |
+| Enumerated PCI devices | `9` | Virtualized / nested L1 |
+| `c_getpid` | `7,489.5 ns` | Virtualized / nested L1 microbench |
+| `c_stat_proc_self_stat` | `38,370.8 ns` | Virtualized / nested L1 microbench |
+| `KVM_CAP_INTERNAL_ERROR_DATA` | `1` | Virtualized / nested L1 KVM probe |
+| `KVM_CAP_NR_VCPUS` | `8` | Virtualized / nested L1 KVM probe |
+| `QEMU_KVM_SMP2_RUNNING` | `OK` | Virtualized / nested L1 L2 SMP check |
 
 ### Recent Wave 53-67 Highlights & Published Benchmarks
 
@@ -136,6 +150,18 @@ just ci-tier0                # fmt, clippy (all targets), unit tests & links
 # Create rootfs image and boot AArch64 in QEMU
 just create-image
 just run
+```
+
+### Pure-Rust `elysia-xtask` CLI
+
+[`crates/tools/elysia-xtask/`](crates/tools/elysia-xtask/README.md) provides a zero-dependency, `#![forbid(unsafe_code)]` pure-Rust CLI covering 12 verification, ratchet, release, and parallel proof subcommands:
+
+```bash
+cargo run --offline -p elysia-xtask -- <subcommand> [args...]
+# Subcommands:
+#   proof-ratchet | proof-drift | model-refinement | kernel-facade-boundary
+#   stale-brand | unsafe-ratchet | release-bump | check-publish-tiers
+#   check-semver | traceability | verify-verus | verify-lean
 ```
 
 ## Governance & Contributing
