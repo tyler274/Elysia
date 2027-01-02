@@ -132,33 +132,19 @@ pub(crate) async fn handle_ifreq_ioctl(request: usize, argp: usize) -> Result<us
 
     let task = crate::sched::current_work();
     let net_ns = task.net_ns.lock_save_irq().clone();
-    let is_net_admin = caller_has_ifreq_net_admin(&task, net_ns.is_some());
-    let copy_back = match net_ns {
-        Some(ns) => clone::ifreq::handle_ifreq(
-            &mut ns.state.lock_save_irq(),
-            request,
-            &mut raw,
-            is_net_admin,
-        ),
-        None => {
-            let primary_eth =
-                primary_ipv4_config().map(|(ipv4, prefix_len, mac)| clone::ifreq::PrimaryEthInfo {
-                    ifindex: clone::ifreq::PRIMARY_ETH_IFINDEX,
-                    ipv4,
-                    prefix_len,
-                    mac,
-                    mtu: clone::ifreq::PRIMARY_ETH_MTU,
-                });
-            clone::ifreq::handle_ifreq_with_primary(
-                &mut root_net_ns().lock_save_irq(),
-                request,
-                &mut raw,
-                is_net_admin,
-                primary_eth,
-            )
-        }
-    }
-    .map_err(map_ifreq_err)?;
+    let admin = caller_has_ifreq_net_admin(&task, net_ns.is_some());
+    let eth = if net_ns.is_none() {
+        primary_ipv4_config().map(clone::ifreq::PrimaryEthInfo::from_ipv4)
+    } else {
+        None
+    };
+    let mut guard = match net_ns {
+        Some(ref ns) => ns.state.lock_save_irq(),
+        None => root_net_ns().lock_save_irq(),
+    };
+    let copy_back =
+        clone::ifreq::handle_ifreq_with_primary(&mut guard, request, &mut raw, admin, eth)
+            .map_err(map_ifreq_err)?;
 
     if copy_back {
         copy_to_user_slice(&raw, uaddr).await?;

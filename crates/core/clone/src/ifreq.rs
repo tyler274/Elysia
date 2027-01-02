@@ -62,6 +62,20 @@ pub struct PrimaryEthInfo {
     pub mtu: u32,
 }
 
+impl PrimaryEthInfo {
+    /// Builds default primary `eth0` metadata from `(ipv4, prefix_len, mac)`.
+    #[must_use]
+    pub const fn from_ipv4(cfg: ([u8; 4], u8, [u8; 6])) -> Self {
+        Self {
+            ifindex: PRIMARY_ETH_IFINDEX,
+            ipv4: cfg.0,
+            prefix_len: cfg.1,
+            mac: cfg.2,
+            mtu: PRIMARY_ETH_MTU,
+        }
+    }
+}
+
 /// Default loopback flags in the initial root network namespace (`0x0049`).
 pub const LO_ROOT_FLAGS: u16 = IFF_UP | IFF_LOOPBACK | IFF_RUNNING;
 
