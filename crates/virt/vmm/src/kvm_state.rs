@@ -31,20 +31,70 @@ pub const KVM_CHECK_EXTENSION: usize = 0xAE03;
 pub const KVM_GET_VCPU_MMAP_SIZE: usize = 0xAE04;
 /// `KVM_CAP_IRQCHIP` capability ID.
 pub const KVM_CAP_IRQCHIP: usize = 0;
+/// `KVM_CAP_HLT` capability ID.
+pub const KVM_CAP_HLT: usize = 1;
+/// `KVM_CAP_USER_MEMORY` capability ID.
+pub const KVM_CAP_USER_MEMORY: usize = 3;
+/// `KVM_CAP_SET_TSS_ADDR` capability ID.
+pub const KVM_CAP_SET_TSS_ADDR: usize = 4;
 /// `KVM_CAP_EXT_CPUID` capability ID.
 pub const KVM_CAP_EXT_CPUID: usize = 7;
 /// `KVM_CAP_NR_VCPUS` capability ID (recommended vCPU count).
 pub const KVM_CAP_NR_VCPUS: usize = 9;
+/// `KVM_CAP_NR_MEMSLOTS` capability ID.
+pub const KVM_CAP_NR_MEMSLOTS: usize = 10;
+/// `KVM_CAP_PIT` capability ID.
+pub const KVM_CAP_PIT: usize = 11;
+/// `KVM_CAP_NOP_IO_DELAY` capability ID.
+pub const KVM_CAP_NOP_IO_DELAY: usize = 12;
 /// `KVM_CAP_MP_STATE` capability ID.
 pub const KVM_CAP_MP_STATE: usize = 14;
+/// `KVM_CAP_SYNC_MMU` capability ID.
+pub const KVM_CAP_SYNC_MMU: usize = 16;
+/// `KVM_CAP_DESTROY_MEMORY_REGION_WORKS` capability ID.
+pub const KVM_CAP_DESTROY_MEMORY_REGION_WORKS: usize = 21;
+/// `KVM_CAP_USER_NMI` capability ID.
+pub const KVM_CAP_USER_NMI: usize = 22;
+/// `KVM_CAP_REINJECT_CONTROL` capability ID.
+pub const KVM_CAP_REINJECT_CONTROL: usize = 24;
+/// `KVM_CAP_IRQ_ROUTING` capability ID.
+pub const KVM_CAP_IRQ_ROUTING: usize = 25;
+/// `KVM_CAP_IRQ_INJECT_STATUS` capability ID.
+pub const KVM_CAP_IRQ_INJECT_STATUS: usize = 26;
+/// `KVM_CAP_JOIN_MEMORY_REGIONS_WORKS` capability ID.
+pub const KVM_CAP_JOIN_MEMORY_REGIONS_WORKS: usize = 30;
 /// `KVM_CAP_IRQFD` capability ID.
 pub const KVM_CAP_IRQFD: usize = 32;
 /// `KVM_CAP_PIT2` capability ID.
 pub const KVM_CAP_PIT2: usize = 33;
 /// `KVM_CAP_IOEVENTFD` capability ID.
 pub const KVM_CAP_IOEVENTFD: usize = 36;
+/// `KVM_CAP_SET_IDENTITY_MAP_ADDR` capability ID.
+pub const KVM_CAP_SET_IDENTITY_MAP_ADDR: usize = 37;
+/// `KVM_CAP_ADJUST_CLOCK` capability ID.
+pub const KVM_CAP_ADJUST_CLOCK: usize = 39;
+/// `KVM_CAP_VCPU_EVENTS` capability ID.
+pub const KVM_CAP_VCPU_EVENTS: usize = 41;
+/// `KVM_CAP_DEBUGREGS` capability ID.
+pub const KVM_CAP_DEBUGREGS: usize = 50;
+/// `KVM_CAP_XSAVE` capability ID.
+pub const KVM_CAP_XSAVE: usize = 55;
 /// `KVM_CAP_MAX_VCPUS` capability ID (maximum vCPU count per VM).
 pub const KVM_CAP_MAX_VCPUS: usize = 66;
+/// `KVM_CAP_SIGNAL_MSI` capability ID.
+pub const KVM_CAP_SIGNAL_MSI: usize = 77;
+/// `KVM_CAP_READONLY_MEM` capability ID.
+pub const KVM_CAP_READONLY_MEM: usize = 81;
+/// `KVM_CAP_IRQFD_RESAMPLE` capability ID.
+pub const KVM_CAP_IRQFD_RESAMPLE: usize = 82;
+/// `KVM_CAP_EXT_EMUL_CPUID` capability ID.
+pub const KVM_CAP_EXT_EMUL_CPUID: usize = 95;
+/// `KVM_CAP_IOEVENTFD_ANY_LENGTH` capability ID.
+pub const KVM_CAP_IOEVENTFD_ANY_LENGTH: usize = 122;
+/// `KVM_CAP_MAX_VCPU_ID` capability ID.
+pub const KVM_CAP_MAX_VCPU_ID: usize = 128;
+/// `KVM_CAP_IMMEDIATE_EXIT` capability ID.
+pub const KVM_CAP_IMMEDIATE_EXIT: usize = 136;
 /// `KVM_CAP_NESTED_STATE` capability ID.
 pub const KVM_CAP_NESTED_STATE: usize = 157;
 
@@ -52,6 +102,10 @@ pub const KVM_CAP_NESTED_STATE: usize = 157;
 pub const KVM_GET_MSR_INDEX_LIST: usize = 0xC004_AE02;
 /// `KVM_GET_SUPPORTED_CPUID` ioctl number.
 pub const KVM_GET_SUPPORTED_CPUID: usize = 0xC008_AE05;
+/// `KVM_SET_TSS_ADDR` ioctl number (`_IO(0xAE, 0x47)`).
+pub const KVM_SET_TSS_ADDR: usize = 0xAE47;
+/// `KVM_SET_IDENTITY_MAP_ADDR` ioctl number (`_IOW(0xAE, 0x48, u64)`).
+pub const KVM_SET_IDENTITY_MAP_ADDR: usize = 0x4008_AE48;
 /// `KVM_CREATE_IRQCHIP` ioctl number.
 pub const KVM_CREATE_IRQCHIP: usize = 0xAE60;
 /// `KVM_IRQ_LINE` ioctl number.
@@ -60,12 +114,18 @@ pub const KVM_IRQ_LINE: usize = 0x4008_AE61;
 pub const KVM_GET_IRQCHIP: usize = 0xC208_AE62;
 /// `KVM_SET_IRQCHIP` ioctl number.
 pub const KVM_SET_IRQCHIP: usize = 0x8208_AE63;
+/// `KVM_SET_GSI_ROUTING` ioctl number (`_IOW(0xAE, 0x6A, struct kvm_irq_routing)`).
+pub const KVM_SET_GSI_ROUTING: usize = 0x4008_AE6A;
 /// `KVM_IRQFD` ioctl number.
 pub const KVM_IRQFD: usize = 0x4020_AE76;
 /// `KVM_CREATE_PIT2` ioctl number.
 pub const KVM_CREATE_PIT2: usize = 0x4040_AE77;
 /// `KVM_IOEVENTFD` ioctl number.
 pub const KVM_IOEVENTFD: usize = 0x4040_AE79;
+/// `KVM_SET_CLOCK` ioctl number (`_IOW(0xAE, 0x7B, struct kvm_clock_data)`).
+pub const KVM_SET_CLOCK: usize = 0x4030_AE7B;
+/// `KVM_GET_CLOCK` ioctl number (`_IOR(0xAE, 0x7C, struct kvm_clock_data)`).
+pub const KVM_GET_CLOCK: usize = 0x8030_AE7C;
 /// `KVM_GET_MSRS` ioctl number.
 pub const KVM_GET_MSRS: usize = 0xC008_AE88;
 /// `KVM_SET_MSRS` ioctl number.
@@ -86,8 +146,22 @@ pub const KVM_SET_MP_STATE: usize = 0x4004_AE99;
 pub const KVM_NMI: usize = 0xAE9A;
 /// `KVM_GET_PIT2` ioctl number.
 pub const KVM_GET_PIT2: usize = 0x8070_AE9F;
+/// `KVM_GET_VCPU_EVENTS` ioctl number (`_IOR(0xAE, 0x9F, struct kvm_vcpu_events)`).
+pub const KVM_GET_VCPU_EVENTS: usize = 0x8040_AE9F;
 /// `KVM_SET_PIT2` ioctl number.
 pub const KVM_SET_PIT2: usize = 0x4070_AEA0;
+/// `KVM_SET_VCPU_EVENTS` ioctl number (`_IOW(0xAE, 0xA0, struct kvm_vcpu_events)`).
+pub const KVM_SET_VCPU_EVENTS: usize = 0x4040_AEA0;
+/// `KVM_GET_DEBUGREGS` ioctl number (`_IOR(0xAE, 0xA1, struct kvm_debugregs)`).
+pub const KVM_GET_DEBUGREGS: usize = 0x8080_AEA1;
+/// `KVM_SET_DEBUGREGS` ioctl number (`_IOW(0xAE, 0xA2, struct kvm_debugregs)`).
+pub const KVM_SET_DEBUGREGS: usize = 0x4080_AEA2;
+/// `KVM_GET_XSAVE` ioctl number (`_IOR(0xAE, 0xA4, struct kvm_xsave)`).
+pub const KVM_GET_XSAVE: usize = 0x9000_AEA4;
+/// `KVM_SET_XSAVE` ioctl number (`_IOW(0xAE, 0xA5, struct kvm_xsave)`, vCPU fd).
+pub const KVM_SET_XSAVE: usize = 0x5000_AEA5;
+/// `KVM_SIGNAL_MSI` ioctl number (`_IOW(0xAE, 0xA5, struct kvm_msi)`, VM fd).
+pub const KVM_SIGNAL_MSI: usize = 0x4020_AEA5;
 /// `KVM_GET_NESTED_STATE` ioctl number.
 pub const KVM_GET_NESTED_STATE: usize = 0xC080_AEBE;
 /// `KVM_SET_NESTED_STATE` ioctl number.
@@ -412,8 +486,8 @@ pub const fn arm_vintr_ctl(v_tpr_int_ctl: u64, vector: u8) -> u64 {
 #[must_use]
 pub const fn check_kvm_extension(cap: usize) -> usize {
     match cap {
-        KVM_CAP_IRQCHIP | 3 | KVM_CAP_EXT_CPUID | KVM_CAP_MP_STATE | KVM_CAP_IRQFD
-        | KVM_CAP_PIT2 | KVM_CAP_IOEVENTFD => 1,
+        KVM_CAP_IRQCHIP | KVM_CAP_USER_MEMORY | KVM_CAP_EXT_CPUID | KVM_CAP_MP_STATE
+        | KVM_CAP_IRQFD | KVM_CAP_PIT2 | KVM_CAP_IOEVENTFD => 1,
         KVM_CAP_NR_VCPUS => KVM_DEFAULT_NR_VCPUS,
         KVM_CAP_MAX_VCPUS => KVM_MAX_VCPUS_SUPPORTED,
         KVM_CAP_NESTED_STATE => KVM_STATE_NESTED_SVM_MAX_SIZE,
