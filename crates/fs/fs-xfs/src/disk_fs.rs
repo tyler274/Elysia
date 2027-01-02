@@ -36,6 +36,11 @@ use alloc::vec::Vec;
 mod ag_tree;
 #[cfg_attr(not(test), allow(dead_code))]
 mod layout;
+#[cfg_attr(not(test), allow(dead_code))]
+mod owners;
+mod queue;
+
+pub use queue::{MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, WriteBatch, check_batch_budget};
 
 /// Null AG inode pointer (`NULLAGINO`).
 pub const NULLAGINO: u32 = 0xffff_ffff;
