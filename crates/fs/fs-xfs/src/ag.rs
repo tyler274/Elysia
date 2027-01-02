@@ -18,6 +18,54 @@ pub const XFS_AGI_CRC_OFFSET: usize = 312;
 /// Byte offset of `agfl_crc` in the 512-byte AGFL sector (`0x20`).
 pub const XFS_AGFL_CRC_OFFSET: usize = 32;
 
+type Sector = [u8; XFS_SB_SECTOR_SIZE];
+
+fn encode_sector(magic: u32, crc_offset: usize, fields: &[(usize, u32)]) -> Sector {
+    let mut buf = [0; XFS_SB_SECTOR_SIZE];
+    buf[..4].copy_from_slice(&magic.to_be_bytes());
+    for &(offset, value) in fields {
+        buf[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    xfs_write_crc(&mut buf, crc_offset);
+    buf
+}
+
+fn verify_sector(buf: &[u8], magic: u32, crc_offset: usize) -> Result<&Sector, XfsError> {
+    let sector: &Sector = buf.first_chunk().ok_or(XfsError::BufferTooShort)?;
+    if read_be_u32(sector, 0) != magic {
+        return Err(XfsError::BadMagic);
+    }
+    if !xfs_check_crc(sector, crc_offset) {
+        return Err(XfsError::BadCrc);
+    }
+    Ok(sector)
+}
+
+// Keep each field's byte offset in one place for both encoding and decoding.
+macro_rules! ag_sector {
+    ($header:ty, $magic:ident, $crc:ident, { $($field:ident: $offset:literal),+ $(,)? }) => {
+        impl $header {
+            /// Encodes the AG header into a 512-byte sector with a fresh CRC32C.
+            #[must_use]
+            pub fn encode(&self) -> [u8; XFS_SB_SECTOR_SIZE] {
+                encode_sector($magic, $crc, &[$(($offset, self.$field)),+])
+            }
+
+            /// Parses the first 512-byte AG sector.
+            ///
+            /// # Errors
+            /// Returns [`XfsError::BufferTooShort`], [`XfsError::BadMagic`] or [`XfsError::BadCrc`].
+            pub fn decode(buf: &[u8]) -> Result<Self, XfsError> {
+                let sector = verify_sector(buf, $magic, $crc)?;
+                Ok(Self {
+                    $($field: read_be_u32(sector, $offset),)+
+                    crc: read_be_u32(sector, $crc),
+                })
+            }
+        }
+    };
+}
+
 /// XFS Allocation Group Free Space header (`xfs_agf_t`, v1/v5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Agf {
@@ -43,53 +91,10 @@ pub struct Agf {
     pub crc: u32,
 }
 
-impl Agf {
-    /// Encodes `AGF` into a 512-byte big-endian sector with valid CRC32C.
-    #[must_use]
-    pub fn encode(&self) -> [u8; XFS_SB_SECTOR_SIZE] {
-        let mut buf = [0u8; XFS_SB_SECTOR_SIZE];
-        buf[0..4].copy_from_slice(&XFS_AGF_MAGIC.to_be_bytes());
-        buf[4..8].copy_from_slice(&self.versionnum.to_be_bytes());
-        buf[8..12].copy_from_slice(&self.seqno.to_be_bytes());
-        buf[12..16].copy_from_slice(&self.length.to_be_bytes());
-        buf[16..20].copy_from_slice(&self.bnoroot.to_be_bytes());
-        buf[20..24].copy_from_slice(&self.cntroot.to_be_bytes());
-        buf[40..44].copy_from_slice(&self.flfirst.to_be_bytes());
-        buf[44..48].copy_from_slice(&self.fllast.to_be_bytes());
-        buf[48..52].copy_from_slice(&self.flcount.to_be_bytes());
-        buf[52..56].copy_from_slice(&self.freeblks.to_be_bytes());
-        xfs_write_crc(&mut buf, XFS_AGF_CRC_OFFSET);
-        buf
-    }
-
-    /// Decodes and CRC32C-verifies an `AGF` sector.
-    ///
-    /// # Errors
-    /// Returns [`XfsError::BufferTooShort`], [`XfsError::BadMagic`], or [`XfsError::BadCrc`].
-    pub fn decode(buf: &[u8]) -> Result<Self, XfsError> {
-        if buf.len() < XFS_SB_SECTOR_SIZE {
-            return Err(XfsError::BufferTooShort);
-        }
-        if read_be_u32(buf, 0) != XFS_AGF_MAGIC {
-            return Err(XfsError::BadMagic);
-        }
-        if !xfs_check_crc(&buf[..XFS_SB_SECTOR_SIZE], XFS_AGF_CRC_OFFSET) {
-            return Err(XfsError::BadCrc);
-        }
-        Ok(Self {
-            versionnum: read_be_u32(buf, 4),
-            seqno: read_be_u32(buf, 8),
-            length: read_be_u32(buf, 12),
-            bnoroot: read_be_u32(buf, 16),
-            cntroot: read_be_u32(buf, 20),
-            flfirst: read_be_u32(buf, 40),
-            fllast: read_be_u32(buf, 44),
-            flcount: read_be_u32(buf, 48),
-            freeblks: read_be_u32(buf, 52),
-            crc: read_be_u32(buf, XFS_AGF_CRC_OFFSET),
-        })
-    }
-}
+ag_sector!(Agf, XFS_AGF_MAGIC, XFS_AGF_CRC_OFFSET, {
+    versionnum: 4, seqno: 8, length: 12, bnoroot: 16, cntroot: 20,
+    flfirst: 40, fllast: 44, flcount: 48, freeblks: 52,
+});
 
 /// XFS Allocation Group Inode header (`xfs_agi_t`, v1/v5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,49 +117,9 @@ pub struct Agi {
     pub crc: u32,
 }
 
-impl Agi {
-    /// Encodes `AGI` into a 512-byte big-endian sector with valid CRC32C.
-    #[must_use]
-    pub fn encode(&self) -> [u8; XFS_SB_SECTOR_SIZE] {
-        let mut buf = [0u8; XFS_SB_SECTOR_SIZE];
-        buf[0..4].copy_from_slice(&XFS_AGI_MAGIC.to_be_bytes());
-        buf[4..8].copy_from_slice(&self.versionnum.to_be_bytes());
-        buf[8..12].copy_from_slice(&self.seqno.to_be_bytes());
-        buf[12..16].copy_from_slice(&self.length.to_be_bytes());
-        buf[16..20].copy_from_slice(&self.count.to_be_bytes());
-        buf[20..24].copy_from_slice(&self.root.to_be_bytes());
-        buf[24..28].copy_from_slice(&self.level.to_be_bytes());
-        buf[28..32].copy_from_slice(&self.freecount.to_be_bytes());
-        xfs_write_crc(&mut buf, XFS_AGI_CRC_OFFSET);
-        buf
-    }
-
-    /// Decodes and CRC32C-verifies an `AGI` sector.
-    ///
-    /// # Errors
-    /// Returns [`XfsError::BufferTooShort`], [`XfsError::BadMagic`], or [`XfsError::BadCrc`].
-    pub fn decode(buf: &[u8]) -> Result<Self, XfsError> {
-        if buf.len() < XFS_SB_SECTOR_SIZE {
-            return Err(XfsError::BufferTooShort);
-        }
-        if read_be_u32(buf, 0) != XFS_AGI_MAGIC {
-            return Err(XfsError::BadMagic);
-        }
-        if !xfs_check_crc(&buf[..XFS_SB_SECTOR_SIZE], XFS_AGI_CRC_OFFSET) {
-            return Err(XfsError::BadCrc);
-        }
-        Ok(Self {
-            versionnum: read_be_u32(buf, 4),
-            seqno: read_be_u32(buf, 8),
-            length: read_be_u32(buf, 12),
-            count: read_be_u32(buf, 16),
-            root: read_be_u32(buf, 20),
-            level: read_be_u32(buf, 24),
-            freecount: read_be_u32(buf, 28),
-            crc: read_be_u32(buf, XFS_AGI_CRC_OFFSET),
-        })
-    }
-}
+ag_sector!(Agi, XFS_AGI_MAGIC, XFS_AGI_CRC_OFFSET, {
+    versionnum: 4, seqno: 8, length: 12, count: 16, root: 20, level: 24, freecount: 28,
+});
 
 /// XFS Allocation Group Free List header (`xfs_agfl_t`, v5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,37 +130,7 @@ pub struct Agfl {
     pub crc: u32,
 }
 
-impl Agfl {
-    /// Encodes `AGFL` into a 512-byte big-endian sector with valid CRC32C.
-    #[must_use]
-    pub fn encode(&self) -> [u8; XFS_SB_SECTOR_SIZE] {
-        let mut buf = [0u8; XFS_SB_SECTOR_SIZE];
-        buf[0..4].copy_from_slice(&XFS_AGFL_MAGIC.to_be_bytes());
-        buf[4..8].copy_from_slice(&self.seqno.to_be_bytes());
-        xfs_write_crc(&mut buf, XFS_AGFL_CRC_OFFSET);
-        buf
-    }
-
-    /// Decodes and CRC32C-verifies an `AGFL` sector.
-    ///
-    /// # Errors
-    /// Returns [`XfsError::BufferTooShort`], [`XfsError::BadMagic`], or [`XfsError::BadCrc`].
-    pub fn decode(buf: &[u8]) -> Result<Self, XfsError> {
-        if buf.len() < XFS_SB_SECTOR_SIZE {
-            return Err(XfsError::BufferTooShort);
-        }
-        if read_be_u32(buf, 0) != XFS_AGFL_MAGIC {
-            return Err(XfsError::BadMagic);
-        }
-        if !xfs_check_crc(&buf[..XFS_SB_SECTOR_SIZE], XFS_AGFL_CRC_OFFSET) {
-            return Err(XfsError::BadCrc);
-        }
-        Ok(Self {
-            seqno: read_be_u32(buf, 4),
-            crc: read_be_u32(buf, XFS_AGFL_CRC_OFFSET),
-        })
-    }
-}
+ag_sector!(Agfl, XFS_AGFL_MAGIC, XFS_AGFL_CRC_OFFSET, { seqno: 4 });
 
 /// Pure AG free-block conservation transition (allocates `delta` blocks).
 ///
@@ -236,17 +171,78 @@ pub const fn ag_free_blocks(
     free_blks: u64,
     delta: u64,
 ) -> Result<(u64, u64), XfsError> {
-    let Some(s1) = metadata_blks.checked_add(used_blks) else {
-        return Err(XfsError::Overflow);
-    };
-    let Some(sum) = s1.checked_add(free_blks) else {
-        return Err(XfsError::Overflow);
-    };
-    if sum != ag_len {
-        return Err(XfsError::ConservationViolation);
+    // Freeing reverses the transfer. Swap the pools for the conservation and
+    // availability checks, then restore the public (used, free) tuple order.
+    match ag_alloc_blocks(ag_len, metadata_blks, free_blks, used_blks, delta) {
+        Ok((free, used)) => Ok((used, free)),
+        Err(error) => Err(error),
     }
-    if delta > used_blks {
-        return Err(XfsError::NoSpace);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ag_sectors_match_wire_offsets_and_ignore_following_sectors() {
+        let agf = Agf {
+            versionnum: 1,
+            seqno: 2,
+            length: 256,
+            bnoroot: 3,
+            cntroot: 4,
+            flfirst: 7,
+            fllast: 11,
+            flcount: 5,
+            freeblks: 128,
+            crc: 0,
+        };
+        let agi = Agi {
+            versionnum: 1,
+            seqno: 2,
+            length: 256,
+            count: 64,
+            root: 5,
+            level: 2,
+            freecount: 61,
+            crc: 0,
+        };
+        let agfl = Agfl { seqno: 2, crc: 0 };
+        let free = agf.encode();
+        let inode = agi.encode();
+        let list = agfl.encode();
+        assert_eq!(&free[..4], b"XAGF");
+        assert_eq!(&inode[..4], b"XAGI");
+        assert_eq!(&list[..4], b"XAFL");
+        assert_eq!(&free[24..40], &[0; 16]);
+        assert_eq!(
+            &free[40..56],
+            &[0, 0, 0, 7, 0, 0, 0, 11, 0, 0, 0, 5, 0, 0, 0, 128]
+        );
+        assert_eq!(
+            &inode[16..32],
+            &[0, 0, 0, 64, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 61]
+        );
+        assert_eq!(&list[4..8], &2u32.to_be_bytes());
+        let image = [free, inode, list].concat();
+        assert_eq!(Agf::decode(&image).unwrap().encode(), free);
+        assert_eq!(Agi::decode(&image[512..]).unwrap().encode(), inode);
+        assert_eq!(Agfl::decode(&image[1024..]).unwrap().encode(), list);
     }
-    Ok((used_blks - delta, free_blks + delta))
+
+    #[test]
+    fn conservation_is_reversible_for_the_entire_free_pool() {
+        let total = u64::MAX;
+        let free = total - 7;
+        assert_eq!(ag_alloc_blocks(total, 4, 3, free, free), Ok((total - 4, 0)));
+        assert_eq!(ag_free_blocks(total, 4, total - 4, 0, free), Ok((3, free)));
+        assert_eq!(
+            ag_free_blocks(10, 4, 3, 2, 4),
+            Err(XfsError::ConservationViolation)
+        );
+        assert_eq!(
+            ag_alloc_blocks(total, 4, 3, free + 1, 0),
+            Err(XfsError::Overflow)
+        );
+    }
 }

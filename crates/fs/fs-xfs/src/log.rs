@@ -48,22 +48,7 @@ impl LogRecord {
     /// # Errors
     /// Returns [`XfsError::InvalidLogRecord`] or [`XfsError::BadCrc`] on corruption.
     pub fn decode(buf: &[u8]) -> Result<Self, XfsError> {
-        if buf.len() < XLOG_REC_HEADER_SIZE {
-            return Err(XfsError::InvalidLogRecord);
-        }
-        if read_be_u32(buf, 0) != XLOG_HEADER_MAGIC_NUM {
-            return Err(XfsError::InvalidLogRecord);
-        }
-        let payload_len = read_be_u32(buf, 16) as usize;
-        let expected_len = XLOG_REC_HEADER_SIZE
-            .checked_add(payload_len)
-            .ok_or(XfsError::Overflow)?;
-        if buf.len() < expected_len {
-            return Err(XfsError::InvalidLogRecord);
-        }
-        if !xfs_check_crc(&buf[..expected_len], XLOG_CRC_OFFSET) {
-            return Err(XfsError::BadCrc);
-        }
+        let payload = verified_payload(buf)?;
         let cycle = read_be_u32(buf, 4);
         let lsn = read_be_u64(buf, 8);
         let target_ino = read_be_u32(buf, 20);
@@ -78,9 +63,30 @@ impl LogRecord {
             cycle,
             lsn,
             target_ino: target_ino as u64,
-            payload: buf[XLOG_REC_HEADER_SIZE..expected_len].to_vec(),
+            payload: payload.to_vec(),
         })
     }
+}
+
+// A caller may supply several records. The CRC protects only the first.
+fn verified_payload(buf: &[u8]) -> Result<&[u8], XfsError> {
+    if buf.len() < XLOG_REC_HEADER_SIZE {
+        return Err(XfsError::InvalidLogRecord);
+    }
+    if read_be_u32(buf, 0) != XLOG_HEADER_MAGIC_NUM {
+        return Err(XfsError::InvalidLogRecord);
+    }
+    let payload_len = read_be_u32(buf, 16) as usize;
+    let expected_len = XLOG_REC_HEADER_SIZE
+        .checked_add(payload_len)
+        .ok_or(XfsError::Overflow)?;
+    if buf.len() < expected_len {
+        return Err(XfsError::InvalidLogRecord);
+    }
+    if !xfs_check_crc(&buf[..expected_len], XLOG_CRC_OFFSET) {
+        return Err(XfsError::BadCrc);
+    }
+    Ok(&buf[XLOG_REC_HEADER_SIZE..expected_len])
 }
 
 /// Validates strictly increasing LSN order across `records` and returns the
@@ -121,6 +127,45 @@ pub fn records_to_replay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_payload_delimits_first_record_and_rejects_reserved_values() {
+        let rec = LogRecord {
+            lsn: 1,
+            cycle: 1,
+            target_ino: 1,
+            payload: Vec::new(),
+        };
+        let raw = rec.encode();
+        assert_eq!(LogRecord::decode(&raw), Ok(rec.clone()));
+        assert_eq!(
+            LogRecord::decode(&[raw.clone(), raw].concat()),
+            Ok(rec.clone())
+        );
+        for invalid in [
+            LogRecord {
+                cycle: u32::MAX,
+                ..rec.clone()
+            },
+            LogRecord {
+                lsn: u64::MAX,
+                ..rec.clone()
+            },
+            LogRecord {
+                target_ino: 0,
+                ..rec.clone()
+            },
+            LogRecord {
+                target_ino: u64::from(u32::MAX),
+                ..rec
+            },
+        ] {
+            assert_eq!(
+                LogRecord::decode(&invalid.encode()),
+                Err(XfsError::InvalidLogRecord)
+            );
+        }
+    }
 
     #[test]
     fn log_frame_roundtrip_tamper_and_idempotent_replay() {
@@ -171,16 +216,26 @@ mod tests {
     }
 }
 
-#[cfg(kani)]
+#[cfg(any(kani, test))]
 mod kani_proofs {
     use super::*;
 
+    #[cfg(kani)]
     #[kani::proof]
     fn kani_log_replay_suffix_strictly_increasing_and_filtered() {
-        let l0: u64 = kani::any();
-        let l1: u64 = kani::any();
-        let l2: u64 = kani::any();
-        let cp: u64 = kani::any();
+        assert_replay_suffix([kani::any(), kani::any(), kani::any()], kani::any());
+    }
+
+    #[test]
+    fn replay_checkpoint_boundaries_and_disordered_prefixes() {
+        for lsns in [[1, 2, 3], [1, 1, 2], [3, 2, 1], [1, 3, 2], [0, 1, u64::MAX]] {
+            for checkpoint in [0, 1, 2, 3, u64::MAX] {
+                assert_replay_suffix(lsns, checkpoint);
+            }
+        }
+    }
+
+    fn assert_replay_suffix([l0, l1, l2]: [u64; 3], cp: u64) {
         let recs = [
             LogRecord {
                 lsn: l0,

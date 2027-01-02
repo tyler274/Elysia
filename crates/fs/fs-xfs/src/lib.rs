@@ -21,7 +21,7 @@ pub mod sb;
 pub mod xattr;
 pub mod xlog;
 
-#[cfg(kani)]
+#[cfg(any(kani, test))]
 mod kani_proofs;
 
 /// Errors returned by XFS v5 parsing, validation, and read/write operations.

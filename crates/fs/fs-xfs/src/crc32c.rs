@@ -6,9 +6,9 @@ pub const CRC32C_POLY: u32 = 0x82f6_3b78;
 /// Generates the 8x256 slicing-by-8 lookup tables for Castagnoli CRC32C at compile time.
 const fn build_slicing_by_8_tables() -> [[u32; 256]; 8] {
     let mut tables = [[0u32; 256]; 8];
-    let mut i = 0;
-    while i < 256 {
-        let mut crc = i as u32;
+    let mut row: &mut [u32] = &mut tables[0];
+    while let Some((cell, prefix)) = row.split_last_mut() {
+        let mut crc = prefix.len() as u32;
         let mut b = 0;
         while b < 8 {
             if (crc & 1) != 0 {
@@ -18,16 +18,17 @@ const fn build_slicing_by_8_tables() -> [[u32; 256]; 8] {
             }
             b += 1;
         }
-        tables[0][i] = crc;
-        i += 1;
+        *cell = crc;
+        row = prefix;
     }
     let mut t = 1;
     while t < 8 {
-        let mut j = 0;
-        while j < 256 {
-            let prev = tables[t - 1][j];
-            tables[t][j] = (prev >> 8) ^ tables[0][(prev & 0xff) as usize];
-            j += 1;
+        let (previous, remaining) = tables.split_at_mut(t);
+        let mut row: &mut [u32] = &mut remaining[0];
+        while let Some((cell, prefix)) = row.split_last_mut() {
+            let prev = previous[t - 1][prefix.len()];
+            *cell = (prev >> 8) ^ previous[0][(prev & 0xff) as usize];
+            row = prefix;
         }
         t += 1;
     }
@@ -44,12 +45,10 @@ pub const fn crc32c(data: &[u8]) -> u32 {
 
 /// Continues a CRC32C computation with an unfinalized seed using pure-safe slicing-by-8.
 #[must_use]
-pub const fn crc32c_update(mut crc: u32, data: &[u8]) -> u32 {
-    let mut i = 0;
-    let len = data.len();
-    while i + 8 <= len {
-        let lo = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) ^ crc;
-        let hi = u32::from_le_bytes([data[i + 4], data[i + 5], data[i + 6], data[i + 7]]);
+pub const fn crc32c_update(mut crc: u32, mut data: &[u8]) -> u32 {
+    while let Some((&[a, b, c, d, e, f, g, h], rest)) = data.split_first_chunk::<8>() {
+        let lo = u32::from_le_bytes([a, b, c, d]) ^ crc;
+        let hi = u32::from_le_bytes([e, f, g, h]);
         crc = CRC32C_TABLES[7][(lo & 0xff) as usize]
             ^ CRC32C_TABLES[6][((lo >> 8) & 0xff) as usize]
             ^ CRC32C_TABLES[5][((lo >> 16) & 0xff) as usize]
@@ -58,12 +57,12 @@ pub const fn crc32c_update(mut crc: u32, data: &[u8]) -> u32 {
             ^ CRC32C_TABLES[2][((hi >> 8) & 0xff) as usize]
             ^ CRC32C_TABLES[1][((hi >> 16) & 0xff) as usize]
             ^ CRC32C_TABLES[0][(hi >> 24) as usize];
-        i += 8;
+        data = rest;
     }
-    while i < len {
-        let idx = ((crc ^ (data[i] as u32)) & 0xff) as usize;
+    while let Some((&byte, rest)) = data.split_first() {
+        let idx = ((crc ^ (byte as u32)) & 0xff) as usize;
         crc = (crc >> 8) ^ CRC32C_TABLES[0][idx];
-        i += 1;
+        data = rest;
     }
     crc
 }
@@ -123,6 +122,39 @@ pub const fn crc32c_4bytes(bytes: [u8; 4]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checksum_can_end_at_last_byte_but_cannot_extend_past_it() {
+        let mut bytes = [0xa5; 16];
+        let mut zeroed = bytes;
+        zeroed[12..].fill(0);
+        let expected = crc32c(&zeroed);
+        assert_eq!(xfs_verify_crc_value(&bytes, 12), Some(expected));
+        assert!(xfs_write_crc(&mut bytes, 12));
+        assert_eq!(bytes[12..], expected.to_le_bytes());
+        assert!(xfs_check_crc(&bytes, 12));
+        let before = bytes;
+        for off in [13, usize::MAX] {
+            assert!(!xfs_write_crc(&mut bytes, off));
+            assert!(!xfs_check_crc(&bytes, off));
+            assert_eq!(bytes, before);
+        }
+    }
+
+    #[test]
+    fn tables_match_independent_byte_updates() {
+        let tables = build_slicing_by_8_tables();
+        for byte in 0..=255 {
+            let mut crc = byte as u32;
+            for row in &tables {
+                for _ in 0..8 {
+                    let mask = 0u32.wrapping_sub(crc & 1);
+                    crc = (crc >> 1) ^ (0x82f6_3b78 & mask);
+                }
+                assert_eq!(row[byte], crc);
+            }
+        }
+    }
 
     #[test]
     fn castagnoli_standard_vector() {
