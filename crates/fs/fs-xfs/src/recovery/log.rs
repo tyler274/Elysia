@@ -91,7 +91,7 @@ pub(super) struct Log {
 impl Log {
     pub(super) fn new(sb: &Superblock) -> Result<Self> {
         let blocklog = u32::from(sb.blocklog);
-        if blocklog < BBSHIFT || blocklog > 16 {
+        if !(BBSHIFT..=16).contains(&blocklog) {
             return Err(Error::InvalidGeometry);
         }
         let shift = blocklog - BBSHIFT;

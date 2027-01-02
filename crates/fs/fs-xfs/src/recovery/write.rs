@@ -252,7 +252,7 @@ impl Batch {
         length: u64,
         uuid: [u8; 16],
     ) -> Result<Self> {
-        if length < 1024 || length > MAX_SCAN_LOG_BYTES {
+        if !(1024..=MAX_SCAN_LOG_BYTES).contains(&length) {
             return Err(XfsError::InvalidGeometry);
         }
         let mut first = [0; 1024];

@@ -12,7 +12,6 @@
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, BTreeSet},
-    vec,
     vec::Vec,
 };
 

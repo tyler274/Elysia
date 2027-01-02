@@ -20,7 +20,7 @@ mod log;
 mod replay;
 mod write;
 
-pub(crate) use replay::{Action, Pending};
+pub(crate) use replay::Pending;
 pub(crate) use write::Batch;
 
 /// Maximum native log size scanned synchronously for blank-tail checks (2 GiB).
@@ -201,8 +201,7 @@ impl Superblock {
             .checked_add(u64::from(self.logblocks))
             .ok_or(XfsError::Overflow)?;
         if base.checked_add(len).is_none_or(|end| end > limit)
-            || len < 1024
-            || len > MAX_SCAN_LOG_BYTES
+            || !(1024..=MAX_SCAN_LOG_BYTES).contains(&len)
             || (self.logstart != 0 && ag_end > width)
         {
             return Err(XfsError::InvalidGeometry);
