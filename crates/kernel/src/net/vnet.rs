@@ -124,10 +124,11 @@ use net_msg::rtnetlink::{
     ARPHRD_ETHER, ARPHRD_LOOPBACK, ARPHRD_NONE, DelLinkTarget, IF_OPER_DOWN,
     IF_OPER_LOWERLAYERDOWN, IF_OPER_UNKNOWN, IF_OPER_UP, IFA_F_PERMANENT, IFF_BROADCAST,
     IFF_LOWER_UP, IFF_MULTICAST, IFF_RUNNING, IFF_UP, Ipv4AddrSpec, Ipv4RouteSpec, LinkSpec,
-    NLM_F_ACK, NLM_F_DUMP, NLMSG_HDR_LEN, NewLinkOp, RT_SCOPE_HOST, RT_SCOPE_UNIVERSE, RTM_DELLINK,
-    RTM_GETADDR, RTM_GETLINK, RTM_GETROUTE, RTM_NEWLINK, decode_nlmsg_hdr, encode_nlmsg_done,
-    encode_nlmsg_error_for_req, encode_rtm_newaddr_v4, encode_rtm_newlink, encode_rtm_newroute_v4,
-    ipv4_broadcast, parse_rtm_dellink, parse_rtm_newlink,
+    NLM_F_ACK, NLM_F_DUMP, NLM_F_EXCL, NLMSG_HDR_LEN, NewLinkOp, RT_SCOPE_HOST, RT_SCOPE_UNIVERSE,
+    RTM_DELLINK, RTM_GETADDR, RTM_GETLINK, RTM_GETROUTE, RTM_NEWADDR, RTM_NEWLINK,
+    decode_nlmsg_hdr, encode_nlmsg_done, encode_nlmsg_error_for_req, encode_rtm_newaddr_v4,
+    encode_rtm_newlink, encode_rtm_newroute_v4, ipv4_broadcast, is_lo_addr_match,
+    parse_rtm_dellink, parse_rtm_newaddr, parse_rtm_newlink,
 };
 
 fn kernel_err_to_nlerrno(err: KernelError) -> i32 {
@@ -206,23 +207,81 @@ impl RtNetlinkSocket {
         }
     }
 
+    fn with_lo_ns<R>(&self, f: impl FnOnce(&mut clone::net_ns::NetNamespace) -> R) -> R {
+        let lock = match self.net_ns.as_deref() {
+            Some(ns) => &ns.state,
+            None => crate::net::root_net_ns(),
+        };
+        f(&mut lock.lock_save_irq())
+    }
+
     fn handle_rtm_newlink(&self, payload: &[u8]) -> Result<()> {
+        let op = parse_rtm_newlink(payload).ok_or(KernelError::InvalidValue)?;
+        let cap = caller_has_net_admin();
+        if let NewLinkOp::SetFlags {
+            ifi_index,
+            ifi_flags,
+            ifi_change,
+        } = op
+        {
+            if !cap {
+                return Err(KernelError::NotPermitted);
+            }
+            if ifi_index == clone::net_ns::LO_IFINDEX {
+                if (ifi_change & IFF_UP) != 0 {
+                    self.with_lo_ns(|st| st.set_lo_up((ifi_flags & IFF_UP) != 0));
+                }
+                return Ok(());
+            }
+            if self.net_ns.is_some() {
+                return Err(KernelError::NotSupported);
+            }
+            if ifi_index == 2 && crate::net::primary_ipv4_config().is_some() {
+                return Ok(());
+            }
+            if (ifi_change & IFF_UP) != 0 {
+                return set_admin_up(ifi_index, (ifi_flags & IFF_UP) != 0, cap);
+            }
+            return VNET_TABLE
+                .lock_save_irq()
+                .get(ifi_index)
+                .map(|_| ())
+                .ok_or(KernelError::Fs(FsError::NotFound));
+        }
         if self.net_ns.is_some() {
             return Err(KernelError::NotSupported);
         }
-        let op = parse_rtm_newlink(payload).ok_or(KernelError::InvalidValue)?;
-        let has_net_admin = caller_has_net_admin();
         match op {
             NewLinkOp::AttachMaster {
                 master_index,
                 ifindex,
-            } => bridge_add_port(master_index, ifindex, has_net_admin),
-            NewLinkOp::CreateBridge { name } => create_bridge(name, has_net_admin).map(|_| ()),
+            } => bridge_add_port(master_index, ifindex, cap),
+            NewLinkOp::CreateBridge { name } => create_bridge(name, cap).map(|_| ()),
             NewLinkOp::CreateVeth { name, peer_name } => {
-                create_veth_pair(name, peer_name, has_net_admin).map(|_| ())
+                create_veth_pair(name, peer_name, cap).map(|_| ())
             }
-            NewLinkOp::UnsupportedKind => Err(KernelError::NotSupported),
+            NewLinkOp::SetFlags { .. } | NewLinkOp::UnsupportedKind => {
+                Err(KernelError::NotSupported)
+            }
         }
+    }
+
+    fn handle_rtm_newaddr(&self, payload: &[u8], hdr_flags: u16) -> Result<()> {
+        if !caller_has_net_admin() {
+            return Err(KernelError::NotPermitted);
+        }
+        let req = parse_rtm_newaddr(payload).ok_or(KernelError::InvalidValue)?;
+        if req.ifindex != clone::net_ns::LO_IFINDEX {
+            return Err(KernelError::NotSupported);
+        }
+        let (lo_v4, lo_p) = self.with_lo_ns(|st| (st.lo_ipv4(), st.lo_prefix_len()));
+        if !is_lo_addr_match(req.addr, req.prefix_len, lo_v4, lo_p) {
+            return Err(KernelError::NotSupported);
+        }
+        if (hdr_flags & NLM_F_EXCL) != 0 {
+            return Err(KernelError::Fs(FsError::AlreadyExists));
+        }
+        Ok(())
     }
 
     fn handle_rtm_dellink(&self, payload: &[u8]) -> Result<()> {
@@ -243,16 +302,7 @@ impl RtNetlinkSocket {
     }
 
     fn dump_links(&self, seq: u32, reply_pid: u32) {
-        let (lo_flags, lo_mtu) = match self.net_ns.as_ref() {
-            Some(ns) => {
-                let st = ns.state.lock_save_irq();
-                (st.lo_flags() as u32, st.lo_mtu())
-            }
-            None => {
-                let st = crate::net::root_net_ns().lock_save_irq();
-                (st.lo_flags() as u32, st.lo_mtu())
-            }
-        };
+        let (lo_flags, lo_mtu) = self.with_lo_ns(|st| (st.lo_flags() as u32, st.lo_mtu()));
         let lo = encode_rtm_newlink(
             seq,
             reply_pid,
@@ -331,16 +381,7 @@ impl RtNetlinkSocket {
     }
 
     fn dump_addrs(&self, seq: u32, reply_pid: u32) {
-        let (lo_addr, lo_prefix) = match self.net_ns.as_ref() {
-            Some(ns) => {
-                let st = ns.state.lock_save_irq();
-                (st.lo_ipv4(), st.lo_prefix_len())
-            }
-            None => {
-                let st = crate::net::root_net_ns().lock_save_irq();
-                (st.lo_ipv4(), st.lo_prefix_len())
-            }
-        };
+        let (lo_addr, lo_prefix) = self.with_lo_ns(|st| (st.lo_ipv4(), st.lo_prefix_len()));
         let lo = encode_rtm_newaddr_v4(
             seq,
             reply_pid,
@@ -450,6 +491,7 @@ impl RtNetlinkSocket {
         }
         let res = match hdr.msg_type {
             RTM_NEWLINK => self.handle_rtm_newlink(payload),
+            RTM_NEWADDR => self.handle_rtm_newaddr(payload, hdr.flags),
             RTM_DELLINK => self.handle_rtm_dellink(payload),
             _ => Err(KernelError::NotSupported),
         };
