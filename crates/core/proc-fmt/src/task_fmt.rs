@@ -341,6 +341,99 @@ pub fn push_kmsg_stats_line(
     );
 }
 
+/// Recommended stack buffer size for zero-allocation `SIGSEGV` VMA formatting.
+pub const FAULT_VMA_BUF_LEN: usize = 192;
+
+/// Backing VMA metadata describing the faulting instruction pointer (`rip`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultVmaInfo<'a> {
+    /// Inclusive mapping start virtual address.
+    pub start: u64,
+    /// Exclusive mapping end virtual address.
+    pub end: u64,
+    /// Backing file offset at `start`, or `None` for anonymous mappings.
+    pub file_offset: Option<u64>,
+    /// Backing path or label (empty renders as `[anon]`).
+    pub path: &'a str,
+}
+
+/// Computes `file_offset + (rip - start)` when `rip` lies in `[start, end)`.
+#[must_use]
+pub const fn compute_fault_file_offset(
+    rip: u64,
+    start: u64,
+    end: u64,
+    file_offset: Option<u64>,
+) -> Option<u64> {
+    let Some(base) = file_offset else {
+        return None;
+    };
+    if rip < start || rip >= end {
+        return None;
+    }
+    base.checked_add(rip - start)
+}
+
+struct FixedUtf8Buf<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl core::fmt::Write for FixedUtf8Buf<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let avail = self.buf.len().saturating_sub(self.len);
+        if avail == 0 {
+            return Ok(());
+        }
+        let mut take = s.len().min(avail);
+        while take > 0 && !s.is_char_boundary(take) {
+            take -= 1;
+        }
+        if take > 0 {
+            let end = self.len + take;
+            self.buf[self.len..end].copy_from_slice(&s.as_bytes()[..take]);
+            self.len = end;
+        }
+        Ok(())
+    }
+}
+
+/// Formats a faulting `rip` VMA descriptor into `out` with zero heap allocation.
+///
+/// Truncates cleanly on a UTF-8 character boundary if `out` is smaller than the
+/// formatted path.
+#[must_use]
+pub fn format_fault_vma<'out>(
+    rip: u64,
+    vma: Option<FaultVmaInfo<'_>>,
+    lock_busy: bool,
+    out: &'out mut [u8],
+) -> &'out str {
+    let mut w = FixedUtf8Buf { buf: out, len: 0 };
+    if lock_busy {
+        let _ = w.write_str("<vma-lock-busy>");
+    } else if let Some(info) = vma {
+        let label = if info.path.is_empty() {
+            "[anon]"
+        } else {
+            info.path
+        };
+        if let Some(off) = compute_fault_file_offset(rip, info.start, info.end, info.file_offset) {
+            let _ = write!(
+                w,
+                "[0x{:x}-0x{:x}) off=0x{:x} path={label}",
+                info.start, info.end, off
+            );
+        } else {
+            let _ = write!(w, "[0x{:x}-0x{:x}) path={label}", info.start, info.end);
+        }
+    } else {
+        let _ = w.write_str("<unmapped>");
+    }
+    let written = w.len;
+    core::str::from_utf8(&out[..written]).unwrap_or("<fmt-err>")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -568,99 +661,6 @@ mod tests {
         assert!(truncated.len() <= tiny_len);
         assert!(truncated.starts_with("[0x0-0x100) path="));
     }
-}
-
-/// Recommended stack buffer size for zero-allocation `SIGSEGV` VMA formatting.
-pub const FAULT_VMA_BUF_LEN: usize = 192;
-
-/// Backing VMA metadata describing the faulting instruction pointer (`rip`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FaultVmaInfo<'a> {
-    /// Inclusive mapping start virtual address.
-    pub start: u64,
-    /// Exclusive mapping end virtual address.
-    pub end: u64,
-    /// Backing file offset at `start`, or `None` for anonymous mappings.
-    pub file_offset: Option<u64>,
-    /// Backing path or label (empty renders as `[anon]`).
-    pub path: &'a str,
-}
-
-/// Computes `file_offset + (rip - start)` when `rip` lies in `[start, end)`.
-#[must_use]
-pub const fn compute_fault_file_offset(
-    rip: u64,
-    start: u64,
-    end: u64,
-    file_offset: Option<u64>,
-) -> Option<u64> {
-    let Some(base) = file_offset else {
-        return None;
-    };
-    if rip < start || rip >= end {
-        return None;
-    }
-    base.checked_add(rip - start)
-}
-
-struct FixedUtf8Buf<'a> {
-    buf: &'a mut [u8],
-    len: usize,
-}
-
-impl core::fmt::Write for FixedUtf8Buf<'_> {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let avail = self.buf.len().saturating_sub(self.len);
-        if avail == 0 {
-            return Ok(());
-        }
-        let mut take = s.len().min(avail);
-        while take > 0 && !s.is_char_boundary(take) {
-            take -= 1;
-        }
-        if take > 0 {
-            let end = self.len + take;
-            self.buf[self.len..end].copy_from_slice(&s.as_bytes()[..take]);
-            self.len = end;
-        }
-        Ok(())
-    }
-}
-
-/// Formats a faulting `rip` VMA descriptor into `out` with zero heap allocation.
-///
-/// Truncates cleanly on a UTF-8 character boundary if `out` is smaller than the
-/// formatted path.
-#[must_use]
-pub fn format_fault_vma<'out>(
-    rip: u64,
-    vma: Option<FaultVmaInfo<'_>>,
-    lock_busy: bool,
-    out: &'out mut [u8],
-) -> &'out str {
-    let mut w = FixedUtf8Buf { buf: out, len: 0 };
-    if lock_busy {
-        let _ = w.write_str("<vma-lock-busy>");
-    } else if let Some(info) = vma {
-        let label = if info.path.is_empty() {
-            "[anon]"
-        } else {
-            info.path
-        };
-        if let Some(off) = compute_fault_file_offset(rip, info.start, info.end, info.file_offset) {
-            let _ = write!(
-                w,
-                "[0x{:x}-0x{:x}) off=0x{:x} path={label}",
-                info.start, info.end, off
-            );
-        } else {
-            let _ = write!(w, "[0x{:x}-0x{:x}) path={label}", info.start, info.end);
-        }
-    } else {
-        let _ = w.write_str("<unmapped>");
-    }
-    let written = w.len;
-    core::str::from_utf8(&out[..written]).unwrap_or("<fmt-err>")
 }
 
 #[cfg(kani)]
