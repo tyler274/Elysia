@@ -12,8 +12,13 @@ pub const VDEV_LABEL_SIZE: usize = 262144;
 pub const LABEL_WIPE_CHUNK_BYTES: usize = 4096;
 pub const LABEL_WIPE_LEN_BYTES: usize = 245_760;
 
-pub open spec fn destroy_status_ok(is_read_only: bool, force: bool, is_raidz: bool, swap_pinned: bool) -> bool {
-    !swap_pinned && !is_read_only && force && !is_raidz
+pub open spec fn destroy_status_ok(
+    is_read_only: bool,
+    force: bool,
+    swap_pinned: bool,
+    online_leaves: usize,
+) -> bool {
+    !swap_pinned && !is_read_only && force && online_leaves > 0
 }
 
 pub proof fn lemma_label_wipe_geometry_exact()
@@ -28,14 +33,23 @@ pub proof fn lemma_label_wipe_geometry_exact()
 pub proof fn lemma_pool_destroy_status_fail_closed(
     is_read_only: bool,
     force: bool,
-    is_raidz: bool,
     swap_pinned: bool,
+    online_leaves: usize,
 )
     ensures
-        swap_pinned ==> !destroy_status_ok(is_read_only, force, is_raidz, swap_pinned),
-        is_read_only ==> !destroy_status_ok(is_read_only, force, is_raidz, swap_pinned),
-        !force ==> !destroy_status_ok(is_read_only, force, is_raidz, swap_pinned),
-        is_raidz ==> !destroy_status_ok(is_read_only, force, is_raidz, swap_pinned),
+        swap_pinned ==> !destroy_status_ok(is_read_only, force, swap_pinned, online_leaves),
+        is_read_only ==> !destroy_status_ok(is_read_only, force, swap_pinned, online_leaves),
+        !force ==> !destroy_status_ok(is_read_only, force, swap_pinned, online_leaves),
+        online_leaves == 0 ==> !destroy_status_ok(is_read_only, force, swap_pinned, online_leaves),
+{
+}
+
+pub proof fn lemma_raidz_wiped_label_total_exact(online_leaves: usize)
+    requires
+        online_leaves > 0,
+        online_leaves <= usize::MAX / VDEV_LABELS,
+    ensures
+        online_leaves * VDEV_LABELS >= VDEV_LABELS,
 {
 }
 

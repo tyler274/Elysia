@@ -236,6 +236,14 @@ impl<D: ZfsBlockDeviceMut + BlockDeviceMut> BlockDeviceMut for SharedDev<D> {
             Self::Mirror(v) => lock_mirror_mut(v).scrub_dva_bytes(dva, psize, repair, verify),
         }
     }
+
+    fn clear_vdev_labels(&mut self) -> Result<usize, ZfsError> {
+        match self {
+            Self::Leaf(_) => elysia_zfs::pool_ops::clear_vdev_labels(self),
+            Self::Raidz(v) => lock_raidz_mut(v).clear_all_leaf_labels(),
+            Self::Mirror(v) => lock_mirror_mut(v).clear_vdev_labels(),
+        }
+    }
 }
 
 #[cfg(elysia_zfs_host)]
