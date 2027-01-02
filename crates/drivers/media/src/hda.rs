@@ -515,11 +515,17 @@ pub fn validate_bdl(
     entries: &[BdlEntry],
     expected_cbl: u32,
 ) -> Result<(u16, u32), HdaError> {
-    if (bdl_base_phys & (HDA_BDL_ALIGN - 1)) != 0 {
+    if bdl_base_phys == 0 || (bdl_base_phys & (HDA_BDL_ALIGN - 1)) != 0 {
         return Err(HdaError::InvalidBdlAddress);
     }
     if entries.len() < 2 || entries.len() > HDA_BDL_MAX_ENTRIES {
         return Err(HdaError::InvalidBdlCount);
+    }
+    let table_bytes = (entries.len() as u64)
+        .checked_mul(HDA_BDL_ENTRY_BYTES as u64)
+        .ok_or(HdaError::InvalidBdlAddress)?;
+    if bdl_base_phys.checked_add(table_bytes).is_none() {
+        return Err(HdaError::InvalidBdlAddress);
     }
     let mut total: u32 = 0;
     for e in entries {
@@ -585,6 +591,33 @@ impl StreamFormat {
             | ((self.channels - 1) as u16))
     }
 
+    /// Returns the HDA DMA container slot width in bytes per sample.
+    #[inline]
+    pub const fn container_bytes_per_sample(self) -> Result<u32, HdaError> {
+        match self.bits {
+            8 => Ok(1),
+            16 => Ok(2),
+            20 | 24 | 32 => Ok(4),
+            _ => Err(HdaError::InvalidStreamFormat),
+        }
+    }
+
+    /// Returns the checked frame stride in bytes (`channels * container_bytes_per_sample`).
+    #[inline]
+    pub const fn frame_bytes(self) -> Result<u32, HdaError> {
+        if self.channels == 0 || self.channels > 16 {
+            return Err(HdaError::InvalidStreamFormat);
+        }
+        let sample_bytes = match self.container_bytes_per_sample() {
+            Ok(b) => b,
+            Err(e) => return Err(e),
+        };
+        match (self.channels as u32).checked_mul(sample_bytes) {
+            Some(bytes) => Ok(bytes),
+            None => Err(HdaError::InvalidStreamFormat),
+        }
+    }
+
     /// Decodes a 16-bit HDA `SD_FMT` register value.
     pub const fn decode(raw: u16) -> Result<Self, HdaError> {
         let base = if (raw & (1 << 14)) != 0 {
@@ -594,10 +627,31 @@ impl StreamFormat {
         };
         let mult = ((raw >> 11) & 0x07) as u32 + 1;
         let div = ((raw >> 8) & 0x07) as u32 + 1;
-        if mult > 4 {
+        // Intel HDA §3.7.1: MULT only permits x1, x2, and x4 (x3 and x5..=x8 are reserved).
+        if mult != 1 && mult != 2 && mult != 4 {
             return Err(HdaError::InvalidStreamFormat);
         }
-        let sample_rate_hz = (base * mult) / div;
+        let scaled = base * mult;
+        if scaled % div != 0 {
+            return Err(HdaError::InvalidStreamFormat);
+        }
+        let sample_rate_hz = scaled / div;
+        if !matches!(
+            sample_rate_hz,
+            8_000
+                | 11_025
+                | 16_000
+                | 22_050
+                | 32_000
+                | 44_100
+                | 48_000
+                | 88_200
+                | 96_000
+                | 176_400
+                | 192_000
+        ) {
+            return Err(HdaError::InvalidStreamFormat);
+        }
         let bits = match (raw >> 4) & 0x07 {
             0 => 8,
             1 => 16,
@@ -613,6 +667,29 @@ impl StreamFormat {
             channels,
         })
     }
+}
+
+/// Validates an HDA stream format, ALSA period geometry (`periods >= 2`),
+/// checked cyclic buffer length (`CBL`), and backing BDL descriptors.
+pub fn validate_hda_stream_buffer(
+    format: StreamFormat,
+    period_frames: u32,
+    periods: u32,
+    bdl_base_phys: u64,
+    bdl_entries: &[BdlEntry],
+) -> Result<(u16, u32), HdaError> {
+    let _ = format.encode()?;
+    if period_frames == 0 || periods < 2 {
+        return Err(HdaError::BdlLengthMismatch);
+    }
+    let frame_bytes = format.frame_bytes()?;
+    let period_bytes = period_frames
+        .checked_mul(frame_bytes)
+        .ok_or(HdaError::BdlLengthMismatch)?;
+    let expected_cbl = period_bytes
+        .checked_mul(periods)
+        .ok_or(HdaError::BdlLengthMismatch)?;
+    validate_bdl(bdl_base_phys, bdl_entries, expected_cbl)
 }
 
 /// Decoded HDA Audio Widget Type (`AWC[23:20]`).
@@ -733,13 +810,17 @@ pub fn parse_conn_list_word(
         while i < count {
             let entry = ((raw >> (i * 16)) & 0xFFFF) as u16;
             let is_range = (entry & 0x8000) != 0;
-            let nid = (entry & 0x7FFF) as u8;
+            let nid_full = entry & 0x7FFF;
+            if nid_full > u8::MAX as u16 {
+                return Err(HdaError::InvalidConnectionList);
+            }
+            let nid = nid_full as u8;
             if is_range {
                 let start = prev.ok_or(HdaError::InvalidConnectionList)?;
-                if nid < start {
+                if nid <= start {
                     return Err(HdaError::InvalidConnectionList);
                 }
-                let mut cur = start.saturating_add(1);
+                let mut cur = start + 1;
                 while cur <= nid {
                     if written >= out.len() {
                         return Err(HdaError::InvalidConnectionList);
@@ -773,7 +854,7 @@ pub fn parse_conn_list_word(
             let nid = entry & 0x7F;
             if is_range {
                 let start = prev.ok_or(HdaError::InvalidConnectionList)?;
-                if nid < start {
+                if nid <= start {
                     return Err(HdaError::InvalidConnectionList);
                 }
                 let mut cur = start + 1;
@@ -1013,6 +1094,12 @@ pub const AMD_RADEON_610M_HDA_ID: HdaPciId = HdaPciId {
 pub const AMD_FCH_HDA_ID: HdaPciId = HdaPciId {
     vendor_id: 0x1022,
     device_id: 0x15e3,
+};
+
+/// QEMU Intel ICH9 HD Audio (`8086:293e`, `-device ich9-intel-hda`).
+pub const INTEL_ICH9_HDA_ID: HdaPciId = HdaPciId {
+    vendor_id: 0x8086,
+    device_id: 0x293e,
 };
 
 /// Cyrene PCI HDA controller profiles.
@@ -1303,6 +1390,125 @@ mod tests {
             }
             .encode(),
             Err(HdaError::InvalidStreamFormat)
+        );
+    }
+
+    #[test]
+    fn hda_stream_format_rejects_reserved_mult_and_non_canonical_rates() {
+        // MULT = 0b010 (x3) is reserved per Intel HDA §3.7.1.
+        assert_eq!(
+            StreamFormat::decode(0x1011),
+            Err(HdaError::InvalidStreamFormat)
+        );
+        // DIV = 6 (48000 / 7) is non-integer.
+        assert_eq!(
+            StreamFormat::decode(0x0611),
+            Err(HdaError::InvalidStreamFormat)
+        );
+        // DIV = 3 (48000 / 4 = 12000 Hz) is outside encode()'s canonical rate table.
+        assert_eq!(
+            StreamFormat::decode(0x0311),
+            Err(HdaError::InvalidStreamFormat)
+        );
+        assert_eq!(
+            StreamFormat::decode(0x0011),
+            Ok(StreamFormat {
+                sample_rate_hz: 48_000,
+                bits: 16,
+                channels: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn hda_bdl_rejects_null_base_and_table_wrap() {
+        let entries = [
+            BdlEntry {
+                addr: 0x1000,
+                len: 2048,
+                ioc: false,
+            },
+            BdlEntry {
+                addr: 0x1800,
+                len: 2048,
+                ioc: true,
+            },
+        ];
+        assert_eq!(
+            validate_bdl(0, &entries, 4096),
+            Err(HdaError::InvalidBdlAddress)
+        );
+        // 9 BDL entries = 144 bytes, wrapping past u64::MAX from the highest 128B-aligned base.
+        let nine = [entries[0]; 9];
+        assert_eq!(
+            validate_bdl(u64::MAX - 0x7F, &nine, 2048 * 9),
+            Err(HdaError::InvalidBdlAddress)
+        );
+    }
+
+    #[test]
+    fn hda_conn_list_rejects_long_truncation_and_duplicate_range() {
+        let mut out = [0u8; 4];
+        // Long-form NID 0x0104 exceeds u8::MAX and must fail instead of truncating to 0x04.
+        assert_eq!(
+            parse_conn_list_word(0x0000_0104, true, 1, &mut out),
+            Err(HdaError::InvalidConnectionList)
+        );
+        // Long-form range 255..=255 must fail instead of duplicating 255.
+        assert_eq!(
+            parse_conn_list_word(0x80FF_00FF, true, 2, &mut out),
+            Err(HdaError::InvalidConnectionList)
+        );
+        // Short-form range 4..=4 must fail.
+        assert_eq!(
+            parse_conn_list_word(0x0000_8404, false, 2, &mut out),
+            Err(HdaError::InvalidConnectionList)
+        );
+    }
+
+    #[test]
+    fn hda_stream_buffer_validates_ich9_duplex_and_overflow() {
+        assert_eq!(INTEL_ICH9_HDA_ID.vendor_id, 0x8086);
+        assert_eq!(INTEL_ICH9_HDA_ID.device_id, 0x293e);
+
+        // Matches elysian-pw-alsa-bridge default: 2 ch, 48 kHz, 32-bit, 64 frames, 3 periods = 1536B.
+        let fmt = StreamFormat {
+            sample_rate_hz: 48_000,
+            bits: 32,
+            channels: 2,
+        };
+        let bdl = [
+            BdlEntry {
+                addr: 0x10000,
+                len: 512,
+                ioc: true,
+            },
+            BdlEntry {
+                addr: 0x10200,
+                len: 512,
+                ioc: true,
+            },
+            BdlEntry {
+                addr: 0x10400,
+                len: 512,
+                ioc: true,
+            },
+        ];
+        assert_eq!(
+            validate_hda_stream_buffer(fmt, 64, 3, 0x20000, &bdl),
+            Ok((2, 1536))
+        );
+        assert_eq!(
+            validate_hda_stream_buffer(fmt, 0, 3, 0x20000, &bdl),
+            Err(HdaError::BdlLengthMismatch)
+        );
+        assert_eq!(
+            validate_hda_stream_buffer(fmt, 64, 1, 0x20000, &bdl),
+            Err(HdaError::BdlLengthMismatch)
+        );
+        assert_eq!(
+            validate_hda_stream_buffer(fmt, u32::MAX, 2, 0x20000, &bdl),
+            Err(HdaError::BdlLengthMismatch)
         );
     }
 }

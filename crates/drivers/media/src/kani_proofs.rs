@@ -5,7 +5,7 @@
 
 use crate::hda::{
     BdlEntry, CorbRing, RingSizeCode, RirbRing, StreamFormat, decode_verb, encode_verb_4,
-    encode_verb_12, validate_bdl,
+    encode_verb_12, parse_conn_list_word, validate_bdl, validate_hda_stream_buffer,
 };
 use crate::iso_ring::IsoRingIndex;
 use crate::loopback::{OverflowPolicy, V4l2FormatConfig, V4l2LoopbackQueue, V4l2PixelFormat};
@@ -584,4 +584,51 @@ fn uapi_v4l2_fmtdesc_roundtrip() {
     let wire = desc.encode();
     assert!(wire.len() == crate::uapi::V4L2_FMTDESC_SIZE);
     assert!(crate::uapi::V4l2FmtDesc::decode(&wire) == Ok(desc));
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn hda_stream_buffer_and_conn_list_sound() {
+    let fmt = StreamFormat {
+        sample_rate_hz: 48_000,
+        bits: match kani::any::<u8>() % 5 {
+            0 => 8,
+            1 => 16,
+            2 => 20,
+            3 => 24,
+            _ => 32,
+        },
+        channels: (kani::any::<u8>() % 16) + 1,
+    };
+    let period_frames: u32 = kani::any();
+    let periods: u32 = kani::any();
+    let bdl_base: u64 = kani::any();
+    let e0 = BdlEntry {
+        addr: kani::any(),
+        len: kani::any(),
+        ioc: kani::any(),
+    };
+    let e1 = BdlEntry {
+        addr: kani::any(),
+        len: kani::any(),
+        ioc: kani::any(),
+    };
+    if let Ok((lvi, total)) =
+        validate_hda_stream_buffer(fmt, period_frames, periods, bdl_base, &[e0, e1])
+    {
+        assert!(lvi == 1);
+        assert!(total > 0);
+        assert!(bdl_base != 0);
+        assert!((bdl_base & 0x7F) == 0);
+        assert!(period_frames > 0);
+        assert!(periods >= 2);
+    }
+
+    let raw_conn: u32 = kani::any();
+    let long_form: bool = kani::any();
+    let rem: usize = (kani::any::<u8>() as usize) % 5;
+    let mut out = [0u8; 4];
+    if let Ok(written) = parse_conn_list_word(raw_conn, long_form, rem, &mut out) {
+        assert!(written <= out.len());
+    }
 }

@@ -39,10 +39,11 @@ mod kani_proofs;
 pub use hda::{
     AMD_FCH_HDA_ID, AMD_RADEON_610M_HDA_ID, BdlEntry, CYRENE_HDA_CONTROLLERS, CorbRing,
     DecodedVerb, HDA_BDL_ALIGN, HDA_BDL_ENTRY_BYTES, HDA_BDL_MAX_ENTRIES, HdaControllerProfile,
-    HdaError, HdaPciId, HdaQuirks, HdaWidgetGraph, HdaWidgetNode, MAX_WIDGET_CONNS,
-    NVIDIA_HDMI_HDA_ID, PinDefaultConfig, RingSizeCode, RirbResponse, RirbRing, StreamFormat,
-    WidgetType, decode_verb, encode_verb_4, encode_verb_12, lookup_cyrene_hda,
+    HdaError, HdaPciId, HdaQuirks, HdaWidgetGraph, HdaWidgetNode, INTEL_ICH9_HDA_ID,
+    MAX_WIDGET_CONNS, NVIDIA_HDMI_HDA_ID, PinDefaultConfig, RingSizeCode, RirbResponse, RirbRing,
+    StreamFormat, WidgetType, decode_verb, encode_verb_4, encode_verb_12, lookup_cyrene_hda,
     parse_conn_list_word, parse_subordinate_node_count, stream_reg_offset, validate_bdl,
+    validate_hda_stream_buffer,
 };
 pub use iso_ring::{IsoPcmRing, IsoRingError, IsoRingIndex, IsoRingStats, USB_SOF_MODULUS};
 pub use loopback::{
