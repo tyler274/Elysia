@@ -455,6 +455,7 @@ impl<D: XfsBlockDevice> RootVolume<D> {
         let batch = fs.dev.batch.as_mut().ok_or(XfsError::InvalidLogRecord)?;
         batch.limit = staging_limit;
         batch.pinned = pins.keys().copied().collect();
+        fs.pinned_inodes = batch.pinned.clone();
 
         let mut edit = Edit {
             fs,
@@ -504,16 +505,80 @@ impl<D: XfsBlockDevice> RootVolume<D> {
 
     /// Releases one open reference for `ino`.
     ///
+    /// When the final pin drops on an unlinked (`nlink == 0`) inode, its data
+    /// extents, remote attribute fork, and inode slot are reclaimed in a
+    /// committed transaction before returning.
+    ///
     /// # Errors
-    /// Returns [`XfsError::NotFound`] if `ino` is not currently pinned.
+    /// Returns [`XfsError::NotFound`] if `ino` is not currently pinned, or any
+    /// storage/validation error encountered during orphan reclamation.
     pub fn close(&mut self, ino: u64) -> Result<()> {
         let count = self.pins.get_mut(&ino).ok_or(XfsError::NotFound)?;
         if *count > 1 {
             *count -= 1;
             return Ok(());
         }
+        let is_orphan = self.inner_fs()?.getattr(ino)?.nlink == 0;
+        if is_orphan {
+            self.reclaim_orphan(ino)?;
+        }
         self.pins.remove(&ino);
+        if let Some(fs) = self.fs.as_mut() {
+            fs.pinned_inodes.remove(&ino);
+        }
         Ok(())
+    }
+
+    fn reclaim_orphan(&mut self, ino: u64) -> Result<()> {
+        let mut fs = self.fs.take().ok_or(XfsError::InvalidLogRecord)?;
+        let backup = (fs.sb, fs.sb_raw, fs.ags.len());
+        self.undo.clear();
+        let build = (|| -> Result<()> {
+            if fs.dev.batch.is_none() {
+                fs.dev.batch = Some(fs.dev.begin(fs.sb, &fs.sb_raw, false)?);
+            }
+            let batch = fs.dev.batch.as_mut().ok_or(XfsError::InvalidLogRecord)?;
+            batch.limit = self.staging_limit;
+            batch.pinned = self.pins.keys().copied().collect();
+            fs.pinned_inodes = batch.pinned.clone();
+
+            self.undo.record_all(&fs.ags)?;
+            let mut di = fs.read_inode(ino)?;
+            if di.nlink != 0 {
+                return Err(XfsError::InvalidGeometry);
+            }
+            let ftype = di.ftype();
+            fs.reclaim_inode_storage(ino, &mut di, ftype)?;
+            fs.log_txn(ino, b"close")?;
+            fs.persist_superblocks()?;
+            fs.fsck_invariants()?;
+            let batch = fs.dev.batch.as_ref().ok_or(XfsError::InvalidLogRecord)?;
+            batch.check_space()?;
+            Ok(())
+        })();
+        let batch = fs.dev.batch.take();
+        match build {
+            Ok(()) => {
+                if fs.dirty {
+                    let Some(batch) = batch else {
+                        return Err(XfsError::InvalidLogRecord);
+                    };
+                    batch.finish(&mut fs.dev.inner)?;
+                    fs.dirty = false;
+                }
+                self.undo.clear();
+                self.fs = Some(fs);
+                Ok(())
+            }
+            Err(err) => {
+                fs.sb = backup.0;
+                fs.sb_raw = backup.1;
+                self.undo.rollback(&mut fs.ags, backup.2)?;
+                fs.dirty = false;
+                self.fs = Some(fs);
+                Err(err)
+            }
+        }
     }
 
     /// Flushes the underlying block device to stable storage.
@@ -536,12 +601,17 @@ impl<D: XfsBlockDevice> RootVolume<D> {
         self.sync()
     }
 
-    /// Drains pins, flushes stable storage, and returns the backing device.
+    /// Reclaims any remaining pinned unlinked inodes, flushes stable storage,
+    /// and returns the backing device.
     ///
     /// # Errors
-    /// Returns [`XfsError`] if shut down or flushing fails.
+    /// Returns [`XfsError`] if shut down, orphan reclamation fails, or flushing fails.
     pub fn unmount(mut self) -> Result<D> {
-        self.pins.clear();
+        let pinned_keys: Vec<u64> = self.pins.keys().copied().collect();
+        for ino in pinned_keys {
+            self.pins.insert(ino, 1);
+            self.close(ino)?;
+        }
         self.sync()?;
         let fs = self.fs.take().ok_or(XfsError::InvalidLogRecord)?;
         Ok(fs.into_device().inner)
@@ -632,6 +702,14 @@ impl<D: XfsBlockDevice> Edit<'_, D> {
     /// Removes an extended attribute from `ino`.
     pub fn removexattr(&mut self, ino: u64, name: &str) -> Result<()> {
         self.run(ino, |fs| fs.removexattr(ino, name))
+    }
+
+    /// Creates a hard link named `name` inside `parent` referencing `ino`.
+    pub fn link(&mut self, ino: u64, parent: u64, name: &str) -> Result<()> {
+        self.run(ino, |fs| {
+            fs.check_user_inode(parent)?;
+            fs.link(ino, parent, name)
+        })
     }
 
     /// Unlinks `name` from `parent`.

@@ -331,6 +331,8 @@ pub struct DiskXfs<D: XfsBlockDevice> {
     xlog: Option<XlogRing>,
     /// Dirty metadata dirty flag (flushed on checkpoint / fsync).
     dirty: bool,
+    /// Open-unlinked inode numbers currently pinned by the caller (`RootVolume`).
+    pinned_inodes: BTreeSet<u64>,
 }
 
 impl<D: XfsBlockDevice> DiskXfs<D> {
@@ -489,6 +491,7 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             ags,
             xlog,
             dirty: true,
+            pinned_inodes: BTreeSet::new(),
         };
 
         // Zero root inode chunk on disk and write root directory dinode.
@@ -789,6 +792,7 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             ags,
             xlog,
             dirty: false,
+            pinned_inodes: BTreeSet::new(),
         })
     }
 
@@ -854,6 +858,7 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             ags: Vec::new(),
             xlog: None,
             dirty: false,
+            pinned_inodes: BTreeSet::new(),
         })
     }
 
@@ -1373,6 +1378,46 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
         Ok(())
     }
 
+    /// Creates a hard link named `name` in `parent_ino` referencing existing
+    /// non-directory inode `ino`.
+    ///
+    /// # Errors
+    /// Returns [`XfsError`] on read-only mount, invalid name, directory target,
+    /// unlinked target, link-count overflow, or duplicate entry.
+    pub fn link(&mut self, ino: u64, parent_ino: u64, name: &str) -> Result<(), XfsError> {
+        self.require_rw()?;
+        validate_name(name)?;
+        let mut parent = self.read_inode(parent_ino)?;
+        if parent.ftype() != FileType::Directory {
+            return Err(XfsError::InvalidFileType);
+        }
+        let (gp, mut entries) = self.read_dir_entries(&parent)?;
+        if entries.iter().any(|e| e.name == name) {
+            return Err(XfsError::AlreadyExists);
+        }
+        let mut target = self.read_inode(ino)?;
+        if target.ftype() == FileType::Directory {
+            return Err(XfsError::InvalidFileType);
+        }
+        if target.nlink == 0 {
+            return Err(XfsError::NotFound);
+        }
+        if target.nlink >= i32::MAX as u32 {
+            return Err(XfsError::NoSpace);
+        }
+        target.nlink = target.nlink.checked_add(1).ok_or(XfsError::Overflow)?;
+        entries.push(DirEntry {
+            ino,
+            ftype: target.ftype(),
+            name: name.to_string(),
+        });
+        self.write_dir_entries(&mut parent, gp.unwrap_or(parent_ino), &entries)?;
+        self.write_inode(&parent)?;
+        self.write_inode(&target)?;
+        self.log_txn(ino, b"link")?;
+        Ok(())
+    }
+
     /// Unlinks a file, symlink, or empty directory from `parent_ino`.
     ///
     /// # Errors
@@ -1403,23 +1448,7 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
         self.write_dir_entries(&mut parent, gp.unwrap_or(parent_ino), &entries)?;
         self.write_inode(&parent)?;
 
-        target.nlink = target.nlink.saturating_sub(1);
-        if target.nlink == 0 || target_ftype == FileType::Directory {
-            if target_ftype == FileType::Regular
-                || (target_ftype == FileType::Directory && target.format != 1)
-            {
-                let exts = self.load_data_extents(&target)?;
-                for ext in exts {
-                    self.free_blocks_fsbno(ext.start_block, u64::from(ext.block_count))?;
-                }
-            }
-            if target.anextents != 0 {
-                self.release_attr_mapping(&mut target)?;
-            }
-            self.free_inode(target_ino)?;
-        } else {
-            self.write_inode(&target)?;
-        }
+        self.release_or_free_inode(target_ino, &mut target, target_ftype)?;
         self.log_txn(target_ino, b"unlink")?;
         Ok(())
     }
@@ -1481,15 +1510,8 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
                         return Err(XfsError::NotEmpty);
                     }
                     old_parent.nlink = old_parent.nlink.saturating_sub(1);
-                } else {
-                    for ext in self.load_data_extents(&victim_di)? {
-                        self.free_blocks_fsbno(ext.start_block, u64::from(ext.block_count))?;
-                    }
                 }
-                if victim_di.anextents != 0 {
-                    self.release_attr_mapping(&mut victim_di)?;
-                }
-                self.free_inode(victim_ino)?;
+                self.release_or_free_inode(victim_ino, &mut victim_di, victim_ftype)?;
                 let dst_remove_idx = old_entries
                     .iter()
                     .position(|e| e.name == new_name)
@@ -1566,15 +1588,8 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
                         return Err(XfsError::NotEmpty);
                     }
                     new_parent.nlink = new_parent.nlink.saturating_sub(1);
-                } else {
-                    for ext in self.load_data_extents(&victim_di)? {
-                        self.free_blocks_fsbno(ext.start_block, u64::from(ext.block_count))?;
-                    }
                 }
-                if victim_di.anextents != 0 {
-                    self.release_attr_mapping(&mut victim_di)?;
-                }
-                self.free_inode(victim_ino)?;
+                self.release_or_free_inode(victim_ino, &mut victim_di, victim_ftype)?;
                 new_entries.remove(dst_idx);
             }
             old_entries.remove(src_idx);
@@ -1819,6 +1834,45 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             return Err(XfsError::ConservationViolation);
         }
         Ok(())
+    }
+
+    /// Decrements `di.nlink` and either persists the inode (when hardlinks
+    /// remain or the inode is pinned open-unlinked) or reclaims its storage.
+    fn release_or_free_inode(
+        &mut self,
+        ino: u64,
+        di: &mut RawDinode,
+        ftype: FileType,
+    ) -> Result<(), XfsError> {
+        di.nlink = di.nlink.saturating_sub(1);
+        if di.nlink == 0 || ftype == FileType::Directory {
+            if self.pinned_inodes.contains(&ino) {
+                di.nlink = 0;
+                return self.write_inode(di);
+            }
+            self.reclaim_inode_storage(ino, di, ftype)
+        } else {
+            self.write_inode(di)
+        }
+    }
+
+    /// Reclaims data extents, remote attribute fork, and inode slot for `ino`.
+    fn reclaim_inode_storage(
+        &mut self,
+        ino: u64,
+        di: &mut RawDinode,
+        ftype: FileType,
+    ) -> Result<(), XfsError> {
+        if ftype == FileType::Regular || (ftype == FileType::Directory && di.format != 1) {
+            let exts = self.load_data_extents(di)?;
+            for ext in exts {
+                self.free_blocks_fsbno(ext.start_block, u64::from(ext.block_count))?;
+            }
+        }
+        if di.anextents != 0 {
+            self.release_attr_mapping(di)?;
+        }
+        self.free_inode(ino)
     }
 
     fn require_rw(&self) -> Result<(), XfsError> {
