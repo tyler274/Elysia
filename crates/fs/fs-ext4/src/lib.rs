@@ -49,6 +49,8 @@ use vfs::{
 };
 
 mod cache;
+#[cfg(test)]
+mod dentry_cache_purple_team;
 mod disk;
 mod extent;
 mod orphan;
