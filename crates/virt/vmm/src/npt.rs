@@ -271,8 +271,63 @@ impl NptSpace {
         &self.slots
     }
 
+    /// Removes the registered slot matching `slot_id` and unmaps every leaf
+    /// mapping inside its GPA range. Returns `true` if a slot was removed.
+    pub fn remove_slot(&mut self, slot_id: u32) -> bool {
+        let Some(pos) = self.slots.iter().position(|s| s.slot_id == slot_id) else {
+            return false;
+        };
+        let removed = self.slots.remove(pos);
+        let end = removed.guest_phys_addr.saturating_add(removed.memory_size);
+        self.mappings
+            .retain(|m| !(removed.guest_phys_addr..end).contains(&m.gpa));
+        true
+    }
+
     /// Returns all active NPT leaf mappings.
     pub fn mappings(&self) -> &[NptMapping] {
         &self.mappings
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_slots_and_remove_slot_preserve_neighbor() {
+        let mut space = NptSpace::new();
+        space
+            .add_slot(NptSlot {
+                slot_id: 0,
+                guest_phys_addr: 0x1000,
+                memory_size: 0x2000,
+                host_phys_base: 0x10_0000,
+            })
+            .unwrap();
+        space
+            .add_slot(NptSlot {
+                slot_id: 1,
+                guest_phys_addr: 0x3000,
+                memory_size: 0x2000,
+                host_phys_base: 0x20_0000,
+            })
+            .unwrap();
+        space.map_page(0x1000, NptPerm::RX).unwrap();
+        space.map_page(0x2000, NptPerm::RW).unwrap();
+        space.map_page(0x3000, NptPerm::RO).unwrap();
+
+        assert!(!space.remove_slot(99));
+        assert!(space.remove_slot(0));
+        assert!(!space.remove_slot(0));
+        assert_eq!(space.slots().len(), 1);
+        assert_eq!(space.slots()[0].slot_id, 1);
+        assert!(space.lookup(0x1000).is_none());
+        assert!(space.lookup(0x2000).is_none());
+        assert!(space.lookup(0x3000).is_some());
+        assert_eq!(
+            space.map_page(0x1000, NptPerm::RO),
+            Err(VmmError::UnmappedGpa)
+        );
     }
 }

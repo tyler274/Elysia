@@ -13,6 +13,7 @@ use elysia_lib::{
 };
 use vmm::{
     VmmError,
+    kvm_state::KVM_MAX_MEMSLOTS,
     npt::{
         MAX_NPT_GPA_END, MAX_NPT_HPA_END, NPT_PAGE_MASK, NPT_PTE_PRESENT, NPT_PTE_USER,
         NPT_PTE_WRITE, NptPerm, encode_npt_leaf_pte, npt_indices,
@@ -325,6 +326,19 @@ impl NptPageTable {
         }
     }
 
+    /// Unmaps and removes the registered memory slot matching `slot_id`,
+    /// bumping `generation`. Succeeds as a no-op if `slot_id` is absent.
+    pub fn remove_slot(&mut self, slot_id: u32) -> Result<()> {
+        let Some(old_pos) = self.slots.iter().position(|s| s.slot_id == slot_id) else {
+            return Ok(());
+        };
+        let old_slot = self.slots.remove(old_pos);
+        let flushed = self.unmap_gpa_range(old_slot.guest_phys_addr, old_slot.pages.len());
+        self.generation = self.generation.wrapping_add(1);
+        free_slot_if(old_slot, flushed);
+        Ok(())
+    }
+
     /// Registers a pinned memory slot and initially maps its pages `RX` (or
     /// `RO` when `readonly`) so real-mode code can fetch & read immediately
     /// while strict `W^X` flips `RX <-> RW` cleanly on nested write faults.
@@ -347,14 +361,13 @@ impl NptPageTable {
         }) {
             return Err(KernelError::InUse);
         }
+        let replacing = self.slots.iter().any(|s| s.slot_id == slot.slot_id);
+        if !replacing && self.slots.len() >= KVM_MAX_MEMSLOTS {
+            return Err(KernelError::TooLarge);
+        }
 
         // Unmap and invalidate any replaced slot BEFORE dropping its PageAllocations.
-        if let Some(old_pos) = self.slots.iter().position(|s| s.slot_id == slot.slot_id) {
-            let old_slot = self.slots.remove(old_pos);
-            let flushed = self.unmap_gpa_range(old_slot.guest_phys_addr, old_slot.pages.len());
-            self.generation = self.generation.wrapping_add(1);
-            free_slot_if(old_slot, flushed);
-        }
+        self.remove_slot(slot.slot_id)?;
 
         let initial_perm = if slot.readonly {
             NptPerm::RO
