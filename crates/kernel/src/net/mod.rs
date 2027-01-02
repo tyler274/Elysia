@@ -145,7 +145,7 @@ pub(crate) async fn handle_ifreq_ioctl(request: usize, argp: usize) -> Result<us
     let copy_back =
         clone::ifreq::handle_ifreq_with_primary(&mut guard, request, &mut raw, admin, eth)
             .map_err(map_ifreq_err)?;
-
+    drop(guard);
     if copy_back {
         copy_to_user_slice(&raw, uaddr).await?;
     }
