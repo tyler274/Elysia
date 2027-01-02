@@ -1,5 +1,5 @@
 //! Pure-safe read/write XFS VFS driver backed by [`fs_xfs::disk_fs::DiskXfs`]
-//! (with read-only fallback to [`dm_crypt::xfs`] for XFS v4 or `rmapbt`/`reflink` images).
+//! (with read-only fallback to [`dm_crypt::xfs`] for XFS v4 or oversized images).
 //!
 //! For RW-compatible XFS v5 volumes, all mutating VFS operations (`write_at`,
 //! `truncate`, `create`, `unlink`, `symlink`, `rename_from`, `setattr`, `setxattr`,
@@ -24,7 +24,7 @@ use elysia_lib::{
         attr::{FileAttr, FilePermissions},
         path::Path,
         pathbuf::PathBuf,
-        stats::FilesystemStats,
+        stats::{FilesystemStats, ST_VALID},
     },
     proc::ids::{Gid, Uid},
 };
@@ -66,22 +66,22 @@ fn map_rw_xfs_err(err: RwXfsError) -> KernelError {
     }
 }
 
-fn rw_ftype_to_vfs(ft: RwFileType) -> FileType {
+fn rw_ftype_to_vfs(ft: RwFileType) -> Option<FileType> {
     match ft {
-        RwFileType::Regular => FileType::File,
-        RwFileType::Directory => FileType::Directory,
-        RwFileType::Symlink => FileType::Symlink,
+        RwFileType::Regular => Some(FileType::File),
+        RwFileType::Directory => Some(FileType::Directory),
+        RwFileType::Symlink => Some(FileType::Symlink),
     }
 }
 
-fn rw_attr_to_vfs(fs_id: u64, block_size: u32, attr: DiskInodeAttr) -> FileAttr {
-    FileAttr {
+fn rw_attr_to_vfs(fs_id: u64, block_size: u32, attr: DiskInodeAttr) -> Result<FileAttr> {
+    Ok(FileAttr {
         id: InodeId::from_fsid_and_inodeid(fs_id, attr.ino),
         size: attr.size,
         blocks: attr.nblocks,
         block_size,
         permissions: FilePermissions::from_bits_retain(attr.mode & 0o7777),
-        file_type: rw_ftype_to_vfs(attr.ftype),
+        file_type: rw_ftype_to_vfs(attr.ftype).ok_or(KernelError::NotSupported)?,
         nlinks: attr.nlink,
         uid: Uid::new(attr.uid),
         gid: Gid::new(attr.gid),
@@ -89,7 +89,7 @@ fn rw_attr_to_vfs(fs_id: u64, block_size: u32, attr: DiskInodeAttr) -> FileAttr 
         mtime: Duration::from_secs(u64::try_from(attr.mtime_sec).unwrap_or(0)),
         ctime: Duration::from_secs(u64::try_from(attr.ctime_sec).unwrap_or(0)),
         ..Default::default()
-    }
+    })
 }
 
 /// Dirty-tracking in-memory block mirror for synchronous `fs_xfs::DiskXfs` ops.
@@ -287,18 +287,18 @@ impl FilesystemDriver for XfsFsDriver {
         if blk_sz == 0 {
             return Err(KernelError::InvalidValue);
         }
-        // Prefer RW XFS v5 mount via `fs-xfs::DiskXfs` when device size fits the mirror cap.
+        // Keep a validated DiskXfs view on all v5 mounts (including read-only).
         if let Some(size_bytes) = dev.size_bytes()
             && (512..=MAX_RW_XFS_MIRROR_BYTES).contains(&size_bytes)
             && size_bytes.is_multiple_of(blk_sz as u64)
         {
             let mut img = vec![0u8; size_bytes as usize];
             if dev.read(0, &mut img).await.is_ok() {
+                let v5 = img.get(..4) == Some(b"XFSB") && img.get(101).is_some_and(|b| b & 15 == 5);
                 let mirror = DirtyMirrorDev::new(img, blk_sz);
-                if let Ok(disk_fs) = DiskXfs::mount(mirror)
-                    && !disk_fs.is_read_only()
-                    && disk_fs.fsck_invariants().is_ok()
-                {
+                if v5 {
+                    let disk_fs = DiskXfs::mount(mirror).map_err(map_rw_xfs_err)?;
+                    disk_fs.fsck_invariants().map_err(map_rw_xfs_err)?;
                     let root_ino = disk_fs.superblock().rootino;
                     let block_size = disk_fs.superblock().blocksize;
                     let backend = Arc::new(RwXfsBackend {
@@ -432,7 +432,7 @@ impl Filesystem for XfsFilesystem {
             id: self.fs_id,
             name_length: 255,
             fragment_size: u64::from(self.sb.block_size),
-            flags: 0,
+            flags: ST_VALID | 1, // ST_RDONLY
         })
     }
 }
@@ -795,7 +795,7 @@ impl Filesystem for XfsRwFilesystem {
             id: self.backend.fs_id,
             name_length: 255,
             fragment_size: u64::from(st.blocksize),
-            flags: 0,
+            flags: ST_VALID | u64::from(st.read_only),
         })
     }
 }
@@ -850,11 +850,7 @@ impl Inode for XfsRwInode {
             .lock_save_irq()
             .getattr(self.ino)
             .map_err(map_rw_xfs_err)?;
-        Ok(rw_attr_to_vfs(
-            self.backend.fs_id,
-            self.backend.block_size,
-            attr,
-        ))
+        rw_attr_to_vfs(self.backend.fs_id, self.backend.block_size, attr)
     }
 
     async fn setattr(&self, attr: FileAttr) -> Result<()> {
@@ -995,10 +991,13 @@ impl Inode for XfsRwInode {
             .map_err(map_rw_xfs_err)?;
         let mut entries = Vec::with_capacity(raw_entries.len());
         for (idx, e) in raw_entries.into_iter().enumerate() {
+            let Some(ft) = rw_ftype_to_vfs(e.ftype) else {
+                continue;
+            };
             entries.push(Dirent::new(
                 e.name,
                 InodeId::from_fsid_and_inodeid(self.backend.fs_id, e.ino),
-                rw_ftype_to_vfs(e.ftype),
+                ft,
                 idx as u64,
             ));
         }
