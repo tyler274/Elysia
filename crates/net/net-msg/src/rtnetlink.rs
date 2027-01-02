@@ -55,12 +55,18 @@ pub const VETH_INFO_PEER: u16 = 1;
 pub const NLM_F_MULTI: u16 = 0x0002;
 /// Netlink `NLM_F_ACK` flag.
 pub const NLM_F_ACK: u16 = 0x0004;
+/// Netlink `NLM_F_EXCL` flag (fail with `EEXIST` if entry already exists).
+pub const NLM_F_EXCL: u16 = 0x0200;
+/// Netlink `NLM_F_CREATE` flag.
+pub const NLM_F_CREATE: u16 = 0x0400;
 /// Netlink `NLM_F_DUMP` flag combination (`NLM_F_ROOT | NLM_F_MATCH`).
 pub const NLM_F_DUMP: u16 = 0x0300;
 /// `struct rtmsg` byte length.
 pub const RTMSG_LEN: usize = 12;
-/// Linux `AF_INET` address family byte for `rtmsg.rtm_family`.
+/// Linux `AF_INET` address family byte for `rtmsg.rtm_family` / `ifaddrmsg.ifa_family`.
 pub const AF_INET_NL: u8 = 2;
+/// Linux `AF_INET6` address family byte for `ifaddrmsg.ifa_family`.
+pub const AF_INET6_NL: u8 = 10;
 /// Main routing table identifier (`RT_TABLE_MAIN`).
 pub const RT_TABLE_MAIN: u8 = 254;
 /// Route installed by the kernel (`RTPROT_KERNEL`).
@@ -212,8 +218,43 @@ pub enum NewLinkOp<'a> {
         /// Peer interface name (`VETH_INFO_PEER -> IFLA_IFNAME`).
         peer_name: &'a [u8],
     },
+    /// Update interface flags when neither `IFLA_LINKINFO` nor `IFLA_MASTER` is present.
+    SetFlags {
+        /// Target interface index (`ifinfomsg.ifi_index`).
+        ifi_index: u32,
+        /// Requested interface flags (`ifinfomsg.ifi_flags`).
+        ifi_flags: u32,
+        /// Flag change bitmask (`ifinfomsg.ifi_change`).
+        ifi_change: u32,
+    },
     /// Unsupported link kind (`IFLA_INFO_KIND`).
     UnsupportedKind,
+}
+
+/// IPv4 or IPv6 address extracted from an `RTM_NEWADDR` payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParsedIpAddr {
+    /// IPv4 address bytes in network order.
+    V4([u8; 4]),
+    /// IPv6 address bytes in network order.
+    V6([u8; 16]),
+}
+
+/// Parsed `RTM_NEWADDR` request (`struct ifaddrmsg` + `IFA_LOCAL`/`IFA_ADDRESS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewAddrReq {
+    /// Address family (`AF_INET_NL` or `AF_INET6_NL`).
+    pub family: u8,
+    /// Prefix length in bits (`0..=32` for IPv4, `0..=128` for IPv6).
+    pub prefix_len: u8,
+    /// Interface address flags (`ifaddrmsg.ifa_flags`).
+    pub flags: u8,
+    /// Interface address scope (`ifaddrmsg.ifa_scope`).
+    pub scope: u8,
+    /// Target interface index (`ifaddrmsg.ifa_index`).
+    pub ifindex: u32,
+    /// Parsed address value (`IFA_LOCAL` preferred over `IFA_ADDRESS`).
+    pub addr: ParsedIpAddr,
 }
 
 /// Parsed `RTM_DELLINK` target.
@@ -452,6 +493,8 @@ pub fn parse_rtm_newlink(payload: &[u8]) -> Option<NewLinkOp<'_>> {
         return None;
     }
     let ifi_index = u32::from_ne_bytes([payload[4], payload[5], payload[6], payload[7]]);
+    let ifi_flags = u32::from_ne_bytes([payload[8], payload[9], payload[10], payload[11]]);
+    let ifi_change = u32::from_ne_bytes([payload[12], payload[13], payload[14], payload[15]]);
     let attrs = &payload[IFINFO_MSG_LEN..];
 
     if let Some(master_bytes) = find_nlattr(attrs, IFLA_MASTER) {
@@ -472,8 +515,17 @@ pub fn parse_rtm_newlink(payload: &[u8]) -> Option<NewLinkOp<'_>> {
         }
     }
 
+    let Some(linkinfo) = find_nlattr(attrs, IFLA_LINKINFO) else {
+        if ifi_index == 0 {
+            return None;
+        }
+        return Some(NewLinkOp::SetFlags {
+            ifi_index,
+            ifi_flags,
+            ifi_change,
+        });
+    };
     let name = find_nlattr(attrs, IFLA_IFNAME).map(trim_nul)?;
-    let linkinfo = find_nlattr(attrs, IFLA_LINKINFO)?;
     let kind = find_nlattr(linkinfo, IFLA_INFO_KIND).map(trim_nul)?;
 
     match kind {
@@ -489,6 +541,82 @@ pub fn parse_rtm_newlink(payload: &[u8]) -> Option<NewLinkOp<'_>> {
             Some(NewLinkOp::CreateVeth { name, peer_name })
         }
         _ => Some(NewLinkOp::UnsupportedKind),
+    }
+}
+
+/// Parses an `RTM_NEWADDR` payload (`struct ifaddrmsg` + `IFA_LOCAL`/`IFA_ADDRESS`).
+#[must_use]
+pub fn parse_rtm_newaddr(payload: &[u8]) -> Option<NewAddrReq> {
+    if payload.len() < IFADDR_MSG_LEN {
+        return None;
+    }
+    let family = payload[0];
+    let prefix_len = payload[1];
+    let flags = payload[2];
+    let scope = payload[3];
+    let ifindex = u32::from_ne_bytes([payload[4], payload[5], payload[6], payload[7]]);
+    if ifindex == 0 {
+        return None;
+    }
+    let attrs = &payload[IFADDR_MSG_LEN..];
+    let raw_addr = find_nlattr(attrs, IFA_LOCAL).or_else(|| find_nlattr(attrs, IFA_ADDRESS))?;
+    let addr = match family {
+        AF_INET_NL if prefix_len <= 32 && raw_addr.len() == 4 => {
+            ParsedIpAddr::V4([raw_addr[0], raw_addr[1], raw_addr[2], raw_addr[3]])
+        }
+        AF_INET6_NL if prefix_len <= 128 && raw_addr.len() == 16 => {
+            let mut v6 = [0u8; 16];
+            v6.copy_from_slice(raw_addr);
+            ParsedIpAddr::V6(v6)
+        }
+        _ => return None,
+    };
+    Some(NewAddrReq {
+        family,
+        prefix_len,
+        flags,
+        scope,
+        ifindex,
+        addr,
+    })
+}
+
+/// Checks whether `(addr, prefix_len)` matches the loopback interface's configured
+/// IPv4 address/prefix or IPv6 `::1/128`.
+#[must_use]
+pub const fn is_lo_addr_match(
+    addr: ParsedIpAddr,
+    prefix_len: u8,
+    lo_v4: [u8; 4],
+    lo_prefix_v4: u8,
+) -> bool {
+    match addr {
+        ParsedIpAddr::V4(v4) => {
+            prefix_len == lo_prefix_v4
+                && v4[0] == lo_v4[0]
+                && v4[1] == lo_v4[1]
+                && v4[2] == lo_v4[2]
+                && v4[3] == lo_v4[3]
+        }
+        ParsedIpAddr::V6(v6) => {
+            prefix_len == 128
+                && v6[0] == 0
+                && v6[1] == 0
+                && v6[2] == 0
+                && v6[3] == 0
+                && v6[4] == 0
+                && v6[5] == 0
+                && v6[6] == 0
+                && v6[7] == 0
+                && v6[8] == 0
+                && v6[9] == 0
+                && v6[10] == 0
+                && v6[11] == 0
+                && v6[12] == 0
+                && v6[13] == 0
+                && v6[14] == 0
+                && v6[15] == 1
+        }
     }
 }
 
@@ -745,5 +873,119 @@ mod tests {
         assert_eq!(decode_nlmsg_hdr(&frame).unwrap().msg_type, NLMSG_ERROR);
         assert_eq!(&frame[16..20], &(-95i32).to_ne_bytes());
         assert_eq!(&frame[20..36], &req);
+    }
+
+    #[test]
+    fn parses_rtm_newlink_set_flags_and_rejects_zero_index() {
+        let mut payload = vec![0u8; IFINFO_MSG_LEN];
+        payload[4..8].copy_from_slice(&1u32.to_ne_bytes());
+        payload[8..12].copy_from_slice(&IFF_UP.to_ne_bytes());
+        payload[12..16].copy_from_slice(&IFF_UP.to_ne_bytes());
+        assert_eq!(
+            parse_rtm_newlink(&payload),
+            Some(NewLinkOp::SetFlags {
+                ifi_index: 1,
+                ifi_flags: IFF_UP,
+                ifi_change: IFF_UP,
+            })
+        );
+        payload[4..8].copy_from_slice(&0u32.to_ne_bytes());
+        assert_eq!(parse_rtm_newlink(&payload), None);
+    }
+
+    #[test]
+    fn parses_rtm_newaddr_v4_v6_and_matches_loopback() {
+        let mut v4 = vec![0u8; IFADDR_MSG_LEN];
+        v4[0] = AF_INET_NL;
+        v4[1] = 8;
+        v4[4..8].copy_from_slice(&1u32.to_ne_bytes());
+        push_nlattr(&mut v4, IFA_LOCAL, &[127, 0, 0, 1]);
+        let req4 = parse_rtm_newaddr(&v4).unwrap();
+        assert_eq!(req4.addr, ParsedIpAddr::V4([127, 0, 0, 1]));
+        assert!(is_lo_addr_match(
+            req4.addr,
+            req4.prefix_len,
+            [127, 0, 0, 1],
+            8
+        ));
+        assert!(!is_lo_addr_match(req4.addr, 24, [127, 0, 0, 1], 8));
+
+        let mut v6 = vec![0u8; IFADDR_MSG_LEN];
+        v6[0] = AF_INET6_NL;
+        v6[1] = 128;
+        v6[4..8].copy_from_slice(&1u32.to_ne_bytes());
+        let mut lo6 = [0u8; 16];
+        lo6[15] = 1;
+        push_nlattr(&mut v6, IFA_ADDRESS, &lo6);
+        let req6 = parse_rtm_newaddr(&v6).unwrap();
+        assert_eq!(req6.addr, ParsedIpAddr::V6(lo6));
+        assert!(is_lo_addr_match(
+            req6.addr,
+            req6.prefix_len,
+            [127, 0, 0, 1],
+            8
+        ));
+        assert!(!is_lo_addr_match(req6.addr, 64, [127, 0, 0, 1], 8));
+
+        // Reject invalid prefix length, zero ifindex, and wrong attribute length.
+        v4[1] = 33;
+        assert_eq!(parse_rtm_newaddr(&v4), None);
+        v4[1] = 8;
+        v4[4..8].copy_from_slice(&0u32.to_ne_bytes());
+        assert_eq!(parse_rtm_newaddr(&v4), None);
+        assert_eq!(parse_rtm_newaddr(&[0u8; 4]), None);
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_parse_rtm_newaddr_v4_bounds() {
+        let family: u8 = kani::any();
+        let prefix_len: u8 = kani::any();
+        let ifindex: u32 = kani::any();
+        let a0: u8 = kani::any();
+        let a1: u8 = kani::any();
+        let a2: u8 = kani::any();
+        let a3: u8 = kani::any();
+        let mut buf = [0u8; IFADDR_MSG_LEN + 8];
+        buf[0] = family;
+        buf[1] = prefix_len;
+        buf[4..8].copy_from_slice(&ifindex.to_ne_bytes());
+        buf[8..10].copy_from_slice(&8u16.to_ne_bytes());
+        buf[10..12].copy_from_slice(&IFA_LOCAL.to_ne_bytes());
+        buf[12..16].copy_from_slice(&[a0, a1, a2, a3]);
+        if let Some(req) = parse_rtm_newaddr(&buf) {
+            assert!(req.ifindex != 0);
+            assert_eq!(req.family, AF_INET_NL);
+            assert!(req.prefix_len <= 32);
+            assert_eq!(req.addr, ParsedIpAddr::V4([a0, a1, a2, a3]));
+        }
+    }
+
+    #[kani::proof]
+    fn kani_parse_rtm_newlink_set_flags_requires_nonzero_index() {
+        let ifi_index: u32 = kani::any();
+        let ifi_flags: u32 = kani::any();
+        let ifi_change: u32 = kani::any();
+        let mut buf = [0u8; IFINFO_MSG_LEN];
+        buf[4..8].copy_from_slice(&ifi_index.to_ne_bytes());
+        buf[8..12].copy_from_slice(&ifi_flags.to_ne_bytes());
+        buf[12..16].copy_from_slice(&ifi_change.to_ne_bytes());
+        match parse_rtm_newlink(&buf) {
+            Some(NewLinkOp::SetFlags {
+                ifi_index: idx,
+                ifi_flags: fl,
+                ifi_change: ch,
+            }) => {
+                assert!(idx != 0);
+                assert_eq!(fl, ifi_flags);
+                assert_eq!(ch, ifi_change);
+            }
+            None => assert_eq!(ifi_index, 0),
+            Some(_) => panic!("unexpected variant without TLVs"),
+        }
     }
 }
