@@ -26,6 +26,20 @@ pub enum InodeFormat {
     Btree = 3,
 }
 
+impl TryFrom<u8> for InodeFormat {
+    type Error = XfsError;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Dev),
+            1 => Ok(Self::Local),
+            2 => Ok(Self::Extents),
+            3 => Ok(Self::Btree),
+            _ => Err(XfsError::UnsupportedVersion),
+        }
+    }
+}
+
 /// Parsed XFS v3 inode core fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DinodeV3 {
@@ -89,16 +103,9 @@ impl DinodeV3 {
         if !xfs_check_crc(&buf[..XFS_DINODE_SIZE_V3], XFS_DINODE_CRC_OFFSET) {
             return Err(XfsError::BadCrc);
         }
-        let format = match buf[5] {
-            0 => InodeFormat::Dev,
-            1 => InodeFormat::Local,
-            2 => InodeFormat::Extents,
-            3 => InodeFormat::Btree,
-            _ => return Err(XfsError::UnsupportedVersion),
-        };
         Ok(Self {
             mode: read_be_u16(buf, 2),
-            format,
+            format: InodeFormat::try_from(buf[5])?,
             uid: read_be_u32(buf, 8),
             gid: read_be_u32(buf, 12),
             nlink: read_be_u32(buf, 16),
@@ -129,13 +136,23 @@ mod tests {
             ino: 131,
             crc: 0,
         };
+        for (byte, format) in [
+            (0, InodeFormat::Dev),
+            (1, InodeFormat::Local),
+            (2, InodeFormat::Extents),
+            (3, InodeFormat::Btree),
+        ] {
+            let raw = DinodeV3 { format, ..ino }.encode();
+            assert_eq!(raw[5], byte);
+            let decoded = DinodeV3::decode(&raw).unwrap();
+            assert_eq!(decoded.ino, 131);
+            assert_eq!(decoded.size, 4096);
+            assert_eq!(decoded.format, format);
+        }
         let mut raw = ino.encode();
-        let dec = DinodeV3::decode(&raw).unwrap();
-        assert_eq!(dec.ino, 131);
-        assert_eq!(dec.size, 4096);
-        assert_eq!(dec.format, InodeFormat::Extents);
-
-        raw[60] ^= 0x10;
+        raw[5] = 4;
         assert_eq!(DinodeV3::decode(&raw), Err(XfsError::BadCrc));
+        assert!(xfs_write_crc(&mut raw, XFS_DINODE_CRC_OFFSET));
+        assert_eq!(DinodeV3::decode(&raw), Err(XfsError::UnsupportedVersion));
     }
 }

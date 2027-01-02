@@ -135,10 +135,10 @@ impl XfsV5 {
         let agf = Agf::decode(agf0_sector)?;
         let agi = Agi::decode(agi0_sector)?;
         let agfl = Agfl::decode(agfl0_sector)?;
-        if agf.seqno != 0 || agi.seqno != 0 || agfl.seqno != 0 {
+        if [agf.seqno, agi.seqno, agfl.seqno] != [0; 3] {
             return Err(XfsError::InvalidGeometry);
         }
-        if agf.length != sb.agblocks || agi.length != sb.agblocks {
+        if [agf.length, agi.length] != [sb.agblocks; 2] {
             return Err(XfsError::InvalidGeometry);
         }
         Ok((sb, agf, agi, agfl))
@@ -181,6 +181,20 @@ impl XfsV5 {
         )
     }
 
+    fn allocate_number(&mut self) -> Result<u64, XfsError> {
+        let ino = self.next_ino;
+        self.next_ino = self.next_ino.checked_add(1).ok_or(XfsError::Overflow)?;
+        if self.agis[0].freecount == 0 {
+            self.agis[0].count = self.agis[0].count.saturating_add(64);
+            self.agis[0].freecount = 64;
+            self.sb.icount = self.sb.icount.saturating_add(64);
+            self.sb.ifree = self.sb.ifree.saturating_add(64);
+        }
+        self.agis[0].freecount -= 1;
+        self.sb.ifree = self.sb.ifree.saturating_sub(1);
+        Ok(ino)
+    }
+
     fn insert_entry(
         &mut self,
         parent_ino: u64,
@@ -196,16 +210,7 @@ impl XfsV5 {
         if parent.entries.contains_key(name) {
             return Err(XfsError::AlreadyExists);
         }
-        let ino = self.next_ino;
-        self.next_ino = self.next_ino.checked_add(1).ok_or(XfsError::Overflow)?;
-        if self.agis[0].freecount == 0 {
-            self.agis[0].count = self.agis[0].count.saturating_add(64);
-            self.agis[0].freecount = 64;
-            self.sb.icount = self.sb.icount.saturating_add(64);
-            self.sb.ifree = self.sb.ifree.saturating_add(64);
-        }
-        self.agis[0].freecount -= 1;
-        self.sb.ifree = self.sb.ifree.saturating_sub(1);
+        let ino = self.allocate_number()?;
 
         let node = FsNode {
             ino,
@@ -278,36 +283,50 @@ impl XfsV5 {
         let end = offset
             .checked_add(payload.len())
             .ok_or(XfsError::Overflow)?;
-        let needed_blocks = if end == 0 {
-            0u64
-        } else {
-            end.div_ceil(bs) as u64
-        };
+        let needed_blocks = end.div_ceil(bs) as u64;
         let current_blocks: u64 = node.extents.iter().map(|e| e.block_count as u64).sum();
 
         if needed_blocks > current_blocks {
-            let delta = needed_blocks - current_blocks;
-            let ag_len = self.agfs[0].length as u64;
-            let free_now = self.agfs[0].freeblks as u64;
-            let used_now = ag_len - 4 - free_now;
-            let (_new_used, new_free) = ag_alloc_blocks(ag_len, 4, used_now, free_now, delta)?;
-            let phys_start = self.free_tree.alloc(delta)?;
-            self.agfs[0].freeblks = new_free as u32;
-            self.sb.fdblocks = self
-                .sb
-                .fdblocks
-                .checked_sub(delta)
-                .ok_or(XfsError::NoSpace)?;
-
-            let ext = Extent {
-                state: ExtentState::Normal,
-                start_off: current_blocks,
-                start_block: phys_start,
-                block_count: delta as u32,
-            };
-            let node_mut = self.nodes.get_mut(&ino).ok_or(XfsError::NotFound)?;
-            node_mut.extents.push(ext);
+            self.extend_file(ino, current_blocks, needed_blocks - current_blocks)?;
         }
+        self.write_data(ino, offset, end, payload)
+    }
+
+    fn extend_file(&mut self, ino: u64, current_blocks: u64, delta: u64) -> Result<(), XfsError> {
+        let ag_len = self.agfs[0].length as u64;
+        let free_now = self.agfs[0].freeblks as u64;
+        let used_now = ag_len
+            .checked_sub(4)
+            .and_then(|avail| avail.checked_sub(free_now))
+            .ok_or(XfsError::ConservationViolation)?;
+        let (_new_used, new_free) = ag_alloc_blocks(ag_len, 4, used_now, free_now, delta)?;
+        let phys_start = self.free_tree.alloc(delta)?;
+        self.agfs[0].freeblks = u32::try_from(new_free).map_err(|_| XfsError::Overflow)?;
+        self.sb.fdblocks = self
+            .sb
+            .fdblocks
+            .checked_sub(delta)
+            .ok_or(XfsError::NoSpace)?;
+
+        let ext = Extent {
+            state: ExtentState::Normal,
+            start_off: current_blocks,
+            start_block: phys_start,
+            block_count: u32::try_from(delta).map_err(|_| XfsError::Overflow)?,
+        };
+        let node_mut = self.nodes.get_mut(&ino).ok_or(XfsError::NotFound)?;
+        node_mut.extents.push(ext);
+        Ok(())
+    }
+
+    fn write_data(
+        &mut self,
+        ino: u64,
+        offset: usize,
+        end: usize,
+        payload: &[u8],
+    ) -> Result<usize, XfsError> {
+        let bs = self.sb.blocksize as usize;
 
         let node_mut = self.nodes.get_mut(&ino).ok_or(XfsError::NotFound)?;
         if end > node_mut.data.len() {
@@ -363,12 +382,7 @@ impl XfsV5 {
         Ok(out)
     }
 
-    /// Unlinks a file or empty directory from `parent_ino`, returning its extents
-    /// to the AG free-extent tree and preserving block conservation.
-    ///
-    /// # Errors
-    /// Returns [`XfsError`] if missing, wrong type, or directory non-empty.
-    pub fn unlink(&mut self, parent_ino: u64, name: &str) -> Result<(), XfsError> {
+    fn unlink_target(&self, parent_ino: u64, name: &str) -> Result<(u64, FileType), XfsError> {
         let (target_ino, ftype) = {
             let parent = self.nodes.get(&parent_ino).ok_or(XfsError::NotFound)?;
             if parent.ftype != FileType::Directory {
@@ -382,22 +396,53 @@ impl XfsV5 {
                 return Err(XfsError::NotEmpty);
             }
         }
-        let removed = self.nodes.remove(&target_ino).ok_or(XfsError::NotFound)?;
+        Ok((target_ino, ftype))
+    }
+
+    /// Unlinks a file or empty directory from `parent_ino`, returning its extents
+    /// to the AG free-extent tree and preserving block conservation.
+    ///
+    /// # Errors
+    /// Returns [`XfsError`] if missing, wrong type, or directory non-empty.
+    pub fn unlink(&mut self, parent_ino: u64, name: &str) -> Result<(), XfsError> {
+        let (target_ino, ftype) = self.unlink_target(parent_ino, name)?;
+        let extents = self
+            .nodes
+            .get(&target_ino)
+            .ok_or(XfsError::NotFound)?
+            .extents
+            .clone();
+        // Validate and stage AG/free-tree updates before removing the inode or
+        // directory entry so any conservation or overlap error leaves state intact.
+        let ag_len = self.agfs[0].length as u64;
+        let mut free_now = self.agfs[0].freeblks as u64;
+        let mut fdblocks = self.sb.fdblocks;
+        let mut staged_tree = self.free_tree.clone();
+        for ext in &extents {
+            let delta = ext.block_count as u64;
+            let used_now = ag_len
+                .checked_sub(4)
+                .and_then(|avail| avail.checked_sub(free_now))
+                .ok_or(XfsError::ConservationViolation)?;
+            let (_new_used, new_free) = ag_free_blocks(ag_len, 4, used_now, free_now, delta)?;
+            staged_tree.free(ext.start_block, delta)?;
+            let _ = u32::try_from(new_free).map_err(|_| XfsError::Overflow)?;
+            free_now = new_free;
+            fdblocks = fdblocks.saturating_add(delta);
+        }
+        let new_freeblks = u32::try_from(free_now).map_err(|_| XfsError::Overflow)?;
+
+        self.nodes.remove(&target_ino);
         let parent_mut = self.nodes.get_mut(&parent_ino).ok_or(XfsError::NotFound)?;
         parent_mut.entries.remove(name);
         if ftype == FileType::Directory {
             parent_mut.nlink = parent_mut.nlink.saturating_sub(1);
         }
-
-        for ext in removed.extents {
+        self.free_tree = staged_tree;
+        self.agfs[0].freeblks = new_freeblks;
+        self.sb.fdblocks = fdblocks;
+        for ext in &extents {
             let delta = ext.block_count as u64;
-            let ag_len = self.agfs[0].length as u64;
-            let free_now = self.agfs[0].freeblks as u64;
-            let used_now = ag_len - 4 - free_now;
-            let (_new_used, new_free) = ag_free_blocks(ag_len, 4, used_now, free_now, delta)?;
-            self.free_tree.free(ext.start_block, delta)?;
-            self.agfs[0].freeblks = new_free as u32;
-            self.sb.fdblocks = self.sb.fdblocks.saturating_add(delta);
             for b in 0..delta {
                 self.blocks.remove(&(ext.start_block + b));
             }
@@ -506,6 +551,49 @@ impl XfsV5 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inode_chunk_is_extended_only_after_last_free_slot() {
+        let mut fs = XfsV5::format(4096, 512, 1, 128).unwrap();
+        let root = fs.sb.rootino;
+        for i in 0..63 {
+            fs.create(root, &alloc::format!("entry-{i}"), 0o644)
+                .unwrap();
+        }
+        assert_eq!((fs.sb.icount, fs.sb.ifree), (64, 0));
+        fs.create(root, "next", 0o600).unwrap();
+        assert_eq!((fs.sb.icount, fs.sb.ifree), (128, 63));
+        assert_eq!((fs.agis[0].count, fs.agis[0].freecount), (128, 63));
+    }
+
+    #[test]
+    fn extend_file_rejects_corrupted_ag_counters_without_underflow() {
+        let mut fs = XfsV5::format(4096, 512, 1, 128).unwrap();
+        let root = fs.sb.rootino;
+        let f1 = fs.create(root, "f", 0o644).unwrap();
+        fs.agfs[0].freeblks = 128;
+        assert_eq!(
+            fs.write(f1, 0, &[1u8; 4096]),
+            Err(XfsError::ConservationViolation)
+        );
+    }
+
+    #[test]
+    fn failed_unlink_preserves_namespace_and_inode() {
+        let mut fs = XfsV5::format(4096, 512, 1, 128).unwrap();
+        let root = fs.sb.rootino;
+        let f1 = fs.create(root, "f", 0o644).unwrap();
+        fs.write(f1, 0, &[0x5au8; 4096]).unwrap();
+        let orig_free = fs.agfs[0].freeblks;
+        fs.agfs[0].freeblks = 128;
+        assert_eq!(fs.unlink(root, "f"), Err(XfsError::ConservationViolation));
+        assert_eq!(fs.lookup(root, "f"), Ok(f1));
+        assert_eq!(fs.read(f1, 0, 4096).unwrap(), alloc::vec![0x5au8; 4096]);
+        assert!(fs.export_dinode(f1).is_ok());
+        fs.agfs[0].freeblks = orig_free;
+        fs.unlink(root, "f").unwrap();
+        assert_eq!(fs.lookup(root, "f"), Err(XfsError::NotFound));
+    }
 
     #[test]
     fn rw_lifecycle_invariants_and_journal_replay() {
