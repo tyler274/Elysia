@@ -1062,7 +1062,7 @@ impl<D: BlockDevice> RaidzVdev<D> {
         mask
     }
 
-    #[cfg(miri)]
+    #[cfg(test)]
     pub(crate) fn from_parts_for_test(
         disks: Vec<Option<D>>,
         leaf_size: u64,
@@ -1745,6 +1745,20 @@ impl<D: BlockDeviceMut> RaidzVdev<D> {
     }
 }
 
+/// Returns `true` when column `idx` is flagged in `faulted_mask` without shift overflow.
+#[inline]
+#[must_use]
+pub const fn raidz_leaf_is_faulted(idx: usize, faulted_mask: u32) -> bool {
+    idx < (u32::BITS as usize) && (faulted_mask & (1u32 << idx)) != 0
+}
+
+/// Returns total wiped vdev labels across `online_leaves` (`online_leaves * VDEV_LABELS`).
+#[inline]
+#[must_use]
+pub const fn raidz_wiped_label_total(online_leaves: usize) -> Option<usize> {
+    online_leaves.checked_mul(VDEV_LABELS)
+}
+
 fn is_uberblock_ring_range(offset: u64, len: usize, leaf_size: u64) -> bool {
     let Some(end) = offset.checked_add(len as u64) else {
         return false;
@@ -1764,6 +1778,45 @@ fn is_uberblock_ring_range(offset: u64, len: usize, leaf_size: u64) -> bool {
 }
 
 impl<D: BlockDeviceMut> RaidzVdev<D> {
+    /// Zeroes `vl_vdev_phys` and `vl_uberblock` across all four redundant vdev labels
+    /// (`L0..L3`) on every present, non-faulted leaf disk and flushes each leaf.
+    ///
+    /// Attempts every remaining online leaf even if one fails so avoidable stale labels
+    /// are not left behind, then returns the first leaf error (or
+    /// [`ZfsError::NoValidLabel`] if no online leaf was present).
+    pub fn clear_all_leaf_labels(&mut self) -> Result<usize, ZfsError> {
+        let mut wiped_leaves = 0usize;
+        let mut first_err: Option<ZfsError> = None;
+
+        for (idx, disk_opt) in self.disks.iter_mut().enumerate() {
+            if raidz_leaf_is_faulted(idx, self.faulted_mask) {
+                continue;
+            }
+            let Some(disk) = disk_opt.as_mut() else {
+                continue;
+            };
+            match crate::pool_ops::clear_vdev_labels(disk) {
+                Ok(_) => {
+                    wiped_leaves += 1;
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+        if wiped_leaves == 0 {
+            return Err(ZfsError::NoValidLabel);
+        }
+        raidz_wiped_label_total(wiped_leaves)
+            .ok_or(ZfsError::InvalidRaidz("RAIDZ wiped label count overflow"))
+    }
+
     fn broadcast_uberblock_write(&mut self, offset: u64, data: &[u8]) -> Result<(), ZfsError> {
         let mut wrote_any = false;
         let mut last_err = ZfsError::NoValidLabel;
@@ -1918,6 +1971,10 @@ impl<D: BlockDeviceMut> BlockDeviceMut for RaidzVdev<D> {
 
     fn is_raidz(&self) -> bool {
         true
+    }
+
+    fn clear_vdev_labels(&mut self) -> Result<usize, ZfsError> {
+        self.clear_all_leaf_labels()
     }
 
     fn write_uberblock(&mut self, slot_off: u64, data: &[u8]) -> Result<(), ZfsError> {
@@ -2287,7 +2344,6 @@ mod tests {
         disks
     }
 
-    #[cfg(miri)]
     fn build_miri_synth_probe(dev_size: u64, ashift: u64) -> VdevProbe {
         use crate::checksum::{ZEC_MAGIC, ZioCksum, ZioEck};
         use crate::label::{ParsedVdevLabel, UberblockScanStats};
@@ -2496,5 +2552,112 @@ mod tests {
             RaidzVdev::from_borrowed_slices(&slices).err(),
             Some(ZfsError::RaidzReconstructionFailed)
         );
+    }
+
+    #[test]
+    fn raidz_clear_all_leaf_labels_all_faulted_returns_no_valid_label() {
+        let dev_size = crate::label::VDEV_MIN_LABELS_DEVICE_SIZE;
+        let mut raidz = RaidzVdev::<VecDevice>::from_parts_for_test(
+            vec![None, None, None],
+            dev_size,
+            build_miri_synth_probe(dev_size, 9),
+            RaidzParity::Raidz1,
+            9,
+        );
+        assert_eq!(raidz.clear_vdev_labels(), Err(ZfsError::NoValidLabel));
+        assert!(raidz_leaf_is_faulted(0, 0b001));
+        assert!(!raidz_leaf_is_faulted(32, u32::MAX));
+        assert_eq!(raidz_wiped_label_total(3), Some(3 * VDEV_LABELS));
+        assert_eq!(raidz_wiped_label_total(usize::MAX), None);
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn raidz_clear_all_leaf_labels_wipes_online_leaves_and_handles_partial_failure() {
+        let dev_size = crate::label::VDEV_MIN_LABELS_DEVICE_SIZE + 4096 * 4;
+        let mut raidz = RaidzVdev::from_parts_for_test(
+            (0..4)
+                .map(|_| Some(VecDevice::new(vec![0xA5u8; dev_size as usize])))
+                .collect(),
+            dev_size,
+            build_miri_synth_probe(dev_size, 12),
+            RaidzParity::Raidz2,
+            12,
+        );
+        // Fault leaf 1; remaining 3 online leaves must be wiped while leaf 1 stays untouched.
+        raidz.set_col_faulted(1, true).unwrap();
+        assert_eq!(raidz.clear_vdev_labels(), Ok(3 * VDEV_LABELS));
+
+        for col in [0usize, 2, 3] {
+            let bytes = raidz.disk(col).unwrap().as_slice();
+            for idx in 0..VDEV_LABELS {
+                let pad_off = vdev_label_offset(dev_size, idx, 0).unwrap() as usize;
+                let phys_off =
+                    vdev_label_offset(dev_size, idx, VDEV_PHYS_OFFSET as u64).unwrap() as usize;
+                assert!(bytes[pad_off..phys_off].iter().all(|&b| b == 0xA5));
+                assert!(
+                    bytes[phys_off..pad_off + VDEV_LABEL_SIZE]
+                        .iter()
+                        .all(|&b| b == 0)
+                );
+            }
+        }
+        assert!(raidz.disk(1).unwrap().as_slice().iter().all(|&b| b == 0xA5));
+
+        // Faulting all remaining online leaves must fail closed with NoValidLabel.
+        for col in [0usize, 2, 3] {
+            raidz.set_col_faulted(col, true).unwrap();
+        }
+        assert_eq!(raidz.clear_all_leaf_labels(), Err(ZfsError::NoValidLabel));
+
+        // Partial failure on leaf 1 must still wipe leaves 0 and 2 before returning the error.
+        let tiny_size = crate::label::VDEV_MIN_LABELS_DEVICE_SIZE - 4096;
+        let mut partial = RaidzVdev::from_parts_for_test(
+            vec![
+                Some(VecDevice::new(vec![0xA5u8; dev_size as usize])),
+                Some(VecDevice::new(vec![0xA5u8; tiny_size as usize])),
+                Some(VecDevice::new(vec![0xA5u8; dev_size as usize])),
+            ],
+            dev_size,
+            build_miri_synth_probe(dev_size, 12),
+            RaidzParity::Raidz1,
+            12,
+        );
+        assert!(matches!(
+            partial.clear_all_leaf_labels(),
+            Err(ZfsError::DeviceTooSmall { .. })
+        ));
+        for col in [0usize, 2] {
+            let bytes = partial.disk(col).unwrap().as_slice();
+            let phys_off =
+                vdev_label_offset(dev_size, 0, VDEV_PHYS_OFFSET as u64).unwrap() as usize;
+            assert!(bytes[phys_off..VDEV_LABEL_SIZE].iter().all(|&b| b == 0));
+        }
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_raidz_leaf_label_wipe_helpers_no_overflow() {
+        let idx: usize = kani::any();
+        let faulted_mask: u32 = kani::any();
+        let got = raidz_leaf_is_faulted(idx, faulted_mask);
+        if idx >= (u32::BITS as usize) {
+            assert!(!got);
+        } else {
+            assert_eq!(got, (faulted_mask & (1u32 << idx)) != 0);
+        }
+
+        let online_leaves: usize = kani::any();
+        match raidz_wiped_label_total(online_leaves) {
+            Some(total) => {
+                assert!(online_leaves <= usize::MAX / VDEV_LABELS);
+                assert_eq!(total, online_leaves * VDEV_LABELS);
+            }
+            None => assert!(online_leaves > usize::MAX / VDEV_LABELS),
+        }
     }
 }
