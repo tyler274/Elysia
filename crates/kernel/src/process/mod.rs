@@ -56,6 +56,7 @@ pub mod prctl;
 pub mod ptrace;
 pub mod seccomp;
 pub mod sleep;
+pub mod sysv_ipc;
 pub mod thread_group;
 pub mod threading;
 

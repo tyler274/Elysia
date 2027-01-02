@@ -88,6 +88,7 @@ ptrace = { workspace = true }
 perf = { package = "elysia-perf", version = "0.2.3", path = "../core/perf" }
 platform = { package = "elysia-platform", version = "0.1.1", path = "../drivers/platform" }
 ntsync = { package = "elysia-ntsync", version = "0.1.1", path = "../core/ntsync" }
+sysv-ipc = { workspace = true }
 rdma = { package = "elysia-rdma", version = "0.2.3", path = "../net/rdma" }
 rtl8126 = { workspace = true }
 rt = { package = "elysia-rt", version = "0.2.3", path = "../sched/rt" }

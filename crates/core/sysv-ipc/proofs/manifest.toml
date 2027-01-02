@@ -1,0 +1,9 @@
+# Colocated proof manifest for crates/core/sysv-ipc (DAB-3684, DAB-3680).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/sysv_ipc_invariants.rs"
+targets = ["../src/uapi.rs", "../src/sem.rs", "../src/shm.rs"]
+symbols = ["MAX_SEM_SETS", "MAX_SEMS_PER_SET", "SEMVMX", "MAX_SHM_SEGS", "SemTable", "ShmTable"]
+constants = { MAX_SEM_SETS = 128, MAX_SEMS_PER_SET = 64, SEMVMX = 32767, MAX_SHM_SEGS = 128 }
+binding = "model-bound"

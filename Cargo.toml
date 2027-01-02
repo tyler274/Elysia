@@ -112,6 +112,7 @@ members = [
     "crates/security/security",
     "crates/security/security-wire",
     "crates/core/ttd",
+    "crates/core/sysv-ipc",
     "crates/core/timerfd",
     "crates/drivers/usb",
     "crates/core/userfaultfd",
@@ -212,6 +213,7 @@ xattr = { package = "elysia-xattr", version = "0.1.1", path = "crates/fs/xattr" 
 inotify = { package = "elysia-inotify", version = "0.1.1", path = "crates/fs/inotify" }
 net-unix = { package = "elysia-net-unix", version = "0.1.1", path = "crates/net/net-unix" }
 partition = { package = "elysia-sched-partition", version = "0.1.1", path = "crates/sched/partition" }
+sysv-ipc = { package = "elysia-sysv-ipc", version = "0.1.1", path = "crates/core/sysv-ipc" }
 timerfd = { package = "elysia-timerfd", version = "0.1.1", path = "crates/core/timerfd" }
 userfaultfd = { package = "elysia-userfaultfd", version = "0.1.1", path = "crates/core/userfaultfd" }
 pci = { package = "elysia-pci", version = "0.2.3", path = "crates/drivers/pci" }

@@ -142,6 +142,10 @@ use crate::{
         ptrace::{TracePoint, ptrace_stop, sys_ptrace},
         seccomp::{SeccompData, SeccompVerdict, evaluate as evaluate_seccomp, sys_seccomp},
         sleep::{sys_clock_nanosleep, sys_nanosleep},
+        sysv_ipc::{
+            sys_semctl, sys_semget, sys_semop, sys_semtimedop, sys_shmat, sys_shmctl, sys_shmdt,
+            sys_shmget,
+        },
         thread_group::{
             Pgid,
             pid::{sys_getpgid, sys_getpid, sys_getppid, sys_setpgid},
@@ -516,6 +520,9 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         26 => sys_msync(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3).await,
         27 => sys_mincore(&ctx, arg1, arg2 as _, TUA::from_value(arg3 as _)).await,
         28 => sys_madvise(&ctx, VA::from_value(arg1 as _), arg2 as _, arg3 as _).await,
+        29 => sys_shmget(&ctx, arg1 as _, arg2 as _, arg3 as _),
+        30 => sys_shmat(&ctx, arg1 as _, arg2 as _, arg3 as _),
+        31 => sys_shmctl(&ctx, arg1 as _, arg2 as _, UA::from_value(arg3 as _)).await,
         32 => sys_dup(&ctx, arg1.into()),
         33 => sys_dup2(&ctx, arg1.into(), arg2.into()),
         34 => sys_pause(&ctx).await,
@@ -698,6 +705,10 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         }
         62 => sys_kill(&ctx, arg1 as _, arg2.into()),
         63 => sys_uname(&ctx, TUA::from_value(arg1 as _)).await,
+        64 => sys_semget(&ctx, arg1 as _, arg2 as _, arg3 as _),
+        65 => sys_semop(&ctx, arg1 as _, UA::from_value(arg2 as _), arg3 as _).await,
+        66 => sys_semctl(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _).await,
+        67 => sys_shmdt(&ctx, arg1 as _).await,
         // --- Filesystem & metadata ---
         72 => sys_fcntl(&ctx, arg1.into(), arg2 as _, arg3 as _).await,
         73 => sys_flock(&ctx, arg1.into(), arg2 as _).await,
@@ -1048,6 +1059,16 @@ pub async fn handle_syscall(mut ctx: ProcessCtx) {
         213 => sys_epoll_create1(&ctx, 0).await, // epoll_create
         217 => sys_getdents64(&ctx, arg1.into(), TUA::from_value(arg2 as _), arg3 as _).await,
         218 => sys_set_tid_address(&mut ctx, TUA::from_value(arg1 as _)),
+        220 => {
+            sys_semtimedop(
+                &ctx,
+                arg1 as _,
+                UA::from_value(arg2 as _),
+                arg3 as _,
+                arg4 as _,
+            )
+            .await
+        }
         221 => Ok(0), // fadvise64 no-op
         222 => sys_timer_create(&ctx, arg1 as _, arg2 as _, arg3 as _).await,
         223 => sys_timer_settime(&ctx, arg1 as _, arg2 as _, arg3 as _, arg4 as _).await,
