@@ -236,6 +236,7 @@ pub struct DispatchCandidate {
 /// 2. Earliest `cbs_deadline_ns` (EDF)
 /// 3. Earliest `deadline_ns`
 /// 4. Lowest slice index
+#[inline]
 pub fn select_next_ready_index(candidates: &[DispatchCandidate]) -> Option<usize> {
     let mut best: Option<(usize, DispatchCandidate)> = None;
     let mut i = 0;

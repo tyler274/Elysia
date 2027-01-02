@@ -58,14 +58,14 @@ pub fn compare_greedy_vs_atg(
     if candidates.is_empty() {
         return Err(AtgSchedError::NoEligibleCore);
     }
+    if candidates.len() > crate::placement::MAX_PLACEMENT_CANDIDATES {
+        return Err(AtgSchedError::CapacityExceeded);
+    }
     target_site.validate()?;
 
     let mut greedy_best: Option<(usize, u64)> = None;
     let mut atg_best: Option<(usize, u64)> = None;
     let mut costs = [0u64; crate::placement::MAX_PLACEMENT_CANDIDATES];
-    if candidates.len() > crate::placement::MAX_PLACEMENT_CANDIDATES {
-        return Err(AtgSchedError::CapacityExceeded);
-    }
 
     let n = candidates.len();
     for (i, entry) in candidates.iter().enumerate() {

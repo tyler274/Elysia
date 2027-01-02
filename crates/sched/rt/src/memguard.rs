@@ -38,6 +38,7 @@ pub const DEFAULT_AGGREGATE_TX_PER_SEC: u64 = 100_000_000;
 /// Rounding up prevents cores from bypassing the aggregate DRAM bandwidth
 /// ceiling via shorter periods or fractional rates. Returns `None` if
 /// `period_ns == 0` or the normalized rate exceeds `u64::MAX`.
+#[inline]
 pub const fn budget_rate_tx_per_sec(budget: u64, period_ns: u64) -> Option<u64> {
     if period_ns == 0 {
         return None;
@@ -46,8 +47,7 @@ pub const fn budget_rate_tx_per_sec(budget: u64, period_ns: u64) -> Option<u64> 
         return Some(0);
     }
     let num = (budget as u128) * (NS_PER_SEC as u128);
-    let den = period_ns as u128;
-    let rate = ((num - 1) / den) + 1;
+    let rate = num.div_ceil(period_ns as u128);
     if rate > (u64::MAX as u128) {
         None
     } else {
@@ -113,6 +113,7 @@ impl AggregateAdmission {
     }
 
     /// Sum of reserved normalized rates across all active cores (saturating).
+    #[inline]
     pub const fn total_reserved_rate(&self) -> u64 {
         let mut total: u64 = 0;
         let mut i: usize = 0;
@@ -133,6 +134,7 @@ impl AggregateAdmission {
     }
 
     /// Number of cores with active reservations.
+    #[inline]
     pub const fn active_cores(&self) -> usize {
         let mut n: usize = 0;
         let mut i: usize = 0;
@@ -157,6 +159,7 @@ impl AggregateAdmission {
 
     /// Returns `true` iff the checked sum of active core rates does not exceed
     /// `ceiling_tx_per_sec`.
+    #[inline]
     pub fn is_valid(&self) -> bool {
         let mut total: u64 = 0;
         let mut i: usize = 0;
@@ -198,6 +201,7 @@ impl AggregateAdmission {
     ///
     /// On any error, `self.entries[core]` and all other slots remain unchanged.
     /// Returns the new aggregate reserved rate on success.
+    #[inline]
     pub fn try_admit(
         &mut self,
         core: usize,
@@ -244,6 +248,7 @@ impl AggregateAdmission {
     }
 
     /// Releases `core`'s reservation, freeing its bandwidth for other cores.
+    #[inline]
     pub fn release(&mut self, core: usize) {
         if core < MAX_MEMGUARD_CORES {
             self.entries[core] = CoreRateEntry::default();

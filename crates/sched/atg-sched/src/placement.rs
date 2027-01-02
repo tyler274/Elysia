@@ -97,14 +97,30 @@ pub fn select_atg_cpu(
         return Err(AtgSchedError::NoEligibleCore);
     }
 
+    const {
+        assert!(MAX_PLACEMENT_CANDIDATES <= u32::BITS as usize);
+    }
+
+    let mut adjusted = [ArbitrationCandidate {
+        core: candidates[0].candidate.core,
+        allowed: false,
+        current_util: 0,
+        delta_energy: 0,
+    }; MAX_PLACEMENT_CANDIDATES];
+
     // Filter out hard-RT isolated and disallowed cores before any ATG math.
-    let mut eligible_count = 0usize;
-    for entry in candidates {
+    let mut eligible_mask = 0u32;
+    for (i, entry) in candidates.iter().enumerate() {
         if entry.candidate.allowed && entry.candidate.core.is_eligible_for_fair() {
-            eligible_count += 1;
+            eligible_mask |= 1u32 << i;
+        } else {
+            adjusted[i] = ArbitrationCandidate {
+                allowed: false,
+                ..entry.candidate
+            };
         }
     }
-    if eligible_count == 0 {
+    if eligible_mask == 0 {
         return Err(AtgSchedError::NoEligibleCore);
     }
 
@@ -116,22 +132,12 @@ pub fn select_atg_cpu(
         (Some(res.point), true)
     };
 
-    let mut adjusted = [ArbitrationCandidate {
-        core: candidates[0].candidate.core,
-        allowed: false,
-        current_util: 0,
-        delta_energy: 0,
-    }; MAX_PLACEMENT_CANDIDATES];
     let mut dists = [0u128; MAX_PLACEMENT_CANDIDATES];
-
-    for (i, entry) in candidates.iter().enumerate() {
-        if !(entry.candidate.allowed && entry.candidate.core.is_eligible_for_fair()) {
-            adjusted[i] = ArbitrationCandidate {
-                allowed: false,
-                ..entry.candidate
-            };
-            continue;
-        }
+    let mut rem_mask = eligible_mask;
+    while rem_mask != 0 {
+        let i = rem_mask.trailing_zeros() as usize;
+        rem_mask &= rem_mask - 1;
+        let entry = &candidates[i];
         entry.position.validate()?;
         let dist_sq = match barycenter {
             Some(bc) => entry.position.dist_sq(bc),
@@ -163,10 +169,15 @@ pub fn select_atg_cpu(
     let decision =
         arbitrate_candidates(task, &adjusted[..len]).ok_or(AtgSchedError::NoEligibleCore)?;
     let chosen_dist_sq = barycenter.and_then(|_| {
-        adjusted[..len]
-            .iter()
-            .position(|c| c.allowed && c.core.cpu_id == decision.cpu_id)
-            .map(|i| dists[i])
+        let mut scan = eligible_mask;
+        while scan != 0 {
+            let i = scan.trailing_zeros() as usize;
+            scan &= scan - 1;
+            if adjusted[i].core.cpu_id == decision.cpu_id {
+                return Some(dists[i]);
+            }
+        }
+        None
     });
 
     Ok(AtgPlacementDecision {

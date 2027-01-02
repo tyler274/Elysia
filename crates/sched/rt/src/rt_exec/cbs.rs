@@ -44,6 +44,7 @@ pub struct CbsChargeOutcome {
 
 impl CbsParams {
     /// Creates validated CBS parameters.
+    #[inline]
     pub const fn new(runtime_ns: u64, period_ns: u64) -> Result<Self, CbsError> {
         if runtime_ns == 0 {
             return Err(CbsError::ZeroRuntime);
@@ -61,6 +62,7 @@ impl CbsParams {
     ///
     /// Widens operands to `u128` and rounds up so admission control never
     /// under-accounts fractional bandwidth.
+    #[inline]
     pub const fn utilization_ppm(self) -> Result<u64, CbsError> {
         if self.runtime_ns == 0 {
             return Err(CbsError::ZeroRuntime);
@@ -72,17 +74,7 @@ impl CbsParams {
         let Some(num) = num else {
             return Err(CbsError::Overflow);
         };
-        let den = self.period_ns as u128;
-        let q = num / den;
-        let rem = num % den;
-        let ceil = if rem != 0 {
-            match q.checked_add(1) {
-                Some(v) => v,
-                None => return Err(CbsError::Overflow),
-            }
-        } else {
-            q
-        };
+        let ceil = num.div_ceil(self.period_ns as u128);
         if ceil > u64::MAX as u128 || ceil > CBS_BANDWIDTH_SCALE as u128 {
             return Err(CbsError::BandwidthExceeded);
         }
@@ -129,6 +121,7 @@ pub struct CbsState {
 
 impl CbsState {
     /// Initializes a CBS state starting at `now_ns`.
+    #[inline]
     pub const fn new(params: CbsParams, now_ns: u64) -> Self {
         Self {
             params,
@@ -140,6 +133,7 @@ impl CbsState {
     }
 
     /// Returns `true` if the server is currently throttled at `now_ns`.
+    #[inline]
     pub const fn is_throttled(&self, now_ns: u64) -> bool {
         now_ns < self.next_release_ns
     }
@@ -150,6 +144,7 @@ impl CbsState {
     /// Resets the virtual deadline and replenishes full budget if keeping the
     /// old deadline would exceed the reserved bandwidth ratio:
     /// `budget_ns * period_ns > (virtual_deadline_ns - now_ns) * runtime_ns`.
+    #[inline]
     pub fn on_arrival(&mut self, now_ns: u64) {
         if now_ns >= self.virtual_deadline_ns {
             self.virtual_deadline_ns = now_ns.saturating_add(self.params.period_ns);
@@ -174,6 +169,7 @@ impl CbsState {
     /// virtual deadline by one period (or from `now_ns` if already overdue),
     /// sets `next_release_ns` so runaway tasks yield until their next window,
     /// and replenishes `budget_ns` to `params.runtime_ns`.
+    #[inline]
     pub fn charge(&mut self, elapsed_ns: u64, now_ns: u64) -> CbsChargeOutcome {
         if elapsed_ns < self.budget_ns {
             self.budget_ns -= elapsed_ns;

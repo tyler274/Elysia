@@ -31,6 +31,7 @@ mod mseal;
 mod ntsync;
 mod nvidia;
 mod pidfd;
+mod rt_guarantees;
 mod sched;
 mod security_wire;
 mod signalfd;
