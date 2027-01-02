@@ -297,7 +297,7 @@ impl RtGeometry {
         let mut logical = 0u64;
         let mut applied_end = 0usize;
 
-        let mut rollback = |bm: &mut [u8], upto: usize| {
+        let rollback = |bm: &mut [u8], upto: usize| {
             for prev in &exts[..upto] {
                 let Some(end) = prev.start_block.checked_add(u64::from(prev.block_count)) else {
                     continue;
