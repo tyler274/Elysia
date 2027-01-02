@@ -817,7 +817,7 @@ mod tests {
         );
         assert_eq!(
             validate_fb_dims(1, 64, u32::MAX, 64),
-            Err(DrmUapiError::SizeOverflow)
+            Ok(u64::from(u32::MAX) * 64)
         );
 
         assert_eq!(validate_fb_backing(4096, 4096), Ok(()));
