@@ -18,6 +18,9 @@ use elysia_xtask::proof_ratchet::{
     ScanReport, check_tcb_against_baseline, check_tcb_against_baseline_exact, measure_tcb,
     scan_file_into, scan_repo as scan_proof_repo,
 };
+use elysia_xtask::publish_tiers::{
+    self_test as publish_tiers_self_test, verify_manifest as verify_publish_tiers,
+};
 use elysia_xtask::release::{
     BumpKind, SemVer, parse_tier_manifest, sync_dep_line_version, validate_manifest,
 };
@@ -200,7 +203,7 @@ fn release_bump_validates_tiers_and_semver_monotonic() {
         std::fs::read_to_string(root.join("docs/release/elysia-publish-tiers.toml")).unwrap();
     let manifest = parse_tier_manifest(&text).unwrap();
     validate_manifest(&root, &manifest).unwrap();
-    assert_eq!(manifest.total_crates, 133);
+    assert_eq!(manifest.total_crates, 134);
     assert_eq!(manifest.total_tiers, 8);
 
     let mut bumped = std::collections::BTreeMap::new();
@@ -563,4 +566,15 @@ fn traceability_parity_and_multiline_comment_stripping() {
 
     let leaked_placeholder = format!("{body}Refs DAB-NNN\n");
     assert!(check_texts(&leaked_placeholder, human_commit).is_err());
+}
+
+#[test]
+fn publish_tiers_parity_matches_repo_and_self_test() {
+    publish_tiers_self_test().unwrap();
+    let root = repo_root();
+    let (errors, total_crates, total_tiers) =
+        verify_publish_tiers(&root, &root.join("docs/release/elysia-publish-tiers.toml")).unwrap();
+    assert!(errors.is_empty(), "publish-tiers errors: {errors:?}");
+    assert_eq!(total_crates, 134);
+    assert_eq!(total_tiers, 8);
 }

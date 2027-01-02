@@ -1,5 +1,5 @@
 # Bottom-up crates.io OIDC Trusted Publishing tiers for tyler274/Elysia (Option B).
-# Verified by scripts/check-publish-tiers.py against crates/kernel/Cargo.toml.
+# Verified by `elysia-xtask check-publish-tiers` against crates/kernel/Cargo.toml.
 #
 # Every non-`elysia*` workspace crate in the kernel closure has been renamed to
 # `elysia-<name>` (`partition` -> `elysia-sched-partition`) with Cargo aliasing
@@ -11,7 +11,7 @@ root_crate = "elysia"
 repository = "https://github.com/tyler274/Elysia"
 workflow_file = "release-publish.yml"
 environment = "crates-io"
-total_crates = 133
+total_crates = 134
 total_tiers = 8
 
 [[crate]]
@@ -695,6 +695,16 @@ path = "crates/fs/statfs-abi"
 internal_deps = []
 
 [[crate]]
+name = "elysia-sysv-ipc"
+crates_io_name = "elysia-sysv-ipc"
+needs_rename = false
+already_on_crates_io = false
+tier = 0
+version = "0.1.1"
+path = "crates/core/sysv-ipc"
+internal_deps = []
+
+[[crate]]
 name = "elysia-timerfd"
 crates_io_name = "elysia-timerfd"
 needs_rename = false
@@ -1342,4 +1352,4 @@ already_on_crates_io = true
 tier = 7
 version = "0.1.0-alpha.4"
 path = "crates/kernel"
-internal_deps = ["atg", "cpufreq-arm", "cpufreq-rv", "elysia-asym-sched", "elysia-bpf", "elysia-bpf-jit", "elysia-caps", "elysia-clone", "elysia-copy-range", "elysia-cpu-hotplug", "elysia-cpufreq-amd", "elysia-cpufreq-intel", "elysia-dm-crypt", "elysia-dmabuf-nvme", "elysia-drm", "elysia-drm-amd", "elysia-drm-intel", "elysia-drm-msm", "elysia-epoll", "elysia-exit-state", "elysia-fd-table", "elysia-flock", "elysia-fpga-mgr", "elysia-fs-anon", "elysia-fs-bcachefs", "elysia-fs-ceph", "elysia-fs-cgroup", "elysia-fs-dev", "elysia-fs-exfat", "elysia-fs-f2fs", "elysia-fs-nfs", "elysia-fs-ntfs", "elysia-fs-overlay", "elysia-fs-sys", "elysia-fs-xfs", "elysia-ftmr", "elysia-futex", "elysia-fw-tables", "elysia-hotplug-bus", "elysia-hotswap-ctrl", "elysia-inotify", "elysia-input", "elysia-iommu", "elysia-iov", "elysia-irq-core", "elysia-itimer", "elysia-lib", "elysia-linuxkpi", "elysia-macros", "elysia-media", "elysia-mlx5", "elysia-mount", "elysia-nested-svm", "elysia-net-fw", "elysia-net-msg", "elysia-net-sockopt", "elysia-net-unix", "elysia-net-wg", "elysia-ntsync", "elysia-nv-shim", "elysia-nv-uabi", "elysia-nvme", "elysia-nvme-core", "elysia-open-flags", "elysia-ostd", "elysia-partition", "elysia-perf", "elysia-pipe", "elysia-platform", "elysia-prctl", "elysia-proc-dir", "elysia-proc-fmt", "elysia-ptrace", "elysia-pvclock", "elysia-rdma", "elysia-recover", "elysia-rt", "elysia-rtc-cmos", "elysia-rtl8126", "elysia-sched-partition", "elysia-sched-policy", "elysia-sched-state", "elysia-security", "elysia-security-wire", "elysia-seek", "elysia-socket-desc", "elysia-stat", "elysia-stat-abi", "elysia-statfs-abi", "elysia-timerfd", "elysia-tmr-oracle", "elysia-ttd-core", "elysia-tty", "elysia-ultra96v2", "elysia-usb", "elysia-userfaultfd", "elysia-uts", "elysia-vfio-mdev", "elysia-vgsp", "elysia-virtio-fs", "elysia-virtio-vsock", "elysia-vmm", "elysia-vmm-nested-multi", "elysia-wait", "elysia-wireless", "elysia-xattr", "elysia-zfs", "elysia-zfs-ioctl", "elysia-zfs-simd", "elysia-zswap", "riscv64", "tt-sync", "vbs"]
+internal_deps = ["atg", "cpufreq-arm", "cpufreq-rv", "elysia-asym-sched", "elysia-bpf", "elysia-bpf-jit", "elysia-caps", "elysia-clone", "elysia-copy-range", "elysia-cpu-hotplug", "elysia-cpufreq-amd", "elysia-cpufreq-intel", "elysia-dm-crypt", "elysia-dmabuf-nvme", "elysia-drm", "elysia-drm-amd", "elysia-drm-intel", "elysia-drm-msm", "elysia-epoll", "elysia-exit-state", "elysia-fd-table", "elysia-flock", "elysia-fpga-mgr", "elysia-fs-anon", "elysia-fs-bcachefs", "elysia-fs-ceph", "elysia-fs-cgroup", "elysia-fs-dev", "elysia-fs-exfat", "elysia-fs-f2fs", "elysia-fs-nfs", "elysia-fs-ntfs", "elysia-fs-overlay", "elysia-fs-sys", "elysia-fs-xfs", "elysia-ftmr", "elysia-futex", "elysia-fw-tables", "elysia-hotplug-bus", "elysia-hotswap-ctrl", "elysia-inotify", "elysia-input", "elysia-iommu", "elysia-iov", "elysia-irq-core", "elysia-itimer", "elysia-lib", "elysia-linuxkpi", "elysia-macros", "elysia-media", "elysia-mlx5", "elysia-mount", "elysia-nested-svm", "elysia-net-fw", "elysia-net-msg", "elysia-net-sockopt", "elysia-net-unix", "elysia-net-wg", "elysia-ntsync", "elysia-nv-shim", "elysia-nv-uabi", "elysia-nvme", "elysia-nvme-core", "elysia-open-flags", "elysia-ostd", "elysia-partition", "elysia-perf", "elysia-pipe", "elysia-platform", "elysia-prctl", "elysia-proc-dir", "elysia-proc-fmt", "elysia-ptrace", "elysia-pvclock", "elysia-rdma", "elysia-recover", "elysia-rt", "elysia-rtc-cmos", "elysia-rtl8126", "elysia-sched-partition", "elysia-sched-policy", "elysia-sched-state", "elysia-security", "elysia-security-wire", "elysia-seek", "elysia-socket-desc", "elysia-stat", "elysia-stat-abi", "elysia-statfs-abi", "elysia-sysv-ipc", "elysia-timerfd", "elysia-tmr-oracle", "elysia-ttd-core", "elysia-tty", "elysia-ultra96v2", "elysia-usb", "elysia-userfaultfd", "elysia-uts", "elysia-vfio-mdev", "elysia-vgsp", "elysia-virtio-fs", "elysia-virtio-vsock", "elysia-vmm", "elysia-vmm-nested-multi", "elysia-wait", "elysia-wireless", "elysia-xattr", "elysia-zfs", "elysia-zfs-ioctl", "elysia-zfs-simd", "elysia-zswap", "riscv64", "tt-sync", "vbs"]

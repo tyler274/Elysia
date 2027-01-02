@@ -10,6 +10,7 @@ pub mod lexer;
 pub mod model_refinement;
 pub mod proof_drift;
 pub mod proof_ratchet;
+pub mod publish_tiers;
 pub mod release;
 pub mod runners;
 pub mod semver_check;
