@@ -996,6 +996,27 @@ impl VFS {
         }
     }
 
+    pub(crate) fn pop_mount_for_dotdot(
+        &self,
+        cur: &mut Arc<dyn Inode>,
+        mnt: &mut u64,
+        stack: &mut Vec<(u64, Arc<dyn Inode>)>,
+        task: Option<&Arc<Task>>,
+    ) -> bool {
+        let mut popped = false;
+        while let Some(&(pm, _)) = stack.last() {
+            let at_root = *mnt == mount::ROOT_MOUNT_ID
+                && task.is_some_and(|t| Arc::ptr_eq(cur, &t.fs.root_inode()));
+            if !self.is_mount_root_in(cur.id(), *mnt, task) || at_root {
+                break;
+            }
+            if let Some((_, mp)) = stack.pop() {
+                (*mnt, *cur, popped) = (pm, mp, true);
+            }
+        }
+        popped
+    }
+
     pub(crate) fn enter_mount(
         &self,
         cur: Arc<dyn Inode>,
@@ -1062,19 +1083,15 @@ impl VFS {
                 continue;
             }
             let is_dotdot = component == "..";
-            if is_dotdot {
-                while let Some(&(pm, _)) = mount_stack.last() {
-                    if !self.is_mount_root_in(current_inode.id(), cur_mnt, task) {
-                        break;
-                    }
-                    if cur_mnt == mount::ROOT_MOUNT_ID
-                        && task.is_some_and(|t| Arc::ptr_eq(&current_inode, &t.fs.root_inode()))
-                    {
-                        break;
-                    }
-                    let (_, mp_inode) = mount_stack.pop().unwrap();
-                    (cur_mnt, current_inode, cur_ft) = (pm, mp_inode, None);
-                }
+            if is_dotdot
+                && self.pop_mount_for_dotdot(
+                    &mut current_inode,
+                    &mut cur_mnt,
+                    &mut mount_stack,
+                    task,
+                )
+            {
+                cur_ft = None;
             }
             let next_inode = current_inode.lookup(component).await?;
             components.restore_remainder(comp);
