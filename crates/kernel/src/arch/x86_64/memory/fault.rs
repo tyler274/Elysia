@@ -152,24 +152,34 @@ const SEGV_ACCERR: i32 = 2;
 /// non-init process, force immediate default termination to prevent livelock.
 fn deliver_sync_sigsegv(ctx: &ProcessCtx, fault_addr: VA, error_code: u64) {
     let task = ctx.shared();
-    let si_code = if (error_code & PF_ERR_PRESENT) != 0
-        || task
-            .vm
-            .shared_vm()
-            .lock_save_irq()
-            .mm()
-            .find_vma(fault_addr)
-            .is_some()
-    {
-        SEGV_ACCERR
-    } else {
-        SEGV_MAPERR
-    };
-
     let state = ctx.task().ctx.user();
+    let mut vma_buf = [0u8; proc_fmt::task_fmt::FAULT_VMA_BUF_LEN];
+    let (si_code, vma_len) = match task.vm.shared_vm().try_lock_save_irq() {
+        Some(vm) => {
+            let mm = vm.mm();
+            let acc = (error_code & PF_ERR_PRESENT) != 0 || mm.find_vma(fault_addr).is_some();
+            let info = mm.find_vma(VA::from_value(state.rip as usize)).map(|v| {
+                proc_fmt::task_fmt::FaultVmaInfo {
+                    start: v.region().start_address().value() as u64,
+                    end: v.region().end_address().value() as u64,
+                    file_offset: v.file_offset(),
+                    path: v.name(),
+                }
+            });
+            let n =
+                proc_fmt::task_fmt::format_fault_vma(state.rip, info, false, &mut vma_buf).len();
+            (if acc { SEGV_ACCERR } else { SEGV_MAPERR }, n)
+        }
+        None => {
+            let n = proc_fmt::task_fmt::format_fault_vma(state.rip, None, true, &mut vma_buf).len();
+            let acc = (error_code & PF_ERR_PRESENT) != 0;
+            (if acc { SEGV_ACCERR } else { SEGV_MAPERR }, n)
+        }
+    };
+    let vma_desc = core::str::from_utf8(&vma_buf[..vma_len]).unwrap_or("<fmt-err>");
     let comm = *task.comm.lock_save_irq();
     log::warn!(
-        "SIGSEGV pid={} tid={} comm={} rip=0x{:x} rsp=0x{:x} fault_va=0x{:x} err=0x{:x} si_code={}",
+        "SIGSEGV pid={} tid={} comm={} rip=0x{:x} rsp=0x{:x} fault_va=0x{:x} err=0x{:x} si_code={} rip_vma={}",
         task.process.tgid.value(),
         task.tid.value(),
         comm.as_str(),
@@ -178,6 +188,7 @@ fn deliver_sync_sigsegv(ctx: &ProcessCtx, fault_addr: VA, error_code: u64) {
         fault_addr.value(),
         error_code,
         si_code,
+        vma_desc,
     );
 
     deliver_sync_fault_signal(task, SigId::SIGSEGV, si_code, fault_addr);

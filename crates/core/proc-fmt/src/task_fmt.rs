@@ -506,4 +506,189 @@ mod tests {
         let full = format_proc_status_full("init", "S", 1, 8, 1, 1, CapMasks::default());
         assert!(full.contains("Name:\tinit\n") && full.contains("CapAmb:\t0000000000000000\n"));
     }
+
+    #[test]
+    fn fault_vma_formats_mapped_anon_unmapped_busy_and_truncates() {
+        let mut buf = [0u8; FAULT_VMA_BUF_LEN];
+        let dso = format_fault_vma(
+            0x77ff_ff58_66d6,
+            Some(FaultVmaInfo {
+                start: 0x77ff_ff56_8000,
+                end: 0x77ff_ff5b_0000,
+                file_offset: Some(0x1000),
+                path: "/nix/store/demo/libnftnl.so.11",
+            }),
+            false,
+            &mut buf,
+        );
+        assert_eq!(
+            dso,
+            "[0x77ffff568000-0x77ffff5b0000) off=0x1f6d6 path=/nix/store/demo/libnftnl.so.11"
+        );
+
+        let anon = format_fault_vma(
+            0x4010,
+            Some(FaultVmaInfo {
+                start: 0x4000,
+                end: 0x5000,
+                file_offset: None,
+                path: "",
+            }),
+            false,
+            &mut buf,
+        );
+        assert_eq!(anon, "[0x4000-0x5000) path=[anon]");
+        assert_eq!(
+            format_fault_vma(0x1234, None, false, &mut buf),
+            "<unmapped>"
+        );
+        assert_eq!(
+            format_fault_vma(0x1234, None, true, &mut buf),
+            "<vma-lock-busy>"
+        );
+        assert_eq!(
+            compute_fault_file_offset(0x1001, 0x1000, 0x2000, Some(u64::MAX)),
+            None
+        );
+
+        let mut tiny = [0u8; 24];
+        let long_path = "éééééééééééééééééééé";
+        let truncated = format_fault_vma(
+            0x10,
+            Some(FaultVmaInfo {
+                start: 0x0,
+                end: 0x100,
+                file_offset: None,
+                path: long_path,
+            }),
+            false,
+            &mut tiny,
+        );
+        assert!(truncated.len() <= tiny.len());
+        assert!(truncated.starts_with("[0x0-0x100) path="));
+    }
+}
+
+/// Recommended stack buffer size for zero-allocation `SIGSEGV` VMA formatting.
+pub const FAULT_VMA_BUF_LEN: usize = 192;
+
+/// Backing VMA metadata describing the faulting instruction pointer (`rip`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultVmaInfo<'a> {
+    /// Inclusive mapping start virtual address.
+    pub start: u64,
+    /// Exclusive mapping end virtual address.
+    pub end: u64,
+    /// Backing file offset at `start`, or `None` for anonymous mappings.
+    pub file_offset: Option<u64>,
+    /// Backing path or label (empty renders as `[anon]`).
+    pub path: &'a str,
+}
+
+/// Computes `file_offset + (rip - start)` when `rip` lies in `[start, end)`.
+#[must_use]
+pub const fn compute_fault_file_offset(
+    rip: u64,
+    start: u64,
+    end: u64,
+    file_offset: Option<u64>,
+) -> Option<u64> {
+    let Some(base) = file_offset else {
+        return None;
+    };
+    if rip < start || rip >= end {
+        return None;
+    }
+    base.checked_add(rip - start)
+}
+
+struct FixedUtf8Buf<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl core::fmt::Write for FixedUtf8Buf<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let avail = self.buf.len().saturating_sub(self.len);
+        if avail == 0 {
+            return Ok(());
+        }
+        let mut take = s.len().min(avail);
+        while take > 0 && !s.is_char_boundary(take) {
+            take -= 1;
+        }
+        if take > 0 {
+            let end = self.len + take;
+            self.buf[self.len..end].copy_from_slice(&s.as_bytes()[..take]);
+            self.len = end;
+        }
+        Ok(())
+    }
+}
+
+/// Formats a faulting `rip` VMA descriptor into `out` with zero heap allocation.
+///
+/// Truncates cleanly on a UTF-8 character boundary if `out` is smaller than the
+/// formatted path.
+#[must_use]
+pub fn format_fault_vma<'out>(
+    rip: u64,
+    vma: Option<FaultVmaInfo<'_>>,
+    lock_busy: bool,
+    out: &'out mut [u8],
+) -> &'out str {
+    let mut w = FixedUtf8Buf { buf: out, len: 0 };
+    if lock_busy {
+        let _ = w.write_str("<vma-lock-busy>");
+    } else if let Some(info) = vma {
+        let label = if info.path.is_empty() {
+            "[anon]"
+        } else {
+            info.path
+        };
+        if let Some(off) = compute_fault_file_offset(rip, info.start, info.end, info.file_offset) {
+            let _ = write!(
+                w,
+                "[0x{:x}-0x{:x}) off=0x{:x} path={label}",
+                info.start, info.end, off
+            );
+        } else {
+            let _ = write!(w, "[0x{:x}-0x{:x}) path={label}", info.start, info.end);
+        }
+    } else {
+        let _ = w.write_str("<unmapped>");
+    }
+    let written = w.len;
+    core::str::from_utf8(&out[..written]).unwrap_or("<fmt-err>")
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::compute_fault_file_offset;
+
+    #[kani::proof]
+    fn kani_compute_fault_file_offset_bounded() {
+        let rip: u64 = kani::any();
+        let start: u64 = kani::any();
+        let end: u64 = kani::any();
+        let has_base: bool = kani::any();
+        let base_val: u64 = kani::any();
+        let base = if has_base { Some(base_val) } else { None };
+        match compute_fault_file_offset(rip, start, end, base) {
+            Some(off) => {
+                assert!(has_base);
+                assert!(rip >= start && rip < end);
+                assert!(off >= base_val);
+                assert!(off - base_val == rip - start);
+            }
+            None => {
+                assert!(
+                    !has_base
+                        || rip < start
+                        || rip >= end
+                        || base_val.checked_add(rip - start).is_none()
+                );
+            }
+        }
+    }
 }
