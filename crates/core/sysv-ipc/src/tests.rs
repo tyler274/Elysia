@@ -167,3 +167,34 @@ fn table_capacity_and_codec_bounds() {
     assert_eq!(sb.encode(), raw);
     assert_eq!(SEMBUF_BYTES, 6);
 }
+
+#[test]
+fn semop_multiple_sem_undo_same_sem_num_accumulates() {
+    let mut table = SemTable::new();
+    let owner = user(1000, 77);
+    let semid = table
+        .semget(IPC_PRIVATE, 1, IPC_CREAT | 0o600, owner, 1)
+        .unwrap();
+    table.setval(semid, 0, 10, owner, 2).unwrap();
+
+    let batch = [
+        Sembuf {
+            sem_num: 0,
+            sem_op: -1,
+            sem_flg: SEM_UNDO,
+        },
+        Sembuf {
+            sem_num: 0,
+            sem_op: -2,
+            sem_flg: SEM_UNDO,
+        },
+    ];
+    table.semop(semid, &batch, owner, 3).unwrap();
+    assert_eq!(table.getval(semid, 0, owner), Ok(7));
+    assert_eq!(table.undo_count(), 1);
+
+    // Exiting reverses both undo deltas (+3 total -> 10).
+    table.apply_exit_undo(owner.pid);
+    assert_eq!(table.getval(semid, 0, owner), Ok(10));
+    assert_eq!(table.undo_count(), 0);
+}

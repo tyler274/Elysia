@@ -206,23 +206,27 @@ impl SemTable {
             }
         }
 
-        // Verify SEM_UNDO capacity and arithmetic before committing.
-        let mut undo_updates: Vec<((u32, i32, u16), i32)> = Vec::with_capacity(undo_deltas.len());
+        // Verify SEM_UNDO capacity and arithmetic using a staged map so multiple
+        // SEM_UNDO operations on the same semaphore accumulate accurately.
+        let mut undo_updates: BTreeMap<(u32, i32, u16), i32> = BTreeMap::new();
         let mut new_entries = 0usize;
         for (sem_num, delta) in undo_deltas {
             let key = (cred.pid, semid, sem_num);
-            let existing = self.undo.get(&key).copied();
-            if existing.is_none() {
-                new_entries += 1;
-            }
-            let adj = existing
-                .unwrap_or(0)
-                .checked_sub(delta)
-                .ok_or(IpcError::RangeError)?;
+            let prior = match undo_updates.get(&key).copied() {
+                Some(staged) => staged,
+                None => match self.undo.get(&key).copied() {
+                    Some(existing) => existing,
+                    None => {
+                        new_entries = new_entries.saturating_add(1);
+                        0
+                    }
+                },
+            };
+            let adj = prior.checked_sub(delta).ok_or(IpcError::RangeError)?;
             if !(-SEMVMX..=SEMVMX).contains(&adj) {
                 return Err(IpcError::RangeError);
             }
-            undo_updates.push((key, adj));
+            undo_updates.insert(key, adj);
         }
         if self.undo.len().saturating_add(new_entries) > MAX_SEM_UNDO_ENTRIES {
             return Err(IpcError::NoSpace);
