@@ -173,6 +173,7 @@ pub fn dispatch_userspace_task(frame: *mut UserCtx) {
                 }
 
                 while let Some(signal) = ctx.task().take_signal() {
+                    process_checked_running = false;
                     let mut ptrace = ctx.task().ptrace.lock_save_irq();
                     if ptrace.trace_signal(signal, ctx.task().ctx.user()) {
                         ptrace.set_waker(current_work_waker());
