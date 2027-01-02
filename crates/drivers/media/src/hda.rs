@@ -632,7 +632,7 @@ impl StreamFormat {
             return Err(HdaError::InvalidStreamFormat);
         }
         let scaled = base * mult;
-        if scaled % div != 0 {
+        if !scaled.is_multiple_of(div) {
             return Err(HdaError::InvalidStreamFormat);
         }
         let sample_rate_hz = scaled / div;
