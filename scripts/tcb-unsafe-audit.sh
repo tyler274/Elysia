@@ -92,6 +92,7 @@ PURE_SAFE_CRATES=(
     "crates/fs/stat"
     "crates/fs/stat-abi"
     "crates/fs/statfs-abi"
+    "crates/core/sysv-ipc"
     "crates/core/ttd"
     "crates/core/timerfd"
     "crates/drivers/tty"

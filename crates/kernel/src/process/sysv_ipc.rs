@@ -20,9 +20,9 @@ use sysv_ipc::{
     uapi::{
         GETALL, GETNCNT, GETPID, GETVAL, GETZCNT, IPC_INFO, IPC_RMID, IPC_SET, IPC_STAT, IpcCred,
         IpcPerm, MAX_SEM_OPS, MAX_SEM_SETS, MAX_SHM_SEGS, SEM_INFO, SEM_STAT, SEMBUF_BYTES,
-        SEMID64_DS_BYTES, SEMINFO_BYTES, SETALL, SETVAL, SHM_EXEC, SHM_INFO, SHM_RDONLY, SHM_REMAP,
-        SHM_RND, SHM_STAT, SHMID64_DS_BYTES, SHMINFO_BYTES, Sembuf, encode_semid64_ds,
-        encode_seminfo, encode_shmid64_ds, encode_shminfo,
+        SEMID64_DS_BYTES, SETALL, SETVAL, SHM_EXEC, SHM_INFO, SHM_RDONLY, SHM_REMAP, SHM_RND,
+        SHM_STAT, SHMID64_DS_BYTES, Sembuf, encode_semid64_ds, encode_seminfo, encode_shmid64_ds,
+        encode_shminfo,
     },
 };
 
@@ -66,7 +66,7 @@ fn caller_cred(ctx: &ProcessCtx) -> IpcCred {
     IpcCred {
         uid: creds.euid().into(),
         gid: creds.egid().into(),
-        pid: task.process.tgid.value() as u32,
+        pid: task.process.tgid.value(),
     }
 }
 
@@ -253,9 +253,8 @@ pub async fn sys_semtimedop(
     let mut raw = vec![0u8; byte_len];
     copy_from_user_slice(sops, &mut raw).await?;
     let mut ops = Vec::with_capacity(nsops);
-    for chunk in raw.chunks_exact(SEMBUF_BYTES) {
-        let arr: [u8; SEMBUF_BYTES] = [chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5]];
-        ops.push(Sembuf::decode(&arr));
+    for chunk in raw.as_chunks::<SEMBUF_BYTES>().0 {
+        ops.push(Sembuf::decode(chunk));
     }
     let cred = caller_cred(ctx);
     SYSV_SEM
@@ -373,8 +372,10 @@ pub async fn sys_semctl(
             let mut raw = vec![0u8; nsems * 2];
             copy_from_user_slice(UA::from_value(arg), &mut raw).await?;
             let vals: Vec<u16> = raw
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
                 .collect();
             SYSV_SEM
                 .lock_save_irq()
