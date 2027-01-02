@@ -60,7 +60,9 @@ fn kani_sge_end_rejects_wraparound() {
 fn kani_sge_list_total_is_bounded() {
     let bytes: [u8; 32] = kani::any();
     let num_sge: u32 = kani::any();
-    kani::assume(num_sge <= 3 || num_sge > MAX_SGE as u32);
+    if num_sge > 3 && num_sge <= MAX_SGE as u32 {
+        return;
+    }
     let mut out = [Sge {
         addr: 0,
         length: 0,
@@ -193,7 +195,9 @@ fn kani_dag_edges_strictly_increase_rank() {
 fn kani_uverbs_decode_stays_in_bounds() {
     let bytes: [u8; 20] = kani::any();
     let len: usize = kani::any();
-    kani::assume(len <= bytes.len());
+    if len > bytes.len() {
+        return;
+    }
     let buf = &bytes[..len];
     match crate::uapi::decode_write(buf) {
         Ok(cmd) => {

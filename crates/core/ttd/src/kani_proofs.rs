@@ -8,7 +8,9 @@ use crate::wire::{cobs_decode, cobs_encode};
 fn kani_cobs_encode_decode_bijection_and_no_zero() {
     let raw: [u8; 4] = kani::any();
     let len: usize = kani::any();
-    kani::assume(len <= 4);
+    if len > 4 {
+        return;
+    }
 
     let mut enc = [0u8; 8];
     let enc_len = cobs_encode(&raw[..len], &mut enc).expect("8B dst fits 4B input");
@@ -28,7 +30,9 @@ fn kani_cobs_encode_decode_bijection_and_no_zero() {
 fn kani_cobs_decode_arbitrary_bytes_no_panic() {
     let raw: [u8; 4] = kani::any();
     let len: usize = kani::any();
-    kani::assume(len <= 4);
+    if len > 4 {
+        return;
+    }
 
     let mut dec = [0u8; 4];
     let _ = cobs_decode(&raw[..len], &mut dec);
@@ -44,7 +48,9 @@ fn kani_write_index_last_mem_write_exact_and_monotone() {
     let s2: u64 = kani::any();
     let v1: u64 = kani::any();
     let v2: u64 = kani::any();
-    kani::assume(!(a1 == a2 && s1 == s2));
+    if a1 == a2 && s1 == s2 {
+        return;
+    }
 
     let e1 = MemWriteEntry {
         addr: a1,

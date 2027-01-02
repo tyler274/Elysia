@@ -29,7 +29,9 @@ fn kani_pi_mutex_boost_and_handoff_preserves_max_prio() {
     let p_owner: u8 = kani::any();
     let p_w1: u8 = kani::any();
     let p_w2: u8 = kani::any();
-    kani::assume(p_owner > 0 && p_w1 > 0 && p_w2 > 0);
+    if p_owner == 0 || p_w1 == 0 || p_w2 == 0 {
+        return;
+    }
 
     let mu = PiMutex::<KaniCpuOps>::new();
     assert!(mu.try_lock_or_donate(1, p_owner));
@@ -77,7 +79,9 @@ fn kani_pi_mutex_multi_lock_and_duplicate_waiter_drain() {
     let p_w1a: u8 = kani::any();
     let p_w1b: u8 = kani::any();
     let p_w2: u8 = kani::any();
-    kani::assume(p_owner > 0 && p_w1a > 0 && p_w1b > 0 && p_w2 > 0);
+    if p_owner == 0 || p_w1a == 0 || p_w1b == 0 || p_w2 == 0 {
+        return;
+    }
 
     let m1 = PiMutex::<KaniCpuOps>::new();
     let m2 = PiMutex::<KaniCpuOps>::new();

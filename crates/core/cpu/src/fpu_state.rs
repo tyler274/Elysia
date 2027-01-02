@@ -211,7 +211,9 @@ mod kani_proofs {
     #[kani::proof]
     fn kani_fpu_guard_rejects_hard_irq_and_nesting() {
         let init_preempt: u32 = kani::any();
-        kani::assume(init_preempt < u32::MAX - 4);
+        if init_preempt >= u32::MAX - 4 {
+            return;
+        }
 
         let mut state = CpuFpuState {
             preempt_count: init_preempt,
@@ -243,7 +245,9 @@ mod kani_proofs {
     #[kani::proof]
     fn kani_fpu_guard_drop_restores_preempt_and_clears_dirty() {
         let init_preempt: u32 = kani::any();
-        kani::assume(init_preempt < u32::MAX - 2);
+        if init_preempt >= u32::MAX - 2 {
+            return;
+        }
 
         let mut state = CpuFpuState {
             preempt_count: init_preempt,
@@ -271,7 +275,9 @@ mod kani_proofs {
     #[kani::unwind(6)]
     fn kani_fpu_guard_repeated_cycles_zero_leak() {
         let cycles: u8 = kani::any();
-        kani::assume(cycles <= 4);
+        if cycles > 4 {
+            return;
+        }
 
         let mut state = CpuFpuState::new();
         let mut ops = CountOps {

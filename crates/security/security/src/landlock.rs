@@ -962,7 +962,9 @@ fn landlock_stacking_never_restores_access() {
     let mut prior = true;
     for _ in 0..2 {
         let handled = kani::any::<u64>() & FS_V1;
-        kani::assume(handled != 0);
+        if handled == 0 {
+            return;
+        }
         let mut rules = Ruleset::create(handled.to_ne_bytes(), 0).unwrap();
         let grant = kani::any::<u64>() & handled;
         if grant != 0 {
