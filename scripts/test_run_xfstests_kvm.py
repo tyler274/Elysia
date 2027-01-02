@@ -5,14 +5,18 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import io
 import json
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "run-xfstests-kvm.py"
 BASELINE = ROOT / "tests" / "xfstests-baseline.json"
+RATCHET = ROOT / "formal" / "xfstests-ratchet.json"
 
 spec = importlib.util.spec_from_file_location("run_xfstests_kvm", SCRIPT)
 assert spec is not None and spec.loader is not None
@@ -93,6 +97,173 @@ class RunXfStestsKvmTests(unittest.TestCase):
         no_ev = copy.deepcopy(base_exec)
         del no_ev["filesystems"]["xfs"]["groups"]["quick"]["evidence"]
         self.assertNotEqual(mod.validate_baseline_doc(no_ev), [])
+
+    def test_auto_group_and_pinned_upstream_metadata(self) -> None:
+        self.assertIn("auto", mod.ALLOWED_GROUPS)
+        self.assertEqual(mod.validate_groups(["auto", "quick", "auto"]), ["auto", "quick"])
+        argv = mod.build_qemu_argv("/k", "/r", "/t", "/s", 2048, 2, "auto", "xfs", torture_seed=42)
+        self.assertTrue(any("elysia.xfstests_group=auto" in a for a in argv))
+        self.assertTrue(any("elysia.xfstests_seed=42" in a for a in argv))
+
+        good_pin = {
+            "repo": mod.UPSTREAM_XFSTESTS_REPO,
+            "tag": "v2025.12.09",
+            "commit": "df16c93a89d3a2f47cacf75c52c3d46a4fb06b93",
+            "metadata_only": True,
+        }
+        self.assertEqual(mod.validate_upstream_pin(good_pin), [])
+
+        bad_commit = dict(good_pin, commit="0" * 40)
+        self.assertNotEqual(mod.validate_upstream_pin(bad_commit), [])
+        bad_tag = dict(good_pin, tag="v2024.01.01")
+        self.assertNotEqual(mod.validate_upstream_pin(bad_tag), [])
+        bad_meta = dict(good_pin, metadata_only=False)
+        self.assertNotEqual(mod.validate_upstream_pin(bad_meta), [])
+        bad_repo = dict(good_pin, repo="git://example.invalid/xfstests.git")
+        self.assertNotEqual(mod.validate_upstream_pin(bad_repo), [])
+
+    def test_repo_ratchet_is_pending_kvm_rootfs_and_fail_closed(self) -> None:
+        doc = json.loads(RATCHET.read_text(encoding="utf-8"))
+        self.assertEqual(mod.validate_ratchet_doc(doc), [])
+        self.assertEqual(doc["status"], "pending_kvm_rootfs")
+        self.assertEqual(doc["upstream_xfstests"]["tag"], "v2025.12.09")
+        self.assertEqual(
+            doc["upstream_xfstests"]["commit"],
+            "df16c93a89d3a2f47cacf75c52c3d46a4fb06b93",
+        )
+        for fs in mod.ALLOWED_FILESYSTEMS:
+            for grp in mod.ALLOWED_GROUPS:
+                entry = doc["filesystems"][fs]["groups"][grp]
+                self.assertEqual(entry["status"], "pending_kvm_rootfs")
+                self.assertEqual(entry["min_passed"], 0)
+                self.assertEqual(entry["max_failed"], 0)
+
+        # Fabricated counts under pending_kvm_rootfs must fail closed.
+        fab = copy.deepcopy(doc)
+        fab["filesystems"]["xfs"]["groups"]["auto"]["min_passed"] = 3
+        self.assertNotEqual(mod.validate_ratchet_doc(fab), [])
+
+        # Executed ratchet detects pass drop, fail rise, lost test, and downgrade.
+        r_exec = copy.deepcopy(doc)
+        rg = r_exec["filesystems"]["xfs"]["groups"]["auto"]
+        rg["status"] = "executed"
+        rg["min_passed"] = 2
+        rg["max_failed"] = 0
+        rg["passing_tests"] = ["generic/001", "generic/002"]
+        rg["run_id"] = "kvm-1"
+        rg["evidence"] = "serial-1.log"
+
+        obs = copy.deepcopy(doc)
+        obs["filesystems"]["xfs"]["groups"]["auto"] = {
+            "status": "executed",
+            "passed": 2,
+            "failed": 0,
+            "skipped": 0,
+            "passing_tests": ["generic/001", "generic/002"],
+            "run_id": "kvm-2",
+            "evidence": "serial-2.log",
+        }
+        self.assertEqual(mod.evaluate_ratchet_v2(r_exec, obs), (True, []))
+
+        reg_drop = copy.deepcopy(obs)
+        reg_drop["filesystems"]["xfs"]["groups"]["auto"]["passed"] = 1
+        reg_drop["filesystems"]["xfs"]["groups"]["auto"]["passing_tests"] = ["generic/001"]
+        ok, errs = mod.evaluate_ratchet_v2(r_exec, reg_drop)
+        self.assertFalse(ok)
+        self.assertTrue(any("passed 1 < min_passed 2" in e for e in errs))
+
+        reg_fail = copy.deepcopy(obs)
+        reg_fail["filesystems"]["xfs"]["groups"]["auto"]["failed"] = 1
+        ok, errs = mod.evaluate_ratchet_v2(r_exec, reg_fail)
+        self.assertFalse(ok)
+        self.assertTrue(any("failed 1 > max_failed 0" in e for e in errs))
+
+        reg_down = copy.deepcopy(obs)
+        reg_down["filesystems"]["xfs"]["groups"]["auto"] = {
+            "status": "pending_kvm_rootfs",
+            "passed": 0,
+            "failed": 0,
+            "skipped": 0,
+            "passing_tests": [],
+        }
+        ok, errs = mod.evaluate_ratchet_v2(r_exec, reg_down)
+        self.assertFalse(ok)
+        self.assertTrue(any("downgraded" in e for e in errs))
+
+    def test_failure_classification_categories(self) -> None:
+        cases = [
+            ("xfs/001", "Kernel panic - not syncing", None, "crash_or_panic"),
+            ("xfs/002", "xfs_repair found bad CRC in AG", 1, "corruption_or_fsck"),
+            ("generic/010", "process hung", 124, "timeout_or_hang"),
+            ("generic/020", "ENOSPC: no space left on device", 1, "io_or_enospc"),
+            ("generic/030", "Operation not permitted", 1, "permission_or_eperm"),
+            ("generic/040", "feature not supported (EOPNOTSUPP)", 1, "unsupported_feature"),
+            ("generic/050", "output mismatch in .out.bad", 1, "output_mismatch"),
+            ("generic/099", "unexpected exit", 2, "unknown"),
+        ]
+        for tid, out, rc, expected in cases:
+            res = mod.classify_test_failure(tid, out, rc)
+            self.assertEqual(res["category"], expected, tid)
+            self.assertEqual(res["test_id"], tid)
+        with self.assertRaises(ValueError):
+            mod.classify_test_failure("", "panic")
+
+    def test_torture_seed_deterministic_and_cli_modes(self) -> None:
+        c1 = mod.generate_torture_config(1337, "xfs", "auto", 2048, 2)
+        c2 = mod.generate_torture_config(1337, "xfs", "auto", 2048, 2)
+        c3 = mod.generate_torture_config(1338, "xfs", "auto", 2048, 2)
+        self.assertEqual(c1, c2)
+        self.assertNotEqual(c1, c3)
+        self.assertEqual(c1["upstream_commit"], mod.UPSTREAM_XFSTESTS_COMMIT)
+        with self.assertRaises(ValueError):
+            mod.generate_torture_config(-1, "xfs", "auto")
+        with self.assertRaises(ValueError):
+            mod.generate_torture_config(True, "xfs", "auto")
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = mod.main(["--check-ratchet", "--ratchet", str(RATCHET)])
+        self.assertEqual(rc, 0)
+        self.assertIn("OK", buf.getvalue())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            obs_path = Path(tmp) / "obs.json"
+            obs_path.write_text(RATCHET.read_text(encoding="utf-8"), encoding="utf-8")
+            obs_doc = json.loads(obs_path.read_text(encoding="utf-8"))
+            for fs in mod.ALLOWED_FILESYSTEMS:
+                for grp in mod.ALLOWED_GROUPS:
+                    g = obs_doc["filesystems"][fs]["groups"][grp]
+                    g["passed"] = g.pop("min_passed")
+                    g["failed"] = g.pop("max_failed")
+            obs_path.write_text(json.dumps(obs_doc), encoding="utf-8")
+            out_buf = io.StringIO()
+            with redirect_stdout(out_buf):
+                rc = mod.main(
+                    ["--ratchet", str(RATCHET), "--observed-ratchet", str(obs_path)]
+                )
+            self.assertEqual(rc, 0)
+
+        plan_buf = io.StringIO()
+        with redirect_stdout(plan_buf):
+            rc = mod.main(
+                [
+                    "--mode",
+                    "plan",
+                    "--groups",
+                    "auto",
+                    "--filesystems",
+                    "xfs",
+                    "--slots",
+                    "1",
+                    "--torture-seed",
+                    "99",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        plan = json.loads(plan_buf.getvalue())
+        self.assertEqual(plan["upstream_xfstests"]["commit"], mod.UPSTREAM_XFSTESTS_COMMIT)
+        self.assertEqual(plan["torture_seed"], 99)
+        self.assertEqual(plan["slots"][0]["commands"][0]["torture_config"]["seed"], 99)
 
 
 if __name__ == "__main__":

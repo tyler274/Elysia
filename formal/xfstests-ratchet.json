@@ -1,0 +1,204 @@
+{
+  "schema": "xfstests-ratchet/v1",
+  "status": "pending_kvm_rootfs",
+  "ticket": "DAB-3718",
+  "parent_ticket": "DAB-3707",
+  "upstream_xfstests": {
+    "repo": "https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git",
+    "tag": "v2025.12.09",
+    "commit": "df16c93a89d3a2f47cacf75c52c3d46a4fb06b93",
+    "metadata_only": true
+  },
+  "allowed_groups": [
+    "auto",
+    "quick",
+    "generic",
+    "xfs",
+    "f2fs",
+    "bcachefs",
+    "log"
+  ],
+  "notes": "Fail-closed upstream xfstests-dev KVM compliance ratchet. Do not populate non-zero min_passed counts or mark groups executed until measured inside an isolated guest KVM run with verifiable run_id and evidence artifacts.",
+  "filesystems": {
+    "xfs": {
+      "groups": {
+        "auto": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "quick": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "generic": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "xfs": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "f2fs": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "bcachefs": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "log": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        }
+      }
+    },
+    "elysia-zfs": {
+      "groups": {
+        "auto": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "quick": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "generic": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "xfs": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "f2fs": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "bcachefs": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "log": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        }
+      }
+    },
+    "ext4": {
+      "groups": {
+        "auto": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "quick": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "generic": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "xfs": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "f2fs": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "bcachefs": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        },
+        "log": {
+          "status": "pending_kvm_rootfs",
+          "min_passed": 0,
+          "max_failed": 0,
+          "skipped": 0,
+          "passing_tests": [],
+          "unverified_reason": "upstream xfstests-dev KVM guest rootfs not executed on host CI"
+        }
+      }
+    }
+  }
+}
