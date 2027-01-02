@@ -11,9 +11,8 @@ use crate::ag::{XFS_AGFL_CRC_OFFSET, XFS_AGFL_MAGIC};
 use crate::block_dev::XfsBlockDevice;
 use crate::btree::{
     AllocRec, InobtRec, NULLAGBLOCK, XFS_ABTB_CRC_MAGIC, XFS_ABTC_CRC_MAGIC, XFS_FIBT_CRC_MAGIC,
-    XFS_IBT_CRC_MAGIC, alloc_recs_valid_bnobt, decode_alloc_btree_leaf, decode_alloc_btree_ptrs,
-    decode_bmbt_leaf, decode_inobt_leaf, decode_inobt_ptrs, encode_alloc_btree_leaf,
-    encode_bmbt_leaf, encode_inobt_leaf, to_cntbt_order,
+    XFS_IBT_CRC_MAGIC, decode_bmbt_leaf, encode_alloc_btree_leaf, encode_bmbt_leaf,
+    encode_inobt_leaf, to_cntbt_order,
 };
 use crate::crc32c::{xfs_check_crc, xfs_write_crc};
 use crate::dir::{DirEntry, FileType, validate_name};
@@ -30,9 +29,13 @@ use crate::sb::{
 };
 use crate::xattr::{decode_attr_sf, encode_attr_sf, split_xattr_name};
 use crate::xlog::XlogRing;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+
+mod ag_tree;
+#[cfg_attr(not(test), allow(dead_code))]
+mod layout;
 
 /// Null AG inode pointer (`NULLAGINO`).
 pub const NULLAGINO: u32 = 0xffff_ffff;
@@ -612,18 +615,45 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
                 }
             }
 
-            // Walk real bnobt on disk to rebuild the free-extent pool.
-            let bno_recs = load_alloc_btree(
-                &dev,
+            // Walk and cross-validate all core AG B+trees (`bnobt`, `cntbt`,
+            // `inobt`, and `finobt` when enabled) sharing one visited pool to
+            // catch cycles, DAGs, and cross-tree block collisions.
+            let tree_ctx = ag_tree::AgTreeCtx {
                 ag_base,
-                bs,
-                bnoroot,
-                XFS_ABTB_CRC_MAGIC,
-                agno,
-                &meta_uuid,
-            )?;
-            if !alloc_recs_valid_bnobt(&bno_recs) {
-                return Err(XfsError::ExtentOverlap);
+                ag_seqno: agno,
+                ag_length: ag_len,
+                blocksize: bs,
+                uuid: &meta_uuid,
+            };
+            let mut tree_blocks = BTreeSet::new();
+            let bno_recs = match ag_tree::collect_and_validate_ag_tree(
+                ag_tree::AgTreeSpec {
+                    root: bnoroot,
+                    magic: XFS_ABTB_CRC_MAGIC,
+                    height: bnolevel,
+                },
+                &dev,
+                tree_ctx,
+                &mut tree_blocks,
+            )? {
+                ag_tree::AgTreeLeaves::Alloc(recs) => recs,
+                ag_tree::AgTreeLeaves::Inode(_) => return Err(XfsError::InvalidGeometry),
+            };
+            let cnt_recs = match ag_tree::collect_and_validate_ag_tree(
+                ag_tree::AgTreeSpec {
+                    root: cntroot,
+                    magic: XFS_ABTC_CRC_MAGIC,
+                    height: cntlevel,
+                },
+                &dev,
+                tree_ctx,
+                &mut tree_blocks,
+            )? {
+                ag_tree::AgTreeLeaves::Alloc(recs) => recs,
+                ag_tree::AgTreeLeaves::Inode(_) => return Err(XfsError::InvalidGeometry),
+            };
+            if cnt_recs != to_cntbt_order(&bno_recs) {
+                return Err(XfsError::InvalidGeometry);
             }
             let mut free_tree = FreeExtentTree::new(0, 0);
             for rec in &bno_recs {
@@ -633,16 +663,34 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
                 return Err(XfsError::ConservationViolation);
             }
 
-            // Walk real inobt on disk to rebuild inode chunk bitmaps.
-            let inobt_recs = load_inobt(
+            let inobt_recs = match ag_tree::collect_and_validate_ag_tree(
+                ag_tree::AgTreeSpec {
+                    root: inobt_root,
+                    magic: XFS_IBT_CRC_MAGIC,
+                    height: inobt_level,
+                },
                 &dev,
-                ag_base,
-                bs,
-                inobt_root,
-                XFS_IBT_CRC_MAGIC,
-                agno,
-                &meta_uuid,
-            )?;
+                tree_ctx,
+                &mut tree_blocks,
+            )? {
+                ag_tree::AgTreeLeaves::Inode(recs) => recs,
+                ag_tree::AgTreeLeaves::Alloc(_) => return Err(XfsError::InvalidGeometry),
+            };
+            if has_finobt && finobt_root != 0 && finobt_root != NULLAGBLOCK {
+                let _fino_recs = match ag_tree::collect_and_validate_ag_tree(
+                    ag_tree::AgTreeSpec {
+                        root: finobt_root,
+                        magic: XFS_FIBT_CRC_MAGIC,
+                        height: finobt_level,
+                    },
+                    &dev,
+                    tree_ctx,
+                    &mut tree_blocks,
+                )? {
+                    ag_tree::AgTreeLeaves::Inode(recs) => recs,
+                    ag_tree::AgTreeLeaves::Alloc(_) => return Err(XfsError::InvalidGeometry),
+                };
+            }
 
             ags.push(AgState {
                 seqno: agno,
@@ -1585,18 +1633,27 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             if parsed_sb.dblocks != self.sb.dblocks || parsed_sb.agcount != self.sb.agcount {
                 return Err(XfsError::InvalidGeometry);
             }
-            let bno = load_alloc_btree(
-                &self.dev,
+            let tree_ctx = ag_tree::AgTreeCtx {
                 ag_base,
-                bs,
-                ag.bnoroot,
-                XFS_ABTB_CRC_MAGIC,
-                ag.seqno,
-                &self.meta_uuid,
-            )?;
-            if !alloc_recs_valid_bnobt(&bno) {
-                return Err(XfsError::ExtentOverlap);
-            }
+                ag_seqno: ag.seqno,
+                ag_length: ag.length,
+                blocksize: bs,
+                uuid: &self.meta_uuid,
+            };
+            let mut tree_blocks = BTreeSet::new();
+            let bno = match ag_tree::collect_and_validate_ag_tree(
+                ag_tree::AgTreeSpec {
+                    root: ag.bnoroot,
+                    magic: XFS_ABTB_CRC_MAGIC,
+                    height: ag.bnolevel,
+                },
+                &self.dev,
+                tree_ctx,
+                &mut tree_blocks,
+            )? {
+                ag_tree::AgTreeLeaves::Alloc(recs) => recs,
+                ag_tree::AgTreeLeaves::Inode(_) => return Err(XfsError::InvalidGeometry),
+            };
             let free_sum: u64 = bno.iter().map(|r| u64::from(r.blockcount)).sum();
             if free_sum != ag.free_tree.free_blocks() {
                 return Err(XfsError::ConservationViolation);
@@ -2192,70 +2249,6 @@ fn fsbno_to_byte(fsbno: u64, agblklog: u8, agblocks: u32, blocksize: u64) -> Res
         .and_then(|b| b.checked_add(agblk))
         .and_then(|b| b.checked_mul(blocksize))
         .ok_or(XfsError::Overflow)
-}
-
-fn load_alloc_btree<D: XfsBlockDevice>(
-    dev: &D,
-    ag_base: u64,
-    bs: u64,
-    root_agblk: u32,
-    magic: u32,
-    agno: u32,
-    uuid: &[u8; 16],
-) -> Result<Vec<AllocRec>, XfsError> {
-    let mut stack = alloc::vec![root_agblk];
-    let mut out = Vec::new();
-    let mut buf = alloc::vec![0u8; bs as usize];
-    let mut visited = 0usize;
-    while let Some(agblk) = stack.pop() {
-        visited += 1;
-        if visited > 1024 {
-            return Err(XfsError::InvalidGeometry);
-        }
-        dev.read_bytes(ag_base + u64::from(agblk) * bs, &mut buf)?;
-        let level = read_be_u16(&buf, 4);
-        if level == 0 {
-            out.extend(decode_alloc_btree_leaf(&buf, magic, agno, uuid)?);
-        } else {
-            let (_lvl, ptrs) = decode_alloc_btree_ptrs(&buf, magic, agno, uuid, bs as usize)?;
-            for p in ptrs.into_iter().rev() {
-                stack.push(p);
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn load_inobt<D: XfsBlockDevice>(
-    dev: &D,
-    ag_base: u64,
-    bs: u64,
-    root_agblk: u32,
-    magic: u32,
-    agno: u32,
-    uuid: &[u8; 16],
-) -> Result<Vec<InobtRec>, XfsError> {
-    let mut stack = alloc::vec![root_agblk];
-    let mut out = Vec::new();
-    let mut buf = alloc::vec![0u8; bs as usize];
-    let mut visited = 0usize;
-    while let Some(agblk) = stack.pop() {
-        visited += 1;
-        if visited > 1024 {
-            return Err(XfsError::InvalidGeometry);
-        }
-        dev.read_bytes(ag_base + u64::from(agblk) * bs, &mut buf)?;
-        let level = read_be_u16(&buf, 4);
-        if level == 0 {
-            out.extend(decode_inobt_leaf(&buf, magic, agno, uuid)?);
-        } else {
-            let (_lvl, ptrs) = decode_inobt_ptrs(&buf, magic, agno, uuid, bs as usize)?;
-            for p in ptrs.into_iter().rev() {
-                stack.push(p);
-            }
-        }
-    }
-    Ok(out)
 }
 
 fn free_tree_to_recs(tree: &FreeExtentTree) -> Result<Vec<AllocRec>, XfsError> {
