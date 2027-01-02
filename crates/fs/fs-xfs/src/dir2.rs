@@ -322,7 +322,7 @@ pub fn encode_dir3_block(
     let mut buf = dir3_header(blocksize, XFS_DIR3_BLOCK_MAGIC, blkno, lsn, uuid, self_ino)?;
     let (data, index) = buf.split_at_mut(data_limit);
     let leaf_items = write_dir3_indexed_data(data, self_ino, parent_ino, entries)?;
-    for (slot, (hash, address)) in index.chunks_exact_mut(8).zip(&leaf_items) {
+    for (slot, (hash, address)) in index.as_chunks_mut::<8>().0.iter_mut().zip(&leaf_items) {
         slot[..4].copy_from_slice(&hash.to_be_bytes());
         slot[4..].copy_from_slice(&address.to_be_bytes());
     }
@@ -431,7 +431,7 @@ fn validate_dir3_leaves(
         .map_err(|_| XfsError::NoSpace)?;
     let mut prev_hash: Option<u32> = None;
     let mut stale_seen = 0usize;
-    for slot in leaf_bytes.chunks_exact(8) {
+    for slot in leaf_bytes.as_chunks::<8>().0 {
         let hash = read_be_u32(slot, 0);
         let addr = read_be_u32(slot, 4);
         if let Some(ph) = prev_hash
@@ -460,19 +460,19 @@ fn validate_dir3_leaves(
     Ok(())
 }
 
-struct Dir3DecodeState<'a> {
+struct Dir3DecodeState {
     expected_owner_ino: u64,
     seen_dot: bool,
     parent: Option<u64>,
     seen_names: BTreeSet<String>,
     entries: Vec<DirEntry>,
-    live_data: Option<&'a mut Vec<(u32, u32)>>,
+    live_data: Option<Vec<(u32, u32)>>,
 }
 
 fn decode_dir3_entry(
     data: &[u8],
     abs_off: usize,
-    state: &mut Dir3DecodeState<'_>,
+    state: &mut Dir3DecodeState,
 ) -> Result<usize, XfsError> {
     if data.len() < dir_entry_aligned_len(b".".len()) {
         return Err(XfsError::BufferTooShort);
@@ -538,18 +538,13 @@ pub fn decode_dir3_block(
     let (data_end, leaf_count, stale_count) = dir3_data_bounds(buf, magic)?;
     let mut data = &buf[XFS_DIR3_DATA_HDR_SIZE..data_end];
     let mut abs_off = XFS_DIR3_DATA_HDR_SIZE;
-    let mut live_vec = Vec::new();
     let mut state = Dir3DecodeState {
         expected_owner_ino,
         seen_dot: false,
         parent: None,
         seen_names: BTreeSet::new(),
         entries: Vec::new(),
-        live_data: if magic == XFS_DIR3_BLOCK_MAGIC {
-            Some(&mut live_vec)
-        } else {
-            None
-        },
+        live_data: (magic == XFS_DIR3_BLOCK_MAGIC).then(Vec::new),
     };
     while !data.is_empty() {
         if data.len() < 8 {
@@ -567,7 +562,7 @@ pub fn decode_dir3_block(
         data = &data[step..];
         abs_off += step;
     }
-    if magic == XFS_DIR3_BLOCK_MAGIC {
+    if let Some(mut live_vec) = state.live_data {
         validate_dir3_leaves(
             &buf[data_end..buf.len() - 8],
             leaf_count,
@@ -875,8 +870,11 @@ mod tests {
             Ok((Some(42), entries.to_vec()))
         );
         let words: Vec<_> = full[112..]
-            .chunks_exact(4)
-            .map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(u32::from_be_bytes)
             .collect();
         assert_eq!(words, [46, 8, 97, 12, 5934, 10, 3, 0]);
         // Forged leaf count 3 -> 5 (hiding offset 96 entry) and oversized counts must fail.
