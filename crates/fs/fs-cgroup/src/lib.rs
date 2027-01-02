@@ -2369,4 +2369,88 @@ mod tests {
         fs.register_tgid(40, Some(40));
         assert_eq!(host.take_notified(), alloc::vec![fresh_ev]);
     }
+
+    #[tokio::test]
+    async fn unregister_tgid_on_exit_clears_procs_populated_pids_and_is_idempotent() {
+        let host = Arc::new(MockHost::new());
+        host.state.lock_save_irq().procs.insert(42, alloc::vec![42]);
+        let fs = CgroupFs::<MockCpuOps, _>::new(Arc::clone(&host));
+        let root = fs.root_inode().await.expect("root");
+        let grp = root
+            .create("svc", FileType::Directory, FilePermissions::empty(), None)
+            .await
+            .expect("svc");
+        let procs = grp.lookup("cgroup.procs").await.expect("procs");
+        let pmax = grp.lookup("pids.max").await.expect("pids.max");
+        let pcur = grp.lookup("pids.current").await.expect("pids.current");
+        let events = grp.lookup("cgroup.events").await.expect("events");
+        let ev_id = events.id();
+
+        procs.write_at(0, b"42").await.expect("move 42");
+        pmax.write_at(0, b"2").await.expect("pids.max=2");
+        let g43 = fs.try_reserve_thread(43, 42).expect("reserve pending 43");
+        assert!(fs.pending_pids.lock_save_irq().contains_key(&43));
+        assert_eq!(read_string(&procs).await, "42\n");
+        assert_eq!(read_string(&pcur).await, "1\n");
+        assert!(read_string(&events).await.starts_with("populated 1\n"));
+        assert_eq!(fs.path_for_tgid(42), "/svc");
+        let _ = host.take_notified();
+
+        // Simulate do_exit_group unregistering while a lingering Arc keeps tgid 42 in host.
+        fs.unregister_tgid(42);
+        assert_eq!(read_string(&procs).await, "");
+        assert_eq!(read_string(&pcur).await, "0\n");
+        assert!(read_string(&events).await.starts_with("populated 0\n"));
+        assert_eq!(fs.path_for_tgid(42), "/");
+        assert!(fs.pending_pids.lock_save_irq().is_empty());
+        assert_eq!(host.take_notified(), alloc::vec![ev_id]);
+        drop(g43);
+
+        // Second unregister (Drop for ThreadGroup) must be a silent idempotent no-op.
+        fs.unregister_tgid(42);
+        assert_eq!(read_string(&procs).await, "");
+        assert_eq!(read_string(&pcur).await, "0\n");
+        assert!(read_string(&events).await.starts_with("populated 0\n"));
+        assert!(host.take_notified().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unregister_tgid_keeps_populated_until_last_sibling_exits() {
+        let host = Arc::new(MockHost::new());
+        let fs = CgroupFs::<MockCpuOps, _>::new(Arc::clone(&host));
+        let root = fs.root_inode().await.expect("root");
+        let grp = root
+            .create("svc", FileType::Directory, FilePermissions::empty(), None)
+            .await
+            .expect("svc");
+        let procs = grp.lookup("cgroup.procs").await.expect("procs");
+        let pcur = grp.lookup("pids.current").await.expect("pids.current");
+        let events = grp.lookup("cgroup.events").await.expect("events");
+        let ev_id = events.id();
+
+        procs.write_at(0, b"10").await.expect("move 10");
+        procs.write_at(0, b"20").await.expect("move 20");
+        assert_eq!(read_string(&pcur).await, "3\n");
+        assert!(read_string(&events).await.starts_with("populated 1\n"));
+        let _ = host.take_notified();
+
+        // Both tgids remain in MockHost (lingering Arcs) while exiting one by one.
+        fs.unregister_tgid(10);
+        assert_eq!(read_string(&procs).await, "20\n");
+        assert_eq!(read_string(&pcur).await, "1\n");
+        assert!(read_string(&events).await.starts_with("populated 1\n"));
+        assert!(host.take_notified().is_empty());
+
+        fs.unregister_tgid(20);
+        assert_eq!(read_string(&procs).await, "");
+        assert_eq!(read_string(&pcur).await, "0\n");
+        assert!(read_string(&events).await.starts_with("populated 0\n"));
+        assert_eq!(host.take_notified(), alloc::vec![ev_id]);
+
+        // Re-running unregister from Drop emits no duplicate event or underflow.
+        fs.unregister_tgid(10);
+        fs.unregister_tgid(20);
+        assert_eq!(read_string(&pcur).await, "0\n");
+        assert!(host.take_notified().is_empty());
+    }
 }

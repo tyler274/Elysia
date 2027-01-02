@@ -93,6 +93,9 @@ pub fn do_exit_group(task: &Arc<Task>, exit_code: ChildState) {
         }
         ns_guard.unregister_task(task.descriptor().tid().value());
     }
+    // Detach from cgroup.procs / populated / pids.current immediately on exit so
+    // a lingering Arc<ThreadGroup> never pins dead PIDs in systemd/nix-daemon views.
+    crate::drivers::fs::cgroup::unregister_thread_group(process.tgid);
     // Wake signaled siblings so executors promptly drop their futures and pinned refs.
     for other in &siblings_to_wake {
         crate::sched::waker::create_waker(Arc::clone(other)).wake();
