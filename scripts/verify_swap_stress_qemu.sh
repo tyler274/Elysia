@@ -8,30 +8,69 @@
 #
 # Usage:
 #   ./scripts/verify_swap_stress_qemu.sh --elysia-efi <elysia.efi> \
+#       [--rootfs <ext4.img>] [--smp 1|2|4] \
 #       [--ram-mib 128|256] [--accel auto|kvm|tcg] [--timeout <sec>] \
-#       [--oracle-bin <elysian-oracle>] [--allow-inactive-bypass]
+#       [--oracle-bin <elysian-oracle>] [--allow-inactive-bypass] [--dry-run]
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: ./scripts/verify_swap_stress_qemu.sh --elysia-efi <elysia.efi> [OPTIONS]
+  --elysia-efi <path>        Path to elysia.efi (required)
+  --rootfs <ext4.img>        Optional ext4 rootfs image attached as virtio-blk
+  --smp <1|2|4>              vCPU count (default: 2)
+  --ram-mib <128|256>        Guest RAM in MiB (default: 128)
+  --accel <auto|kvm|tcg>     QEMU accelerator (default: auto)
+  --timeout <sec>            QEMU timeout in seconds (default: 90)
+  --oracle-bin <path>        Optional elysian-oracle executable
+  --allow-inactive-bypass    Do not require live swap bypass activity
+  --dry-run                  Validate arguments and print plan without booting
+  -h, --help                 Show this help
+USAGE
+}
+
+require_arg() {
+    if [ "$#" -lt 2 ]; then
+        echo "ERROR: $1 requires a value" >&2
+        exit 2
+    fi
+}
+
 ELYSIA_EFI=""
+ROOTFS_IMG=""
+SMP_CPUS="${ELYSIA_SWAP_SMP:-2}"
 RAM_MIB="${ELYSIA_SWAP_RAM_MIB:-128}"
 QEMU_ACCEL="${QEMU_ACCEL:-auto}"
 QEMU_TIMEOUT="${QEMU_TIMEOUT:-90}"
 ORACLE_BIN=""
 REQUIRE_LIVE_BYPASS="${ELYSIA_SWAP_REQUIRE_LIVE_BYPASS:-1}"
+DRY_RUN=0
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --elysia-efi) ELYSIA_EFI="$2"; shift 2 ;;
-        --ram-mib) RAM_MIB="$2"; shift 2 ;;
-        --accel) QEMU_ACCEL="$2"; shift 2 ;;
-        --timeout) QEMU_TIMEOUT="$2"; shift 2 ;;
-        --oracle-bin) ORACLE_BIN="$2"; shift 2 ;;
+        --elysia-efi) require_arg "$@"; ELYSIA_EFI="$2"; shift 2 ;;
+        --rootfs) require_arg "$@"; ROOTFS_IMG="$2"; shift 2 ;;
+        --smp) require_arg "$@"; SMP_CPUS="$2"; shift 2 ;;
+        --ram-mib) require_arg "$@"; RAM_MIB="$2"; shift 2 ;;
+        --accel) require_arg "$@"; QEMU_ACCEL="$2"; shift 2 ;;
+        --timeout) require_arg "$@"; QEMU_TIMEOUT="$2"; shift 2 ;;
+        --oracle-bin) require_arg "$@"; ORACLE_BIN="$2"; shift 2 ;;
         --allow-inactive-bypass) REQUIRE_LIVE_BYPASS="0"; shift ;;
+        --dry-run) DRY_RUN=1; shift ;;
+        -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
 done
 
 [ -n "${ELYSIA_EFI}" ] && [ -f "${ELYSIA_EFI}" ] || { echo "ERROR: --elysia-efi not found: ${ELYSIA_EFI}" >&2; exit 2; }
+if [ -n "${ROOTFS_IMG}" ] && [ ! -f "${ROOTFS_IMG}" ]; then
+    echo "ERROR: --rootfs not found: ${ROOTFS_IMG}" >&2
+    exit 2
+fi
+case "${SMP_CPUS}" in
+    1|2|4) ;;
+    *) echo "ERROR: --smp must be 1, 2, or 4 (got: ${SMP_CPUS})" >&2; exit 2 ;;
+esac
 case "${RAM_MIB}" in
     128|256) ;;
     *) echo "ERROR: --ram-mib must be 128 or 256 (got: ${RAM_MIB})" >&2; exit 2 ;;
@@ -43,6 +82,10 @@ esac
 if ! [[ "${QEMU_TIMEOUT}" =~ ^[1-9][0-9]*$ ]]; then
     echo "ERROR: --timeout must be a positive integer (got: ${QEMU_TIMEOUT})" >&2
     exit 2
+fi
+if [ "${DRY_RUN}" -eq 1 ]; then
+    echo "DRY_RUN: elysia_efi=${ELYSIA_EFI} rootfs=${ROOTFS_IMG:-none} smp=${SMP_CPUS} ram_mib=${RAM_MIB} accel=${QEMU_ACCEL} timeout=${QEMU_TIMEOUT} require_live_bypass=${REQUIRE_LIVE_BYPASS}"
+    exit 0
 fi
 
 QEMU_BIN="${QEMU_BIN:-qemu-system-x86_64}"
@@ -118,7 +161,7 @@ rm -f "${ESP_PART}"
 
 QEMU_ARGS=(
     -machine "q35,accel=${ACCEL_ARG}"
-    -smp 2
+    -smp "${SMP_CPUS}"
     -m "${RAM_MIB}"
     -nodefaults
     -no-reboot
@@ -129,6 +172,12 @@ QEMU_ARGS=(
     -drive "if=none,id=esp,format=raw,readonly=on,file=${ESP_IMG}"
     -device "virtio-blk-pci,drive=esp,bootindex=1"
 )
+if [ -n "${ROOTFS_IMG}" ]; then
+    QEMU_ARGS+=(
+        -drive "if=none,id=rootfs,format=raw,file=${ROOTFS_IMG}"
+        -device "virtio-blk-pci,drive=rootfs,bootindex=2"
+    )
+fi
 if [ "${ACCEL_ARG}" = "kvm" ]; then
     QEMU_ARGS+=(-cpu host)
 else

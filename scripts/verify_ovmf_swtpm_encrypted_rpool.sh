@@ -36,8 +36,45 @@
 #       [--unenc-img <path> --unenc-dataset <pool/ds>] \
 #       [--tpm-handle <0x81000001>] [--pcr-mask <csv>|--zfs-tpm-pcrs=<csv>] [--pcr-values <file>] \
 #       [--bus <virtio|nvme>] [--gpt] [--mirror] [--switch-topology] \
-#       [--timeout <sec>] [--accel <auto|kvm|tcg>]
+#       [--skip-case6] [--skip-case7] [--only-case6] [--only-case7] \
+#       [--timeout <sec>] [--accel <auto|kvm|tcg>] [--dry-run]
 set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: ./scripts/verify_ovmf_swtpm_encrypted_rpool.sh [OPTIONS]
+  --elysia-efi <path>        Path to elysia.efi (required unless --only-case6/--only-case7)
+  --philia093-efi <path>     Path to philia093.efi (required unless --only-case6/--only-case7)
+  --pool-img <path>          Pre-built encrypted ZFS pool image
+  --pool-img-2 <path>        Second mirror disk image (implies --mirror)
+  --key-file <path>          32-byte raw ZFS key file
+  --dataset <name>           Target encrypted dataset (default: rpool/root)
+  --unenc-img <path>         Optional unencrypted pool image for case 5
+  --unenc-dataset <name>     Optional unencrypted dataset name for case 5
+  --tpm-handle <hex>         TPM2 persistent handle (default: 0x81000001)
+  --pcr-mask <csv>           PCR indices 0..23 (alias: --zfs-tpm-pcrs[=<csv>])
+  --pcr-values <file>        Optional PCR values file for --pcr-mask
+  --bus <virtio|nvme>        Disk bus (default: virtio)
+  --gpt                      Wrap raw pool image(s) inside GPT
+  --mirror                   Enable 2-disk mirror verification
+  --switch-topology          Attach NVMe disks behind a PCIe switch
+  --skip-case6               Skip host OpenZFS zdb verification (case 6)
+  --skip-case7               Skip host zpool import + load-key readback (case 7)
+  --only-case6               Run only case 6 against --pool-img (no QEMU/swtpm)
+  --only-case7               Run only case 7 against --pool-img/--key-file (no QEMU/swtpm)
+  --timeout <sec>            Per-case QEMU timeout in seconds (default: 60)
+  --accel <auto|kvm|tcg>     QEMU accelerator (default: auto)
+  --dry-run                  Validate arguments and print plan without booting
+  -h, --help                 Show this help
+USAGE
+}
+
+require_arg() {
+    if [ "$#" -lt 2 ]; then
+        echo "ERROR: $1 requires a value" >&2
+        exit 2
+    fi
+}
 
 ELYSIA_EFI=""
 PHILIA093_EFI=""
@@ -49,35 +86,47 @@ UNENC_IMG=""
 UNENC_DATASET=""
 TPM_HANDLE="0x81000001"
 PCR_MASK=""
+PCR_MASK_SET=0
 PCR_VALUES_FILE=""
 POOL_BUS="virtio"
 GPT_MODE=0
 MIRROR_MODE=0
 SWITCH_TOPOLOGY=0
+SKIP_CASE6=0
+SKIP_CASE7=0
+ONLY_CASE6=0
+ONLY_CASE7=0
+DRY_RUN=0
 QEMU_TIMEOUT="${QEMU_TIMEOUT:-60}"
 QEMU_ACCEL="${QEMU_ACCEL:-auto}"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --elysia-efi) ELYSIA_EFI="$2"; shift 2 ;;
-        --philia093-efi) PHILIA093_EFI="$2"; shift 2 ;;
-        --pool-img) POOL_IMG="$2"; shift 2 ;;
-        --pool-img-2) POOL_IMG_2="$2"; shift 2 ;;
-        --key-file) KEY_FILE="$2"; shift 2 ;;
-        --dataset) DATASET="$2"; shift 2 ;;
-        --unenc-img) UNENC_IMG="$2"; shift 2 ;;
-        --unenc-dataset) UNENC_DATASET="$2"; shift 2 ;;
-        --tpm-handle) TPM_HANDLE="$2"; shift 2 ;;
-        --pcr-mask|--zfs-tpm-pcrs) PCR_MASK="$2"; shift 2 ;;
-        --zfs-tpm-pcrs=*) PCR_MASK="${1#--zfs-tpm-pcrs=}"; shift ;;
-        --pcr-mask=*) PCR_MASK="${1#--pcr-mask=}"; shift ;;
-        --pcr-values) PCR_VALUES_FILE="$2"; shift 2 ;;
-        --bus) POOL_BUS="$2"; shift 2 ;;
+        --elysia-efi) require_arg "$@"; ELYSIA_EFI="$2"; shift 2 ;;
+        --philia093-efi) require_arg "$@"; PHILIA093_EFI="$2"; shift 2 ;;
+        --pool-img) require_arg "$@"; POOL_IMG="$2"; shift 2 ;;
+        --pool-img-2) require_arg "$@"; POOL_IMG_2="$2"; shift 2 ;;
+        --key-file) require_arg "$@"; KEY_FILE="$2"; shift 2 ;;
+        --dataset) require_arg "$@"; DATASET="$2"; shift 2 ;;
+        --unenc-img) require_arg "$@"; UNENC_IMG="$2"; shift 2 ;;
+        --unenc-dataset) require_arg "$@"; UNENC_DATASET="$2"; shift 2 ;;
+        --tpm-handle) require_arg "$@"; TPM_HANDLE="$2"; shift 2 ;;
+        --pcr-mask|--zfs-tpm-pcrs) require_arg "$@"; PCR_MASK="$2"; PCR_MASK_SET=1; shift 2 ;;
+        --zfs-tpm-pcrs=*) PCR_MASK="${1#--zfs-tpm-pcrs=}"; PCR_MASK_SET=1; shift ;;
+        --pcr-mask=*) PCR_MASK="${1#--pcr-mask=}"; PCR_MASK_SET=1; shift ;;
+        --pcr-values) require_arg "$@"; PCR_VALUES_FILE="$2"; shift 2 ;;
+        --bus) require_arg "$@"; POOL_BUS="$2"; shift 2 ;;
         --gpt) GPT_MODE=1; shift ;;
         --mirror) MIRROR_MODE=1; shift ;;
         --switch-topology) SWITCH_TOPOLOGY=1; shift ;;
-        --timeout) QEMU_TIMEOUT="$2"; shift 2 ;;
-        --accel) QEMU_ACCEL="$2"; shift 2 ;;
+        --skip-case6) SKIP_CASE6=1; shift ;;
+        --skip-case7) SKIP_CASE7=1; shift ;;
+        --only-case6) ONLY_CASE6=1; shift ;;
+        --only-case7) ONLY_CASE7=1; shift ;;
+        --timeout) require_arg "$@"; QEMU_TIMEOUT="$2"; shift 2 ;;
+        --accel) require_arg "$@"; QEMU_ACCEL="$2"; shift 2 ;;
+        --dry-run) DRY_RUN=1; shift ;;
+        -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -86,6 +135,26 @@ case "${POOL_BUS}" in
     virtio|nvme) ;;
     *) echo "ERROR: --bus must be 'virtio' or 'nvme' (got: ${POOL_BUS})" >&2; exit 2 ;;
 esac
+case "${QEMU_ACCEL}" in
+    auto|kvm|tcg) ;;
+    *) echo "ERROR: invalid --accel value: ${QEMU_ACCEL}" >&2; exit 2 ;;
+esac
+if ! [[ "${QEMU_TIMEOUT}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ERROR: --timeout must be a positive integer (got: ${QEMU_TIMEOUT})" >&2
+    exit 2
+fi
+if [ "${ONLY_CASE6}" -eq 1 ] && [ "${ONLY_CASE7}" -eq 1 ]; then
+    echo "ERROR: --only-case6 and --only-case7 are mutually exclusive" >&2
+    exit 2
+fi
+if [ "${ONLY_CASE6}" -eq 1 ] && [ "${SKIP_CASE6}" -eq 1 ]; then
+    echo "ERROR: --only-case6 conflicts with --skip-case6" >&2
+    exit 2
+fi
+if [ "${ONLY_CASE7}" -eq 1 ] && [ "${SKIP_CASE7}" -eq 1 ]; then
+    echo "ERROR: --only-case7 conflicts with --skip-case7" >&2
+    exit 2
+fi
 if [ -n "${POOL_IMG_2}" ]; then
     MIRROR_MODE=1
 fi
@@ -98,16 +167,24 @@ validate_pcr_mask() {
     fi
     local -a parts=()
     IFS="," read -r -a parts <<< "${mask}"
+    local seen=","
     local part
     for part in "${parts[@]}"; do
         if ! [[ "${part}" =~ ^[0-9]+$ ]] || [ "${part}" -lt 0 ] || [ "${part}" -gt 23 ]; then
             echo "ERROR: invalid PCR index '${part}' in --pcr-mask '${mask}' (expected 0..23)" >&2
             exit 2
         fi
+        case "${seen}" in
+            *",${part},"*)
+                echo "ERROR: duplicate PCR index '${part}' in --pcr-mask '${mask}'" >&2
+                exit 2
+                ;;
+        esac
+        seen="${seen}${part},"
     done
 }
 
-if [ -n "${PCR_MASK}" ]; then
+if [ "${PCR_MASK_SET}" -eq 1 ]; then
     validate_pcr_mask "${PCR_MASK}"
 fi
 if [ -n "${PCR_VALUES_FILE}" ]; then
@@ -115,8 +192,146 @@ if [ -n "${PCR_VALUES_FILE}" ]; then
     [ -f "${PCR_VALUES_FILE}" ] || { echo "ERROR: --pcr-values not found: ${PCR_VALUES_FILE}" >&2; exit 2; }
 fi
 
-[ -n "${ELYSIA_EFI}" ] && [ -f "${ELYSIA_EFI}" ] || { echo "ERROR: --elysia-efi not found: ${ELYSIA_EFI}" >&2; exit 2; }
-[ -n "${PHILIA093_EFI}" ] && [ -f "${PHILIA093_EFI}" ] || { echo "ERROR: --philia093-efi not found: ${PHILIA093_EFI}" >&2; exit 2; }
+RUN_CASE6=$(( SKIP_CASE6 == 0 && ONLY_CASE7 == 0 ? 1 : 0 ))
+RUN_CASE7=$(( SKIP_CASE7 == 0 && ONLY_CASE6 == 0 ? 1 : 0 ))
+RUN_CASE8=0
+if [ "${ONLY_CASE6}" -eq 0 ] && [ "${ONLY_CASE7}" -eq 0 ] && [ -n "${PCR_MASK}" ]; then
+    RUN_CASE8=1
+fi
+RUN_MODE="full"
+if [ "${ONLY_CASE6}" -eq 1 ]; then
+    RUN_MODE="only-case6"
+    [ "${GPT_MODE}" -eq 0 ] || { echo "ERROR: --only-case6 operates on raw pool image(s) and cannot be combined with --gpt" >&2; exit 2; }
+    [ -n "${POOL_IMG}" ] && [ -f "${POOL_IMG}" ] || { echo "ERROR: --only-case6 requires existing --pool-img" >&2; exit 2; }
+    if [ "${MIRROR_MODE}" -eq 1 ]; then
+        [ -n "${POOL_IMG_2}" ] && [ -f "${POOL_IMG_2}" ] || { echo "ERROR: --only-case6 with --mirror requires existing --pool-img-2" >&2; exit 2; }
+    fi
+elif [ "${ONLY_CASE7}" -eq 1 ]; then
+    RUN_MODE="only-case7"
+    [ "${GPT_MODE}" -eq 0 ] || { echo "ERROR: --only-case7 operates on raw pool image(s) and cannot be combined with --gpt" >&2; exit 2; }
+    [ -n "${POOL_IMG}" ] && [ -f "${POOL_IMG}" ] && [ -n "${KEY_FILE}" ] && [ -f "${KEY_FILE}" ] || {
+        echo "ERROR: --only-case7 requires existing --pool-img and --key-file" >&2
+        exit 2
+    }
+    if [ "${MIRROR_MODE}" -eq 1 ]; then
+        [ -n "${POOL_IMG_2}" ] && [ -f "${POOL_IMG_2}" ] || { echo "ERROR: --only-case7 with --mirror requires existing --pool-img-2" >&2; exit 2; }
+    fi
+else
+    [ -n "${ELYSIA_EFI}" ] && [ -f "${ELYSIA_EFI}" ] || { echo "ERROR: --elysia-efi not found: ${ELYSIA_EFI}" >&2; exit 2; }
+    [ -n "${PHILIA093_EFI}" ] && [ -f "${PHILIA093_EFI}" ] || { echo "ERROR: --philia093-efi not found: ${PHILIA093_EFI}" >&2; exit 2; }
+fi
+
+if [ "${DRY_RUN}" -eq 1 ]; then
+    echo "DRY_RUN: mode=${RUN_MODE} bus=${POOL_BUS} gpt=${GPT_MODE} mirror=${MIRROR_MODE} switch=${SWITCH_TOPOLOGY} pcr_mask=${PCR_MASK:-none} case6=${RUN_CASE6} case7=${RUN_CASE7} case8=${RUN_CASE8} dataset=${DATASET}"
+    exit 0
+fi
+
+copy_pool_images_to_dir() {
+    local out_dir="$1"
+    local pool_name="$2"
+    mkdir -p "${out_dir}"
+    if [ "${GPT_MODE}" -eq 1 ] && [ "${GPT_POOL_MIB}" -gt 0 ]; then
+        dd if="${WORK_DIR}/rpool.img" of="${out_dir}/${pool_name}-d0.img" \
+            bs=1M skip="${GPT_P2_START_MIB}" count="${GPT_POOL_MIB}" status=none
+        if [ "${MIRROR_MODE}" -eq 1 ]; then
+            dd if="${WORK_DIR}/rpool2.img" of="${out_dir}/${pool_name}-d1.img" \
+                bs=1M skip="${GPT_P2_START_MIB}" count="${GPT_POOL_MIB}" status=none
+        fi
+    else
+        cp "${WORK_DIR}/rpool.img" "${out_dir}/${pool_name}-d0.img"
+        if [ "${MIRROR_MODE}" -eq 1 ]; then
+            cp "${WORK_DIR}/rpool2.img" "${out_dir}/${pool_name}-d1.img"
+        fi
+    fi
+}
+
+run_case6_zdb() {
+    if [ "${RUN_CASE6}" -ne 1 ]; then
+        echo "[case 6] SKIP: disabled via --skip-case6"
+        return 0
+    fi
+    if ! command -v zdb >/dev/null 2>&1; then
+        echo "[case 6] SKIP: zdb not installed on host"
+        return 0
+    fi
+    local pool_name="${DATASET%%/*}"
+    copy_pool_images_to_dir "${WORK_DIR}/zdb-dir" "${pool_name}"
+    echo "[case 6] OpenZFS zdb -e -bbcc and zdb -e -d on mutated image(s)"
+    if [ "${MIRROR_MODE}" -eq 1 ]; then
+        zdb -l "${WORK_DIR}/zdb-dir/${pool_name}-d0.img" | grep -q "type: 'mirror'"
+        zdb -l "${WORK_DIR}/zdb-dir/${pool_name}-d1.img" | grep -q "type: 'mirror'"
+    fi
+    zdb -e -bbcc -U /dev/null -p "${WORK_DIR}/zdb-dir" "${pool_name}" >/dev/null
+    zdb -e -d -U /dev/null -p "${WORK_DIR}/zdb-dir" "${pool_name}" >/dev/null
+    echo "  PASS: zdb -e -bbcc and zdb -e -d exited 0"
+}
+
+run_case7_host_import() {
+    if [ "${RUN_CASE7}" -ne 1 ]; then
+        echo "[case 7] SKIP: disabled via --skip-case7"
+        return 0
+    fi
+    if [ "$(id -u)" -ne 0 ] || ! command -v zpool >/dev/null 2>&1 || ! command -v zfs >/dev/null 2>&1; then
+        echo "[case 7] SKIP: host zpool import + zfs load-key readback requires root and zpool/zfs (uid=$(id -u))"
+        return 0
+    fi
+    local pool_name="${DATASET%%/*}"
+    copy_pool_images_to_dir "${WORK_DIR}/host-import-dir" "${pool_name}"
+    echo "[case 7] OpenZFS host import + zfs load-key readback (${DATASET})"
+    mkdir -p "${WORK_DIR}/verify-mnt"
+    zpool import -f -N -d "${WORK_DIR}/host-import-dir" -R "${WORK_DIR}/verify-mnt" "${pool_name}"
+    HOST_IMPORTED_POOL="${pool_name}"
+    zfs load-key -L "file://${WORK_DIR}/good.key" "${DATASET}"
+    zfs mount "${DATASET}"
+    local got
+    got="$(cat "${WORK_DIR}/verify-mnt/boot_rw_test.txt")"
+    [ "${got}" = "encrypted-rpool-rw-ok" ] || { echo "FAIL: unexpected readback: ${got}" >&2; exit 1; }
+    zpool export "${pool_name}"
+    HOST_IMPORTED_POOL=""
+    echo "  PASS: host zfs load-key readback verified"
+}
+
+GPT_P2_START_MIB=9
+GPT_POOL_MIB=0
+
+if [ "${ONLY_CASE6}" -eq 1 ] || [ "${ONLY_CASE7}" -eq 1 ]; then
+    WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/elysia-enc-rpool.XXXXXX")"
+    chmod 700 "${WORK_DIR}"
+    SWTPM_PID=""
+    QEMU_PID=""
+    HOST_IMPORTED_POOL=""
+    wipe_file() {
+        local f="$1"
+        if [ -f "${f}" ]; then
+            local sz
+            sz="$(wc -c <"${f}" | tr -d '[:space:]')"
+            if [ "${sz}" -gt 0 ]; then
+                dd if=/dev/zero of="${f}" bs="${sz}" count=1 conv=notrunc status=none 2>/dev/null || true
+            fi
+            rm -f "${f}"
+        fi
+    }
+    cleanup() {
+        if [ -n "${HOST_IMPORTED_POOL}" ] && command -v zpool >/dev/null 2>&1; then
+            zpool export "${HOST_IMPORTED_POOL}" >/dev/null 2>&1 || true
+            HOST_IMPORTED_POOL=""
+        fi
+        wipe_file "${WORK_DIR}/good.key"
+        rm -rf "${WORK_DIR}"
+    }
+    trap cleanup EXIT
+    cp "${POOL_IMG}" "${WORK_DIR}/rpool.img"
+    if [ "${MIRROR_MODE}" -eq 1 ]; then
+        cp "${POOL_IMG_2}" "${WORK_DIR}/rpool2.img"
+    fi
+    if [ "${ONLY_CASE6}" -eq 1 ]; then
+        run_case6_zdb
+    else
+        install -m 600 "${KEY_FILE}" "${WORK_DIR}/good.key"
+        run_case7_host_import
+    fi
+    exit 0
+fi
 
 QEMU_BIN="${QEMU_BIN:-qemu-system-x86_64}"
 SWTPM_BIN="${SWTPM_BIN:-swtpm}"
@@ -586,8 +801,6 @@ build_esp_image "${WORK_DIR}/esp-verify.img" "${WORK_DIR}/verify.toml"
 
 # Optionally wrap the raw pool image inside a GPT disk (`p1`: dummy 8 MiB ESP,
 # `p2`: encrypted ZFS pool) matching Cyrene's partitioned NVMe layout.
-GPT_P2_START_MIB=9
-GPT_POOL_MIB=0
 wrap_pool_in_gpt() {
     local raw_pool="$1"
     local out_gpt="$2"
@@ -728,64 +941,8 @@ if [ -n "${UNENC_IMG}" ] && [ -n "${UNENC_DATASET}" ]; then
     echo "  PASS"
 fi
 
-HAVE_ZDB=0
-command -v zdb >/dev/null 2>&1 && HAVE_ZDB=1
-HAVE_HOST_ZFS=0
-if [ "$(id -u)" -eq 0 ] && command -v zpool >/dev/null 2>&1 && command -v zfs >/dev/null 2>&1; then
-    HAVE_HOST_ZFS=1
-fi
-
-copy_pool_images_to_dir() {
-    local out_dir="$1"
-    local pool_name="$2"
-    mkdir -p "${out_dir}"
-    if [ "${GPT_MODE}" -eq 1 ]; then
-        dd if="${WORK_DIR}/rpool.img" of="${out_dir}/${pool_name}-d0.img" \
-            bs=1M skip="${GPT_P2_START_MIB}" count="${GPT_POOL_MIB}" status=none
-        if [ "${MIRROR_MODE}" -eq 1 ]; then
-            dd if="${WORK_DIR}/rpool2.img" of="${out_dir}/${pool_name}-d1.img" \
-                bs=1M skip="${GPT_P2_START_MIB}" count="${GPT_POOL_MIB}" status=none
-        fi
-    else
-        cp "${WORK_DIR}/rpool.img" "${out_dir}/${pool_name}-d0.img"
-        if [ "${MIRROR_MODE}" -eq 1 ]; then
-            cp "${WORK_DIR}/rpool2.img" "${out_dir}/${pool_name}-d1.img"
-        fi
-    fi
-}
-
-if [ "${HAVE_ZDB}" -eq 1 ]; then
-    POOL_NAME="${DATASET%%/*}"
-    copy_pool_images_to_dir "${WORK_DIR}/zdb-dir" "${POOL_NAME}"
-    echo "[case 6] OpenZFS zdb -e -bbcc and zdb -e -d on mutated image(s)"
-    if [ "${MIRROR_MODE}" -eq 1 ]; then
-        zdb -l "${WORK_DIR}/zdb-dir/${POOL_NAME}-d0.img" | grep -q "type: 'mirror'"
-        zdb -l "${WORK_DIR}/zdb-dir/${POOL_NAME}-d1.img" | grep -q "type: 'mirror'"
-    fi
-    zdb -e -bbcc -U /dev/null -p "${WORK_DIR}/zdb-dir" "${POOL_NAME}" >/dev/null
-    zdb -e -d -U /dev/null -p "${WORK_DIR}/zdb-dir" "${POOL_NAME}" >/dev/null
-    echo "  PASS: zdb -e -bbcc and zdb -e -d exited 0"
-else
-    echo "[case 6] SKIP: zdb not installed on host"
-fi
-
-if [ "${HAVE_HOST_ZFS}" -eq 1 ]; then
-    POOL_NAME="${DATASET%%/*}"
-    copy_pool_images_to_dir "${WORK_DIR}/host-import-dir" "${POOL_NAME}"
-    echo "[case 7] OpenZFS host import + zfs load-key readback (${DATASET})"
-    mkdir -p "${WORK_DIR}/verify-mnt"
-    zpool import -f -N -d "${WORK_DIR}/host-import-dir" -R "${WORK_DIR}/verify-mnt" "${POOL_NAME}"
-    HOST_IMPORTED_POOL="${POOL_NAME}"
-    zfs load-key -L "file://${WORK_DIR}/good.key" "${DATASET}"
-    zfs mount "${DATASET}"
-    got="$(cat "${WORK_DIR}/verify-mnt/boot_rw_test.txt")"
-    [ "${got}" = "encrypted-rpool-rw-ok" ] || { echo "FAIL: unexpected readback: ${got}" >&2; exit 1; }
-    zpool export "${POOL_NAME}"
-    HOST_IMPORTED_POOL=""
-    echo "  PASS: host zfs load-key readback verified"
-else
-    echo "[case 7] SKIP: host zpool import + zfs load-key readback requires root and zpool/zfs (uid=$(id -u))"
-fi
+run_case6_zdb
+run_case7_host_import
 
 if [ -n "${PCR_MASK}" ]; then
     cp "${WORK_DIR}/rpool.img" "${WORK_DIR}/neg-pcr.img"
