@@ -180,31 +180,10 @@ pub async fn sys_openat2(
             path
         };
         let anchor = resolve_at_start_node(ctx, dirfd, seed, AtFlags::empty()).await?;
-        let anchor_mnt = if (how_resolve & RESOLVE_IN_ROOT) != 0 && !dirfd.is_atcwd() {
-            let p = task
-                .fd_table
-                .shared()
-                .lock_save_irq()
-                .get(dirfd)
-                .and_then(|f| {
-                    f.path()
-                        .filter(|p| p.is_absolute())
-                        .map(alloc::borrow::ToOwned::to_owned)
-                });
-            if let Some(abs) = p
-                && let Ok((_, mid)) = VFS.resolve_with_mnt(&abs, &task, true).await
-            {
-                mid
-            } else {
-                mount::ROOT_MOUNT_ID
-            }
-        } else if seed.is_absolute()
-            && let Ok((_, mid)) = VFS.resolve_with_mnt(seed, &task, true).await
-        {
-            mid
-        } else {
-            VFS.resolve_start_mnt(base_abs.as_deref(), &task).await
-        };
+        // Resolve the starting mount ID for `anchor` (not the target `path`);
+        // otherwise absolute restricted walks start at `/` with the target's
+        // mount ID and miss mountpoint transitions such as `/run`.
+        let anchor_mnt = super::resolve_start_mnt(dirfd, seed, &task).await;
         let nf = if cfg!(target_arch = "aarch64") {
             0o100_000
         } else {
@@ -228,7 +207,12 @@ pub async fn sys_openat2(
                 }
                 WalkStep::Lookup { name, is_last } => (name, is_last),
             };
+            let prev_mnt = cur_mnt;
             cur = VFS.enter_mount(cur, &mut cur_mnt, &mut chain, Some(&task));
+            if cur_mnt != prev_mnt {
+                openat2_check_xdev(how_resolve, start_fs, cur.id().fs_id())
+                    .map_err(map_open_how_err)?;
+            }
             let next = match cur.lookup(&comp).await {
                 Ok(_) if is_last && flags.contains(OpenFlags::O_CREAT | OpenFlags::O_EXCL) => {
                     return Err(FsError::AlreadyExists.into());
@@ -319,7 +303,12 @@ pub async fn sys_openat2(
             }
             cur = next;
         }
+        let prev_mnt = cur_mnt;
         cur = VFS.enter_mount(cur, &mut cur_mnt, &mut chain, Some(&task));
+        if cur_mnt != prev_mnt {
+            openat2_check_xdev(how_resolve, start_fs, cur.id().fs_id())
+                .map_err(map_open_how_err)?;
+        }
         let ft = cur.getattr().await?.file_type;
         let is_wr = flags.contains(OpenFlags::O_WRONLY) || flags.contains(OpenFlags::O_RDWR);
         let do_trunc = openat2_check_final(
