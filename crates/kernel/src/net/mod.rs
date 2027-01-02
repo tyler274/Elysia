@@ -140,12 +140,23 @@ pub(crate) async fn handle_ifreq_ioctl(request: usize, argp: usize) -> Result<us
             &mut raw,
             is_net_admin,
         ),
-        None => clone::ifreq::handle_ifreq(
-            &mut root_net_ns().lock_save_irq(),
-            request,
-            &mut raw,
-            is_net_admin,
-        ),
+        None => {
+            let primary_eth =
+                primary_ipv4_config().map(|(ipv4, prefix_len, mac)| clone::ifreq::PrimaryEthInfo {
+                    ifindex: clone::ifreq::PRIMARY_ETH_IFINDEX,
+                    ipv4,
+                    prefix_len,
+                    mac,
+                    mtu: clone::ifreq::PRIMARY_ETH_MTU,
+                });
+            clone::ifreq::handle_ifreq_with_primary(
+                &mut root_net_ns().lock_save_irq(),
+                request,
+                &mut raw,
+                is_net_admin,
+                primary_eth,
+            )
+        }
     }
     .map_err(map_ifreq_err)?;
 
