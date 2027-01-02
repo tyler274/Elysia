@@ -1239,10 +1239,11 @@ mod kani_proofs {
     #[kani::proof]
     fn kani_buddy_pfn_split_coalesce_invariants() {
         let order: usize = kani::any();
-        kani::assume(order <= MAX_ORDER);
+        if order > MAX_ORDER {
+            return;
+        }
 
-        let block_idx: usize = kani::any();
-        kani::assume(block_idx < (1usize << 20));
+        let block_idx: usize = kani::any::<usize>() & ((1usize << 20) - 1);
 
         let block_pages = 1usize << order;
         let parent_pages = 1usize << (order + 1);
@@ -1259,10 +1260,11 @@ mod kani_proofs {
     #[kani::proof]
     fn kani_buddy_multi_step_split_and_coalesce() {
         let order: usize = kani::any();
-        kani::assume((2..=MAX_ORDER).contains(&order));
+        if !(2..=MAX_ORDER).contains(&order) {
+            return;
+        }
 
-        let block_idx: usize = kani::any();
-        kani::assume(block_idx < (1usize << 16));
+        let block_idx: usize = kani::any::<usize>() & ((1usize << 16) - 1);
 
         let root_pfn = PageFrame::from_pfn(block_idx << order);
         let root_region =

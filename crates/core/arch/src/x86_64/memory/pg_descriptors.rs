@@ -738,18 +738,18 @@ mod kani_proofs {
 
     #[kani::proof]
     fn kani_pte_cow_and_pat_roundtrip() {
-        let pfn: u64 = kani::any();
-        kani::assume(pfn < (1u64 << 36));
+        let pfn: u64 = kani::any::<u64>() & ((1u64 << 36) - 1);
         let pa = PA::from_value((pfn as usize) << PAGE_SHIFT);
 
         let write: bool = kani::any();
         let execute: bool = kani::any();
         let user: bool = kani::any();
         let cow: bool = kani::any();
-        kani::assume(!(write && cow));
+        if write && cow {
+            return;
+        }
 
-        let mt_idx: u8 = kani::any();
-        kani::assume(mt_idx < 4);
+        let mt_idx: u8 = kani::any::<u8>() & 3;
         let mt = match mt_idx {
             0 => MemoryType::WB,
             1 => MemoryType::WT,
