@@ -30,6 +30,7 @@ mod memguard;
 mod mseal;
 mod ntsync;
 mod nvidia;
+mod partition;
 mod pidfd;
 mod sched;
 mod security_wire;

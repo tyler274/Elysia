@@ -68,6 +68,7 @@ pub struct PartitionRecord {
     pub rt_id: Option<RtPartitionId>,
     pub rt_fault_state: SpinLock<Option<PartitionFaultState>>,
     rt_cbs: SpinLock<PartitionCbs>,
+    cbs_active: AtomicBool,
     pub rt_budget: AtomicPartitionBudget,
 }
 
@@ -102,6 +103,7 @@ impl PartitionRecord {
             rt_id,
             rt_fault_state: SpinLock::new(None),
             rt_cbs: SpinLock::new(PartitionCbs::default()),
+            cbs_active: AtomicBool::new(false),
             rt_budget: AtomicPartitionBudget::new(u64::MAX),
         }
     }
@@ -191,6 +193,7 @@ pub fn replace_cbs(
         .replenish(params.runtime_ns)
         .map_err(map_rt_err)?;
     cbs.server = Some(srv);
+    part.cbs_active.store(true, Ordering::Release);
     Ok(core::mem::take(&mut cbs.waiters))
 }
 
@@ -201,7 +204,7 @@ pub enum CbsDispatch {
 
 pub fn charge_cbs_runtime(task: &Task, elapsed_ns: u64) -> CbsDispatch {
     let part = task.partition_handle.lock_save_irq();
-    if part.id == PartitionId::ROOT {
+    if part.id == PartitionId::ROOT || !part.cbs_active.load(Ordering::Acquire) {
         return CbsDispatch::Ready(None);
     }
     let mut server = part.rt_cbs.lock_save_irq();
@@ -215,7 +218,9 @@ pub fn charge_cbs_runtime(task: &Task, elapsed_ns: u64) -> CbsDispatch {
     match decision {
         CbsChargeResult::Throttled { until_refill } => {
             let cpu = crate::kernel::cpu_id::CpuId::this().value();
-            server.waiters[cpu / 8] |= 1 << (cpu % 8);
+            if let Some(byte) = server.waiters.get_mut(cpu / 8) {
+                *byte |= 1 << (cpu % 8);
+            }
             CbsDispatch::Throttled(until_refill)
         }
         CbsChargeResult::Ready(window) => CbsDispatch::Ready(window),
@@ -483,7 +488,7 @@ fn admit_clos(
         .into_iter()
         .filter(|p| p.id != part.id)
         .map(|p| ClosMember {
-            clos: p.qos.lock_save_irq().clos_id,
+            clos: unpack_qos_ids(p.qos_packed.load(Ordering::Acquire)).0,
             criticality: criticality_for_exclusive(p.cache_exclusive.load(Ordering::Acquire)),
         })
         .collect();
