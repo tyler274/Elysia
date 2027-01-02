@@ -1,6 +1,113 @@
+use alloc::borrow::ToOwned;
 use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use core::num::NonZeroU32;
+
+/// Maximum number of positive and negative directory entries retained in memory
+/// per mounted ext4 filesystem.
+pub(super) const MAX_DENTRY_CACHE_ENTRIES: usize = 8_192;
+
+/// Maximum ext4 directory entry name length in bytes.
+pub(super) const MAX_DENTRY_NAME_LEN: usize = 255;
+
+/// Returns `true` when `name_len` can be cached under a non-zero `capacity`.
+#[inline]
+pub(crate) const fn should_cache_dentry_name(name_len: usize, capacity: usize) -> bool {
+    capacity > 0 && name_len > 0 && name_len <= MAX_DENTRY_NAME_LEN
+}
+
+/// Returns `true` when inserting a new entry requires clearing the cache to
+/// stay within `capacity`.
+#[inline]
+pub(crate) const fn dentry_cache_needs_evict(len: usize, capacity: usize, exists: bool) -> bool {
+    !exists && len >= capacity
+}
+
+/// Cached result of a case-sensitive directory lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DentryCacheEntry {
+    /// Positive hit carrying the child inode number and its `(file_type, generation)` tag.
+    Hit { id: NonZeroU32, tag: u64 },
+    /// Negative hit (`ENOENT`).
+    Negative,
+}
+
+/// Bounded positive and negative directory-entry cache keyed by
+/// `(parent_inode, name)`.
+///
+/// Callers serialize lookups and namespace mutations with the filesystem
+/// `namespace` lock and invalidate affected entries on every mutation.
+pub(super) struct DentryCache {
+    dirs: BTreeMap<NonZeroU32, BTreeMap<String, DentryCacheEntry>>,
+    len: usize,
+    capacity: usize,
+}
+
+impl DentryCache {
+    pub(super) const fn new() -> Self {
+        Self::with_capacity(MAX_DENTRY_CACHE_ENTRIES)
+    }
+
+    pub(super) const fn with_capacity(capacity: usize) -> Self {
+        Self {
+            dirs: BTreeMap::new(),
+            len: 0,
+            capacity,
+        }
+    }
+
+    pub(super) fn get(&self, parent: NonZeroU32, name: &str) -> Option<DentryCacheEntry> {
+        self.dirs
+            .get(&parent)
+            .and_then(|children| children.get(name))
+            .copied()
+    }
+
+    pub(super) fn insert(&mut self, parent: NonZeroU32, name: &str, entry: DentryCacheEntry) {
+        if !should_cache_dentry_name(name.len(), self.capacity) {
+            return;
+        }
+        let exists = self
+            .dirs
+            .get(&parent)
+            .is_some_and(|children| children.contains_key(name));
+        if dentry_cache_needs_evict(self.len, self.capacity, exists) {
+            self.clear();
+        }
+        let children = self.dirs.entry(parent).or_default();
+        if children.insert(name.to_owned(), entry).is_none() {
+            self.len += 1;
+        }
+    }
+
+    pub(super) fn invalidate(&mut self, parent: NonZeroU32, name: &str) {
+        if let Some(children) = self.dirs.get_mut(&parent) {
+            if children.remove(name).is_some() {
+                self.len -= 1;
+            }
+            if children.is_empty() {
+                self.dirs.remove(&parent);
+            }
+        }
+    }
+
+    pub(super) fn invalidate_dir(&mut self, parent: NonZeroU32) {
+        if let Some(children) = self.dirs.remove(&parent) {
+            self.len -= children.len();
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.dirs.clear();
+        self.len = 0;
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+}
 
 /// Shares live inodes, without retaining every inode ever visited.
 /// Each entry stores a caller-supplied identity tag (file type + generation)
@@ -137,6 +244,83 @@ mod tests {
         let _ = cache.get_or_insert_with(NonZeroU32::new(501).unwrap(), 1, || 501);
         assert!(cache.entries.len() <= cache.reap_threshold + 1);
     }
+
+    #[test]
+    fn dentry_cache_positive_negative_and_invalidation() {
+        let mut cache = DentryCache::with_capacity(4);
+        let root = NonZeroU32::new(2).unwrap();
+        let child = NonZeroU32::new(10).unwrap();
+        let other = NonZeroU32::new(20).unwrap();
+
+        assert_eq!(cache.get(root, "nix"), None);
+        cache.insert(root, "nix", DentryCacheEntry::Hit { id: child, tag: 7 });
+        cache.insert(root, "missing", DentryCacheEntry::Negative);
+        assert_eq!(
+            cache.get(root, "nix"),
+            Some(DentryCacheEntry::Hit { id: child, tag: 7 })
+        );
+        assert_eq!(cache.get(root, "missing"), Some(DentryCacheEntry::Negative));
+        assert_eq!(cache.len(), 2);
+
+        // Overwrite keeps count exact.
+        cache.insert(root, "nix", DentryCacheEntry::Hit { id: child, tag: 8 });
+        assert_eq!(cache.len(), 2);
+        assert_eq!(
+            cache.get(root, "nix"),
+            Some(DentryCacheEntry::Hit { id: child, tag: 8 })
+        );
+
+        // Invalidate removes only the targeted entry and drops empty parent maps.
+        cache.invalidate(root, "nix");
+        assert_eq!(cache.get(root, "nix"), None);
+        assert_eq!(cache.get(root, "missing"), Some(DentryCacheEntry::Negative));
+        assert_eq!(cache.len(), 1);
+
+        cache.insert(child, "store", DentryCacheEntry::Hit { id: other, tag: 2 });
+        assert_eq!(cache.len(), 2);
+        cache.invalidate_dir(child);
+        assert_eq!(cache.get(child, "store"), None);
+        assert_eq!(cache.len(), 1);
+
+        cache.invalidate(root, "missing");
+        assert_eq!(cache.len(), 0);
+        assert!(cache.dirs.is_empty());
+    }
+
+    #[test]
+    fn dentry_cache_enforces_capacity_and_name_bounds() {
+        let mut cache = DentryCache::with_capacity(2);
+        let dir = NonZeroU32::new(5).unwrap();
+        let id1 = NonZeroU32::new(11).unwrap();
+        let id2 = NonZeroU32::new(12).unwrap();
+        let id3 = NonZeroU32::new(13).unwrap();
+
+        let long_name = "a".repeat(MAX_DENTRY_NAME_LEN + 1);
+        cache.insert(dir, "", DentryCacheEntry::Negative);
+        cache.insert(dir, &long_name, DentryCacheEntry::Negative);
+        assert_eq!(cache.len(), 0);
+
+        cache.insert(dir, "a", DentryCacheEntry::Hit { id: id1, tag: 1 });
+        cache.insert(dir, "b", DentryCacheEntry::Hit { id: id2, tag: 1 });
+        assert_eq!(cache.len(), 2);
+
+        // Updating an existing entry at capacity does not evict peers.
+        cache.insert(dir, "a", DentryCacheEntry::Hit { id: id1, tag: 2 });
+        assert_eq!(cache.len(), 2);
+        assert_eq!(
+            cache.get(dir, "b"),
+            Some(DentryCacheEntry::Hit { id: id2, tag: 1 })
+        );
+
+        // Inserting a new entry past capacity clears before inserting.
+        cache.insert(dir, "c", DentryCacheEntry::Hit { id: id3, tag: 1 });
+        assert_eq!(cache.len(), 1);
+        assert_eq!(
+            cache.get(dir, "c"),
+            Some(DentryCacheEntry::Hit { id: id3, tag: 1 })
+        );
+        assert_eq!(cache.get(dir, "a"), None);
+    }
 }
 
 #[cfg(kani)]
@@ -150,5 +334,27 @@ fn kani_next_reap_threshold_floor_and_monotonic() {
         assert!(t >= live);
     } else {
         assert_eq!(t, usize::MAX);
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn kani_dentry_cache_bounds() {
+    let name_len: usize = kani::any();
+    let capacity: usize = kani::any();
+    let len: usize = kani::any();
+    let exists: bool = kani::any();
+
+    let cacheable = should_cache_dentry_name(name_len, capacity);
+    assert_eq!(
+        cacheable,
+        capacity > 0 && name_len > 0 && name_len <= MAX_DENTRY_NAME_LEN
+    );
+
+    let evict = dentry_cache_needs_evict(len, capacity, exists);
+    assert_eq!(evict, !exists && len >= capacity);
+    if cacheable && !exists {
+        let next_len = if evict { 1 } else { len + 1 };
+        assert!(next_len <= capacity);
     }
 }

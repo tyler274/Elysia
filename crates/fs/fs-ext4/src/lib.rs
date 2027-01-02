@@ -54,7 +54,7 @@ mod extent;
 mod orphan;
 #[cfg(test)]
 mod tests;
-use cache::InodeCache;
+use cache::{DentryCache, DentryCacheEntry, InodeCache};
 use disk::DiskLayout;
 
 /// Maximum number of retry attempts after a transient [`KernelError::TimedOut`]
@@ -425,9 +425,30 @@ where
         let fs = self.fs_ref.upgrade().unwrap();
         let _namespace = fs.namespace.lock().await;
         let inner = self.inner.lock().await;
+        let mode = fs.case_mode(self.id);
+        let cacheable = mode == CaseSensitivity::Sensitive && !matches!(name, "." | "..");
         let child_inode = match &*inner {
             InodeInner::Directory(d) => {
-                let mode = fs.case_mode(self.id);
+                if cacheable {
+                    let cached = fs.dentry_cache.lock_save_irq().get(self.id, name);
+                    match cached {
+                        Some(DentryCacheEntry::Negative) => {
+                            return Err(FsError::NotFound.into());
+                        }
+                        Some(DentryCacheEntry::Hit { id, tag }) => {
+                            if let Some(child_inner) = fs.shared_inode_by_id(id, tag).await? {
+                                return Ok(Arc::new(Ext4Inode::<CPU> {
+                                    fs_ref: self.fs_ref.clone(),
+                                    id,
+                                    inner: child_inner,
+                                    path: self.path.join(name),
+                                }));
+                            }
+                            fs.dentry_cache.lock_save_irq().invalidate(self.id, name);
+                        }
+                        None => {}
+                    }
+                }
                 let resolved = if mode != CaseSensitivity::Sensitive && !matches!(name, "." | "..")
                 {
                     match fs.resolve_casefold_entry(d, self.id, mode, name).await? {
@@ -439,7 +460,33 @@ where
                 };
                 let entry_name = DirEntryName::try_from(resolved.as_bytes())
                     .map_err(|_| FsError::InvalidInput)?;
-                d.get_entry(entry_name).await.map_err(ext4_err)?
+                match d.get_entry(entry_name).await {
+                    Ok(inode) => {
+                        if cacheable {
+                            let tag = Ext4Filesystem::<CPU>::inode_cache_tag(&inode);
+                            fs.dentry_cache.lock_save_irq().insert(
+                                self.id,
+                                name,
+                                DentryCacheEntry::Hit {
+                                    id: inode.index,
+                                    tag,
+                                },
+                            );
+                        }
+                        inode
+                    }
+                    Err(Ext4Error::NotFound) => {
+                        if cacheable {
+                            fs.dentry_cache.lock_save_irq().insert(
+                                self.id,
+                                name,
+                                DentryCacheEntry::Negative,
+                            );
+                        }
+                        return Err(FsError::NotFound.into());
+                    }
+                    Err(err) => return Err(ext4_err(err)),
+                }
             }
             _ => return Err(KernelError::NotSupported),
         };
@@ -561,7 +608,9 @@ where
         } else {
             return Err(KernelError::NotSupported);
         };
-        if let Err(error) = inner_dir.link(entry_name, new_inode.deref_mut()).await {
+        let link_res = inner_dir.link(entry_name, new_inode.deref_mut()).await;
+        fs.dentry_cache.lock_save_irq().invalidate(self.id, name);
+        if let Err(error) = link_res {
             fs.cleanup_unlinked_if_absent(inner_dir, entry_name, new_inode.deref().clone())
                 .await;
             return Err(ext4_err(error));
@@ -617,10 +666,9 @@ where
         {
             return Err(FsError::AlreadyExists.into());
         }
-        inner_dir
-            .link(entry_name, &mut other_inode)
-            .await
-            .map_err(ext4_err)?;
+        let link_res = inner_dir.link(entry_name, &mut other_inode).await;
+        fs.dentry_cache.lock_save_irq().invalidate(self.id, name);
+        link_res.map_err(ext4_err)?;
         fs.set_dir_empty(self.id, false);
         Ok(())
     }
@@ -775,7 +823,9 @@ where
                 let _ = fs.inner.delete_unlinked_inode(inode).await;
                 return Err(ext4_err(error));
             }
-            if let Err(error) = inner_dir.link(entry, &mut inode).await {
+            let link_res = inner_dir.link(entry, &mut inode).await;
+            fs.dentry_cache.lock_save_irq().invalidate(self.id, name);
+            if let Err(error) = link_res {
                 fs.cleanup_unlinked_if_absent(inner_dir, entry, inode).await;
                 return Err(ext4_err(error));
             }
@@ -783,7 +833,7 @@ where
             fs.set_dir_empty(self.id, false);
             return Ok(());
         }
-        let sym = fs
+        let sym_res = fs
             .inner
             .symlink(
                 inner_dir,
@@ -793,8 +843,9 @@ where
                 0,
                 Duration::from_secs(0),
             )
-            .await
-            .map_err(ext4_err)?;
+            .await;
+        fs.dentry_cache.lock_save_irq().invalidate(self.id, name);
+        let sym = sym_res.map_err(ext4_err)?;
         fs.inode_cache.lock().await.remove(sym.index);
         fs.set_dir_empty(self.id, false);
         Ok(())
@@ -832,6 +883,7 @@ where
             return Err(FsError::DirectoryNotEmpty.into());
         }
         entry.0 = mode;
+        fs.dentry_cache.lock_save_irq().invalidate_dir(self.id);
         Ok(())
     }
 
@@ -908,15 +960,17 @@ where
 
 /// An EXT4 filesystem instance.
 ///
-/// Lock order: namespace, directory inode(s), child inode, inode cache.
-/// Cache guards are never held while awaiting an inode lock. Single-inode
-/// data/attribute operations do not take namespace, keeping file I/O parallel.
+/// Lock order: namespace, directory inode(s), child inode, inode cache, dentry cache.
+/// Cache guards are never held while awaiting an inode lock. `dentry_cache` is
+/// a leaf lock. Single-inode data/attribute operations do not take namespace,
+/// keeping file I/O parallel.
 pub struct Ext4Filesystem<CPU: CpuOps> {
     inner: Ext4,
     id: u64,
     this: Weak<Ext4Filesystem<CPU>>,
     namespace: Mutex<(), CPU>,
     inode_cache: Mutex<InodeCache<Mutex<InodeInner, CPU>>, CPU>,
+    dentry_cache: SpinLockIrq<DentryCache, CPU>,
     dev: Arc<Ext4Device<CPU>>,
     disk: DiskLayout,
     case_states: SpinLockIrq<BTreeMap<NonZeroU32, (CaseSensitivity, Option<bool>)>, CPU>,
@@ -999,6 +1053,34 @@ where
             .lock()
             .await
             .insert_fresh(inode_id, tag, Mutex::new(inner))
+    }
+
+    // Caller holds namespace. Resolves a cached positive dentry while verifying
+    // its `(file_type, generation)` tag, performing at most one `ExtInode::read`
+    // on an `InodeCache` miss.
+    async fn shared_inode_by_id(
+        &self,
+        inode_id: NonZeroU32,
+        expected_tag: u64,
+    ) -> Result<Option<Arc<Mutex<InodeInner, CPU>>>> {
+        if let Some(existing) = self.inode_cache.lock().await.get(inode_id, expected_tag) {
+            return Ok(Some(existing));
+        }
+        let fresh = match ExtInode::read(&self.inner, inode_id).await {
+            Ok(inode) => inode,
+            Err(Ext4Error::NotFound) => return Ok(None),
+            Err(err) => return Err(ext4_err(err)),
+        };
+        let fresh_tag = Self::inode_cache_tag(&fresh);
+        if fresh_tag != expected_tag {
+            return Ok(None);
+        }
+        let inner = InodeInner::new(fresh, &self.inner).await;
+        Ok(Some(self.inode_cache.lock().await.get_or_insert_with(
+            inode_id,
+            fresh_tag,
+            || Mutex::new(inner),
+        )))
     }
 
     // Caller holds namespace. On a cache miss or identity-tag mismatch, refresh
@@ -1094,7 +1176,11 @@ where
             let disk_dtime = self.disk.read_inode_dtime(&self.dev, id).await?;
             to_unlink.set_dtime_val(disk_dtime);
         }
-        let remaining = match parent.unlink(entry, to_unlink).await {
+        let unlink_res = parent.unlink(entry, to_unlink).await;
+        self.dentry_cache
+            .lock_save_irq()
+            .invalidate(parent_id, &resolved);
+        let remaining = match unlink_res {
             Ok(remaining) => remaining,
             Err(error) => {
                 // If removal failed before deleting the name, keep its target
@@ -1126,6 +1212,7 @@ where
             child.set_links_count(0);
             if is_dir {
                 self.case_states.lock_save_irq().remove(&id);
+                self.dentry_cache.lock_save_irq().invalidate_dir(id);
             }
             // Evict before releasing namespace: a reused inode number must not
             // be associated with an older, still-open wrapper. Also evict any
@@ -1280,7 +1367,11 @@ where
         let parent_links = new_dir.inode().links_count();
         // Link first so unlink cannot free the source inode. Both parents and
         // the shared child stay locked until the final metadata is published.
-        if let Err(error) = new_dir.link(new_entry, &mut child).await {
+        let link_res = new_dir.link(new_entry, &mut child).await;
+        self.dentry_cache
+            .lock_save_irq()
+            .invalidate(new_dir_id, new_name);
+        if let Err(error) = link_res {
             // Dir::link updates link counts before inserting the directory
             // entry. Undo those counts if insertion failed.
             child.set_links_count(child_links);
@@ -1296,7 +1387,11 @@ where
             return Err(ext4_err(error));
         }
         let source_dir = old_dir.as_deref_mut().unwrap_or(new_dir);
-        let remaining = match source_dir.unlink(old_entry, child.clone()).await {
+        let unlink_res = source_dir.unlink(old_entry, child.clone()).await;
+        self.dentry_cache
+            .lock_save_irq()
+            .invalidate(old_dir_id, &resolved_old);
+        let remaining = match unlink_res {
             Ok(remaining) => remaining.ok_or(FsError::InvalidFs)?,
             Err(error) => {
                 let inode = new_dir
@@ -1365,6 +1460,7 @@ where
             this: weak.clone(),
             namespace: Mutex::new(()),
             inode_cache: Mutex::new(InodeCache::new()),
+            dentry_cache: SpinLockIrq::new(DentryCache::new()),
             dev: dev_arc,
             disk,
             case_states: SpinLockIrq::new(BTreeMap::new()),
