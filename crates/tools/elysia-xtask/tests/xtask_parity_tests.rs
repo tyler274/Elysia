@@ -549,7 +549,7 @@ fn traceability_parity_and_multiline_comment_stripping() {
     traceability_self_test().unwrap();
     assert_eq!(
         strip_html_comments("before<!-- first\nsecond -->after\n"),
-        "beforeafter\n"
+        "before\nafter\n"
     );
     let body = concat!(
         "## Traceability\nRefs DAB-123\n<!-- Refs DAB-NNN -->\n",
