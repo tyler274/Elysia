@@ -46,6 +46,11 @@ jobs:
           ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask kernel-facade-boundary --self-test
           ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask kernel-facade-boundary --check
 
+      - name: Check publish-tiers closure parity (pure-Rust elysia-xtask)
+        run: |
+          ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask check-publish-tiers --self-test
+          ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask check-publish-tiers
+
       - name: Test CI affected-crates selector
         run: python3 scripts/test_ci_affected_crates.py
 

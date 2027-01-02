@@ -74,8 +74,8 @@ jobs:
           HOST_TARGET="$(rustc -vV | awk '/^host:/{print $2}')"
           XTASK="target/${HOST_TARGET}/debug/elysia-xtask"
           "${XTASK}" check-semver --self-test
-          python3 -W error -B scripts/check-publish-tiers.py --self-test
-          python3 -W error -B scripts/check-publish-tiers.py
+          "${XTASK}" check-publish-tiers --self-test
+          "${XTASK}" check-publish-tiers
           if [[ "${EVENT_NAME}" == "release" ]]; then
             "${XTASK}" check-semver --manifest crates/kernel/Cargo.toml --tag "${RELEASE_TAG}"
           elif [[ -n "${INPUT_TAG}" ]]; then
