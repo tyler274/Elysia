@@ -284,6 +284,31 @@ mod tests {
                 ..next
             }
         ]));
+        // Even alongside zero-length entries, a non-zero overflowing extent fails closed.
+        let zero = Extent {
+            state: ExtentState::Normal,
+            start_off: 0,
+            start_block: 0,
+            block_count: 0,
+        };
+        assert!(has_any_overlap(&[
+            zero,
+            zero,
+            Extent {
+                start_off: u64::MAX,
+                block_count: 2,
+                ..zero
+            },
+        ]));
+        assert!(has_any_overlap(&[
+            zero,
+            zero,
+            Extent {
+                start_block: u64::MAX,
+                block_count: 2,
+                ..zero
+            },
+        ]));
     }
 
     #[test]

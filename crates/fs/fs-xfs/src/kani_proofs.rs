@@ -165,16 +165,24 @@ fn kani_xfs_has_any_overlap_matches_pairwise() {
         },
     ];
     let mut pairwise = false;
+    let mut any_overflow = false;
     for i in 0..exts.len() {
+        let len_i = u64::from(exts[i].block_count);
+        if len_i != 0
+            && (exts[i].start_off.checked_add(len_i).is_none()
+                || exts[i].start_block.checked_add(len_i).is_none())
+        {
+            any_overflow = true;
+        }
         for j in (i + 1)..exts.len() {
             if ranges_overlap(
                 exts[i].start_off,
-                u64::from(exts[i].block_count),
+                len_i,
                 exts[j].start_off,
                 u64::from(exts[j].block_count),
             ) || ranges_overlap(
                 exts[i].start_block,
-                u64::from(exts[i].block_count),
+                len_i,
                 exts[j].start_block,
                 u64::from(exts[j].block_count),
             ) {
@@ -182,7 +190,7 @@ fn kani_xfs_has_any_overlap_matches_pairwise() {
             }
         }
     }
-    assert_eq!(has_any_overlap(&exts), pairwise);
+    assert_eq!(has_any_overlap(&exts), pairwise || any_overflow);
 }
 
 /// 8. `FreeExtentTree::free` preserves sorted, disjoint, non-overflowing runs and conservation (unconstrained).
