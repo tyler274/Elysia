@@ -208,29 +208,42 @@ pub async fn sys_exit(ctx: &mut ProcessCtx, exit_code: usize) {
 
     let task = ctx.shared();
     let process = Arc::clone(&task.process);
-    let mut tasks_lock = process.tasks.lock_save_irq();
+    // Scope `tasks_lock` strictly inside a block so the `!Send`
+    // `SpinLockIrqGuard` cannot be captured across `.await` below.
+    let escalate_to_group_exit = {
+        let mut tasks_lock = process.tasks.lock_save_irq();
 
-    let live_tasks = tasks_lock
-        .values()
-        .filter(|t| {
-            t.upgrade()
-                .is_some_and(|w| is_live_peer_task(true, w.state.is_finished()))
-        })
-        .count();
+        let live_tasks = tasks_lock
+            .values()
+            .filter(|t| {
+                t.upgrade()
+                    .is_some_and(|w| is_live_peer_task(true, w.state.is_finished()))
+            })
+            .count();
 
-    let exiting_tid = task.descriptor().tid();
-    TASK_LIST.lock_save_irq().remove(&exiting_tid);
-    if let Some(ns) = task.pid_ns.as_ref() {
-        ns.lock_save_irq().unregister_task(exiting_tid.value());
-    }
+        let exiting_tid = task.descriptor().tid();
+        TASK_LIST.lock_save_irq().remove(&exiting_tid);
+        if let Some(ns) = task.pid_ns.as_ref() {
+            ns.lock_save_irq().unregister_task(exiting_tid.value());
+        }
 
-    if elysia_lib::memory::proc_vm::shared_writeback::shared_file_flush_needed_for_exit(
-        decide_thread_exit(live_tasks) == ThreadExitDecision::EscalateToGroupExit,
-    ) {
+        let escalate =
+            elysia_lib::memory::proc_vm::shared_writeback::shared_file_flush_needed_for_exit(
+                decide_thread_exit(live_tasks) == ThreadExitDecision::EscalateToGroupExit,
+            );
+        if !escalate {
+            // Mark our own state as finished.
+            sched::current_work().state.finish();
+
+            // Remove ourself from the process's thread list.
+            tasks_lock.remove(&task.tid);
+        }
+        escalate
+    };
+
+    if escalate_to_group_exit {
         // We are the last task. This is equivalent to an exit_group. The exit
         // code for an implicit exit_group is often 0.
-        drop(tasks_lock);
-
         let proc_vm = task.vm.shared_vm();
         if let Err(err) = crate::memory::mmap::sync_all_shared_file_vmas(&proc_vm).await {
             warn!("exit: MAP_SHARED writeback failed: {err:?}");
@@ -247,13 +260,6 @@ pub async fn sys_exit(ctx: &mut ProcessCtx, exit_code: usize) {
             },
         );
     } else {
-        // Mark our own state as finished.
-        sched::current_work().state.finish();
-
-        // Remove ourself from the process's thread list.
-        tasks_lock.remove(&task.tid);
-        drop(tasks_lock);
-
         // Release this exiting thread's descriptor table ownership (idempotent).
         drop(task.fd_table.release_and_drain());
 
