@@ -389,6 +389,147 @@ impl DiskLayout {
         }
         Ok(())
     }
+
+    /// Reads the current superblock `s_last_orphan` head inode number.
+    pub async fn read_last_orphan<CPU: CpuOps>(&self, dev: &Ext4Device<CPU>) -> Result<u32> {
+        let mut sb = [0u8; 1024];
+        dev.read_at(1024, &mut sb).await?;
+        if !orphan::superblock_magic_ok(&sb) {
+            return Err(FsError::InvalidFs.into());
+        }
+        Ok(orphan::read_sb_last_orphan(&sb))
+    }
+
+    /// Reads the authoritative on-disk `i_dtime` value for `id`.
+    pub async fn read_inode_dtime<CPU: CpuOps>(
+        &self,
+        dev: &Ext4Device<CPU>,
+        id: NonZeroU32,
+    ) -> Result<u32> {
+        let (_, bytes) = self.read_inode(dev, id).await?;
+        Ok(u32_at(&bytes, orphan::INODE_DTIME_OFFSET))
+    }
+
+    /// Returns the orphan predecessor whose `i_dtime` links to `target`, if any.
+    pub async fn find_orphan_predecessor<CPU: CpuOps>(
+        &self,
+        dev: &Ext4Device<CPU>,
+        target: NonZeroU32,
+    ) -> Result<Option<NonZeroU32>> {
+        let head = self.read_last_orphan(dev).await?;
+        if head == 0 || head > self.inodes_count || head == target.get() {
+            return Ok(None);
+        }
+        let mut seen = Vec::new();
+        let mut cur = head;
+        for _ in 0..orphan::MAX_ORPHAN_LIST_WALK {
+            if cur == 0 || cur > self.inodes_count || seen.contains(&cur) {
+                break;
+            }
+            seen.push(cur);
+            let Some(cur_id) = NonZeroU32::new(cur) else {
+                break;
+            };
+            let next = self.read_inode_dtime(dev, cur_id).await?;
+            if next == target.get() {
+                return Ok(Some(cur_id));
+            }
+            cur = next;
+        }
+        Ok(None)
+    }
+
+    /// Returns `Some(on_disk_dtime)` when `target` is currently reachable on `s_last_orphan`.
+    pub async fn lookup_orphan_dtime<CPU: CpuOps>(
+        &self,
+        dev: &Ext4Device<CPU>,
+        target: NonZeroU32,
+    ) -> Result<Option<u32>> {
+        let head = self.read_last_orphan(dev).await?;
+        if head == 0 || head > self.inodes_count {
+            return Ok(None);
+        }
+        let mut seen = Vec::new();
+        let mut cur = head;
+        for _ in 0..orphan::MAX_ORPHAN_LIST_WALK {
+            if cur == 0 || cur > self.inodes_count || seen.contains(&cur) {
+                break;
+            }
+            seen.push(cur);
+            let Some(cur_id) = NonZeroU32::new(cur) else {
+                break;
+            };
+            let next = self.read_inode_dtime(dev, cur_id).await?;
+            if cur == target.get() {
+                return Ok(Some(next));
+            }
+            cur = next;
+        }
+        Ok(None)
+    }
+
+    /// Validates and repairs any corrupted `s_last_orphan` chain strictly before
+    /// `ext4plus` loads `s_last_orphan` into memory.
+    ///
+    /// Fast-paths with zero writes when `s_last_orphan == 0` or when
+    /// `EXT4_FEATURE_INCOMPAT_RECOVER` indicates journal recovery is pending.
+    pub async fn sanitize_orphan_list<CPU: CpuOps>(&self, dev: &Ext4Device<CPU>) -> Result<usize> {
+        let mut sb = [0u8; 1024];
+        dev.read_at(1024, &mut sb).await?;
+        if !orphan::superblock_magic_ok(&sb) || orphan::superblock_has_incompat_recover(&sb) {
+            return Ok(0);
+        }
+        let head = orphan::read_sb_last_orphan(&sb);
+        if head == 0 {
+            return Ok(0);
+        }
+        let mut snapshots = Vec::new();
+        let mut seen = Vec::new();
+        let mut cur = head;
+        for _ in 0..orphan::MAX_ORPHAN_LIST_WALK {
+            if cur == 0 || cur > self.inodes_count || seen.contains(&cur) {
+                break;
+            }
+            seen.push(cur);
+            let Some(cur_id) = NonZeroU32::new(cur) else {
+                break;
+            };
+            let Ok((_, bytes)) = self.read_inode(dev, cur_id).await else {
+                break;
+            };
+            let mode = u16_at(&bytes, orphan::INODE_MODE_OFFSET);
+            let links_count = u16_at(&bytes, orphan::INODE_LINKS_OFFSET);
+            let dtime = u32_at(&bytes, orphan::INODE_DTIME_OFFSET);
+            snapshots.push(orphan::OrphanNodeSnapshot {
+                ino: cur,
+                mode,
+                links_count,
+                dtime,
+            });
+            cur = dtime;
+        }
+        let plan = orphan::plan_orphan_repair(head, self.inodes_count, &snapshots);
+        let mut touched = 0usize;
+        // Persist inode dtime updates before updating s_last_orphan so a crash
+        // mid-repair never exposes a cycle or dangling link from the new head.
+        for (ino, new_dtime) in plan.updates {
+            let Some(id) = NonZeroU32::new(ino) else {
+                continue;
+            };
+            let (offset, mut bytes) = self.read_inode(dev, id).await?;
+            bytes[orphan::INODE_DTIME_OFFSET..orphan::INODE_DTIME_OFFSET + 4]
+                .copy_from_slice(&new_dtime.to_le_bytes());
+            self.checksum_inode(id, &mut bytes);
+            dev.write_at(offset, &bytes).await?;
+            touched += 1;
+        }
+        if plan.new_head != head {
+            orphan::write_sb_last_orphan(&mut sb, plan.new_head);
+            dev.write_at(1024, &sb).await?;
+            touched += 1;
+        }
+        Ok(touched)
+    }
 }
 
 #[cfg(test)]
