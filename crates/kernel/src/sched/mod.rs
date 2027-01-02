@@ -141,7 +141,7 @@ pub(crate) fn request_yield() {
 }
 
 /// Checked by the dispatcher only after it has finished polling kernel work.
-fn yield_requested() -> bool {
+pub(crate) fn yield_requested() -> bool {
     SCHED_STATE.borrow().run_q.yield_requested()
 }
 
