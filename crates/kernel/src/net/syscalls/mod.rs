@@ -32,9 +32,9 @@ pub(super) fn sock_file(ctx: &ProcessCtx, fd: Fd) -> Result<Arc<OpenFile>> {
 pub(super) fn sock_flags(cloexec: bool, nonblock: bool) -> (OpenFlags, FdFlags) {
     (
         if nonblock {
-            OpenFlags::O_NONBLOCK
+            OpenFlags::O_RDWR | OpenFlags::O_NONBLOCK
         } else {
-            OpenFlags::empty()
+            OpenFlags::O_RDWR
         },
         if cloexec {
             FdFlags::CLOEXEC

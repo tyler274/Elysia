@@ -707,6 +707,58 @@ mod tests {
     }
 
     #[test]
+    fn fcntl_wrlck_requires_writable_access_mode() {
+        let wr_posix = RawFlock {
+            l_type: F_WRLCK,
+            l_whence: SEEK_SET,
+            l_start: 0,
+            l_len: 0,
+            l_pid: 0,
+        };
+        let bytes = wr_posix.to_le_bytes();
+        assert_eq!(
+            prepare_fcntl_lock(F_SETLKW, bytes, 0, 0, 0),
+            Err(PrepareLockError::BadAccessMode)
+        );
+        assert_eq!(
+            prepare_fcntl_lock(F_OFD_SETLKW, bytes, 0, 0, 0),
+            Err(PrepareLockError::BadAccessMode)
+        );
+        assert_eq!(
+            prepare_fcntl_lock(F_SETLKW, bytes, 2, 0, 0),
+            Ok(PreparedLockReq {
+                cmd: FcntlLockCmd {
+                    is_ofd: false,
+                    is_get: false,
+                    is_wait: true,
+                },
+                req: LockRequestKind::Write,
+                raw: wr_posix,
+                range: ByteRange {
+                    start: 0,
+                    end: u64::MAX,
+                },
+            })
+        );
+        assert_eq!(
+            prepare_fcntl_lock(F_OFD_SETLKW, bytes, 2, 0, 0),
+            Ok(PreparedLockReq {
+                cmd: FcntlLockCmd {
+                    is_ofd: true,
+                    is_get: false,
+                    is_wait: true,
+                },
+                req: LockRequestKind::Write,
+                raw: wr_posix,
+                range: ByteRange {
+                    start: 0,
+                    end: u64::MAX,
+                },
+            })
+        );
+    }
+
+    #[test]
     fn resolve_ranges_and_overflow_checks() {
         assert_eq!(
             resolve_lock_range(SEEK_SET, 10, 0, 0, 100),
