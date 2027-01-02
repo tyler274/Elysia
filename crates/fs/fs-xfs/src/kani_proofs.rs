@@ -139,7 +139,7 @@ fn assert_xattr_namespace_gate() {
     assert!(split_xattr_name("user.a\0b").is_err());
 }
 
-/// 7. Sort-based `has_any_overlap` matches pairwise `ranges_overlap` for 3 symbolic extents (unconstrained).
+/// 7. `has_any_overlap` matches pairwise `ranges_overlap` plus overflow fail-closed for 3 symbolic extents (unconstrained).
 #[cfg(kani)]
 #[kani::proof]
 fn kani_xfs_has_any_overlap_matches_pairwise() {
@@ -190,6 +190,7 @@ fn kani_xfs_has_any_overlap_matches_pairwise() {
             }
         }
     }
+    // Slices with <= 8 extents take the zero-allocation path, so equality holds without OOM nondeterminism.
     assert_eq!(has_any_overlap(&exts), pairwise || any_overflow);
 }
 
@@ -203,6 +204,7 @@ fn kani_xfs_free_tree_preserves_invariants() {
     let start: u64 = kani::any();
     let count: u64 = kani::any();
     let before_blocks = tree.free_blocks();
+    let before_runs = tree.runs().to_vec();
     match tree.free(start, count) {
         Ok(()) => {
             let runs = tree.runs();
@@ -220,6 +222,7 @@ fn kani_xfs_free_tree_preserves_invariants() {
             assert_eq!(sum, before_blocks.checked_add(count).unwrap());
         }
         Err(XfsError::ExtentOverlap | XfsError::Overflow) => {
+            assert_eq!(tree.runs(), before_runs.as_slice());
             assert_eq!(tree.free_blocks(), before_blocks);
         }
         Err(_) => unreachable!(),

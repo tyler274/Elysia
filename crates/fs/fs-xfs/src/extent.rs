@@ -100,22 +100,32 @@ pub const fn ranges_overlap(start_a: u64, len_a: u64, start_b: u64, len_b: u64) 
 /// (`262_144 * 16 B = 4 MiB`). Larger slices fail closed as overlapping.
 pub const MAX_OVERLAP_SORT_EXTENTS: usize = 262_144;
 
-/// Checks whether a sorted or unsorted slice of extents contains any physical or logical overlap.
-///
-/// Fails closed (returns `true`) on overflowing ranges, when `extents.len()`
-/// exceeds [`MAX_OVERLAP_SORT_EXTENTS`], or if the bounded scratch allocation fails.
-#[must_use]
-pub fn has_any_overlap(extents: &[Extent]) -> bool {
-    if extents.len() < 2 {
-        return false;
+fn has_any_overlap_pairwise(extents: &[Extent]) -> bool {
+    let mut i = 0;
+    while i < extents.len() {
+        let mut j = i + 1;
+        while j < extents.len() {
+            if ranges_overlap(
+                extents[i].start_off,
+                u64::from(extents[i].block_count),
+                extents[j].start_off,
+                u64::from(extents[j].block_count),
+            ) || ranges_overlap(
+                extents[i].start_block,
+                u64::from(extents[i].block_count),
+                extents[j].start_block,
+                u64::from(extents[j].block_count),
+            ) {
+                return true;
+            }
+            j += 1;
+        }
+        i += 1;
     }
-    if extents.len() > MAX_OVERLAP_SORT_EXTENTS {
-        return true;
-    }
-    let mut ranges: Vec<(u64, u64)> = Vec::new();
-    if ranges.try_reserve_exact(extents.len()).is_err() {
-        return true;
-    }
+    false
+}
+
+pub(crate) fn has_any_overlap_sorted(extents: &[Extent], ranges: &mut Vec<(u64, u64)>) -> bool {
     for physical in [false, true] {
         ranges.clear();
         for e in extents.iter().filter(|e| e.block_count != 0) {
@@ -131,6 +141,36 @@ pub fn has_any_overlap(extents: &[Extent]) -> bool {
         }
     }
     false
+}
+
+/// Checks whether a sorted or unsorted slice of extents contains any physical or logical overlap.
+///
+/// Fails closed (returns `true`) on overflowing ranges (including single-extent
+/// slices), when `extents.len()` exceeds [`MAX_OVERLAP_SORT_EXTENTS`], or if the
+/// bounded scratch allocation fails. Slices with at most 8 extents use a
+/// zero-allocation pairwise check.
+#[must_use]
+pub fn has_any_overlap(extents: &[Extent]) -> bool {
+    for e in extents.iter().filter(|e| e.block_count != 0) {
+        let len = u64::from(e.block_count);
+        if e.start_off.checked_add(len).is_none() || e.start_block.checked_add(len).is_none() {
+            return true;
+        }
+    }
+    if extents.len() < 2 {
+        return false;
+    }
+    if extents.len() > MAX_OVERLAP_SORT_EXTENTS {
+        return true;
+    }
+    if extents.len() <= 8 {
+        return has_any_overlap_pairwise(extents);
+    }
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    if ranges.try_reserve_exact(extents.len()).is_err() {
+        return true;
+    }
+    has_any_overlap_sorted(extents, &mut ranges)
 }
 
 /// Simple sorted free-extent allocator maintaining non-overlapping free runs and
@@ -309,6 +349,49 @@ mod tests {
                 ..zero
             },
         ]));
+        // Single-extent overflow also fails closed; zero-length or valid singletons pass.
+        assert!(has_any_overlap(&[Extent {
+            start_off: u64::MAX,
+            block_count: 1,
+            ..zero
+        }]));
+        assert!(has_any_overlap(&[Extent {
+            start_block: u64::MAX,
+            block_count: 1,
+            ..zero
+        }]));
+        assert!(!has_any_overlap(&[Extent {
+            start_off: u64::MAX,
+            start_block: u64::MAX,
+            block_count: 0,
+            ..zero
+        }]));
+        assert!(!has_any_overlap(&[base]));
+    }
+
+    #[test]
+    fn sort_overlap_path_matches_pairwise_above_threshold() {
+        let mut exts = Vec::new();
+        for i in 0..12u64 {
+            exts.push(Extent {
+                state: ExtentState::Normal,
+                start_off: (11 - i) * 4,
+                start_block: 100 + i * 4,
+                block_count: 4,
+            });
+        }
+        assert!(!has_any_overlap(&exts));
+        let mut scratch = Vec::with_capacity(exts.len());
+        assert!(!has_any_overlap_sorted(&exts, &mut scratch));
+        exts.push(Extent {
+            state: ExtentState::Normal,
+            start_off: 400,
+            start_block: 103,
+            block_count: 1,
+        });
+        assert!(has_any_overlap(&exts));
+        assert!(has_any_overlap_sorted(&exts, &mut scratch));
+        assert!(has_any_overlap_pairwise(&exts));
     }
 
     #[test]
