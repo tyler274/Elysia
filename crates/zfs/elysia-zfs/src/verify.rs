@@ -48,12 +48,9 @@ mod kani_proofs {
 
     #[kani::proof]
     fn kani_blkptr_bitfields_roundtrip() {
-        let vdev: u32 = kani::any();
-        kani::assume(vdev <= 0x00ff_ffff);
-        let offset_sectors: u64 = kani::any();
-        kani::assume(offset_sectors <= (1u64 << 40));
-        let asize_sectors: u64 = kani::any();
-        kani::assume(asize_sectors >= 1 && asize_sectors <= 0x00ff_ffff);
+        let vdev: u32 = kani::any::<u32>() & 0x00ff_ffff;
+        let offset_sectors: u64 = (kani::any::<u64>() & ((1u64 << 41) - 1)).min(1u64 << 40);
+        let asize_sectors: u64 = u64::from((kani::any::<u32>() & 0x00ff_ffff).max(1));
         let gang: bool = kani::any();
 
         let offset = offset_sectors << SPA_MINBLOCKSHIFT;
@@ -66,19 +63,14 @@ mod kani_proofs {
         assert!(dva.is_valid());
         assert!(!dva.is_empty());
 
-        let lsize_sectors: u64 = kani::any();
-        kani::assume((1..=65536).contains(&lsize_sectors));
-        let psize_sectors: u64 = kani::any();
-        kani::assume((1..=65536).contains(&psize_sectors));
-        let comp_raw: u8 = kani::any();
-        kani::assume(comp_raw <= CompressionAlgo::Zstd as u8);
+        let lsize_sectors: u64 = u64::from(kani::any::<u16>()) + 1;
+        let psize_sectors: u64 = u64::from(kani::any::<u16>()) + 1;
+        let comp_raw: u8 = (kani::any::<u8>() & 0x1f).min(CompressionAlgo::Zstd as u8);
         let comp = CompressionAlgo::from_u8(comp_raw).unwrap();
-        let cksum_raw: u8 = kani::any();
-        kani::assume(cksum_raw <= ChecksumAlgorithm::Blake3 as u8);
+        let cksum_raw: u8 = (kani::any::<u8>() & 0x0f).min(ChecksumAlgorithm::Blake3 as u8);
         let cksum = ChecksumAlgorithm::from_u8(cksum_raw).unwrap();
         let otype: u8 = kani::any();
-        let level: u8 = kani::any();
-        kani::assume(level <= 31);
+        let level: u8 = kani::any::<u8>() & 31;
         let uses_crypt: bool = kani::any();
         let dedup: bool = kani::any();
         let endian = if kani::any() {
@@ -120,10 +112,8 @@ mod kani_proofs {
         assert_eq!(decoded.is_gang(), gang);
 
         // Embedded BP bitfields
-        let emb_lsize: u64 = kani::any();
-        kani::assume((1..=(1u64 << 25)).contains(&emb_lsize));
-        let emb_psize: u64 = kani::any();
-        kani::assume((1..=112).contains(&emb_psize));
+        let emb_lsize: u64 = u64::from(kani::any::<u32>() & ((1u32 << 25) - 1)) + 1;
+        let emb_psize: u64 = u64::from((kani::any::<u8>() & 0x7f).clamp(1, 112));
         let mut ebp = Blkptr::zero();
         ebp.prop = Blkptr::pack_embedded_prop(
             emb_lsize,
@@ -147,8 +137,7 @@ mod kani_proofs {
     #[kani::proof]
     fn kani_xdr_nvlist_header_panic_free() {
         let buf: [u8; 16] = kani::any();
-        let len: usize = kani::any();
-        kani::assume(len <= buf.len());
+        let len: usize = usize::from((kani::any::<u8>() & 0x1f).min(16));
         if let Ok((version, _flags, consumed)) = parse_nvlist_stream_header(&buf[..len]) {
             assert_eq!(version, 0);
             assert_eq!(consumed, 12);
@@ -159,8 +148,7 @@ mod kani_proofs {
     #[kani::proof]
     fn kani_xdr_nvlist_pair_framing_panic_free() {
         let buf: [u8; 24] = kani::any();
-        let len: usize = kani::any();
-        kani::assume(len <= buf.len());
+        let len: usize = usize::from((kani::any::<u8>() & 0x1f).min(24));
         if let Ok(Some(hdr)) = parse_nvpair_header(&buf[..len]) {
             assert!(hdr.next_pos <= len);
             assert!(hdr.next_pos >= 20);
@@ -193,10 +181,8 @@ mod kani_proofs {
         // Any single-bit flip in the 8-byte payload MUST change the primary accumulator
         // (`words[0]` = sum of u32 words mod 2^64), which suffices for checksum mismatch
         // while keeping CBMC's SAT slice tiny.
-        let flip_byte: usize = kani::any();
-        kani::assume(flip_byte < 8);
-        let flip_bit: u8 = kani::any();
-        kani::assume(flip_bit < 8);
+        let flip_byte: usize = usize::from(kani::any::<u8>() & 0x07);
+        let flip_bit: u8 = kani::any::<u8>() & 0x07;
         buf[flip_byte] ^= 1u8 << flip_bit;
         let c = fletcher4_native(&buf).unwrap();
         assert_ne!(c.words[0], a.words[0]);
@@ -222,10 +208,8 @@ mod kani_proofs {
             verify_embedded_tail(&block, ChecksumAlgorithm::Fletcher4, verifier).unwrap();
         assert_eq!(det_endian, endian);
 
-        let flip_byte: usize = kani::any();
-        kani::assume(flip_byte < 8);
-        let flip_bit: u8 = kani::any();
-        kani::assume(flip_bit < 8);
+        let flip_byte: usize = usize::from(kani::any::<u8>() & 0x07);
+        let flip_bit: u8 = kani::any::<u8>() & 0x07;
         block[flip_byte] ^= 1u8 << flip_bit;
         assert!(verify_embedded_tail(&block, ChecksumAlgorithm::Fletcher4, verifier).is_err());
     }
@@ -304,10 +288,8 @@ mod kani_proofs {
     #[kani::unwind(6)]
     fn kani_lz4_bounds_panic_free() {
         let src: [u8; 4] = kani::any();
-        let src_len: usize = kani::any();
-        kani::assume(src_len <= src.len());
-        let dst_len: usize = kani::any();
-        kani::assume(dst_len <= 4);
+        let src_len: usize = usize::from((kani::any::<u8>() & 0x07).min(4));
+        let dst_len: usize = usize::from((kani::any::<u8>() & 0x07).min(4));
         let mut dst = [0u8; 4];
         let _ = lz4_decompress_block(&src[..src_len], &mut dst[..dst_len]);
     }
@@ -316,10 +298,8 @@ mod kani_proofs {
     #[kani::unwind(6)]
     fn kani_zle_bounds_panic_free() {
         let src: [u8; 4] = kani::any();
-        let src_len: usize = kani::any();
-        kani::assume(src_len <= src.len());
-        let dst_len: usize = kani::any();
-        kani::assume(dst_len <= 4);
+        let src_len: usize = usize::from((kani::any::<u8>() & 0x07).min(4));
+        let dst_len: usize = usize::from((kani::any::<u8>() & 0x07).min(4));
         let mut dst = [0u8; 4];
         let _ = zfs_zle_decompress(&src[..src_len], &mut dst[..dst_len]);
     }
@@ -332,10 +312,8 @@ mod kani_proofs {
         } else {
             CompressionAlgo::Zle
         };
-        let lsize: u64 = kani::any();
-        kani::assume((1..=4).contains(&lsize));
-        let psize: u64 = kani::any();
-        kani::assume((1..=4).contains(&psize));
+        let lsize: u64 = u64::from((kani::any::<u8>() & 0x03) + 1);
+        let psize: u64 = u64::from((kani::any::<u8>() & 0x03) + 1);
 
         let mut bp = Blkptr::zero();
         bp.prop = Blkptr::pack_embedded_prop(
@@ -408,10 +386,8 @@ mod kani_proofs {
     #[kani::unwind(18)]
     fn kani_aes_gcm_mac_flip_fails_closed() {
         let computed_tag: [u8; 16] = kani::any();
-        let flip_byte: usize = kani::any();
-        kani::assume(flip_byte < 16);
-        let flip_bit: u8 = kani::any();
-        kani::assume(flip_bit < 8);
+        let flip_byte: usize = usize::from(kani::any::<u8>() & 0x0f);
+        let flip_bit: u8 = kani::any::<u8>() & 0x07;
 
         let mut bad_tag = computed_tag;
         bad_tag[flip_byte] ^= 1u8 << flip_bit;
@@ -430,17 +406,14 @@ mod kani_proofs {
 
     #[kani::proof]
     fn kani_zpl_dirent_and_mode_roundtrip() {
-        let ino: u64 = kani::any();
-        kani::assume(ino < (1u64 << 48));
-        let d_type: u8 = kani::any();
-        kani::assume(d_type <= 15);
+        let ino: u64 = kani::any::<u64>() & ((1u64 << 48) - 1);
+        let d_type: u8 = kani::any::<u8>() & 0x0f;
         let raw = encode_zpl_dirent(ino, d_type);
         let (dec_ino, dec_type) = decode_zpl_dirent(raw);
         assert_eq!(dec_ino, ino);
         assert_eq!(dec_type, d_type);
 
-        let perms: u32 = kani::any();
-        kani::assume(perms <= 0o7777);
+        let perms: u32 = kani::any::<u32>() & 0o7777;
         assert_eq!(ZplNodeType::from_mode(S_IFREG | perms).to_d_type(), DT_REG);
         assert_eq!(ZplNodeType::from_mode(S_IFDIR | perms).to_d_type(), DT_DIR);
         assert_eq!(ZplNodeType::from_mode(S_IFLNK | perms).to_d_type(), DT_LNK);
@@ -473,8 +446,7 @@ mod kani_proofs {
             buf[2] = m[2];
             buf[3] = m[3];
         }
-        let len: usize = kani::any();
-        kani::assume(len <= buf.len());
+        let len: usize = usize::from((kani::any::<u8>() & 0x1f).min(24));
         let slice = &buf[..len];
         if let Ok(Some((layout_num, hdr_size))) = parse_sa_header(slice, endian) {
             assert!(layout_num >= 1 && layout_num < 1024);
@@ -503,10 +475,8 @@ mod kani_proofs {
         } else {
             SpaceMapOp::Free
         };
-        let off1: u64 = kani::any();
-        kani::assume(off1 <= SM1_MAX_OFFSET_UNITS);
-        let run1: u64 = kani::any();
-        kani::assume(run1 >= 1 && run1 <= SM1_MAX_RUN_UNITS);
+        let off1: u64 = kani::any::<u64>() & SM1_MAX_OFFSET_UNITS;
+        let run1: u64 = (kani::any::<u64>() & (SM1_MAX_RUN_UNITS - 1)) + 1;
         let w1 = encode_sm1(op, off1, run1).unwrap();
         let (dec1, consumed1) = decode_spacemap_word_pair(w1, None).unwrap();
         assert_eq!(consumed1, 1);
@@ -519,12 +489,9 @@ mod kani_proofs {
             }
         );
 
-        let vdev: u32 = kani::any();
-        kani::assume(vdev <= 0x00ff_ffff);
-        let off2: u64 = kani::any();
-        kani::assume(off2 <= SM2_MAX_OFFSET_UNITS);
-        let run2: u64 = kani::any();
-        kani::assume(run2 >= 1 && run2 <= SM2_MAX_RUN_UNITS);
+        let vdev: u32 = kani::any::<u32>() & 0x00ff_ffff;
+        let off2: u64 = kani::any::<u64>() & SM2_MAX_OFFSET_UNITS;
+        let run2: u64 = (kani::any::<u64>() & (SM2_MAX_RUN_UNITS - 1)) + 1;
         let [s0, s1] = encode_sm2(vdev, op, off2, run2).unwrap();
         let (dec2, consumed2) = decode_spacemap_word_pair(s0, Some(s1)).unwrap();
         assert_eq!(consumed2, 2);
@@ -538,12 +505,9 @@ mod kani_proofs {
             }
         );
 
-        let action: u8 = kani::any();
-        kani::assume(action < 4);
-        let pass: u16 = kani::any();
-        kani::assume(pass < 1024);
-        let txg: u64 = kani::any();
-        kani::assume(txg < (1u64 << 50));
+        let action: u8 = kani::any::<u8>() & 0x03;
+        let pass: u16 = kani::any::<u16>() & 1023;
+        let txg: u64 = kani::any::<u64>() & ((1u64 << 50) - 1);
         let dw = encode_sm_debug(action, pass, txg);
         let (decd, consumed_d) = decode_spacemap_word_pair(dw, None).unwrap();
         assert_eq!(consumed_d, 1);
@@ -562,10 +526,8 @@ mod kani_proofs {
     fn kani_bounded_extent_set_alloc_free_coalesce() {
         let total = 64 * 4096u64;
         let mut set = BoundedExtentSet::<4>::new_single(0, total);
-        let s1_pages: u64 = kani::any();
-        kani::assume((1..=8).contains(&s1_pages));
-        let s2_pages: u64 = kani::any();
-        kani::assume((1..=8).contains(&s2_pages));
+        let s1_pages: u64 = u64::from((kani::any::<u8>() & 0x07) + 1);
+        let s2_pages: u64 = u64::from((kani::any::<u8>() & 0x07) + 1);
 
         let a1 = set.alloc_aligned(s1_pages * 4096, 4096).unwrap();
         let a2 = set.alloc_aligned(s2_pages * 4096, 4096).unwrap();
@@ -592,8 +554,7 @@ mod kani_proofs {
     #[kani::proof]
     fn kani_zil_record_header_parse_bounded() {
         let buf: [u8; 32] = kani::any();
-        let len: usize = kani::any();
-        kani::assume(len <= buf.len());
+        let len: usize = usize::from((kani::any::<u8>() & 0x3f).min(32));
         let endian = if kani::any() {
             Endianness::Little
         } else {
@@ -703,10 +664,8 @@ mod kani_proofs {
         assert!(alloc.defer_free_in_txg(old_start, 4096).is_err());
         assert!(alloc.defer_free_in_txg(0, 4096).is_err());
 
-        let s1_pages: u64 = kani::any();
-        kani::assume((1..=8).contains(&s1_pages));
-        let s2_pages: u64 = kani::any();
-        kani::assume((1..=8).contains(&s2_pages));
+        let s1_pages: u64 = u64::from((kani::any::<u8>() & 0x07) + 1);
+        let s2_pages: u64 = u64::from((kani::any::<u8>() & 0x07) + 1);
 
         let a1 = alloc.alloc_in_txg(s1_pages * 4096, 4096).unwrap();
         let a2 = alloc.alloc_in_txg(s2_pages * 4096, 4096).unwrap();
@@ -730,8 +689,7 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(6)]
     fn kani_fv_atomic_txg_crash_prefix_safety() {
-        let old_txg: u64 = kani::any();
-        kani::assume(old_txg >= 1 && old_txg < u64::MAX);
+        let old_txg: u64 = kani::any::<u64>().clamp(1, u64::MAX - 1);
 
         let mut model = AtomicTxgCrashModel::new(old_txg);
         assert!(model.crash_recovery_is_consistent());
@@ -750,8 +708,7 @@ mod kani_proofs {
         assert!(model.crash_recovery_is_consistent());
         assert_eq!(model.elected_txg(), old_txg);
 
-        let labels_written: u8 = kani::any();
-        kani::assume(labels_written <= 4);
+        let labels_written: u8 = (kani::any::<u8>() & 0x07).min(4);
         let mut i = 0u8;
         while i < labels_written {
             model.stamp_uberblock_label().unwrap();
@@ -769,13 +726,13 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(16)]
     fn kani_fv_encrypted_iv_non_reuse_strictly_monotonic() {
-        let bad_iv: u128 = kani::any();
-        kani::assume(bad_iv > MAX_GCM_IV_96);
+        let bad_hi: u32 = kani::any::<u32>().max(1);
+        let bad_lo: u128 = kani::any::<u128>() & MAX_GCM_IV_96;
+        let bad_iv: u128 = (u128::from(bad_hi) << 96) | bad_lo;
         assert!(IvNonceGenerator::new(1, bad_iv).is_err());
 
         let salt: u64 = kani::any();
-        let iv0: u128 = kani::any();
-        kani::assume(iv0 < MAX_GCM_IV_96);
+        let iv0: u128 = (kani::any::<u128>() & MAX_GCM_IV_96).min(MAX_GCM_IV_96 - 1);
         let mut g = IvNonceGenerator::new(salt, iv0).unwrap();
 
         let a = g.next_iv_strict().unwrap();
@@ -816,12 +773,10 @@ mod kani_proofs {
         let g1: u8 = kani::any();
         let v2: u8 = kani::any();
         let g2: u8 = kani::any();
-        let lsize1: u64 = kani::any();
-        let psize1: u64 = kani::any();
-        let lsize2: u64 = kani::any();
-        let psize2: u64 = kani::any();
-        kani::assume(lsize1 <= 16 * 1024 * 1024 && psize1 <= 16 * 1024 * 1024);
-        kani::assume(lsize2 <= 16 * 1024 * 1024 && psize2 <= 16 * 1024 * 1024);
+        let lsize1: u64 = u64::from((kani::any::<u32>() & 0x01ff_ffff).min(16 * 1024 * 1024));
+        let psize1: u64 = u64::from((kani::any::<u32>() & 0x01ff_ffff).min(16 * 1024 * 1024));
+        let lsize2: u64 = u64::from((kani::any::<u32>() & 0x01ff_ffff).min(16 * 1024 * 1024));
+        let psize2: u64 = u64::from((kani::any::<u32>() & 0x01ff_ffff).min(16 * 1024 * 1024));
         let repair: bool = kani::any();
 
         let (c1, b1, r1, u1) = evaluate_bp_scrub_outcome(v1, g1, repair);
@@ -889,8 +844,7 @@ mod kani_proofs {
     #[kani::proof]
     fn kani_fv_raidz1_reconstruction_bijection() {
         let data: [u8; 3] = kani::any();
-        let fail_col: usize = kani::any();
-        kani::assume(fail_col < 4);
+        let fail_col: usize = usize::from(kani::any::<u8>() & 0x03);
         let corrupt: u8 = kani::any();
 
         let (p_orig, _) = raidz_generate_byte_parity(data);
@@ -911,9 +865,10 @@ mod kani_proofs {
         assert_eq!(d, data);
         assert_eq!(p, p_orig);
 
-        let f1: usize = kani::any();
-        let f2: usize = kani::any();
-        kani::assume(f1 < f2 && f2 < 4);
+        let f1_u8: u8 = (kani::any::<u8>() & 0x03).min(2);
+        let f2_u8: u8 = f1_u8 + 1 + (kani::any::<u8>() & 0x03).min(2 - f1_u8);
+        let f1: usize = usize::from(f1_u8);
+        let f2: usize = usize::from(f2_u8);
         assert_eq!(
             RaidzFailurePattern::from_failed_cols(RaidzParity::Raidz1, 3, &[f1, f2]),
             Err(ZfsError::RaidzReconstructionFailed)
@@ -923,9 +878,8 @@ mod kani_proofs {
     #[kani::proof]
     fn kani_fv_raidz2_single_and_double_reconstruction_bijection() {
         let data: [u8; 3] = kani::any();
-        let f1: usize = kani::any();
-        let f2: usize = kani::any();
-        kani::assume(f1 < 5 && f2 < 5);
+        let f1: usize = usize::from((kani::any::<u8>() & 0x07).min(4));
+        let f2: usize = usize::from((kani::any::<u8>() & 0x07).min(4));
         let corrupt1: u8 = kani::any();
         let corrupt2: u8 = kani::any();
 
@@ -988,14 +942,11 @@ mod kani_proofs {
         } else {
             3
         };
-        let ashift_off: u32 = kani::any();
-        kani::assume(ashift_off <= 3);
+        let ashift_off: u32 = u32::from(kani::any::<u8>() & 0x03);
         let ashift = 9 + ashift_off;
         let odd_mib: bool = kani::any();
-        let off_sec: u64 = kani::any();
-        let sz_sec: u64 = kani::any();
-        kani::assume(off_sec <= 15);
-        kani::assume((1..=8).contains(&sz_sec));
+        let off_sec: u64 = u64::from(kani::any::<u8>() & 0x0f);
+        let sz_sec: u64 = u64::from((kani::any::<u8>() & 0x07) + 1);
 
         let offset = (if odd_mib { 1u64 << 20 } else { 0u64 }) + (off_sec << ashift);
         let size = sz_sec << ashift;
@@ -1065,8 +1016,7 @@ mod kani_proofs {
         let salt: [u8; 8] = kani::any();
         let iv: [u8; 12] = kani::any();
         let mac: [u8; 16] = kani::any();
-        let fill_low: u32 = kani::any();
-        kani::assume(fill_low > 0);
+        let fill_low: u32 = kani::any::<u32>().max(1);
         let le: bool = kani::any();
 
         let endian = if le {
@@ -1114,8 +1064,7 @@ mod kani_proofs {
         let mac: [u8; 16] = kani::any();
         let fill64: u64 = kani::any();
         let le: bool = kani::any();
-        let level: u8 = kani::any();
-        kani::assume(level <= 7);
+        let level: u8 = kani::any::<u8>() & 0x07;
 
         let prop = (u64::from(le) << 63) | (u64::from(level) << 56);
         let mut bp = Blkptr {
@@ -1145,8 +1094,9 @@ mod kani_proofs {
         } else {
             RaidzParity::Raidz1
         };
-        let dcols: usize = kani::any();
-        kani::assume((3..=6).contains(&dcols) && dcols > parity.nparity());
+        let dcols_u8: u8 = 3 + (kani::any::<u8>() & 0x03);
+        let dcols: usize = usize::from(dcols_u8);
+        assert!(dcols > parity.nparity());
         let ndata = dcols - parity.nparity();
 
         assert_eq!(
@@ -1154,10 +1104,10 @@ mod kani_proofs {
             Ok(RaidzFailurePattern::Healthy)
         );
 
-        let c0: usize = kani::any();
-        let c1: usize = kani::any();
-        let c2: usize = kani::any();
-        kani::assume(c0 < dcols && c1 < dcols && c2 < dcols);
+        let max_col: u8 = dcols_u8 - 1;
+        let c0: usize = usize::from((kani::any::<u8>() & 0x07).min(max_col));
+        let c1: usize = usize::from((kani::any::<u8>() & 0x07).min(max_col));
+        let c2: usize = usize::from((kani::any::<u8>() & 0x07).min(max_col));
 
         if c0 == c1 {
             assert!(RaidzFailurePattern::from_failed_cols(parity, ndata, &[c0, c1]).is_err());
@@ -1167,8 +1117,7 @@ mod kani_proofs {
             Err(ZfsError::RaidzReconstructionFailed)
         );
 
-        let oob: usize = kani::any();
-        kani::assume(oob >= dcols && oob <= 16);
+        let oob: usize = usize::from((dcols_u8 + (kani::any::<u8>() & 0x0f)).min(16));
         assert!(RaidzFailurePattern::from_failed_cols(parity, ndata, &[oob]).is_err());
     }
 }
