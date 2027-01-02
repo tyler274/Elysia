@@ -618,6 +618,7 @@ fn pt_mount_lazy_corrupt_sb_and_remote_attr_reclaim() {
 fn pt_pin_bounds_and_internal_inode_guards() {
     let mut vol = RootVolume::mount(MemBlockDevice::from_vec(format_native_2ag())).expect("mount");
     let root = vol.superblock().expect("sb").rootino;
+    let empty = vol.statfs().expect("empty statfs");
     let file_ino = vol
         .transaction(|edit| edit.create(root, "pinned", 0o644))
         .expect("create");
@@ -628,18 +629,32 @@ fn pt_pin_bounds_and_internal_inode_guards() {
     vol.close(file_ino).expect("close file");
     assert_eq!(vol.close(file_ino), Err(XfsError::NotFound));
 
-    // Gap note: DiskXfs::unlink currently frees nlink == 0 inodes immediately
-    // without consulting batch.pinned; verify write+unlink on a pinned inode in
-    // one transaction rolls back cleanly with NotFound instead of corrupting state.
+    // Pinned write + unlink succeeds: data stays readable and writable while
+    // pinned (nlink == 0), then final close() reclaims extents and inode.
     vol.pin(file_ino).expect("re-pin file");
-    let res = vol.transaction(|edit| {
+    vol.transaction(|edit| {
         edit.write(file_ino, 0, b"open-unlinked")?;
         edit.unlink(root, "pinned")
-    });
-    assert_eq!(res, Err(XfsError::NotFound));
+    })
+    .expect("write + unlink pinned inode");
     assert!(!vol.is_shutdown());
-    assert_eq!(vol.lookup(root, "pinned"), Ok(file_ino));
-    vol.close(file_ino).expect("release pin");
+    assert_eq!(vol.lookup(root, "pinned"), Err(XfsError::NotFound));
+    assert_eq!(vol.getattr(file_ino).expect("getattr").nlink, 0);
+    assert_eq!(
+        vol.read(file_ino, 0, 13).expect("read open-unlinked"),
+        b"open-unlinked"
+    );
+    vol.transaction(|edit| edit.write(file_ino, 13, b"-more"))
+        .expect("write while pinned orphan");
+    assert_eq!(
+        vol.read(file_ino, 0, 18).expect("read extended orphan"),
+        b"open-unlinked-more"
+    );
+    vol.fsck_invariants().expect("fsck while orphan pinned");
+    vol.close(file_ino).expect("close reclaims orphan");
+    assert_eq!(vol.close(file_ino), Err(XfsError::NotFound));
+    assert_eq!(vol.statfs().expect("statfs after reclaim"), empty);
+    vol.fsck_invariants().expect("fsck after orphan reclaim");
 
     // Reject internal inode and illegal dot unlink mutations.
     assert!(vol.transaction(|edit| edit.unlink(root, ".")).is_err());
@@ -649,5 +664,142 @@ fn pt_pin_bounds_and_internal_inode_guards() {
     );
     assert!(vol.transaction(|edit| edit.write(root, 0, b"bad")).is_err());
     assert!(!vol.is_shutdown());
+    vol.fsck_invariants().expect("final fsck");
+}
+
+#[test]
+fn pt_pinned_rename_overwrite_retains_victim_until_close() {
+    let mut vol = RootVolume::mount(MemBlockDevice::from_vec(format_native_2ag())).expect("mount");
+    let root = vol.superblock().expect("sb").rootino;
+    let empty = vol.statfs().expect("empty statfs");
+    let remote = [0x6au8; 5000];
+
+    let (victim, replacer) = vol
+        .transaction(|edit| {
+            let v = edit.create(root, "victim", 0o644)?;
+            edit.write(v, 0, b"victim-data")?;
+            edit.setxattr(v, "user.big", &remote)?;
+            let r = edit.create(root, "replacer", 0o644)?;
+            edit.write(r, 0, b"new-data")?;
+            Ok((v, r))
+        })
+        .expect("seed files");
+
+    // Pin twice so first close() keeps victim alive and second reclaims it.
+    vol.pin(victim).expect("pin 1");
+    vol.pin(victim).expect("pin 2");
+    vol.transaction(|edit| edit.rename(root, "replacer", root, "victim", false))
+        .expect("rename overwrite pinned victim");
+    assert_eq!(vol.lookup(root, "victim"), Ok(replacer));
+    assert_eq!(vol.getattr(victim).expect("victim attr").nlink, 0);
+    assert_eq!(
+        vol.read(victim, 0, 11).expect("read victim"),
+        b"victim-data"
+    );
+    assert_eq!(
+        vol.getxattr(victim, "user.big").expect("victim xattr"),
+        remote.as_slice()
+    );
+    vol.fsck_invariants().expect("fsck while victim pinned");
+
+    vol.close(victim).expect("first close");
+    assert_eq!(
+        vol.read(victim, 0, 11).expect("still readable"),
+        b"victim-data"
+    );
+    vol.close(victim).expect("second close reclaims victim");
+    vol.transaction(|edit| edit.unlink(root, "victim"))
+        .expect("unlink replacer");
+    assert_eq!(vol.statfs().expect("statfs after full reclaim"), empty);
+    vol.fsck_invariants().expect("fsck after full reclaim");
+
+    // Also verify unmount() cleanly reclaims remaining pinned nlink == 0 inodes.
+    let orphan = vol
+        .transaction(|edit| {
+            let o = edit.create(root, "orphan", 0o644)?;
+            edit.write(o, 0, b"drain-on-unmount")?;
+            Ok(o)
+        })
+        .expect("create orphan");
+    vol.pin(orphan).expect("pin orphan 1");
+    vol.pin(orphan).expect("pin orphan 2");
+    vol.transaction(|edit| edit.unlink(root, "orphan"))
+        .expect("unlink pinned orphan");
+    assert_eq!(
+        vol.read(orphan, 0, 16).expect("read orphan"),
+        b"drain-on-unmount"
+    );
+    let dev = vol.unmount().expect("unmount drains orphan");
+    let remounted = RootVolume::mount(dev).expect("remount after orphan drain");
+    assert_eq!(remounted.statfs().expect("remount statfs"), empty);
+    remounted.fsck_invariants().expect("remount fsck clean");
+}
+
+#[test]
+fn pt_hardlink_rename_overwrite_preserves_surviving_link() {
+    let mut vol = RootVolume::mount(MemBlockDevice::from_vec(format_native_2ag())).expect("mount");
+    let root = vol.superblock().expect("sb").rootino;
+    let empty = vol.statfs().expect("empty statfs");
+    let remote = [0x99u8; 5000];
+
+    let (orig, dir2) = vol
+        .transaction(|edit| {
+            let o = edit.create(root, "orig", 0o644)?;
+            edit.write(o, 0, b"shared-hardlink")?;
+            edit.setxattr(o, "user.tag", &remote)?;
+            edit.link(o, root, "alias")?;
+            let d = edit.mkdir(root, "dir2", 0o755)?;
+            Ok((o, d))
+        })
+        .expect("setup hardlink");
+    assert_eq!(vol.getattr(orig).expect("orig attr").nlink, 2);
+
+    // Same-parent rename overwrite must decrement nlink 2 -> 1 without freeing data.
+    vol.transaction(|edit| {
+        let other = edit.create(root, "other", 0o644)?;
+        edit.write(other, 0, b"replacement")?;
+        edit.rename(root, "other", root, "orig", false)
+    })
+    .expect("same-parent rename over hardlink");
+    assert_eq!(vol.lookup(root, "alias"), Ok(orig));
+    assert_eq!(vol.getattr(orig).expect("orig after same").nlink, 1);
+    assert_eq!(
+        vol.read(orig, 0, 15).expect("read surviving link"),
+        b"shared-hardlink"
+    );
+    assert_eq!(
+        vol.getxattr(orig, "user.tag").expect("xattr surviving"),
+        remote.as_slice()
+    );
+    vol.fsck_invariants().expect("fsck after same-parent");
+
+    // Cross-parent rename overwrite must also decrement nlink 2 -> 1 safely.
+    vol.transaction(|edit| {
+        edit.link(orig, dir2, "cross")?;
+        let other2 = edit.create(root, "other2", 0o644)?;
+        edit.write(other2, 0, b"cross-repl")?;
+        edit.rename(root, "other2", dir2, "cross", false)
+    })
+    .expect("cross-parent rename over hardlink");
+    assert_eq!(vol.lookup(root, "alias"), Ok(orig));
+    assert_eq!(vol.getattr(orig).expect("orig after cross").nlink, 1);
+    assert_eq!(
+        vol.read(orig, 0, 15).expect("read after cross"),
+        b"shared-hardlink"
+    );
+    assert_eq!(
+        vol.getxattr(orig, "user.tag").expect("xattr after cross"),
+        remote.as_slice()
+    );
+
+    // Remove remaining entries and verify exact space/inode reclamation.
+    vol.transaction(|edit| {
+        edit.unlink(root, "alias")?;
+        edit.unlink(root, "orig")?;
+        edit.unlink(dir2, "cross")?;
+        edit.unlink(root, "dir2")
+    })
+    .expect("cleanup");
+    assert_eq!(vol.statfs().expect("statfs after cleanup"), empty);
     vol.fsck_invariants().expect("final fsck");
 }
