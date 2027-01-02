@@ -95,14 +95,23 @@ Measured inside a **virtualized / nested L1 QEMU/KVM guest** (not bare-metal Cyr
 | `KVM_CAP_NR_VCPUS` | `8` | - | - | Virtualized / nested L1 KVM probe |
 | `QEMU_KVM_SMP2_RUNNING` | `OK` | - | - | Virtualized / nested L1 L2 SMP check |
 
-### `fs-xfs` Decomposition Progress (`DAB-3707`, Slices 1-4/9)
+### `fs-xfs` Decomposition Progress (`DAB-3707`, Slices 1-7/9 Merged)
 
-| Slice | Ticket | PR | Status | Scope |
-| --- | --- | --- | --- | --- |
-| 1/9 | `DAB-3709` | `#395` | Merged | Hardened low-level v5 format parsers |
-| 2/9 | `DAB-3710` | `#403` | Merged | Hardened `btree`, `dir2`, and `xattr` codecs |
-| 3/9 | `DAB-3711` | `#420` | Open (rebased `893820d9`) | Hardened XLOG recovery module |
-| 4/9 | `DAB-3712` | `#421` | Open (rebased `bd29ff2e`) | AG B+tree validator and `bmbt`/`dir3` layout helpers |
+| Slice | Ticket | PR | Commit | Status | Scope |
+| --- | --- | --- | --- | --- | --- |
+| 1/9 | `DAB-3709` | `#395` | `c78c69a7` | Merged | Hardened low-level v5 format parsers |
+| 2/9 | `DAB-3710` | `#403` | `5396511b` | Merged | Hardened `btree`, `dir2`, and `xattr` codecs |
+| 3/9 | `DAB-3711` | `#420` | `2692a596` | Merged | Hardened XLOG recovery module |
+| 4/9 | `DAB-3712` | `#421` | `ba362a96` | Merged | AG B+tree validator and `bmbt`/`dir3` layout helpers |
+| 5/9 | `DAB-3713` | `#425` | `08aa0aa4` | Merged | Pure-safe ownership ledger and bounded `WriteBatch` |
+| 6/9 | `DAB-3714` | `#426` | `125b73ee` | Merged | Hardened native v5 `xattr` module |
+| 7/9 | `DAB-3715` | `#427` | `cde62497` | Merged | Hardened `quota` and `realtime` core |
+
+### `x86_64` Syscall Fast-Path Extension (`#424`)
+
+Merged on `master` (`#424`, `21cfb330`): extended the guarded synchronous
+`x86_64` syscall fast path beyond `getpid`/`getppid` to `getpgrp`, `getpgid(0)`,
+`getsid(0)`, and `sched_getscheduler(0)`.
 
 ### Recent Wave 53-67 Highlights & Published Benchmarks
 
