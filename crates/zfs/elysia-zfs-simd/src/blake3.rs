@@ -55,7 +55,7 @@ pub fn blake3_hash_simd(input: &[u8], caps: CpuSimdCaps) -> [u8; 32] {
 #[inline]
 fn zeroize_u32s(buf: &mut [u32]) {
     buf.fill(0);
-    core::hint::black_box(buf.as_slice());
+    core::hint::black_box(&*buf);
     core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
 

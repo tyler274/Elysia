@@ -22,7 +22,7 @@ pub const fn validate_gcm_payload_len(len: u64) -> bool {
 #[inline]
 fn zeroize_bytes(buf: &mut [u8]) {
     buf.fill(0);
-    core::hint::black_box(buf.as_slice());
+    core::hint::black_box(&*buf);
     core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
 
@@ -131,8 +131,8 @@ mod hw {
     use elysia_zfs::crypto::ct_eq_16;
 
     #[inline]
-    fn zeroize_m128i_keys(rk: &mut [__m128i; 15]) {
-        rk.fill(_mm_setzero_si128());
+    fn zeroize_m128i_keys(rk: &mut [__m128i; 15], zero: __m128i) {
+        rk.fill(zero);
         core::hint::black_box(&*rk);
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
@@ -432,28 +432,27 @@ mod hw {
         pt: &[u8],
         ct_out: &mut [u8],
     ) -> [u8; 16] {
+        let mut j0 = [0u8; 16];
+        j0[..12].copy_from_slice(iv);
+        j0[15] = 1;
         // SAFETY: This function enables `aes,pclmulqdq,sse4.1,ssse3` via
         // `#[target_feature]`; callers ensure `pt.len() == ct_out.len()` and
         // `j0`/`mask` are 16-byte buffers.
-        let (mut rk, tag) = unsafe {
+        let (mut rk, zero, mut tag, mask) = unsafe {
+            let zero = _mm_setzero_si128();
             let rk = expand_aes256_keys(key);
-            let h_be = aes256_encrypt_block(&rk, _mm_setzero_si128());
+            let h_be = aes256_encrypt_block(&rk, zero);
             ctr_xor_aesni(&rk, iv, 2, pt, ct_out);
-
-            let mut j0 = [0u8; 16];
-            j0[..12].copy_from_slice(iv);
-            j0[15] = 1;
             let j0_enc = aes256_encrypt_block(&rk, _mm_loadu_si128(j0.as_ptr().cast()));
             let mut mask = [0u8; 16];
             _mm_storeu_si128(mask.as_mut_ptr().cast(), j0_enc);
-
-            let mut tag = compute_ghash(h_be, aad, ct_out);
-            for i in 0..16 {
-                tag[i] ^= mask[i];
-            }
-            (rk, tag)
+            let tag = compute_ghash(h_be, aad, ct_out);
+            (rk, zero, tag, mask)
         };
-        zeroize_m128i_keys(&mut rk);
+        zeroize_m128i_keys(&mut rk, zero);
+        for i in 0..16 {
+            tag[i] ^= mask[i];
+        }
         tag
     }
 
@@ -469,20 +468,19 @@ mod hw {
         tag: &[u8; 16],
         pt_out: &mut [u8],
     ) -> bool {
+        let mut j0 = [0u8; 16];
+        j0[..12].copy_from_slice(iv);
+        j0[15] = 1;
         // SAFETY: This function enables `aes,pclmulqdq,sse4.1,ssse3` via
         // `#[target_feature]`; callers ensure `ct.len() == pt_out.len()` and
         // `j0`/`mask` are 16-byte buffers.
-        let (mut rk, ok) = unsafe {
+        let (mut rk, zero, ok) = unsafe {
+            let zero = _mm_setzero_si128();
             let rk = expand_aes256_keys(key);
-            let h_be = aes256_encrypt_block(&rk, _mm_setzero_si128());
-
-            let mut j0 = [0u8; 16];
-            j0[..12].copy_from_slice(iv);
-            j0[15] = 1;
+            let h_be = aes256_encrypt_block(&rk, zero);
             let j0_enc = aes256_encrypt_block(&rk, _mm_loadu_si128(j0.as_ptr().cast()));
             let mut mask = [0u8; 16];
             _mm_storeu_si128(mask.as_mut_ptr().cast(), j0_enc);
-
             let mut expected = compute_ghash(h_be, aad, ct);
             for i in 0..16 {
                 expected[i] ^= mask[i];
@@ -491,9 +489,9 @@ mod hw {
             if ok {
                 ctr_xor_aesni(&rk, iv, 2, ct, pt_out);
             }
-            (rk, ok)
+            (rk, zero, ok)
         };
-        zeroize_m128i_keys(&mut rk);
+        zeroize_m128i_keys(&mut rk, zero);
         ok
     }
 
@@ -511,27 +509,26 @@ mod hw {
         pt: &[u8],
         ct_out: &mut [u8],
     ) -> [u8; 16] {
+        let mut j0 = [0u8; 16];
+        j0[..12].copy_from_slice(iv);
+        j0[15] = 1;
         // SAFETY: This function enables the full VAES/AVX-512/AES-NI/PCLMULQDQ
         // feature set via `#[target_feature]`; callers ensure `pt.len() == ct_out.len()`.
-        let (mut rk, tag) = unsafe {
+        let (mut rk, zero, mut tag, mask) = unsafe {
+            let zero = _mm_setzero_si128();
             let rk = expand_aes256_keys(key);
-            let h_be = aes256_encrypt_block(&rk, _mm_setzero_si128());
+            let h_be = aes256_encrypt_block(&rk, zero);
             ctr_xor_vaes(&rk, iv, pt, ct_out);
-
-            let mut j0 = [0u8; 16];
-            j0[..12].copy_from_slice(iv);
-            j0[15] = 1;
             let j0_enc = aes256_encrypt_block(&rk, _mm_loadu_si128(j0.as_ptr().cast()));
             let mut mask = [0u8; 16];
             _mm_storeu_si128(mask.as_mut_ptr().cast(), j0_enc);
-
-            let mut tag = compute_ghash(h_be, aad, ct_out);
-            for i in 0..16 {
-                tag[i] ^= mask[i];
-            }
-            (rk, tag)
+            let tag = compute_ghash(h_be, aad, ct_out);
+            (rk, zero, tag, mask)
         };
-        zeroize_m128i_keys(&mut rk);
+        zeroize_m128i_keys(&mut rk, zero);
+        for i in 0..16 {
+            tag[i] ^= mask[i];
+        }
         tag
     }
 
@@ -550,19 +547,18 @@ mod hw {
         tag: &[u8; 16],
         pt_out: &mut [u8],
     ) -> bool {
+        let mut j0 = [0u8; 16];
+        j0[..12].copy_from_slice(iv);
+        j0[15] = 1;
         // SAFETY: This function enables the full VAES/AVX-512/AES-NI/PCLMULQDQ
         // feature set via `#[target_feature]`; callers ensure `ct.len() == pt_out.len()`.
-        let (mut rk, ok) = unsafe {
+        let (mut rk, zero, ok) = unsafe {
+            let zero = _mm_setzero_si128();
             let rk = expand_aes256_keys(key);
-            let h_be = aes256_encrypt_block(&rk, _mm_setzero_si128());
-
-            let mut j0 = [0u8; 16];
-            j0[..12].copy_from_slice(iv);
-            j0[15] = 1;
+            let h_be = aes256_encrypt_block(&rk, zero);
             let j0_enc = aes256_encrypt_block(&rk, _mm_loadu_si128(j0.as_ptr().cast()));
             let mut mask = [0u8; 16];
             _mm_storeu_si128(mask.as_mut_ptr().cast(), j0_enc);
-
             let mut expected = compute_ghash(h_be, aad, ct);
             for i in 0..16 {
                 expected[i] ^= mask[i];
@@ -571,9 +567,9 @@ mod hw {
             if ok {
                 ctr_xor_vaes(&rk, iv, ct, pt_out);
             }
-            (rk, ok)
+            (rk, zero, ok)
         };
-        zeroize_m128i_keys(&mut rk);
+        zeroize_m128i_keys(&mut rk, zero);
         ok
     }
 }
