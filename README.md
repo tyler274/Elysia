@@ -79,19 +79,30 @@ Monotonic CI ratchets ([`formal/proof-ratchet.json`](formal/proof-ratchet.json) 
 * **Lean 4** ATG formal certificate ([`crates/sched/elysia-atg-cyrene-sim/proofs/lean/AtgCyreneCertificate.lean`](crates/sched/elysia-atg-cyrene-sim/proofs/lean/AtgCyreneCertificate.lean))
 * **TCB `unsafe` safety ratchet:** **`140/148` (`94.5%`) `#![forbid(unsafe_code)]` crate share** (target `88%`) and **`489,843/626,104` (`78.2%`) LOC share** (recorded `78%`, target `88%`) enforced automatically in CI.
 
-### Live Nested-L1 Baseline (`Elysia@1fa93d6b`)
+### Live Nested-L1 Baseline (`Elysia@1fa93d6b` -> `Elysia@c9434aba`)
 
 Measured inside a **virtualized / nested L1 QEMU/KVM guest** (not bare-metal Cyrene):
 
-| Metric | Value | Scope |
-| --- | --- | --- |
-| Boot time | `28.056s` | Virtualized / nested L1 |
-| Enumerated PCI devices | `9` | Virtualized / nested L1 |
-| `c_getpid` | `7,489.5 ns` | Virtualized / nested L1 microbench |
-| `c_stat_proc_self_stat` | `38,370.8 ns` | Virtualized / nested L1 microbench |
-| `KVM_CAP_INTERNAL_ERROR_DATA` | `1` | Virtualized / nested L1 KVM probe |
-| `KVM_CAP_NR_VCPUS` | `8` | Virtualized / nested L1 KVM probe |
-| `QEMU_KVM_SMP2_RUNNING` | `OK` | Virtualized / nested L1 L2 SMP check |
+| Metric | `Elysia@1fa93d6b` | `Elysia@5edbf152` | `Elysia@c9434aba` | Delta / Speedup |
+| --- | ---: | ---: | ---: | --- |
+| Boot time | `28.056s` | `16.079s` | - | **`-42.7%`** (`1fa93d6b` -> `5edbf152`) |
+| `c_getpid` | `7,489.5 ns` | - | **`60.9 ns`** | **`-99.2%`** (`125.4x` vs fast-path baseline) |
+| `c_raw_getpid` | - | - | **`76.3 ns`** | **`100.1x`** vs fast-path baseline |
+| `c_stat_proc_self_stat` | `38,370.8 ns` | `20,981.4 ns` | **`19,106.1 ns`** | **`-50.2%` (`2.01x`)** vs `1fa93d6b` |
+| `openat2("/run/../run/resolvconf")` | - | `4/4 PASS` | **`OK`** | Virtualized / nested L1 |
+| Enumerated PCI devices | `9` | - | - | Virtualized / nested L1 |
+| `KVM_CAP_INTERNAL_ERROR_DATA` | `1` | - | - | Virtualized / nested L1 KVM probe |
+| `KVM_CAP_NR_VCPUS` | `8` | - | - | Virtualized / nested L1 KVM probe |
+| `QEMU_KVM_SMP2_RUNNING` | `OK` | - | - | Virtualized / nested L1 L2 SMP check |
+
+### `fs-xfs` Decomposition Progress (`DAB-3707`, Slices 1-4/9)
+
+| Slice | Ticket | PR | Status | Scope |
+| --- | --- | --- | --- | --- |
+| 1/9 | `DAB-3709` | `#395` | Merged | Hardened low-level v5 format parsers |
+| 2/9 | `DAB-3710` | `#403` | Merged | Hardened `btree`, `dir2`, and `xattr` codecs |
+| 3/9 | `DAB-3711` | `#420` | Open (rebased `893820d9`) | Hardened XLOG recovery module |
+| 4/9 | `DAB-3712` | `#421` | Open (rebased `bd29ff2e`) | AG B+tree validator and `bmbt`/`dir3` layout helpers |
 
 ### Recent Wave 53-67 Highlights & Published Benchmarks
 
