@@ -9,5 +9,6 @@
 #![warn(missing_docs)]
 
 pub mod caps;
+pub mod fast_syscall;
 pub mod ids;
 pub mod signal;

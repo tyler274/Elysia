@@ -8,7 +8,11 @@ use core::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use elysia_lib::memory::address::VA;
+use elysia_lib::{
+    arch::x86_64::exception::{self, exception_name},
+    memory::address::VA,
+    proc::fast_syscall::{self, FastPathGuardState, FastPathSyscall},
+};
 
 use crate::{
     arch::Arch,
@@ -122,14 +126,13 @@ impl crate::arch::UserContextOps for X86_64ExceptionState {
 
 impl Display for X86_64ExceptionState {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        writeln!(f, "RAX: 0x{:016x}, RBX: 0x{:016x}", self.rax, self.rbx)?;
-        writeln!(f, "RCX: 0x{:016x}, RDX: 0x{:016x}", self.rcx, self.rdx)?;
-        writeln!(f, "RSI: 0x{:016x}, RDI: 0x{:016x}", self.rsi, self.rdi)?;
-        writeln!(f, "RBP: 0x{:016x}, RSP: 0x{:016x}", self.rbp, self.rsp)?;
-        writeln!(f, "R8:  0x{:016x}, R9:  0x{:016x}", self.r8, self.r9)?;
-        writeln!(f, "R10: 0x{:016x}, R11: 0x{:016x}", self.r10, self.r11)?;
-        writeln!(f, "R12: 0x{:016x}, R13: 0x{:016x}", self.r12, self.r13)?;
-        writeln!(f, "R14: 0x{:016x}, R15: 0x{:016x}", self.r14, self.r15)?;
+        exception::fmt_gpr_pairs(
+            f,
+            &[
+                self.rax, self.rbx, self.rcx, self.rdx, self.rsi, self.rdi, self.rbp, self.rsp,
+                self.r8, self.r9, self.r10, self.r11, self.r12, self.r13, self.r14, self.r15,
+            ],
+        )?;
         writeln!(
             f,
             "RIP: 0x{:016x}, CS: 0x{:04x}, RFLAGS: 0x{:016x}, SS: 0x{:04x}, FSBASE: 0x{:016x}",
@@ -307,6 +310,64 @@ pub unsafe fn enter_userspace(frame: *mut X86_64ExceptionState) -> ! {
     }
 }
 
+#[inline]
+fn is_frame_sysret_safe(f: &X86_64ExceptionState) -> bool {
+    let (ucs, uds, lim) = (USER_CS as u64, USER_DS as u64, USER_VA_LIMIT as u64);
+    fast_syscall::is_sysret_safe(
+        f.rip, f.rcx, f.rflags, f.r11, f.cs, f.ss, ucs, uds, RFLAGS_TF, lim,
+    )
+}
+
+fn try_fast_syscall(f: &mut X86_64ExceptionState) -> bool {
+    let Some(sc) = fast_syscall::classify_x86_64_fast_syscall(f.orig_rax) else {
+        return false;
+    };
+    let can_sysret = is_frame_sysret_safe(f);
+    let trace_syscalls = debug::trace_syscalls_enabled();
+    if !can_sysret || trace_syscalls {
+        return false;
+    }
+    let work = crate::sched::current_work();
+    let task = &work.task.t_shared;
+    let has_pending_signals =
+        task.pending_signals.load().bits() != 0 || task.process.pending_signals.load().bits() != 0;
+    let exiting = work.state.load(Ordering::Acquire).is_finished()
+        || *task.process.state.lock_save_irq()
+            == crate::process::thread_group::ProcessState::Exiting;
+    let guard = FastPathGuardState {
+        sud_armed: task.sud_armed.load(Ordering::Acquire),
+        ptrace_active: task.ptrace_active.load(Ordering::Acquire),
+        seccomp_mode: task.seccomp_mode.load(Ordering::Acquire),
+        yield_requested: crate::sched::yield_requested(),
+        has_pending_signals,
+        exiting,
+        has_recovered_ctx: task.has_recovered_ctx.is_set(),
+        trace_syscalls,
+        has_pid_ns: task.pid_ns.is_some(),
+        is_idle: task.is_idle_task(),
+        can_sysret,
+    };
+    if !fast_syscall::can_use_fast_path(guard) {
+        return false;
+    }
+    f.rax = match sc {
+        FastPathSyscall::GetPid => task.process.tgid.value() as u64,
+        FastPathSyscall::GetTid => task.tid.value() as u64,
+        FastPathSyscall::GetPpid => task
+            .process
+            .parent
+            .lock_save_irq()
+            .as_ref()
+            .and_then(|p| p.upgrade())
+            .map_or(0, |p| p.tgid.value()) as u64,
+        FastPathSyscall::GetUid => u32::from(task.creds.lock_save_irq().uid()) as u64,
+        FastPathSyscall::GetGid => u32::from(task.creds.lock_save_irq().gid()) as u64,
+        FastPathSyscall::GetEuid => u32::from(task.creds.lock_save_irq().euid()) as u64,
+        FastPathSyscall::GetEgid => u32::from(task.creds.lock_save_irq().egid()) as u64,
+    };
+    true
+}
+
 /// Rust `SYSCALL` handler invoked from `__x86_64_syscall_entry` (`stubs.S`).
 ///
 /// Returns `1` if the assembly stub may use the fast `sysretq` path, or `0` to
@@ -316,15 +377,19 @@ pub unsafe fn enter_userspace(frame: *mut X86_64ExceptionState) -> ! {
 extern "C" fn x86_64_syscall_handler(frame_ptr: *mut X86_64ExceptionState) -> u64 {
     tlb::enter_kernel();
 
-    // Capture the user's current `IA32_FS_BASE` and x87/SSE state into the saved frame.
-    let fs_base = cpu_ops::read_fs_base();
     // SAFETY: `stubs.S` passes a valid, uniquely owned, 64-byte-aligned
     // `X86_64ExceptionState` on the current task's kernel stack.
-    unsafe {
-        (*frame_ptr).fs_base = fs_base;
-        (*frame_ptr)._fpu_pad = [0; 2];
-        save_fpu_state(&mut (*frame_ptr).fpu);
+    let fast_frame = unsafe { &mut *frame_ptr };
+    if try_fast_syscall(fast_frame) {
+        tlb::prepare_return_to_userspace();
+        return 1;
     }
+
+    // Capture the user's current `IA32_FS_BASE` and x87/SSE state into the saved frame.
+    let fs_base = cpu_ops::read_fs_base();
+    fast_frame.fs_base = fs_base;
+    fast_frame._fpu_pad = [0; 2];
+    save_fpu_state(&mut fast_frame.fpu);
 
     // SAFETY: Entered from Ring 3; no in-flight kernel work can concurrently access `OwnedTask`.
     let mut ctx = unsafe { ProcessCtx::from_current() };
@@ -343,41 +408,10 @@ extern "C" fn x86_64_syscall_handler(frame_ptr: *mut X86_64ExceptionState) -> u6
     cpu_ops::write_fs_base(frame.fs_base);
     restore_fpu_state(&frame.fpu);
 
-    // Use fast `sysretq` only when all Intel/AMD safety preconditions hold:
-    // canonical lower-half user RIP, standard user CS/SS, no TF, and RCX/R11 match RIP/RFLAGS.
-    let can_sysret = frame.rip == frame.rcx
-        && frame.rflags == frame.r11
-        && frame.cs == USER_CS as u64
-        && frame.ss == USER_DS as u64
-        && (frame.rflags & RFLAGS_TF) == 0
-        && (frame.rip as usize) < USER_VA_LIMIT;
+    let can_sysret = is_frame_sysret_safe(frame);
 
     tlb::prepare_return_to_userspace();
     u64::from(can_sysret)
-}
-
-fn exception_name(vector: u64) -> &'static str {
-    match vector {
-        0 => "#DE Divide Error",
-        1 => "#DB Debug",
-        2 => "NMI",
-        3 => "#BP Breakpoint",
-        4 => "#OF Overflow",
-        5 => "#BR Bound Range Exceeded",
-        6 => "#UD Invalid Opcode",
-        7 => "#NM Device Not Available",
-        8 => "#DF Double Fault",
-        10 => "#TS Invalid TSS",
-        11 => "#NP Segment Not Present",
-        12 => "#SS Stack-Segment Fault",
-        13 => "#GP General Protection Fault",
-        14 => "#PF Page Fault",
-        16 => "#MF x87 FPU Error",
-        17 => "#AC Alignment Check",
-        18 => "#MC Machine Check",
-        19 => "#XM SIMD Floating-Point",
-        _ => "CPU Exception",
-    }
 }
 
 /// Rust CPU exception and hardware IRQ dispatcher invoked by `stubs.S`.
@@ -516,38 +550,21 @@ extern "C" fn x86_64_exception_handler(frame: &mut X86_64ExceptionFrame) {
         return;
     }
 
-    let cr2 = read_cr2();
-    let cr3 = read_cr3();
-    serial::emergency_write_fmt(format_args!(
-        "\n=== FATAL x86_64 EXCEPTION: {} (vector={}, err=0x{:x}) ===\n",
-        exception_name(frame.vector),
-        frame.vector,
-        frame.error_code
-    ));
-    serial::emergency_write_fmt(format_args!(
-        "RIP: 0x{:016x}  CS:  0x{:04x}  RFLAGS: 0x{:016x}\n",
-        frame.rip, frame.cs, frame.rflags
-    ));
-    serial::emergency_write_fmt(format_args!(
-        "RSP: 0x{:016x}  SS:  0x{:04x}  CR2: 0x{:016x}  CR3: 0x{:016x}\n",
-        frame.rsp, frame.ss, cr2, cr3
-    ));
-    serial::emergency_write_fmt(format_args!(
-        "RAX: 0x{:016x}  RBX: 0x{:016x}  RCX: 0x{:016x}  RDX: 0x{:016x}\n",
-        frame.rax, frame.rbx, frame.rcx, frame.rdx
-    ));
-    serial::emergency_write_fmt(format_args!(
-        "RSI: 0x{:016x}  RDI: 0x{:016x}  RBP: 0x{:016x}  R8:  0x{:016x}\n",
-        frame.rsi, frame.rdi, frame.rbp, frame.r8
-    ));
-    serial::emergency_write_fmt(format_args!(
-        "R9:  0x{:016x}  R10: 0x{:016x}  R11: 0x{:016x}  R12: 0x{:016x}\n",
-        frame.r9, frame.r10, frame.r11, frame.r12
-    ));
-    serial::emergency_write_fmt(format_args!(
-        "R13: 0x{:016x}  R14: 0x{:016x}  R15: 0x{:016x}\n",
-        frame.r13, frame.r14, frame.r15
-    ));
+    let sys = [
+        frame.rip,
+        frame.cs,
+        frame.rflags,
+        frame.rsp,
+        frame.ss,
+        read_cr2(),
+        read_cr3(),
+    ];
+    let gprs = [
+        frame.rax, frame.rbx, frame.rcx, frame.rdx, frame.rsi, frame.rdi, frame.rbp, frame.r8,
+        frame.r9, frame.r10, frame.r11, frame.r12, frame.r13, frame.r14, frame.r15,
+    ];
+    let dump = exception::fatal_dump_fmt(frame.vector, frame.error_code, sys, gprs);
+    serial::emergency_write_fmt(format_args!("{dump}"));
 
     const DUMP_WORDS: usize = 8;
     if frame.rsp != 0
