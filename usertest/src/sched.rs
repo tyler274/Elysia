@@ -106,14 +106,10 @@ fn test_cbs_runtime_contention() {
             let progress = &work[i];
             let stopped = &stop;
             scope.spawn(move || {
-                let part = unsafe {
-                    libc::syscall(libc::SYS_prctl, PARTITION_ACL, 3u64, 0u64, 0u64, 0u64)
-                };
+                let part = crate::sys::prctl_syscall(PARTITION_ACL, 3u64, 0u64, 0u64, 0u64);
                 assert!(part > 0);
                 assert_eq!(
-                    unsafe {
-                        libc::syscall(libc::SYS_prctl, SET_CBS_BUDGET, budget, period, 0u64, 0u64)
-                    },
+                    crate::sys::prctl_syscall(SET_CBS_BUDGET, budget, period, 0u64, 0u64),
                     0
                 );
                 if i == 1 {
@@ -234,13 +230,10 @@ fn test_cbs_runtime() {
         let progress = progress.clone();
         let partition = partition.clone();
         thread::spawn(move || {
-            let id =
-                unsafe { libc::syscall(libc::SYS_prctl, PARTITION_ACL, 3u64, 0u64, 0u64, 0u64) };
+            let id = crate::sys::prctl_syscall(PARTITION_ACL, 3u64, 0u64, 0u64, 0u64);
             assert!(id > 0);
             assert_eq!(
-                unsafe {
-                    libc::syscall(libc::SYS_prctl, SET_CBS_BUDGET, BUDGET, PERIOD, 0u64, 0u64)
-                },
+                crate::sys::prctl_syscall(SET_CBS_BUDGET, BUDGET, PERIOD, 0u64, 0u64),
                 0
             );
             partition.store(id as u64, SeqCst);
@@ -317,16 +310,7 @@ fn test_cbs_runtime_idle_refill() {
     const SET_CBS_BUDGET: u64 = 0x4d4f_5358;
     let start = Instant::now();
     assert_eq!(
-        unsafe {
-            libc::syscall(
-                libc::SYS_prctl,
-                SET_CBS_BUDGET,
-                30_000_000u64,
-                300_000_000u64,
-                0u64,
-                0u64,
-            )
-        },
+        crate::sys::prctl_syscall(SET_CBS_BUDGET, 30_000_000u64, 300_000_000u64, 0u64, 0u64),
         0
     );
     let mut previous = start.elapsed();
@@ -364,16 +348,7 @@ fn test_cbs_runtime_remote_refill() {
         let stop = stop.clone();
         thread::spawn(move || {
             assert_eq!(
-                unsafe {
-                    libc::syscall(
-                        libc::SYS_prctl,
-                        SET_CBS_BUDGET,
-                        BUDGET,
-                        2_000_000_000u64,
-                        0u64,
-                        0u64,
-                    )
-                },
+                crate::sys::prctl_syscall(SET_CBS_BUDGET, BUDGET, 2_000_000_000u64, 0u64, 0u64),
                 0
             );
             tid.store(unsafe { libc::syscall(libc::SYS_gettid) } as u64, SeqCst);

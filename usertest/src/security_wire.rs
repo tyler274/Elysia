@@ -10,7 +10,7 @@ const PR_ELYSIA_VMM_NESTED_PROBE: u64 = 0x454c_5904;
 const PR_ELYSIA_SECURITY_SELFTEST: u64 = 0x454c_5905;
 
 fn prctl_call(op: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> i64 {
-    unsafe { libc::syscall(libc::SYS_prctl, op, a1, a2, a3, a4) as i64 }
+    crate::sys::prctl_syscall(op, a1, a2, a3, a4)
 }
 
 fn test_oci_sandbox_lifecycle() {
@@ -54,7 +54,7 @@ fn test_zfs_container_lease_auto_reap_on_exit() {
     let mut fds = [0i32; 2];
     assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
 
-    let pid = unsafe { libc::fork() };
+    let pid = crate::sys::fork();
     assert!(pid >= 0, "fork failed");
     if pid == 0 {
         unsafe { libc::close(fds[0]) };
@@ -83,7 +83,7 @@ fn test_zfs_container_lease_auto_reap_on_exit() {
     assert_eq!(n as usize, core::mem::size_of_val(&pair));
 
     let mut status = 0;
-    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    assert_eq!(crate::sys::waitpid(pid, &mut status, 0), pid);
     assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
 
     // Ephemeral lease must be auto-reaped (`Reaped` == 5); persistent must be `Retained` (6).

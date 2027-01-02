@@ -85,7 +85,7 @@ fn expect_error(ret: libc::c_long, errno: i32) {
 fn wait_child(pid: i32) {
     let mut status = 0;
     loop {
-        let ret = unsafe { libc::waitpid(pid, &mut status, 0) };
+        let ret = crate::sys::waitpid(pid, &mut status, 0);
         if ret == pid {
             break;
         }
@@ -233,7 +233,7 @@ fn test_pidfd_statfs_lifetime_and_fork() {
     assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
     let read = own_fd(pipe[0]);
     let write = own_fd(pipe[1]);
-    let child = unsafe { libc::fork() };
+    let child = crate::sys::fork();
     assert!(child >= 0);
     if child == 0 {
         unsafe {
@@ -279,7 +279,7 @@ fn test_pidfd_statfs_other_process_fd_table() {
     let ready_w = own_fd(ready[1]);
     let done_r = own_fd(done[0]);
     let done_w = own_fd(done[1]);
-    let child = unsafe { libc::fork() };
+    let child = crate::sys::fork();
     assert!(child >= 0);
     if child == 0 {
         unsafe {

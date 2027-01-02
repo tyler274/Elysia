@@ -106,7 +106,7 @@ pub fn test_unix_socket_fork_msg_passing() {
         panic!("Server listen failed");
     }
 
-    let pid = unsafe { libc::fork() };
+    let pid = crate::sys::fork();
     if pid < 0 {
         panic!("fork failed");
     }
@@ -167,7 +167,7 @@ pub fn test_unix_socket_fork_msg_passing() {
 
         // Wait for child
         let mut status = 0;
-        unsafe { libc::waitpid(pid, &mut status, 0) };
+        crate::sys::waitpid(pid, &mut status, 0);
         if !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
             panic!("Client process did not exit cleanly");
         }
