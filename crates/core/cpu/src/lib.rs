@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod arm64_esr;
 pub mod arm64_sigframe;
 pub mod cpu_features;
 pub mod fast_veh;
