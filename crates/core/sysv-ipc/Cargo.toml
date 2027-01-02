@@ -1,0 +1,20 @@
+[package]
+name = "elysia-sysv-ipc"
+version = "0.1.1"
+edition = "2024"
+description = "Pure-safe no_std System V IPC semaphore sets and shared-memory metadata table with SEM_UNDO and deferred IPC_RMID"
+license = "MIT"
+repository = "https://github.com/tyler274/Elysia"
+readme = "README.md"
+
+[lib]
+name = "sysv_ipc"
+path = "src/lib.rs"
+
+[dependencies]
+
+[target.'cfg(loom)'.dependencies]
+loom = { workspace = true }
+
+[lints]
+workspace = true

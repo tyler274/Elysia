@@ -525,6 +525,7 @@ dependencies = [
  "elysia-stat",
  "elysia-stat-abi",
  "elysia-statfs-abi",
+ "elysia-sysv-ipc",
  "elysia-timerfd",
  "elysia-tmr-oracle",
  "elysia-ttd-core",
@@ -1317,6 +1318,13 @@ dependencies = [
  "loom",
  "proptest",
  "tokio",
+]
+
+[[package]]
+name = "elysia-sysv-ipc"
+version = "0.1.1"
+dependencies = [
+ "loom",
 ]
 
 [[package]]
