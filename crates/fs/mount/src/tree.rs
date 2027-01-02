@@ -1472,6 +1472,26 @@ mod tests {
     }
 
     #[test]
+    fn mount_map_is_mount_root_in_distinguishes_parent_and_bind_child() {
+        let mut map = MountMap::new();
+        let root = map.set_root((10, 2), "root").unwrap();
+        let run = map.attach(root, (10, 6), (17, 1), "run", false).unwrap().0;
+        let _ = map
+            .bind_from(root, run, (17, 99), (10, 2), "mr", true, |v| *v)
+            .unwrap();
+        let (mr, _) = map.child(run, (17, 99)).unwrap();
+        let (mr_run, _) = map.child(mr, (10, 6)).unwrap();
+
+        assert!(map.is_mount_root_in((17, 1), run));
+        assert!(!map.is_mount_root_in((17, 1), root));
+        assert!(map.is_mount_root_in((17, 1), mr_run));
+        assert!(!map.is_mount_root_in((17, 1), mr));
+        assert!(!map.is_mount_root_in((17, 42), run));
+        assert_ne!(mr_run, mr);
+        assert_ne!(mr_run, run);
+    }
+
+    #[test]
     fn mount_map_rebase_bind_move_and_pivot_to_root() {
         assert_eq!(
             rebase_mount_path("/", "/run/systemd/mount-rootfs", "/sys/fs/cgroup"),
