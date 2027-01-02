@@ -1013,15 +1013,6 @@ impl VFS {
         cur
     }
 
-    fn push_split_rev(out: &mut Vec<alloc::string::String>, s: &str) {
-        out.extend(
-            s.split('/')
-                .filter(|c| !c.is_empty())
-                .map(ToOwned::to_owned)
-                .rev(),
-        );
-    }
-
     async fn walk(
         &self,
         path: &Path,
@@ -1047,26 +1038,31 @@ impl VFS {
     ) -> Result<(Vec<Arc<dyn Inode>>, Option<Arc<OpenFile>>, u64)> {
         let mut chain = Vec::new();
         let mut mount_stack: Vec<(u64, Arc<dyn Inode>)> = Vec::new();
-        let mut current_inode = root;
-        let mut cur_mnt = start_mnt;
-        let mut symlink_count = 0;
-        let mut components = Vec::new();
-        Self::push_split_rev(&mut components, path.as_str());
+        let (mut current_inode, mut cur_ft) = (root, None::<FileType>);
+        let (mut cur_mnt, mut symlink_count) = (start_mnt, 0);
+        let mut components = elysia_lib::fs::path::PathWalkStack::new(path);
 
-        while let Some(component) = components.pop() {
-            let prev_mnt = cur_mnt;
-            let prev_inode = current_inode.clone();
+        while let Some(comp) = components.pop_next() {
+            let (prev_mnt, prev_id, prev_inode) =
+                (cur_mnt, current_inode.id(), current_inode.clone());
             current_inode = self.enter_mount(current_inode, &mut cur_mnt, &mut chain, task);
             if cur_mnt != prev_mnt {
                 mount_stack.push((prev_mnt, prev_inode));
             }
-            if current_inode.getattr().await?.file_type != FileType::Directory {
+            cur_ft = cur_ft.filter(|_| cur_mnt == prev_mnt && current_inode.id() == prev_id);
+            if cur_ft.is_none() {
+                cur_ft = Some(current_inode.getattr().await?.file_type);
+            }
+            if cur_ft != Some(FileType::Directory) {
                 return Err(FsError::NotADirectory.into());
             }
+            let component = comp.as_str();
             if component == "." {
+                components.restore_remainder(comp);
                 continue;
             }
-            if component == ".." {
+            let is_dotdot = component == "..";
+            if is_dotdot {
                 while let Some(&(pm, _)) = mount_stack.last() {
                     if !self.is_mount_root_in(current_inode.id(), cur_mnt, task) {
                         break;
@@ -1077,11 +1073,11 @@ impl VFS {
                         break;
                     }
                     let (_, mp_inode) = mount_stack.pop().unwrap();
-                    cur_mnt = pm;
-                    current_inode = mp_inode;
+                    (cur_mnt, current_inode, cur_ft) = (pm, mp_inode, None);
                 }
             }
-            let next_inode = current_inode.lookup(&component).await?;
+            let next_inode = current_inode.lookup(component).await?;
+            components.restore_remainder(comp);
             let attr = next_inode.getattr().await?;
             if attr.file_type == FileType::Symlink && (follow_last_sym || !components.is_empty()) {
                 if task.is_some_and(|t| crate::process::capsicum::mode(&t.process).is_on()) {
@@ -1112,37 +1108,40 @@ impl VFS {
                 if let Some(target) = next_inode.follow_link().await? {
                     chain.clear();
                     mount_stack.clear();
-                    current_inode = target;
+                    (current_inode, cur_ft) = (target, None);
                     continue;
                 }
                 let target = next_inode.readlink().await?;
-                if target.as_str().ends_with('/') {
-                    components.push(".".to_owned());
-                }
-                Self::push_split_rev(&mut components, target.as_str());
-                if target.is_absolute() {
+                let is_abs = target.is_absolute();
+                components.push_symlink(target);
+                if is_abs {
                     chain.clear();
                     mount_stack.clear();
                     cur_mnt = mount::ROOT_MOUNT_ID;
                     current_inode = task
                         .map(|t| t.fs.root_inode())
                         .unwrap_or_else(|| self.root_inode());
+                    cur_ft = None;
                 }
                 continue;
             }
-            if component == ".." {
+            if is_dotdot {
                 chain.clear();
             } else {
                 chain.push(current_inode);
             }
-            current_inode = next_inode;
+            (current_inode, cur_ft) = (next_inode, Some(attr.file_type));
         }
         if enter_final {
+            let (prev_mnt, prev_id) = (cur_mnt, current_inode.id());
             current_inode = self.enter_mount(current_inode, &mut cur_mnt, &mut chain, task);
+            cur_ft = cur_ft.filter(|_| cur_mnt == prev_mnt && current_inode.id() == prev_id);
         }
-        if path.as_str().ends_with('/')
-            && current_inode.getattr().await?.file_type != FileType::Directory
-        {
+        let trailing = path.as_str().ends_with('/');
+        if trailing && cur_ft.is_none() {
+            cur_ft = Some(current_inode.getattr().await?.file_type);
+        }
+        if trailing && cur_ft != Some(FileType::Directory) {
             return Err(FsError::NotADirectory.into());
         }
         chain.push(current_inode);

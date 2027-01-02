@@ -1500,6 +1500,22 @@ impl MountGeneration {
     }
 }
 
+/// Formats a `u32` as decimal ASCII into `buf` without heap allocation.
+#[inline]
+pub fn format_u32_stack(mut val: u32, buf: &mut [u8; 10]) -> &str {
+    if val == 0 {
+        buf[9] = b'0';
+        return core::str::from_utf8(&buf[9..]).unwrap_or("0");
+    }
+    let mut i = buf.len();
+    while val > 0 {
+        i -= 1;
+        buf[i] = b'0' + (val % 10) as u8;
+        val /= 10;
+    }
+    core::str::from_utf8(&buf[i..]).unwrap_or("")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2080,6 +2096,15 @@ mod tests {
         assert!(!mount_gen_changed(5, 5));
         assert!(!mount_gen_changed(4, 5));
         assert!(mount_gen_changed(6, 5));
+    }
+
+    #[test]
+    fn format_u32_stack_matches_decimal_boundaries() {
+        let mut buf = [0u8; 10];
+        assert_eq!(format_u32_stack(0, &mut buf), "0");
+        assert_eq!(format_u32_stack(1, &mut buf), "1");
+        assert_eq!(format_u32_stack(42, &mut buf), "42");
+        assert_eq!(format_u32_stack(u32::MAX, &mut buf), "4294967295");
     }
 }
 

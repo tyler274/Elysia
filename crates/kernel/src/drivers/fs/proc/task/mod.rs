@@ -39,11 +39,12 @@ impl Inode for ProcTaskInode {
     }
 
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
-        let tid_s = self.tid.value().to_string();
-        let id = proc_id(&[&tid_s, name]);
+        let mut tid_buf = [0u8; 10];
+        let tid_s = proc_fmt::format_u32_stack(self.tid.value(), &mut tid_buf);
+        let id = proc_id(&[tid_s, name]);
         if self.kind == 2 {
             if name == ".." {
-                return Ok(Arc::new(Self::new(self.tid, false, proc_id(&[&tid_s]))));
+                return Ok(Arc::new(Self::new(self.tid, false, proc_id(&[tid_s]))));
             }
             let ft = proc_fmt::parse_ns_entry(name).ok_or(FsError::NotFound)?;
             let ino = find_task_by_tid(self.tid).map_or_else(
