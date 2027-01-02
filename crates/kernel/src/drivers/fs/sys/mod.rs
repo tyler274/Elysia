@@ -11,7 +11,8 @@ use elysia_lib::{
     fs::{BlockDevice, Filesystem},
 };
 pub use fs_sys::{
-    SysFs, SysfsAttrOps, SysfsBlockProvider, SysfsClassEntryKind, SysfsClassProvider,
+    StaticSysfsAttr, SysFs, SysfsAttrOps, SysfsBlockProvider, SysfsClassEntryKind,
+    SysfsClassProvider, SysfsPciDevice, SysfsPciProvider, pci_device_sysfs_attrs,
 };
 use log::warn;
 
@@ -166,6 +167,64 @@ impl SysfsAttrOps for KvmAmdNestedAttr {
     }
 }
 
+struct KernelPciRegistry;
+
+#[cfg(target_arch = "x86_64")]
+fn snapshot_pci_devices() -> Vec<SysfsPciDevice> {
+    crate::drivers::pci::devices()
+        .into_iter()
+        .map(|d| SysfsPciDevice {
+            bdf: alloc::format!(
+                "{:04x}:{:02x}:{:02x}.{:x}",
+                d.bdf.segment,
+                d.bdf.bus,
+                d.bdf.device,
+                d.bdf.function
+            ),
+            vendor: d.vendor_id,
+            device: d.device_id,
+            class: (u32::from(d.class_code) << 16)
+                | (u32::from(d.subclass) << 8)
+                | u32::from(d.prog_if),
+            subsystem_vendor: d.subsystem_vendor_id,
+            subsystem_device: d.subsystem_device_id,
+            driver: None,
+        })
+        .collect()
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn snapshot_pci_devices() -> Vec<SysfsPciDevice> {
+    Vec::new()
+}
+
+impl SysfsPciProvider for KernelPciRegistry {
+    fn devices(&self) -> Vec<String> {
+        let mut bdfs: Vec<String> = snapshot_pci_devices().into_iter().map(|d| d.bdf).collect();
+        bdfs.sort();
+        bdfs.dedup();
+        bdfs
+    }
+
+    fn attrs(&self, bdf: &str) -> Option<Vec<String>> {
+        let dev = snapshot_pci_devices().into_iter().find(|d| d.bdf == bdf)?;
+        let mut names: Vec<String> = pci_device_sysfs_attrs(&dev)
+            .into_iter()
+            .map(|(k, _)| String::from(k))
+            .collect();
+        names.sort();
+        Some(names)
+    }
+
+    fn lookup_attr(&self, bdf: &str, attr: &str) -> Option<Arc<dyn SysfsAttrOps>> {
+        let dev = snapshot_pci_devices().into_iter().find(|d| d.bdf == bdf)?;
+        pci_device_sysfs_attrs(&dev)
+            .into_iter()
+            .find(|(k, _)| *k == attr)
+            .map(|(_, val)| Arc::new(StaticSysfsAttr::read_only(val)) as Arc<dyn SysfsAttrOps>)
+    }
+}
+
 /// Initializes and/or returns the global singleton [`SysFs`] instance.
 pub fn sysfs() -> Arc<SysFs> {
     SYSFS_INSTANCE
@@ -176,12 +235,13 @@ pub fn sysfs() -> Arc<SysFs> {
                 &["kvm_amd", "parameters", "nested"],
                 Arc::new(KvmAmdNestedAttr),
             );
-            SysFs::with_all_providers_and_module(
+            SysFs::with_all_providers_and_pci(
                 Arc::new(KernelBlockRegistry),
                 Arc::new(KernelClassRegistry),
                 Arc::new(KernelDevicesRegistry),
                 Arc::new(KernelBusRegistry),
                 Arc::new(KernelModuleRegistry),
+                Arc::new(KernelPciRegistry),
             )
         })
         .clone()
@@ -229,7 +289,7 @@ impl FilesystemDriver for SysFsDriver {
 
 #[cfg(test)]
 mod tests {
-    use super::is_valid_sysfs_segment;
+    use super::{KernelPciRegistry, SysfsPciProvider, is_valid_sysfs_segment};
     use elysia_macros::ktest;
 
     #[ktest]
@@ -239,6 +299,32 @@ mod tests {
         assert!(is_valid_sysfs_segment(".hidden"));
         for bad in ["", ".", "..", "a/b", "/zram0", "zram0/", "a\0b"] {
             assert!(!is_valid_sysfs_segment(bad), "expected reject for {bad:?}");
+        }
+    }
+
+    #[ktest]
+    fn kernel_pci_registry_returns_sorted_unique_bdfs_and_valid_attrs() {
+        let reg = KernelPciRegistry;
+        let devs = reg.devices();
+        for pair in devs.windows(2) {
+            assert!(pair[0] < pair[1], "BDF list must be strictly sorted");
+        }
+        assert!(reg.attrs("9999:ff:1f.7").is_none());
+        if let Some(bdf) = devs.first() {
+            let attrs = reg.attrs(bdf).expect("attrs for enumerated BDF");
+            assert_eq!(
+                attrs,
+                [
+                    "class",
+                    "device",
+                    "subsystem_device",
+                    "subsystem_vendor",
+                    "uevent",
+                    "vendor",
+                ]
+            );
+            assert!(reg.lookup_attr(bdf, "vendor").is_some());
+            assert!(reg.lookup_attr(bdf, "nonexistent").is_none());
         }
     }
 }
