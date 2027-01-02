@@ -1029,6 +1029,9 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
         if parent.ftype() != FileType::Directory {
             return Err(XfsError::InvalidFileType);
         }
+        if parent.nlink == 0 {
+            return Err(XfsError::NotFound);
+        }
         let (_grandparent, mut entries) = self.read_dir_entries(&parent)?;
         if entries.iter().any(|e| e.name == name) {
             return Err(XfsError::AlreadyExists);
@@ -1390,6 +1393,9 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
         let mut parent = self.read_inode(parent_ino)?;
         if parent.ftype() != FileType::Directory {
             return Err(XfsError::InvalidFileType);
+        }
+        if parent.nlink == 0 {
+            return Err(XfsError::NotFound);
         }
         let (gp, mut entries) = self.read_dir_entries(&parent)?;
         if entries.iter().any(|e| e.name == name) {
