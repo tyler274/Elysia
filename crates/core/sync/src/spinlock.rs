@@ -74,6 +74,27 @@ impl<T: ?Sized, CPU: CpuOps> SpinLockIrq<T, CPU> {
             _marker: PhantomData,
         }
     }
+
+    /// Disables interrupts and attempts to acquire the lock without spinning.
+    ///
+    /// Returns `None` (after restoring interrupts) if the lock is already held.
+    pub fn try_lock_save_irq(&self) -> Option<SpinLockIrqGuard<'_, T, CPU>> {
+        let saved_irq_flags = CPU::disable_interrupts();
+        if self
+            .lock
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
+            Some(SpinLockIrqGuard {
+                lock: self,
+                irq_flags: saved_irq_flags,
+                _marker: PhantomData,
+            })
+        } else {
+            CPU::restore_interrupt_state(saved_irq_flags);
+            None
+        }
+    }
 }
 
 impl<T, CPU: CpuOps> SpinLockIrq<T, CPU> {
