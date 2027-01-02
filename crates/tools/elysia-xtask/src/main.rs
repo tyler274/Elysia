@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use elysia_xtask::{
-    kernel_facade, model_refinement, proof_drift, proof_ratchet, release, runners, stale_brand,
-    unsafe_ratchet,
+    kernel_facade, model_refinement, proof_drift, proof_ratchet, release, runners, semver_check,
+    stale_brand, traceability, unsafe_ratchet,
 };
 
 fn find_repo_root() -> PathBuf {
@@ -30,7 +30,7 @@ fn main() -> ExitCode {
     let Some(cmd) = args.first().map(|s| s.as_str()) else {
         let sub_ur = ["un", "safe-ratchet"].concat();
         eprintln!(
-            "usage: elysia-xtask <proof-ratchet|proof-drift|model-refinement|kernel-facade-boundary|stale-brand|{sub_ur}|release-bump|verify-verus|verify-lean> [args...]"
+            "usage: elysia-xtask <proof-ratchet|proof-drift|model-refinement|kernel-facade-boundary|stale-brand|{sub_ur}|release-bump|check-semver|traceability|verify-verus|verify-lean> [args...]"
         );
         return ExitCode::from(2);
     };
@@ -45,6 +45,8 @@ fn main() -> ExitCode {
         "stale-brand" => stale_brand::run(&root, rest),
         c if c == sub_ur => unsafe_ratchet::run(&root, rest),
         "release-bump" => release::run(&root, rest),
+        "check-semver" => semver_check::run(&root, rest),
+        "traceability" => traceability::run(&root, rest),
         "verify-verus" => runners::run_verify_verus(&root, rest),
         "verify-lean" => runners::run_verify_lean(&root, rest),
         other => Err(format!("unknown subcommand '{other}'")),

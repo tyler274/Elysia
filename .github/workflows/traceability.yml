@@ -23,10 +23,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Self-test the checker
-        run: ./scripts/check-traceability.sh self-test
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          rustflags: ""
 
-      - name: Check PR body and commits
+      - name: Build elysia-xtask
+        run: cargo build --locked -p elysia-xtask --target x86_64-unknown-linux-gnu
+
+      - name: Self-test the checker (pure-Rust elysia-xtask)
+        run: ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask traceability self-test
+
+      - name: Check PR body and commits (pure-Rust elysia-xtask)
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -35,4 +43,4 @@ jobs:
           gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.body // ""' > "${RUNNER_TEMP}/pr-body"
           gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/commits" \
             --jq '.[] | "commit \(.sha)\n\(.commit.message)\n"' > "${RUNNER_TEMP}/pr-commits"
-          ./scripts/check-traceability.sh check "${RUNNER_TEMP}/pr-body" "${RUNNER_TEMP}/pr-commits"
+          ./target/x86_64-unknown-linux-gnu/debug/elysia-xtask traceability check "${RUNNER_TEMP}/pr-body" "${RUNNER_TEMP}/pr-commits"
