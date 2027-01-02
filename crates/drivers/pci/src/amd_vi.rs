@@ -1391,8 +1391,7 @@ mod kani_proofs {
 
     #[kani::proof]
     fn ring_arithmetic_stays_in_bounds() {
-        let log2: u8 = kani::any();
-        kani::assume((RING_MIN_LOG2..=RING_MAX_LOG2).contains(&log2));
+        let log2: u8 = RING_MIN_LOG2 + (kani::any::<u8>() & 0x07);
         let bytes = ring_bytes(log2);
         let head_reg: u64 = kani::any();
         let tail_reg: u64 = kani::any();

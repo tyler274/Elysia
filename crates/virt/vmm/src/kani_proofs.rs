@@ -214,7 +214,9 @@ fn kani_shadow_npt_perm_intersection_and_wx() {
         write: kani::any(),
         exec: kani::any(),
     };
-    kani::assume(l1_perm.is_wx_safe() && l2_perm.is_wx_safe());
+    if !(l1_perm.is_wx_safe() && l2_perm.is_wx_safe()) {
+        return;
+    }
 
     let eff = intersect_perms(l1_perm, l2_perm);
     assert!(eff.is_wx_safe());

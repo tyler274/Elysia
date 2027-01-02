@@ -1419,11 +1419,15 @@ mod kani_proofs {
 
     #[kani::proof]
     fn kani_squashfs_block_index_arithmetic_no_overflow() {
-        let block_log: u32 = kani::any();
-        kani::assume((12..=20).contains(&block_log));
+        let block_log: u32 = u32::from(kani::any::<u8>() & 0x1f);
+        if !(12..=20).contains(&block_log) {
+            return;
+        }
         let bs = 1u64 << block_log;
-        let file_size: u64 = kani::any();
-        kani::assume(file_size <= (1u64 << 40));
+        let file_size: u64 = kani::any::<u64>() & ((1u64 << 41) - 1);
+        if file_size > (1u64 << 40) {
+            return;
+        }
         let has_frag: bool = kani::any();
         // Exact power-of-two shift equivalents avoid a 64x64 symbolic divider in CBMC.
         let floor_blocks = file_size >> block_log;

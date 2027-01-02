@@ -2419,8 +2419,10 @@ mod kani_proofs {
     #[kani::proof]
     fn tx_header_parse_bounds_every_entry() {
         let bytes: [u8; MSGQ_TX_HEADER_SIZE] = kani::any();
-        let backing: usize = kani::any();
-        kani::assume(backing <= 1 << 24);
+        let backing: usize = (kani::any::<u32>() & 0x01FF_FFFF) as usize;
+        if backing > (1 << 24) {
+            return;
+        }
         if let Ok(h) = MsgqTxHeader::parse(&bytes, backing) {
             let last = h.entry_range(h.msg_count - 1);
             assert!(last.end <= h.size as usize);
@@ -2432,8 +2434,10 @@ mod kani_proofs {
 
     #[kani::proof]
     fn cursor_pointers_stay_in_range() {
-        let count: u32 = kani::any();
-        kani::assume((2..=64).contains(&count));
+        let count: u32 = u32::from(kani::any::<u8>() & 0x7f);
+        if !(2..=64).contains(&count) {
+            return;
+        }
         let mut c = MsgqCursor::new(count).unwrap();
         for _ in 0..4 {
             let n: u32 = kani::any();

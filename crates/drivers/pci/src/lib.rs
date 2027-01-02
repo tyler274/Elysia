@@ -388,12 +388,15 @@ mod kani_proofs {
 
     #[kani::proof]
     fn ecam_config_addr_is_in_bounds_and_aligned() {
-        let base_phys: u64 = kani::any();
-        kani::assume(base_phys <= 0x0000_FFFF_0000_0000);
-        kani::assume((base_phys & 0xFFF) == 0);
+        let base_phys: u64 = kani::any::<u64>() & 0x0000_FFFF_FFFF_F000;
+        if base_phys > 0x0000_FFFF_0000_0000 {
+            return;
+        }
         let start_bus: u8 = kani::any();
         let end_bus: u8 = kani::any();
-        kani::assume(start_bus <= end_bus);
+        if start_bus > end_bus {
+            return;
+        }
 
         let seg = EcamSegment {
             base_phys,
@@ -436,13 +439,17 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(10)]
     fn nvme_queue_ring_indices_always_in_bounds() {
-        let shift: u32 = kani::any();
-        kani::assume((1..=6).contains(&shift));
+        let shift: u32 = u32::from(kani::any::<u8>() & 0x07);
+        if !(1..=6).contains(&shift) {
+            return;
+        }
         let depth = 1u16 << shift;
         let mut ring = NvmeQueueRing::new(depth).unwrap();
 
-        let steps: u8 = kani::any();
-        kani::assume(steps <= 8);
+        let steps: u8 = kani::any::<u8>() & 0x0f;
+        if steps > 8 {
+            return;
+        }
         for _ in 0..steps {
             let (slot, cid) = ring.alloc_submission();
             assert!(slot < depth);
