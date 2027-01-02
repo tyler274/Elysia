@@ -2447,6 +2447,22 @@ impl ExtentTree {
                 }
                 self.free_obsolete_blocks(&obsolete).await?;
             }
+
+            // Persist the extended `i_size` after each committed extent run so
+            // a later run failure or task kill never leaves written blocks
+            // hidden behind a stale truncated `i_size`.
+            let committed_size = add_to_file_offset(offset, total_written)?;
+            if committed_size > inode.size_in_bytes() {
+                let prev_size = inode.size_in_bytes();
+                let prev_inline = inode.inline_data();
+                inode.set_size_in_bytes(committed_size);
+                inode.set_inline_data(self.to_bytes()?);
+                if let Err(err) = inode.write(&ext4).await {
+                    inode.set_size_in_bytes(prev_size);
+                    inode.set_inline_data(prev_inline);
+                    return Err(err);
+                }
+            }
         }
 
         let new_size = add_to_file_offset(offset, total_written)?;

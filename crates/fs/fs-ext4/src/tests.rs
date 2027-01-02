@@ -1391,3 +1391,131 @@ async fn create_duplicate_and_churn_preserve_blocks_used_dirs_and_dtime_e2fsck()
     run(Command::new("e2fsck").args(["-fn"]).arg(&image), &[0]);
     let _ = fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+#[ignore = "requires mkfs.ext4 and e2fsck; creates isolated images under build/ext4-tests"]
+async fn write_at_persists_isize_after_first_run_on_second_run_io_error() {
+    use core::sync::atomic::{AtomicBool, Ordering};
+
+    struct FailOnMarkerDevice {
+        file: fs::File,
+        armed: Arc<AtomicBool>,
+    }
+
+    #[async_trait]
+    impl BlockDevice for FailOnMarkerDevice {
+        async fn read(&self, block: u64, bytes: &mut [u8]) -> Result<()> {
+            self.file
+                .read_exact_at(bytes, block * 512)
+                .map_err(|_| KernelError::Other("image read"))
+        }
+        async fn write(&self, block: u64, bytes: &[u8]) -> Result<()> {
+            if self.armed.load(Ordering::Acquire)
+                && bytes.len() >= 512
+                && bytes[..512].iter().all(|&b| b == 0x55)
+            {
+                return Err(KernelError::Other("injected second-run write failure"));
+            }
+            self.file
+                .write_all_at(bytes, block * 512)
+                .map_err(|_| KernelError::Other("image write"))
+        }
+        fn block_size(&self) -> usize {
+            512
+        }
+        async fn sync(&self) -> Result<()> {
+            self.file
+                .sync_all()
+                .map_err(|_| KernelError::Other("image sync"))
+        }
+    }
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/ext4-tests")
+        .join(format!("isize-durability-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    let image = base.join("ext4-isize.img");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&image)
+        .unwrap();
+    file.set_len(16 * 1024 * 1024).unwrap();
+    drop(file);
+    run(
+        Command::new("mkfs.ext4")
+            .args([
+                "-q",
+                "-F",
+                "-t",
+                "ext4",
+                "-b",
+                "4096",
+                "-I",
+                "256",
+                "-O",
+                "metadata_csum,metadata_csum_seed",
+                "-E",
+                "lazy_itable_init=0",
+            ])
+            .arg(&image),
+        &[0],
+    );
+
+    let armed = Arc::new(AtomicBool::new(false));
+    let rw_file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&image)
+        .unwrap();
+    let fs_handle = Ext4Filesystem::new(
+        BlockBuffer::<MockCpuOps>::new(Box::new(FailOnMarkerDevice {
+            file: rw_file,
+            armed: Arc::clone(&armed),
+        })),
+        1,
+    )
+    .await
+    .unwrap();
+    let root = fs_handle.root_inode().await.unwrap();
+    let inode = root
+        .create(
+            "partial.bin",
+            FileType::File,
+            FilePermissions::from_bits_truncate(0o644),
+            None,
+        )
+        .await
+        .unwrap();
+    // Seed logical block 0 as an existing 1-byte file (extent 1 = 1 block).
+    assert_eq!(inode.write_at(0, &[0x11]).await.unwrap(), 1);
+
+    // Extend across extent 1 (0..4096, 0x42) and unallocated extent 2
+    // (4096..8192, 0x55), injecting an I/O failure on extent 2's data write.
+    let mut payload = vec![0x42u8; 4096];
+    payload.extend(core::iter::repeat_n(0x55u8, 4096));
+    armed.store(true, Ordering::Release);
+    assert!(inode.write_at(0, &payload).await.is_err());
+
+    drop(inode);
+    drop(root);
+    drop(fs_handle);
+
+    // Remount fresh and verify run 1's i_size (4096) and bytes are durable.
+    let remounted = mount(&image).await;
+    let r2 = remounted.root_inode().await.unwrap();
+    let f2 = r2.lookup("partial.bin").await.unwrap();
+    assert_eq!(f2.getattr().await.unwrap().size, 4096);
+    let mut got = vec![0u8; 4096];
+    assert_eq!(f2.read_at(0, &mut got).await.unwrap(), 4096);
+    assert_eq!(got, vec![0x42u8; 4096]);
+    drop(f2);
+    drop(r2);
+    drop(remounted);
+
+    let _ = fs::remove_dir_all(&base);
+}
