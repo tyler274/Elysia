@@ -138,14 +138,14 @@ pub(crate) async fn handle_ifreq_ioctl(request: usize, argp: usize) -> Result<us
     } else {
         None
     };
-    let mut guard = match net_ns {
-        Some(ref ns) => ns.state.lock_save_irq(),
-        None => root_net_ns().lock_save_irq(),
-    };
-    let copy_back =
+    let copy_back = {
+        let mut guard = match net_ns {
+            Some(ref ns) => ns.state.lock_save_irq(),
+            None => root_net_ns().lock_save_irq(),
+        };
         clone::ifreq::handle_ifreq_with_primary(&mut guard, request, &mut raw, admin, eth)
-            .map_err(map_ifreq_err)?;
-    drop(guard);
+    }
+    .map_err(map_ifreq_err)?;
     if copy_back {
         copy_to_user_slice(&raw, uaddr).await?;
     }
