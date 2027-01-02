@@ -35,6 +35,8 @@ use alloc::vec::Vec;
 
 mod ag_tree;
 #[cfg_attr(not(test), allow(dead_code))]
+mod attrs;
+#[cfg_attr(not(test), allow(dead_code))]
 mod layout;
 #[cfg_attr(not(test), allow(dead_code))]
 mod owners;
@@ -158,6 +160,7 @@ struct RawDinode {
     size: u64,
     nblocks: u64,
     nextents: u32,
+    anextents: u16,
     forkoff: u8, // in 8-byte units; 0 means no attr fork
     aformat: u8,
     atime_sec: i64,
@@ -216,6 +219,7 @@ impl RawDinode {
         buf[56..64].copy_from_slice(&self.size.to_be_bytes());
         buf[64..72].copy_from_slice(&self.nblocks.to_be_bytes());
         buf[76..80].copy_from_slice(&self.nextents.to_be_bytes());
+        buf[80..82].copy_from_slice(&self.anextents.to_be_bytes());
         buf[82] = self.forkoff;
         buf[83] = if self.aformat == 0 { 2 } else { self.aformat };
         buf[96..100].copy_from_slice(&NULLAGINO.to_be_bytes());
@@ -277,6 +281,7 @@ impl RawDinode {
             size: read_be_u64(buf, 56),
             nblocks: read_be_u64(buf, 64),
             nextents: read_be_u32(buf, 76),
+            anextents: read_be_u16(buf, 80),
             forkoff,
             aformat: buf[83],
             atime_sec: i64::from(read_be_u32(buf, 32) as i32),
@@ -481,6 +486,7 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             size: root_dfork.len() as u64,
             nblocks: 0,
             nextents: 0,
+            anextents: 0,
             forkoff: 0,
             aformat: 0,
             atime_sec: 0,
@@ -944,6 +950,7 @@ impl<D: XfsBlockDevice> DiskXfs<D> {
             size,
             nblocks: 0,
             nextents: 0,
+            anextents: 0,
             forkoff: 0,
             aformat: 2, // XFS_DINODE_FMT_EXTENTS (default empty attr fork)
             atime_sec: 0,
