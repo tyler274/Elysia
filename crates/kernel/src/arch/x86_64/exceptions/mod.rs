@@ -319,7 +319,7 @@ fn is_frame_sysret_safe(f: &X86_64ExceptionState) -> bool {
 }
 
 fn try_fast_syscall(f: &mut X86_64ExceptionState) -> bool {
-    let Some(sc) = fast_syscall::classify_x86_64_fast_syscall(f.orig_rax) else {
+    let Some(sc) = fast_syscall::classify_x86_64_fast_syscall_with_arg(f.orig_rax, f.rdi) else {
         return false;
     };
     let can_sysret = is_frame_sysret_safe(f);
@@ -353,13 +353,18 @@ fn try_fast_syscall(f: &mut X86_64ExceptionState) -> bool {
     f.rax = match sc {
         FastPathSyscall::GetPid => task.process.tgid.value() as u64,
         FastPathSyscall::GetTid => task.tid.value() as u64,
-        FastPathSyscall::GetPpid => task
-            .process
-            .parent
-            .lock_save_irq()
-            .as_ref()
-            .and_then(|p| p.upgrade())
-            .map_or(0, |p| p.tgid.value()) as u64,
+        FastPathSyscall::GetPpid => {
+            let parent = task
+                .process
+                .parent
+                .lock_save_irq()
+                .as_ref()
+                .and_then(|p| p.upgrade());
+            parent.map_or(0, |p| p.tgid.value()) as u64
+        }
+        FastPathSyscall::GetPgrp => task.process.pgid.lock_save_irq().value() as u64,
+        FastPathSyscall::GetSid => task.process.sid.lock_save_irq().value() as u64,
+        FastPathSyscall::SchedGetScheduler => task.sched_policy.load(Ordering::Acquire) as u64,
         FastPathSyscall::GetUid => u32::from(task.creds.lock_save_irq().uid()) as u64,
         FastPathSyscall::GetGid => u32::from(task.creds.lock_save_irq().gid()) as u64,
         FastPathSyscall::GetEuid => u32::from(task.creds.lock_save_irq().euid()) as u64,

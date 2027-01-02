@@ -20,6 +20,12 @@ pub enum FastPathSyscall {
     GetEgid,
     /// `getppid(2)` (`nr = 110`).
     GetPpid,
+    /// `getpgrp(2)` (`nr = 111`) or `getpgid(0)` (`nr = 121`, `arg1 = 0`).
+    GetPgrp,
+    /// `getsid(0)` (`nr = 124`, `arg1 = 0`).
+    GetSid,
+    /// `sched_getscheduler(0)` (`nr = 145`, `arg1 = 0`).
+    SchedGetScheduler,
     /// `gettid(2)` (`nr = 186`).
     GetTid,
 }
@@ -39,6 +45,20 @@ pub const fn classify_x86_64_fast_syscall(nr: u64) -> Option<FastPathSyscall> {
         110 => Some(FastPathSyscall::GetPpid),
         186 => Some(FastPathSyscall::GetTid),
         _ => None,
+    }
+}
+
+/// Classifies an exact 64-bit Linux `x86_64` syscall number and full 64-bit `arg1` (`rdi`).
+///
+/// Self-query variants (`getpgid(0)`, `getsid(0)`, `sched_getscheduler(0)`) require
+/// `arg1 == 0` across all 64 bits; any non-zero value falls through to the slow path.
+#[must_use]
+pub const fn classify_x86_64_fast_syscall_with_arg(nr: u64, arg1: u64) -> Option<FastPathSyscall> {
+    match (nr, arg1) {
+        (111, _) | (121, 0) => Some(FastPathSyscall::GetPgrp),
+        (124, 0) => Some(FastPathSyscall::GetSid),
+        (145, 0) => Some(FastPathSyscall::SchedGetScheduler),
+        _ => classify_x86_64_fast_syscall(nr),
     }
 }
 
@@ -145,9 +165,61 @@ mod tests {
             assert_eq!(classify_x86_64_fast_syscall(nr | 0x4000_0000), None);
             assert_eq!(classify_x86_64_fast_syscall(nr | (1u64 << 32)), None);
         }
-        for rejected in [0, 1, 2, 38, 40, 101, 103, 105, 109, 111, 185, 187, u64::MAX] {
+        for rejected in [
+            0,
+            1,
+            2,
+            38,
+            40,
+            101,
+            103,
+            105,
+            109,
+            111,
+            121,
+            124,
+            145,
+            185,
+            187,
+            u64::MAX,
+        ] {
             assert_eq!(classify_x86_64_fast_syscall(rejected), None);
         }
+    }
+
+    #[test]
+    fn classifies_with_arg_enforces_zero_pid_and_rejects_aliasing() {
+        assert_eq!(
+            classify_x86_64_fast_syscall_with_arg(111, 0),
+            Some(FastPathSyscall::GetPgrp)
+        );
+        assert_eq!(
+            classify_x86_64_fast_syscall_with_arg(111, 42),
+            Some(FastPathSyscall::GetPgrp)
+        );
+        for (nr, expected) in [
+            (121, FastPathSyscall::GetPgrp),
+            (124, FastPathSyscall::GetSid),
+            (145, FastPathSyscall::SchedGetScheduler),
+        ] {
+            assert_eq!(classify_x86_64_fast_syscall_with_arg(nr, 0), Some(expected));
+            for nonzero in [1, 1u64 << 32, u64::MAX] {
+                assert_eq!(classify_x86_64_fast_syscall_with_arg(nr, nonzero), None);
+            }
+            assert_eq!(
+                classify_x86_64_fast_syscall_with_arg(nr | 0x4000_0000, 0),
+                None
+            );
+            assert_eq!(
+                classify_x86_64_fast_syscall_with_arg(nr | (1u64 << 32), 0),
+                None
+            );
+        }
+        assert_eq!(classify_x86_64_fast_syscall_with_arg(228, 0), None);
+        assert_eq!(
+            classify_x86_64_fast_syscall_with_arg(39, 99),
+            Some(FastPathSyscall::GetPid)
+        );
     }
 
     #[test]
@@ -282,6 +354,18 @@ mod kani_proofs {
         let nr: u64 = kani::any();
         let expected = matches!(nr, 39 | 102 | 104 | 107 | 108 | 110 | 186);
         assert_eq!(classify_x86_64_fast_syscall(nr).is_some(), expected);
+    }
+
+    #[kani::proof]
+    fn kani_classify_with_arg_exact() {
+        let nr: u64 = kani::any();
+        let arg1: u64 = kani::any();
+        let expected = matches!(nr, 39 | 102 | 104 | 107 | 108 | 110 | 111 | 186)
+            || (arg1 == 0 && matches!(nr, 121 | 124 | 145));
+        assert_eq!(
+            classify_x86_64_fast_syscall_with_arg(nr, arg1).is_some(),
+            expected
+        );
     }
 
     #[kani::proof]
