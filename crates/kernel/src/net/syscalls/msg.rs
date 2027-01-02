@@ -287,17 +287,28 @@ pub async fn sys_recvmsg(ctx: &ProcessCtx, sockfd: Fd, msg_ptr: UA, flags: u32) 
                     Err(e) => return Err(e),
                 }
             }
-        } else if recv_flags.intersects(RecvFlags::MSG_PEEK | RecvFlags::MSG_TRUNC) {
+        } else if recv_flags.intersects(RecvFlags::MSG_PEEK | RecvFlags::MSG_TRUNC)
+            || (iovs.is_empty() && sock.socket_domain() == crate::net::AF_UNIX)
+        {
+            let probe_flags = if iovs.is_empty() && sock.socket_domain() == crate::net::AF_UNIX {
+                recv_flags | RecvFlags::MSG_PEEK
+            } else {
+                recv_flags
+            };
             let (n, peer) = super::run_with_timeout(
                 rcvtimeo,
-                sock.recv(file_ctx, UA::from_value(0), 0, recv_flags),
+                sock.recv(file_ctx, UA::from_value(0), 0, probe_flags),
             )
             .await?;
             total = n;
             peer_addr = peer;
         }
         let rights = if total > 0 || iovs.is_empty() {
-            sock.recv_rights()
+            if recv_flags.contains(RecvFlags::MSG_PEEK) {
+                sock.peek_rights()
+            } else {
+                sock.recv_rights()
+            }
         } else {
             Vec::new()
         };

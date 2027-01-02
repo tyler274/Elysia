@@ -125,7 +125,7 @@ use net_msg::rtnetlink::{
     IF_OPER_LOWERLAYERDOWN, IF_OPER_UNKNOWN, IF_OPER_UP, IFA_F_PERMANENT, IFF_BROADCAST,
     IFF_LOWER_UP, IFF_MULTICAST, IFF_RUNNING, IFF_UP, Ipv4AddrSpec, Ipv4RouteSpec, LinkSpec,
     NLM_F_ACK, NLM_F_DUMP, NLM_F_EXCL, NLMSG_HDR_LEN, NewLinkOp, RT_SCOPE_HOST, RT_SCOPE_UNIVERSE,
-    RTM_DELLINK, RTM_GETADDR, RTM_GETLINK, RTM_GETROUTE, RTM_NEWADDR, RTM_NEWLINK,
+    RTM_DELLINK, RTM_GETADDR, RTM_GETLINK, RTM_GETROUTE, RTM_NEWADDR, RTM_NEWLINK, RTM_SETLINK,
     decode_nlmsg_hdr, encode_nlmsg_done, encode_nlmsg_error_for_req, encode_rtm_newaddr_v4_for,
     encode_rtm_newlink_for, encode_rtm_newroute_v4, ipv4_broadcast, is_lo_addr_match,
     parse_rtm_dellink, parse_rtm_getaddr, parse_rtm_getlink, parse_rtm_newaddr, parse_rtm_newlink,
@@ -476,7 +476,7 @@ impl RtNetlinkSocket {
             return Ok(count);
         }
         let res = match hdr.msg_type {
-            RTM_NEWLINK => self.handle_rtm_newlink(payload),
+            RTM_NEWLINK | RTM_SETLINK => self.handle_rtm_newlink(payload),
             RTM_NEWADDR => self.handle_rtm_newaddr(payload, hdr.flags),
             RTM_DELLINK => self.handle_rtm_dellink(payload),
             RTM_GETLINK => match parse_rtm_getlink(payload) {

@@ -150,6 +150,9 @@ pub trait SocketOps: Send + Sync {
     fn recv_rights(&mut self) -> Vec<PassedFd> {
         Vec::new()
     }
+    fn peek_rights(&mut self) -> Vec<PassedFd> {
+        Vec::new()
+    }
     fn set_pending_sender_cred(&mut self, _cred: Option<net_msg::UserCred>) {}
     fn take_last_recv_cred(&mut self) -> Option<net_msg::UserCred> {
         None
