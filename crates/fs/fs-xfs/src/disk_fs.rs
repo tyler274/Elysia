@@ -41,6 +41,10 @@ mod layout;
 #[cfg_attr(not(test), allow(dead_code))]
 mod owners;
 mod queue;
+#[cfg_attr(not(test), allow(dead_code))]
+mod quota;
+#[cfg_attr(not(test), allow(dead_code))]
+mod realtime;
 
 pub use queue::{MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, WriteBatch, check_batch_budget};
 
