@@ -40,6 +40,12 @@ use vmm::{
         IOAPIC_DEFAULT_BASE, IOAPIC_MMIO_REGSEL, IOAPIC_MMIO_WINDOW, IoApicDeliveryMode,
         IoApicRedirTable, KVM_IRQCHIP_IOAPIC,
     },
+    irq_routing::{
+        GsiRouteKind, GsiRoutingTable, KVM_CLOCK_DATA_SIZE, KVM_DEBUGREGS_SIZE,
+        KVM_IRQ_ROUTING_HDR_SIZE, KVM_MSI_SIZE, KVM_VCPU_EVENTS_SIZE, KVM_XSAVE_SIZE, KvmClockData,
+        KvmDebugRegs, KvmMsi, KvmVcpuEvents, MAX_GSI_ROUTES, decode_msi_to_ipi, default_xsave_page,
+        validate_routing_header,
+    },
     kvm_abi::{
         KVM_API_VERSION, KVM_CREATE_VCPU, KVM_CREATE_VM, KVM_GET_API_VERSION, KVM_GET_REGS,
         KVM_GET_SREGS, KVM_RUN, KVM_SET_REGS, KVM_SET_SREGS, KVM_SET_USER_MEMORY_REGION, KvmRegs,
@@ -47,15 +53,18 @@ use vmm::{
     },
     kvm_state::{
         GuestMsrState, KVM_CHECK_EXTENSION, KVM_CPUID_ENTRY2_SIZE, KVM_CPUID_HEADER_SIZE,
-        KVM_CREATE_IRQCHIP, KVM_CREATE_PIT2, KVM_GET_CPUID2, KVM_GET_IRQCHIP, KVM_GET_LAPIC,
-        KVM_GET_MP_STATE, KVM_GET_MSR_INDEX_LIST, KVM_GET_MSRS, KVM_GET_NESTED_STATE, KVM_GET_PIT2,
-        KVM_GET_SUPPORTED_CPUID, KVM_GET_VCPU_MMAP_SIZE, KVM_IO_DATA_OFFSET, KVM_IOEVENTFD,
+        KVM_CREATE_IRQCHIP, KVM_CREATE_PIT2, KVM_GET_CLOCK, KVM_GET_CPUID2, KVM_GET_DEBUGREGS,
+        KVM_GET_IRQCHIP, KVM_GET_LAPIC, KVM_GET_MP_STATE, KVM_GET_MSR_INDEX_LIST, KVM_GET_MSRS,
+        KVM_GET_NESTED_STATE, KVM_GET_PIT2, KVM_GET_SUPPORTED_CPUID, KVM_GET_VCPU_EVENTS,
+        KVM_GET_VCPU_MMAP_SIZE, KVM_GET_XSAVE, KVM_IO_DATA_OFFSET, KVM_IOEVENTFD,
         KVM_IOEVENTFD_FLAG_DEASSIGN, KVM_IOEVENTFD_FLAG_PIO, KVM_IOEVENTFD_SIZE, KVM_IRQ_LINE,
         KVM_IRQCHIP_SIZE, KVM_IRQFD, KVM_IRQFD_FLAG_DEASSIGN, KVM_IRQFD_FLAG_RESAMPLE,
         KVM_IRQFD_SIZE, KVM_LAPIC_SIZE, KVM_MAX_VCPUS_SUPPORTED, KVM_MEM_READONLY, KVM_MISC_MINOR,
         KVM_MSR_ENTRY_SIZE, KVM_MSRS_HEADER_SIZE, KVM_NMI, KVM_PIT_CONFIG_SIZE, KVM_PIT2_SIZE,
-        KVM_SET_CPUID2, KVM_SET_IRQCHIP, KVM_SET_LAPIC, KVM_SET_MP_STATE, KVM_SET_MSRS,
-        KVM_SET_NESTED_STATE, KVM_SET_PIT2, KVM_STATE_NESTED_FORMAT_SVM, KVM_STATE_NESTED_GIF_SET,
+        KVM_SET_CLOCK, KVM_SET_CPUID2, KVM_SET_DEBUGREGS, KVM_SET_GSI_ROUTING,
+        KVM_SET_IDENTITY_MAP_ADDR, KVM_SET_IRQCHIP, KVM_SET_LAPIC, KVM_SET_MP_STATE, KVM_SET_MSRS,
+        KVM_SET_NESTED_STATE, KVM_SET_PIT2, KVM_SET_TSS_ADDR, KVM_SET_VCPU_EVENTS, KVM_SET_XSAVE,
+        KVM_SIGNAL_MSI, KVM_STATE_NESTED_FORMAT_SVM, KVM_STATE_NESTED_GIF_SET,
         KVM_STATE_NESTED_GUEST_MODE, KVM_STATE_NESTED_HEADER_SIZE, KVM_STATE_NESTED_RUN_PENDING,
         KVM_STATE_NESTED_SVM_MAX_SIZE, KvmCpuidEntry2, MAX_CPUID_ENTRIES, MAX_IOEVENTFDS,
         MAX_IRQCHIP_GSI, MAX_IRQFDS, MAX_KERNEL_EXITS_PER_RUN, MAX_MSR_ENTRIES,
@@ -64,8 +73,9 @@ use vmm::{
         decode_cpuid2_entries, encode_cpuid2_entries, encode_io_exit_payload, encode_kvm_run,
         encode_mmio_exit_payload, encode_msr_index_list, encode_nmi_event_inj, fields_to_vmcb_seg,
         get_msrs_batch, init_real_mode_vmcb, is_valid_mem_region_bounds,
-        is_valid_nested_set_header, pack_kvm_regs, parse_ioeventfd_req, parse_irq_line_req,
-        parse_irqchip_id, parse_irqfd_req, parse_pit2_flags, set_msrs_batch, vmcb_seg_to_fields,
+        is_valid_nested_set_header, pack_kvm_regs, parse_ioeventfd_req, parse_irq_line_req_max,
+        parse_irqchip_id, parse_irqfd_req_max, parse_pit2_flags, set_msrs_batch,
+        vmcb_seg_to_fields,
     },
     lapic::{
         IpiDeliveryMode, IpiRequest, KvmMpState, LAPIC_STATE_SIZE, LapicRouteEntry,
@@ -393,7 +403,11 @@ pub struct KvmVm {
     vcpus: SpinLock<Vec<Weak<KvmVcpu>>>,
     irqchip: SpinLock<Option<Vec<u8>>>,
     ioapic: SpinLock<IoApicRedirTable>,
+    gsi_routing: SpinLock<GsiRoutingTable>,
     pit2: SpinLock<Option<Vec<u8>>>,
+    clock_data: SpinLock<KvmClockData>,
+    tss_addr: SpinLock<Option<u64>>,
+    identity_map_addr: SpinLock<Option<u64>>,
     gsi_levels: Arc<SpinLock<[u8; MAX_IRQCHIP_GSI]>>,
     gsi_pending: Arc<GsiPendingBitmap>,
     ioeventfds: SpinLock<Vec<IoeventFdEntry>>,
@@ -431,7 +445,11 @@ impl KvmVm {
             vcpus: SpinLock::new(Vec::new()),
             irqchip: SpinLock::new(None),
             ioapic: SpinLock::new(IoApicRedirTable::new()),
+            gsi_routing: SpinLock::new(GsiRoutingTable::new()),
             pit2: SpinLock::new(None),
+            clock_data: SpinLock::new(KvmClockData::default()),
+            tss_addr: SpinLock::new(None),
+            identity_map_addr: SpinLock::new(None),
             gsi_levels: Arc::new(SpinLock::new([0; MAX_IRQCHIP_GSI])),
             gsi_pending: Arc::new(GsiPendingBitmap::new()),
             ioeventfds: SpinLock::new(Vec::new()),
@@ -461,6 +479,38 @@ impl KvmVm {
         if (gsi as usize) < MAX_IRQCHIP_GSI {
             self.gsi_levels.lock_save_irq()[gsi as usize] = 1;
         }
+        let mut ioapic_pin = gsi;
+        if let Some(entry) = self.gsi_routing.lock_save_irq().lookup(gsi) {
+            match entry.kind {
+                GsiRouteKind::Msi {
+                    address_lo,
+                    address_hi,
+                    data,
+                    ..
+                } => {
+                    if let Some(ipi) = decode_msi_to_ipi(address_lo, address_hi, data) {
+                        let _ = self.deliver_ipi(u32::MAX, ipi);
+                    }
+                    return;
+                }
+                GsiRouteKind::Irqchip { irqchip, pin } => {
+                    if irqchip == KVM_IRQCHIP_IOAPIC {
+                        ioapic_pin = pin;
+                    } else {
+                        let vcpus = self.snapshot_vcpus();
+                        self.gsi_pending.assert_gsi(gsi);
+                        if let Some(bsp) = vcpus
+                            .iter()
+                            .find(|v| v.vcpu_id == 0)
+                            .or_else(|| vcpus.first())
+                        {
+                            bsp.wake();
+                        }
+                        return;
+                    }
+                }
+            }
+        }
         let vcpus = self.snapshot_vcpus();
         let mut apic_ids = Vec::with_capacity(vcpus.len());
         let mut ldrs = Vec::with_capacity(vcpus.len());
@@ -471,8 +521,8 @@ impl KvmVm {
         }
         let route = {
             let mut ioapic = self.ioapic.lock_save_irq();
-            ioapic.assert_gsi_irr(gsi as usize);
-            ioapic.route_gsi(gsi as usize, &apic_ids, &ldrs)
+            ioapic.assert_gsi_irr(ioapic_pin as usize);
+            ioapic.route_gsi(ioapic_pin as usize, &apic_ids, &ldrs)
         };
         if let Some(r) = route
             && r.target_vcpu_mask != 0
@@ -529,7 +579,22 @@ impl KvmVm {
         if (gsi as usize) < MAX_IRQCHIP_GSI {
             self.gsi_levels.lock_save_irq()[gsi as usize] = 0;
         }
-        self.ioapic.lock_save_irq().clear_gsi_irr(gsi as usize);
+        let mut ioapic_pin = gsi;
+        if let Some(entry) = self.gsi_routing.lock_save_irq().lookup(gsi) {
+            match entry.kind {
+                GsiRouteKind::Msi { .. } => return,
+                GsiRouteKind::Irqchip { irqchip, pin } if irqchip == KVM_IRQCHIP_IOAPIC => {
+                    ioapic_pin = pin;
+                }
+                GsiRouteKind::Irqchip { .. } => {
+                    self.gsi_pending.deassert_gsi(gsi);
+                    return;
+                }
+            }
+        }
+        self.ioapic
+            .lock_save_irq()
+            .clear_gsi_irr(ioapic_pin as usize);
         self.gsi_pending.deassert_gsi(gsi);
     }
 
@@ -537,7 +602,7 @@ impl KvmVm {
         self.ioapic.lock_save_irq().eoi(vector);
     }
 
-    fn deliver_ipi(&self, src_vcpu_id: u32, req: IpiRequest) {
+    fn deliver_ipi(&self, src_vcpu_id: u32, req: IpiRequest) -> usize {
         let vcpus = self.snapshot_vcpus();
         let mut entries = Vec::with_capacity(vcpus.len());
         for v in &vcpus {
@@ -545,6 +610,7 @@ impl KvmVm {
         }
         let mut targets = [0u32; MAX_ROUTE_TARGETS];
         let count = route_ipi(src_vcpu_id, req, &entries, &mut targets);
+        let mut delivered = 0usize;
         for &target_id in &targets[..count] {
             let Some(target) = vcpus.iter().find(|v| v.vcpu_id == target_id) else {
                 continue;
@@ -559,7 +625,9 @@ impl KvmVm {
                 IpiDeliveryMode::Smi => continue,
             }
             target.wake();
+            delivered += 1;
         }
+        delivered
     }
 
     fn dispatch_ioeventfd(&self, addr: u64, len: u32, val: u64, is_pio: bool) -> bool {
@@ -642,10 +710,26 @@ impl KvmVm {
     }
 
     async fn set_user_memory_region(&self, reg: KvmUserspaceMemoryRegion) -> Result<()> {
+        if reg.memory_size == 0 {
+            let res = {
+                let mut npt = self.npt.lock_save_irq();
+                if self
+                    .vcpus
+                    .lock_save_irq()
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .any(|v| v.coord.state() == VcpuState::Running)
+                {
+                    return Err(KernelError::InUse);
+                }
+                npt.remove_slot(reg.slot)
+            };
+            self.notify_npt_update();
+            return res;
+        }
         if (reg.guest_phys_addr & 0xFFF) != 0
             || (reg.memory_size & 0xFFF) != 0
             || (reg.userspace_addr & 0xFFF) != 0
-            || reg.memory_size == 0
             || reg.memory_size > 256 * 1024 * 1024
         {
             return Err(KernelError::InvalidValue);
@@ -737,6 +821,8 @@ struct KvmVcpuInner {
     mp_state: KvmMpState,
     pending_nmi: bool,
     msrs: GuestMsrState,
+    debugregs: KvmDebugRegs,
+    xsave: Box<[u8; KVM_XSAVE_SIZE]>,
 }
 
 impl KvmVcpuInner {
@@ -785,6 +871,8 @@ impl KvmVcpuInner {
             mp_state: initial_mp_state,
             pending_nmi: false,
             msrs: GuestMsrState::default(),
+            debugregs: KvmDebugRegs::default(),
+            xsave: Box::new(default_xsave_page()),
         })
     }
 
@@ -962,7 +1050,9 @@ impl KvmVcpu {
     fn dispatch_lapic_action(&self, action: LapicWriteAction) {
         match action {
             LapicWriteAction::None => {}
-            LapicWriteAction::SendIpi(req) => self.vm.deliver_ipi(self.vcpu_id, req),
+            LapicWriteAction::SendIpi(req) => {
+                let _ = self.vm.deliver_ipi(self.vcpu_id, req);
+            }
             LapicWriteAction::Eoi { vector } => self.vm.eoi_ioapic(vector),
             LapicWriteAction::SelfIpi { vector } => {
                 self.mailbox.post_vector(vector);
@@ -1857,6 +1947,9 @@ impl FileOps for KvmVmFileOps {
                 let raw = copy_from_user(TUA::<UserKvmMemRegion>::from_value(argp)).await?;
                 let reg = SingleFetchGuard::from_single_copy(raw)
                     .validate(|r| {
+                        if r.memory_size == 0 {
+                            return Ok(());
+                        }
                         if !is_valid_mem_region_bounds(
                             r.guest_phys_addr,
                             r.memory_size,
@@ -1926,11 +2019,76 @@ impl FileOps for KvmVmFileOps {
                 state.copy_from_slice(&buf);
                 Ok(0)
             }
+            KVM_SET_TSS_ADDR => {
+                let addr = argp as u64;
+                if (addr & 0xFFF) != 0 || addr.checked_add(3 * PAGE_SIZE as u64).is_none() {
+                    return Err(KernelError::InvalidValue);
+                }
+                *self.vm.tss_addr.lock_save_irq() = Some(addr);
+                Ok(0)
+            }
+            KVM_SET_IDENTITY_MAP_ADDR => {
+                let mut raw = [0u8; 8];
+                copy_from_user_slice(UA::from_value(argp), &mut raw).await?;
+                let addr = u64::from_le_bytes(raw);
+                if (addr & 0xFFF) != 0 || addr.checked_add(PAGE_SIZE as u64).is_none() {
+                    return Err(KernelError::InvalidValue);
+                }
+                *self.vm.identity_map_addr.lock_save_irq() = Some(addr);
+                Ok(0)
+            }
+            KVM_SET_GSI_ROUTING => {
+                let mut hdr = [0u8; KVM_IRQ_ROUTING_HDR_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut hdr).await?;
+                let nr = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+                let flags = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+                let total =
+                    validate_routing_header(nr, flags).map_err(|_| KernelError::InvalidValue)?;
+                let mut raw = vec![0u8; total];
+                copy_from_user_slice(UA::from_value(argp), &mut raw).await?;
+                let table =
+                    GsiRoutingTable::from_bytes(&raw).map_err(|_| KernelError::InvalidValue)?;
+                *self.vm.gsi_routing.lock_save_irq() = table;
+                Ok(0)
+            }
+            KVM_SIGNAL_MSI => {
+                let mut raw = [0u8; KVM_MSI_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut raw).await?;
+                let msi = KvmMsi::from_bytes(&raw).map_err(|_| KernelError::InvalidValue)?;
+                let Some(ipi) = msi.to_ipi() else {
+                    return Ok(0);
+                };
+                let delivered = self.vm.deliver_ipi(u32::MAX, ipi);
+                Ok(usize::from(delivered > 0))
+            }
+            KVM_GET_CLOCK => {
+                let bytes = self.vm.clock_data.lock_save_irq().to_bytes();
+                copy_to_user_slice(&bytes, UA::from_value(argp)).await?;
+                Ok(0)
+            }
+            KVM_SET_CLOCK => {
+                let mut raw = [0u8; KVM_CLOCK_DATA_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut raw).await?;
+                let clock =
+                    KvmClockData::from_bytes(&raw).map_err(|_| KernelError::InvalidValue)?;
+                *self.vm.clock_data.lock_save_irq() = clock;
+                Ok(0)
+            }
             KVM_IRQ_LINE => {
                 let mut buf = [0u8; 8];
                 copy_from_user_slice(UA::from_value(argp), &mut buf).await?;
-                let (irq, asserted) =
-                    parse_irq_line_req(&buf).map_err(|_| KernelError::InvalidValue)?;
+                let (irq, asserted) = parse_irq_line_req_max(&buf, MAX_GSI_ROUTES)
+                    .map_err(|_| KernelError::InvalidValue)?;
+                if irq >= MAX_IRQCHIP_GSI
+                    && self
+                        .vm
+                        .gsi_routing
+                        .lock_save_irq()
+                        .lookup(irq as u32)
+                        .is_none()
+                {
+                    return Err(KernelError::InvalidValue);
+                }
                 if !self.vm.irqchip_enabled() {
                     return Err(FsError::NoDevice.into());
                 }
@@ -2041,9 +2199,16 @@ impl FileOps for KvmVmFileOps {
             KVM_IRQFD => {
                 let mut buf = [0u8; KVM_IRQFD_SIZE];
                 copy_from_user_slice(UA::from_value(argp), &mut buf).await?;
-                let parsed = parse_irqfd_req(&buf).map_err(|_| KernelError::InvalidValue)?;
+                let parsed = parse_irqfd_req_max(&buf, MAX_GSI_ROUTES)
+                    .map_err(|_| KernelError::InvalidValue)?;
                 let (raw_fd, gsi, flags, resample_raw) =
                     (parsed.raw_fd, parsed.gsi, parsed.flags, parsed.resample_fd);
+                if (flags & KVM_IRQFD_FLAG_DEASSIGN) == 0
+                    && gsi as usize >= MAX_IRQCHIP_GSI
+                    && self.vm.gsi_routing.lock_save_irq().lookup(gsi).is_none()
+                {
+                    return Err(KernelError::InvalidValue);
+                }
                 {
                     let mut table = self.vm.irqfds.lock_save_irq();
                     if (flags & KVM_IRQFD_FLAG_DEASSIGN) != 0 {
@@ -2337,6 +2502,70 @@ impl FileOps for KvmVcpuFileOps {
             KVM_NMI => {
                 self.vcpu.mailbox.post_nmi();
                 self.vcpu.wake();
+                Ok(0)
+            }
+            KVM_GET_VCPU_EVENTS => {
+                let bytes = {
+                    let mut st = self.vcpu.state.lock_save_irq();
+                    if self.vcpu.mailbox.has_pending() {
+                        self.vcpu.drain_mailbox_into(&mut st);
+                    }
+                    let mut ev = KvmVcpuEvents::new();
+                    ev.set_nmi_pending(st.pending_nmi);
+                    ev.to_bytes()
+                };
+                copy_to_user_slice(&bytes, UA::from_value(argp)).await?;
+                Ok(0)
+            }
+            KVM_SET_VCPU_EVENTS => {
+                const KVM_VCPUEVENT_VALID_NMI_PENDING: u32 = 1 << 0;
+                let mut raw = [0u8; KVM_VCPU_EVENTS_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut raw).await?;
+                let ev = KvmVcpuEvents::from_bytes(&raw).map_err(|_| KernelError::InvalidValue)?;
+                let mut should_wake = false;
+                if (ev.flags() & KVM_VCPUEVENT_VALID_NMI_PENDING) != 0 {
+                    let pending = ev.nmi_pending();
+                    self.vcpu.state.lock_save_irq().pending_nmi = pending;
+                    should_wake = pending;
+                }
+                if should_wake {
+                    self.vcpu.wake();
+                }
+                Ok(0)
+            }
+            KVM_GET_DEBUGREGS => {
+                let bytes = {
+                    let st = self.vcpu.state.lock_save_irq();
+                    let mut dr = st.debugregs;
+                    dr.dr6 = st.active_vmcb().save.dr6;
+                    dr.dr7 = st.active_vmcb().save.dr7;
+                    dr.to_bytes()
+                };
+                copy_to_user_slice(&bytes, UA::from_value(argp)).await?;
+                Ok(0)
+            }
+            KVM_SET_DEBUGREGS => {
+                let mut raw = [0u8; KVM_DEBUGREGS_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut raw).await?;
+                let dr = KvmDebugRegs::from_bytes(&raw).map_err(|_| KernelError::InvalidValue)?;
+                {
+                    let mut st = self.vcpu.state.lock_save_irq();
+                    st.debugregs = dr;
+                    let save = &mut st.active_vmcb_mut().save;
+                    save.dr6 = dr.dr6;
+                    save.dr7 = dr.dr7;
+                }
+                Ok(0)
+            }
+            KVM_GET_XSAVE => {
+                let copy = self.vcpu.state.lock_save_irq().xsave.to_vec();
+                copy_to_user_slice(&copy, UA::from_value(argp)).await?;
+                Ok(0)
+            }
+            KVM_SET_XSAVE => {
+                let mut raw = vec![0u8; KVM_XSAVE_SIZE];
+                copy_from_user_slice(UA::from_value(argp), &mut raw).await?;
+                self.vcpu.state.lock_save_irq().xsave.copy_from_slice(&raw);
                 Ok(0)
             }
             x if x == KVM_RUN as usize => self.vcpu.run_loop().await,

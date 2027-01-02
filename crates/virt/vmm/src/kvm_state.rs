@@ -214,6 +214,8 @@ pub const MAX_IOEVENTFDS: usize = 64;
 pub const MAX_IRQFDS: usize = 64;
 /// Maximum irqchip GSI lines.
 pub const MAX_IRQCHIP_GSI: usize = 24;
+/// Maximum memory slots advertised by `KVM_CAP_NR_MEMSLOTS` and enforced by `NptPageTable`.
+pub const KVM_MAX_MEMSLOTS: usize = 128;
 /// Recommended multi-vCPU count to advertise once SMP wiring lands in Track 28C.
 pub const KVM_DEFAULT_NR_VCPUS: usize = 8;
 /// Maximum supported multi-vCPU count per VM once SMP wiring lands in Track 28C.
@@ -486,10 +488,31 @@ pub const fn arm_vintr_ctl(v_tpr_int_ctl: u64, vector: u8) -> u64 {
 #[must_use]
 pub const fn check_kvm_extension(cap: usize) -> usize {
     match cap {
-        KVM_CAP_IRQCHIP | KVM_CAP_USER_MEMORY | KVM_CAP_EXT_CPUID | KVM_CAP_MP_STATE
-        | KVM_CAP_IRQFD | KVM_CAP_PIT2 | KVM_CAP_IOEVENTFD => 1,
+        KVM_CAP_IRQCHIP
+        | KVM_CAP_HLT
+        | KVM_CAP_USER_MEMORY
+        | KVM_CAP_SET_TSS_ADDR
+        | KVM_CAP_EXT_CPUID
+        | KVM_CAP_NOP_IO_DELAY
+        | KVM_CAP_MP_STATE
+        | KVM_CAP_DESTROY_MEMORY_REGION_WORKS
+        | KVM_CAP_USER_NMI
+        | KVM_CAP_JOIN_MEMORY_REGIONS_WORKS
+        | KVM_CAP_IRQFD
+        | KVM_CAP_PIT2
+        | KVM_CAP_IOEVENTFD
+        | KVM_CAP_SET_IDENTITY_MAP_ADDR
+        | KVM_CAP_ADJUST_CLOCK
+        | KVM_CAP_VCPU_EVENTS
+        | KVM_CAP_DEBUGREGS
+        | KVM_CAP_XSAVE
+        | KVM_CAP_SIGNAL_MSI
+        | KVM_CAP_READONLY_MEM
+        | KVM_CAP_IOEVENTFD_ANY_LENGTH => 1,
         KVM_CAP_NR_VCPUS => KVM_DEFAULT_NR_VCPUS,
-        KVM_CAP_MAX_VCPUS => KVM_MAX_VCPUS_SUPPORTED,
+        KVM_CAP_NR_MEMSLOTS => KVM_MAX_MEMSLOTS,
+        KVM_CAP_IRQ_ROUTING => crate::irq_routing::MAX_GSI_ROUTES,
+        KVM_CAP_MAX_VCPUS | KVM_CAP_MAX_VCPU_ID => KVM_MAX_VCPUS_SUPPORTED,
         KVM_CAP_NESTED_STATE => KVM_STATE_NESTED_SVM_MAX_SIZE,
         _ => 0,
     }
@@ -582,13 +605,16 @@ pub struct ParsedIrqFd {
     pub resample_fd: i32,
 }
 
-/// Parses and validates a 32-byte `struct kvm_irqfd` buffer.
-pub fn parse_irqfd_req(buf: &[u8; KVM_IRQFD_SIZE]) -> Result<ParsedIrqFd, KvmStateError> {
+/// Parses and validates a 32-byte `struct kvm_irqfd` buffer allowing GSIs `< max_gsi`.
+pub fn parse_irqfd_req_max(
+    buf: &[u8; KVM_IRQFD_SIZE],
+    max_gsi: usize,
+) -> Result<ParsedIrqFd, KvmStateError> {
     let raw_fd = i32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
     let gsi = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
     let flags = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
     let resample_fd = i32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
-    if (flags & !KVM_IRQFD_ALLOWED_FLAGS) != 0 || gsi as usize >= MAX_IRQCHIP_GSI || raw_fd < 0 {
+    if (flags & !KVM_IRQFD_ALLOWED_FLAGS) != 0 || gsi as usize >= max_gsi || raw_fd < 0 {
         return Err(KvmStateError::InvalidArg);
     }
     Ok(ParsedIrqFd {
@@ -597,6 +623,11 @@ pub fn parse_irqfd_req(buf: &[u8; KVM_IRQFD_SIZE]) -> Result<ParsedIrqFd, KvmSta
         flags,
         resample_fd,
     })
+}
+
+/// Parses and validates a 32-byte `struct kvm_irqfd` buffer.
+pub fn parse_irqfd_req(buf: &[u8; KVM_IRQFD_SIZE]) -> Result<ParsedIrqFd, KvmStateError> {
+    parse_irqfd_req_max(buf, MAX_IRQCHIP_GSI)
 }
 
 /// Validates `KVM_SET_USER_MEMORY_REGION` alignment and size bounds.
@@ -888,14 +919,22 @@ pub fn advance_hlt_rip(vmcb: &mut crate::vmcb::Vmcb) {
     };
 }
 
-/// Parses and validates an 8-byte `struct kvm_irq_level` buffer `(irq, asserted)`.
-pub fn parse_irq_line_req(buf: &[u8; 8]) -> Result<(usize, bool), KvmStateError> {
+/// Parses and validates an 8-byte `struct kvm_irq_level` buffer allowing GSIs `< max_gsi`.
+pub fn parse_irq_line_req_max(
+    buf: &[u8; 8],
+    max_gsi: usize,
+) -> Result<(usize, bool), KvmStateError> {
     let irq = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
     let level = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
-    if irq >= MAX_IRQCHIP_GSI {
+    if irq >= max_gsi {
         return Err(KvmStateError::InvalidArg);
     }
     Ok((irq, level != 0))
+}
+
+/// Parses and validates an 8-byte `struct kvm_irq_level` buffer `(irq, asserted)`.
+pub fn parse_irq_line_req(buf: &[u8; 8]) -> Result<(usize, bool), KvmStateError> {
+    parse_irq_line_req_max(buf, MAX_IRQCHIP_GSI)
 }
 
 /// Parses and validates the `chip_id` header word of `struct kvm_irqchip`.
@@ -1016,6 +1055,54 @@ mod tests {
         assert_eq!(
             check_kvm_extension(KVM_CAP_MAX_VCPUS),
             KVM_MAX_VCPUS_SUPPORTED
+        );
+        assert_eq!(
+            check_kvm_extension(KVM_CAP_MAX_VCPU_ID),
+            KVM_MAX_VCPUS_SUPPORTED
+        );
+        assert_eq!(check_kvm_extension(KVM_CAP_NR_MEMSLOTS), KVM_MAX_MEMSLOTS);
+        assert_eq!(
+            check_kvm_extension(KVM_CAP_IRQ_ROUTING),
+            crate::irq_routing::MAX_GSI_ROUTES
+        );
+        assert_eq!(check_kvm_extension(KVM_CAP_DESTROY_MEMORY_REGION_WORKS), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_JOIN_MEMORY_REGIONS_WORKS), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_SET_TSS_ADDR), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_SET_IDENTITY_MAP_ADDR), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_ADJUST_CLOCK), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_VCPU_EVENTS), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_DEBUGREGS), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_XSAVE), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_SIGNAL_MSI), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_READONLY_MEM), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_IOEVENTFD_ANY_LENGTH), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_HLT), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_USER_NMI), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_NOP_IO_DELAY), 1);
+        assert_eq!(check_kvm_extension(KVM_CAP_IRQFD_RESAMPLE), 0);
+        assert_eq!(check_kvm_extension(KVM_CAP_IMMEDIATE_EXIT), 0);
+        assert_eq!(check_kvm_extension(KVM_CAP_SYNC_MMU), 0);
+        let mut ioev = [0u8; KVM_IOEVENTFD_SIZE];
+        ioev[8..16].copy_from_slice(&0xD000_0050u64.to_le_bytes());
+        ioev[20..24].copy_from_slice(&3i32.to_le_bytes());
+        assert_eq!(parse_ioeventfd_req(&ioev).unwrap().len, 0);
+        let mut irqfd_msi = [0u8; KVM_IRQFD_SIZE];
+        irqfd_msi[0..4].copy_from_slice(&4i32.to_le_bytes());
+        irqfd_msi[4..8].copy_from_slice(&24u32.to_le_bytes());
+        assert!(parse_irqfd_req(&irqfd_msi).is_err());
+        assert_eq!(
+            parse_irqfd_req_max(&irqfd_msi, crate::irq_routing::MAX_GSI_ROUTES)
+                .unwrap()
+                .gsi,
+            24
+        );
+        let mut irql_msi = [0u8; 8];
+        irql_msi[0..4].copy_from_slice(&24u32.to_le_bytes());
+        irql_msi[4..8].copy_from_slice(&1u32.to_le_bytes());
+        assert!(parse_irq_line_req(&irql_msi).is_err());
+        assert_eq!(
+            parse_irq_line_req_max(&irql_msi, crate::irq_routing::MAX_GSI_ROUTES),
+            Ok((24, true))
         );
         assert_eq!(encode_nmi_event_inj(), (1u64 << 31) | (2u64 << 8));
         assert_eq!(arm_vintr_ctl(0x0000_0005, 0x42), 0x0000_0042_0000_0105);
