@@ -12,6 +12,7 @@ extern crate alloc;
 
 use alloc::{
     boxed::Box,
+    collections::BTreeMap,
     string::{String, ToString},
     sync::Arc,
     vec::Vec,
@@ -29,6 +30,8 @@ pub const SYSFS_MAGIC: u64 = 0x6265_6572;
 
 /// Virtual page size reported for sysfs attribute files (matching Linux).
 const SYSFS_ATTR_SIZE: u64 = 4096;
+/// Standard read-only directory mode for virtual sysfs directories (`dr-xr-xr-x`).
+pub const SYSFS_DIR_MODE: u16 = 0o555;
 /// Maximum allowed dynamic path depth under `/sys/class/...` (`CWE-400`).
 pub const MAX_SYSFS_PATH_SEGMENTS: usize = 32;
 /// Maximum allowed sysfs attribute component length in bytes.
@@ -153,6 +156,209 @@ pub enum SysfsClassEntryKind {
     Attr,
 }
 
+/// Static read-only PCI function descriptor exposed under `/sys/bus/pci/devices/<bdf>/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SysfsPciDevice {
+    /// Canonical PCI BDF address (`DDDD:BB:DD.F`).
+    pub bdf: String,
+    /// 16-bit PCI vendor ID.
+    pub vendor: u16,
+    /// 16-bit PCI device ID.
+    pub device: u16,
+    /// 24-bit PCI class code (`class << 16 | subclass << 8 | prog_if`).
+    pub class: u32,
+    /// 16-bit PCI subsystem vendor ID.
+    pub subsystem_vendor: u16,
+    /// 16-bit PCI subsystem device ID.
+    pub subsystem_device: u16,
+    /// Optional bound driver name emitted as `DRIVER=<name>` in `uevent`.
+    pub driver: Option<String>,
+}
+
+/// Validates a canonical PCI BDF address string (`DDDD:BB:DD.F`).
+#[must_use]
+pub fn is_valid_pci_bdf(bdf: &str) -> bool {
+    let b = bdf.as_bytes();
+    if b.len() != 12 {
+        return false;
+    }
+    let is_hex = |c: u8| c.is_ascii_hexdigit();
+    is_hex(b[0])
+        && is_hex(b[1])
+        && is_hex(b[2])
+        && is_hex(b[3])
+        && b[4] == b':'
+        && is_hex(b[5])
+        && is_hex(b[6])
+        && b[7] == b':'
+        && is_hex(b[8])
+        && is_hex(b[9])
+        && b[10] == b'.'
+        && (b'0'..=b'7').contains(&b[11])
+}
+
+/// Builds the canonical read-only `/sys/bus/pci/devices/<bdf>/` attribute pairs.
+#[must_use]
+pub fn pci_device_sysfs_attrs(dev: &SysfsPciDevice) -> [(&'static str, String); 6] {
+    let class24 = dev.class & 0x00FF_FFFF;
+    let mut uevent = alloc::format!(
+        "PCI_CLASS={class24:06X}\nPCI_ID={:04X}:{:04X}\nPCI_SUBSYS_ID={:04X}:{:04X}\nPCI_SLOT_NAME={}\n",
+        dev.vendor,
+        dev.device,
+        dev.subsystem_vendor,
+        dev.subsystem_device,
+        dev.bdf,
+    );
+    if let Some(driver) = &dev.driver
+        && !driver.is_empty()
+    {
+        uevent.push_str("DRIVER=");
+        uevent.push_str(driver);
+        uevent.push('\n');
+    }
+    [
+        ("vendor", alloc::format!("0x{:04x}\n", dev.vendor)),
+        ("device", alloc::format!("0x{:04x}\n", dev.device)),
+        ("class", alloc::format!("0x{class24:06x}\n")),
+        (
+            "subsystem_vendor",
+            alloc::format!("0x{:04x}\n", dev.subsystem_vendor),
+        ),
+        (
+            "subsystem_device",
+            alloc::format!("0x{:04x}\n", dev.subsystem_device),
+        ),
+        ("uevent", uevent),
+    ]
+}
+
+/// Dynamic registry backing `/sys/bus/pci/devices/<bdf>/<attr>` nodes.
+pub trait SysfsPciProvider: Send + Sync {
+    /// Sorted canonical BDF addresses under `/sys/bus/pci/devices/`.
+    fn devices(&self) -> Vec<String>;
+
+    /// Sorted attribute names under `/sys/bus/pci/devices/<bdf>/`, or `None` if unknown.
+    fn attrs(&self, bdf: &str) -> Option<Vec<String>>;
+
+    /// Looks up the attribute handler for `/sys/bus/pci/devices/<bdf>/<attr>`.
+    fn lookup_attr(&self, bdf: &str, attr: &str) -> Option<Arc<dyn SysfsAttrOps>>;
+}
+
+struct EmptyPciProvider;
+
+impl SysfsPciProvider for EmptyPciProvider {
+    fn devices(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn attrs(&self, _bdf: &str) -> Option<Vec<String>> {
+        None
+    }
+
+    fn lookup_attr(&self, _bdf: &str, _attr: &str) -> Option<Arc<dyn SysfsAttrOps>> {
+        None
+    }
+}
+
+fn merge_children(
+    base: Option<Vec<(String, SysfsClassEntryKind)>>,
+    extra: impl IntoIterator<Item = (String, SysfsClassEntryKind)>,
+) -> Vec<(String, SysfsClassEntryKind)> {
+    let mut map = BTreeMap::new();
+    if let Some(items) = base {
+        for (name, kind) in items {
+            map.insert(name, kind);
+        }
+    }
+    for (name, kind) in extra {
+        map.entry(name).or_insert(kind);
+    }
+    map.into_iter().collect()
+}
+
+struct PciMergedBusProvider {
+    inner: Arc<dyn SysfsClassProvider>,
+    pci: Arc<dyn SysfsPciProvider>,
+}
+
+impl SysfsClassProvider for PciMergedBusProvider {
+    fn children(&self, path: &[String]) -> Option<Vec<(String, SysfsClassEntryKind)>> {
+        match path {
+            [] => Some(merge_children(
+                self.inner.children(path),
+                [(String::from("pci"), SysfsClassEntryKind::Dir)],
+            )),
+            [a] if a == "pci" => Some(merge_children(
+                self.inner.children(path),
+                [(String::from("devices"), SysfsClassEntryKind::Dir)],
+            )),
+            [a, b] if a == "pci" && b == "devices" => {
+                let extra = self
+                    .pci
+                    .devices()
+                    .into_iter()
+                    .filter(|bdf| is_valid_pci_bdf(bdf))
+                    .map(|bdf| (bdf, SysfsClassEntryKind::Dir));
+                Some(merge_children(self.inner.children(path), extra))
+            }
+            [a, b, bdf] if a == "pci" && b == "devices" => {
+                if !is_valid_pci_bdf(bdf) {
+                    return self.inner.children(path);
+                }
+                let pci_attrs = self.pci.attrs(bdf);
+                let inner_children = self.inner.children(path);
+                if pci_attrs.is_none() && inner_children.is_none() {
+                    return None;
+                }
+                let extra = pci_attrs
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|name| (name, SysfsClassEntryKind::Attr));
+                Some(merge_children(inner_children, extra))
+            }
+            _ => self.inner.children(path),
+        }
+    }
+
+    fn lookup_attr(&self, path: &[String]) -> Option<Arc<dyn SysfsAttrOps>> {
+        if let [a, b, bdf, attr] = path
+            && a == "pci"
+            && b == "devices"
+            && is_valid_pci_bdf(bdf)
+            && let Some(ops) = self.pci.lookup_attr(bdf, attr)
+        {
+            return Some(ops);
+        }
+        self.inner.lookup_attr(path)
+    }
+}
+
+struct SkeletonMergedClassProvider {
+    inner: Arc<dyn SysfsClassProvider>,
+}
+
+impl SysfsClassProvider for SkeletonMergedClassProvider {
+    fn children(&self, path: &[String]) -> Option<Vec<(String, SysfsClassEntryKind)>> {
+        match path {
+            [] => Some(merge_children(
+                self.inner.children(path),
+                [
+                    (String::from("drm"), SysfsClassEntryKind::Dir),
+                    (String::from("sound"), SysfsClassEntryKind::Dir),
+                ],
+            )),
+            [a] if a == "drm" || a == "sound" => {
+                self.inner.children(path).or_else(|| Some(Vec::new()))
+            }
+            _ => self.inner.children(path),
+        }
+    }
+
+    fn lookup_attr(&self, path: &[String]) -> Option<Arc<dyn SysfsAttrOps>> {
+        self.inner.lookup_attr(path)
+    }
+}
+
 /// Dynamic tree registry backing `/sys/class/<class>/...` hierarchies
 /// (e.g. `/sys/class/infiniband/elysia0/ports/1/state`).
 pub trait SysfsClassProvider: Send + Sync {
@@ -175,11 +381,13 @@ impl SysfsClassProvider for EmptyClassProvider {
     }
 }
 
+#[derive(Clone)]
 struct ClassDirInode {
     id: InodeId,
     root_name: &'static str,
     path: Vec<String>,
     provider: Arc<dyn SysfsClassProvider>,
+    root: Arc<RootInode>,
 }
 
 #[async_trait]
@@ -192,12 +400,38 @@ impl Inode for ClassDirInode {
         Ok(FileAttr {
             id: self.id,
             file_type: FileType::Directory,
-            permissions: FilePermissions::from_bits_retain(0o555),
+            permissions: FilePermissions::from_bits_retain(SYSFS_DIR_MODE),
             ..FileAttr::default()
         })
     }
 
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
+        if name == "." {
+            return Ok(Arc::new(self.clone()));
+        }
+        if name == ".." {
+            if self.path.is_empty() {
+                return Ok(Arc::clone(&self.root) as Arc<dyn Inode>);
+            }
+            let parent_path = self.path[..self.path.len() - 1].to_vec();
+            let parent_id = if parent_path.is_empty() {
+                InodeId::from_fsid_and_inodeid(SYSFS_ID, get_inode_id(&["", self.root_name]))
+            } else {
+                let mut segs = Vec::with_capacity(parent_path.len() + 1);
+                segs.push(self.root_name);
+                for p in &parent_path {
+                    segs.push(p.as_str());
+                }
+                InodeId::from_fsid_and_inodeid(SYSFS_ID, get_inode_id(&segs))
+            };
+            return Ok(Arc::new(Self {
+                id: parent_id,
+                root_name: self.root_name,
+                path: parent_path,
+                provider: Arc::clone(&self.provider),
+                root: Arc::clone(&self.root),
+            }));
+        }
         validate_sysfs_name(name)?;
         if self.path.len() >= MAX_SYSFS_PATH_SEGMENTS {
             return Err(KernelError::Fs(FsError::InvalidInput));
@@ -214,11 +448,12 @@ impl Inode for ClassDirInode {
             return Ok(Arc::new(SysfsAttrInode::new(inode_id, ops)));
         }
         if self.provider.children(&child_path).is_some() {
-            return Ok(Arc::new(ClassDirInode {
+            return Ok(Arc::new(Self {
                 id: inode_id,
                 root_name: self.root_name,
                 path: child_path,
                 provider: Arc::clone(&self.provider),
+                root: Arc::clone(&self.root),
             }));
         }
         Err(KernelError::Fs(FsError::NotFound))
@@ -392,6 +627,7 @@ impl Inode for BlockDeviceInode {
         if name == ".." {
             return Ok(Arc::clone(&self.parent) as Arc<dyn Inode>);
         }
+        validate_sysfs_name(name)?;
         let ops = self
             .provider
             .lookup_attr(&self.dev, name)
@@ -461,6 +697,7 @@ impl Inode for BlockInode {
         if name == ".." {
             return Ok(Arc::clone(&self.root) as Arc<dyn Inode>);
         }
+        validate_sysfs_name(name)?;
         if self.provider.attrs(name).is_none() {
             return Err(KernelError::Fs(FsError::NotFound));
         }
@@ -511,19 +748,24 @@ pub fn get_inode_id(path_segments: &[&str]) -> u64 {
 
 macro_rules! static_dir {
     ($name:ident, $path:expr, $( $entry_name:expr => $entry_type:expr, $entry_ident:ident ),* $(,)? ) => {
+        #[derive(Clone)]
         struct $name {
             id: InodeId,
             attr: FileAttr,
+            parent: Arc<dyn Inode>,
         }
 
         impl $name {
-            fn new(id: InodeId) -> Self {
+            fn new(id: InodeId, parent: Arc<dyn Inode>) -> Self {
                 Self {
                     id,
                     attr: FileAttr {
+                        id,
                         file_type: FileType::Directory,
+                        permissions: FilePermissions::from_bits_retain(SYSFS_DIR_MODE),
                         ..FileAttr::default()
                     },
+                    parent,
                 }
             }
 
@@ -543,6 +785,13 @@ macro_rules! static_dir {
             }
 
             async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
+                if name == "." {
+                    return Ok(Arc::new(self.clone()));
+                }
+                if name == ".." {
+                    return Ok(Arc::clone(&self.parent));
+                }
+                validate_sysfs_name(name)?;
                 match name {
                     $(
                         $entry_name => {
@@ -550,7 +799,7 @@ macro_rules! static_dir {
                                 SYSFS_ID,
                                 get_inode_id(&[$path, $entry_name]),
                             );
-                            Ok(Arc::new($entry_ident::new(inode_id)))
+                            Ok(Arc::new($entry_ident::new(inode_id, Arc::new(self.clone()))))
                         },
                     )*
                     _ => Err(KernelError::Fs(FsError::NotFound)),
@@ -668,40 +917,45 @@ impl Inode for RootInode {
 
     async fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
         let inode_id = InodeId::from_fsid_and_inodeid(SYSFS_ID, get_inode_id(&["", name]));
+        let root_arc = Arc::new(self.clone());
         match name {
-            "." | ".." => Ok(Arc::new(self.clone())),
+            "." | ".." => Ok(root_arc),
             "block" => Ok(Arc::new(BlockInode::new(
                 inode_id,
                 Arc::clone(&self.block_provider),
-                Arc::new(self.clone()),
+                root_arc,
             ))),
             "bus" => Ok(Arc::new(ClassDirInode {
                 id: inode_id,
                 root_name: "bus",
                 path: Vec::new(),
                 provider: Arc::clone(&self.bus_provider),
+                root: root_arc,
             })),
             "class" => Ok(Arc::new(ClassDirInode {
                 id: inode_id,
                 root_name: "class",
                 path: Vec::new(),
                 provider: Arc::clone(&self.class_provider),
+                root: root_arc,
             })),
-            "dev" => Ok(Arc::new(DevInode::new(inode_id))),
+            "dev" => Ok(Arc::new(DevInode::new(inode_id, root_arc))),
             "devices" => Ok(Arc::new(ClassDirInode {
                 id: inode_id,
                 root_name: "devices",
                 path: Vec::new(),
                 provider: Arc::clone(&self.devices_provider),
+                root: root_arc,
             })),
-            "firmware" => Ok(Arc::new(FirmwareInode::new(inode_id))),
-            "fs" => Ok(Arc::new(FsInode::new(inode_id))),
-            "kernel" => Ok(Arc::new(KernelInode::new(inode_id))),
+            "firmware" => Ok(Arc::new(FirmwareInode::new(inode_id, root_arc))),
+            "fs" => Ok(Arc::new(FsInode::new(inode_id, root_arc))),
+            "kernel" => Ok(Arc::new(KernelInode::new(inode_id, root_arc))),
             "module" => Ok(Arc::new(ClassDirInode {
                 id: inode_id,
                 root_name: "module",
                 path: Vec::new(),
                 provider: Arc::clone(&self.module_provider),
+                root: root_arc,
             })),
             _ => Err(KernelError::Fs(FsError::NotFound)),
         }
@@ -785,13 +1039,40 @@ impl SysFs {
         bus_provider: Arc<dyn SysfsClassProvider>,
         module_provider: Arc<dyn SysfsClassProvider>,
     ) -> Arc<Self> {
+        Self::with_all_providers_and_pci(
+            block_provider,
+            class_provider,
+            devices_provider,
+            bus_provider,
+            module_provider,
+            Arc::new(EmptyPciProvider),
+        )
+    }
+
+    /// Creates a new [`SysFs`] backed by block, class, devices, bus, module, and PCI providers.
+    #[must_use]
+    pub fn with_all_providers_and_pci(
+        block_provider: Arc<dyn SysfsBlockProvider>,
+        class_provider: Arc<dyn SysfsClassProvider>,
+        devices_provider: Arc<dyn SysfsClassProvider>,
+        bus_provider: Arc<dyn SysfsClassProvider>,
+        module_provider: Arc<dyn SysfsClassProvider>,
+        pci_provider: Arc<dyn SysfsPciProvider>,
+    ) -> Arc<Self> {
+        let merged_class: Arc<dyn SysfsClassProvider> = Arc::new(SkeletonMergedClassProvider {
+            inner: class_provider,
+        });
+        let merged_bus: Arc<dyn SysfsClassProvider> = Arc::new(PciMergedBusProvider {
+            inner: bus_provider,
+            pci: pci_provider,
+        });
         Arc::new(Self {
             root: Arc::new(RootInode::new(
                 InodeId::from_fsid_and_inodeid(SYSFS_ID, get_inode_id(&[])),
                 block_provider,
-                class_provider,
+                merged_class,
                 devices_provider,
-                bus_provider,
+                merged_bus,
                 module_provider,
             )),
         })
@@ -1210,5 +1491,234 @@ mod tests {
         let mut buf = [0u8; 8];
         let n = nested.read_at(0, &mut buf).await.expect("read nested");
         assert_eq!(&buf[..n], b"Y\n");
+    }
+
+    #[tokio::test]
+    async fn static_sysfs_dirs_have_0555_mode_and_dot_dotdot() {
+        let fs = SysFs::new();
+        let root = fs.root_inode().await.expect("root");
+        for name in [
+            "block", "bus", "class", "dev", "devices", "firmware", "fs", "kernel", "module",
+        ] {
+            let dir = root.lookup(name).await.expect("top-level dir");
+            assert_eq!(
+                dir.getattr().await.expect("attr").permissions.bits(),
+                SYSFS_DIR_MODE,
+                "bad mode on /sys/{name}"
+            );
+            assert_eq!(
+                dir.lookup(".").await.expect(".").id(),
+                dir.id(),
+                "bad '.' on /sys/{name}"
+            );
+            assert_eq!(
+                dir.lookup("..").await.expect("..").id(),
+                root.id(),
+                "bad '..' on /sys/{name}"
+            );
+        }
+
+        let dev = root.lookup("dev").await.expect("dev");
+        for sub in ["block", "char"] {
+            let child = dev.lookup(sub).await.expect("dev child");
+            assert_eq!(
+                child.getattr().await.expect("attr").permissions.bits(),
+                SYSFS_DIR_MODE
+            );
+            assert_eq!(child.lookup(".").await.expect(".").id(), child.id());
+            assert_eq!(child.lookup("..").await.expect("..").id(), dev.id());
+            assert_eq!(
+                child
+                    .lookup("..")
+                    .await
+                    .expect("..")
+                    .lookup("..")
+                    .await
+                    .expect("../..")
+                    .id(),
+                root.id()
+            );
+        }
+
+        let fs_dir = root.lookup("fs").await.expect("fs");
+        let cgroup = fs_dir.lookup("cgroup").await.expect("cgroup");
+        assert_eq!(
+            cgroup.getattr().await.expect("attr").permissions.bits(),
+            SYSFS_DIR_MODE
+        );
+        assert_eq!(cgroup.lookup(".").await.expect(".").id(), cgroup.id());
+        assert_eq!(cgroup.lookup("..").await.expect("..").id(), fs_dir.id());
+        assert_eq!(
+            cgroup
+                .lookup("..")
+                .await
+                .expect("..")
+                .lookup("..")
+                .await
+                .expect("../..")
+                .id(),
+            root.id()
+        );
+        assert!(fs_dir.lookup("a/b").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn sysfs_pci_provider_and_class_skeletons() {
+        struct MockPciProvider {
+            dev: SysfsPciDevice,
+        }
+
+        impl SysfsPciProvider for MockPciProvider {
+            fn devices(&self) -> Vec<String> {
+                alloc::vec![self.dev.bdf.clone()]
+            }
+
+            fn attrs(&self, bdf: &str) -> Option<Vec<String>> {
+                (bdf == self.dev.bdf).then(|| {
+                    alloc::vec![
+                        String::from("class"),
+                        String::from("device"),
+                        String::from("subsystem_device"),
+                        String::from("subsystem_vendor"),
+                        String::from("uevent"),
+                        String::from("vendor"),
+                    ]
+                })
+            }
+
+            fn lookup_attr(&self, bdf: &str, attr: &str) -> Option<Arc<dyn SysfsAttrOps>> {
+                if bdf != self.dev.bdf {
+                    return None;
+                }
+                for (name, val) in pci_device_sysfs_attrs(&self.dev) {
+                    if name == attr {
+                        return Some(Arc::new(StaticSysfsAttr::read_only(val)));
+                    }
+                }
+                None
+            }
+        }
+
+        assert!(is_valid_pci_bdf("0000:00:01.0"));
+        assert!(is_valid_pci_bdf("0000:0a:1f.7"));
+        for bad in [
+            "",
+            "0000:00:01.8",
+            "000:00:01.0",
+            "../00:01.0",
+            "0000-00-01.0",
+        ] {
+            assert!(!is_valid_pci_bdf(bad), "expected reject for {bad:?}");
+        }
+
+        let pci = Arc::new(MockPciProvider {
+            dev: SysfsPciDevice {
+                bdf: String::from("0000:00:01.0"),
+                vendor: 0x1af4,
+                device: 0x1041,
+                class: 0x020000,
+                subsystem_vendor: 0x1af4,
+                subsystem_device: 0x0001,
+                driver: Some(String::from("virtio-pci")),
+            },
+        });
+        let fs = SysFs::with_all_providers_and_pci(
+            Arc::new(EmptyBlockProvider),
+            Arc::new(EmptyClassProvider),
+            Arc::new(EmptyClassProvider),
+            Arc::new(EmptyClassProvider),
+            Arc::new(EmptyClassProvider),
+            pci,
+        );
+        let root = fs.root_inode().await.expect("root");
+
+        // /sys/class/drm and /sys/class/sound skeletons exist with 0o555 and dot/dotdot.
+        let class = root.lookup("class").await.expect("class");
+        for skel in ["drm", "sound"] {
+            let dir = class.lookup(skel).await.expect("skeleton dir");
+            assert_eq!(
+                dir.getattr().await.expect("attr").permissions.bits(),
+                SYSFS_DIR_MODE
+            );
+            assert_eq!(dir.lookup(".").await.expect(".").id(), dir.id());
+            assert_eq!(dir.lookup("..").await.expect("..").id(), class.id());
+        }
+
+        // /sys/bus/pci/devices/0000:00:01.0 attributes and parent traversal.
+        let bus = root.lookup("bus").await.expect("bus");
+        let pci_dir = bus.lookup("pci").await.expect("pci");
+        let devs = pci_dir.lookup("devices").await.expect("devices");
+        let fn0 = devs.lookup("0000:00:01.0").await.expect("bdf");
+        assert_eq!(fn0.lookup(".").await.expect(".").id(), fn0.id());
+        assert_eq!(fn0.lookup("..").await.expect("..").id(), devs.id());
+        assert_eq!(devs.lookup("..").await.expect("..").id(), pci_dir.id());
+        assert_eq!(pci_dir.lookup("..").await.expect("..").id(), bus.id());
+        assert_eq!(bus.lookup("..").await.expect("..").id(), root.id());
+
+        let mut buf = [0u8; 128];
+        let vendor = fn0.lookup("vendor").await.expect("vendor");
+        assert_eq!(
+            vendor.getattr().await.expect("attr").permissions.bits(),
+            0o444
+        );
+        let n = vendor.read_at(0, &mut buf).await.expect("read vendor");
+        assert_eq!(&buf[..n], b"0x1af4\n");
+        assert_eq!(
+            vendor.write_at(0, b"0x0000\n").await,
+            Err(KernelError::Fs(FsError::ReadOnlyFilesystem))
+        );
+
+        let uevent = fn0.lookup("uevent").await.expect("uevent");
+        let nu = uevent.read_at(0, &mut buf).await.expect("read uevent");
+        let utext = core::str::from_utf8(&buf[..nu]).expect("utf8");
+        assert!(utext.contains("PCI_ID=1AF4:1041\n"));
+        assert!(utext.contains("DRIVER=virtio-pci\n"));
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn kani_sysfs_dir_mode_is_rx_only() {
+        assert!((SYSFS_DIR_MODE & 0o555) == 0o555);
+        assert!((SYSFS_DIR_MODE & 0o222) == 0);
+    }
+
+    #[kani::proof]
+    fn kani_validate_sysfs_name_rejects_dots_and_separators() {
+        let raw: [u8; 4] = kani::any();
+        if let Ok(s) = core::str::from_utf8(&raw) {
+            let has_bad = raw
+                .iter()
+                .any(|&b| b == b'/' || b == b'\\' || b == 0 || b < 0x20 || b == 0x7f);
+            let res = validate_sysfs_name(s);
+            if has_bad || s.is_empty() || s == "." || s == ".." {
+                assert!(res.is_err());
+            } else {
+                assert!(res.is_ok());
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn kani_is_valid_pci_bdf_exact() {
+        let raw: [u8; 12] = kani::any();
+        if let Ok(s) = core::str::from_utf8(&raw) {
+            let expected = raw[0].is_ascii_hexdigit()
+                && raw[1].is_ascii_hexdigit()
+                && raw[2].is_ascii_hexdigit()
+                && raw[3].is_ascii_hexdigit()
+                && raw[4] == b':'
+                && raw[5].is_ascii_hexdigit()
+                && raw[6].is_ascii_hexdigit()
+                && raw[7] == b':'
+                && raw[8].is_ascii_hexdigit()
+                && raw[9].is_ascii_hexdigit()
+                && raw[10] == b'.'
+                && (b'0'..=b'7').contains(&raw[11]);
+            assert!(is_valid_pci_bdf(s) == expected);
+        }
     }
 }
