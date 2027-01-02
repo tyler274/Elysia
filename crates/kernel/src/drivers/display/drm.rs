@@ -646,7 +646,7 @@ impl FileOps for DrmFileOps {
                 super::syncobj::handle_ioctl(&self.syncobjs, req, argp).await
             }
             DRM_IOCTL_GEM_CLOSE => {
-                let req: DrmGemClose = fetch_ioctl_checked(argp, |r| {
+                let req: DrmGemClose = fetch_ioctl_checked(argp, |r: &DrmGemClose| {
                     if r.handle == 0 {
                         Err(SecurityError::Einval)
                     } else {
@@ -665,7 +665,7 @@ impl FileOps for DrmFileOps {
                 Ok(0)
             }
             DRM_IOCTL_GEM_FLINK => {
-                let mut req: DrmGemFlink = fetch_ioctl_checked(argp, |r| {
+                let mut req: DrmGemFlink = fetch_ioctl_checked(argp, |r: &DrmGemFlink| {
                     if r.handle == 0 {
                         Err(SecurityError::Einval)
                     } else {
@@ -681,7 +681,7 @@ impl FileOps for DrmFileOps {
                 Ok(0)
             }
             DRM_IOCTL_GEM_OPEN => {
-                let mut req: DrmGemOpen = fetch_ioctl_checked(argp, |r| {
+                let mut req: DrmGemOpen = fetch_ioctl_checked(argp, |r: &DrmGemOpen| {
                     if r.name == 0 {
                         Err(SecurityError::Einval)
                     } else {
@@ -701,7 +701,7 @@ impl FileOps for DrmFileOps {
                 Ok(0)
             }
             DRM_IOCTL_PRIME_HANDLE_TO_FD => {
-                let mut req: DrmPrimeHandle = fetch_ioctl_checked(argp, |r| {
+                let mut req: DrmPrimeHandle = fetch_ioctl_checked(argp, |r: &DrmPrimeHandle| {
                     uapi::validate_prime_handle_to_fd(r.handle, r.flags)
                         .map(|_| ())
                         .map_err(|_| SecurityError::Einval)
@@ -943,7 +943,7 @@ impl FileOps for DrmFileOps {
                 Ok(0)
             }
             DRM_IOCTL_MODE_ADDFB => {
-                let mut req: DrmModeFbCmd = fetch_ioctl_checked(argp, |r| {
+                let mut req: DrmModeFbCmd = fetch_ioctl_checked(argp, |r: &DrmModeFbCmd| {
                     uapi::validate_addfb(r.bpp, r.depth)
                         .map(|_| ())
                         .map_err(|_| SecurityError::Einval)
@@ -959,7 +959,7 @@ impl FileOps for DrmFileOps {
                 Ok(0)
             }
             DRM_IOCTL_MODE_ADDFB2 => {
-                let mut req: DrmModeFbCmd2 = fetch_ioctl_checked(argp, |r| {
+                let mut req: DrmModeFbCmd2 = fetch_ioctl_checked(argp, |r: &DrmModeFbCmd2| {
                     uapi::validate_addfb2(r.handles[0], r.offsets[0], r.flags)
                         .map_err(|_| SecurityError::Einval)
                 })
@@ -978,7 +978,7 @@ impl FileOps for DrmFileOps {
                 Ok(0)
             }
             DRM_IOCTL_MODE_RMFB => {
-                let fb_id: u32 = fetch_ioctl_checked(argp, |&id| {
+                let fb_id: u32 = fetch_ioctl_checked(argp, |&id: &u32| {
                     if id == 0 {
                         Err(SecurityError::Einval)
                     } else {
@@ -1004,11 +1004,12 @@ impl FileOps for DrmFileOps {
                 Ok(0)
             }
             DRM_IOCTL_MODE_PAGE_FLIP => {
-                let req: DrmModeCrtcPageFlip = fetch_ioctl_checked(argp, |r| {
-                    uapi::validate_page_flip(r.fb_id, r.reserved, r.flags)
-                        .map_err(|_| SecurityError::Einval)
-                })
-                .await?;
+                let req: DrmModeCrtcPageFlip =
+                    fetch_ioctl_checked(argp, |r: &DrmModeCrtcPageFlip| {
+                        uapi::validate_page_flip(r.fb_id, r.reserved, r.flags)
+                            .map_err(|_| SecurityError::Einval)
+                    })
+                    .await?;
                 let has_nvidia = has_nvidia_gpu();
                 let crtc_idx = resolve_crtc_index(has_nvidia, req.crtc_id)?;
                 let fb = self
@@ -1133,17 +1134,18 @@ impl FileOps for DrmFileOps {
                 Ok(0)
             }
             DRM_IOCTL_MODE_CREATE_DUMB => {
-                let mut req: DrmModeCreateDumb = fetch_ioctl_checked(argp, |r| {
-                    uapi::compute_dumb_geometry(
-                        r.width,
-                        r.height,
-                        r.bpp,
-                        KERNEL_MAX_DUMB_BUFFER_BYTES,
-                    )
-                    .map(|_| ())
-                    .map_err(|_| SecurityError::Einval)
-                })
-                .await?;
+                let mut req: DrmModeCreateDumb =
+                    fetch_ioctl_checked(argp, |r: &DrmModeCreateDumb| {
+                        uapi::compute_dumb_geometry(
+                            r.width,
+                            r.height,
+                            r.bpp,
+                            KERNEL_MAX_DUMB_BUFFER_BYTES,
+                        )
+                        .map(|_| ())
+                        .map_err(|_| SecurityError::Einval)
+                    })
+                    .await?;
                 let dg = uapi::compute_dumb_geometry(
                     req.width,
                     req.height,
