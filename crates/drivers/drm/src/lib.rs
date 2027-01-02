@@ -27,6 +27,7 @@ pub mod kms;
 pub mod media_drm;
 pub mod sched;
 pub mod syncobj;
+pub mod uapi;
 
 #[cfg(kani)]
 mod kani_proofs;

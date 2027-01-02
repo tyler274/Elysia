@@ -582,3 +582,46 @@ fn drm_syncobj_monotonic_signal_transfer_sound() {
         assert!(p1 == 0);
     }
 }
+
+#[kani::proof]
+fn drm_create_dumb_and_prime_bounds_sound() {
+    use crate::gem::DRM_PAGE_SIZE;
+    use crate::kms::MAX_FB_DIMENSION;
+    use crate::uapi::{
+        DRM_PRIME_VALID_FLAGS, DUMB_MAX_BPP, DUMB_PITCH_ALIGN, validate_create_dumb,
+        validate_map_dumb, validate_prime_handle_to_fd,
+    };
+
+    let width: u32 = kani::any();
+    let height: u32 = kani::any();
+    let bpp: u32 = kani::any();
+    let flags: u32 = kani::any();
+    let max_bytes: u64 = kani::any();
+
+    if let Ok(geom) = validate_create_dumb(width, height, bpp, flags, max_bytes) {
+        assert_eq!(flags, 0);
+        assert!(width >= 1 && width <= MAX_FB_DIMENSION);
+        assert!(height >= 1 && height <= MAX_FB_DIMENSION);
+        assert!(bpp >= 8 && bpp <= DUMB_MAX_BPP && (bpp & 7) == 0);
+        assert!(geom.pitch >= width * (bpp >> 3));
+        assert_eq!(geom.pitch % DUMB_PITCH_ALIGN, 0);
+        assert_eq!(geom.size % DRM_PAGE_SIZE, 0);
+        assert!(geom.size >= (geom.pitch as u64) * (height as u64));
+        assert!(geom.size >= 1 && geom.size <= max_bytes);
+    }
+
+    let handle: u32 = kani::any();
+    let pad: u32 = kani::any();
+    if let Ok(valid_h) = validate_map_dumb(handle, pad) {
+        assert!(valid_h != 0 && valid_h == handle && pad == 0);
+    } else {
+        assert!(handle == 0 || pad != 0);
+    }
+
+    let prime_flags: u32 = kani::any();
+    if let Ok((ph, pf)) = validate_prime_handle_to_fd(handle, prime_flags) {
+        assert!(ph != 0 && ph == handle && (pf & !DRM_PRIME_VALID_FLAGS) == 0);
+    } else {
+        assert!(handle == 0 || (prime_flags & !DRM_PRIME_VALID_FLAGS) != 0);
+    }
+}

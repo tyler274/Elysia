@@ -560,6 +560,26 @@ impl<const NC: usize, const NCONN: usize, const NP: usize, const NFB: usize>
         }
     }
 
+    /// Validates framebuffer dimensions against an explicit byte-aligned `bpp`
+    /// (`8..=64`, multiple of 8), ensuring `pitch_bytes >= width * (bpp / 8)`.
+    pub const fn validate_framebuffer_dims_for_bpp(
+        width: u32,
+        height: u32,
+        bpp: u32,
+        pitch_bytes: u32,
+    ) -> Result<u32, KmsError> {
+        if bpp == 0 || bpp > 64 || (bpp & 7) != 0 {
+            return Err(KmsError::InvalidFramebuffer);
+        }
+        let Some(min_pitch) = width.checked_mul(bpp >> 3) else {
+            return Err(KmsError::InvalidFramebuffer);
+        };
+        if pitch_bytes < min_pitch {
+            return Err(KmsError::InvalidFramebuffer);
+        }
+        Self::validate_framebuffer_dims(width, height, pitch_bytes)
+    }
+
     /// Registers a new scanout framebuffer with initial `refcount = 0`.
     pub fn register_fb(
         &mut self,
@@ -1488,5 +1508,56 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn bpp_pitch_check_and_failed_commit_rollback() {
+        assert_eq!(
+            KmsTable::<2, 2, 4, 4>::validate_framebuffer_dims_for_bpp(1280, 720, 32, 1280),
+            Err(KmsError::InvalidFramebuffer)
+        );
+        assert_eq!(
+            KmsTable::<2, 2, 4, 4>::validate_framebuffer_dims_for_bpp(1280, 720, 32, 5120),
+            Ok(1280 * 720 * 4)
+        );
+        assert_eq!(
+            KmsTable::<2, 2, 4, 4>::validate_framebuffer_dims_for_bpp(64, 64, 12, 256),
+            Err(KmsError::InvalidFramebuffer)
+        );
+
+        let mut kms: KmsTable<2, 2, 4, 4> = KmsTable::new();
+        kms.register_fb(1, 1280, 800, 1280 * 4).unwrap();
+        kms.hotplug_connect(0, MODE_1280X800).unwrap();
+        let mut bad_req = AtomicCommitRequest::empty(false, true);
+        bad_req.crtcs[0] = Some(CrtcUpdate {
+            enabled: true,
+            mode: Some(MODE_1280X800),
+            dpms: DpmsState::On,
+            scale_permille: 1_000,
+            connector_id: Some(0),
+            layout_x: 0,
+            layout_y: 0,
+        });
+        bad_req.planes[0] = Some(PlaneUpdate {
+            crtc_id: Some(0),
+            fb_id: Some(99),
+            src_rect: Rect {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 800,
+            },
+            dst_rect: Rect {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 800,
+            },
+            zpos: 0,
+        });
+        assert_eq!(kms.commit(&bad_req), Err(KmsError::UnknownFramebuffer));
+        assert_eq!(kms.commit_seq(), 0);
+        assert_eq!(kms.framebuffer(1).unwrap().refcount, 0);
+        assert!(kms.check_invariants());
     }
 }
