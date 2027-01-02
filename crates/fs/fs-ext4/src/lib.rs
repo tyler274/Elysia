@@ -51,6 +51,7 @@ use vfs::{
 mod cache;
 mod disk;
 mod extent;
+mod orphan;
 #[cfg(test)]
 mod tests;
 use cache::InodeCache;
@@ -413,6 +414,9 @@ where
         inner.set_gid(attr.gid.into());
         inner.set_uid(attr.uid.into());
         inner.set_links_count(attr.nlinks as u16);
+        if let Some(dtime) = fs.disk.lookup_orphan_dtime(&fs.dev, self.id).await? {
+            inner.set_dtime_val(dtime);
+        }
         inner.write(&fs.inner).await.map_err(ext4_err)?;
         Ok(())
     }
@@ -800,6 +804,9 @@ where
         let fs = self.fs_ref.upgrade().ok_or(FsError::InvalidFs)?;
         let _namespace = fs.namespace.lock().await;
         let mut inner = self.inner.lock().await;
+        if let Some(dtime) = fs.disk.lookup_orphan_dtime(&fs.dev, self.id).await? {
+            inner.set_dtime_val(dtime);
+        }
         inner.write(&fs.inner).await.map_err(ext4_err)?;
         Ok(())
     }
@@ -1058,6 +1065,10 @@ where
         }
         let mut to_unlink = child.clone();
         let mut saved = None;
+        let mut orphan_prev = None;
+        if is_dir || child.links_count() == 1 {
+            orphan_prev = self.disk.find_orphan_predecessor(&self.dev, id).await?;
+        }
         if is_dir {
             // rmdir removes both the parent name and the child's "." link.
             to_unlink.set_links_count(1);
@@ -1075,6 +1086,13 @@ where
                 }
             };
             saved = Some(original);
+        }
+        if saved.is_none()
+            && (is_dir || child.links_count() == 1)
+            && self.disk.read_last_orphan(&self.dev).await? != 0
+        {
+            let disk_dtime = self.disk.read_inode_dtime(&self.dev, id).await?;
+            to_unlink.set_dtime_val(disk_dtime);
         }
         let remaining = match parent.unlink(entry, to_unlink).await {
             Ok(remaining) => remaining,
@@ -1110,8 +1128,13 @@ where
                 self.case_states.lock_save_irq().remove(&id);
             }
             // Evict before releasing namespace: a reused inode number must not
-            // be associated with an older, still-open wrapper.
-            self.inode_cache.lock().await.remove(id);
+            // be associated with an older, still-open wrapper. Also evict any
+            // orphan predecessor whose on-disk i_dtime was rewritten by ext4plus.
+            let mut cache = self.inode_cache.lock().await;
+            cache.remove(id);
+            if let Some(prev_id) = orphan_prev {
+                cache.remove(prev_id);
+            }
         }
         Ok(())
     }
@@ -1329,6 +1352,9 @@ where
             fs_bytes: disk.fs_bytes,
             writes: Mutex::new(()),
         });
+        // Repair any corrupted on-disk orphan list strictly before ext4plus
+        // loads s_last_orphan into its in-memory AtomicU32.
+        let _ = disk.sanitize_orphan_list(&dev_arc).await?;
         let inner =
             Ext4::load_with_writer(Box::new(dev_arc.clone()), Some(Box::new(dev_arc.clone())))
                 .await
