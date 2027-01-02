@@ -1,7 +1,7 @@
 use core::arch::asm;
 use core::fmt;
 
-pub use elysia_lib::arm64_esr::{AbortIss, Exception, Ifsc, IfscCategory, SvcIss, decode_esr};
+pub use elysia_lib::arm64_esr::{AbortIss, Exception, IfscCategory, decode_esr};
 
 fn read_far_el1() -> u64 {
     let far_val;
@@ -27,11 +27,6 @@ impl Esr {
             asm!("mrs {}, esr_el1", out(reg) value, options(nomem, nostack, preserves_flags));
         }
         Self { value }
-    }
-
-    /// Get the raw, undecoded ESR value.
-    pub fn raw(&self) -> u64 {
-        self.value
     }
 
     /// Decode the raw ESR value into a structured [`Exception`].
