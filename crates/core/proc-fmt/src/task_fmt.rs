@@ -122,7 +122,7 @@ pub struct TaskStatRow<'a> {
 #[must_use]
 pub fn format_proc_task_stat(r: &TaskStatRow<'_>) -> String {
     format!(
-        "{} ({}) {}0 0 {} 0 0 0 0 0 0 0 {} {} 0 0 {} 0 {} 0 0 {} 0 0 {} {} {} 0 0 0 0 0 0 0 0 0 0 {} 0 0 0 0 0 {} {} {} 0 0 0 0 0 \n",
+        "{} ({}) {} 0 0 {} 0 0 0 0 0 0 0 {} {} 0 0 {} 0 {} 0 0 {} 0 0 {} {} {} 0 0 0 0 0 0 0 0 0 0 {} 0 0 0 0 0 {} {} {} 0 0 0 0 0 \n",
         r.tgid,
         r.comm,
         r.state,
@@ -390,11 +390,36 @@ mod tests {
             priority: 20,
             num_threads: 1,
             vm,
-            last_cpu: 0,
+            last_cpu: 3,
             start_brk: 0xa000,
         });
-        assert!(line.starts_with("42 (sh) R0 0 42 "));
+        assert!(line.starts_with("42 (sh) R 0 0 42 "));
         assert!(line.ends_with("0 \n"));
+        let fields: Vec<&str> = line
+            .trim_end_matches('\n')
+            .trim_end_matches(' ')
+            .split(' ')
+            .collect();
+        assert_eq!(fields.len(), 52);
+        assert_eq!(fields[0], "42");
+        assert_eq!(fields[1], "(sh)");
+        assert_eq!(fields[2], "R");
+        assert_eq!(fields[3], "0");
+        assert_eq!(fields[4], "0");
+        assert_eq!(fields[5], "42");
+        assert_eq!(fields[13], "1");
+        assert_eq!(fields[14], "2");
+        assert_eq!(fields[17], "20");
+        assert_eq!(fields[19], "1");
+        assert_eq!(fields[22], "20480");
+        assert_eq!(fields[25], "16384");
+        assert_eq!(fields[26], "24576");
+        assert_eq!(fields[27], "1879048192");
+        assert_eq!(fields[38], "3");
+        assert_eq!(fields[44], "32768");
+        assert_eq!(fields[45], "36864");
+        assert_eq!(fields[46], "40960");
+        assert_eq!(fields[51], "0");
 
         let mut caps = String::new();
         push_cap_mask_lines(
