@@ -24,12 +24,12 @@
 
 * **`x86_64`**
   * SMP APIC and TSC-Deadline timers, Firecracker PVH microVMs, and a UEFI PE32+ UKI stub (`uefi-stub`) for **PhiLia093** Secure Boot.
-  * **223 Linux `x86_64` syscalls** dispatched via `SYSCALL`/`SYSRET`.
+  * **284 Linux `x86_64` syscall arms** (`0`..`464`, [`crates/kernel/src/arch/x86_64/exceptions/syscall.rs`](crates/kernel/src/arch/x86_64/exceptions/syscall.rs)) dispatched via `SYSCALL`/`SYSRET`, with a guarded synchronous fast path for `getpid`, `getppid`, `getpgrp`, `getpgid(0)`, `getsid(0)`, and `sched_getscheduler(0)`.
   * AMD Zen 5 CPU feature enablement behind `CPUID` with fallbacks (`SMAP`, `ERMS`/`FSRM` `copy_user`, `FSGSBASE`, `RDSEED`, `CLZERO`, `MOVDIR*`, `XSAVE`).
   * [`ElyMalloc`](https://github.com/tyler274/ElyMalloc) kernel heap integration and native [`ElyLD`](https://github.com/tyler274/ElyLD) linking support.
 * **`AArch64`**
   * Boots QEMU `virt` from EL2 to EL1 with SMP, GICv2/v3, PL011 UART, and firmware PSCI poweroff.
-  * **200 Linux `aarch64` syscalls**.
+  * **238 Linux `aarch64` syscall arms** (`0x13`..`0x1d0`, [`crates/kernel/src/arch/arm64/exceptions/syscall.rs`](crates/kernel/src/arch/arm64/exceptions/syscall.rs)).
   * Runs dynamically linked Arch/Alpine Linux userspace (`bash`, BusyBox, coreutils, `ps`, `top`, `strace`).
   * Early Qualcomm Snapdragon X (`X1E80100`) platform bring-up.
 * **`RISC-V64`**
@@ -38,9 +38,9 @@
 ### Async Core & Modular Workspace
 
 * Non-trivial syscalls are written as Rust `async` functions; spinlocks cannot be held across `.await` points, and `.interruptable()` lets signals cleanly interrupt pending waits.
-* **132 crate manifests** under [`crates/`](crates/) (alongside the root kernel, `elysia-macros`, `uefi-stub`, and `usertest`), organized into 8 domain groups (`crates/{core,sched,fs,zfs,net,drivers,security,virt}/`) covering core/arch/memory/VFS (`elysia-lib` facade), filesystems (`ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `anon`), pure-Rust ZFS, networking/RDMA, storage/PCIe/USB/media/wireless drivers, graphics/DRM (`drm`, `drm-amd`, `drm-intel`, `drm-msm`), container sandboxing/leases (`oci-sandbox`, `zfs-container-lease`, `eac-lockdown`), virtualization/VBS/eBPF (`vmm-nested-multi`, `cve-proofs`), real-time and asymmetric scheduling, arithmetic tensor geometry bounds, compressed RAM (`zswap`), and time-travel debugging.
-* [`crates/elysia`](crates/elysia/) defines the `#![no_std]`, `#![forbid(unsafe_code)]`, zero-dependency kernel identity and boot contract crate (`0.1.0-alpha.1`), kept at its exact path and package name for crates.io Trusted Publishing.
-* `crates/zfs/elysia-zfs` is the canonical Cargo package name for the pure-Rust OpenZFS core.
+* **149 crate manifests** under [`crates/`](crates/) (`139` workspace members in [`Cargo.toml`](Cargo.toml)): `core` (`39`), `fs` (`31`), `drivers` (`29`), `sched` (`13`), `net` (`10`), `security` (`8`), `virt` (`7`), `zfs` (`7`), top-level `crates/{kernel,macros}` (`2`), `boot` (`1`), `tools` (`1`), and `verification` (`1`).
+* [`crates/kernel/`](crates/kernel/) builds the canonical `elysia` kernel package (`0.1.0-alpha.4`); [`crates/zfs/elysia-zfs/`](crates/zfs/elysia-zfs/) builds the pure-Rust OpenZFS core.
+* Thin kernel-facade boundary enforced by `formal/kernel-facade-ratchet.json` (`rs_files=346/346`, `total_lines=92,522/92,893`, `non_wiring_lines=73,794/74,030` post-`#434` DRM UAPI extraction, `atomic_refs=444/458`, `ordering_refs=536/544`).
 
 ### Scheduling, Arithmetic Tensor Geometry & Power Management
 
@@ -56,10 +56,11 @@
 * INTEGRITY-style separation partitions with capability ACLs, Health Monitor telemetry (`/proc/kdebug`), L3 CAT mask tracking (fail-closed on unenforceable masks), and pure-safe 2oo3/TMR/Byzantine voting (`ftmr`).
 * Opt-in, fail-closed-by-default segfault recovery (`fixup_exception`, `copy_user`, MMIO probes, `RecoveryBudget`, monotone quarantine latch, and `crates/core/elysia-recover`).
 
-### Pure-Rust ZFS & Storage
+### Filesystems & Storage
 
-* VFS with `ext4`, `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `pidfs`, NVMe (`nvme`, `nvme-core`), `dm-crypt` (`dm-crypt`), and `virtio-blk`.
-* Pure-Rust OpenZFS core (`crates/zfs/elysia-zfs`, `crates/zfs/elysia-zfs-simd`, `crates/zfs/elysia-zfs-ioctl`, `crates/zfs/elysia-zfs-cli`): read-write encrypted datasets (`aes-256-gcm` `/dev/zfs` key delivery with OpenZFS round-trip interop), read-write `RAIDZ1`/`RAIDZ2` pools, feature-flag compatibility testing, and ongoing upstream ZTS conformance work.
+* **Pure-Rust XFS v5** ([`crates/fs/fs-xfs`](crates/fs/fs-xfs/)): complete hardened v5 core (`11/11` decomposition PRs merged: `#395`, `#399`, `#401`, `#403`, `#420`, `#421`, `#425`, `#426`, `#427`, `#429`, `#430`, plus purple-team `RootVolume`/`DiskXfs` composition `#432` and deferred pinned-unlink reclaim / hardlink-preserving rename `#433`). Includes low-level format parsers, `btree`/`dir2`/`xattr` codecs, XLOG recovery, AG B+tree validator, ownership ledger & bounded `WriteBatch`, quota & realtime cores, `xfstests` KVM harness (`run-xfstests-kvm.py`), and standalone torture/chaos/perf suite.
+* **Pure-Rust OpenZFS core** (`crates/zfs/elysia-zfs`, `crates/zfs/elysia-zfs-simd`, `crates/zfs/elysia-zfs-ioctl`, `crates/zfs/elysia-zfs-cli`): read-write encrypted datasets (`aes-256-gcm` `/dev/zfs` key delivery with OpenZFS round-trip interop), read-write `RAIDZ1`/`RAIDZ2` pools, feature-flag compatibility testing, and ongoing upstream ZTS conformance work.
+* **Additional filesystems & block stack**: `ext4` (with `DentryCache`), `fat32`, `squashfs`, `tmpfs`, `overlayfs`, `procfs`, `sysfs`, `cgroup2`, `devfs`, `pidfs`, `f2fs` (staged), `bcachefs` (clean-room crate), NVMe (`nvme`, `nvme-core`), `dm-crypt`, and `virtio-blk`.
 
 ### Graphics, Networking, Compatibility & Time-Travel Debugging
 
@@ -70,14 +71,16 @@
 
 ### Formal Verification & Proof-Carrying CI
 
-Monotonic CI ratchets ([`formal/proof-ratchet.json`](formal/proof-ratchet.json) and [`formal/tcb-ratchet.json`](formal/tcb-ratchet.json)) track verification coverage and enforce zero unjustified escapes. Current live counts measured by `./scripts/proof-ratchet.sh` at `Elysia@2a152e42`:
+Monotonic CI ratchets ([`formal/proof-ratchet.json`](formal/proof-ratchet.json), [`formal/tcb-ratchet.json`](formal/tcb-ratchet.json), and [`formal/kernel-facade-ratchet.json`](formal/kernel-facade-ratchet.json)) track verification coverage and enforce zero unjustified escapes. Current live counts measured by `./scripts/proof-ratchet.sh` and `scripts/check-proof-drift.py` at `Elysia@d3a4a3b6`:
 
 * **1,610 Verus SMT proof functions** (ratchet floor `1,603`), with **0 detached `formal/verus/*.rs` files** across all 5 stack repos (all proofs colocated under `crates/<domain>/<crate>/proofs/verus/`; tombstone [`formal/verus/README.md`](formal/verus/README.md))
-* **1,444 Kani CBMC harnesses** (ratchet floor `1,379`), **0 `kani::assume(` escapes locked** (`approved_escapes: []`)
-* **246 Loom DPOR concurrency tests** (ratchet floor `239`)
-* **2,227 Miri Tree Borrows tests** (+ **24 doctests**, ratchet floors `2,151` / `24`)
+* **1,468 Kani CBMC harnesses** (ratchet floor `1,379`), **0 `kani::assume(` escapes locked** (`approved_escapes: []`)
+* **247 Loom DPOR concurrency tests** (ratchet floor `239`)
+* **2,263 Miri Tree Borrows tests** (+ **24 doctests**, ratchet floors `2,151` / `24`)
+* **282/282 colocated proof manifests** (`scripts/check-proof-drift.py`: `unbound=0`, `orphans=0`, `symbols=1,524`, `constants=837`)
 * **Lean 4** ATG formal certificate ([`crates/sched/elysia-atg-cyrene-sim/proofs/lean/AtgCyreneCertificate.lean`](crates/sched/elysia-atg-cyrene-sim/proofs/lean/AtgCyreneCertificate.lean))
-* **TCB `unsafe` safety ratchet:** **`140/148` (`94.5%`) `#![forbid(unsafe_code)]` crate share** (target `88%`) and **`489,843/626,104` (`78.2%`) LOC share** (recorded `78%`, target `88%`) enforced automatically in CI.
+* **TCB `unsafe` safety ratchet:** **`140/148` (`94.5%`) `#![forbid(unsafe_code)]` crate share** (target `88%`) and **`505,370/641,618` (`78.7%`) LOC share** (recorded `78%`, target `88%`) enforced automatically in CI.
+* **Kernel facade boundary:** `rs_files=346/346`, `total_lines=92,522/92,893` (`-371`), `non_wiring_lines=73,794/74,030` (`-236` post-`#434`), `atomic_refs=444/458` (`-14`), `ordering_refs=536/544` (`-8`).
 
 ### Live Nested-L1 Baseline (`Elysia@1fa93d6b` -> `Elysia@c9434aba`)
 
@@ -86,8 +89,10 @@ Measured inside a **virtualized / nested L1 QEMU/KVM guest** (not bare-metal Cyr
 | Metric | `Elysia@1fa93d6b` | `Elysia@5edbf152` | `Elysia@c9434aba` | Delta / Speedup |
 | --- | ---: | ---: | ---: | --- |
 | Boot time | `28.056s` | `16.079s` | - | **`-42.7%`** (`1fa93d6b` -> `5edbf152`) |
-| `c_getpid` | `7,489.5 ns` | - | **`60.9 ns`** | **`-99.2%`** (`125.4x` vs fast-path baseline) |
-| `c_raw_getpid` | - | - | **`76.3 ns`** | **`100.1x`** vs fast-path baseline |
+| `c_getpid` | `7,489.5 ns` | - | **`60.9-64.0 ns`** | **`-99.2%`** (`125.4x` vs fast-path baseline) |
+| `c_raw_getpid` | - | - | **`76.3-90.6 ns`** | **`100.1x`** vs fast-path baseline |
+| `py_getpid_avg` | - | - | **`148.8 ns`** | **`55.5x`** vs fast-path baseline |
+| `getpgrp`/`getpgid(0)`/`getsid(0)`/`sched_getscheduler(0)` | - | - | **`78.8-119.4 ns`** | Guarded synchronous fast path (`#424`) |
 | `c_stat_proc_self_stat` | `38,370.8 ns` | `20,981.4 ns` | **`19,106.1 ns`** | **`-50.2%` (`2.01x`)** vs `1fa93d6b` |
 | `openat2("/run/../run/resolvconf")` | - | `4/4 PASS` | **`OK`** | Virtualized / nested L1 |
 | Enumerated PCI devices | `9` | - | - | Virtualized / nested L1 |
@@ -95,43 +100,20 @@ Measured inside a **virtualized / nested L1 QEMU/KVM guest** (not bare-metal Cyr
 | `KVM_CAP_NR_VCPUS` | `8` | - | - | Virtualized / nested L1 KVM probe |
 | `QEMU_KVM_SMP2_RUNNING` | `OK` | - | - | Virtualized / nested L1 L2 SMP check |
 
-### `fs-xfs` Decomposition Complete (`DAB-3707`, All 11/11 PRs Merged)
+### Merged Security, Performance & `fs-xfs` Highlights
 
-| Item | Ticket | PR | Commit | Status | Scope |
-| --- | --- | --- | --- | --- | --- |
-| Slice 1/9 | `DAB-3709` | `#395` | `c78c69a7` | Merged | Hardened low-level v5 format parsers |
-| Slice 2/9 | `DAB-3710` | `#403` | `5396511b` | Merged | Hardened `btree`, `dir2`, and `xattr` codecs |
-| Slice 3/9 | `DAB-3711` | `#420` | `2692a596` | Merged | Hardened XLOG recovery module |
-| Slice 4/9 | `DAB-3712` | `#421` | `ba362a96` | Merged | AG B+tree validator and `bmbt`/`dir3` layout helpers |
-| Slice 5/9 | `DAB-3713` | `#425` | `08aa0aa4` | Merged | Pure-safe ownership ledger and bounded `WriteBatch` |
-| Slice 6/9 | `DAB-3714` | `#426` | `125b73ee` | Merged | Hardened native v5 `xattr` module |
-| Slice 7/9 | `DAB-3715` | `#427` | `cde62497` | Merged | Hardened `quota` and `realtime` core |
-| Slice 8/9 | `DAB-3716` | `#430` | `fb957b24` | Merged | `RootVolume`, deferred validation, and hardening |
-| Slice 9/9 | `DAB-3717` | `#429` | `9f937f23` | Merged | v5 mount validation, `readdir` handling, and `statfs` RO flags |
-| Test 10/11 | `DAB-3718` | `#399` | `51f6a33f` | Merged | `xfstests` KVM harness (`auto` group, pin, fail-closed ratchet) |
-| Test 11/11 | - | `#401` | `4c671348` | Merged | Standalone torture, crash-chaos, and perf suite |
+| Track / Area | PR(s) | Status | Verified Result / Scope |
+| --- | --- | --- | --- |
+| `fs-xfs` v5 Decomposition (`DAB-3707`) | `#395`, `#399`, `#401`, `#403`, `#420`, `#421`, `#425`, `#426`, `#427`, `#429`, `#430`, `#432`, `#433` | **Merged** | `11/11` slices + purple-team `RootVolume`/`DiskXfs` composition (`#432`) + deferred pinned-unlink reclaim / hardlink rename (`#433`), `run-xfstests-kvm.py`, standalone torture/chaos suite. |
+| Syscall & VFS Fast Paths (`DAB-3680`) | `#410`, `#415`, `#418`, `#424` | **Merged** | Zero-alloc `walk_raw` (`#410`), cold syscall-exit lock drop (`#415`), guarded `x86_64` identity fast path (`#418`), `getpgrp`/`getpgid(0)`/`getsid(0)`/`sched_getscheduler(0)` (`#424`); zero-sudo L1 EFI deploy workflow. |
+| DRM UAPI Facade Extraction (`DAB-3680`) | `#434` (`d3a4a3b6`) | **Merged** | Extracted DRM UAPI constants & validators into `crates/drivers/drm` (`elysia-drm`), cutting `non_wiring_lines` by **`-236`** (`73,794/74,030`). |
+| Wave 66A Microbench (`DAB-1146`, host `--release`, Ryzen 9 9950X3D) | `#122` (`217728a1`) | **Merged** | `fd_table_find_free_gap_0_to_16000`: `7,609 ns -> 75 ns` (**101.5x**); `fd_table_insert_above_0_to_16000`: `7,765 ns -> 71 ns` (**109.4x**); `fd_table_insert_above_2048_4096`: `508 ns -> 8 ns` (**63.5x**); `rt_exec_select_next_n64_ready4`: `94 ns -> 7 ns` (**13.4x**); `fd_table_take_cloexec_4096_16set`: `9,300 ns -> 5,341 ns` (**1.74x**). |
+| Wave 66B Microbench (`DAB-1147`, host `--release`, median of 3 warm runs) | `#119` (`c7b9dbcb`) | **Merged** | `block_arc_overwrite_inval_32k`: `50,404 us -> 4,455 us` (**11.31x**); `mglru_4096x128`: `19,761 us -> 3,064 us` (**6.45x**); `classic_lru_4096x128`: `2,823 us -> 1,140 us` (**2.48x**); `gds_p2p_50k` control: `50-60 ns` p50. |
+| `[M21.1]` PT-1 (`DAB-1160`) | `#120` (`54920b89`) | **Merged** | Gates `/proc/<pid>/{maps,exe,cwd,root}` on ptrace/VM checks (`CWE-200`), validates `process_vm` iovecs with zeroizing write bounce buffer (`CWE-190`/`CWE-226`), hardens `kmsg` kernel-pointer scrubber (`CWE-209`). |
+| `[M21.2]` PT-2 (`DAB-1161`) | `#121` (`63ad21e2`) | **Merged** | Patches 7 eBPF verifier, `ebpf74`, and `oci-sandbox` defects including partial stack-overwrite pointer smashing (`CWE-843`) and 2 Loom-reproduced TOCTOU races. |
+| `[M21.7]` Malicious Hardware (`DAB-1213`) | Stack-wide ratchets | **Ongoing** | Bounded MMIO polling (`0xFFFF_FFFF` / `0xFFFF_FFFF_FFFF_FFFF` bus-fault rejection), copy-once DMA bounce guards (`CWE-367`), strict default-deny IOMMU/BAR/ECAM checks, IRQ storm rate-limiting, and MCE/ECC poison quarantine. |
 
-### `x86_64` Syscall Fast-Path Extension (`#424`)
-
-Merged on `master` (`#424`, `21cfb330`): extended the guarded synchronous
-`x86_64` syscall fast path beyond `getpid`/`getppid` to `getpgrp`, `getpgid(0)`,
-`getsid(0)`, and `sched_getscheduler(0)`.
-
-### Recent Wave 53-67 Highlights & Published Benchmarks
-
-**Recently merged on `master`:**
-
-* **Storage, RDMA, Isolation & Hardening:** GDS LLM streaming and ARC backpressure (`#115`, `dmabuf-nvme`), `splice`/xattr/`getrusage` unblocking `cc_hello` (`#113`), pure-safe `mlx5` RDMA cmd/WQE/CQE and GPUDirect contracts (`#112`), multi-VM 2oo3/TMR oracle and WCET evaluator (`#110`, `elysia-tmr-oracle`), randomized 64-bit KVA layout and guard-page capstone (`#109`), clean-room NVIDIA devfs/procfs UABI (`#108`, `elysia-nv-uabi`), and deterministic AMP/BMP/SMP partitioning (`#107`, `elysia-partition`).
-
-**Open Wave 66-68 PRs (in review / not yet merged on `master`):**
-
-| Track | PR | Measured Result / Scope |
-| --- | --- | --- |
-| Wave 66A (`DAB-1146`, host `--release` microbench, Ryzen 9 9950X3D) | `#122` (open) | `fd_table_find_free_gap_0_to_16000`: `7,609 ns -> 75 ns` (**101.5x**); `fd_table_insert_above_0_to_16000`: `7,765 ns -> 71 ns` (**109.4x**); `fd_table_insert_above_2048_4096`: `508 ns -> 8 ns` (**63.5x**); `rt_exec_select_next_n64_ready4`: `94 ns -> 7 ns` (**13.4x**); `fd_table_take_cloexec_4096_16set`: `9,300 ns -> 5,341 ns` (**1.74x**). |
-| Wave 66B (`DAB-1147`, host `--release` median of 3 warm runs) | `#119` (open) | `block_arc_overwrite_inval_32k`: `50,404 us -> 4,455 us` (**11.31x**); `mglru_4096x128`: `19,761 us -> 3,064 us` (**6.45x**); `classic_lru_4096x128`: `2,823 us -> 1,140 us` (**2.48x**); `gds_p2p_50k` control: `50-60 ns` p50. |
-| `[M21.1]` PT-1 (`DAB-1160`) | `#120` (open) | Gates `/proc/<pid>/{maps,exe,cwd,root}` on ptrace/VM checks (`CWE-200`), validates `process_vm` iovecs with zeroizing write bounce buffer (`CWE-190`/`CWE-226`), hardens `kmsg` kernel-pointer scrubber near EOF and on unprefixed canonical pointers (`CWE-209`). |
-| `[M21.2]` PT-2 (`DAB-1161`) | `#121` (open) | Patches 7 eBPF verifier, `ebpf74`, and `oci-sandbox` defects including partial stack-overwrite pointer smashing (`CWE-843`) and 2 Loom-reproduced TOCTOU races. |
-| `[M21.7]` Malicious Hardware (`DAB-1213`) | In progress | Bounded MMIO polling (`0xFFFF_FFFF` / `0xFFFF_FFFF_FFFF_FFFF` bus-fault rejection), copy-once DMA bounce guards (`CWE-367`), strict default-deny IOMMU/BAR/ECAM checks, IRQ storm rate-limiting, and MCE/ECC poison quarantine. |
+*(Prior Wave 53-67 highlights also merged on `master`: `#107`-`#115` covering GDS LLM streaming, `splice`/xattr/`getrusage`, pure-safe `mlx5` RDMA contracts, 2oo3/TMR oracle, randomized 64-bit KVA layout, NVIDIA devfs/procfs UABI, and deterministic AMP/BMP/SMP partitioning.)*
 
 ## Target Hardware Matrix & Active Roadmap
 
@@ -143,13 +125,12 @@ Merged on `master` (`#424`, `21cfb330`): extended the guarded synchronous
 | **ThinkPad P16 Gen 2** (`21FA002TUS`) | 13th-Gen Intel Core | NVIDIA workstation GPU, HiDPI panel |
 | **Surface Pro 11** (`X1E80100`) | Qualcomm Snapdragon X Elite (12-core ARM64) | Adreno GPU, ARM64 UEFI / ACPI / DT bring-up |
 
-### Active Roadmap Tracks
+### Active Roadmap Tracks (`M54`-`M68`)
 
-* **Workspace & Releases:** Consolidate into the domain-grouped Elysia workspace layout with automated `crates.io` Trusted Publishing releases (SemVer) for `elysia`.
-* **Bare-Metal Bring-Up & Drivers:** Complete live hardware oracle validation across the 3-device matrix: RTX 5090 GSP-RM + closed-source shim + NVMe/GPU P2P DMA, AMD/Intel/Qualcomm GPUs via Vulkan/`wgpu`, full xHCI/USB4/HID/audio, RTL8126 5GbE, and MT7925 Wi-Fi 7.
-* **OpenZFS & Sandboxed Containers:** Drive OpenZFS ZTS conformance to 100%, expand CI scratch-pool torture and non-destructive dual-boot pool verification, and ship ZFS-backed rootless OCI container sandboxing.
-* **Deep Exploit Mitigations & Virtualization:** `ElyLD` FG-KASLR/KARL, `pinsyscalls`/`XOM`, Rust `kcfi` + Zen 5 `CET SHSTK`, `HVCI` + AMD `GMET` + `VTL1` Key Guard, `AMD SKINIT` DRTM, and verified nested virtualization parity across hypervisors.
-* **Userspace, AI & Ecosystem Parity:** `elysian-relibc` + `ElyMalloc` unified allocator, multi-distro drop-in compatibility, CUDA SDK and local LLM/TTS inference parity, browser/Electron and cross-OS compatibility oracles, and complete architecture documentation in *The Design and Implementation of the Elysian Realm Operating System - As I've Written* (in [`tyler274/elysian-realm`](https://github.com/tyler274/elysian-realm)).
+* **Pure-Rust Userspace & Desktop (`M54`-`M55`, `M65`-`M66`):** Live integration of pure-Rust PipeWire (`M54`), Systemd (`M55`), SDDM greeter (`M65`), and Vulkan KWin Wayland compositor (`M66`).
+* **C-ABI Drop-Ins & Dogfood Conformance (`M67`-`M68`):** Pure-Rust C-library drop-ins (`M67`), upstream C-ABI conformance suites, L1+ dogfooding, and Firefox golden oracle (`M68`).
+* **Bare-Metal Bring-Up & Multi-Device Matrix:** ThinkPad P16 Gen 2 and Surface Pro 11 LiveUSB (`M57`), Cyrene bare-metal bring-up (RTX 5090 GSP-RM + NVMe/GPU P2P DMA, RTL8126 5GbE, MT7925 Wi-Fi 7, Scarlett 4i4 Gen 4), OpenZFS ZTS conformance, and deep exploit mitigations (`ElyLD` FG-KASLR/KARL, `kcfi`, `CET SHSTK`, `HVCI`/`VTL1`).
+* **Companion Documentation:** Complete 72-chapter Living Book *The Design and Implementation of the Elysian Realm Operating System - As I've Written* in [`tyler274/elysian-realm`](https://github.com/tyler274/elysian-realm).
 
 ## Building, Running & Verifying
 
@@ -211,28 +192,28 @@ Real, unmocked QEMU/KVM end-to-end boot-to-desktop capture (`1280x800`, `99.9s`,
   - `elysian-desktop-showcase.mp4` (`1,628,859` B, H.264/AAC, SHA-256 `13260196e5e3c24dd83f8d8aae312c9b20b54263963494850c4f4804b009af2c`)
   - `elysian-desktop-showcase.webm` (`1,886,400` B, VP9/Opus, SHA-256 `c249650a8e4e42c3f9da596eba60a4e6b314ae0f73de4e2bde44796738294a7c`)
 
-## Stack Status, Unsafe-Code Ratchet & Roadmap (`M23`-`M27`)
+## Stack Releases & 4-Filesystem Matrix (`M23`-`M68`)
 
-Live snapshot synced across all 8 ElyOS stack repositories (`DAB-1453`, baseline `elysian-realm/formal/unsafe-ratchet.json` at `a31c3fe2`):
+Current Elysian Realm OS Stack release pins (note: `PhiLia093 v1.0.0` and `ElyLD v1.3.0` release PRs are active in Wave 55):
 
-| Repository | Release / Pin | Subcrate READMEs | `#![forbid(unsafe_code)]` | Unsafe Lines | Missing `SAFETY:` |
-| --- | --- | ---: | ---: | ---: | ---: |
-| [`Elysia`](https://github.com/tyler274/Elysia) | `master` | `134/134` | `120/134` | `11,242` | `844` |
-| [`elysian-realm`](https://github.com/tyler274/elysian-realm) | `main` | `77/77` | `71/77` | `4,371` | `230` |
-| [`PhiLia093`](https://github.com/tyler274/PhiLia093) | `v0.1.0-alpha.4` | `17/17` | `13/17` | `466` | `8` |
-| [`ElyLD`](https://github.com/tyler274/ElyLD) | `v1.1.3` | `22/22` | `13/22` | `283` | `80` |
-| [`ElyMalloc`](https://github.com/tyler274/ElyMalloc) | `v3.8.3` | `13/13` | `1/12` | `16,676` | `1,307` |
+| Repository | Current / Releasing Pin | Role |
+| --- | --- | --- |
+| [`Elysia`](https://github.com/tyler274/Elysia) | `v0.1.0-alpha.4` (`master@d3a4a3b6`) | Async Rust kernel (`149` crate manifests, `140/148` = `94.5%` `#![forbid(unsafe_code)]`) |
+| [`elysian-realm`](https://github.com/tyler274/elysian-realm) | `v0.1.0-alpha.2` (`main`) | OS stack CLI, oracles, LiveUSB, `72`-chapter Living Book |
+| [`PhiLia093`](https://github.com/tyler274/PhiLia093) | `v0.1.0-alpha.5` (`v1.0.0` releasing) | UEFI Boot-on-ZFS bootloader |
+| [`ElyLD`](https://github.com/tyler274/ElyLD) | `v1.2.0` (`v1.3.0` releasing) | Native pure-Rust linker |
+| [`ElyMalloc`](https://github.com/tyler274/ElyMalloc) | `v3.8.5` | Pure-Rust / hardened allocator |
 
-*(Companion repos: [`nixos`](https://github.com/tyler274/nixos), [`agent-skills`](https://github.com/tyler274/agent-skills), and [`irontomb`](https://github.com/tyler274/irontomb). Note `ElyMalloc`'s `unsafe-ratchet.json` baseline covers `12` audited crates; all `13` workspace subcrate `Cargo.toml` manifests carry a `README.md`.)*
+*(Companion repos: [`nixos`](https://github.com/tyler274/nixos), [`agent-skills`](https://github.com/tyler274/agent-skills), and [`irontomb`](https://github.com/tyler274/irontomb).)*
 
 ### 4-Filesystem Matrix (`Elysia`)
 
 | Filesystem | License | Status |
 | --- | --- | --- |
 | `elysia-zfs` | `MIT OR Apache-2.0` | Primary RW root/data filesystem |
-| `fs-xfs` | `MIT OR Apache-2.0` | Active (RW v5 promotion tracked in Wave 76A) |
-| `fs-f2fs` | `MIT OR Apache-2.0` | Staged in Wave 77A (`Elysia#175`) |
-| `fs-bcachefs` | `MIT OR Apache-2.0` (clean-room; `bcachefs-tools` standalone `GPL-2.0-only`) | Planned in Wave 78A (`DAB-1393`) |
+| `fs-xfs` | `MIT OR Apache-2.0` | Complete v5 core (`11/11` decomposition PRs + `#432` + `#433`) |
+| `fs-f2fs` | `MIT OR Apache-2.0` | Staged (`crates/fs/fs-f2fs`) |
+| `fs-bcachefs` | `MIT OR Apache-2.0` (clean-room; `bcachefs-tools` standalone `GPL-2.0-only`) | Clean-room crate (`crates/fs/fs-bcachefs`) |
 
 ### Milestones (`M23`-`M27`)
 
