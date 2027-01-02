@@ -194,7 +194,7 @@ fn release_bump_validates_tiers_and_semver_monotonic() {
         std::fs::read_to_string(root.join("docs/release/elysia-publish-tiers.toml")).unwrap();
     let manifest = parse_tier_manifest(&text).unwrap();
     validate_manifest(&root, &manifest).unwrap();
-    assert_eq!(manifest.total_crates, 112);
+    assert_eq!(manifest.total_crates, 133);
     assert_eq!(manifest.total_tiers, 8);
 
     let mut bumped = std::collections::BTreeMap::new();
