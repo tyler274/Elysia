@@ -108,15 +108,49 @@ pub trait ZcpSyncHost {
     fn sync_rollback(&mut self, dataset: &str) -> Result<(), ZcpError>;
 }
 
-fn validate_name(path: &str) -> Result<(), ZcpError> {
+/// Validates a ZCP dataset, snapshot, or bookmark name against length,
+/// control-character, slash-structure, and dot-segment traversal rules.
+pub fn validate_name(path: &str) -> Result<(), ZcpError> {
     if path.is_empty() {
         return Err(ZcpError::InvalidArg);
     }
     if path.len() > ZCP_MAX_DATASET_LEN {
         return Err(ZcpError::NameTooLong);
     }
-    if path.bytes().any(|b| b == 0 || b == b' ' || b == b'\n') {
+    let bytes = path.as_bytes();
+    if bytes[0] == b'/' || bytes[bytes.len() - 1] == b'/' {
         return Err(ZcpError::InvalidArg);
+    }
+    let mut prev_slash = false;
+    let mut ds_end = bytes.len();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b <= 0x20 || b == 0x7f {
+            return Err(ZcpError::InvalidArg);
+        }
+        if b == b'/' {
+            if prev_slash {
+                return Err(ZcpError::InvalidArg);
+            }
+            prev_slash = true;
+        } else {
+            prev_slash = false;
+        }
+        if ds_end == bytes.len() && (b == b'@' || b == b'#') {
+            ds_end = i;
+        }
+    }
+    if ds_end == 0 {
+        return Err(ZcpError::InvalidArg);
+    }
+    let mut seg_start = 0usize;
+    for i in 0..=ds_end {
+        if i == ds_end || bytes[i] == b'/' {
+            let seg = &bytes[seg_start..i];
+            if seg.is_empty() || seg == b"." || seg == b".." {
+                return Err(ZcpError::InvalidArg);
+            }
+            seg_start = i + 1;
+        }
     }
     Ok(())
 }

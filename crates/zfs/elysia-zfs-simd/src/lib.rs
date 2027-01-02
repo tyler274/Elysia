@@ -25,7 +25,10 @@ pub mod fpu_guard;
 pub mod sha256;
 pub mod verify;
 
-pub use aes_gcm::{aes_gcm_decrypt_simd, aes_gcm_encrypt_simd, plan_vaes_quad_blocks};
+pub use aes_gcm::{
+    MAX_GCM_PLAINTEXT_BYTES, aes_gcm_decrypt_simd, aes_gcm_encrypt_simd, plan_vaes_quad_blocks,
+    validate_gcm_payload_len,
+};
 pub use blake3::{
     blake3_hash_simd, blake3_keyed_hash_simd, plan_blake3_16way_batches,
     zio_checksum_blake3_byteswap_simd, zio_checksum_blake3_native_simd,
@@ -53,6 +56,7 @@ pub struct SimdAccel {
 
 impl SimdAccel {
     /// Probe the current CPU's SIMD features at runtime via `CPUID` + `XGETBV`.
+    #[cfg(any(test, feature = "std"))]
     #[must_use]
     pub fn detect() -> Self {
         Self {
@@ -61,6 +65,7 @@ impl SimdAccel {
     }
 
     /// Construct a backend with explicit capabilities (e.g. [`CpuSimdCaps::scalar()`] in IRQ context).
+    #[cfg(any(test, feature = "std"))]
     #[must_use]
     pub const fn new(caps: CpuSimdCaps) -> Self {
         Self { caps }

@@ -135,6 +135,24 @@ mod kani_proofs {
             assert_eq!(total, (data_cols + parity_cols) * col_len);
         }
     }
+
+    #[kani::proof]
+    fn kani_gcm_payload_len_prevents_ctr_wrap() {
+        use crate::aes_gcm::{MAX_GCM_PLAINTEXT_BYTES, validate_gcm_payload_len};
+
+        let len: u64 = kani::any();
+        if validate_gcm_payload_len(len) {
+            assert!(len <= MAX_GCM_PLAINTEXT_BYTES);
+            let blocks = len.div_ceil(16);
+            assert!(blocks <= (1u64 << 32) - 2);
+            if blocks > 0 {
+                // CTR starts at 2 (J0 uses 1); final counter never wraps past u32::MAX.
+                assert!(2u64 + (blocks - 1) <= u32::MAX as u64);
+            }
+        } else {
+            assert!(len > MAX_GCM_PLAINTEXT_BYTES);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -430,5 +448,22 @@ mod host_twins {
         assert!(validate_raidz_stripe_bounds(4, 2, usize::MAX & !7).is_err());
         assert!(fletcher4_native_simd(&[1u8, 2, 3], CpuSimdCaps::scalar()).is_err());
         assert!(fletcher4_byteswap_simd(&[1u8, 2, 3], CpuSimdCaps::scalar()).is_err());
+    }
+
+    #[test]
+    fn twin_gcm_payload_len_prevents_ctr_wrap() {
+        use crate::{MAX_GCM_PLAINTEXT_BYTES, validate_gcm_payload_len};
+
+        assert_eq!(MAX_GCM_PLAINTEXT_BYTES, ((1u64 << 32) - 2) * 16);
+        for ok in [0u64, 1, 15, 16, 64, MAX_GCM_PLAINTEXT_BYTES] {
+            assert!(validate_gcm_payload_len(ok), "expected valid len={ok}");
+        }
+        for bad in [
+            MAX_GCM_PLAINTEXT_BYTES + 1,
+            MAX_GCM_PLAINTEXT_BYTES + 16,
+            u64::MAX,
+        ] {
+            assert!(!validate_gcm_payload_len(bad), "expected reject len={bad}");
+        }
     }
 }
