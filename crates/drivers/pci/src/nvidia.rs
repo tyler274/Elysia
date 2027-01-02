@@ -911,29 +911,31 @@ mod kani_proofs {
         assert_eq!(&wire[28..32], &0xDEAD_BEEFu32.to_le_bytes());
 
         // Truncated frames always fail with Truncated.
-        let trunc_len: usize = kani::any();
-        kani::assume(trunc_len < GspRpcHeader::WIRE_SIZE);
-        assert_eq!(
-            GspRpcHeader::parse_and_verify(&wire[..trunc_len]),
-            Err(GspRpcError::Truncated)
-        );
+        let trunc_len: usize = usize::from(kani::any::<u8>() & 0x1f);
+        if trunc_len < GspRpcHeader::WIRE_SIZE {
+            assert_eq!(
+                GspRpcHeader::parse_and_verify(&wire[..trunc_len]),
+                Err(GspRpcError::Truncated)
+            );
+        }
 
         // Any bad header_version fails before checksum; any bad signature fails cleanly.
         let mut bad_ver = wire;
         let vflip: u8 = kani::any();
-        kani::assume(vflip != 0);
-        bad_ver[0] ^= vflip;
-        assert_eq!(
-            GspRpcHeader::parse_and_verify(&bad_ver),
-            Err(GspRpcError::UnsupportedVersion)
-        );
+        if vflip != 0 {
+            bad_ver[0] ^= vflip;
+            assert_eq!(
+                GspRpcHeader::parse_and_verify(&bad_ver),
+                Err(GspRpcError::UnsupportedVersion)
+            );
 
-        let mut bad_sig = wire;
-        bad_sig[4] ^= vflip;
-        assert_eq!(
-            GspRpcHeader::parse_and_verify(&bad_sig),
-            Err(GspRpcError::InvalidSignature)
-        );
+            let mut bad_sig = wire;
+            bad_sig[4] ^= vflip;
+            assert_eq!(
+                GspRpcHeader::parse_and_verify(&bad_sig),
+                Err(GspRpcError::InvalidSignature)
+            );
+        }
     }
 
     #[kani::proof]
@@ -952,8 +954,7 @@ mod kani_proofs {
         assert_eq!(parsed.sequence, 7);
         assert_eq!(out_p, &payload);
 
-        let flip_idx: usize = kani::any();
-        kani::assume(flip_idx < payload.len());
+        let flip_idx: usize = usize::from(kani::any::<u8>() & 0x03);
         let mut corrupted = frame;
         corrupted[GspRpcHeader::WIRE_SIZE + flip_idx] ^= 0x01;
         assert_eq!(

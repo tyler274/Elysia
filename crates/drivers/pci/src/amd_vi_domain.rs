@@ -328,10 +328,11 @@ mod kani_proofs {
     /// Applies one symbolic operation to `r`.
     fn step(r: &mut DomainRegistry<2>) {
         let op: u8 = kani::any();
-        let devid: u16 = kani::any();
-        let domain: u16 = kani::any();
-        kani::assume(devid < 4);
-        kani::assume(domain < 6);
+        let devid: u16 = u16::from(kani::any::<u8>() & 0x03);
+        let domain: u16 = u16::from(kani::any::<u8>() & 0x07);
+        if domain >= 6 {
+            return;
+        }
         match op % 4 {
             0 => {
                 let before = r.clone();
