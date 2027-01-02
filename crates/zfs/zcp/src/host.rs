@@ -117,19 +117,40 @@ pub fn validate_name(path: &str) -> Result<(), ZcpError> {
     if path.len() > ZCP_MAX_DATASET_LEN {
         return Err(ZcpError::NameTooLong);
     }
-    if path.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+    let bytes = path.as_bytes();
+    if bytes[0] == b'/' || bytes[bytes.len() - 1] == b'/' {
         return Err(ZcpError::InvalidArg);
     }
-    if path.starts_with('/') || path.ends_with('/') || path.contains("//") {
+    let mut prev_slash = false;
+    let mut ds_end = bytes.len();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b <= 0x20 || b == 0x7f {
+            return Err(ZcpError::InvalidArg);
+        }
+        if b == b'/' {
+            if prev_slash {
+                return Err(ZcpError::InvalidArg);
+            }
+            prev_slash = true;
+        } else {
+            prev_slash = false;
+        }
+        if ds_end == bytes.len() && (b == b'@' || b == b'#') {
+            ds_end = i;
+        }
+    }
+    if ds_end == 0 {
         return Err(ZcpError::InvalidArg);
     }
-    let ds_part = path.split(['@', '#']).next().unwrap_or(path);
-    if ds_part.is_empty()
-        || ds_part
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-    {
-        return Err(ZcpError::InvalidArg);
+    let mut seg_start = 0usize;
+    for i in 0..=ds_end {
+        if i == ds_end || bytes[i] == b'/' {
+            let seg = &bytes[seg_start..i];
+            if seg.is_empty() || seg == b"." || seg == b".." {
+                return Err(ZcpError::InvalidArg);
+            }
+            seg_start = i + 1;
+        }
     }
     Ok(())
 }

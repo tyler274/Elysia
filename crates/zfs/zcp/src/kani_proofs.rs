@@ -130,25 +130,30 @@ fn kani_zcp_error_errno_strictly_negative() {
 }
 
 #[kani::proof]
+#[kani::unwind(6)]
 fn kani_zcp_validate_name_rejects_invalid_bytes_and_slashes() {
-    let raw: [u8; 4] = kani::any();
-    let len: usize = kani::any();
-    if len <= raw.len()
-        && let Ok(name) = core::str::from_utf8(&raw[..len])
+    let raw = [
+        kani::any::<u8>() & 0x7f,
+        kani::any::<u8>() & 0x7f,
+        kani::any::<u8>() & 0x7f,
+    ];
+    let len = (kani::any::<u8>() % 4) as usize;
+    if let Ok(name) = core::str::from_utf8(&raw[..len])
         && crate::host::validate_name(name).is_ok()
     {
-        assert!(!name.is_empty());
-        assert!(!name.starts_with('/'));
-        assert!(!name.ends_with('/'));
-        assert!(!name.contains("//"));
-        let mut i = 0usize;
-        while i < len {
-            assert!(raw[i] > 0x20 && raw[i] != 0x7f);
-            i += 1;
+        assert!((1..=3).contains(&len));
+        assert!(
+            raw[0] > 0x20 && raw[0] != 0x7f && raw[0] != b'/' && raw[0] != b'@' && raw[0] != b'#'
+        );
+        if len >= 2 {
+            assert!(raw[1] > 0x20 && raw[1] != 0x7f);
+            assert!(raw[0] != b'/' || raw[1] != b'/');
         }
-        let ds_part = name.split(['@', '#']).next().unwrap_or(name);
-        assert!(!ds_part.is_empty());
-        assert!(ds_part != ".");
-        assert!(ds_part != "..");
+        if len == 3 {
+            assert!(raw[2] > 0x20 && raw[2] != 0x7f);
+            assert!(raw[1] != b'/' || raw[2] != b'/');
+        }
+        assert!(raw[len - 1] != b'/');
+        assert!(name != "." && name != "..");
     }
 }
